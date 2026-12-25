@@ -229,10 +229,20 @@ test('a run saves a bounded number of companions and links the rest', async () =
 
 // ---- Inputs ----
 
-/** fal.config() makes a new storage client, so it is held still too. */
+/** `upload` answers for fal's storage: it gets the name, type and size and returns the file's link. */
 function stubUpload(upload) {
-  fal.config = () => {};
-  fal.storage.upload = upload;
+  let named;
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes('/storage/upload/initiate')) {
+      named = JSON.parse(init.body);
+      return Response.json({ upload_url: 'https://storage.test/up', file_url: 'https://fal.test/up' });
+    }
+    if (String(url).startsWith('https://storage.test/')) {
+      await upload([named.file_name, named.content_type, init.body.size]);
+      return Response.json({});
+    }
+    return new Response(body);
+  };
 }
 
 test('the local file rule matches the one chat calls are held to', () => {
@@ -276,15 +286,15 @@ test('a missing local file is refused before anything is uploaded or submitted',
 
 test('a large local file is uploaded to fal', async () => {
   const uploads = [];
-  stubUpload(async (blob) => { uploads.push([blob.name, blob.type, blob.size]); return 'https://fal.test/up'; });
+  stubUpload(async (sent) => { uploads.push(sent); });
   response = { data: { voice_id: 'x' } };
   const big = join(dir, 'big.mp4');
   writeFileSync(big, Buffer.alloc(11 * 1024 * 1024));
   await executeFalModel({ endpoint_id: 'x', input: { video_urls: [big, big] } });
   assert.deepEqual(uploads, [['big.mp4', 'video/mp4', 11 * 1024 * 1024]]);
   assert.deepEqual(submitted, [{ video_urls: ['https://fal.test/up', 'https://fal.test/up'] }]);
-  stubUpload(async () => { throw new Error('offline'); });
+  stubUpload(async () => { throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }); });
   const failed = await executeFalModel({ endpoint_id: 'x', input: { video_url: big } });
-  assert.match(failed.error, /offline.*Nothing was submitted/);
+  assert.match(failed.error, /big\.mp4: fal\.ai gave no usable answer\. Nothing was submitted/);
   assert.equal(submitted.length, 1);
 });

@@ -348,7 +348,13 @@ def test_long_data_is_cut_and_kept_whole_as_an_artifact(monkeypatch):
     monkeypatch.setattr(artifact_store, "store_bytes", lambda data, **kw: kept.append(data) or {"hash": "abc"})
     output = Sources._artifact_result({"success": True, "data": ["x" * 100_000]}, "text", "s")
     assert len(output["data"]) == 60_000 and output["data_truncated"] and output["data_url"].startswith("/api/v1/artifacts/abc?")
-    assert json.loads(kept[0]) == ["x" * 100_000]
+    assert json.loads(kept[0]) == {"chat": "s", "reply": ["x" * 100_000]}
+    # One copy per content is kept, and only the chat that made it may open it.
+    Sources._artifact_result({"success": True, "data": ["x" * 100_000]}, "text", "another")
+    assert kept[0] != kept[1]
+    # The chat may show only the start of a shorter one, so it has a link as well.
+    assert "data_url" in Sources._artifact_result({"success": True, "data": "x" * 4_000}, "text", "s")
+    assert "data_url" not in Sources._artifact_result({"success": True, "data": "x" * 400}, "text", "s")
 
 
 @pytest.mark.parametrize("with_paths", [True, False])

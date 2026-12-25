@@ -11,7 +11,7 @@
  * back as data or as fal's own URLs.
  */
 
-import { fal } from '@fal-ai/client';
+import { createFalClient, fal } from '@fal-ai/client';
 import { File } from 'buffer';
 import { readFileSync, statSync, openSync, readSync, closeSync, renameSync } from 'fs';
 import { basename, dirname, join } from 'path';
@@ -236,13 +236,13 @@ const UNKNOWN_TYPE: MediaType = { mimeType: 'application/octet-stream', extensio
 
 /** Words of a reply key that say what its file is, when fal does not. */
 const KIND_WORDS: Record<OutputKind, RegExp> = {
-  image: /^(images?|img|photo|picture|thumbnails?|textures?|masks?|layers?|frames?|depths?|normal)$/,
+  image: /^(images?|img|photo|picture|thumbnails?|posters?|textures?|masks?|layers?|frames?|depths?|normal)$/,
   video: /^videos?$/,
   audio: /^(audios?|speech|songs?|stems?|vocals)$/,
-  '3d': /^mesh(es)?$/,
+  '3d': /^(models?|mesh(es)?)$/,
 };
 /** Files made about the product: never the primary output while the product itself is there. */
-const PREVIEW_WORDS = /^(thumb|thumbnails?|previews?|preprocessed|rendered|visuali[sz]ation|cover|contact|reference|last|debug|latents|embeddings?|metadata|config|json|logs?|captions?|subtitles?|timestamps?|cache)$/;
+const PREVIEW_WORDS = /^(thumb|thumbnails?|previews?|posters?|preprocessed|render|renders|rendered|visuali[sz]ation|cover|contact|reference|last|debug|latents|embeddings?|metadata|config|json|logs?|captions?|subtitles?|timestamps?|cache)$/;
 const MASK_WORDS = /^(masks?|matte|alpha|depths?|normal|bbox|boundingbox|textures?|materials?|mtl|roughness|metallic)$/;
 /** Links that are not output files: an echoed conversation or a cited web page. */
 const ECHO_WORDS = /^(conversations?|messages?|history|grounding|citations?|annotations?)$/;
@@ -268,7 +268,7 @@ function outputFile(value: any): FalOutputFile | null {
   return null;
 }
 
-const wordsOf = (key: string) => key.toLowerCase().split(/[^a-z0-9]+/);
+const wordsOf = (key: string) => key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/);
 
 /** Every file in a reply, at any depth, in reply order. */
 function findFiles(value: any, key = '', path: string[] = [], depth = 0, found: FoundFile[] = []): FoundFile[] {
@@ -310,6 +310,9 @@ function kindOf(type: MediaType | null, contentType: string | undefined, path: s
   return null;
 }
 
+/** Where a reply has its finished model, the best first; equal formats are settled by it. */
+const MODEL_FIELDS = ['model_glb', 'model_urls.glb', 'glb', 'model_glb_pbr', 'model_mesh', 'model_url', 'model', 'mesh'];
+
 /** Sort order of a file for the requested kind (lower first): [group..., tie breakers]. */
 function rankFile(file: FoundFile, outputType: string): { group: number[]; order: number[] } {
   const words = file.path.flatMap(wordsOf);
@@ -320,10 +323,12 @@ function rankFile(file: FoundFile, outputType: string): { group: number[]; order
   const match = kind === outputType || kind === null ? 0 : 1;
   const unsure = kind === null ? 1 : 0;
   if (outputType !== '3d') return { group: [secondary, match], order: [unsure, file.depth] };
-  // The model itself, then parts and rigged copies of it, then animation clips.
-  const role = has(/^(animat\w*|armature)$/) ? 2 : has(/^(models?|mesh(es)?)$/) && !has(/^(rigged|individual|low|body)$/) ? 0 : 1;
-  const format = MESH_FORMATS.indexOf(type?.extension ?? '');
-  return { group: [secondary, match, role], order: [unsure, format < 0 ? MESH_FORMATS.length : format, file.depth] };
+  // The model itself, then parts and rigged copies of it, then animation clips, then what it was before its last step.
+  const role = /pre_?remesh/i.test(file.key) ? 3 : has(/^(animat\w*|armature)$/) ? 2
+    : has(/^(models?|mesh(es)?|glb)$/) && !has(/^(rigged|individual|low|body)$/) ? 0 : 1;
+  const last = (index: number, list: string[]) => (index < 0 ? list.length : index);
+  const format = last(MESH_FORMATS.indexOf(type?.extension ?? ''), MESH_FORMATS);
+  return { group: [secondary, match, role], order: [unsure, format, last(MODEL_FIELDS.indexOf(file.key), MODEL_FIELDS), file.depth] };
 }
 
 function compareNumbers(a: number[], b: number[]): number {
@@ -334,8 +339,9 @@ function compareNumbers(a: number[], b: number[]): number {
 /**
  * Extract the output files from a fal.ai response.
  *
- * The usual keys of the requested kind are the whole output when present.
- * Otherwise every file in the reply is an output, ranked: the real product
+ * The usual keys of the requested kind are the whole output when present,
+ * unless the reply names several copies of a 3D model: the best one is not
+ * always under a usual key. Otherwise every file in the reply is an output, ranked: the real product
  * first, then its companions, then masks, and previews last. `products`
  * counts the leading files that are the product itself; `others` are files
  * of the reply that are not outputs; `found` says the files were ranked, not
@@ -356,7 +362,14 @@ export function extractOutputs(
     '3d': [[data.model_mesh], [data.glb], [data.model_url], [data.output_url]],
     audio: [[data.audio], [data.audio_file], [data.audio_url], [data.output_url]],
   };
-  for (const values of usual[outputType] ?? []) {
+  const seen = new Set<string>();
+  const ranked = all
+    .filter((file) => !seen.has(file.url) && seen.add(file.url))
+    .map((file) => ({ file, ...rankFile(file, outputType) }))
+    .sort((a, b) => compareNumbers(a.group, b.group) || compareNumbers(a.order, b.order));
+  const products = ranked.filter((entry) => compareNumbers(entry.group, ranked[0].group) === 0).length;
+
+  for (const values of outputType === '3d' && products > 1 ? [] : usual[outputType] ?? []) {
     const files = values.map(outputFile).filter((file): file is FalOutputFile => file !== null);
     if (files.length > 0) {
       const urls = new Set(files.map((file) => file.url));
@@ -367,12 +380,6 @@ export function extractOutputs(
     }
   }
 
-  const seen = new Set<string>();
-  const ranked = all
-    .filter((file) => !seen.has(file.url) && seen.add(file.url))
-    .map((file) => ({ file, ...rankFile(file, outputType) }))
-    .sort((a, b) => compareNumbers(a.group, b.group) || compareNumbers(a.order, b.order));
-  const products = ranked.filter((entry) => compareNumbers(entry.group, ranked[0].group) === 0).length;
   return { files: ranked.map((entry) => entry.file), fallback: UNKNOWN_TYPE, products, others: [], found: true };
 }
 
@@ -411,6 +418,16 @@ function describeReply(data: unknown): string {
   const links = [...new Set(text.match(/https?:\/\/[^"\\\s]+/gi) ?? [])].slice(0, 10);
   return `${text.slice(0, 2000)}...${links.length > 0 ? ` Links in the reply: ${links.join(' ')}` : ''}`;
 }
+
+/** What a tool that promises one kind takes of a found product: files of that kind, or, when there are none, the reply's own fields whose type nothing says. */
+function onlyKind(files: FoundFile[], kind: string): FoundFile[] {
+  const typeOf = (file: FoundFile) => declaredMediaType(file) ?? keyFormat(file.path);
+  const matching = files.filter((file) => kindOf(typeOf(file), file.content_type, file.path) === kind);
+  if (matching.length > 0) return matching;
+  return files.filter((file) => file.depth === 1 && !typeOf(file) && !/^(image|video|audio|text)\//i.test(file.content_type ?? '') && !isPreview(file));
+}
+
+const isPreview = (file: FoundFile) => file.path.flatMap(wordsOf).some((word) => PREVIEW_WORDS.test(word));
 
 /** Every link in a result this app does not understand, for the user to open. */
 function linksIn(value: any): string[] {
@@ -487,16 +504,24 @@ function mapStrings(value: any, change: (key: string, text: string) => string, k
   return value;
 }
 
-/** Upload a file to fal, within the time this call has left to submit. */
+/** Upload a file to fal within the time this call has left to submit; the transfer itself ends with it. */
 async function upload(file: File): Promise<string> {
-  const sent = fal.storage.upload(file as unknown as Blob);
   const left = submitTimeLeft();
-  if (left === undefined) return sent;
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('The upload took too long.')), left);
+  if (left === 0) throw new Error('There was no time left to upload it.');
+  const signal = left === undefined ? undefined : AbortSignal.timeout(left);
+  const client = createFalClient({
+    credentials: process.env.FAL_KEY,
+    fetch: async (url: any, init?: any) => {
+      signal?.throwIfAborted(); // a large file goes in parts, each one a request that is tried again
+      return fetch(url, { ...init, signal });
+    },
   });
-  return Promise.race([sent, late]).finally(() => clearTimeout(timer));
+  try {
+    return await client.storage.upload(file as unknown as Blob);
+  } catch (error) {
+    if (signal?.aborted) throw new Error('The upload took too long and was stopped; part of the file may have reached fal.ai.');
+    throw error;
+  }
 }
 
 /**
@@ -627,8 +652,9 @@ async function saveProducts(
 }
 
 /**
- * fal's links to the 3D model of a reply in every format it names. `primary`,
- * the output handed back as the model, is in it under its own format.
+ * fal's links to the 3D model of a reply in every format it names, and to
+ * whatever else its `model_urls` holds. `primary`, the output handed back as
+ * the model, is in it under its own format.
  */
 export function meshLinks(result: any, primary: SavedOutput): Record<string, string> {
   const links: Record<string, string> = {};
@@ -642,6 +668,10 @@ export function meshLinks(result: any, primary: SavedOutput): Record<string, str
   add(primary.filename?.split('.').pop() ?? (source ? formatOf(source) : ''), primary.provider_url ?? primary.url);
   for (const { file, group } of files) {
     if (file.url !== primary.provider_url && compareNumbers(group, files[0].group) === 0) add(formatOf(file), file.url);
+  }
+  for (const { file } of files) {
+    const name = /^model_urls\.([^.]+)$/.exec(file.key)?.[1];
+    if (name && !Object.values(links).includes(file.url)) links[name] ??= file.url;
   }
   return links;
 }
@@ -662,13 +692,10 @@ export async function saveFalResult(result: any, target: FalTarget, endpoint: st
 
   let made = files.slice(0, products);
   if (target.only) {
-    made = made.filter((file) => {
-      const { path } = file as FoundFile;
-      return !found || kindOf(declaredMediaType(file) ?? keyFormat(path), file.content_type, path) === type;
-    }).slice(0, type === '3d' ? 1 : undefined);
+    made = (found ? onlyKind(made as FoundFile[], type) : made).slice(0, type === '3d' ? 1 : undefined);
   } else if (type === '3d' && found) {
     // A picture of a model that was not made is not the model.
-    made = made.filter((file) => !(file as FoundFile).path.flatMap(wordsOf).some((word) => PREVIEW_WORDS.test(word)));
+    made = made.filter((file) => !isPreview(file as FoundFile));
   }
   if (!target.only && (type === 'text' || (files.length === 0 && isDataReply(data, type)))) {
     const links = falLinks(files);
@@ -719,23 +746,12 @@ export async function saveFalResult(result: any, target: FalTarget, endpoint: st
   };
 }
 
-/**
- * Why a read of a submitted job failed. Unless fal gives its verdict on the
- * job, the words are our own: the job may still run, and what fal says to a
- * rate limit or a timeout ("try again") would be taken for the job itself.
- */
-function readError(error: any) {
-  const status = Number(error?.status) || 0;
-  const aboutTheRead = [0, 401, 403, 404, 408, 425, 429].includes(status);
-  return readFailure(error, aboutTheRead ? `fal.ai did not answer about this job${status ? ` (HTTP ${status})` : ''}` : handleFalError(error));
-}
-
 /** One status read of a submitted job. */
 export async function falJobStatus(job: FalJobRef) {
   try {
     return await jobStatus(job);
   } catch (error) {
-    return readError(error);
+    return readFailure(error, job);
   }
 }
 
@@ -745,7 +761,7 @@ export async function falJobResult(job: FalJobRef & { target: FalTarget }) {
   try {
     result = await jobResult(job);
   } catch (error) {
-    return readError(error);
+    return readFailure(error, job);
   }
   return { ok: true as const, output: await saveFalResult(result, job.target, job.endpoint, job.request_id) };
 }

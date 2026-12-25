@@ -409,7 +409,7 @@ class Sources:
 
         known = catalog_service.get(model)
         price = await fal_pricing.quote(
-            schema, options, prompt, key, read_row, supported=catalog_service.supports_estimate(model),
+            schema, options, prompt, key, read_row, support=partial(catalog_service.supports_estimate, model),
             learn=partial(catalog_service.learn, model, known.updated_at if known else None))
         if price["status"] == "unknown" and price.get("rate"):
             # What a run usually costs, for the owner deciding on one unpriced run.
@@ -513,6 +513,7 @@ class Sources:
         shown) or by fal's own link, and a reply without files is the result
         itself: a run that was paid for is never reported as failed here."""
         from app.core.artifact_store import store_bytes
+        from app.core.query_streaming import MAX_DISPLAY_OUTPUT_SIZE
 
         def stored(data, mime, filename):
             """The hash of the stored copy; None when it cannot be stored."""
@@ -528,12 +529,12 @@ class Sources:
         if output.get("data") is not None:
             # Postgres stores no NUL, and the result is a stored row.
             text = re.sub(r"(?<!\\)((?:\\\\)*)\\u0000", r"\1", json.dumps(output["data"], ensure_ascii=False))
-            if len(text) <= DATA_CHARS:
-                extra["data"] = json.loads(text)
-            else:
-                extra |= {"data": text[:DATA_CHARS], "data_truncated": True}
-                if whole := stored(text.encode(), "application/json", "reply.json"):
-                    extra["data_url"] = f"/api/v1/artifacts/{whole}?" + urlencode({"session_id": session_id})
+            extra |= {"data": json.loads(text)} if len(text) <= DATA_CHARS else {"data": text[:DATA_CHARS], "data_truncated": True}
+            # The chat may show only the start of it (bound_card_result). Files are kept
+            # by content for the chat that made them first, so the copy names its chat.
+            whole = json.dumps({"chat": session_id, "reply": json.loads(text)}, ensure_ascii=False).encode()
+            if len(text) > MAX_DISPLAY_OUTPUT_SIZE and (whole := stored(whole, "application/json", "reply.json")):
+                extra["data_url"] = f"/api/v1/artifacts/{whole}?" + urlencode({"session_id": session_id})
         if not any(output.get(name) for name in ("outputs", "file_path", "provider_url")):
             return {"success": True, **extra}
         urls = []
@@ -846,9 +847,13 @@ class EditSource(Sources):
                   route.media: [sample] * count if route.media.endswith("s") else sample}
         if kling and "duration" in quoted:
             quoted["duration"] = str(quoted["duration"])  # as the Node handler sends it
-        price = await self.fal_price(route.endpoint, quoted, prompt=self.args.get("prompt"), fresh=True)
         self.identity = (_digest(json.dumps([self.tool, self.run], sort_keys=True).encode()), _digest(json.dumps(shown).encode()))
-        return replace(candidate, model=route.endpoint, price=price, options={**chosen, self.media_arg: shown})
+        asked = replace(candidate, model=route.endpoint, price=dict(UNKNOWN_PRICE), options={**chosen, self.media_arg: shown})
+        try:
+            return replace(asked, price=await self.fal_price(route.endpoint, quoted, prompt=self.args.get("prompt"), fresh=True))
+        except ValueError as exc:
+            exc.candidate = asked  # as in Sources.prepare: it may have been paid for already
+            raise
 
     def _saved_options(self):
         try:

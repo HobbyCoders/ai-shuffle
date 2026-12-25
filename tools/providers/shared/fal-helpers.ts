@@ -61,12 +61,13 @@ export async function downloadToFile(
   { maxBytes = Infinity, signal, name }: DownloadOptions = {}
 ): Promise<{ file_path: string; filename: string } | { error: string }> {
   let part = '';
+  const tooLarge = `The file is larger than ${maxBytes} bytes`;
   try {
     const response = await fetch(url, { signal: signal ?? AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
     if (!response.ok || !response.body) {
+      await response.body?.cancel();
       return { error: `Failed to download from fal.ai: HTTP ${response.status}` };
     }
-    const tooLarge = `The file is larger than ${maxBytes} bytes`;
     if (Number(response.headers.get('content-length')) > maxBytes) {
       await response.body.cancel();
       return { error: tooLarge };
@@ -89,10 +90,11 @@ export async function downloadToFile(
     return { file_path: filePath, filename };
   } catch (error) {
     if (part) rmSync(part, { force: true });
-    // A disk error names the local path, which a result must not carry to another worker.
-    const { code, path } = error as NodeJS.ErrnoException;
+    // Only our own words: a disk error names the local path, which a result must
+    // not carry to another worker, and the network's could invite another run.
+    const { code, path, message } = error as NodeJS.ErrnoException;
     if (path) return { error: `The file could not be written to disk (${code})` };
-    return { error: error instanceof Error ? error.message : 'Failed to download file from fal.ai' };
+    return { error: message === tooLarge ? tooLarge : 'The download from fal.ai did not finish' };
   }
 }
 
@@ -133,17 +135,54 @@ function extractFalDetail(body: unknown): string {
   try { return JSON.stringify(detail).slice(0, 600); } catch { return ''; }
 }
 
+/** What a failed call to fal was: any request, the submission of a job, or a read of a submitted one. */
+export type FalCall = 'request' | 'submission' | { requestId: string };
+
+/** A 4xx answer that says nothing about what was asked: a timeout or a rate limit. */
+const NO_VERDICT = new Set([408, 425, 429]);
+/** On a read of a submitted job these are about the key or the queue, not the job. */
+const NOT_THE_JOB = new Set([401, 403, 404]);
+
+export const falStatus = (error: any): number => Number(error?.status ?? error?.statusCode ?? error?.response?.status) || 0;
+
+/** Whether fal refused the request, or said that the job failed. */
+export function isFalVerdict(status: number, call: FalCall = 'request'): boolean {
+  return status >= 400 && status < 500 && !NO_VERDICT.has(status) && !(typeof call === 'object' && NOT_THE_JOB.has(status));
+}
+
+/** An error of the connection, or a reply that could not be read. Ours, and a disk's, have no `cause`. */
+function isNetworkError(error: any): boolean {
+  return Boolean(error?.cause) || error instanceof SyntaxError || error?.message === 'fetch failed'
+    || ['AbortError', 'TimeoutError'].includes(error?.name);
+}
+
+/** Our own words for a call that ended without fal's verdict. */
+function noVerdict(status: number, call: FalCall): string {
+  if (typeof call === 'object') {
+    return `fal.ai did not answer about this job (${status ? `HTTP ${status}, ` : ''}request ${call.requestId})`;
+  }
+  if (call === 'submission') {
+    return status ? `fal.ai answered HTTP ${status} without confirming the job` : 'fal.ai did not answer';
+  }
+  if (status === 429) return 'fal.ai refused the request because of its rate limit (429).';
+  return `fal.ai gave no usable answer${status ? ` (HTTP ${status})` : ''}.`;
+}
+
 /**
  * Extract a user-friendly but ACTIONABLE error message from fal.ai errors.
  *
  * The fal client throws errors carrying `.status` and `.body` — we mine both so
  * the caller learns *why* a request failed (bad field, unknown endpoint, safety
  * block) instead of a bare HTTP phrase, which previously forced blind retries.
+ *
+ * fal's words are shown only when they are its verdict. After anything else the
+ * job may exist and be paid for, and "please try again" would buy it twice.
  */
-export function handleFalError(error: unknown): string {
+export function handleFalError(error: unknown, call: FalCall = 'request'): string {
   if (error && typeof error === 'object') {
     const err = error as any;
-    const status: number | undefined = err.status ?? err.statusCode ?? err.response?.status;
+    const status = falStatus(err);
+    if (!isFalVerdict(status, call) && (status || call !== 'request' || isNetworkError(err))) return noVerdict(status, call);
     const body = err.body ?? err.response?.body ?? err.response?.data;
     const detail = extractFalDetail(body);
     const rawMsg: string = typeof err.message === 'string' ? err.message : '';
@@ -155,9 +194,6 @@ export function handleFalError(error: unknown): string {
     }
     if (status === 401 || status === 403 || lower.includes('unauthorized') || lower.includes('401')) {
       return 'fal.ai API key is invalid, expired, or lacks access to this model (401/403).';
-    }
-    if (status === 429 || lower.includes('rate limit') || lower.includes('429')) {
-      return 'fal.ai refused the request because of its rate limit (429); nothing was run. It can be asked again in a moment.';
     }
     if (/safety|blocked|nsfw|content[ _-]?polic/i.test(`${lower} ${detail}`)) {
       return `Generation was blocked by content safety filters. Try a different prompt.${suffix}`;

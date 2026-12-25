@@ -2,10 +2,9 @@
 // in later calls. fal is played by a stubbed fetch, under the real client.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fal } from '@fal-ai/client';
 import { executeFalModel, falJobResult, falJobStatus } from '../dist/providers/fal-generic.js';
 import { submitOnly } from '../dist/providers/shared/fal-queue.js';
 import { falImageProvider } from '../dist/providers/image/fal-ai.js';
@@ -212,44 +211,163 @@ test('a text or data-only reply is a finished job', async () => {
   assert.deepEqual(readdirSync(dir), []);
 });
 
-test('an upload comes before the submission and ends with its deadline', async () => {
+/** fal's storage, which takes `ms` for the file itself. `sent` has each transfer: how many jobs came first, and how it ended. */
+function storage(ms) {
+  const sent = [];
+  const answer = globalThis.fetch;
+  globalThis.fetch = (url, init = {}) => {
+    if (String(url).includes('/storage/upload/initiate')) return Promise.resolve(json({ upload_url: 'https://storage.test/up', file_url: link('up') }));
+    if (!String(url).startsWith('https://storage.test/')) return answer(url, init);
+    const transfer = { jobs: requests.length, ended: null };
+    sent.push(transfer);
+    return new Promise((done, fail) => {
+      const timer = setTimeout(() => { transfer.ended = 'sent'; done(json({})); }, ms);
+      init.signal?.addEventListener('abort', () => { clearTimeout(timer); transfer.ended = 'aborted'; fail(init.signal.reason); });
+    });
+  };
+  return sent;
+}
+
+test('an upload comes before the submission and is stopped at its deadline', async () => {
   const big = join(dir, 'big.mp4');
   writeFileSync(big, Buffer.alloc(11 * 1024 * 1024));
-  const { config } = fal;
-  fal.config = () => {}; // it would make a new storage client
-  const started = [];
-  const uploadIn = (ms) => {
-    fal.storage.upload = () => { started.push(requests.length); return new Promise((done) => { setTimeout(() => done(link('up')), ms); }); };
-  };
-  const call = () => executeFalModel({ endpoint_id: MODEL, input: { elements: [{ video_url: big }] }, output_type: 'video' });
-  try {
-    uploadIn(200);
-    const before = Date.now();
-    const late = await submitOnly(call, soon(50));
-    assert.match(late.result.error, /big\.mp4: .*took too long.*Nothing was submitted/);
-    assert.ok(Date.now() - before < 190, 'the call does not wait for the upload');
-    await new Promise((done) => setTimeout(done, 200));
-    assert.deepEqual(requests, [], 'nor does the finished upload submit anything');
-    uploadIn(20);
-    assert.equal((await submitOnly(call, soon())).submitted.request_id, 'req-1');
-    assert.deepEqual(started, [0, 0], 'both uploads came first');
-    assert.deepEqual(requests.map((r) => r.method), ['POST']);
-  } finally {
-    fal.config = config;
-    rmSync(big);
-  }
+  const second = join(dir, 'second.mp4');
+  writeFileSync(second, Buffer.alloc(11 * 1024 * 1024));
+  const call = (...files) => () => executeFalModel({ endpoint_id: MODEL, input: { elements: files.map((video_url) => ({ video_url })) }, output_type: 'video' });
+  const answer = globalThis.fetch;
+
+  const slow = storage(2_000);
+  const before = Date.now();
+  const late = await submitOnly(call(big, second), soon(300));
+  assert.match(late.result.error, /big\.mp4: .*took too long and was stopped.*Nothing was submitted/);
+  assert.ok(Date.now() - before < 1_500, 'the call does not wait for the upload');
+  assert.deepEqual(slow, [{ jobs: 0, ended: 'aborted' }], 'the transfer itself ends, and the second file is never started');
+
+  globalThis.fetch = answer;
+  const none = storage(0);
+  const expired = await submitOnly(call(big), Date.now() - 1);
+  assert.match(expired.result.error, /big\.mp4: .*no time left to upload it.*Nothing was submitted/);
+  assert.deepEqual(none, [], 'nothing is sent without time left');
+  assert.deepEqual(requests, []);
+
+  globalThis.fetch = answer;
+  const quick = storage(5);
+  assert.equal((await submitOnly(call(big, second), soon())).submitted.request_id, 'req-1');
+  assert.deepEqual(quick, [{ jobs: 0, ended: 'sent' }, { jobs: 0, ended: 'sent' }], 'both uploads came first');
+  assert.deepEqual(requests.map((r) => r.method), ['POST']);
 });
+
+// Only fal's verdict on the job is told in fal's words. Anything else may leave a
+// paid job behind, and these words would have the user buy it again.
+const AGAIN = 'Something went wrong. Please try again.';
+const broken = (code) => () => { throw new TypeError(AGAIN, { cause: { code } }); };
+/** The client pauses for seconds before it asks again. */
+const withoutPauses = async (run) => {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (done, _ms, ...rest) => real(done, 0, ...rest);
+  try { return await run(); } finally { globalThis.setTimeout = real; }
+};
+const page = (status) => () => new Response(`{"detail": "${AGAIN}`, { status, headers: { 'content-type': 'application/json' } });
+
+for (const [name, answer, status] of [
+  ...[408, 425, 429, 500, 502, 503, 504].map((code) => [`HTTP ${code}`, () => json({ detail: AGAIN, message: AGAIN }, code), code]),
+  ...[401, 403, 404].map((code) => [`HTTP ${code}`, () => json({ detail: AGAIN }, code), code]),
+  ['a dropped connection', broken('ECONNRESET'), 0],
+  ['no connection', broken('ENOTFOUND'), 0],
+  ['a timeout', () => { throw new DOMException(AGAIN, 'TimeoutError'); }, 0],
+  ['an unreadable reply', page(200), 0],
+]) {
+  test(`a read ended by ${name} says so in our own words`, async () => {
+    respond = answer;
+    for (const read of [falJobStatus, falJobResult]) {
+      assert.deepEqual(await withoutPauses(() => read(job())), {
+        ok: false, http_status: status, error: `fal.ai did not answer about this job (${status ? `HTTP ${status}, ` : ''}request req-1)`,
+      });
+    }
+  });
+}
+
+for (const [name, answer, known, words] of [
+  ...[500, 502, 503, 504, 408].map((code) => [`HTTP ${code}`, () => json({ detail: AGAIN }, code), false, `fal.ai answered HTTP ${code} without confirming the job`]),
+  ['a dropped connection', broken('ECONNRESET'), false, 'fal.ai did not answer'],
+  ['an unreadable reply', page(200), false, 'fal.ai answered HTTP 200 without confirming the job'],
+  ['HTTP 425', () => json({ detail: AGAIN }, 425), true, /refused the request for now \(HTTP 425\); nothing was submitted/],
+  ['HTTP 429', () => json({ detail: AGAIN }, 429), true, /refused the request for now \(HTTP 429\); nothing was submitted/],
+  ['no connection', broken('ENOTFOUND'), true, /could not be reached; nothing was submitted/],
+]) {
+  test(`a submission ended by ${name} says so in our own words`, async () => {
+    respond = answer;
+    const outcome = await withoutPauses(() => submit());
+    if (known) assert.match(outcome.result.error, words);
+    else assert.deepEqual(outcome, { submit_unknown: true, error: words });
+    assert.doesNotMatch(JSON.stringify(outcome), /try again/i);
+  });
+}
+
+test("fal's verdict keeps fal's words", async () => {
+  respond = () => json({ detail: `The image is not readable. ${AGAIN}` }, 422);
+  assert.match((await submit()).result.error, /not readable.*try again/);
+  assert.match((await falJobResult(job())).error, /not readable.*try again/);
+  respond = () => json({ status: 'COMPLETED', error: AGAIN }, 200);
+  assert.deepEqual(await falJobStatus(job()), { ok: true, status: 'COMPLETED', error: AGAIN });
+});
+
+test('a download that breaks off is told in our own words', async () => {
+  respond = () => json(MESHY);
+  const through = globalThis.fetch;
+  globalThis.fetch = async (url, init) => (String(url).includes('/files/') ? broken('ECONNRESET')() : through(url, init));
+  const { output } = await falJobResult(job());
+  assert.equal(output.download_failed, true);
+  assert.doesNotMatch(JSON.stringify(output), /try again/i);
+});
+
+// ---- Which copy of a model is the product ----
+
+const glb = (name) => file(name, 'model/gltf-binary');
+const inOrders = (entries) => [entries, [...entries].reverse()].map(Object.fromEntries);
+
+for (const model_urls of inOrders([['pre_remeshed_glb', glb('before.glb')], ['glb', glb('done.glb')], ['fbx', file('done.fbx')]])) {
+  test(`the finished mesh is the model, not the one before its remesh (${Object.keys(model_urls)[0]} first)`, async () => {
+    respond = () => json({ model_urls });
+    const fetched = [];
+    const through = globalThis.fetch;
+    globalThis.fetch = (url, init) => { if (String(url).includes('/files/')) fetched.push(String(url).split('/').pop()); return through(url, init); };
+    const promised = (await falJobResult(job())).output;
+    assert.equal(promised.model_url, link('done.glb'));
+    assert.deepEqual(promised.model_urls, { glb: link('done.glb'), fbx: link('done.fbx'), pre_remeshed_glb: link('before.glb') });
+    assert.deepEqual(fetched, ['done.glb'], 'the saved file is the finished one');
+    // runFalModel keeps every file, the finished ones first.
+    const all = (await falJobResult(job({ target: { type: '3d', dir, prefix: 'fal-gen' } }))).output;
+    assert.equal(all.model_url, link('done.glb'));
+    assert.deepEqual(all.outputs.map((item) => item.key), ['model_urls.glb', 'model_urls.fbx', 'model_urls.pre_remeshed_glb']);
+  });
+}
+
+test('without a finished mesh the earlier one is still the model', async () => {
+  respond = () => json({ model_urls: { pre_remeshed_glb: glb('before.glb'), glb: null } });
+  assert.equal((await falJobResult(job())).output.model_url, link('before.glb'));
+});
+
+for (const [name, entries, model] of [
+  ['a GLB wins over another format under a usual key', [['model_url', file('m.obj')], ['model_urls', { glb: glb('m.glb') }]], 'm.glb'],
+  ['a GLB wins over a mesh in another format', [['model_mesh', file('m.obj')], ['glb', glb('m.glb')]], 'm.glb'],
+  ['the plain model wins over its PBR copy', [['model_glb_pbr', glb('pbr.glb')], ['model_glb', glb('plain.glb')]], 'plain.glb'],
+  ['a poster or a render is not the model', [['poster', file('p')], ['render_url', file('r')], ['model', file('m')]], 'm'],
+  ['a field that says nothing of its type is better than no model', [['result', file('r')], ['thumbnailUrl', file('t')]], 'r'],
+]) {
+  test(`${name}, in either order`, async () => {
+    for (const reply of inOrders(entries)) {
+      respond = () => json(reply);
+      assert.equal((await falJobResult(job())).output.model_url, link(model));
+    }
+  });
+}
 
 test('a failed read carries its HTTP status', async () => {
   respond = () => json({ detail: [{ loc: ['body'], msg: 'Failed to load the image' }] }, 422);
   const failed = await falJobResult(job());
   assert.deepEqual([failed.ok, failed.http_status], [false, 422]);
   assert.match(failed.error, /Failed to load the image/);
-  // Not about the job: it may still run, so nothing here says to try again.
-  respond = () => json({ detail: 'Too many requests. Please try again in 60 seconds.' }, 429);
-  for (const read of [falJobResult, falJobStatus]) {
-    assert.deepEqual(await read(job()), { ok: false, http_status: 429, error: 'fal.ai did not answer about this job (HTTP 429)' });
-  }
   respond = () => json({ status: 'IN_PROGRESS' }, 202);
   assert.deepEqual(await falJobStatus(job()), { ok: true, status: 'IN_PROGRESS' });
 });

@@ -57,7 +57,9 @@ fal's models, their inputs, rates and default prices are kept in one file,
 `fal-catalog.json` in the data folder. It is served at once, also after a
 restart. An hour-old list is refreshed behind the reply, and only new or changed
 models are read again. Prices in it are read with the owner's key, shown only to
-the owner and dropped when the key changes, even while fal cannot be reached. Estimates
+the owner and dropped when the key changes, even while fal cannot be reached. Removing the
+key or turning fal.ai off counts as such a change: reading stops, and starts again with
+the next key. Estimates
 are read first, models on screen before all others, and rates only where fal cannot
 estimate or a run is approved by its rate. A
 price fal could not give is asked for again after five minutes. A model missing from the list is
@@ -513,13 +515,16 @@ A fal option that takes a file or URL (`image_url`, `image_urls`, `mask_url`,
 `mesh_url`, ...) also takes a local path or `file://` URL, at any depth in the
 options. Chat calls name the plain path of an upload, not a `file://` URL. Up
 to 10 MB of files per run travel inside the request; the rest are uploaded to
-fal first. A named file that does not exist is refused before anything is
+fal first, and an upload that has not finished when the job must be submitted is
+stopped. A named file that does not exist is refused before anything is
 submitted. A run returns the model's product first and its other files after
 it: a 3D run returns the GLB before other formats, never a thumbnail in its
 place. A finished run is always a success. A file that cannot be downloaded, is over
 100 MB or cannot be stored is returned by its saved path or by fal's own link, with a
-`note` saying so. fal's links stop working after a while, so download the file soon. Reply data longer than 60,000 characters is cut, with
-`data_truncated` and the whole reply at `data_url`.
+`note` saying so. fal's links stop working after a while, so download the file soon. A reply of text or data alone is
+shown whole, up to about 60,000 characters; beside files only its first 2,000 are shown.
+A reply over 2,000 characters is also kept whole at `data_url` (under `reply`), and the chat links to it
+(**Full reply**) wherever `data_truncated` says that it was cut.
 
 ## Current limits of this backend draft
 
@@ -634,7 +639,8 @@ is never submitted twice.
 - Trouble reaching fal, a missing key or a failed download is retried. If a
   finished file cannot be saved, the job stays `submitted` and `message` gives
   fal's own link to it; after an hour of retries it is `completed` with that link.
-  Only fal's own answer that the job failed makes it `failed`. A reply of text or
+  Only fal's own answer that the job failed makes it `failed`, and only then does the
+  result repeat fal's words; any other trouble is told as an HTTP status and the request ID. A reply of text or
   data alone is a result like any file. A finished job whose reply names the
   expected media but holds no file of it stays `submitted`, with its request ID,
   fal's links and the names of the result's fields. 48 hours after the job was submitted, or after an hour of failed
@@ -644,7 +650,8 @@ is never submitted twice.
   whether the job runs. Look at your requests on fal.ai before trying again.
 - A submitted job counts once toward the daily limit and the chat's API usage.
 - A 3D result has the saved file in `file_path` and `output_url`, preferring GLB,
-  and fal's own links, which expire, in `model_url`, `model_urls` and
+  the finished model before a copy from before its remesh, and fal's own links,
+  which expire, in `model_url`, `model_urls` and
   `thumbnail_url`.
 - A file over 100 MB is saved but not copied into the chat: `note` says so and
   the result points to the saved file.

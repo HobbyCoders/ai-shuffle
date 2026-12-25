@@ -165,6 +165,46 @@ async def test_an_edit_that_would_pass_the_daily_cap_does_not_run(rig, tool, eng
     assert output["status"] == "refused" and output["reason"] == "daily_cap"
 
 
+# ---- A paid edit whose call was cut off ----
+
+@pytest.mark.parametrize("tool", EDITS)
+async def test_a_paid_edit_is_found_though_fal_refuses_its_price_now(rig, monkeypatch, tool):
+    seed_session(SID)
+    rig.held = asyncio.Event()
+    call = asyncio.create_task(rig.call(tool))
+    while not rig.sent:
+        await asyncio.sleep(0)
+    call.cancel()
+    await asyncio.gather(call, return_exceptions=True)
+    rig.held.set()
+    await asyncio.gather(*own_generation_tasks())
+
+    async def refuses(items, key, **kw):
+        return [{"endpoint_id": e, "status": "unavailable", "error": {"type": "invalid_input", "errors": [
+            {"loc": ["body", "style"], "msg": "is required"}]}} for e, _ in items]
+    monkeypatch.setattr(fal_pricing, "estimate", refuses)
+    paid = spent()
+    again = await rig.call(tool)
+    assert again["status"] == "completed" and "Nothing new was submitted" in again["message"], again
+    assert len(rig.sent) == 1 and spent() == paid
+
+
+async def test_an_edit_of_a_changed_file_is_another_request_though_fal_refuses_it(rig, monkeypatch):
+    seed_session(SID)
+    rig.held = asyncio.Event()
+    call = asyncio.create_task(rig.call("editImage"))
+    while not rig.sent:
+        await asyncio.sleep(0)
+    call.cancel()
+    await asyncio.gather(call, return_exceptions=True)
+    rig.held.set()
+    await asyncio.gather(*own_generation_tasks())
+    (rig.cwd / "in.png").write_bytes(b"another picture")
+    monkeypatch.setattr(fal_pricing, "quote", AsyncMock(side_effect=ValueError("fal.ai refuses style.")))
+    again = await rig.call("editImage")
+    assert again["status"] == "refused" and "refuses style" in again["error"] and "job" not in again
+
+
 # ---- The rest of the guard, unchanged from generating ----
 
 @pytest.mark.parametrize("tool", EDITS)

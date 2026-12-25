@@ -8,7 +8,8 @@
  */
 
 import { AsyncLocalStorage } from 'async_hooks';
-import { ApiError, createFalClient, fal } from '@fal-ai/client';
+import { createFalClient, fal } from '@fal-ai/client';
+import { falStatus, handleFalError, isFalVerdict } from './fal-helpers.js';
 
 /** 'text': the reply itself is the result, and nothing in it is downloaded. */
 export type FalOutputType = 'image' | 'video' | '3d' | 'audio' | 'text';
@@ -52,6 +53,7 @@ const SUBMIT_TIMEOUT_MS = 150_000;
 const READ_TIMEOUT_MS = 60_000;
 /** The request never left this machine. */
 const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+const TOO_LATE = 'Preparing this job took too long; nothing was submitted.';
 
 /** Thrown to leave a handler once its job is submitted (or its outcome is unknown). */
 class SubmitEnded extends Error {}
@@ -73,7 +75,7 @@ async function submit(call: SubmitCall, endpoint: string, input: Record<string, 
   const client = createFalClient({
     credentials: process.env.FAL_KEY,
     fetch: async (url: any, init?: any) => {
-      if (!left()) throw new Error('Preparing this job took too long; nothing was submitted.');
+      if (!left()) throw new Error(TOO_LATE);
       let response: Response;
       try {
         response = await fetch(url, init);
@@ -82,7 +84,8 @@ async function submit(call: SubmitCall, endpoint: string, input: Record<string, 
         throw error;
       }
       status = response.status;
-      sent = response.ok || status >= 500;
+      // A 408 gives no verdict either: it may come from a gateway that passed the job on.
+      sent = response.ok || status >= 500 || status === 408;
       if (status >= 500) throw new Error('No confirmation'); // not returned: the client would send it again
       return response;
     },
@@ -98,11 +101,14 @@ async function submit(call: SubmitCall, endpoint: string, input: Record<string, 
       call.unknown = 'fal.ai answered without a request ID';
     }
   } catch (error) {
-    // A 4xx answer, or a request that never left, is a refusal: the handler
-    // reports it as usual. Anything else may be a running, billed job.
-    if (!sent || (error instanceof ApiError && error.status < 500)) throw error;
-    // Our own words: what fal or the network said could invite a second paid run.
-    call.unknown = status ? `fal.ai answered HTTP ${status} without confirming the job` : 'fal.ai did not answer';
+    // fal's refusal: the handler reports it as usual.
+    if (isFalVerdict(falStatus(error))) throw error;
+    if (!sent) {
+      if (status) throw new Error(`fal.ai refused the request for now (HTTP ${status}); nothing was submitted.`);
+      throw new Error(left() ? 'fal.ai could not be reached; nothing was submitted.' : TOO_LATE);
+    }
+    // Anything else may be a running, billed job.
+    call.unknown = handleFalError({ status }, 'submission');
   }
   throw new SubmitEnded('submitted');
 }
@@ -150,8 +156,8 @@ function reader(job: FalJobRef) {
 }
 
 /** A failed read, for the app to retry or settle by status. 0 is no answer. */
-export function readFailure(error: any, message: string): { ok: false; http_status: number; error: string } {
-  return { ok: false, http_status: Number(error?.status) || 0, error: message };
+export function readFailure(error: any, job: FalJobRef): { ok: false; http_status: number; error: string } {
+  return { ok: false, http_status: falStatus(error), error: handleFalError(error, { requestId: job.request_id }) };
 }
 
 export async function jobStatus(job: FalJobRef) {

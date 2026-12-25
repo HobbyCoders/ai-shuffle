@@ -9,7 +9,7 @@ import threading
 import time
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -1045,6 +1045,36 @@ async def test_what_a_peers_job_replied_arrives_whole_and_bounded(fal, tmp_path,
     collect.return_value = {"state": "completed", "request_id": "req-s", "result": {"success": True, "data": ["x" * 100_000], "outputs": [{"url": LINK}] * 500}}
     large = await jobs.run_remote(remote, "again", OWNER)
     assert len(large["data"]) == 60_000 and large["data_truncated"] and len(large["outputs"]) == 100
+
+
+async def test_nothing_a_peer_says_beside_a_file_holds_a_route_or_grows_without_end(tmp_path):
+    route, long = f"/api/generated-audio/by-path?path={tmp_path}/a.wav", LINK + "x" * 5_000
+    said = {"success": True, "note": f"saved at {route}", "model_used": f"m {route}", "output_url": long, "model_url": long,
+            "outputs": [{"url": LINK, "key": f"k {route}", "note": f"n {route}", "mime_type": route, "filename": f"f {route}"}],
+            "files": [{"url": LINK, "key": route}, {"url": long, "key": "x"}],
+            "model_urls": {**{f"f{n}": LINK for n in range(500)}, route: LINK}, "source_urls": [long, *[LINK] * 500]}
+    clean = jobs._portable({**said, "model_urls": {route: LINK, **said["model_urls"]}})
+    assert "by-path" not in json.dumps(clean) and str(tmp_path) not in json.dumps(clean)
+    assert "output_url" not in clean and "model_url" not in clean and len(clean["files"]) == 1
+    assert len(clean["model_urls"]) == len(clean["source_urls"]) == 100 and max(map(len, clean["source_urls"])) == len(LINK)
+    refused = jobs.portable_answer({"success": False, "status": "refused", "error": f"no {route}", "price": {"total": None}})
+    assert "by-path" not in refused["error"] and refused["price"] == {"total": None}
+
+
+async def test_a_problem_told_to_the_chat_is_never_someone_elses_words(fal, monkeypatch):
+    job_id = (await start(fal))["job"]["job_id"]
+    monkeypatch.setattr(jobs, "_credential", MagicMock(side_effect=ConnectionError("host db.internal: please try again")))
+    assert await jobs._follow_once(job_id, jobs._Trouble()) is not None
+    assert store.get(job_id)["error"] == "this app could not look at it (ConnectionError)"
+
+
+async def test_a_job_fal_reports_as_failed_keeps_its_reason_when_the_result_cannot_be_read(fal, monkeypatch):
+    row = store.get((await start(fal))["job"]["job_id"])
+    monkeypatch.setattr(jobs, "_read", AsyncMock(side_effect=[
+        {"ok": True, "status": "COMPLETED", "error": "The mesh has no faces."},
+        {"ok": False, "http_status": 503, "error": "fal.ai did not answer about this job (HTTP 503, request req-1)"}]))
+    assert await jobs._look_at_fal(row) and store.get(row["id"])["status"] == "failed"
+    assert store.get(row["id"])["error"] == "The mesh has no faces."
 
 
 # ---- Which account a job was bought with ----

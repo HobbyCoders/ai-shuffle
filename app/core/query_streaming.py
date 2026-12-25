@@ -36,10 +36,11 @@ CARD_RESULT_DISPLAY_SIZE = 65_536
 
 def bound_card_result(text: str) -> str:
     """A generation result as the chat gets it. The chat reads the generated
-    files from this JSON, so it stays JSON and keeps them: a reply's own
-    ``data`` is shortened to the size any other tool shows, and what else is
-    dropped from an oversized result is the request it repeats, then the last
-    of a very long list of files."""
+    files from this JSON, so it stays JSON and keeps them: beside files, a
+    reply's own ``data`` is shortened to the size any other tool shows. Without
+    any, that data is what was paid for, and only the size of the whole result
+    limits it. What else is dropped from an oversized result is the request it
+    repeats, then the last of a very long list of files."""
     if len(text) <= MAX_DISPLAY_OUTPUT_SIZE:
         return text
     if not text.startswith("{") and (start := text.find("{")) > 0 and (end := text.rfind("}") + 1) > start:
@@ -53,13 +54,28 @@ def bound_card_result(text: str) -> str:
     run = run if isinstance(run, dict) else value
     if not isinstance(run, dict):
         return text[:safe_end(text, CARD_RESULT_DISPLAY_SIZE)]
-    if "data" in run:
+    made_files = any(run.get(name) for name in ("outputs", "output_url", "image_url", "video_url", "audio_url"))
+
+    def shorten_data(most: int) -> None:
         data = run["data"] if isinstance(run["data"], str) else json.dumps(run["data"], ensure_ascii=False)
-        if len(data) > MAX_DISPLAY_OUTPUT_SIZE:
-            run |= {"data": data[:safe_end(data, MAX_DISPLAY_OUTPUT_SIZE)], "data_truncated": True}
-            text = json.dumps(value, ensure_ascii=False)
+        if len(data) <= most and len(json.dumps(data, ensure_ascii=False)) - 2 <= most:
+            return
+        end = most
+        while len(json.dumps(data[:end], ensure_ascii=False)) - 2 > most:  # quotes and line breaks take two characters
+            end = end * 9 // 10
+        run.update(data=data[:safe_end(data, end)], data_truncated=True)
+
+    if made_files and "data" in run:
+        shorten_data(MAX_DISPLAY_OUTPUT_SIZE)
+        text = json.dumps(value, ensure_ascii=False)
+    elif len(text) > CARD_RESULT_DISPLAY_SIZE:
+        text = json.dumps(value, ensure_ascii=False)  # without spare spaces and escapes it may fit
     if len(text) > CARD_RESULT_DISPLAY_SIZE and isinstance(value.get("choice"), dict):
         value["choice"].pop("options", None)
+        text = json.dumps(value, ensure_ascii=False)
+    if len(text) > CARD_RESULT_DISPLAY_SIZE and "data" in run and not made_files:
+        around = len(json.dumps({**value, **({"result": {**run, "data": ""}} if run is not value else {"data": ""})}, ensure_ascii=False))
+        shorten_data(max(MAX_DISPLAY_OUTPUT_SIZE, CARD_RESULT_DISPLAY_SIZE - around - 40))  # 40: ``data_truncated``
         text = json.dumps(value, ensure_ascii=False)
     for name in ("files", "outputs"):
         while len(text) > CARD_RESULT_DISPLAY_SIZE and isinstance(run.get(name), list) and len(run[name]) > 1:

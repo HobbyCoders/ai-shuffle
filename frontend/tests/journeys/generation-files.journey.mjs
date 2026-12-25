@@ -8,7 +8,8 @@
 //                       the pick is approved once and its files show, also after a reload
 //   estimated-images    the approval asks for fal's estimate of the run, not the
 //                       model's lower base rate, and all four images show
-//   text                a model without a prompt answers with text
+//   text                a model without a prompt answers with a long text, shown to its
+//                       end, also after a reload; one too long for the row has a link
 
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,6 +18,8 @@ import { PROJECT, expect, openNewChat, pickAccess, typeAndSend, waitTurnSettled 
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const PROMPT_READ_MS = 500; // the spending prompt ignores a press in its first 300 ms
+
+const CAPTION_START = 'A small red robot stands on a wooden '.length;
 
 const submissions = (status) =>
 	readFileSync(status.fake_fal.log, 'utf8').split('\n').filter((line) => line.includes('"event": "submit"')).length;
@@ -84,7 +87,7 @@ const pickApproveFiles = {
 		const labels = async () => (await files.allInnerTexts()).map((label) => label.replace(/\s+/g, ' ').trim());
 		await files.first().waitFor({ timeout: 10_000 });
 		const live = await labels();
-		expect(live.join() === 'Model GLB,Model OBJ,Model FBX,Model USDZ', `each file has its own name, the model first (${live})`);
+		expect(live.join() === 'Model GLB,Model OBJ,Model FBX,Model USDZ,Model pre remeshed GLB', `each file has its own name, the finished model first (${live})`);
 		const opened = await page.evaluate(async (href) => {
 			const response = await fetch(href);
 			return `${response.status} ${new TextDecoder().decode((await response.arrayBuffer()).slice(0, 4))}`;
@@ -124,14 +127,42 @@ const text = {
 	setup,
 	async act({ page, mark, status, variant }) {
 		const before = submissions(status);
+		const ask = async (length) => {
+			await fetch(`${status.fake_fal.url}/_fake/jobs`, { method: 'POST', body: JSON.stringify({ seconds: 1, text: length, times: 1 }) });
+			await typeAndSend(page, `describe the picture ${fakeAiTag(variant, 'generation-files')}`);
+			await waitTurnSettled(page, { text: 'The run has ended.' });
+		};
+		/** The reply as the opened tool row shows it, and the links beside it. */
+		const shown = async () => {
+			const row = transcript(page).getByText('runFalModel').last();
+			if (!(await row.isVisible())) await transcript(page).getByText(/^Worked for/).last().click();
+			await row.click();
+			const text = transcript(page).getByText('A small red robot stands on a wooden table.').last();
+			await text.waitFor({ timeout: 10_000 });
+			return { length: /table\.+/.exec(await text.innerText())[0].length + CAPTION_START, link: transcript(page).getByRole('link', { name: 'Full reply' }) };
+		};
 		await mark('ask what a picture shows');
-		await typeAndSend(page, `describe the picture ${fakeAiTag(variant, 'generation-files')}`);
-		await waitTurnSettled(page, { text: 'The run has ended.' });
+		await ask(4_000);
 		await mark('open the tool call');
-		await transcript(page).getByText(/^Worked for/).first().click();
-		await transcript(page).getByText('runFalModel').first().click();
-		await transcript(page).getByText('A small red robot stands on a wooden table.').first().waitFor({ timeout: 10_000 });
-		expect(submissions(status) === before + 1, 'fal.ai was asked once');
+		const live = await shown();
+		expect(live.length === 4_000, `the whole reply shows (${live.length} characters)`);
+		expect((await live.link.count()) === 0, 'a whole reply needs no link');
+
+		await mark('reload');
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+		await mark('page reloaded');
+		await waitTurnSettled(page, { text: 'The run has ended.' });
+		expect((await shown()).length === 4_000, 'the whole reply shows after a reload');
+
+		await mark('ask for a very long text');
+		await ask(90_000);
+		await mark('open the second tool call');
+		const cut = await shown();
+		expect(cut.length > 50_000 && cut.length < 65_536, `the row is filled (${cut.length} characters)`);
+		const whole = await page.evaluate(async (href) => (await (await fetch(href)).json()).reply.results.length, await cut.link.last().getAttribute('href'));
+		expect(whole === 90_000, `its link has the whole reply (${whole} characters)`);
+		expect(submissions(status) === before + 2, 'fal.ai was asked once for each');
 	}
 };
 

@@ -166,6 +166,35 @@ def test_a_paid_run_shows_its_files_however_much_else_it_returned(text, files):
     assert len(shown) < 6_000  # nothing else bloats the stream
 
 
+def _text_reply(data, tool, options=None):
+    """A finished text model's answer, as the call that ran it and as getGeneration show it."""
+    url = "/api/v1/artifacts/" + "a" * 64 + "?session_id=" + "s" * 36
+    return json.dumps({"status": "completed", "success": True, "choice": {"model": "fal-ai/whisper", "options": options or {}},
+                       "result": {"success": True, "data": data, "data_url": url}, **({"job": {"job_id": "j"}} if tool == "getGeneration" else {})},
+                      indent=2)
+
+
+@pytest.mark.parametrize("tool", ["runFalModel", "getGeneration"])
+@pytest.mark.parametrize("data,options", [
+    ({"text": "word " * 800}, None), ({"text": "word " * 11_000}, None), ({"text": "字" * 20_000}, None),
+    ({"text": "word " * 11_000}, {"text": "x" * 50_000}),
+], ids=["4,000 characters", "55,000 characters", "another script", "a long request"])
+def test_a_reply_of_text_alone_is_shown_whole(tool, data, options):
+    shown = truncate_large_payload(_text_reply(data, tool, options), tool_name=f"mcp__ai-tools__{tool}")
+    result = json.loads(shown)["result"]
+    assert result["data"] == data and "data_truncated" not in result and len(shown) <= CARD_RESULT_DISPLAY_SIZE
+
+
+@pytest.mark.parametrize("data", ["word " * 12_000, "a \"b\"\n" * 9_000])
+def test_a_text_too_long_for_the_row_fills_it_and_links_to_the_rest(data):
+    text = _text_reply(data, "getGeneration", {"text": "x" * 9_000})
+    text = text.replace('"data_url"', '"files": [{"key": "srt", "url": "https://v3.fal.media/' + "f" * 6_000 + '"}], "data_url"')
+    shown = truncate_large_payload(text, tool_name="getGeneration")
+    result = json.loads(shown)["result"]
+    assert result["data_truncated"] and result["data_url"].startswith("/api/v1/artifacts/") and result["files"]
+    assert data.startswith(result["data"]) and 50_000 < len(shown) <= CARD_RESULT_DISPLAY_SIZE
+
+
 def test_a_paid_run_inside_the_untrusted_fence_keeps_its_files_too():
     from fluid.tools.hardening import fence_untrusted
 

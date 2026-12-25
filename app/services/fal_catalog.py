@@ -466,7 +466,6 @@ class FalCatalogService:
         self._refreshing = True
         # A fetch that fails keeps the catalog, and is not repeated at once.
         self._retry_at = time.monotonic() + RETRY_SECONDS
-        scope = self._scope
         try:
             models, complete = await asyncio.wait_for(
                 self._fetch_all_models(api_key), REFRESH_FETCH_TIMEOUT_SECONDS
@@ -475,13 +474,12 @@ class FalCatalogService:
                 logger.warning("fal.ai catalog API returned no models, keeping existing cache")
                 return len(self._cache), "fal.ai returned no models"
             self._take_listing(models, complete)
-            if self._scope == scope:  # else the owner's key changed meanwhile
-                self._use_key(api_key)
             if complete:
                 self._last_refresh, self._retry_at = time.time(), 0
             await self._save()
             logger.info(f"Refreshed fal.ai catalog: {len(self._cache)} models ({self.last_changes})")
-            self._fill(api_key)
+            # The owner's key as it is now: it may have been changed or turned off meanwhile.
+            await self.key_changed()
             return len(self._cache), None if complete else "fal.ai's list was incomplete; no model was removed"
         except Exception as e:
             logger.error(f"Failed to refresh fal.ai catalog: {e}")
@@ -521,10 +519,9 @@ class FalCatalogService:
         cursor: Optional[str] = None
         seen_cursors: set[str] = set()
 
-        headers = {}
-        if api_key:
-            headers["Authorization"] = f"Key {api_key}"
+        from app.core import fal_credential
 
+        headers = {"Authorization": f"Key {api_key}"} if api_key else {}
         async with httpx.AsyncClient(timeout=30.0) as client:
             while True:
                 params: dict = {
@@ -566,6 +563,8 @@ class FalCatalogService:
                     logger.warning("fal.ai's model list did not end properly; keeping models it did not name")
                     return all_models, False
                 seen_cursors.add(cursor)
+                if headers and await run_sync(fal_credential.api_key) != api_key:
+                    headers = {}  # turned off or changed meanwhile; the list needs no key
 
     # =========================================================================
     # Details and prices
@@ -626,11 +625,23 @@ class FalCatalogService:
         """Whether the stored rates and prices were read with this key."""
         return bool(api_key) and self._scope == fal_pricing.FalRates._scope(api_key)
 
+    async def key_changed(self) -> None:
+        """Go on with the owner's key as it is now. Settings calls this when it
+        saves, removes or turns off the key; the background asks for itself."""
+        from app.core import fal_credential
+
+        key = await run_sync(fal_credential.api_key)
+        self._use_key(key)
+        self._fill(key)
+
     def _use_key(self, api_key: Optional[str]) -> None:
-        """Drop what was read with another key once the owner's key changed."""
-        if not api_key or self.knows(api_key):
+        """Drop what was read with another key once the owner's key changed. No
+        key, or fal.ai turned off, is such a change too: nothing more is sent
+        with the old one, and nothing is read before there is a key again."""
+        scope = fal_pricing.FalRates._scope(api_key) if api_key else None
+        if scope == self._scope:
             return
-        self._scope = fal_pricing.FalRates._scope(api_key)
+        self._scope = scope
         if self._fill_task:  # what it reads is no longer shown; the new key starts at once
             self._fill_task.cancel()
             self._fill_task, self._retry_at = None, 0
@@ -731,7 +742,7 @@ class FalCatalogService:
                 for start in range(0, len(new), most):
                     # Looked up each time: a refresh can replace the rows meanwhile.
                     rows = [m for e in new[start:start + most] if (m := self.get(e)) and need(m)]
-                    if rows:
+                    if rows and self.knows(api_key):
                         await read(rows, api_key)
         except FalRequestFailed as e:
             logger.info(f"fal.ai prices for a list are not in yet: {e}")
@@ -776,6 +787,8 @@ class FalCatalogService:
         self._fill_task = asyncio.ensure_future(self._fill_all(api_key))
 
     async def _fill_all(self, api_key: str) -> None:
+        from app.core import fal_credential
+
         steps = ((self._needs_details, self._read_details, DETAIL_BATCH, DETAIL_PAUSE),
                  (self._needs_price, self._read_prices, fal_pricing.ESTIMATE_BATCH, ESTIMATE_PAUSE),
                  (self._needs_rate, self._read_rates, fal_pricing.BATCH, RATE_PAUSE),
@@ -792,6 +805,8 @@ class FalCatalogService:
 
         try:
             while self.knows(api_key):
+                if await run_sync(fal_credential.api_key) != api_key:  # changed where Settings did not see it
+                    return await self.key_changed()
                 # Models on screen get their price first. Usual costs come last:
                 # fal answers only a few of those a minute.
                 todo = [(step, waiting) for step in steps if (waiting := left(step))]
@@ -874,7 +889,7 @@ class FalCatalogService:
                                                        SAMPLE_PROMPT)
             asks[model.endpoint_id] = (model, schema, body, sampled, [], [])
         for final in (False, True):
-            if not asks:
+            if not asks or not self.knows(api_key):
                 break
             items = await fal_pricing.estimate([(e, ask[2]) for e, ask in asks.items()], api_key)
             again = {}

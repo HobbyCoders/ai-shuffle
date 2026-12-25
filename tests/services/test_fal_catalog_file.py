@@ -300,13 +300,81 @@ async def test_a_new_key_stops_reading_with_the_old_one_and_starts_at_once(fal, 
     assert catalog.get(VIDEO).price["total"] == "0.42" and catalog.get(IMAGE).price["total"] == "0.05"
 
 
+@pytest.mark.parametrize("asked", [True, False], ids=["the catalog is read", "nobody asks"])
+async def test_without_a_key_reading_stops_until_there_is_one_again(fal, catalog, monkeypatch, asked):
+    from app.core import fal_credential
+
+    async def until(done):
+        while not done():
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(fal_catalog, "DETAIL_BATCH", 1)
+    fal.hold["details"] = asyncio.Event()
+    await catalog.ensure()
+    await asyncio.wait_for(until(lambda: fal.asked("details")), 5)
+    reading = catalog._fill_task
+    # Turned off, or its key removed, while the first of several batches is out.
+    monkeypatch.setattr(fal_credential, "api_key", lambda *a: None)
+    if asked:
+        await catalog.ensure()
+    fal.hold.pop("details").set()
+    await asyncio.wait([reading], timeout=5)
+    assert len(fal.asked("details")) == 1 and {step for step, _ in fal.calls} == {"listing", "details"}
+    assert not catalog.knows(KEY) and catalog.model_count == 3
+    await catalog.ensure()
+    assert catalog._fill_task is None or catalog._fill_task.done()
+    # On again: reading goes on where it stopped.
+    monkeypatch.setattr(fal_credential, "api_key", lambda *a: KEY)
+    await catalog.key_changed()
+    await settle(catalog)
+    assert catalog.get(VIDEO).price["total"] == "0.84" and catalog.get(IMAGE).price["total"] == "0.05"
+
+
+async def test_a_refresh_that_ends_after_fal_was_turned_off_reads_nothing_more(fal, catalog, monkeypatch):
+    from app.core import fal_credential
+
+    await built(catalog)
+    fal.models[IMAGE][1] = "2026-12-24"
+    catalog._last_refresh = 0
+    fal.hold["listing"] = asyncio.Event()
+    await catalog.ensure()
+    while fal.asked("listing") is None or [step for step, _ in fal.calls].count("listing") < 2:
+        await asyncio.sleep(0)
+    monkeypatch.setattr(fal_credential, "api_key", lambda *a: None)
+    await catalog.key_changed()
+    assert [catalog.get(e).price for e in (VIDEO, IMAGE)] == [None, None], "account prices go with the key"
+    fal.calls.clear()
+    fal.hold.pop("listing").set()
+    await settle(catalog)
+    assert fal.calls == [] and catalog.get(IMAGE).updated_at == "2026-12-24"
+    assert not catalog.knows(KEY) and restart(catalog) == 3 and catalog.get(VIDEO).price is None
+
+
+async def test_the_rest_of_a_listing_is_read_without_a_key_that_was_turned_off(fal, catalog, monkeypatch):
+    from app.core import fal_credential
+
+    keys, answer = [], Fal.__call__
+
+    async def listing(server, request):
+        keys.append(request.headers.get("Authorization"))
+        monkeypatch.setattr(fal_credential, "api_key", lambda *a: None)
+        fal.listing = {} if request.url.params.get("cursor") else {"has_more": True, "next_cursor": "2"}
+        return await answer(server, request)
+    monkeypatch.setattr(Fal, "__call__", listing)
+    await built(catalog)
+    assert keys == [f"Key {KEY}", None] and catalog.model_count == 3
+
+
 async def test_estimates_come_before_rates_and_the_models_on_screen_before_the_rest(fal, catalog, monkeypatch):
+    from app.core import fal_credential
+
     text = {"prompt": {"type": "string"}}
     for i in range(30):
         name = f"vendor/m{i:02}"
         fal.models[name] = ["text-to-image", "2026-12-01", openapi(name, text)]
         (fal.estimates if i % 2 else fal.rates)[name] = "0.5" if i % 2 else ("0.05", "images")
     await built(catalog)
+    monkeypatch.setattr(fal_credential, "api_key", lambda *a: "other-key")
     catalog._use_key("other-key")
     fal.calls.clear()
     monkeypatch.setattr(fal_catalog, "RATE_PAUSE", 60)
@@ -402,6 +470,29 @@ async def test_a_model_fal_estimated_once_never_gets_its_base_rate_back(fal, cat
     await settle(catalog)
     [row] = (await sources.fal_page("video"))[0]
     assert row.price["total"] != "0.06"
+
+
+@pytest.mark.parametrize("held,known", [("estimate", None), ("rates", None), ("rates", False)])
+async def test_support_learned_while_a_run_is_priced_rules_out_its_base_rate(fal, catalog, held, known):
+    from app.core.generation_resolver import RunContext
+    from app.services.generation_sources import Sources
+
+    del fal.estimates[VIDEO]  # to this run fal answers not_supported
+    fal.rates[VIDEO] = ("0.06", "videos")
+    await built(catalog)
+    if known is None:
+        catalog.get(VIDEO).no_estimate_at = 0
+    assert catalog.supports_estimate(VIDEO) is known
+    sources = Sources(None, RunContext(session_id="s", unattended=False, owner=True), local_only=True)
+    fal.calls.clear()
+    fal.hold[held] = asyncio.Event()
+    pricing = asyncio.create_task(sources.fal_price(VIDEO, {}, prompt="a fox", fresh=True))
+    while not fal.asked(held):
+        await asyncio.sleep(0)
+    catalog.learn(VIDEO, catalog.get(VIDEO).updated_at, True)  # the catalog's own estimate came back: $0.84
+    fal.hold.pop(held).set()
+    price = await pricing
+    assert price["total"] is None and price["status"] == "unknown", "a run at $0.06 would need no approval"
 
 
 async def test_support_is_kept_from_any_key_and_from_an_answer_that_came_too_late(fal, catalog):

@@ -10,7 +10,9 @@ import {
 	clampRevealToMediaBoundary,
 	toolResultMedia,
 	filenameFromMediaUrl,
-	mediaHtml
+	mediaHtml,
+	mediaFileLabel,
+	toolResultMediaLabel
 } from './media';
 import { chatFileUrl } from './chat-files';
 import { renderChatMarkdown } from './chat-markdown';
@@ -204,6 +206,17 @@ describe('toolResultMedia', () => {
 
 		const model = toolResultMedia(unified({ success: true, output_url: art('m'), outputs: [{ url: art('m') }] }));
 		expect(model).toEqual([{ kind: 'file', src: art('m'), filename: undefined }]);
+	});
+
+	it('links to the whole of a reply the row shows only the start of', () => {
+		const reply = { kind: 'file', src: art('r'), filename: 'reply.json', label: 'Full reply', extra: true };
+		const cut = { success: true, data: 'word word', data_url: art('r'), data_truncated: true };
+		expect(toolResultMedia(unified(cut))).toEqual([reply]);
+		expect(toolResultMediaLabel(toolResultMedia(unified(cut)))).toBe('');
+		expect(mediaFileLabel(toolResultMedia(unified(cut))[0])).toBe('Full reply (JSON)');
+		expect(toolResultMedia(unified({ ...cut, audio_url: art('t') })).map((i) => i.src)).toEqual([art('t'), art('r')]);
+		expect(toolResultMedia(unified({ ...cut, data_truncated: undefined }))).toEqual([]);
+		expect(toolResultMedia(unified({ ...cut, data_url: 'javascript:alert(1)' }))).toEqual([]);
 	});
 
 	it('shows nothing for a call that made nothing', () => {

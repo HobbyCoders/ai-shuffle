@@ -448,7 +448,7 @@ export function mediaFileLabel(item: ToolResultMediaItem): string {
  * `image_url` / `video_url` / `audio_url`, inline `image_base64` /
  * `audio_base64`, an `images` list (native and old multi-image results), fal
  * `outputs` lists, and file-only results (`file_url`, `model_url`, a 3D
- * `output_url`), then the links to its other `files`. Returns [] for errors, non-JSON and non-success outcomes.
+ * `output_url`), then the links to its other `files` and to a reply too long to show. Returns [] for errors, non-JSON and non-success outcomes.
  */
 export function toolResultMedia(content: string | undefined): ToolResultMediaItem[] {
 	if (!content) return [];
@@ -512,6 +512,11 @@ export function toolResultMedia(content: string | undefined): ToolResultMediaIte
 			seen.set(src, { kind: 'file', src });
 			items.push({ kind: 'file', src, label: keyLabel(file.key), note: FAL_FILE_NOTE, extra: true });
 		}
+	}
+	const reply = text(payload.data_url);
+	// The row shows only the start of a long reply (bound_card_result).
+	if (payload.data_truncated === true && reply && SAFE_SOURCE.test(reply)) {
+		items.push({ kind: 'file', src: reply, filename: 'reply.json', label: 'Full reply', extra: true });
 	}
 	return items;
 }

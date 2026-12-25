@@ -506,7 +506,8 @@ async def _follow_once(job_id: str, trouble: _Trouble) -> Optional[float]:
         if row.get("error"):
             await run_sync(store.update, job_id, only_from=("running",), error=None)
     except Exception as exc:  # noqa: BLE001 - paid for: only fal's own verdict ends it
-        problem = str(exc) or type(exc).__name__
+        # Told to the chat, so only our own words: never those of a database or a connection.
+        problem = str(exc) if isinstance(exc, _Retry) else f"this app could not look at it ({type(exc).__name__})"
         limit = getattr(exc, "limit", None)
         trouble.failures += 1
         if trouble.failures == 1:
@@ -584,8 +585,9 @@ async def _look_at_fal(row: dict) -> bool:
     answer = await _read("falJobResult", {**job, "target": row["target"]}, 720)
     if not answer["ok"]:
         code = answer["http_status"]
-        if status.get("error") or 400 <= code < 500 and code not in _NOT_ABOUT_THE_JOB:
-            await _settle(row["id"], "failed", error=answer["error"])
+        verdict = 400 <= code < 500 and code not in _NOT_ABOUT_THE_JOB
+        if verdict or status.get("error"):  # what fal says of the job, not that this read failed too
+            await _settle(row["id"], "failed", error=answer["error"] if verdict else status["error"])
             return True
         raise _Retry(answer["error"], RESULT_GIVE_UP_SECONDS)
     output = answer["output"]
@@ -744,14 +746,17 @@ async def _deliver_once(job_id: str) -> None:
 _LINK = re.compile(r"https://\S+|/api/v1/artifacts/\w+(/video\.mp4)?(\?[\w=&%.-]*)?")
 
 
-def _text(value) -> Optional[str]:
-    return value[:2000] if isinstance(value, str) and value else None
-
-
 #: More files than any reply here has kept; the rest of a longer list is dropped.
 _MOST_FILES = 100
+#: Longer than any signed link; a cut one would not work, so a longer one is dropped.
+_LINK_CHARS = 4000
 #: This app's own routes to a file by its path, which means another file on another worker.
 _BY_PATH = re.compile(r"/api/[\w-]+/by-path\b[^\s\"'<>]*")
+
+
+def _text(value) -> Optional[str]:
+    """Free text of another worker, for this chat."""
+    return _BY_PATH.sub("[a file on another worker]", value[:2000]) if isinstance(value, str) and value else None
 
 
 def _portable_data(data) -> dict:
@@ -773,7 +778,7 @@ def _portable(result) -> Optional[dict]:
     fal's links and chat artifacts. Never a path: what arrives here is another
     worker's word."""
     def link(value):
-        return value if isinstance(value, str) and _LINK.fullmatch(value) else None
+        return value if isinstance(value, str) and len(value) <= _LINK_CHARS and _LINK.fullmatch(value) else None
 
     def file(item):
         told = {name: text for name in ("filename", "mime_type", "key", "note") if (text := _text(item.get(name)))}
@@ -798,9 +803,10 @@ def _portable(result) -> Optional[dict]:
         if result.get("data_truncated") is True:
             clean["data_truncated"] = True
     if isinstance(result.get("model_urls"), dict):
-        clean["model_urls"] = {str(name): url for name, url in result["model_urls"].items() if link(url)}
+        named = [(_text(str(name)[:100]), url) for name, url in result["model_urls"].items() if name and link(url)]
+        clean["model_urls"] = dict(named[:_MOST_FILES])
     if isinstance(result.get("source_urls"), list):
-        clean["source_urls"] = [url for url in result["source_urls"] if link(url)]
+        clean["source_urls"] = [url for url in result["source_urls"] if link(url)][:_MOST_FILES]
     if model := _text(result.get("model_used")):
         clean["model_used"] = model
     return {**({"success": True} if result.get("success") is True else {}), **clean} or None
@@ -808,7 +814,10 @@ def _portable(result) -> Optional[dict]:
 
 def portable_answer(answer):
     """A finished result as another worker answered it at once: data, like a collected one."""
-    return _portable(answer) if isinstance(answer, dict) and answer.get("success") else answer
+    if not isinstance(answer, dict):
+        return answer
+    return _portable(answer) if answer.get("success") else {**answer, **{
+        name: _text(answer[name]) for name in ("error", "message", "note") if isinstance(answer.get(name), str)}}
 
 
 async def collected(job_id: str, session_id: Optional[str], from_device: str) -> dict:
