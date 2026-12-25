@@ -1,0 +1,12 @@
+/* The same springs for CSS transitions (lib/motion/spring.ts). */
+:root {
+	--spring-quick: cubic-bezier(0.2, 0.9, 0.25, 1);
+	--spring-move: cubic-bezier(0.22, 1.04, 0.3, 1);
+	--dur-quick: 200ms;
+	--dur-move: 380ms;
+}
+html[data-reveal]::view-transition-old(root),
+html[data-reveal]::view-transition-new(root) {
+	animation: none;
+	mix-blend-mode: normal;
+}
