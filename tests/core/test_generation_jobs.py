@@ -1329,6 +1329,74 @@ async def test_the_same_request_made_again_takes_the_unsent_job_or_is_a_new_one(
 
 
 @pytest.mark.parametrize("engine", ["native", "Claude Code"])
+@pytest.mark.parametrize("cut", ["pricing", "looking up", "answering", "none", "one of two"])
+async def test_a_repeat_that_is_cut_too_leaves_the_job_unwanted(fal, monkeypatch, node, bridge, end_call, engine, cut):
+    """Every call is cut before Node starts, so nothing is bought; a repeat that lives still gets its one job."""
+    shop = Shop(fal, monkeypatch, "fal", None)
+    shop.backend.node = node
+    end = await end_call(engine, shop.ask)
+    await until(lambda: node._process)
+    await end()
+    job_id, answers = store.for_session(SID)[0]["id"], []
+    assert jobs._unwanted == {job_id}
+
+    reached, go = asyncio.Event(), asyncio.Event()
+    where = {"pricing": (shop.backend, "prepare"), "looking up": (jobs, "fetch")}.get(cut, (jobs, "_show"))
+    real = getattr(*where)
+
+    async def held(*args):
+        if not reached.is_set():
+            reached.set()
+            await go.wait()
+        return await real(*args)
+
+    async def repeat():
+        answers.append(await shop.ask())
+
+    monkeypatch.setattr(*where, held)
+    end = await end_call(engine, repeat)
+    await reached.wait()
+    if cut == "one of two":
+        answers.append(await shop.ask())
+    if cut != "none":
+        await end()
+    go.set()
+    await until(lambda: answers or cut != "none")
+    if engine == "Claude Code":
+        await until(lambda: len(bridge.ended) == 2)
+    assert jobs._unwanted == (set() if answers else {job_id})
+    node.now("ready", "answer")
+    if answers:
+        assert [answer["job"]["job_id"] for answer in answers] == [job_id]
+        await until(wakes)
+        assert (len(node.sent()), len(store.for_session(SID))) == (1, 1)
+    else:
+        await until(lambda: not jobs._submitting)
+        assert (node.sent(), store.for_session(SID), wakes()) == ([], [], [])
+    await asyncio.gather(*(task for task in jobs._tasks if "submit" in task.get_name()), return_exceptions=True)
+    assert jobs._unwanted == set()
+
+
+@pytest.mark.parametrize("moment", ["found", "shown"])
+async def test_a_repeat_whose_job_is_dropped_meanwhile_is_a_new_request(fal, monkeypatch, node, moment):
+    calling = asyncio.create_task(start(node, wait=5))
+    await until(lambda: node._process)
+    calling.cancel()
+    await asyncio.wait([calling], timeout=5)
+    real = jobs._show
+
+    async def show(job_id):
+        row = await real(job_id) if moment == "shown" else None
+        node.now("ready")
+        await until(lambda: not jobs._submitting and not jobs._unwanted)
+        return row or await real(job_id)
+
+    monkeypatch.setattr(jobs, "_show", show)
+    assert await jobs.cut_off(PICK, "a robot", OWNER) is None
+    assert (node.sent(), store.for_session(SID)) == ([], [])
+
+
+@pytest.mark.parametrize("engine", ["native", "Claude Code"])
 @pytest.mark.parametrize("lane", ["fal on another worker", "xai on another worker"])
 @pytest.mark.parametrize("cut", ["signing in", "next address", "sent", None])
 async def test_a_call_cut_on_the_way_to_another_worker_buys_nothing(fal, monkeypatch, end_call, bridge, engine, lane, cut):

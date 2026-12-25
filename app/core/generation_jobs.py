@@ -229,16 +229,17 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
         return None
     asked, account = _asked(candidate, prompt), await run_sync(_account_worker, candidate.worker)
     for row in await run_sync(store.untold, context.session_id, asked, context.api_user_id):
-        if row["id"] in _unwanted - _submitting:
-            continue  # never sent, and being deleted
         if (row["id"] not in _buying
                 and await run_sync(_account_worker, (row["spec"].get("choice") or {}).get("worker")) == account):
-            _unwanted.discard(row["id"])  # a request that has not left yet may leave after all
             # Asked for again now, by this turn: if that is run again too, the job is still its own (turn_runs_again).
             await run_sync(store.update, row["id"], created_at=time.time())
             answer = await fetch(context, row["id"])
-            if answer["status"] == "refused":
-                continue  # deleted since it was read: it is no answer to this request, and must not refuse it
+            if answer["status"] == "refused" or row["id"] not in _submitting and (
+                    row["id"] in _unwanted or await run_sync(store.get, row["id"]) is None):
+                continue  # never sent, or deleted since it was read: it is no answer to this request, and must not refuse it
+            if row["id"] in _unwanted:  # not before the answer is here: a repeat that is cut too leaves the mark
+                ensure_wanted()
+                _unwanted.discard(row["id"])
             answer["message"] = " ".join(filter(None, (
                 "Nothing new was submitted: this chat already made this exact request, but that call was cut off before it "
                 "could answer. This is its job.", answer.get("message"),
