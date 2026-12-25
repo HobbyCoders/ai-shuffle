@@ -138,6 +138,8 @@ for (const s of scenarios) {
 	await tap(page.getByRole('button', { name: 'Reconnect' }));
 	await page.waitForFunction(() => window.__dock.reconnect === 1);
 	check(true, 'Reconnect responds at its drawn position');
+	// Reconnect removed the card above Stop. The moved target is guarded.
+	await page.waitForTimeout(650);
 	await tap(page.getByRole('button', { name: 'Stop computer use' }));
 	await page.waitForSelector('[aria-label="Computer use stopped"]');
 	check(true, 'Stop computer use responds at its drawn position');
@@ -181,6 +183,156 @@ for (const s of scenarios) {
 	passed++;
 	await context.close();
 	console.log('ok  reduced motion');
+}
+
+// Exercise actual hit targets and routing, including a late local or peer reply.
+async function paired(width, peer, host, { localFirst = false, offline = false } = {}) {
+	const page = await browser.newPage({ viewport: { width, height: 915 }, reducedMotion: 'reduce' });
+	page.setDefaultTimeout(3500);
+	page.setDefaultNavigationTimeout(30000);
+	const commands = [];
+	const common = { available: true, enabled: true, app: 'Very long application '.repeat(6), can_authorize: true };
+	const chat = { ...common, active: true, remote: true, mode: 'working' };
+	const local = { ...common, active: localFirst, host_session_id: 'other', mode: 'paused' };
+	let release;
+	const waiting = new Promise(resolve => release = resolve);
+	await page.route(url => url.pathname === '/api/v1/computer-use/status', async route => {
+		const scoped = new URL(route.request().url()).searchParams.has('session_id');
+		if (scoped && offline) await waiting;
+		else if (scoped && localFirst) await page.waitForTimeout(80);
+		await route.fulfill({ json: scoped ? chat : local });
+	});
+	await page.route('**/api/v1/computer-use/control', route => {
+		const body = route.request().postDataJSON();
+		commands.push([body.session_id, body.command]);
+		Object.assign(chat, { active: false, stop_reason: 'user' });
+		return route.fulfill({ json: { ok: true } });
+	});
+	await page.route('**/api/v1/computer-use/stop', route => {
+		commands.push(['local', 'stop']);
+		Object.assign(local, { active: false, stop_reason: 'user' });
+		return route.fulfill({ json: { stopped: 1 } });
+	});
+	await page.goto(`${base}?sidebar=0&computer=1&${new URLSearchParams({worker:peer,host})}`);
+	const refresh = () => page.evaluate(() => window.__dock.refresh());
+	const peerStop = page.getByRole('button', { name: `Stop on ${peer}`, exact: true });
+	const hostStop = page.getByLabel('Computer use on this host').getByRole('button');
+	return { page, refresh, commands, chat, local, peerStop, hostStop, release };
+}
+
+const prefix = 'Shared desktop display name '.repeat(5);
+for (const width of [206, 412, 860, 1440]) {
+	for (const [peer, host] of [['Dev worker', 'Office'], [prefix + 'A', prefix + 'B'], ['X'.repeat(120)+'1', 'X'.repeat(120)+'2']]) {
+		const { page, refresh, local, peerStop, hostStop } = await paired(width, peer, host);
+		for (const panel of [false, true]) {
+			if (panel) await page.getByText('Show desktop').click();
+			await peerStop.waitFor();
+			const first = await peerStop.boundingBox();
+			local.active = true;
+			await refresh();
+			await hostStop.waitFor();
+			assert.deepEqual(await peerStop.boundingBox(), first);
+			assert.equal(await hostStop.getAttribute('aria-label'), `Stop on ${host}`);
+			const headings = page.locator('.worker-heading');
+			const names = await headings.allInnerTexts();
+			assert.equal(names.length, 2);
+			assert.notEqual(names[0], names[1]);
+			assert.deepEqual(await headings.evaluateAll(items => items.map(x => x.title)), [peer,host]);
+			assert.ok(names[0].endsWith(peer.slice(-1)) && names[1].endsWith(host.slice(-1)));
+			assert.equal((await peerStop.innerText()).trim(), 'Stop');
+			assert.equal((await hostStop.innerText()).trim(), 'Stop');
+			const modes = page.locator('.cu-mode, .mode');
+			assert.equal(await modes.count(), 2);
+			assert.ok(await modes.evaluateAll(items => items.every(el => el.scrollHeight <= el.clientHeight &&
+				el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight)));
+			assert.match(await modes.first().innerText(), /^Working/);
+			assert.match(await modes.last().innerText(), /paused/);
+			local.active = false;
+			await refresh();
+			await hostStop.waitFor({state:'detached'});
+			assert.deepEqual(await peerStop.boundingBox(), first);
+			await page.getByLabel('Dismiss computer use status').click();
+		}
+		await page.close();
+	}
+	console.log(`ok  worker headings and modes at ${width}px`);
+}
+
+// A local Stop cannot wait on a dead peer. After the bounded initial wait
+// the local card owns its spot even when the delayed reply finally arrives.
+{
+	const { page, hostStop, peerStop, release } = await paired(412, 'Desk', 'Laptop', { localFirst: true, offline: true });
+	await hostStop.waitFor({ timeout: 1200 });
+	const first = await hostStop.boundingBox();
+	release();
+	await peerStop.waitFor();
+	assert.deepEqual(await hostStop.boundingBox(), first);
+	assert.ok((await peerStop.boundingBox()).y > first.y);
+	await page.close();
+}
+
+for (const panel of [false, true]) {
+	for (const keyboard of [false, true]) {
+		const { page, commands, chat, local, refresh, peerStop, hostStop } = await paired(412, 'Desk', 'Laptop', { localFirst: keyboard });
+		await peerStop.waitFor();
+		local.active = true;
+		await refresh();
+		await hostStop.waitFor();
+		assert.ok((await peerStop.boundingBox()).y < (await hostStop.boundingBox()).y);
+		if (panel) {
+			await page.getByText('Show desktop').click();
+			await page.locator('.controls .stop').waitFor();
+			await peerStop.press('Enter');
+			await page.waitForTimeout(650);
+			assert.deepEqual(commands, [], 'the newly moved panel Stop was guarded');
+		}
+		for (const upper of [true, false]) {
+			const target = upper ? peerStop : hostStop;
+			const survivor = upper ? hostStop : peerStop;
+			const before = await survivor.boundingBox();
+			const box = await target.boundingBox();
+			if (keyboard) await target.focus();
+			const press = () => keyboard ? page.keyboard.press('Enter') : page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+			commands.length = 0;
+			await press();
+			for (const gap of [90, 200, 450, 1250]) {
+				await page.waitForTimeout(gap);
+				await press();
+				assert.deepEqual(await survivor.boundingBox(), before);
+			}
+			await page.getByText(`Stopped on ${upper ? 'Desk' : 'Laptop'}`).waitFor();
+			assert.deepEqual(commands, [[upper ? 'example' : 'local', 'stop']]);
+			Object.assign(chat, { active: true, stop_reason: null });
+			Object.assign(local, { active: true, stop_reason: null });
+			await refresh();
+			await target.waitFor();
+		}
+		const box = await hostStop.boundingBox();
+		await hostStop.hover();
+		if (keyboard) await hostStop.focus();
+		Object.assign(chat, { active: false, stop_reason: 'completed' });
+		await refresh();
+		await page.getByText('Stopped on Desk').waitFor();
+		assert.deepEqual(await hostStop.boundingBox(), box);
+		if (!panel) {
+			if (keyboard) await page.mouse.move(1, 1);
+			await page.waitForTimeout(5100);
+			assert.deepEqual(await hostStop.boundingBox(), box, 'hover or focus keeps the slot');
+			await page.mouse.move(1, 1);
+			await hostStop.evaluate(el => el.blur());
+			await page.getByText('Stopped on Desk').waitFor({ state: 'detached' });
+			commands.length = 0;
+			await hostStop.press('Enter');
+			await page.waitForTimeout(650);
+			assert.deepEqual(commands, [], 'the moved Stop is guarded');
+		}
+		commands.length = 0;
+		await hostStop.click();
+		await hostStop.waitFor({ state: 'detached' });
+		assert.deepEqual(commands, [['local', 'stop']]);
+		await page.close();
+	}
+	console.log(`ok  Stop retries and keyboard isolation: ${panel ? 'panel' : 'banner'}`);
 }
 
 // The mouse may already be resting on Stop when the next poll arrives.
@@ -279,6 +431,8 @@ for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
 		assert.deepEqual(await primary.boundingBox(), takeover, `${width} primary moved in ${mode}`);
 	}
 	await panel.getByText('Use the mouse now').waitFor();
+	// Show desktop moved Stop out of the dock; only that move is guarded.
+	await page.waitForTimeout(650);
 	const response = page.waitForResponse('**/api/v1/computer-use/control');
 	await page.mouse.click(target.x + target.width / 2, target.y + target.height / 2);
 	assert.equal((await response).request().postDataJSON().command, 'stop');

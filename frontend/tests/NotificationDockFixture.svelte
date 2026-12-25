@@ -34,7 +34,7 @@
 	const key = sessionPanelKey('example');
 	if (computer) {
 		offline = false;
-		computerUse.selectSession('example', params.get('worker') || 'Desk', 'Laptop');
+		computerUse.selectSession('example', params.get('worker') || 'Desk', params.get('host') || 'Laptop');
 	} else {
 		computerUse.start = () => {};
 		computerUse.stop = () => {};

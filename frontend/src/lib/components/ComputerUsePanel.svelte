@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount, type Snippet } from 'svelte';
 	import { Hand, Monitor, MousePointer2, PanelTop, Play, Square } from 'lucide-svelte';
-	import { computerUse as desktop } from '$lib/stores/computerUse.svelte';
+	import { computerUse as desktop, stopNotice } from '$lib/stores/computerUse.svelte';
+	import { workerHeading, protectStop } from './ComputerUseBanner.svelte';
 
 	let { sessionId, panelActions }: { sessionId: string; panelActions?: Snippet } = $props();
 	onMount(() => {
@@ -10,6 +11,7 @@
 	});
 	const status = $derived(desktop.sessionId === sessionId ? desktop.status : null);
 	const paused = $derived(status?.mode === 'paused');
+	const name = $derived(status?.remote ? desktop.peerName : desktop.hostName);
 	const busy = $derived(!!desktop.pending || desktop.connectionLost);
 	// Start the guard when the new label renders, not when the request began.
 	// Keep one focusable button so a held key cannot land on another action.
@@ -52,9 +54,10 @@
 <section aria-label="Computer use">
 	<header>
 		<Monitor size={17} aria-hidden="true" />
-		<strong>{status?.app || status?.display_label || 'Computer use'}{desktop.workerName ? ` on ${desktop.workerName}` : ''}</strong>
+		<strong use:workerHeading={[status?.app || status?.display_label || 'Computer use']}></strong>
 		{@render panelActions?.()}
 	</header>
+	<h3 class="worker-heading" aria-label={name} use:workerHeading={[name, desktop.hostName]}></h3>
 	<div class="controls">
 		{#if status?.active}
 			{#if !status.voice_control}
@@ -67,14 +70,16 @@
 					{:else}<Hand size={15} aria-hidden="true" />Take over{/if}
 				</button>
 			{/if}
-			<button class="stop" disabled={desktop.pending === 'stop'} onclick={() => desktop.control('stop')}>
-				{#if desktop.workerName}<span>Stop on<br />{desktop.workerName}</span>
-				{:else}<Square size={12} fill="currentColor" aria-hidden="true" />Stop{/if}
+			<button class="stop" use:protectStop={'chat'} aria-label={desktop.workerName ? `Stop on ${name}` : 'Stop'}
+				disabled={desktop.pending === 'stop'} onclick={() => desktop.control('stop')}>
+				<Square size={12} fill="currentColor" aria-hidden="true" />Stop
 			</button>
+		{:else if status}
+			<strong>Stopped on {name}</strong>
 		{/if}
 	</div>
 	<div class="summary">
-		<p class="mode" role="status">{desktop.workerName ? `${desktop.workerName}: ` : ''}{desktop.modeText}</p>
+		<p class="mode" role="status">{status && !status.active ? stopNotice(desktop.stopReason)?.detail ?? 'You have control.' : desktop.modeText}</p>
 		{@render desktop.hostBanner?.()}
 	</div>
 	<div class="body">
@@ -132,13 +137,19 @@
 	.body > * { flex: none; }
 	/* Keep both action targets out of scrolling and variable-height content. */
 	header { flex: none; }
-	.controls { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 90px; grid-template-rows: 42px; padding: 16px 16px 0; }
+	.worker-heading { flex: none; margin: 8px 16px 0; overflow-wrap: anywhere; }
+	.controls { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 76px; grid-template-rows: 42px; padding: 8px 16px 0; }
 	.controls button { height: 100%; min-width: 0; }
+	.controls strong { grid-column: 1 / -1; }
 	.stop { grid-column: 2; padding: 0 4px; }
-	.stop span { line-height: 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-	.summary { flex: none; max-height: 50%; padding: 16px 16px 0; overflow: auto; }
-	.mode { overflow-wrap: anywhere; }
-	.summary:has(:global(aside)) .mode { height: 3lh; overflow: auto; margin-bottom: 10px; }
+	.summary { flex: none; max-height: 60%; padding: 12px 16px 0; overflow: auto; }
+	.mode { overflow-wrap: anywhere; min-height: 3lh; }
+	@media (max-width: 340px) {
+		.controls { grid-template-columns: minmax(0, 1fr) 56px; padding-inline: 8px; }
+		.controls button { font-size: 12px; padding: 0 3px; gap: 3px; }
+		.summary { padding-inline: 8px; }
+		.mode { font-size: 12px; min-height: 4lh; }
+	}
 	li { flex-wrap: wrap; }
 	button { justify-content: center; min-height: 38px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; font-size: 13px; font-weight: 500; }
 	button:hover { background: var(--muted); }

@@ -101,7 +101,8 @@ describe('desktop panel', () => {
 		store.selectSession('chat');
 		await screen.findByText('Show desktop');
 		await localComputer.refresh();
-		expect(screen.getAllByText('Stop computer use')).toHaveLength(1);
+		expect(screen.getAllByRole('button', { name: 'Stop computer use' })).toHaveLength(1);
+		expect(screen.getAllByText('Stop')).toHaveLength(1);
 		store.selectSession('third');
 		await localComputer.refresh();
 		expect(await screen.findByText('Invoices')).toBeTruthy();
@@ -121,6 +122,26 @@ describe('desktop panel', () => {
 		expect(screen.getByRole('button', { name: 'Stop on Desk' })).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Stop on Laptop' })).toBeTruthy();
 		expect(screen.getAllByText('Show desktop')).toHaveLength(1);
+		expect(screen.getAllByRole('heading').map(node => node.textContent)).toEqual(['Desk', 'Laptop']);
+		expect(screen.getAllByText('Stop')).toHaveLength(2);
+	});
+	it('shows local Stop within 300 ms even if the remote worker never answers', async () => {
+		vi.useFakeTimers();
+		let answer!: (state: ComputerUseStatus) => void;
+		const pending = new Promise<ComputerUseStatus>(resolve => { answer = resolve; });
+		getStatus.mockImplementation(async id => id ? pending : { ...base, chat_title: 'Invoices' });
+		try {
+			store.selectSession('offline');
+			render(ComputerUseBanner);
+			await vi.advanceTimersByTimeAsync(300);
+			expect(screen.getByText('Invoices')).toBeTruthy();
+			await fireEvent.click(screen.getByRole('button', { name: 'Stop computer use' }));
+			expect(stopComputerUse).toHaveBeenCalledOnce();
+		} finally {
+			answer({ ...base, active: false });
+			await pending;
+			vi.useRealTimers();
+		}
 	});
 	it('keeps Stop and unavailable safety notices in another chat', async () => {
 		getStatus.mockImplementation(async id => id ? { ...base, active: false } : { ...base, chat_title: 'Invoices' });
