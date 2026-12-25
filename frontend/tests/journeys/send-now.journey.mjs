@@ -53,8 +53,9 @@ async function sendMeanwhile(page, text) {
 }
 
 /**
- * Start the two-command turn and wait until the long one is running. `pace`
- * ({ tps }) slows the answer that follows the message, and nothing before it.
+ * Start the two-command turn and wait until the long one is running. `pace`:
+ * { tps } slows the answer that follows the message, and nothing before it;
+ * { latency_ms } holds back each of the model's replies.
  */
 async function startLongCommand(page, variant, pace) {
 	await typeAndSend(page, `check tok-${uniq()} ${scriptTag(variant, 'tool-steer', pace)}`);
@@ -71,10 +72,12 @@ async function pressSendNow(page) {
 		const top = () => [...row().querySelectorAll('button')].find((el) => el.textContent.includes('Send now')).getBoundingClientRect().top;
 		const press = (window.__sendNowPress = { before: top(), after: null });
 		new MutationObserver((_, observer) => {
-			if (!row()?.textContent.includes('Sending now…')) return;
+			const hint = [...(row()?.children ?? [])].find((el) => el.textContent.includes('Sending now…'));
+			const box = hint?.getBoundingClientRect();
+			if (!box?.width || !box.height || !hint.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return;
 			observer.disconnect();
 			press.after = top();
-		}).observe(document.body, { childList: true, subtree: true, characterData: true });
+		}).observe(document, { childList: true, subtree: true, characterData: true, attributes: true });
 	});
 	await button.click();
 	// The press answers at once, and nothing in the row moves under the finger.
@@ -126,7 +129,8 @@ await runJourney({
 			setup: openToolChat,
 			async act({ page, mark, variant }) {
 				await mark('send the first');
-				await startLongCommand(page, variant);
+				// The hint names the running tool only in a page that saw the model write the call: its feed must be open by then.
+				await startLongCommand(page, variant, { latency_ms: 2000 });
 				await mark('send while it runs');
 				const text = `instead tok-${uniq()}`;
 				const seen = await sendMeanwhile(page, text);
@@ -217,6 +221,7 @@ await runJourney({
 				await page.locator(PENDING).waitFor({ state: 'detached', timeout: 10_000 });
 				await page.waitForTimeout(500); // what had arrived before the Stop is painted by now
 				const words = await answerWords(page);
+				expect(words < READ_IT.split(' ').length, `Stop cut the answer short (${words} words)`);
 				await page.waitForTimeout(2500); // a late second verdict, or the answer's next word, would land here
 				const peak = await seen();
 				expect(peak.max === 1, `the message showed ${peak.max} times at once (at ${peak.at}ms)`);
