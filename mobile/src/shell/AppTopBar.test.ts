@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { flushSync, tick } from 'svelte';
 import type { Writable } from 'svelte/store';
+import { platform } from '$lib/stores/platform.svelte';
 
 // The drawer hosts the real Sidebar in the app; here a stub exposes each of its
 // navigation callbacks as a button, and the stores are plain writables.
@@ -234,6 +235,21 @@ describe('AppTopBar drawer', () => {
 		await fireEvent.click(menuButton());
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		await waitFor(() => expect(drawerClosed()).toBe(true));
+	});
+
+	it('a double tap on the X does not press what the drawer covered', async () => {
+		platform.set('mobile');
+		renderBar();
+		await fireEvent.click(menuButton());
+		const x = screen.getAllByRole('button', { name: 'Close menu' }).find((el) => el.classList.contains('drawer-close'))!;
+		await fireEvent.click(x);
+		expect(drawerClosed()).toBe(true);
+		const press = new MouseEvent('pointerdown', { bubbles: true });
+		Object.defineProperty(press, 'pointerType', { value: 'touch' });
+		menuButton().dispatchEvent(press);
+		menuButton().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+		await tick();
+		expect(drawerClosed()).toBe(true);
 	});
 
 	it('stays open when something in the sidebar claims the Escape', async () => {

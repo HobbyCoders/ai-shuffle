@@ -52,6 +52,7 @@
 	import { projects } from '$lib/stores/app-data.svelte';
 	import { backToChats, pushNewChatHistory } from '$lib/services/session-navigation';
 	import { chatHeaderTitle, NEW_CHAT_LABEL } from '$lib/components/layout/chat-empty-state';
+	import { shieldTaps } from '$lib/components/ui/tap-shield';
 	import { whenEscapeUnclaimed } from '$lib/utils/escape-layers';
 	import { canStartDrawerSwipe, completes, dragOffset, lockAxis, type DrawerSwipe } from './drawer-gesture';
 
@@ -490,7 +491,7 @@
 			onOpenSpotlight={onOpenSpotlight ? () => onOpenSpotlight(dismissDrawer) : undefined}
 		>
 			{#snippet headerAction()}
-				<button class="drawer-close" onclick={dismissDrawer} aria-label="Close menu">
+				<button class="drawer-close" onclick={() => { shieldTaps(); dismissDrawer(); }} aria-label="Close menu">
 					<X size={20} strokeWidth={1.8} />
 				</button>
 			{/snippet}
