@@ -71,8 +71,6 @@ interface Checkout {
 	/** Mounted cards per session. The first session is the one asked through. */
 	refs: Map<string, number>;
 	abort: AbortController | null;
-	/** Sessions given a newer snapshot while the read was under way. */
-	newer: Set<string>;
 	/** This checkout's turn: milliseconds into every minute. */
 	turn: number;
 	/** Date.now() from which the next read may start; 0 for at once. */
@@ -82,14 +80,19 @@ interface Checkout {
 	 *  Android, macOS and Linux, so a long sleep would look like a short hide. */
 	loadedAt: number | null;
 	last: SessionGitEntry | null;
+	/** Place in `order` of the read behind `last`. */
+	lastAsOf: number;
 }
 
 const entries = $state<Record<string, SessionGitEntry>>({});
 const checkouts = new Map<string, Checkout>();
-/** Which checkout each cached entry describes. Kept alongside — an entry
- *  outlives its watch (so a remount paints instantly) and must be thrown away
- *  if the session comes back pointing somewhere else. */
-const cachedScopes = new Map<string, string>();
+/** Which checkout each cached entry describes, and its place in `order`. Kept
+ *  alongside — an entry outlives its watch (so a remount paints instantly) and
+ *  must be thrown away if the session comes back pointing somewhere else. */
+const cached = new Map<string, { scope: string; asOf: number }>();
+/** Counts up as reads start and snapshots are saved: of two answers about one
+ *  checkout, the later one is newer. */
+let order = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 function scopeKey(projectId: string, worktreeId: string | null): string {
@@ -101,16 +104,18 @@ const nextTurn = (checkout: Checkout, now: number) => now + REFRESH_MS - ((now -
 
 const hidden = () => typeof document !== 'undefined' && document.hidden;
 
-function show(checkout: Checkout, sessionId: string, entry: SessionGitEntry) {
+/** Give a card its checkout's answer, unless it already has a newer one. */
+function show(checkout: Checkout, sessionId: string, entry: SessionGitEntry, asOf: number) {
+	if ((cached.get(sessionId)?.asOf ?? -1) >= asOf) return;
 	entries[sessionId] = entry;
-	cachedScopes.set(sessionId, checkout.scope);
+	cached.set(sessionId, { scope: checkout.scope, asOf });
 }
 
 async function load(checkout: Checkout) {
 	const controller = new AbortController();
 	checkout.abort = controller;
 	checkout.due = nextTurn(checkout, Date.now());
-	checkout.newer.clear();
+	const asOf = ++order;
 	const [sessionId] = checkout.refs.keys();
 	const read = [checkout.projectId, checkout.worktreeId ?? undefined] as const;
 	const options = { signal: controller.signal };
@@ -131,14 +136,15 @@ async function load(checkout: Checkout) {
 		}
 		const entry = { status, diffStats, loaded: true };
 		checkout.last = entry;
+		checkout.lastAsOf = asOf;
 		checkout.loadedAt = Date.now();
-		for (const id of checkout.refs.keys()) if (!checkout.newer.has(id)) show(checkout, id, entry);
+		for (const id of checkout.refs.keys()) show(checkout, id, entry, asOf);
 	} catch {
 		if (!live()) return;
 		// Quietly settle on "nothing to show" rather than leaving the card
 		// pending forever; a later turn can still succeed.
 		for (const id of checkout.refs.keys()) {
-			if (!entries[id]) show(checkout, id, { status: null, diffStats: null, loaded: true });
+			if (!entries[id]) show(checkout, id, { status: null, diffStats: null, loaded: true }, 0);
 		}
 		// The refusal may be about that one session: ask through the next one.
 		const refs = checkout.refs.get(sessionId);
@@ -219,16 +225,15 @@ export const sessionGitState = {
 	get(sessionId: string, projectId?: string | null, worktreeId: string | null = null): SessionGitEntry | null {
 		// Read the reactive slot even before its first scope has been cached.
 		const entry = entries[sessionId] ?? null;
-		if (projectId !== undefined && (!projectId || cachedScopes.get(sessionId) !== scopeKey(projectId, worktreeId))) return null;
+		if (projectId !== undefined && (!projectId || cached.get(sessionId)?.scope !== scopeKey(projectId, worktreeId))) return null;
 		return entry;
 	},
 
 	/** Retain a hydrated main-panel snapshot when selection moves elsewhere. */
 	remember(sessionId: string, projectId: string, worktreeId: string | null, entry: SessionGitEntry) {
-		// A slow sidebar request must not replace this newer snapshot.
-		for (const checkout of checkouts.values()) if (checkout.refs.has(sessionId)) checkout.newer.add(sessionId);
 		entries[sessionId] = entry;
-		cachedScopes.set(sessionId, scopeKey(projectId, worktreeId));
+		// Newer than a sidebar read already under way: that one must not replace it.
+		cached.set(sessionId, { scope: scopeKey(projectId, worktreeId), asOf: ++order });
 	},
 
 	/**
@@ -250,15 +255,15 @@ export const sessionGitState = {
 		const key = JSON.stringify([scope, worker, shared, shared === null ? sessionId : null]);
 		// Same session pointed at a different checkout: drop its cached answer
 		// rather than showing the old branch's state.
-		if (cachedScopes.get(sessionId) !== scope) {
+		if (cached.get(sessionId)?.scope !== scope) {
 			delete entries[sessionId];
-			cachedScopes.delete(sessionId);
+			cached.delete(sessionId);
 		}
 		let checkout = checkouts.get(key);
 		if (!checkout) {
 			checkout = {
-				key, scope, projectId, worktreeId, worker, refs: new Map(), abort: null, newer: new Set(),
-				turn: (lastTurn = (lastTurn + TURN_STEP) % 1) * REFRESH_MS, due: 0, loadedAt: null, last: null
+				key, scope, projectId, worktreeId, worker, refs: new Map(), abort: null,
+				turn: (lastTurn = (lastTurn + TURN_STEP) % 1) * REFRESH_MS, due: 0, loadedAt: null, last: null, lastAsOf: 0
 			};
 			checkouts.set(key, checkout);
 			if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);
@@ -267,7 +272,8 @@ export const sessionGitState = {
 		}
 		const joined = checkout;
 		joined.refs.set(sessionId, (joined.refs.get(sessionId) ?? 0) + 1);
-		if (joined.last && !entries[sessionId]) show(joined, sessionId, joined.last);
+		// A chat can come back long after its own answer: the shared one is newer.
+		if (joined.last) show(joined, sessionId, joined.last, joined.lastAsOf);
 		let held = true;
 		return () => {
 			if (held) release(joined, sessionId);
@@ -284,6 +290,6 @@ export const sessionGitState = {
 			}
 		}
 		for (const key of Object.keys(entries)) delete entries[key];
-		cachedScopes.clear();
+		cached.clear();
 	}
 };

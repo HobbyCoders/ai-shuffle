@@ -10,7 +10,7 @@ vi.mock('$lib/api/git', () => ({
 	getDiffStats: mocks.getDiffStats,
 }));
 
-import { sessionGitState } from './session-git-state.svelte';
+import { REFRESH_MS, sessionGitState } from './session-git-state.svelte';
 
 function status(over: Record<string, unknown> = {}) {
 	return {
@@ -167,6 +167,47 @@ describe('sessionGitState', () => {
 			expect(sessionGitState.get('s5')?.status?.has_changes).toBe(true);
 			await flush();
 			expect(asked()).toHaveLength(3);
+		});
+
+		it.each([['clean to changed', false], ['changed to clean', true]])('a chat that comes back shows the newer shared answer at once: %s', async (_, before) => {
+			mocks.getGitStatus.mockResolvedValue(status({ has_changes: before }));
+			sessionGitState.watch('s1', 'proj-1', null, { shared: '/repo' });
+			const settle = sessionGitState.watch('s2', 'proj-1', null, { shared: '/repo' });
+			await flush();
+			settle();
+			mocks.getGitStatus.mockResolvedValue(status({ has_changes: !before }));
+			await vi.advanceTimersByTimeAsync(REFRESH_MS);
+			expect(sessionGitState.get('s2')?.status?.has_changes).toBe(before);
+			mocks.getGitStatus.mockClear();
+			sessionGitState.watch('s2', 'proj-1', null, { shared: '/repo' });
+			expect(sessionGitState.get('s2')?.status?.has_changes).toBe(!before);
+			expect(sessionGitState.get('s2')).toEqual(sessionGitState.get('s1'));
+			await flush();
+			expect(mocks.getGitStatus).not.toHaveBeenCalled();
+		});
+
+		it('a chat that joins keeps a snapshot newer than the shared answer, also from a read under way', async () => {
+			sessionGitState.watch('s1', 'proj-1', null, { shared: '/repo' });
+			await flush();
+			const clean = { status: status({ has_changes: false }), diffStats: null, loaded: true };
+			// Saved after the last shared answer.
+			sessionGitState.remember('s2', 'proj-1', null, clean);
+			const leave = sessionGitState.watch('s2', 'proj-1', null, { shared: '/repo' });
+			expect(sessionGitState.get('s2')).toEqual(clean);
+			leave();
+			// Saved after the next read was asked, before it answers.
+			let answer = (_: unknown) => {};
+			mocks.getGitStatus.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+			await vi.advanceTimersByTimeAsync(REFRESH_MS);
+			sessionGitState.remember('s2', 'proj-1', null, clean);
+			sessionGitState.watch('s2', 'proj-1', null, { shared: '/repo' });
+			answer(status());
+			await flush();
+			expect(sessionGitState.get('s1')?.status?.has_changes).toBe(true);
+			expect(sessionGitState.get('s2')).toEqual(clean);
+			// The read after that is newer again.
+			await vi.advanceTimersByTimeAsync(REFRESH_MS);
+			expect(sessionGitState.get('s2')?.status?.has_changes).toBe(true);
 		});
 
 		it('keeps the shared read when the card it was asked through goes', async () => {
