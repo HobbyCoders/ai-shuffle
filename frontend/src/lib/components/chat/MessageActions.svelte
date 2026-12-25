@@ -27,7 +27,7 @@
 
 	interface Props {
 		sessionId?: string | null;
-		/** The transcript row's own id: Forward reopens the Rewind dialog only on the row it was open on. */
+		/** The transcript row's durable id: what a rewind names, and the only row Forward reopens the Rewind dialog on. */
 		rowId?: string | null;
 		messageContent: string;
 		messageRole: 'user' | 'assistant';
@@ -39,7 +39,6 @@
 		uploadPaths?: string[];
 		uploadReferences?: import('$lib/api/rewind').UploadReference[];
 		messageUuid?: string | null;  // Direct UUID from JSONL - preferred for rewind
-		userPromptOccurrence?: number | null;  // 0-based occurrence among identical-content user prompts — content-anchored rewind fallback when uuid is absent
 		rewindEligible?: boolean;
 		canRead?: boolean;
 		isStreaming?: boolean;
@@ -60,7 +59,6 @@
 		uploadPaths = [],
 		uploadReferences = [],
 		messageUuid = null,  // If provided, use directly for rewind (no text matching needed)
-		userPromptOccurrence = null,
 		rewindEligible = true,
 		canRead = false,
 		isStreaming = false,
@@ -230,14 +228,13 @@
 
 		// Rewind prefers the message's JSONL entry uuid — the exact, unambiguous
 		// truncation target. Live v2 `message.user` events carry NO uuid, so a
-		// uuid-less USER prompt falls back to content anchoring: the backend
-		// resolves the checkpoint whose text equals this message (occurrence
-		// disambiguates duplicates) and FAILS CLOSED when nothing matches —
-		// worst case is a refusal, never a wrong truncation. Assistant messages
-		// have no content affordance (resolution spans user prompts only), so a
-		// missing uuid there still surfaces the refusal instead of guessing.
-		const useContent = !messageUuid && messageRole === 'user' && userPromptOccurrence != null;
-		if (!notSentMessageId && !messageUuid && !useContent) {
+		// uuid-less USER prompt names its row's durable id, with its text as a
+		// second check. The worker that owns the chat resolves exactly that
+		// message or refuses. Never a position among equal prompts: this page may
+		// show only part of the chat. Assistant messages resolve by uuid only, so
+		// a missing uuid there still surfaces the refusal instead of guessing.
+		const byRowId = !messageUuid && messageRole === 'user' && !!rowId;
+		if (!notSentMessageId && !messageUuid && !byRowId) {
 			console.error('[Rewind] Refusing to rewind: message has no JSONL uuid.', { messageRole });
 			rewindError = 'Cannot rewind: this message is missing its checkpoint id. Try reloading the conversation.';
 			return;
@@ -252,8 +249,7 @@
 		// A sent prompt's words reach the browser only in this answer, while the
 		// server drops the row as it handles the request. Note them first, so a
 		// page that reloads before the answer still gets them back (#1083).
-		const sentRowId = !notSentRequest && removedPrompt && userPromptOccurrence != null
-			? sentRewindRowId(removedPrompt, userPromptOccurrence) : null;
+		const sentRowId = !notSentRequest && removedPrompt && rowId ? sentRewindRowId(rowId) : null;
 		// The row, and this dialog with it, can leave on the feed before the
 		// answer comes, which frees the composer while the words are on their way.
 		// What it says now is the baseline every path compares against (#1083),
@@ -273,8 +269,8 @@
 			const includeResponse = messageRole === 'assistant';
 			const result = notSentMessageId
 				? await executeRewind(requestedSessionId, '', false, 'user', null, null, notSentMessageId)
-				: useContent
-				? await executeRewind(requestedSessionId, '', includeResponse, 'user', userPromptOccurrence, messageContent)
+				: byRowId
+				? await executeRewind(requestedSessionId, '', includeResponse, 'user', rowId, messageContent)
 				: await executeRewind(requestedSessionId, messageUuid!, includeResponse, messageRole);
 
 			if (notSentRequest && result.unsent_restored) {
