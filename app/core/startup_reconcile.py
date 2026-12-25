@@ -1090,6 +1090,8 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
 
     try:
         counts["background_task_rows_killed"] = await _mark_stale_background_task_rows()
+        from app.core.turn_scheduler import restart_notices_sent
+        restart_notices_sent()
     except Exception as exc:  # noqa: BLE001 — reconcile must never block boot
         logger.exception("Boot reconcile: marking stale background-task rows failed")
         await run_sync(

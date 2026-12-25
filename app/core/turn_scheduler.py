@@ -65,7 +65,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 from weakref import WeakValueDictionary
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
 from uuid import uuid4
 
 from app.db import turns as turns_db
@@ -368,21 +368,27 @@ def _kick_done(task: asyncio.Task) -> None:
 # two of each other would each wake a separate turn, because the first wake has
 # already started running by the time the second terminal arrives and there is
 # nothing left to merge into. Holding the kick for a breath keeps the
-# row mergeable for exactly as long as a burst takes to land. Nothing is
-# delayed but the START of a wake turn, which is never the thing a user waits
-# on; a user message kicks the session on its own path regardless.
+# row mergeable for exactly as long as a burst takes to land. The window closes
+# early only when nothing else can report to the session (REPORT_SOURCES); a
+# user message kicks the session on its own path regardless.
 TERMINAL_BATCH_WINDOW_SECONDS = 2.0
+
+# How long an open window waits for the answer whether it can close early. No
+# answer by then: it runs its full length.
+EARLY_CLOSE_CHECK_SECONDS = 0.5
 
 # session_id -> the open batch window's timer task (at most one per session).
 _batch_kick_tasks: Dict[str, asyncio.Task] = {}
+# session_id -> set when another completion joined the wake of the open window.
+_batch_joined: Dict[str, asyncio.Event] = {}
 
 
 def _kick_after_batch_window(session_id: str) -> None:
     """Kick ``session_id`` once the terminal-batching window closes.
 
-    A no-op when a window is already open for the session: the terminal that
-    opened it will do the kicking, and this one has just merged into the same
-    wake row. Falls back to an immediate :func:`kick` when the window is
+    With a window already open for the session, the terminal that opened it
+    does the kicking: this one has just merged into the same wake row and only
+    has it check again whether it can close early. Falls back to an immediate :func:`kick` when the window is
     disabled or there is no loop to schedule on.
     """
     if TERMINAL_BATCH_WINDOW_SECONDS <= 0:
@@ -394,6 +400,8 @@ def _kick_after_batch_window(session_id: str) -> None:
             "turn_scheduler: %s already inside a terminal batch window — the "
             "wake it merged into is kicked when that window closes", session_id,
         )
+        if session_id in _batch_joined:
+            _batch_joined[session_id].set()
         return
     try:
         loop = asyncio.get_running_loop()
@@ -401,11 +409,22 @@ def _kick_after_batch_window(session_id: str) -> None:
         kick(session_id)
         return
 
+    closes = loop.time() + TERMINAL_BATCH_WINDOW_SECONDS
+    joined = _batch_joined[session_id] = asyncio.Event()
+
     async def _kick_when_closed() -> None:
         try:
-            await asyncio.sleep(TERMINAL_BATCH_WINDOW_SECONDS)
+            while (left := closes - loop.time()) > 0:
+                joined.clear()
+                if await _nothing_else_can_report(session_id, min(left, EARLY_CLOSE_CHECK_SECONDS)):
+                    break
+                try:
+                    await asyncio.wait_for(joined.wait(), closes - loop.time())
+                except asyncio.TimeoutError:
+                    break
         finally:
             _batch_kick_tasks.pop(session_id, None)
+            _batch_joined.pop(session_id, None)
         kick(session_id)
 
     task = loop.create_task(_kick_when_closed())
@@ -2832,6 +2851,125 @@ async def on_task_notification_stranded(
 _terminal_delivery_locks: WeakValueDictionary = WeakValueDictionary()
 
 
+# ── What can report to a session at rest ──
+#
+# Every completion enters through one of the functions marked ``@_reports``
+# below. The mark names how to tell that nothing more can come through it, and
+# a batch window closes early only when all of them say so. Doubt counts as
+# "can report": it costs a wait, a wrong "cannot" costs the session a wake.
+
+
+class _ReportSource(NamedTuple):
+    # (session_id, tasks its queued wake reports) -> may report. Memory only.
+    here: Callable[[str, Set[str]], bool]
+    # (cursor, session_id, those tasks) -> may report. Blocking.
+    stored: Callable[[Any, str, Set[str]], bool]
+
+
+REPORT_SOURCES: Dict[str, _ReportSource] = {}
+
+
+def _reports(*, here: Callable[[str, Set[str]], bool] = lambda *_: False,
+             stored: Callable[[Any, str, Set[str]], bool] = lambda *_: False) -> Callable[[Any], Any]:
+    def mark(entry: Any) -> Any:
+        REPORT_SOURCES[entry.__name__] = _ReportSource(here, stored)
+        return entry
+    return mark
+
+
+def _own_task_here(session_id: str, carried: Set[str]) -> bool:
+    """A task runs (a serving one reports its exit too), it ended and its report
+    is not in the wake yet, or its worker lives on although the park watchdog
+    settled its row."""
+    from app.core import provider_agent_supervisor
+    from app.core.task_registry import task_registry
+
+    return bool(task_registry.get_active(session_id)) or any(
+        task["id"] not in carried for task in task_registry.finished_awaiting_report(session_id)
+    ) or any(
+        carried.isdisjoint((worker.task_id, worker.worker_session_id))
+        for worker in provider_agent_supervisor.live_workers(session_id))
+
+
+def _own_task_stored(cursor: Any, session_id: str, carried: Set[str]) -> bool:
+    """A row a restart left running, which this process does not know."""
+    cursor.execute("SELECT task_id FROM background_tasks WHERE session_id=%s AND status='running'", (session_id,))
+    return any(row["task_id"] not in carried for row in cursor.fetchall())
+
+
+def _remote_task_stored(cursor: Any, session_id: str, _carried: Set[str]) -> bool:
+    """Ever sent a subagent to another worker: it can be resumed there."""
+    cursor.execute("SELECT 1 FROM remote_tasks WHERE owner_session_id=%s LIMIT 1", (session_id,))
+    return cursor.fetchone() is not None
+
+
+def _started_chat_stored(cursor: Any, session_id: str, _carried: Set[str]) -> bool:
+    """Ever started another chat, here or on another worker (that one leaves
+    only a receipt here): it reports after each of its turns. A chat moved here
+    may have done so where it was, so it counts as well."""
+    cursor.execute("SELECT placement FROM sessions WHERE id=%s", (session_id,))
+    row = cursor.fetchone()
+    if row is None or "handoff" in (parse_jsonb(row["placement"]) or {}):
+        return True
+    cursor.execute(
+        "SELECT 1 FROM turns WHERE command_id LIKE 'orchestration:start:%%' "
+        "AND (payload ->> 'orchestration_sender' = %s OR payload ->> 'report_to' = %s) LIMIT 1",
+        (session_id, session_id))
+    return cursor.fetchone() is not None
+
+
+def _access_answer_here(_session_id: str, _carried: Set[str]) -> bool:
+    """A service card is open or its answer is on the way. Whichever chat asked:
+    a subagent's answer goes to its main chat."""
+    from app.core import vault_access
+
+    return vault_access.broker.service_answer_due()
+
+
+# True until this boot told every chat which of its tasks the restart cut off:
+# their rows are settled a moment before the notice is queued.
+_restart_notices_due = True
+
+
+def restart_notices_sent() -> None:
+    global _restart_notices_due
+    _restart_notices_due = False
+
+
+def _restart_notice_here(_session_id: str, _carried: Set[str]) -> bool:
+    return _restart_notices_due
+
+
+async def _nothing_else_can_report(session_id: str, within: float) -> bool:
+    """True only when every source is known to have nothing left for ``session_id``
+    beyond what its queued wake carries. Any doubt, an error, or no answer
+    ``within`` seconds is False."""
+    def read() -> Optional[Set[str]]:
+        wake = _queued_unpark_turn(session_id)
+        if wake is None:
+            return None
+        carried = set((wake.get("payload") or {}).get("task_ids") or [])
+        with get_db() as conn:
+            cursor = conn.cursor()
+            if any(source.stored(cursor, session_id, carried) for source in REPORT_SOURCES.values()):
+                return None
+        return carried
+
+    from app.core.task_registry import task_registry
+
+    if task_registry.get_active(session_id):
+        return False  # The usual case inside a burst: no read needed.
+    try:
+        carried = await asyncio.wait_for(asyncio.to_thread(read), within)
+        # Memory last, with no await before the caller kicks.
+        return carried is not None and not any(
+            source.here(session_id, carried) for source in REPORT_SOURCES.values())
+    except Exception:  # noqa: BLE001 — unknown: the window runs its full length
+        logger.debug("turn_scheduler: early-close check failed for %s", session_id, exc_info=True)
+        return False
+
+
+@_reports(here=_own_task_here, stored=_own_task_stored)
 async def on_task_terminal(session_id: str, frame: Dict[str, Any]) -> None:
     """Serialize delivery without spending the delivered latch on failed enqueue."""
     from app.core.task_registry import task_registry
@@ -2856,6 +2994,7 @@ async def _record_swarm_worker_completion(session_id: str, frame: Dict[str, Any]
     await record_worker_completion(session_id, str(frame["task_id"]))
 
 
+@_reports(stored=_started_chat_stored)
 async def on_started_session_terminal(
     session_id: str, frame: Dict[str, Any], *, steer: bool = True, admit: Optional[Callable[..., Any]] = None,
 ) -> str:
@@ -2893,6 +3032,7 @@ async def on_started_session_terminal(
         )
 
 
+@_reports(stored=_remote_task_stored)
 async def on_remote_task_terminal(
     session_id: str, frame: Dict[str, Any], *, steer: bool = True, admit: Optional[Callable[..., Any]] = None,
 ) -> str:
@@ -2913,6 +3053,7 @@ async def on_remote_task_terminal(
                                               steer=steer, admit=admit)
 
 
+@_reports(here=_access_answer_here)
 async def on_access_outcome(session_id: str, frame: Dict[str, Any]) -> None:
     """The owner answered a Vault card this chat asked for (#1420).
 
@@ -3247,6 +3388,7 @@ async def _admit_latched(admit: Optional[Callable[..., Any]], turn_id: Optional[
     return "moved" if verdict == "moved" else "admitted" if verdict in ("written", "duplicate") else "refused"
 
 
+@_reports(here=_restart_notice_here)
 async def on_tasks_interrupted_by_restart(
     session_id: str, frames: List[Dict[str, Any]],
 ) -> Optional[str]:

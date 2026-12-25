@@ -765,6 +765,7 @@ class Broker:
         self.requests: dict[str, AccessRequest] = {}
         self._pending_lock = threading.RLock()
         self._notifications: set[asyncio.Task] = set()
+        self._service_answers: set[asyncio.Task] = set()  # answers on their way to a chat
         # Subagent session -> the main chat that shows its access (main_session_of).
         self._main: OrderedDict[str, str] = OrderedDict()
         # Task rows use the ROOT as their routing parent. Remember the actual
@@ -863,8 +864,12 @@ class Broker:
         except RuntimeError:
             return
         task = loop.create_task(deliver_outcome(request, grant))
-        self._notifications.add(task)
-        task.add_done_callback(self._notifications.discard)
+        self._service_answers.add(task)
+        task.add_done_callback(self._service_answers.discard)
+
+    def service_answer_due(self) -> bool:
+        """Whether any chat's service card is open or its answer is being delivered."""
+        return bool(self._service_answers) or any(r.kind == "service" for r in self.requests.values())
 
     def pending_count(self, session_id: str) -> int:
         """Requests and one-shot approvals waiting for the owner in this chat's panel.
