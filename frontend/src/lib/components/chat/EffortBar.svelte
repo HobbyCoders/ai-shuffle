@@ -9,8 +9,9 @@
 	 * A chat that never picked a level shows the one the model runs at. Where the
 	 * provider does not say which that is, the thumb rests grey until a pick.
 	 *
-	 * `deferred`: moving only shows the level, and letting go or pressing Enter
-	 * chooses it. For a surface that closes on a pick.
+	 * A drag chooses once, where it lets go; one the browser takes for a scroll
+	 * chooses nothing. Arrow keys choose at once, unless `deferred`: then Enter
+	 * does. For a surface that closes on a pick.
 	 */
 	import { untrack } from 'svelte';
 	import RollingText from '$lib/components/ui/RollingText.svelte';
@@ -45,7 +46,9 @@
 	// went, which is the way the name rolls.
 	let thumbAt = $state(0);
 	let dragging = $state(false);
-	let picked = false;
+	/** Under a finger or the mouse: moving only shows a level, letting go picks it. */
+	let pressed = false;
+	let input: HTMLInputElement | undefined;
 	let lastIndex = untrack(() => index);
 	let goingDown = $state(false);
 	$effect.pre(() => {
@@ -56,45 +59,44 @@
 	$effect.pre(() => { level = { text: label, down: goingDown }; });
 
 	function handleInput(next: number, event: Event & { currentTarget: HTMLInputElement }) {
-		const input = event.currentTarget;
-		const option = options[next];
-		picked = true;
-		if (!option) return;
-		if (deferred) {
-			preview = next;
-			return;
-		}
+		input = event.currentTarget;
+		if (deferred || pressed) preview = next;
 		// Against the newest pick, not the last answer: back to the saved level
 		// while the way out is still being saved is a pick too.
-		if (option.value === chosen) return;
+		else if (options[next] && options[next].value !== chosen) pick(options[next].value);
+	}
+
+	function pick(next: string) {
 		const ask = ++asks;
-		asked = option.value;
+		asked = next;
 		// The thumb moves before the chat answers. Once it has, put the thumb on
 		// the level in force: a refused pick would leave it on one that does not run.
-		void Promise.resolve(onSelect(option.value) as unknown).catch(() => {}).finally(() => {
+		void Promise.resolve(onSelect(next) as unknown).catch(() => {}).finally(() => {
 			if (ask !== asks) return;
 			asked = null;
-			input.value = String(index);
+			if (input) input.value = String(index);
 		});
 	}
 
-	/** Let go, or Enter: choose what is shown, unless moving already chose it. */
+	/** Let go, or Enter: choose what is shown, unless that is what runs already. */
 	function choose() {
 		const option = options[index];
-		const wasPicked = picked;
-		picked = false;
-		if (!option || (!deferred && (wasPicked || runs >= 0))) return;
-		onSelect(option.value);
+		const moved = index !== runs;
 		preview = null;
+		if (!option) return;
+		if (deferred) onSelect(option.value);
+		else if (moved) pick(option.value);
+	}
+
+	function handleRelease(cancelled: boolean) {
+		pressed = false;
+		if (cancelled) preview = null;
+		else choose();
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
-		if (event.key !== 'Enter' && event.key !== ' ') {
-			picked = false;
-			return;
-		}
+		if (event.key !== 'Enter' && event.key !== ' ') return;
 		event.preventDefault();
-		picked = false;
 		choose();
 	}
 </script>
@@ -120,8 +122,9 @@
 			title={options[index]?.description}
 			oninput={handleInput}
 			onkeydown={handleKeydown}
-			onblur={() => { preview = null; picked = false; }}
-			onrelease={(cancelled) => { if (cancelled) { preview = null; picked = false; } else choose(); }}
+			onblur={() => { if (!pressed) preview = null; }}
+			ongrab={() => { pressed = true; }}
+			onrelease={handleRelease}
 			onposition={(position, held) => { thumbAt = position; dragging = held; }}
 		/>
 	</div>

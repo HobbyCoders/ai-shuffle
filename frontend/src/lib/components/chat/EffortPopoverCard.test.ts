@@ -49,6 +49,47 @@ describe('EffortPopoverCard', () => {
 		expect(onSelect).toHaveBeenCalledWith('max');
 	});
 
+	/** jsdom has no PointerEvent and lays nothing out: a bar from 0 to 100px. */
+	async function drag(pointerType: string, places: number[], end: 'pointerup' | 'pointercancel') {
+		const input = slider();
+		input.getBoundingClientRect = () => ({ left: 0, width: 100 }) as DOMRect;
+		const send = (target: Element | Window, type: string, clientX: number) => {
+			const event = new MouseEvent(type, { bubbles: true, clientX, button: 0 });
+			Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: pointerType } });
+			return fireEvent(target as Element, event);
+		};
+		await send(input, 'pointerdown', places[0]);
+		for (const place of places.slice(1)) {
+			await send(window, 'pointermove', place);
+			// The browser moves the input itself for a mouse.
+			if (pointerType === 'mouse') await fireEvent.input(input, { target: { value: String(Math.round(place / 25)) } });
+		}
+		await send(window, end, places[places.length - 1]);
+	}
+
+	it.each([null, 'medium'])('saves nothing when a touch becomes a scroll on an unpicked level (default %s)', async (defaultValue) => {
+		const onSelect = vi.fn();
+		render(EffortPopoverCard, { props: { options, value: null, defaultValue, onSelect } });
+		const before = slider().value;
+		await drag('touch', [2, 60, 98], 'pointercancel');
+		expect(onSelect).not.toHaveBeenCalled();
+		expect(slider().value).toBe(before);
+	});
+
+	it.each(['touch', 'mouse'])('saves a %s drag once, at the level it lets go of', async (pointerType) => {
+		const onSelect = vi.fn();
+		render(EffortPopoverCard, { props: { options, value: 'low', onSelect } });
+		await drag(pointerType, [2, 30, 98, 75], 'pointerup');
+		expect(onSelect.mock.calls).toEqual([['xhigh']]);
+	});
+
+	it('saves nothing for a drag that comes back to where it began', async () => {
+		const onSelect = vi.fn();
+		render(EffortPopoverCard, { props: { options, value: 'low', onSelect } });
+		await drag('touch', [2, 60, 2], 'pointerup');
+		expect(onSelect).not.toHaveBeenCalled();
+	});
+
 	it('asks again for the saved level when a drag comes back before the way out has saved', async () => {
 		const answers: (() => void)[] = [];
 		const onSelect = vi.fn(() => new Promise<void>((resolve) => { answers.push(resolve); }));

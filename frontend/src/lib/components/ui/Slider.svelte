@@ -24,13 +24,15 @@
 		/** Nothing is chosen: the thumb only marks a resting place. */
 		unpinned?: boolean;
 		oninput?: (value: number, event: InputEvent) => void;
+		/** A pointer pressed the bar; `onrelease` always follows. */
+		ongrab?: () => void;
 		/** The pointer let go; `cancelled` when the browser took it for a scroll. */
 		onrelease?: (cancelled: boolean) => void;
 		/** Where the thumb is drawn, 0 to 1, while it moves. */
 		onposition?: (position: number, dragging: boolean) => void;
 	}
 
-	let { value, min = 0, max, step = 1, stops = 0, text, unpinned = false, disabled = false, oninput, onrelease, onposition, ...rest }: Props = $props();
+	let { value, min = 0, max, step = 1, stops = 0, text, unpinned = false, disabled = false, oninput, ongrab, onrelease, onposition, ...rest }: Props = $props();
 
 	const clamp = (n: number) => Math.max(0, Math.min(1, n));
 	const settled = $derived(max > min ? clamp((value - min) / (max - min)) : 0);
@@ -63,6 +65,7 @@
 		const startX = event.clientX;
 		const startValue = input.value;
 		followed = false;
+		ongrab?.();
 		const at = (e: PointerEvent) => {
 			const box = input.getBoundingClientRect();
 			const thumb = thumbWidth();
