@@ -338,13 +338,13 @@ def _check_generations(cursor, sid):
     """A paid fal.ai job and its result stay on this worker, so its chat does too until it was shown."""
     from app.db import generation_jobs
 
-    held = generation_jobs.holding(cursor, sid)
+    held, job_id = generation_jobs.holding(cursor, sid)
     if held == "running":
-        raise ValueError("A media generation of this chat is still running. The chat can move when it is finished. "
-                         "Nothing was moved.")
+        raise ValueError(f"A media generation of this chat (job {job_id}) is still running. The chat can move when it is "
+                         "finished. Nothing was moved.")
     if held:
-        raise ValueError("A finished media generation has not been shown in this chat yet. Ask for it here first, "
-                         "then move the chat. Nothing was moved.")
+        raise ValueError(f"A finished media generation (job {job_id}) has not been shown in this chat yet. Ask for it here "
+                         "first, then move the chat. Nothing was moved.")
 
 
 def _idle(cursor, sid):

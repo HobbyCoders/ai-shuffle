@@ -17,15 +17,16 @@ wake for a job whose outcome is ``unknown``, and an answer to the worker the job
 was run for. ``shown``: the completed result itself reached the chat, not just a
 wake or a note about it; until then the chat stays on this worker
 (:func:`holding`). A turn that is run again takes both back
-(:func:`turn_runs_again`).
+(:func:`turn_runs_again`), even if another turn had shown it since: then the
+person asks for it once more.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from app.db.base import get_db, row_to_dict
+from app.db.base import after_commit, get_db, row_to_dict
 
 OPEN = ("submitting", "running")
 _JSON = ("target", "spec", "result")
@@ -33,6 +34,14 @@ _COLUMNS = frozenset({
     "endpoint", "request_id", "target", "status", "result", "error", "delivered", "told", "shown", "created_at", "submitted_at",
     "finished_at",
 })
+
+#: What keeps a chat on this worker: an open job, or a result it was not shown.
+_HOLDS = "(status IN ('submitting', 'running') OR (status = 'completed' AND shown = FALSE))"
+#: A wake that brings an ended job to its chat has this ID, and so does its turn: ``<WAKE><job ID>:<unique>``.
+WAKE = "generation-done-"
+#: Called with a job's ID, from any thread, when :func:`wake_stopped` made it
+#: undelivered. Without a listener the next start finds the job (:func:`unsettled`).
+on_undelivered: Optional[Callable[[str], None]] = None
 
 
 def create_schema(cursor: Any) -> None:
@@ -116,24 +125,24 @@ def update(job_id: str, *, only_from: Optional[tuple[str, ...]] = None, **values
         return bool(cursor.rowcount and cursor.rowcount > 0)
 
 
-def holding(cursor: Any, session_id: str) -> Optional[str]:
+def holding(cursor: Any, session_id: str) -> tuple[Optional[str], Optional[str]]:
     """Why a chat cannot move to another worker, which would know nothing of its
-    jobs: one is ``running``, a finished one is ``coming`` to the chat by itself,
-    or is ``unshown`` until the person asks for it. None: nothing holds it. A job
-    without a result never does, or the chat could be held for good."""
+    jobs, and the job's ID: one is ``running``, a finished one is ``coming`` to
+    the chat by itself, or is ``unshown`` until the person asks for it. None:
+    nothing holds it. A job without a result never does, or the chat could be
+    held for good."""
     from app.db.wakeups import GENERATION_SOURCE
 
     cursor.execute(
-        "SELECT status, delivered, EXISTS (SELECT 1 FROM pending_wakeups w WHERE w.session_id = j.session_id "
+        "SELECT id, status, delivered, EXISTS (SELECT 1 FROM pending_wakeups w WHERE w.session_id = j.session_id "
         "AND w.source = %s || j.id) AS waking FROM generation_jobs j WHERE session_id = %s AND requested_by IS NULL "
-        "AND (status IN ('submitting', 'running') OR (status = 'completed' AND shown = FALSE))",
+        f"AND {_HOLDS} ORDER BY created_at",
         (GENERATION_SOURCE, session_id))
-    jobs = cursor.fetchall() or []
-    if any(job["status"] in OPEN for job in jobs):
-        return "running"
-    if any(not job["delivered"] or job["waking"] for job in jobs):
-        return "coming"
-    return "unshown" if jobs else None
+    first: dict[str, str] = {}
+    for job in cursor.fetchall() or []:
+        why = "running" if job["status"] in OPEN else "coming" if not job["delivered"] or job["waking"] else "unshown"
+        first.setdefault(why, job["id"])
+    return next(((why, first[why]) for why in ("running", "coming", "unshown") if why in first), (None, None))
 
 
 def turn_runs_again(cursor: Any, session_id: str, turn_created_at: float) -> None:
@@ -144,6 +153,24 @@ def turn_runs_again(cursor: Any, session_id: str, turn_created_at: float) -> Non
                    (session_id, turn_created_at))
 
 
+def wake_stopped(conn: Any, wake_id: Any, *, started: bool = False) -> None:
+    """In the transaction that drops a wake a Stop cancelled, before its turn or
+    (``started``) during it: nothing else would tell the chat of the job, so it is
+    undelivered again, unless its result was shown. A job without a result is
+    told by the prompt of a turn that started."""
+    if not str(wake_id).startswith(WAKE):
+        return
+    job_id = str(wake_id).removeprefix(WAKE).rpartition(":")[0]
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM generation_jobs WHERE id = %s FOR UPDATE", (job_id,))
+    row = parse(cursor.fetchone())
+    if (row is None or not row["delivered"] or row["status"] in OPEN
+            or (row["shown"] if row["status"] == "completed" else started)):
+        return
+    cursor.execute("UPDATE generation_jobs SET delivered = FALSE WHERE id = %s", (job_id,))
+    after_commit(conn, lambda: on_undelivered and on_undelivered(job_id))
+
+
 def claim_delivery(job_id: str, wake: Optional[dict[str, Any]] = None, note: Optional[tuple[str, list]] = None) -> Any:
     """Truthy for the one caller that may hand this job's end to the chat.
 
@@ -152,6 +179,10 @@ def claim_delivery(job_id: str, wake: Optional[dict[str, Any]] = None, note: Opt
     so neither a crash nor an error loses or repeats them."""
     with get_db() as conn:
         cursor = conn.cursor()
+        if note:
+            from app.db.session_locks import lock_session_runtime
+
+            lock_session_runtime(cursor, note[0])  # before the job's row, as a Stop does
         cursor.execute("UPDATE generation_jobs SET delivered = TRUE WHERE id = %s AND delivered = FALSE", (job_id,))
         if not (cursor.rowcount and cursor.rowcount > 0):
             return None if wake else False
@@ -186,12 +217,17 @@ def delete(job_id: str) -> None:
         conn.cursor().execute("DELETE FROM generation_jobs WHERE id = %s", (job_id,))
 
 
-def for_session(session_id: str, limit: int = 10) -> list[dict[str, Any]]:
-    """A chat's newest jobs first."""
+def for_session(session_id: str, limit: int = 10, *, api_user_id: Any = ...) -> list[dict[str, Any]]:
+    """A chat's jobs that keep it on this worker, then its others; newest first.
+    ``api_user_id``: only the jobs of that API user, None is the owner's; not given, all."""
+    whose, params = "", [session_id]
+    if api_user_id is not ...:
+        whose, params = "AND api_user_id IS NOT DISTINCT FROM %s ", [session_id, api_user_id]
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM generation_jobs WHERE session_id = %s ORDER BY created_at DESC LIMIT %s",
-                       (session_id, limit))
+        cursor.execute(f"SELECT * FROM generation_jobs WHERE session_id = %s {whose}"
+                       f"ORDER BY CASE WHEN requested_by IS NULL AND {_HOLDS} THEN 0 ELSE 1 END, created_at DESC LIMIT %s",
+                       (*params, limit))
         return [parse(row) for row in cursor.fetchall() or []]
 
 
