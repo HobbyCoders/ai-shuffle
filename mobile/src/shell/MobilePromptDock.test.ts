@@ -56,6 +56,15 @@ describe('permission prompt', () => {
 		expect(within(group).getByRole('radio', { name: 'Just this once' }).getAttribute('aria-checked')).toBe('true');
 	});
 
+	it('holds what is asked apart from the answer, so on its side the phone scrolls one and keeps the other', () => {
+		const { container } = renderDock();
+		const [asked, answer] = [...container.querySelector('.prompt')!.children];
+		expect(asked.querySelector('.p-headline')).toBeTruthy();
+		expect(asked.querySelector('.cmd')?.textContent).toContain('npm run dist:linux');
+		expect(within(answer as HTMLElement).getByRole('radiogroup')).toBeTruthy();
+		expect(within(answer as HTMLElement).getByRole('slider')).toBeTruthy();
+	});
+
 	it('approves when the knob is slid right', async () => {
 		const { onPermission } = renderDock();
 		await slide(160);

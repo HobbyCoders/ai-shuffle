@@ -17,6 +17,7 @@
 	 *
 	 * The code or command shows its first whole lines; a longer one opens in
 	 * full in a sheet, and closing that returns to the same request and scope.
+	 * On a phone on its side what is asked and the answer sit side by side.
 	 */
 	import { untrack } from 'svelte';
 	import { get } from 'svelte/store';
@@ -354,6 +355,7 @@
 				     (permission-summary.ts, shared with the desktop prompt). -->
 				{@const plain = approvalSummary(request)}
 				{@const labels = decisionLabels(rememberFor(scope, request))}
+				<div class="p-what">
 				{#if request.answer_error && !answered}<p class="p-error" role="alert">{request.answer_error}</p>{/if}
 				<div class="p-head">
 					<Terminal size={17} class="t-ico" aria-hidden="true" />
@@ -386,6 +388,7 @@
 						{/if}
 					</div>
 				{/if}
+				</div>
 				<div class="p-decide">
 				{#if request.tool_name === 'ModelSwitch'}
 					<!-- A relayed switch still says which worker's subagent asks (#1881). -->
@@ -635,7 +638,7 @@
 	.p-fine .p-note { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.p-fine.open { flex-direction: column; align-items: stretch; padding-top: 10px; }
 	.p-fine.open .p-note { white-space: normal; }
-	.p-fine + .p-decide > .scope-row { margin-top: 0; }
+	.p-what:has(> .p-fine) + .p-decide > .scope-row { margin-top: 0; }
 	.p-more { flex: none; align-self: flex-end; min-width: 44px; min-height: 44px; margin-right: -8px; padding: 0 8px; border: 0; border-radius: var(--radius); background: transparent; color: var(--foreground); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 	.cmd .p, .cmd-full .p { color: var(--subtle-foreground); }
 	.p-from { margin: 2px 2px 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted-foreground); }
@@ -729,6 +732,26 @@
 		.prompt { --cmd-lines: 3; }
 		.prompt:has(.q-form) { max-height: 64dvh; }
 		.q-form { margin-top: 4px; }
+	}
+
+	/* A phone on its side: what is asked scrolls in one column, the answer stays
+	   put in the other. The card gets what the screen's own edges, the bar (56px),
+	   its gap (4px) and the composer (154px) leave, but never less than the choice
+	   and the slider (114px). */
+	@media (max-height: 480px) and (min-width: 500px) {
+		.prompt-dock:has(.p-decide) { padding-top: 4px; }
+		.prompt:has(> .p-decide) {
+			display: grid;
+			/* 270px: a slider as wide as an upright 320px phone's. */
+			grid-template-columns: minmax(0, 1fr) minmax(270px, 1fr);
+			column-gap: 14px;
+			max-height: max(114px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 214px));
+			padding-block: 3px;
+		}
+		.p-decide { display: flex; flex-direction: column; align-self: start; top: 0; bottom: auto; margin: 0; padding: 0; }
+		.p-decide > .scope-row { margin: 0; padding: 0; }
+		/* The choice and the slider come first; the sentence about them may scroll. */
+		.p-decide > .scope-hint { order: 1; margin-bottom: 0; }
 	}
 
 	@media (prefers-reduced-motion: reduce) {
