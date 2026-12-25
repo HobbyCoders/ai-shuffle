@@ -1176,12 +1176,12 @@
 	// reports its registry id as its device id, and a member's may equal its
 	// instance id). Until a snapshot says, any device id counts as networked.
 	const lastCharge = $derived(lastPaidApiCharge($activeSession.messages ?? []));
-	// A long chat opens on its newest turns, and the charge may be in an older
-	// one: read them when this popover, the only place that shows it, opens.
+	// A long chat opens without its older turns, and the charge may be in one of
+	// them: read them when this popover, the only place that shows it, opens.
 	let chargeSoughtIn: string | null = null;
 	$effect(() => {
 		if (!open) chargeSoughtIn = null;
-		else if (!lastCharge && sessionId && chargeSoughtIn !== sessionId && $activeSession.olderHistory === 'available'
+		else if (!lastCharge && sessionId && chargeSoughtIn !== sessionId && $activeSession.historyPartial
 			&& visibleSections.some((s) => !s.subscription)) {
 			chargeSoughtIn = sessionId;
 			void activeSession.loadFullHistory();

@@ -697,13 +697,18 @@ async def event_stream(
         #    elision.  The synthetic marker has no SSE id, so reconnect state is
         #    still advanced only by real persisted events.
         if cursor == 0 and not full:
-            first_kept, elided_events, tier = await asyncio.to_thread(
+            # A newest-turns load is decided once, by what is safe to show alone.
+            # A compaction must not move that start later: the turns it would
+            # drop can own running work, and its cut can fall inside a turn. No
+            # safe start means the whole log.
+            by_window = tail_only and _perf_switch_on(_TAIL_OPEN_ENV)
+            first_kept, elided_events, tier = (0, 0, 0) if by_window else await asyncio.to_thread(
                 _compacted_replay_start, session_id
             )
             window_start = await asyncio.to_thread(
                 get_tail_window_start, session_id
-            ) if tail_only and _perf_switch_on(_TAIL_OPEN_ENV) else None
-            if window_start is not None and window_start > first_kept:
+            ) if by_window else None
+            if window_start is not None:
                 yield await asyncio.to_thread(
                     _window_start_frame, session_id, window_start
                 )

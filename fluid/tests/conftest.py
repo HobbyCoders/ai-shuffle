@@ -15,7 +15,9 @@ disk and keep the machine's real ``claude`` CLI off PATH (see
 """
 
 import os
+import re
 import shlex
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -29,6 +31,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Capture this before any fixture redirects HOME.
 _REAL_SKILLS_ROOT = Path.home() / ".fluid" / "skills"
 _REAL_HOME = Path.home().resolve()
+
+# A worker can hand its shells git settings (safe.bareRepository=explicit, say)
+# through GIT_CONFIG_COUNT and its numbered pairs. They outrank every config
+# file, so whole runs of the git tests failed on them. CI has none. A test that
+# needs such settings sets its own, after this.
+for _name in list(os.environ):
+    if _name.upper().startswith(("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+        del os.environ[_name]
 
 
 @contextmanager
@@ -136,6 +146,45 @@ def _no_real_claude_on_path():
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("PATH", strip_real_claude_dirs(os.environ.get("PATH", ""), roots))
         yield
+
+
+# ─── No SQLite disk flushes in tests ────────────────────────────────────────
+# The fact store asks SQLite to flush every fact write to disk, so a power cut
+# cannot lose a saved memory. A test's store is thrown away, and on a slow disk
+# those flushes were most of a memory test's time. The switch lives here only:
+# the product has no setting that could turn its flushes off. Tests of what
+# survives a crash, of WAL and of checkpoints keep real flushes with
+# ``@pytest.mark.real_sqlite_flush``. ``os.fsync`` is left alone, and so are
+# the Python processes a test starts. Same code in the app's tests/conftest.py.
+
+_FLUSH_PRAGMA = re.compile(r"\s*PRAGMA\s+(synchronous|journal_mode)\s*=", re.IGNORECASE)
+
+
+class _UnflushedConnection(sqlite3.Connection):
+    """A connection that never waits for the disk once it has set a journal
+    or flush mode, as every fact store connection does before it writes."""
+
+    def execute(self, sql, *args):
+        pragma = _FLUSH_PRAGMA.match(sql)
+        if pragma:
+            done = super().execute("PRAGMA synchronous=OFF")
+            if pragma[1].lower() == "synchronous":
+                return done
+        return super().execute(sql, *args)
+
+
+@pytest.fixture(autouse=True)
+def _no_sqlite_disk_flushes(request, monkeypatch):
+    if request.node.get_closest_marker("real_sqlite_flush"):
+        return
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        if len(args) < 6:  # ``factory`` is the sixth positional argument
+            kwargs.setdefault("factory", _UnflushedConnection)
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
 
 
 @pytest.fixture(autouse=True)

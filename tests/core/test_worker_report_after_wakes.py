@@ -43,7 +43,7 @@ def _wake(turn, *answer, resumed=True):
 
 
 def _final(monkeypatch, events):
-    monkeypatch.setattr(provider_agent, "_load_session_events", lambda sid: events)
+    monkeypatch.setattr(provider_agent, "_load_session_events", lambda sid, *_, **__: events)
     return provider_agent.final_assistant_text("w1")
 
 

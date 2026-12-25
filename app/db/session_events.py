@@ -600,17 +600,20 @@ _EVENT_COLUMNS = (
 
 
 def get_events(
-    session_id: str, from_seq: int = 0, limit: int = 500
+    session_id: str, from_seq: int = 0, limit: int = 500,
+    event_types: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """Return events with ``seq > from_seq`` ordered ascending, up to ``limit``."""
+    """Return events with ``seq > from_seq`` ordered ascending, up to ``limit``,
+    of ``event_types`` only when given."""
+    of_types = f"AND event_type IN ({', '.join(['%s'] * len(event_types))}) " if event_types else ""
     with get_db() as conn:
         # Plain tuples: a full replay reads every row of the log, and the dict
         # cursor's per-key writes were a third of that time.
         cursor = conn.cursor(cursor_factory=psycopg2.extensions.cursor)
         cursor.execute(
             f"SELECT {', '.join(_EVENT_COLUMNS)} FROM session_events "
-            "WHERE session_id = %s AND seq > %s ORDER BY seq ASC LIMIT %s",
-            (session_id, from_seq, limit),
+            f"WHERE session_id = %s AND seq > %s {of_types}ORDER BY seq ASC LIMIT %s",
+            (session_id, from_seq, *(event_types or ()), limit),
         )
         rows = [
             dict(zip(_EVENT_COLUMNS, row)) if isinstance(row, tuple) else dict(row)
@@ -835,6 +838,41 @@ def get_launches_before(session_id: str, before_seq: int) -> List[Dict[str, Any]
             "content_preview": "{" + started.group(0) + "}",
         }})
     return kept
+
+
+def read_events(
+    session_id: str, from_seq: int = 0, event_types: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Every event :func:`get_events` has after ``from_seq``, read in pages."""
+    page = {"event_types": event_types} if event_types else {}
+    events: List[Dict[str, Any]] = []
+    while batch := get_events(session_id, from_seq=from_seq, limit=500, **page):
+        events.extend(batch)
+        if len(batch) < 500:
+            break
+        from_seq = batch[-1].get("seq") or from_seq
+    return events
+
+
+#: Turn boundaries. All are in ``idx_session_events_lifecycle``, so a read of
+#: these types alone costs the number of turns, not the length of the log.
+TURN_LIFECYCLE_TYPES = ("turn.started", "turn.parked", "turn.completed", "turn.aborted")
+
+
+def get_last_lifecycle_event(
+    session_id: str, event_types: Sequence[str], *, turn_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """The newest turn boundary of ``event_types`` (of turn ``turn_id`` when given)."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT seq, turn_id, event_type, payload FROM session_events WHERE session_id = %s "
+            f"AND event_type IN ({', '.join(['%s'] * len(event_types))}) "
+            f"{'AND turn_id = %s ' if turn_id is not None else ''}ORDER BY seq DESC LIMIT 1",
+            (session_id, *event_types, *(() if turn_id is None else (turn_id,))),
+        )
+        row = cursor.fetchone()
+    return {**dict(row), "payload": _parse_payload(row["payload"])} if row else None
 
 
 def get_turn_terminal(session_id: str, turn_id: str) -> Optional[Dict[str, Any]]:

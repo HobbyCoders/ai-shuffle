@@ -388,7 +388,7 @@ def dispatch_env(monkeypatch, tmp_path, session_factory):
             "terminal_found": True,
         },
     )
-    monkeypatch.setattr(pa, "final_assistant_text", lambda sid: "the worker's report")
+    monkeypatch.setattr(pa, "final_report_blocks", lambda sid: ["the worker's report"])
 
     class _Env:
         tm = fake_tm
@@ -758,8 +758,8 @@ class TestDispatchWorker:
             },
         )
         monkeypatch.setattr(
-            pa, "final_assistant_text",
-            lambda sid: "I'll sweep the repo.\n\n to=run_python  code:\nprint(1)",
+            pa, "final_report_blocks",
+            lambda sid: ["I'll sweep the repo.\n\n to=run_python  code:\nprint(1)"],
         )
 
         outcome = _dispatch()
@@ -783,8 +783,8 @@ class TestDispatchWorker:
             },
         )
         monkeypatch.setattr(
-            pa, "final_assistant_text",
-            lambda sid: "The bug: the model emits ' to=run_python code:' as text.",
+            pa, "final_report_blocks",
+            lambda sid: ["The bug: the model emits ' to=run_python code:' as text."],
         )
 
         outcome = _dispatch()
@@ -847,7 +847,6 @@ class TestDispatchWorker:
     def test_a_waiting_remark_before_the_result_is_not_the_headline(self, dispatch_env, monkeypatch):
         blocks = ["Waiting for background checks.", "Checks failed: 3 of 40. Do not merge."]
         monkeypatch.setattr(pa, "final_report_blocks", lambda sid: blocks)
-        monkeypatch.setattr(pa, "final_assistant_text", lambda sid: "\n\n".join(blocks))
         outcome = _dispatch_bg()
         [(_, frame)] = dispatch_env.wakes
         assert frame["summary"] == blocks[1]
@@ -913,7 +912,7 @@ class TestDispatchWorker:
         async def _cancelled(session_id, timeout=300.0):
             raise asyncio.CancelledError()
 
-        monkeypatch.setattr(pa, "final_assistant_text", lambda sid: "")
+        monkeypatch.setattr(pa, "final_report_blocks", lambda sid: [""])
         from app.core import turn_manager as tm_mod
         monkeypatch.setattr(tm_mod, "wait_session_idle", _cancelled)
 
@@ -940,7 +939,7 @@ class TestFinalTurnOutcomeTerminalMarker:
     renders identically."""
 
     def test_no_events_reports_no_terminal(self, monkeypatch):
-        monkeypatch.setattr(pa, "_load_session_events", lambda sid: [])
+        monkeypatch.setattr("app.db.session_events.get_last_lifecycle_event", lambda *a: None)
 
         outcome = pa.final_turn_outcome("w")
 
@@ -950,9 +949,8 @@ class TestFinalTurnOutcomeTerminalMarker:
         assert outcome["interrupted"] is False
 
     def test_a_terminal_event_reports_terminal(self, monkeypatch):
-        monkeypatch.setattr(pa, "_load_session_events", lambda sid: [
-            {"event_type": "turn.completed", "payload": {"usage": {"tokens_in": 3}}},
-        ])
+        monkeypatch.setattr("app.db.session_events.get_last_lifecycle_event", lambda *a: (
+            {"event_type": "turn.completed", "payload": {"usage": {"tokens_in": 3}}}))
 
         outcome = pa.final_turn_outcome("w")
 
@@ -960,9 +958,8 @@ class TestFinalTurnOutcomeTerminalMarker:
         assert outcome["usage"] == {"tokens_in": 3}
 
     def test_a_parked_turn_is_still_a_terminal_event(self, monkeypatch):
-        monkeypatch.setattr(pa, "_load_session_events", lambda sid: [
-            {"event_type": "turn.parked", "payload": {}},
-        ])
+        monkeypatch.setattr("app.db.session_events.get_last_lifecycle_event", lambda *a: (
+            {"event_type": "turn.parked", "payload": {}}))
 
         assert pa.final_turn_outcome("w")["terminal_found"] is True
 
@@ -1324,7 +1321,7 @@ class TestDispatchWorkerParentFeed:
         from app.core.task_registry import task_registry
 
         report = "findings\n\n" + "x" * 61_000
-        monkeypatch.setattr(pa, "final_assistant_text", lambda sid: report)
+        monkeypatch.setattr(pa, "final_report_blocks", lambda sid: [report])
         outcome = _dispatch()
         assert outcome.truncated is True  # Task has its own smaller report cap.
         done = next(e for e in _parent_events() if e["event_type"] == "subagent.completed")

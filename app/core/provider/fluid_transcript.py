@@ -924,8 +924,7 @@ def get_fluid_checkpoints(sdk_session_id: str) -> List[Checkpoint]:
     Same population and ordering rules as
     :meth:`JSONLRewindService.get_checkpoints` — they share
     :func:`checkpoints_from_entries` — so tool-result-only user nodes are
-    excluded and the occurrence ordinals the content guard computes line up
-    with the ones the client sees.
+    excluded and the list lines up with the prompts the event log records.
     """
     return checkpoints_from_entries(fluid_transcript_entries(sdk_session_id))
 

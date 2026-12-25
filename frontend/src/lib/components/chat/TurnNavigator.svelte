@@ -21,12 +21,13 @@
 		 *  carry the amber dot the sidebar's Needs-you rows use. */
 		needsYouIds?: readonly string[];
 		/** A long chat opens on its newest turns: earlier ones are not in `items`. */
-		olderTurns?: 'available' | 'loading' | null;
+		olderTurns?: 'available' | 'loading' | 'failed' | null;
 		/** Load them, then go to the turn before the first one here (or the chat's first). */
 		onOlder?: (first: boolean) => Promise<void>;
 	}
 
 	let { items, currentIndex, onSelect, needsYouIds = [], olderTurns = null, onOlder }: Props = $props();
+	const OLDER_FAILED = 'Could not load earlier turns. Try again';
 	let focused = $state(false);
 	let hoveredIndex = $state<number | null>(null);
 	// Roving tab stop: one tick is in the Tab order (the focused one, else the
@@ -477,8 +478,9 @@
 		<button
 			type="button"
 			class="older-turns"
-			aria-label={olderTurns === 'loading' ? 'Loading earlier turns' : 'Earlier turns'}
-			title="Earlier turns"
+			class:failed={olderTurns === 'failed'}
+			aria-label={olderTurns === 'loading' ? 'Loading earlier turns' : olderTurns === 'failed' ? OLDER_FAILED : 'Earlier turns'}
+			title={olderTurns === 'failed' ? OLDER_FAILED : 'Earlier turns'}
 			aria-busy={olderTurns === 'loading'}
 			onclick={(event) => actOnTap(() => void selectOlder(false, event.detail === 0), event)}
 		>
@@ -569,6 +571,7 @@
 	.older-turns svg { width: 14px; height: 14px; }
 	.older-turns:hover { color: var(--foreground); }
 	.older-turns:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+	.older-turns.failed { color: var(--destructive); opacity: 1; }
 	.older-turns[aria-busy='true'] { cursor: progress; }
 	.turn-nav:hover .older-turns,
 	.turn-nav.is-focused .older-turns,

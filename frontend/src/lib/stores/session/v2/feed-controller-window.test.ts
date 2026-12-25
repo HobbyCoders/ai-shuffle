@@ -11,7 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('$lib/services/error-reporter', () => ({ reportClientError: vi.fn() }));
 
-import { feedController } from './feed-controller';
+import { feedController, OLDER_SILENCE_MS } from './feed-controller';
 import { reduceAll, withLogEpoch, type WireEvent } from './reducer';
 import type { ActiveSessionState } from '../../active-session';
 import { replayFrames, windowStarts, type StoredEvent as Ev } from './__fixtures__/replay-server';
@@ -23,8 +23,16 @@ let log: Ev[] = [];
 let epoch = 'epoch-1';
 /** Where a `tail=1` load starts; null: the server sends everything. */
 let tailFrom: number | null = null;
-/** First seq a compacted chat still sends on a load that is not `full=1`. */
+/** The off switch: `tail=1` means nothing, and a compacted chat leaves its
+ *  early part out of a load that is not `full=1`. */
+let switchedOff = false;
+/** First seq such a load of a compacted chat sends. */
 let keptFrom: number | null = null;
+/** Answer nothing to `full=1` (a worker that hangs). */
+let hangs = false;
+/** What the server says it has stored, and how often it was asked. */
+let storedTotal = 5000;
+let totalReads = 0;
 /** What the window's own frame says about the part it leaves out. */
 let launches: Ev[] = [];
 /** Answer `full=1` like a worker from before it existed. */
@@ -63,10 +71,15 @@ function fakeFetch(input: string, init: RequestInit): Promise<Response> {
 	connections.push(connection);
 	const sent = url.searchParams.get('epoch');
 	if (from > 0 && sent && sent !== epoch) { connection.send(control('reset', { reason: 'epoch', epoch })); from = 0; }
+	if (hangs && url.searchParams.get('full') === '1') {
+		return Promise.resolve(new Response(body, { status: 200, headers: { 'x-log-epoch': epoch } }));
+	}
 	const whole = from > 0 || (url.searchParams.get('full') === '1' && !ignoresFull);
-	if (!whole && url.searchParams.get('tail') === '1' && tailFrom !== null && tailFrom > (keptFrom ?? 0)) {
-		connection.send(control('window_start', { seq: tailFrom, launches }));
-		from = tailFrom - 1;
+	if (!whole && url.searchParams.get('tail') === '1' && !switchedOff) {
+		if (tailFrom !== null) {
+			connection.send(control('window_start', { seq: tailFrom, launches }));
+			from = tailFrom - 1;
+		}
 	} else if (!whole && keptFrom !== null) {
 		connection.send(control('system.compaction_boundary', { id: `elided-${SESSION}-${keptFrom}`, session_id: SESSION,
 			type: 'system.compaction_boundary', subtype: 'compact_boundary', data: { trigger: 'compacted' }, seq: keptFrom - 1, created_at: null }));
@@ -112,7 +125,7 @@ async function openLongChat(): Promise<void> {
 
 beforeEach(() => {
 	vi.useFakeTimers();
-	log = []; epoch = 'epoch-1'; tailFrom = keptFrom = null; launches = []; ignoresFull = false; connections = []; cutAfter = [];
+	log = []; epoch = 'epoch-1'; tailFrom = keptFrom = null; launches = []; ignoresFull = switchedOff = hangs = false; storedTotal = 5000; totalReads = 0; connections = []; cutAfter = [];
 	vi.stubGlobal('fetch', vi.fn(fakeFetch));
 	state = {
 		sessionId: SESSION, messages: [], isStreaming: false, activeTasks: [], queuedMessages: [],
@@ -124,6 +137,7 @@ beforeEach(() => {
 		getState: () => state,
 		requestPendingQuestions: () => {}, requestPendingPermissions: () => {},
 		resolveInteractionByRequestId: () => {},
+		refreshOutputTotal: () => { totalReads++; state = { ...state, totalTokensOut: storedTotal }; },
 	});
 });
 afterEach(() => {
@@ -160,12 +174,23 @@ describe('opening a long chat', () => {
 		expect(feedController.isOpening?.(SESSION)).toBe(false);
 	});
 
-	it('keeps the stored output total and only adds what is answered from here on', async () => {
+	it('takes the output total from the server, never from the turns it holds', async () => {
 		await openLongChat();
 		expect(state.totalTokensOut).toBe(5000);
+		expect(totalReads).toBe(0); // opening read it already
+		storedTotal = 5010;
 		live(...turn('t6'));
 		await settle(300);
 		expect(state.totalTokensOut).toBe(5010);
+		expect(totalReads).toBe(1);
+	});
+
+	it('is not raised by old answers a joining worker still copies in', async () => {
+		// The chat list, and the total with it, arrived before the transcript.
+		await openLongChat();
+		live(...turn('copied-1'), ...turn('copied-2'));
+		await settle(300);
+		expect(state.totalTokensOut).toBe(5000);
 	});
 
 	it('is an ordinary load when the server sends everything', async () => {
@@ -178,22 +203,12 @@ describe('opening a long chat', () => {
 		expect(state.totalTokensOut).toBe(10);
 	});
 
-	it('counts an answer that finished while the connection was down, once', async () => {
+	it('asks for the output total again after a drop', async () => {
 		await openLongChat();
 		connections[0].drop();
 		turn('t6'); // its end and the sentinel arrive together
+		storedTotal = 5010;
 		await settle(2_000);
-		expect(state.totalTokensOut).toBe(5010);
-		connections[1].send(turn('t7').map(frame).join(''));
-		await settle(300);
-		expect(state.totalTokensOut).toBe(5020);
-	});
-
-	it('counts an answer once when a rewind shrinks the sum in the same moment', async () => {
-		await openLongChat();
-		const t5 = log.find(e => e.turn_id === 't5')!.seq;
-		live(...append({ type: 'transcript.rewound', from_seq: t5 + 1 }), ...turn('t6'));
-		await settle(300);
 		expect(state.totalTokensOut).toBe(5010);
 	});
 
@@ -336,10 +351,11 @@ describe('the full history', () => {
 		ignoresFull = true;
 		await expect(feedController.loadFullHistory(SESSION)).resolves.toBe(false);
 		expect(texts()).toEqual(['continue', 'reply t4', 'continue', 'reply t5']);
-		expect(state).toMatchObject({ olderHistory: 'available', historyPartial: true });
+		expect(state).toMatchObject({ olderHistory: 'failed', historyPartial: true });
 	});
 
 	it('completes a chat that opened without its compacted part', async () => {
+		switchedOff = true;
 		for (let i = 0; i < 6; i++) turn(`t${i}`);
 		keptFrom = log.find(e => e.turn_id === 't4')!.seq + 1;
 		feedController.start(SESSION);
@@ -410,6 +426,39 @@ describe('the full history', () => {
 		connections[0].send(control('reset', { reason: 'epoch', epoch }));
 		await settle(300);
 		expect(connections.at(-1)!.url.searchParams.get('tail')).toBeNull();
+		expect(texts()).toEqual(full());
+	});
+
+	it('gives up on a worker that goes silent, says so, and works when asked again', async () => {
+		await openLongChat();
+		hangs = true;
+		const loading = feedController.loadFullHistory(SESSION);
+		await settle(OLDER_SILENCE_MS - 1_000);
+		expect(state.olderHistory).toBe('loading');
+		await settle(1_500);
+		await expect(loading).resolves.toBe(false);
+		expect(state).toMatchObject({ olderHistory: 'failed', historyPartial: true });
+		expect(texts()).toEqual(['continue', 'reply t4', 'continue', 'reply t5']);
+		live(...turn('t6')); // the chat itself goes on
+		await settle(300);
+		expect(texts().at(-1)).toBe('reply t6');
+		hangs = false;
+		await expect(feedController.loadFullHistory(SESSION)).resolves.toBe(true);
+		expect(state.olderHistory).toBeNull();
+		expect(texts()).toEqual(full());
+	});
+
+	it('keeps waiting as long as the history keeps coming', async () => {
+		await openLongChat();
+		hangs = true;
+		const loading = feedController.loadFullHistory(SESSION);
+		await settle(100);
+		for (const row of log) {
+			await settle(OLDER_SILENCE_MS / 2);
+			connections[1].send(frame(row));
+		}
+		connections[1].send(control('caught_up', { seq: lastSeq(), epoch }));
+		await expect(loading).resolves.toBe(true);
 		expect(texts()).toEqual(full());
 	});
 });
@@ -533,10 +582,12 @@ describe('any order of events, drops, visits and history loads', () => {
 				if (chance(0.25)) {
 					rewind();
 				} else if (first.length > 2 && chance(0.15)) {
-					// A compacted replay begins at the prompt, so a turn that crashed
-					// and repeated it would show both; that is not what this tests.
-					const once = first.filter(seq => log.filter(e => e.type === 'turn.started' && e.turn_id === log[seq - 1].turn_id).length === 1);
-					if (once.length) keptFrom = pick(once) + 1;
+					// Any turn, also one that crashed and ran again: a window is
+					// never moved by it. The old load (switch off) begins at the
+					// prompt, so there a crashed turn would show its repeat too.
+					const ran = (seq: number) => log.filter(e => e.type === 'turn.started' && e.turn_id === log[seq - 1].turn_id).length;
+					const cuts = switchedOff ? first.filter(seq => ran(seq) === 1) : first;
+					if (cuts.length) keptFrom = pick(cuts) + 1;
 				} else {
 					start();
 				}
@@ -609,6 +660,7 @@ describe('any order of events, drops, visits and history loads', () => {
 		const first = Number(process.env.WINDOW_FUZZ_SEED ?? 1);
 		for (let seed = first; seed < first + runs; seed++) {
 			log = []; tailFrom = keptFrom = null; connections = [];
+			switchedOff = seed % 5 === 0;
 			state = { ...state, messages: [], isLoadingSession: true, isStreaming: false, activeTasks: [], olderHistory: null };
 			const { loads, windowed } = await run(seed);
 			seen.loads += loads;

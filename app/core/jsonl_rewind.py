@@ -256,9 +256,8 @@ def checkpoints_from_entries(
     — extracted so the fluid node-tree transcript
     (:func:`app.core.provider.fluid_transcript.get_fluid_checkpoints`) produces a
     checkpoint list with IDENTICAL population and ordering rules. That identity
-    is load-bearing: the rewind content guard compares a client-side occurrence
-    ordinal against this list, so any divergence in which entries qualify would
-    make the guard refuse (or, worse, mis-target) a valid rewind.
+    is load-bearing: a rewind pairs the event log's prompts with this list, so
+    any divergence in which entries qualify would make it refuse a valid rewind.
 
     Both user and assistant messages are checkpoints:
     - rewinding to a user message removes it and everything after,

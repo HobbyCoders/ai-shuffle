@@ -375,11 +375,12 @@ export interface ActiveSessionState {
 	 *  restart and a session switch. */
 	historyStall?: 'timeout' | 'error' | null;
 	/** A long chat opened on its newest turns: 'available' while the earlier
-	 *  ones are not in `messages`, 'loading' while they are being read, null
+	 *  ones are not in `messages`, 'loading' while they are being read, 'failed'
+	 *  when that did not work (the reader may ask again), null
 	 *  once the whole history is here. Whatever needs an earlier turn, or
 	 *  counts over the whole chat, awaits `feedController.loadFullHistory`
 	 *  first. Written only by feed-controller. */
-	olderHistory?: 'available' | 'loading' | null;
+	olderHistory?: 'available' | 'loading' | 'failed' | null;
 	/** Whether `messages` starts later than the chat does: only the newest turns
 	 *  are open, or a compacted chat left its early part out. Counting from the
 	 *  first row is then not counting from the start of the chat. Written only
@@ -889,6 +890,7 @@ feedController.attach({
 	update: _update,
 	getState: () => _state,
 	onSessionActivity: handleMessage,
+	refreshOutputTotal: (sessionId: string) => { void switcher.refreshOutputTotal(sessionId); },
 	// Durable interaction.requested events are recovery hints. Let the existing
 	// authoritative WS relay decide whether the row is still pending; this avoids
 	// resurrecting answered/expired requests while recovering a live card.

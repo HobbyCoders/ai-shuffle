@@ -506,28 +506,6 @@
 	// reasoned about (and tested) without a DOM. This component only decides
 	// which component each surviving message becomes.
 
-	// Rewind fallback occurrence: 0-based index of a user PROMPT among the
-	// PRIOR user prompts with IDENTICAL (trimmed) content — usually 0. The
-	// backend resolves the target by content match against the SDK transcript,
-	// so this only disambiguates duplicate prompts. Content anchoring instead
-	// of a global ordinal because the SDK transcript contains user-role lines
-	// we never render (synthetic "[Request interrupted by user]" markers, task
-	// notifications, prompts retained after an empty-turn discard) — global
-	// positions skew in any session that has seen an interrupt. No-match still
-	// fails closed server-side (content guard).
-	//
-	// Computed ONCE for the whole transcript by buildTranscriptModel (it already
-	// walks the array); this is the O(1) read. It used to be an O(N) scan run
-	// per rendered user row per streaming fold — see work-log.ts.
-	//
-	// Null while the chat's older turns are not here (not loaded yet, or left out
-	// after a compaction): a count that starts at the
-	// first loaded row names the wrong prompt. MessageActions loads them first.
-	function userPromptOccurrence(messageIndex: number): number | null {
-		if ($activeSession.historyPartial) return null;
-		return promptOccurrence[messageIndex] ?? 0;
-	}
-
 	const rawLatestTurnUnsettled = $derived(
 		$activeSession.isStreaming ||
 		Boolean($activeSession.liveTurnId) ||
@@ -591,7 +569,6 @@
 			thinkingShown: true,
 			model: {
 				items: [],
-				promptOccurrence: [],
 				rewindEligible: [],
 				subagentToolIds: new Set<string>(),
 				itemIndexByTurnId: new Map<string, number>(),
@@ -685,7 +662,6 @@
 	// streaming fast path in createTranscriptModelBuilder keeps both arrays by
 	// identity while only the tail text grows, so these deriveds do not notify and
 	// historic user rows are not re-evaluated on every streaming fold.
-	const promptOccurrence = $derived(transcript.promptOccurrence);
 	const rewindEligible = $derived(transcript.rewindEligible);
 	const midTurnUserIds = $derived(transcript.midTurnUserIds);
 	// Question steps whose question is still open in the tray.
@@ -1108,7 +1084,11 @@
 	}
 	function loadOlderItemsAutomatically() {
 		disengageAutoScroll();
-		if (mountedStart === 0) return pageOlderOnceLoaded(loadOlderItemsAutomatically);
+		if (mountedStart === 0) {
+			// After a failure the button asks again; scrolling does not.
+			if ($activeSession.olderHistory !== 'failed') pageOlderOnceLoaded(loadOlderItemsAutomatically);
+			return;
+		}
 		// Near-edge scrolls (including unmarked browser/layout scrolls) must not
 		// undo a reprice by evicting the dominant reply still in the viewport.
 		// The explicit earlier button above remains free to navigate away.
@@ -3139,7 +3119,10 @@
 				inert={!earlierShown} aria-hidden={!earlierShown}
 				style:margin-top={leadingGap ? `${leadingGap}px` : undefined}>
 				<button type="button" class="earlier-button" onclick={loadOlderItems}>
-					{mountedStart === 0 && $activeSession.olderHistory === 'loading' ? 'Loading earlier messages…' : 'Show earlier messages'}
+					<span aria-live="polite">{mountedStart > 0 ? 'Show earlier messages'
+						: $activeSession.olderHistory === 'loading' ? 'Loading earlier messages…'
+						: $activeSession.olderHistory === 'failed' ? 'Could not load earlier messages. Try again'
+						: 'Show earlier messages'}</span>
 				</button>
 			</div>
 			{#each visibleItems as item, i (displayItemKey(item))}
@@ -3373,7 +3356,6 @@
 			sessionId={activeSessionId}
 			rowId={message.serverId ?? message.id}
 			messageUuid={message.jsonlUuid}
-			userPromptOccurrence={userPromptOccurrence(messageIndex)}
 			rewindEligible={rewindEligible[messageIndex]}
 			notSent={!!message.metadata?.not_sent}
 			notSentMessageId={typeof message.metadata?.not_sent_id === 'string' ? message.metadata.not_sent_id : null}

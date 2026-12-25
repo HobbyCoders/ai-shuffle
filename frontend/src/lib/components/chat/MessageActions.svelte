@@ -27,7 +27,7 @@
 
 	interface Props {
 		sessionId?: string | null;
-		/** The transcript row's own id: Forward reopens the Rewind dialog only on the row it was open on. */
+		/** The transcript row's durable id: what a rewind names, and the only row Forward reopens the Rewind dialog on. */
 		rowId?: string | null;
 		messageContent: string;
 		messageRole: 'user' | 'assistant';
@@ -39,7 +39,6 @@
 		uploadPaths?: string[];
 		uploadReferences?: import('$lib/api/rewind').UploadReference[];
 		messageUuid?: string | null;  // Direct UUID from JSONL - preferred for rewind
-		userPromptOccurrence?: number | null;  // 0-based occurrence among identical-content user prompts — content-anchored rewind fallback when uuid is absent
 		rewindEligible?: boolean;
 		canRead?: boolean;
 		isStreaming?: boolean;
@@ -60,7 +59,6 @@
 		uploadPaths = [],
 		uploadReferences = [],
 		messageUuid = null,  // If provided, use directly for rewind (no text matching needed)
-		userPromptOccurrence = null,
 		rewindEligible = true,
 		canRead = false,
 		isStreaming = false,
@@ -77,12 +75,10 @@
 
 	let copied = $state(false);
 	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
-	let destroyed = false;
-	onDestroy(() => { destroyed = true; if (copiedTimer) clearTimeout(copiedTimer); });
+	onDestroy(() => { if (copiedTimer) clearTimeout(copiedTimer); });
 	let copyError = $state('');
 	let showRewindDialog = $state(false);
 	let isRewinding = $state(false);
-	let loadingHistory = $state(false);
 	// A restored not-sent row leaves on its own feed event; until then a second
 	// click would hand the same words to the composer again.
 	let restored = $state(false);
@@ -187,19 +183,7 @@
 		rewindCancelled = false;
 		showRewindDialog = true;
 		rewindError = null;
-		if (needsWholeChat()) void activeSession.loadFullHistory();
 		return true;
-	}
-
-	/**
-	 * Without a uuid the prompt is found by which of the chat's identical prompts
-	 * it is. A long chat opens on its newest turns and a compacted one without its
-	 * early part. A count over those names an EARLIER prompt, so that path waits
-	 * for the whole chat.
-	 */
-	function needsWholeChat(): boolean {
-		const open = get(activeSession);
-		return !messageUuid && !notSentMessageId && messageRole === 'user' && open.sessionId === sessionId && !!open.historyPartial;
 	}
 
 	// A row whose chat has left the screen never calls its callback: the parent
@@ -240,31 +224,17 @@
 
 	async function handleRewindConfirm() {
 		// One rewind per confirm: a second press while it runs is ignored.
-		if (isRewinding || loadingHistory || !sessionId || !rewindEligible || !canAct()) return;
-		if (needsWholeChat()) {
-			const asked = { sessionId, rowId };
-			loadingHistory = true;
-			rewindError = null;
-			await activeSession.loadFullHistory();
-			await tick(); // this row's count over the whole chat
-			loadingHistory = false;
-			if (destroyed || !showRewindDialog || sessionId !== asked.sessionId || !rewindEligible || !canAct()) return;
-			if (needsWholeChat() || rowId !== asked.rowId) {
-				rewindError = "Couldn't load the whole chat, so nothing was rewound. Try again.";
-				return;
-			}
-		}
+		if (isRewinding || !sessionId || !rewindEligible || !canAct()) return;
 
 		// Rewind prefers the message's JSONL entry uuid — the exact, unambiguous
 		// truncation target. Live v2 `message.user` events carry NO uuid, so a
-		// uuid-less USER prompt falls back to content anchoring: the backend
-		// resolves the checkpoint whose text equals this message (occurrence
-		// disambiguates duplicates) and FAILS CLOSED when nothing matches —
-		// worst case is a refusal, never a wrong truncation. Assistant messages
-		// have no content affordance (resolution spans user prompts only), so a
-		// missing uuid there still surfaces the refusal instead of guessing.
-		const useContent = !messageUuid && messageRole === 'user' && userPromptOccurrence != null;
-		if (!notSentMessageId && !messageUuid && !useContent) {
+		// uuid-less USER prompt names its row's durable id, with its text as a
+		// second check. The worker that owns the chat resolves exactly that
+		// message or refuses. Never a position among equal prompts: this page may
+		// show only part of the chat. Assistant messages resolve by uuid only, so
+		// a missing uuid there still surfaces the refusal instead of guessing.
+		const byRowId = !messageUuid && messageRole === 'user' && !!rowId;
+		if (!notSentMessageId && !messageUuid && !byRowId) {
 			console.error('[Rewind] Refusing to rewind: message has no JSONL uuid.', { messageRole });
 			rewindError = 'Cannot rewind: this message is missing its checkpoint id. Try reloading the conversation.';
 			return;
@@ -279,8 +249,7 @@
 		// A sent prompt's words reach the browser only in this answer, while the
 		// server drops the row as it handles the request. Note them first, so a
 		// page that reloads before the answer still gets them back (#1083).
-		const sentRowId = !notSentRequest && removedPrompt && userPromptOccurrence != null
-			? sentRewindRowId(removedPrompt, userPromptOccurrence) : null;
+		const sentRowId = !notSentRequest && removedPrompt && rowId ? sentRewindRowId(rowId) : null;
 		// The row, and this dialog with it, can leave on the feed before the
 		// answer comes, which frees the composer while the words are on their way.
 		// What it says now is the baseline every path compares against (#1083),
@@ -300,8 +269,8 @@
 			const includeResponse = messageRole === 'assistant';
 			const result = notSentMessageId
 				? await executeRewind(requestedSessionId, '', false, 'user', null, null, notSentMessageId)
-				: useContent
-				? await executeRewind(requestedSessionId, '', includeResponse, 'user', userPromptOccurrence, messageContent)
+				: byRowId
+				? await executeRewind(requestedSessionId, '', includeResponse, 'user', rowId, messageContent)
 				: await executeRewind(requestedSessionId, messageUuid!, includeResponse, messageRole);
 
 			if (notSentRequest && result.unsent_restored) {
@@ -681,9 +650,9 @@
 					data-rewind-confirm
 					class="px-3 py-1.5 text-sm rounded-sm bg-destructive text-destructive-foreground hover:bg-destructive/90 transition-colors aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
 					onclick={handleRewindConfirm}
-					aria-disabled={isRewinding || loadingHistory || undefined}
+					aria-disabled={isRewinding || undefined}
 				>
-					{isRewinding ? 'Rewinding…' : loadingHistory ? 'Loading chat…' : 'Rewind'}
+					{isRewinding ? 'Rewinding…' : 'Rewind'}
 				</button>
 			</div>
 		</div>

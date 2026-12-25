@@ -72,6 +72,9 @@ export interface FeedControllerDeps {
 	 *  longer exists or this viewer may not read it. Called once, after the
 	 *  feed has stopped for good; the store leaves the session. */
 	onSessionUnavailable?: (sessionId: string, status: number) => void;
+	/** Read the session's stored output total again: turns ended, and only part
+	 *  of the chat is held here. */
+	refreshOutputTotal?: (sessionId: string) => void;
 	/** Live activity must invalidate hints before a batched reducer fold can
 	 * coalesce a continued turn's streaming transition away. Never replay history. */
 	onSessionActivity?: (event: Record<string, unknown>) => void;
@@ -207,10 +210,11 @@ let elidedPrefix = false;
 /** The chats and agents started before the window, for the lists of running
  *  work that must be complete whatever the transcript shows. */
 let earlierLaunches: ChatMessage[] = [];
-/** Output tokens of turns that ended since the first snapshot and that no fold
- *  has published yet. A window's own sum misses the turns before it, so the
- *  stored total only ever grows by this. */
-let outputGrowth = 0;
+/** The last history load could not finish; the reader may ask again. */
+let olderFailed = false;
+/** A history load that hears nothing for this long has failed. Silence, not
+ *  total time: a long log on a slow line keeps sending. */
+export const OLDER_SILENCE_MS = 15_000;
 
 interface OlderLoad {
 	/** Null until the live feed has caught up (`readOlder`). */
@@ -222,6 +226,9 @@ interface OlderLoad {
 	caughtUp: boolean;
 	promise: Promise<boolean>;
 	settle: (loaded: boolean) => void;
+	/** When it last made progress, and the timer that checks it. */
+	heardAt: number;
+	watch?: ReturnType<typeof setTimeout>;
 }
 let older: OlderLoad | null = null;
 
@@ -232,7 +239,8 @@ function isPartial(): boolean {
 }
 
 function olderHistory(): ActiveSessionState['olderHistory'] {
-	return older ? 'loading' : windowStart !== null ? 'available' : null;
+	if (older) return 'loading';
+	return windowStart === null ? null : olderFailed ? 'failed' : 'available';
 }
 
 /** What the transcript leaves out, as `activeSession` fields. */
@@ -253,17 +261,35 @@ function isElidedMarker(frame: Record<string, unknown>): boolean {
 	return frame.type === 'system.compaction_boundary' && String(frame.id ?? '').startsWith('elided-');
 }
 
+/** The output total of a chat that is only partly here is the server's: a sum
+ *  over the turns held misses the rest, and adding to a stored total can count
+ *  an answer it already holds. */
+function askOutputTotal(): void {
+	if (currentSessionId && isPartial()) deps?.refreshOutputTotal?.(currentSessionId);
+}
+
 function endOlderLoad(loaded: boolean): void {
 	const load = older;
 	older = null;
+	clearTimeout(load?.watch);
 	load?.feed?.stop();
 	load?.settle(loaded);
 }
 
 /** The history cannot be completed: what is on screen stays, and says so. */
 function giveUpOlderLoad(): void {
+	olderFailed = true;
 	endOlderLoad(false);
 	deps?.update((s) => (s.sessionId === currentSessionId ? { ...s, ...coverage() } : s));
+}
+
+/** Give a load up once nothing has moved it for `OLDER_SILENCE_MS`. */
+function watchOlder(load: OlderLoad): void {
+	load.watch = setTimeout(() => {
+		if (older !== load) return;
+		if (Date.now() - load.heardAt >= OLDER_SILENCE_MS) giveUpOlderLoad();
+		else watchOlder(load);
+	}, Math.max(0, load.heardAt + OLDER_SILENCE_MS - Date.now()));
 }
 
 /** Read the log from its first event, next to the live feed. */
@@ -277,6 +303,7 @@ function readOlder(load: OlderLoad): void {
 		full: true,
 		onEvent: (e) => {
 			if (older !== load) return;
+			load.heardAt = Date.now();
 			const type = (e as { type?: string }).type;
 			if (type === 'reset') {
 				load.state = initialState(); // the server goes on with the new log
@@ -348,8 +375,9 @@ function adoptOlderLoad(): void {
 	windowStart = null;
 	elidedPrefix = false;
 	earlierLaunches = [];
-	outputGrowth = 0;
 	older = null;
+	olderFailed = false;
+	clearTimeout(load.watch);
 	load.feed.stop();
 	clearScheduledFlush();
 	fold();
@@ -860,7 +888,7 @@ function transcriptPatch(
 	// per-call `turn.usage` output. Until a turn completes on this feed the
 	// value from `/live` (the stored session total) stays in place. The sum over
 	// a window is not the session's, so there `/live` keeps the field too.
-	if (!opts.coverage.olderHistory && (rs.outputTokensTotal ?? 0) > 0) usagePatch.totalTokensOut = rs.outputTokensTotal;
+	if (!opts.coverage.historyPartial && (rs.outputTokensTotal ?? 0) > 0) usagePatch.totalTokensOut = rs.outputTokensTotal;
 	return {
 		// Released: the array leaves the reducer here, so the next append copies
 		// instead of mutating what the view now holds (reducer.ts ownership).
@@ -908,8 +936,6 @@ function fold(hydrationComplete = false): void {
 		historyStall,
 		coverage: coverage(),
 	});
-	const grown = windowStart !== null ? outputGrowth : 0;
-	outputGrowth = 0;
 	// The reducer confirmed a live turn — the optimistic flip has served its
 	// purpose and must not survive into the next turn boundary.
 	if (reducerState.isStreaming) { optimisticStreaming = false; turnStartAnnounced = false; }
@@ -938,7 +964,6 @@ function fold(hydrationComplete = false): void {
 		return {
 			...s,
 			...patch,
-			...(grown ? { totalTokensOut: s.totalTokensOut + grown } : {}),
 			stopRequestedTurnId: nameStoppedTurn(s.stopRequestedTurnId, reducerState.liveTurnId, patch.isStreaming === true,
 				turnOfPressedSends(s.stopRequestedPressedOn)),
 			stopTimedOutTurnId: nameRecoveryFrom(s, reducerState.liveTurnId),
@@ -1220,7 +1245,7 @@ function resetFeedFlags(): void {
 	windowStart = null;
 	elidedPrefix = false;
 	earlierLaunches = [];
-	outputGrowth = 0;
+	olderFailed = false;
 }
 
 /**
@@ -1382,6 +1407,7 @@ export const feedController: FeedController = {
 				};
 				// Only the feed generation that owns this hydration may mutate it.
 				if (generation !== feedGeneration || currentSessionId !== sessionId) return;
+				if (older && !older.feed) older.heardAt = Date.now(); // it waits for this feed
 				const type = (e as { type?: string }).type;
 				// History/live boundary sentinel: fold the whole backfill in one
 				// batch, then switch to the per-frame live cadence below.
@@ -1391,6 +1417,8 @@ export const feedController: FeedController = {
 					// is now confirmed, so any earlier stall is over.
 					historyStall = null;
 					caughtUp = true;
+					// Back after a drop: turns may have ended meanwhile.
+					if (everCaughtUp) askOutputTotal();
 					everCaughtUp = true;
 					sentinelPending = false;
 					clearCatchupFallback();
@@ -1505,13 +1533,8 @@ export const feedController: FeedController = {
 							...restoredDraftFields(s, restored) }));
 					}
 				}
-				const outputBefore = reducerState.outputTokensTotal ?? 0;
 				reducerState = reduce(reducerState, ev);
-				// Every end after the first real snapshot counts once, in the
-				// moment it is applied: live, or replayed after a drop.
-				if (everCaughtUp && !sentinelPending) {
-					outputGrowth += Math.max(0, (reducerState.outputTokensTotal ?? 0) - outputBefore);
-				}
+				if (caughtUp && (ev.type === 'turn.completed' || ev.type === 'turn.aborted')) askOutputTotal();
 				// A rewind to before the turns held took all of them. The turns
 				// to show now are older ones, so open the chat again at its end,
 				// before the emptied window can be shown or cached. A window the
@@ -1670,7 +1693,9 @@ export const feedController: FeedController = {
 		if (caughtUp && !isPartial()) return Promise.resolve(true);
 		let settle!: (loaded: boolean) => void;
 		const promise = new Promise<boolean>((resolve) => (settle = resolve));
-		older = { feed: null, state: initialState(), ahead: [], caughtUp: false, promise, settle };
+		older = { feed: null, state: initialState(), ahead: [], caughtUp: false, promise, settle, heardAt: Date.now() };
+		olderFailed = false;
+		watchOlder(older);
 		// Still opening: its `caught_up` starts the read, if there is more to read.
 		if (caughtUp && !sentinelPending) readOlder(older);
 		deps?.update((s) => (s.sessionId === sessionId ? { ...s, ...coverage() } : s));
@@ -1678,8 +1703,9 @@ export const feedController: FeedController = {
 	},
 
 	isWindowed(sessionId: string) {
-		if (currentSessionId === sessionId) return windowStart !== null;
-		return (readCachedTranscript(sessionId)?.windowStart ?? null) !== null;
+		if (currentSessionId === sessionId) return isPartial();
+		const entry = readCachedTranscript(sessionId);
+		return entry !== null && (entry.windowStart !== null || entry.elidedPrefix);
 	},
 
 	isOpening(sessionId: string) {

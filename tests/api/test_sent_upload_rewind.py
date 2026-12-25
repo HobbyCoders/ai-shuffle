@@ -460,7 +460,7 @@ async def test_attachment_typed_into_a_call_is_recorded_and_its_rewind_is_refuse
     result = await execute_rewind_and_wait(SID, commands.RewindRequestV2(
         target_uuid="user-id", target_role="user", include_response=False))
     assert result.success is False
-    assert "content guard" in (result.error or "")
+    assert "Nothing was removed" in (result.error or "")
     assert rewind_env.truncate_calls == []
     assert session_events.get_events(SID) == before
 

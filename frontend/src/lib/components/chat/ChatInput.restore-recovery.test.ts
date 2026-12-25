@@ -141,10 +141,10 @@ it.each([
 });
 
 describe('a rewound message cut off by a reload (#1083, review S3)', () => {
-	const SENT_KEY = 'restore-note:chat:sent:0:13:abc';
+	const SENT_KEY = 'restore-note:chat:sent:event-1';
 	const typed = (text: string) => JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
 	const leaveSentNote = (composerAtConfirm: string) => sessionStorage.setItem(SENT_KEY, JSON.stringify({
-		rowId: 'sent:0:13:abc', prompt: 'rewound words', uploadPaths: [], page: 'an-earlier-page', composerAtConfirm
+		rowId: 'sent:event-1', prompt: 'rewound words', uploadPaths: [], page: 'an-earlier-page', composerAtConfirm
 	}));
 	const stashPreviews = () => { let stash: { preview: string }[] = []; promptStash.subscribe(v => { stash = v; })(); return stash.map(e => e.preview); };
 	beforeEach(() => promptStash.setOwner('tester'));

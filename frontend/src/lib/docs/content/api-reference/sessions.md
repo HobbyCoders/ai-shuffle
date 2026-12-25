@@ -751,8 +751,9 @@ curl -X POST http://localhost:8000/api/v1/commands/rewind/execute/sess_abc123 \
 | `include_response` | boolean | `true` | Keep the reply to the target message; `false` also drops the target message |
 | `restore_chat` | boolean | `true` | Rewind the conversation |
 | `restore_files` | boolean | `false` | Not supported: reported in `error` while the conversation still rewinds |
-| `target_content` | string | | With `target_occurrence`, finds a message that has no `uuid` yet by its text |
-| `target_occurrence` | integer | | 0-based position among the user messages with that exact text |
+| `target_event_id` | string | | Names a user message that has no `uuid` yet by the `id` of its `message.user` event. Send `target_content` with it |
+| `target_content` | string | | The text of that message. The rewind is refused, and nothing changes, when the saved message has another text |
+| `target_occurrence` | integer | | Older form without an id: send `0`. Refused unless exactly one message has that text |
 
 Returns `success`, `message`, `chat_rewound`, `files_rewound`, `messages_removed`, `error`, `partial_success` and `warning`. When the target cannot be found, the rewind is refused with `success: false` and `error`.
 

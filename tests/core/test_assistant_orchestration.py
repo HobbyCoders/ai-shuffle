@@ -115,7 +115,7 @@ async def test_task_worker_producer_is_not_linked_as_assistant_activity(
     monkeypatch.setattr(project_resolver, "resolve_existing_cwd", lambda _: str(tmp_path))
     monkeypatch.setattr(provider_agent, "final_turn_outcome", lambda _: {
         "usage": {}, "error": None, "interrupted": False, "terminal_found": True})
-    monkeypatch.setattr(provider_agent, "final_assistant_text", lambda _: "Research complete")
+    monkeypatch.setattr(provider_agent, "final_report_blocks", lambda _: ["Research complete"])
     async def submit(session_id, source, **kwargs):
         row = turns.enqueue_turn(session_id, source, **kwargs)
         database.update_session(session_id, cost_increment=0.42, status="completed")

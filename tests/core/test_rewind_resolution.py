@@ -1,10 +1,9 @@
 """Tests for the v2 rewind → event-log resolution (app/api/commands.py).
 
-Covers ``_resolve_rewind_from_seq`` (backfilled-uuid short-circuit,
-content+occurrence resolution including duplicate prompts, include_response,
-fail-closed paths), ``_resolve_checkpoint_uuid_from_content`` (the
-target_content/target_occurrence affordance), and the ``execute_rewind``
-integration: refusal happens BEFORE anything is truncated, and a successful
+Covers ``_resolve_rewind_from_seq`` (backfilled-uuid short-circuit, pairing a
+checkpoint with its prompt including duplicate prompts, include_response,
+fail-closed paths), ``_resolve_rewind_message`` (the user message a request
+names by its durable id), and the ``execute_rewind`` integration: refusal happens BEFORE anything is truncated, and a successful
 chat rewind appends an unfenced ``transcript.rewound``.
 
 Everything is driven directly (no ASGITransport); the event log rides the
@@ -12,6 +11,7 @@ autouse SQLite shim.
 """
 
 import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +21,7 @@ from app.api.commands import (
     RewindRequestV2,
     _is_prompt_event,
     _load_message_events,
-    _resolve_checkpoint_uuid_from_content,
+    _resolve_rewind_message,
     _resolve_rewind_from_seq,
 )
 from app.core.jsonl_rewind import Checkpoint, RewindResult
@@ -34,15 +34,19 @@ SDK = "sdk-rewind"
 WD = "/tmp/wd"
 
 
-def _cp(uuid, text, role="user", index=0):
+def _cp(uuid, text, role="user", index=0, at=None):
     return Checkpoint(
         uuid=uuid, index=index, message_preview=text[:100],
         full_message=text, role=role,
+        timestamp=datetime.fromtimestamp(at, tz=timezone.utc).isoformat() if at else None,
     )
 
 
-def _user_ev(content, uuid=None, kind=None):
+def _user_ev(content, uuid=None, kind=None, at=None):
+    """``at`` is the receipt both the event and the transcript node are stamped with."""
     payload = {"content": content}
+    if at:
+        payload["owner_message_at"] = at
     if uuid:
         payload["uuid"] = uuid
     if kind:
@@ -55,6 +59,24 @@ def _asst_ev(content, uuid=None):
     if uuid:
         payload["uuid"] = uuid
     return {"type": "message.assistant", "turn_id": "backfill", "payload": payload}
+
+
+def _prompts():
+    return [row for row in _load_message_events(SID) if _is_prompt_event(row)]
+
+
+def _message(index, **kw):
+    """The request a page sends for the ``index``-th prompt it shows."""
+    row = _prompts()[index]
+    return RewindRequestV2(**{"target_event_id": row["id"], "target_content": row["payload"]["content"],
+                              "include_response": False, **kw})
+
+
+def _checkpoint_named(index, sdk=SDK, wd=WD):
+    """(checkpoint uuid or None, error) for the ``index``-th prompt."""
+    target, error = _resolve_rewind_message(SID, sdk, wd, _message(index))
+    assert target is None or target[0] == _prompts()[index]["id"]
+    return (target and target[1]), error
 
 
 def _patch_checkpoints(monkeypatch, checkpoints):
@@ -135,7 +157,7 @@ async def test_assistant_target_resolves_by_uuid(mock_db, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# _resolve_rewind_from_seq — content + occurrence
+# _resolve_rewind_from_seq — the prompt a checkpoint belongs to
 # ---------------------------------------------------------------------------
 
 async def test_content_resolution_maps_to_matching_prompt(mock_db, monkeypatch):
@@ -194,7 +216,7 @@ async def test_fail_closed_on_content_mismatch(mock_db, monkeypatch):
 
     from_seq, err = _resolve_rewind_from_seq(SID, SDK, WD, "u-1", False, "user")
     assert from_seq is None
-    assert err is not None and "content guard" in err
+    assert err is not None and "Nothing was removed" in err
 
 
 async def test_fail_closed_when_log_has_fewer_prompts(mock_db, monkeypatch):
@@ -213,15 +235,15 @@ async def test_fail_closed_when_log_has_fewer_prompts(mock_db, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# _resolve_checkpoint_uuid_from_content (target_content affordance)
+# _resolve_rewind_message — the message a page names
 # ---------------------------------------------------------------------------
 
 
-async def test_content_affordance_skips_synthetic_interrupt_lines(mock_db, monkeypatch):
-    # Regression: the SDK transcript records a synthetic user line after every
-    # interrupt. A global user-prompt ordinal skews past it (the old scheme
-    # refused any rewind in an interrupted session); content anchoring must
-    # resolve straight through.
+async def test_named_message_skips_synthetic_interrupt_lines(mock_db, monkeypatch):
+    # The SDK transcript records a synthetic user line after every interrupt.
+    # The chat never shows it, so it must not shift or refuse the match.
+    seed_session(SID)
+    se.append_events(SID, [_user_ev("first"), _user_ev("second"), _user_ev("third")])
     _patch_checkpoints(monkeypatch, [
         _cp("u-1", "first"),
         _cp("u-int", "[Request interrupted by user]"),
@@ -229,27 +251,97 @@ async def test_content_affordance_skips_synthetic_interrupt_lines(mock_db, monke
         _cp("u-int2", "[Request interrupted by user]"),
         _cp("u-3", "third"),
     ])
-    uuid, err = _resolve_checkpoint_uuid_from_content(SDK, WD, "third", 0)
-    assert err is None
-    assert uuid == "u-3"
+    assert _checkpoint_named(2) == ("u-3", None)
 
 
-async def test_content_affordance_duplicate_content_uses_occurrence(mock_db, monkeypatch):
+@pytest.mark.parametrize("stopped", [{0}, {1}, {2}, {0, 2}, {1, 2}, set()])
+async def test_the_receipt_tells_equal_messages_apart(mock_db, monkeypatch, stopped):
+    """Four "continue", some stopped before the engine ran: every one that ran
+    resolves to its own checkpoint, and one that never ran resolves to none."""
+    seed_session(SID)
+    se.append_events(SID, [_user_ev("continue", at=1000.0 + i + i / 7) for i in range(4)])
     _patch_checkpoints(monkeypatch, [
-        _cp("u-1", "do it again"),
-        _cp("u-2", "do it again"),
-    ])
-    uuid0, err0 = _resolve_checkpoint_uuid_from_content(SDK, WD, "do it again", 0)
-    uuid1, err1 = _resolve_checkpoint_uuid_from_content(SDK, WD, "do it again", 1)
-    assert (err0, err1) == (None, None)
-    assert (uuid0, uuid1) == ("u-1", "u-2")
+        _cp(f"u{i}", "continue", at=1000.0 + i + i / 7) for i in range(4) if i not in stopped])
+    for index in range(4):
+        uuid, error = _checkpoint_named(index)
+        if index in stopped:
+            assert uuid is None and "Nothing was removed" in error
+        else:
+            assert (uuid, error) == (f"u{index}", None)
+            assert _resolve_rewind_from_seq(SID, SDK, WD, uuid, False, "user") == (_prompts()[index]["seq"], None)
 
 
-async def test_content_affordance_fails_closed_on_no_match(mock_db, monkeypatch):
-    _patch_checkpoints(monkeypatch, [_cp("u-1", "actual prompt")])
-    uuid, err = _resolve_checkpoint_uuid_from_content(SDK, WD, "stale prompt", 0)
-    assert uuid is None
-    assert "content guard" in (err or "")
+async def test_a_proven_neighbour_settles_messages_without_a_receipt(mock_db, monkeypatch):
+    # Agent messages carry no receipt in the transcript. The one after the
+    # stopped pair is certain, because its gap holds one of each.
+    seed_session(SID)
+    se.append_events(SID, [
+        _user_ev("go on"), _user_ev("go on"), _user_ev("typed", at=2000.0), _user_ev("go on")])
+    _patch_checkpoints(monkeypatch, [
+        _cp("a", "go on"), _cp("typed-cp", "typed", at=2000.0), _cp("b", "go on")])
+    assert _checkpoint_named(3) == ("b", None)
+    assert [_checkpoint_named(i)[0] for i in (0, 1)] == [None, None]
+
+
+async def test_an_entry_older_than_the_message_is_never_its_checkpoint(mock_db, monkeypatch):
+    # A call's request sits in the transcript; its text was pasted later and
+    # that message was stopped before the engine ran. One of each, but not a pair.
+    wrapped = _call_checkpoint_text("hello")
+    seed_session(SID)
+    se.append_events(SID, [_call_row("hello", "typed"), _user_ev(wrapped, at=5000.0)])
+    _patch_checkpoints(monkeypatch, [_cp("call-cp", wrapped, at=1000.0)])
+    uuid, error = _checkpoint_named(1)
+    assert uuid is None and "Nothing was removed" in error
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"target_event_id": "gone"}, "not saved in the conversation"),
+    ({"target_content": "continue please"}, "different text"),
+    ({"target_content": None}, "different text"),
+    ({"target_uuid": "u1"}, "do not belong together"),
+])
+async def test_a_wrong_name_is_refused_and_nothing_changes(rewind_env, monkeypatch, change, reason):
+    seed_session(SID)
+    se.append_events(SID, [_user_ev("continue", at=1000.0), _user_ev("continue", at=1001.0)])
+    _patch_checkpoints(monkeypatch, [_cp("u0", "continue", at=1000.0), _cp("u1", "continue", at=1001.0)])
+    before = se.get_events(SID)
+    resp = await execute_rewind_and_wait(SID, _message(0, **change))
+    assert not resp.success and reason in resp.error and "Nothing was removed" in resp.error
+    assert rewind_env.truncate_calls == [] and rewind_env.evicted == []
+    assert se.get_events(SID) == before
+
+
+async def test_a_message_already_rewound_away_is_refused(rewind_env, monkeypatch):
+    seed_session(SID)
+    se.append_events(SID, [_user_ev("continue", at=1000.0), _user_ev("continue", at=1001.0)])
+    late = _message(1)
+    se.append_events(SID, [{"type": "transcript.rewound", "payload": {"from_seq": _prompts()[1]["seq"]}}])
+    _patch_checkpoints(monkeypatch, [_cp("u0", "continue", at=1000.0)])
+    resp = await execute_rewind_and_wait(SID, late)
+    assert not resp.success and "already removed" in resp.error
+    assert rewind_env.truncate_calls == []
+
+
+@pytest.mark.parametrize("texts,occurrence,allowed", [
+    (("one", "continue"), 0, True),
+    (("one", "continue"), 1, False),
+    (("continue", "continue"), 0, False),
+    (("continue", "continue"), 1, False),
+    (("one", "two"), 0, False),
+])
+async def test_a_page_that_only_counts_never_picks_between_messages(
+    rewind_env, monkeypatch, texts, occurrence, allowed,
+):
+    """A page from before ``target_event_id``: only a text the chat holds once."""
+    seed_session(SID)
+    se.append_events(SID, [_user_ev(text, at=1000.0 + i) for i, text in enumerate(texts)])
+    _patch_checkpoints(monkeypatch, [_cp(f"u{i}", text, at=1000.0 + i) for i, text in enumerate(texts)])
+    resp = await execute_rewind_and_wait(SID, RewindRequestV2(
+        target_content="continue", target_occurrence=occurrence, include_response=False))
+    assert resp.success is allowed
+    assert rewind_env.truncate_calls == (["u1"] if allowed else [])
+    if not allowed:
+        assert "Reload the page" in resp.error
 
 
 # ---------------------------------------------------------------------------
@@ -420,14 +512,14 @@ async def test_execute_rewind_refuses_before_truncating(rewind_env, monkeypatch)
         SID, RewindRequestV2(target_uuid="u-1", include_response=False)
     )
     assert resp.success is False
-    assert "content guard" in (resp.error or "")
+    assert "Nothing was removed" in (resp.error or "")
     assert rewind_env.truncate_calls == []  # NOTHING was truncated
     assert all(
         r["event_type"] != "transcript.rewound" for r in se.get_events(SID)
     )
 
 
-async def test_execute_rewind_content_payload_resolves_uuid(rewind_env, monkeypatch):
+async def test_execute_rewind_named_message_resolves_uuid(rewind_env, monkeypatch):
     from tests.shared_fixtures import seed_session
 
     seed_session('sess-rewind')
@@ -440,10 +532,7 @@ async def test_execute_rewind_content_payload_resolves_uuid(rewind_env, monkeypa
         _cp("u-2", "second", index=1),
     ])
 
-    resp = await execute_rewind_and_wait(SID, RewindRequestV2(
-        target_uuid="", target_occurrence=0, target_content="second",
-        include_response=False,
-    ))
+    resp = await execute_rewind_and_wait(SID, _message(1))
     assert resp.success is True
     assert rewind_env.truncate_calls == ["u-2"]
     rows = se.get_events(SID)
@@ -460,11 +549,12 @@ async def test_execute_steer_rewind_refuses_before_any_mutation(rewind_env, monk
     se.append_events(SID, [_user_ev("normal"), steer])
     _patch_checkpoints(monkeypatch, [_cp("u-1", "normal")])
     before = se.get_events(SID)
+    [steered] = [row for row in before if row["payload"].get("checkpoint_backed") is False]
     resp = await execute_rewind_and_wait(SID, RewindRequestV2(
-        target_content="mid-turn only", target_occurrence=0, include_response=False,
+        target_event_id=steered["id"], target_content="mid-turn only", include_response=False,
     ))
     assert resp.success is False
-    assert "0 user prompt" in resp.error
+    assert "not sent as a prompt of its own" in resp.error
     assert rewind_env.truncate_calls == []
     assert rewind_env.evicted == []
     assert se.get_events(SID) == before
@@ -570,13 +660,11 @@ async def test_failed_enriched_attachment_turn_rewinds_all_stores(
     monkeypatch.setattr(cmd, "apply_rewind_delete", rewind_db_sync.apply_rewind_delete)
 
     # No broad prefix match: an adjacent different prompt still fails closed.
-    uuid_, error = _resolve_checkpoint_uuid_from_content(sdk, WD, "Inspect", 0)
-    assert uuid_ is None and "content guard" in error
-    assert _resolve_checkpoint_uuid_from_content(sdk, WD, prompt, 1) == (nodes[1], None)
+    target, error = _resolve_rewind_message(SID, sdk, WD, _message(1, target_content="Inspect"))
+    assert target is None and "different text" in error
+    assert _checkpoint_named(1, sdk) == (nodes[1], None)
 
-    response = await execute_rewind_and_wait(SID, RewindRequestV2(
-        target_content=prompt, target_occurrence=1, include_response=False,
-    ))
+    response = await execute_rewind_and_wait(SID, _message(1))
     assert response.success is True
     assert response.chat_rewound is True
     assert [node["node_id"] for node in load_fluid_path(sdk)] == nodes[:1]
@@ -590,9 +678,7 @@ async def test_failed_enriched_attachment_turn_rewinds_all_stores(
 
     # Rewinding the first unanswered prompt empties Fluid but preserves its
     # resumable session identity, unlike the legacy JSONL full-reset path.
-    response = await execute_rewind_and_wait(SID, RewindRequestV2(
-        target_content=prompt, target_occurrence=0, include_response=False,
-    ))
+    response = await execute_rewind_and_wait(SID, _message(0))
     assert response.success is True
     assert load_fluid_path(sdk) == []
     assert database.get_session_messages(SID) == []
@@ -725,12 +811,13 @@ async def test_native_steer_reload_has_no_checkpoint_but_normal_prompt_resolves(
 
     checkpoints = [cp for cp in get_fluid_checkpoints(sdk) if cp.role == "user"]
     assert [cp.full_message for cp in checkpoints] == [prompt, steer]
-    target, error = _resolve_checkpoint_uuid_from_content(sdk, str(tmp_path), steer, 0)
+    target, error = _checkpoint_named(1, sdk, str(tmp_path))
     assert error is None and target == checkpoints[1].uuid
     from_seq, error = _resolve_rewind_from_seq(SID, sdk, str(tmp_path), target, False, "user")
     assert error is None and from_seq == users[2]["seq"]
-    # A non-existent steer occurrence refuses rather than guessing a cut.
-    assert _resolve_checkpoint_uuid_from_content(sdk, str(tmp_path), steer, 1)[0] is None
+    # The equal mid-turn message has no boundary: naming it refuses.
+    assert _resolve_rewind_message(SID, sdk, str(tmp_path), RewindRequestV2(
+        target_event_id=users[1]["id"], target_content=steer))[0] is None
     # The reload shows the steer where the event log has it, without making
     # it a checkpoint; a backfill from this read keeps that marking.
     messages, _ = fluid_live_messages(sdk, str(tmp_path))
@@ -948,7 +1035,8 @@ async def test_real_standalone_peer_rewind_native_and_logical_boundaries(
     assert [row["turn_id"] for row in users] == row_ids
     assert [cp.full_message for cp in checkpoints] == prompts
     assert users[1]["payload"].get("checkpoint_backed") is not False  # Real standalone SDK boundary.
-    assert _resolve_checkpoint_uuid_from_content(sdk, str(tmp_path), prompts[1], 0) == (checkpoints[1].uuid, None)
+    assert _resolve_rewind_message(sid, sdk, str(tmp_path), RewindRequestV2(
+        target_event_id=users[1]["id"], target_content=prompts[1])) == ((users[1]["id"], checkpoints[1].uuid), None)
     request_fields = {"target_uuid": checkpoints[target_index].uuid}
     if include_response is not None:
         request_fields["include_response"] = include_response
@@ -992,98 +1080,62 @@ async def test_a_pasted_call_request_never_cuts_the_histories_at_different_messa
 ):
     """#1318: two checkpoints carry the wrapped text, one prompt row does.
 
-    The transcript's first match is the call message; the event log's only
-    match is the later paste. Mapping occurrence 0 across those two different
-    populations would cut the model's history at the call message and the
-    visible history at the paste. The rewind is refused before either changes.
+    Without a receipt nothing says whether the prompt row is the call message or
+    the later paste. The rewind is refused before either history changes.
     """
     wrapped = _call_checkpoint_text("hello")
     seed_session(SID)
     se.append_events(SID, [_call_row("hello", "typed"), _asst_ev("a1", uuid="a1"), _user_ev(wrapped), _asst_ev("a2", uuid="a2")])
     _patch_checkpoints(monkeypatch, [_cp("call-cp", wrapped), _cp("paste-cp", wrapped, index=1)])
     before = se.get_events(SID)
-    # The two lookups, side by side: the transcript side picks the call message.
-    assert _resolve_checkpoint_uuid_from_content(SDK, WD, wrapped, 0) == ("call-cp", None)
     seq, err = _resolve_rewind_from_seq(SID, SDK, WD, "call-cp", False, "user")
-    assert seq is None and "content guard" in (err or ""), "event log mapped the call checkpoint onto the paste"
+    assert seq is None and "Nothing was removed" in (err or ""), "event log mapped the call checkpoint onto the paste"
 
     if target == "paste-by-content":
-        request = RewindRequestV2(target_content=wrapped, target_occurrence=0, include_response=False)
+        request = _message(1)
     else:
         request = RewindRequestV2(target_uuid="call-cp", include_response=False)
     resp = await execute_rewind_and_wait(SID, request)
 
     assert resp.success is False
-    assert "content guard" in (resp.error or "")
+    assert "Nothing was removed" in (resp.error or "")
     assert rewind_env.truncate_calls == []
     assert se.get_events(SID) == before
 
 
 # ---------------------------------------------------------------------------
-# A chat with no notes resolves exactly as before agent texts were recorded
-# (#1401). A prompt the transcript never got (stopped after it was recorded,
-# before the engine ran) leaves the event log with more prompts of that text
-# than the transcript; that must not refuse a rewind the old code allowed.
+# A prompt the transcript never got (stopped after it was recorded, before the
+# engine ran) leaves the event log with more prompts of that text than the
+# transcript. Without a receipt nobody can say which one it was.
 # ---------------------------------------------------------------------------
 
-def _seed_duplicates(kinds, text="do it"):
-    """One prompt per kind: ``c`` completed (event, reply, checkpoint), ``s``
-    stopped before the engine ran (its event only)."""
-    from tests.shared_fixtures import seed_session
-
+@pytest.mark.parametrize("kinds,certain", [("ccc", True), ("cs", False), ("sc", False), ("csc", False)])
+async def test_equal_messages_without_a_receipt_pair_only_when_all_ran(mock_db, monkeypatch, kinds, certain):
     seed_session(SID)
     events, cps = [], []
-    for i, kind in enumerate(kinds):
-        events.append(_user_ev(text))
+    for i, kind in enumerate(kinds):  # c: completed, s: stopped
+        events.append(_user_ev("do it"))
         if kind == "c":
             events.append(_asst_ev(f"a{i}"))
-            cps.append(_cp(f"u{len(cps)}", text, index=len(cps)))
+            cps.append(_cp(f"u{i}", "do it"))
     se.append_events(SID, events)
-    return cps
-
-
-def _refused(count, occurrence):
-    return (None, f"Rewind refused: transcript has {count} user prompt(s) matching the "
-                  f"target content, occurrence {occurrence} requested (content guard)")
-
-
-# Expected values were taken from the code before #1401 (b99459d49): per
-# bubble occurrence, the content lookup, then the event seq without and with
-# the reply kept. Seqs: each prompt, then its reply when it completed.
-_BEFORE_1401 = {
-    "ccc": [("u0", 1, 3), ("u1", 3, 5), ("u2", 5, None), _refused(3, 3)],
-    "cs": [("u0", 1, 3), _refused(1, 1), _refused(1, 2)],
-    "sc": [("u0", 1, 2), _refused(1, 1), _refused(1, 2)],
-    "csc": [("u0", 1, 3), ("u1", 3, 4), _refused(2, 2), _refused(2, 3)],
-}
-
-
-@pytest.mark.parametrize("kinds", list(_BEFORE_1401))
-async def test_plain_duplicates_resolve_as_before_recorded_agent_texts(mock_db, monkeypatch, kinds):
-    _patch_checkpoints(monkeypatch, _seed_duplicates(kinds))
-    got = []
-    for occurrence in range(len(kinds) + 1):
-        uuid, err = _resolve_checkpoint_uuid_from_content(SDK, WD, "do it", occurrence, SID)
-        if uuid is None:
-            got.append((None, err))
-            continue
-        kept, err_kept = _resolve_rewind_from_seq(SID, SDK, WD, uuid, True, "user")
-        cut, err_cut = _resolve_rewind_from_seq(SID, SDK, WD, uuid, False, "user")
-        assert (err, err_cut, err_kept) == (None, None, None)
-        got.append((uuid, cut, kept))
-    assert got == _BEFORE_1401[kinds]
+    _patch_checkpoints(monkeypatch, cps)
+    got = [_checkpoint_named(i)[0] for i in range(len(kinds))]
+    assert got == ([f"u{i}" for i in range(len(kinds))] if certain else [None] * len(kinds))
+    for cp in cps:
+        seq, error = _resolve_rewind_from_seq(SID, SDK, WD, cp.uuid, False, "user")
+        assert (seq, error) == (_prompts()[int(cp.uuid[1:])]["seq"], None) if certain else (seq is None and error)
 
 
 async def test_a_stopped_repeat_keeps_the_first_message_restorable(rewind_env, monkeypatch):
     # "hello" completes; "hello" again is stopped after its event was written
     # but before the engine ran, so the transcript has one checkpoint.
-    _patch_checkpoints(monkeypatch, _seed_duplicates("cs", text="hello"))
-    first, second = [row["seq"] for row in se.get_events(SID) if row["event_type"] == "message.user"]
-    result = await execute_rewind_and_wait(SID, RewindRequestV2(
-        target_uuid="", target_content="hello", target_occurrence=0, include_response=False,
-    ))
+    seed_session(SID)
+    se.append_events(SID, [_user_ev("hello", at=1000.0), _asst_ev("a"), _user_ev("hello", at=1002.0)])
+    _patch_checkpoints(monkeypatch, [_cp("u0", "hello", at=1000.0)])
+    first = _prompts()[0]["seq"]
+    result = await execute_rewind_and_wait(SID, _message(0))
     assert result.success, result.error
     assert rewind_env.truncate_calls == ["u0"]
     cut = [row["payload"]["from_seq"] for row in se.get_events(SID) if row["event_type"] == "transcript.rewound"]
     assert cut == [first]
-    assert second > first

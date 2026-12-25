@@ -175,6 +175,8 @@ interface SessionSwitcher {
 	 *  strip with it (#320). For a reconnect, which resumes the feed at its
 	 *  cursor without a fresh `/live` snapshot. */
 	refreshRunningTasks: (sessionId: string) => Promise<void>;
+	/** Take the session's output total from the server (a chat only partly here). */
+	refreshOutputTotal: (sessionId: string) => Promise<void>;
 	/** `restoredDraft`: a kept draft (typed text or a staged checkout) came
 	 *  back, with the place it was composed for. */
 	newChat: (options?: { initialLanding?: boolean; leavingOpening?: boolean }) => { restoredDraft: boolean };
@@ -1213,6 +1215,25 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		feedController.reconcileRunningTasks(sessionId, snap.activeTasks ?? []);
 	}
 
+	let outputTotalReads = 0;
+	async function refreshOutputTotal(sessionId: string) {
+		const read = ++outputTotalReads;
+		let snap: LiveSnapshot | null;
+		try {
+			snap = await api.get<LiveSnapshot>(
+				`/sessions/${encodeURIComponent(sessionId)}/live?since_update_id=0&include_messages=false`
+			);
+		} catch (e) {
+			console.warn('[ActiveSession] output total refresh failed:', e);
+			return;
+		}
+		const total = snap?.usage?.output_tokens;
+		// Only the newest read counts, and only while part of the chat is missing:
+		// a whole transcript carries its own total.
+		if (read !== outputTotalReads || typeof total !== 'number' || !feedController.isWindowed?.(sessionId)) return;
+		update(s => (s.sessionId === sessionId ? { ...s, totalTokensOut: total } : s));
+	}
+
 	function newChat(options?: { initialLanding?: boolean; leavingOpening?: boolean }) {
 		// Words typed just before (still in the composer's save debounce) are a
 		// draft too: a compose with them keeps its project below.
@@ -1385,6 +1406,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		refreshSessionMetadata: (sessionId: string) => applyMetadataSnapshot(sessionId, _switchGeneration),
 		revalidateStoredProject,
 		refreshRunningTasks,
+		refreshOutputTotal,
 		newChat,
 		persistSession,
 		loadPersistedSession,
