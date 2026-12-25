@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { fromStore, writable } from 'svelte/store';
 
 /** What Back does to each dialog, by the marker of its Back step. */
 const back = vi.hoisted(() => new Map<string, () => void>());
@@ -102,20 +103,34 @@ describe('Back and typed work', () => {
 	});
 
 	it('asks while the server list is loading too, and a finished save takes the question with it', async () => {
-		const props = { show: true, server: null, scope: 'local' as const, loading: false, onSave: vi.fn(), onClose: vi.fn() };
-		const view = render(McpServerForm, { props });
+		const onClose = vi.fn();
+		// Each prop on its own signal, as ProjectMcpTab passes them: `rerender`
+		// replaces them all at once, which refills the form.
+		const show = writable(true);
+		const loading = writable(false);
+		const shown = fromStore(show);
+		const busy = fromStore(loading);
+		render(McpServerForm, { props: {
+			server: null, scope: 'local', onSave: vi.fn(), onClose,
+			get show() { return shown.current; },
+			get loading() { return busy.current; }
+		} });
 		const name = () => screen.getAllByRole('textbox')[0] as HTMLInputElement;
 		await fireEvent.input(name(), { target: { value: 'files' } });
-		await view.rerender({ ...props, loading: true });
+		loading.set(true);
+		await tick();
 		back.get('mcpServer')!();
 		await tick();
-		expect(props.onClose).not.toHaveBeenCalled();
+		expect(onClose).not.toHaveBeenCalled();
 		expect(screen.getByRole('button', { name: 'Discard' })).toBeTruthy();
-		await view.rerender({ ...props, loading: false });
+		loading.set(false);
+		await tick();
 		expect(name().value).toBe('files');
 		// Saved behind the question: the next open does not start with it.
-		await view.rerender({ ...props, show: false });
-		await view.rerender({ ...props, show: true });
+		show.set(false);
+		await tick();
+		show.set(true);
+		await tick();
 		expect(screen.queryByRole('button', { name: 'Discard' })).toBeNull();
 	});
 });
