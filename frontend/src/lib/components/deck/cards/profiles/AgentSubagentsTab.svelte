@@ -12,6 +12,7 @@
 	import InlineBanner from '$lib/components/settings/rows/InlineBanner.svelte';
 	import type { AgentInvokeMode, RosterAgent } from './agentForm';
 	import { pinnedProviders } from './agentList';
+	import { ANY_PROVIDER_KEY } from '$lib/constants/models';
 
 	interface Props {
 		/** Every other agent (never the one being edited). */
@@ -42,6 +43,7 @@
 
 	function reach(agent: RosterAgent): string {
 		const models = { ...(agent.config?.provider_models ?? {}) };
+		if (models[ANY_PROVIDER_KEY]) return 'All providers';
 		if (agent.config?.model) models[agent.config.provider || '__native__'] = agent.config.model;
 		const n = pinnedProviders(models).length;
 		if (n === 0) return hasDefault ? 'Subagent default' : 'Chat only';

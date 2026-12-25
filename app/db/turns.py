@@ -95,6 +95,13 @@ def _is_human_input(source: Optional[str], payload: Dict[str, Any]) -> bool:
     return source in HUMAN_INPUT_SOURCES and payload.get("question_answer_human_input") is not False
 
 
+def automatic_answer(turn: Optional[Dict[str, Any]]) -> bool:
+    """Whether the row is an answer Away mode gave in the owner's place. It has
+    source ``user``, like the owner's own answer; only this flag differs."""
+    payload = _parse_json((turn or {}).get("payload")) or {}
+    return payload.get("question_answer_human_input") is False
+
+
 #: Sources whose text a person enters in the app's own chat: typed or spoken
 #: (``user``), queued from the composer (``queue``), or the opening prompt of a
 #: new worktree or branch chat (``worktree``). A source alone never says a

@@ -508,7 +508,7 @@ curl -X POST http://localhost:8000/api/v1/model-providers/refresh-capabilities \
   -d '{"provider_ids": ["5f0c2a7e-1b3d-4c8e-9a61-2d4f7b9e0c11"]}'
 ```
 
-**Response:** `{"refreshed": ["5f0c2a7e-..."], "failed": []}`
+**Response:** `{"refreshed": ["5f0c2a7e-..."], "failed": [], "revisions": {"5f0c2a7e-...": "376d744d-..."}, "usable": ["5f0c2a7e-..."]}`. `revisions` holds the revision of each provider you asked about after the refresh, and `usable` lists those that can run a model now (`null` when unknown). A provider that [GET /api/v1/models](#get-apiv1models) does not list is in neither. When both match the `capability_generation` and `usable` you already have, this refresh changed nothing about these providers, so there is no need to read the catalog again because of it. Other parts of the catalog can still have changed for other reasons.
 
 ## ChatGPT and Grok sign-in
 

@@ -178,6 +178,20 @@ async def test_a_message_while_the_calls_stream_rides_the_first_skipped_result()
     await rig.loop.aclose()
 
 
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_the_stored_delivery_says_whether_the_host_wrote_it(automatic) -> None:
+    """An Away mode answer reads like the owner's; only the record tells them apart."""
+    rig = _Rig([_calls(("1", A)), _text("ok")])
+    rig.on_run["a"] = lambda: rig.loop.submit(Steer(text="use the default", id="q1", automatic=automatic))
+    await rig.run()
+
+    nodes = await rig.loop.store.load_path(rig.loop.session_id)
+    [delivery] = [s for n in nodes for b in n.message.content if isinstance(b, ToolResultBlock)
+                  for s in b.delivered_steers]
+    assert (delivery.id, delivery.automatic) == ("q1", automatic)
+    await rig.loop.aclose()
+
+
 async def test_the_model_can_run_the_skipped_call_again() -> None:
     rig = _Rig([_calls(("1", A), ("2", B)), _calls(("3", B)), _text("ok")])
     rig.on_run["a"] = rig.steer

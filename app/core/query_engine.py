@@ -2036,6 +2036,9 @@ async def _stream_to_websocket_turn(
     if not _own_input:
         _queue_parts.pop("admit", None)
     startup_timing.detail("queue", _queue_parts)
+    if "admit" in _queue_parts:
+        # Send (the row's insert) to here: what the owner waited before this.
+        startup_timing.queued_ms = _queue_parts["admit"] + _queue_parts.get("dispatch", 0.0)
     _turn_t0 = time.perf_counter()
     # Get profile. Log at ERROR: consumers may have no surface for this yield
     # (headless path has no 'error' dispatch handler and force-cleans the live
@@ -2276,7 +2279,7 @@ async def _stream_to_websocket_turn(
     ):
         _requester = None
     _refusal = await async_database.run_sync(credential_gate.requester_refusal, options, _requester)
-    _refusal = _refusal or await credential_gate.turn_refusal_async(_leg)
+    _refusal = _refusal or await credential_gate.turn_refusal_async(_leg, options)
     startup_timing.part("credential_gate")
     if _refusal:
         logger.warning(f"[WS] Turn refused for session {session_id}: {_refusal}")
@@ -3288,6 +3291,7 @@ async def _stream_to_websocket_turn(
         if not resume:
             prompt = _resolve_note_references_for(prompt, api_user_id)
 
+        _pid_before = subprocess_pid(state)
         _query_send_start = time.monotonic()
         await apply_turn_context(state.adapter, options)
         startup_timing.part("turn_context")
@@ -3373,12 +3377,21 @@ async def _stream_to_websocket_turn(
                 # leaving orphans. Idempotent per process; a native session
                 # has no subprocess and records nothing.
                 _cli_pid = subprocess_pid(state)
+                # A pooled client can still have started a new CLI for this turn.
+                _same_process = reusing_client and _cli_pid == _pid_before
+                startup_timing.engine = {
+                    "lane": state.lane,
+                    "process": "reused" if _same_process
+                    else "restarted" if reusing_client or resume_id else "new",
+                }
                 if _cli_pid:
                     from app.core import process_ledger
                     await async_database.run_sync(
                         process_ledger.record_process, _cli_pid, "agent_cli",
                         session_id=session_id,
                     )
+
+            startup_timing.call_tokens(message)
 
             # Drain stderr queue and yield any plugin messages
             for stderr_msg in await drain_stderr_queue():
@@ -3678,6 +3691,7 @@ async def _stream_to_websocket_turn(
                         text = delta["text"]
                         has_visible_content = True
                         logger.debug(f"[WS] StreamEvent text_delta: {len(text)} chars")
+                        startup_timing.shown("text", text)
                         yield {
                             "type": "stream_delta",
                             "delta_type": "text",
@@ -3689,6 +3703,7 @@ async def _stream_to_websocket_turn(
                         # BlockStart.subtype) tells the provider's own summary
                         # ("reasoning_summary") from the reasoning text.
                         subtype = delta.get("subtype") or None
+                        startup_timing.shown("thinking", delta["thinking"])
                         yield {
                             "type": "stream_delta",
                             "delta_type": "thinking",
@@ -3697,7 +3712,8 @@ async def _stream_to_websocket_turn(
                             **({"subtype": subtype} if subtype else {}),
                         }
                     elif delta_type == "input_json_delta" and delta.get("partial_json"):
-                        # Tool input streaming
+                        # Tool input streaming: opens the tool's card.
+                        startup_timing.shown("tool_use")
                         yield {
                             "type": "stream_delta",
                             "delta_type": "tool_input",
@@ -3831,6 +3847,7 @@ async def _stream_to_websocket_turn(
                             has_visible_content = True
                             if not include_partial:
                                 logger.debug(f"[WS] Text chunk len={len(block.text)} for session={session_id}")
+                                startup_timing.shown("text", block.text)
                                 yield {"type": "chunk", "content": block.text}
 
                     elif isinstance(block, ToolUseBlock):
@@ -3969,6 +3986,8 @@ async def _stream_to_websocket_turn(
                                 app_dispatch_tool_ids.add(tool_id)
                             else:
                                 # Yield subagent_start event
+                                if not is_subagent_lane:
+                                    startup_timing.shown("tool_use")
                                 yield {
                                     "type": "subagent_start",
                                     "tool_id": tool_id,
@@ -3995,6 +4014,7 @@ async def _stream_to_websocket_turn(
                             }
                         else:
                             # Regular top-level tool
+                            startup_timing.shown("tool_use")
                             yield {
                                 "type": "tool_use",
                                 "name": block.name,
@@ -4160,6 +4180,7 @@ async def _stream_to_websocket_turn(
                         if tool_id:
                             tool_id_to_name[tool_id] = block.name
                         has_visible_content = True
+                        startup_timing.shown("tool_use")
                         yield {
                             "type": "tool_use",
                             "name": block.name,
@@ -4584,6 +4605,7 @@ async def _stream_to_websocket_turn(
         # Engine drain has ended. Its deadline must never cancel the app-session
         # persistence below (nor any cleanup write already issued in a thread).
         lease.engine_finished.set()
+        startup_timing.first_visible()
         clear_turn_context(session_id, expected=bound_generation_context)
         # Mark as not streaming and reset interrupt flag
         state.is_streaming = False

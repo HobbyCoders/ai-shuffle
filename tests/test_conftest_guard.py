@@ -4,8 +4,26 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _fact_write_flush_level(root: Path) -> int:
+    """SQLite's flush level on a fact store's write connection (0 off, 2 full)."""
+    from fluid.codemode.fact_db import FactDB
+
+    with FactDB(root).connection(create=True) as con:
+        return con.execute("PRAGMA synchronous").fetchone()[0]
+
+
+def test_memory_stores_skip_disk_flushes_in_tests(tmp_path):
+    assert _fact_write_flush_level(tmp_path) == 0
+
+
+@pytest.mark.real_sqlite_flush
+def test_a_marked_test_keeps_the_products_disk_flushes(tmp_path):
+    assert _fact_write_flush_level(tmp_path) == 2
 
 
 def test_real_pg_run_refuses_app_modules_imported_before_conftest(tmp_path):
@@ -44,3 +62,20 @@ def test_real_pg_run_refuses_app_modules_imported_before_conftest(tmp_path):
     assert result.returncode != 0, output
     assert "still point at the launching worker's database" in output, output
     assert "app.db.base" in output, output
+
+
+def test_no_inherited_git_settings():
+    """Alone this says little; the next test runs it in a shell that has some."""
+    assert not [name for name in os.environ if name.startswith(
+        ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]
+
+
+def test_git_settings_of_the_launching_shell_are_dropped():
+    env = {key: value for key, value in os.environ.items() if key not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")}
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.bareRepository", GIT_CONFIG_VALUE_0="explicit")
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         f"{__file__}::test_no_inherited_git_settings"],
+        env=env, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

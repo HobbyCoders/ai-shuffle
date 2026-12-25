@@ -142,6 +142,12 @@ export const NATIVE_PROVIDER_KEY = '__native__';
  */
 export const VOICE_PROVIDER_KEY = '__voice__';
 
+/**
+ * An agent's one subagent model for every calling provider. An entry for the
+ * caller's own provider wins over it. Mirrors the backend's `ANY_PROVIDER_KEY`.
+ */
+export const ANY_PROVIDER_KEY = '__any__';
+
 // ---------------------------------------------------------------------------
 // Provider-model composite codec (`prov:<providerId>:<modelId>`)
 // ---------------------------------------------------------------------------
@@ -210,7 +216,7 @@ export function subagentPickerValue(
 	const value = (stored || '').trim();
 	if (!value) return '';
 	if (isProviderModel(value)) return value;
-	if (key === NATIVE_PROVIDER_KEY || key === VOICE_PROVIDER_KEY) return value;
+	if (key === NATIVE_PROVIDER_KEY || key === VOICE_PROVIDER_KEY || key === ANY_PROVIDER_KEY) return value;
 	if (isPresetModel(value)) return normalizeModel(value) || value;
 	return encodeProviderModel(key, value);
 }
@@ -1024,14 +1030,20 @@ function refreshStaleCapabilities(providers: RegistryProviderPayload[]) {
 			const batch = pending.slice(offset, offset + 4);
 			const controller = new AbortController();
 			const timeout = setTimeout(() => controller.abort(), 45_000);
-			let result: { refreshed: string[]; failed: string[] } | null = null;
+			let result: { refreshed: string[]; failed: string[]; revisions?: Record<string, string | null>; usable?: string[] | null } | null = null;
 			try {
 				result = await api.post('/model-providers/refresh-capabilities', {
 					provider_ids: batch.map(([id]) => id)
 				}, { signal: controller.signal });
 			} catch { /* Reconcile any work the server finished before disconnect. */ }
 			finally { clearTimeout(timeout); }
-			const hydrated = await hydrateRegistry(false);
+			// Every provider still has the revision and the working (or refused)
+			// key this catalog came with, so reading it again would answer the same.
+			// A worker that predates these fields is read again as before.
+			const unchanged = batch.every(([id, attempt]) => attempt.generation != null
+				&& result?.revisions?.[id] === attempt.generation
+				&& latestCapabilityProviders.find(p => p.id === id)?.usable === result.usable?.includes(id));
+			const hydrated = unchanged || await hydrateRegistry(false);
 			for (const [id, attempt] of batch) {
 				if (capabilityAttempts.get(id) !== attempt) continue;
 				attempt.inFlight = false;

@@ -54,6 +54,9 @@ class SteerDelivery:
     sender: str | None = None
     id: str | None = None
     accepted_at: float | None = None
+    # The host wrote it in the owner's place (an Away mode answer). The model
+    # reads it as before; it is not something a person typed.
+    automatic: bool = False
 
     def render(self) -> str:
         from fluid.context.peer import format_peer_message
@@ -79,7 +82,8 @@ class ToolResultBlock(ContentBlock):
         return {**super().to_dict(),
                 # Preserve pre-timestamp receipt bytes when replaying old chats.
                 "delivered_steers": [
-                    {k: v for k, v in s.__dict__.items() if k != "accepted_at" or v is not None}
+                    {k: v for k, v in s.__dict__.items()
+                     if (k != "accepted_at" or v is not None) and (k != "automatic" or v)}
                     for s in self.delivered_steers]}
 
 

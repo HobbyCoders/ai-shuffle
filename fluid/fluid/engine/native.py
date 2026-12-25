@@ -2529,6 +2529,7 @@ class NativeLoop(BackgroundLifecycleMixin):
             SteerDelivery(
                 id=steer_id, text=text, sender=sender, origin=origin,
                 accepted_at=op.accepted_at if isinstance(op, Steer) else None,
+                automatic=isinstance(op, Steer) and op.automatic,
             )
             for op in taken for steer_id, text, sender, origin in (_steer_parts(op),)
         ]
@@ -3442,7 +3443,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         node_id = new_id("node")
         await self._emit(TurnStarted(
             session_id=sid, node_id=node_id, turn_id=turn_id,
-            model=self.model, provider=self.provider.name, source=op.source,
+            model=self.model, provider=self.provider.name, source=op.source, automatic=op.automatic,
             thinking=self._session_thinking.get(sid),
         ))
         await self._emit_profile_resolved(sid, turn_id)

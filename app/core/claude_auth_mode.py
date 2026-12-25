@@ -45,12 +45,15 @@ import contextvars
 import hashlib
 import json
 import logging
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from psycopg2 import Error as DatabaseError
 
 from app.core.config import settings
 from app.db import database, settings as db_settings
+
+if TYPE_CHECKING:
+    from app.core.claude_subscriptions import TurnCheck
 
 logger = logging.getLogger(__name__)
 
@@ -288,6 +291,15 @@ def _pin_of(choice: Optional[dict]) -> Optional[dict]:
 
 def spawn_fingerprint() -> str:
     """Non-secret pooled-session identity, without materializing CLI credentials."""
+    return spawn_identity()[0]
+
+
+def spawn_identity() -> tuple[str, Optional[TurnCheck]]:
+    """:func:`spawn_fingerprint` and the sign-in check it was made from.
+
+    The check is for the rest of the same turn start (the credential gate and
+    the CLI launch); it is None when no shared subscription is selected or its
+    sign-in is not on this worker."""
     from app.core import claude_cloud_auth
 
     from app.core import claude_subscriptions
@@ -297,8 +309,10 @@ def spawn_fingerprint() -> str:
     # Which sign-in folder the CLI runs in (a saved subscription switch must
     # reconnect pooled sessions), as an opaque id, never an email.
     identity = [mode]
+    check = None
     if mode == MODE_SUBSCRIPTION:
-        identity.append(claude_subscriptions.fingerprint_part())
+        part, check = claude_subscriptions.fingerprint_part()
+        identity.append(part)
     if mode == MODE_CLOUD:
         if claude_cloud_auth._use_environment():
             identity.append(json.dumps(claude_cloud_auth.environment_env_for_cli(), sort_keys=True))
@@ -311,7 +325,7 @@ def spawn_fingerprint() -> str:
         # not the CLI's: changing the active key must not reconnect a
         # subscription chat.
         identity.append({k: v for k, v in choice.items() if k not in ("key_id", "mode")})
-    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest(), check
 
 
 def is_off() -> bool:

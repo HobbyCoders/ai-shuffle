@@ -491,7 +491,7 @@ export interface ProfileConfig {
 	setting_sources?: string[] | null;  // null/unset = all scopes; [] = none
 	model?: string;
 	provider?: string | null;  // model_providers.id this model runs through; unset/null = native Anthropic
-	provider_models?: Record<string, string>;  // subagent model by caller provider; values are a Claude alias or prov:<id>:<model> (any leg). __native__ = native Claude callers; missing key = unavailable
+	provider_models?: Record<string, string>;  // subagent model by caller provider; values are a Claude alias or prov:<id>:<model> (any leg). __native__ = native Claude callers, __any__ = every caller without its own key; neither = subagent default
 	allowed_tools?: string[];
 	disallowed_tools?: string[];
 	tool_selection_mode?: 'all' | 'none' | 'allow' | 'disallow';  // UI-only: persists the editor dropdown so it round-trips even when the tool list is empty

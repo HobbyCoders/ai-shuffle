@@ -299,15 +299,29 @@ def append_events_with_lock_retry(
     loss, statement timeout and every other uncertain outcome propagate without
     replay, even for events with stable IDs.
     """
+    return with_lock_retry(session_id, len(events), lambda: append_events(
+        session_id, events, run_id=run_id, fence_token=fence_token))
+
+
+def with_lock_retry(session_id: str, count: int, write: Callable[[], Any]) -> Any:
+    """Run ``write``, one whole transaction, again after a confirmed lock timeout."""
     for delay in (*LOCK_RETRY_DELAYS_SECONDS, None):
         try:
-            return append_events(session_id, events, run_id=run_id, fence_token=fence_token)
+            return write()
         except psycopg2.errors.LockNotAvailable:
             if delay is None:
                 raise
             logger.warning("lock timeout writing %d event(s) for %s; rolled back, retrying in %.2fs",
-                           len(events), session_id, delay)
+                           count, session_id, delay)
             time.sleep(delay)
+
+
+def append_events_in(conn: Any, session_id: str, events: List[Dict[str, Any]]) -> None:
+    """Append in the caller's transaction, and tell the network once it commits."""
+    from app.db.base import after_commit
+
+    append_events(session_id, events, _conn=conn)
+    after_commit(conn, lambda: notify_session_write(session_id, "session_events"))
 
 
 def append_events(
@@ -592,21 +606,59 @@ def append_backfill_events(
 
 
 def get_events(
-    session_id: str, from_seq: int = 0, limit: int = 500
+    session_id: str, from_seq: int = 0, limit: int = 500,
+    event_types: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """Return events with ``seq > from_seq`` ordered ascending, up to ``limit``."""
+    """Return events with ``seq > from_seq`` ordered ascending, up to ``limit``,
+    of ``event_types`` only when given."""
+    of_types = f"AND event_type IN ({', '.join(['%s'] * len(event_types))}) " if event_types else ""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
             "SELECT id, session_id, seq, run_id, turn_id, event_type, payload, "
             "command_id, created_at FROM session_events "
-            "WHERE session_id = %s AND seq > %s ORDER BY seq ASC LIMIT %s",
-            (session_id, from_seq, limit),
+            f"WHERE session_id = %s AND seq > %s {of_types}ORDER BY seq ASC LIMIT %s",
+            (session_id, from_seq, *(event_types or ()), limit),
         )
         rows = rows_to_list(cursor.fetchall())
     for row in rows:
         row["payload"] = _parse_payload(row.get("payload"))
     return rows
+
+
+def read_events(
+    session_id: str, from_seq: int = 0, event_types: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Every event :func:`get_events` has after ``from_seq``, read in pages."""
+    page = {"event_types": event_types} if event_types else {}
+    events: List[Dict[str, Any]] = []
+    while batch := get_events(session_id, from_seq=from_seq, limit=500, **page):
+        events.extend(batch)
+        if len(batch) < 500:
+            break
+        from_seq = batch[-1].get("seq") or from_seq
+    return events
+
+
+#: Turn boundaries. All are in ``idx_session_events_lifecycle``, so a read of
+#: these types alone costs the number of turns, not the length of the log.
+TURN_LIFECYCLE_TYPES = ("turn.started", "turn.parked", "turn.completed", "turn.aborted")
+
+
+def get_last_lifecycle_event(
+    session_id: str, event_types: Sequence[str], *, turn_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """The newest turn boundary of ``event_types`` (of turn ``turn_id`` when given)."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT seq, turn_id, event_type, payload FROM session_events WHERE session_id = %s "
+            f"AND event_type IN ({', '.join(['%s'] * len(event_types))}) "
+            f"{'AND turn_id = %s ' if turn_id is not None else ''}ORDER BY seq DESC LIMIT 1",
+            (session_id, *event_types, *(() if turn_id is None else (turn_id,))),
+        )
+        row = cursor.fetchone()
+    return {**dict(row), "payload": _parse_payload(row["payload"])} if row else None
 
 
 def get_turn_terminal(session_id: str, turn_id: str) -> Optional[Dict[str, Any]]:

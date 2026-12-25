@@ -38,6 +38,7 @@ class UserTurn(Op):
     # fluid.events.model.TURN_SOURCES; hosts that schedule their own wakes set
     # it so the event log can tell a user's prompt from a wake.
     source: str = "user"
+    automatic: bool = False  # copied too (``TurnStarted.automatic``)
     # The host's emergency compaction at the context limit (a ``/compact`` it
     # sends after Fluid's own compaction reclaimed nothing for a turn the
     # context limit cut off). The delegated leg then lets Claude Code's
@@ -105,6 +106,7 @@ class Steer(Op):
     id: str | None = None
     origin: str = "user"  # "user" | "system"
     accepted_at: float | None = None
+    automatic: bool = False  # recorded on the delivery (``SteerDelivery.automatic``)
 
 
 @dataclass(kw_only=True)

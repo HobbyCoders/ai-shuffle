@@ -54,7 +54,7 @@ describe('streaming model reuse', () => {
 			const before = build([prompt, tail], options);
 			const next = [prompt, { ...tail, content: 'Updated', ...patch }];
 			const after = build(next, options);
-			expect(after.promptOccurrence).not.toBe(before.promptOccurrence);
+			expect(after.rewindEligible).not.toBe(before.rewindEligible);
 			expect(after).toEqual(buildTranscriptModel(next, options));
 		}
 	);
@@ -292,15 +292,14 @@ describe('agent deliveries in settled work', () => {
 		expect(collapsedVisibleMessages(buildDisplayItems(messages.slice(0, -1), LIVE))).toEqual(messages.slice(0, -1));
 	});
 
-	it('unsent rows have a restore action but never consume sent-prompt ordinals', () => {
+	it('unsent rows have a restore action', () => {
 		const messages = [user('again', undefined, 'first'),
 			{...user('again', undefined, 'stopped'), metadata:{not_sent:true}, checkpointBacked:false},
 			user('again', undefined, 'next')];
 		const model = buildTranscriptModel(messages, SETTLED);
 		expect(model.rewindEligible[1]).toBe(true);
-		expect(model.promptOccurrence[2]).toBe(1);
 	});
-	it('does not consume human checkpoint ordinals or turn navigation', () => {
+	it('is no human checkpoint and no turn to navigate to', () => {
 		const delivery = { ...peer(), turnId: 'next', checkpointBacked: true, jsonlUuid: 'not-a-human-checkpoint' };
 		const prompt = user('again', undefined, 'first');
 		const next = user('again', undefined, 'next');
@@ -308,7 +307,6 @@ describe('agent deliveries in settled work', () => {
 		const model = buildTranscriptModel(messages, SETTLED);
 		expect(model.rewindEligible[1]).toBe(false);
 		expect(model.rewindEligible[6]).toBe(true);
-		expect(model.promptOccurrence[6]).toBe(1);
 		expect(model.latestUserTurnId).toBe(next.id);
 		expect([...model.itemIndexByTurnId.keys()]).toEqual([prompt.id, next.id]);
 		expect(deriveUserTurnNavigationItems(messages).map(item => item.id)).toEqual([prompt.id, next.id]);
@@ -414,7 +412,6 @@ describe('Swarm child deduplication', () => {
 			const rows = allRows(model.items);
 			for (const child of children) expect(rows).not.toContain(child);
 			expect(rows).toEqual(messages.filter((message) => !children.includes(message)));
-			expect(model.promptOccurrence[messages.length - 2]).toBe(1);
 			expect(model.items[model.itemIndexByTurnId.get(messages[messages.length - 2].id)!]).toMatchObject({ message: messages[messages.length - 2] });
 			for (const item of model.items) {
 				const entries = item.kind === 'work_log' ? [...item.sequence, ...item.folded, ...item.tail]
@@ -1135,7 +1132,7 @@ describe('transcript model lookups', () => {
 
 	const SETTLED_OPTS = { isStreaming: false, groupingEnabled: true };
 
-	it('excludes explicit and legacy same-turn steers from checkpoint occurrences', () => {
+	it('excludes explicit and legacy same-turn steers from checkpoints', () => {
 		const first = user('again', undefined, 'turn-1');
 		const legacySteer = user('again', undefined, 'turn-1');
 		const explicitSteer = { ...user('again'), checkpointBacked: false };
@@ -1143,14 +1140,12 @@ describe('transcript model lookups', () => {
 		const messages = [first, tool(), legacySteer, explicitSteer, next];
 		const model = buildTranscriptModel(messages, SETTLED_OPTS);
 		expect(model.rewindEligible).toEqual([true, false, false, false, true]);
-		expect(model.promptOccurrence[4]).toBe(1);
 	});
 
 	it('does not treat the shared backfill sentinel as a mid-turn steer', () => {
 		const messages = [user('again', undefined, 'backfill'), user('again', undefined, 'backfill')];
 		const model = buildTranscriptModel(messages, SETTLED_OPTS);
 		expect(model.rewindEligible).toEqual([true, true]);
-		expect(model.promptOccurrence).toEqual([0, 1]);
 	});
 
 	it('reports the last assistant metadata and latest user turn in one pass', () => {

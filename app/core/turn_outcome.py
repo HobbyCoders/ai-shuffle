@@ -27,28 +27,29 @@ from app.db.session_questions import surviving_events
 logger = logging.getLogger(__name__)
 
 
-def load_session_events(session_id: str) -> List[Dict[str, Any]]:
-    """Read the whole V2 ``session_events`` log for a session in seq order.
+def load_session_events(session_id: str, from_seq: int = 0) -> List[Dict[str, Any]]:
+    """Read the V2 ``session_events`` log for a session in seq order, whole or
+    after ``from_seq``.
     Never raises — a reader error yields ``[]`` (the callers treat an empty
     log as "no derivable outcome")."""
     from app.db import session_events as session_events_db
 
-    events: List[Dict[str, Any]] = []
     try:
-        from_seq = 0
-        while True:
-            batch = session_events_db.get_events(
-                session_id, from_seq=from_seq, limit=500
-            )
-            if not batch:
-                break
-            events.extend(batch)
-            if len(batch) < 500:
-                break
-            from_seq = batch[-1].get("seq") or from_seq
+        return session_events_db.read_events(session_id, from_seq)
     except Exception:  # noqa: BLE001
         return []
-    return events
+
+
+def _load_latest_attempt(session_id: str, turn_id: str | None) -> List[Dict[str, Any]]:
+    """:func:`_latest_attempt` of the log, reading it only from that attempt's start."""
+    from app.db import session_events as session_events_db
+
+    try:
+        start = session_events_db.get_last_lifecycle_event(session_id, ("turn.started",), turn_id=turn_id)
+    except Exception:  # noqa: BLE001
+        return []
+    # No start (a backfilled log, an unknown id): the whole log decides.
+    return _latest_attempt(load_session_events(session_id, start["seq"] - 1 if start else 0), turn_id)
 
 
 def _latest_attempt(
@@ -99,7 +100,7 @@ def final_turn_outcome(session_id: str, turn_id: str | None = None) -> Dict[str,
     ignoring it; callers that just waited a submitted turn out must fail
     closed on it (``AutomationManager._run_prompt_as_session`` does).
     """
-    events = _latest_attempt(load_session_events(session_id), turn_id)
+    events = _load_latest_attempt(session_id, turn_id)
     terminal = _last_terminal(events)
     result: Dict[str, Any] = {
         "usage": {},
@@ -160,7 +161,7 @@ def extract_final_assistant_text(session_id: str, turn_id: str | None = None) ->
     Parks/aborts must not return an older completed answer; a resumed attempt
     must not re-deliver text from earlier attempts of the same logical turn.
     Never raises (returns "")."""
-    events = _latest_attempt(load_session_events(session_id), turn_id)
+    events = _load_latest_attempt(session_id, turn_id)
     terminal = _last_terminal(events)
     target_turn_id = terminal.get("turn_id") if terminal else None
     if target_turn_id is None:

@@ -38,23 +38,21 @@ export interface UploadReference {
 /**
  * Execute a rewind operation to a specific checkpoint
  * @param sessionId - The session to rewind
- * @param targetUuid - UUID of the checkpoint to rewind to ('' when using targetOccurrence)
+ * @param targetUuid - UUID of the checkpoint to rewind to ('' when the message has none)
  * @param includeResponse - If true, keep Claude's response to the target message
  * @param targetRole - The role of the target message ("user" or "assistant")
- * @param targetOccurrence - Fallback for uuid-less messages: 0-based occurrence
- *   of the target among the client's user prompts with IDENTICAL content.
- *   Only sent when targetUuid is empty/falsy. The backend resolves the target
- *   by content match against the transcript's user checkpoints and FAILS
- *   CLOSED when nothing matches, so the worst case is a refusal.
- * @param targetContent - The target message's content, sent verbatim — the
- *   anchor the backend matches checkpoints against.
+ * @param targetEventId - For a user message without a uuid: the durable id of
+ *   its row. The worker that owns the chat resolves exactly that message and
+ *   refuses, changing nothing, when it does not know the id or the text differs.
+ * @param targetContent - The target message's content, sent verbatim as the
+ *   second check on that id.
  */
 export async function executeRewind(
 	sessionId: string,
 	targetUuid: string,
 	includeResponse: boolean = true,
 	targetRole: 'user' | 'assistant' = 'user',
-	targetOccurrence: number | null = null,
+	targetEventId: string | null = null,
 	targetContent: string | null = null,
 	targetNotSentId: string | null = null
 ): Promise<RewindExecuteResponse> {
@@ -70,9 +68,9 @@ export async function executeRewind(
 		payload.target_not_sent_id = targetNotSentId;
 		payload.restore_chat = false;
 		payload.restore_files = false;
-	} else if (!targetUuid && targetOccurrence != null) {
+	} else if (!targetUuid && targetEventId) {
 		payload.target_uuid = '';
-		payload.target_occurrence = targetOccurrence;
+		payload.target_event_id = targetEventId;
 		payload.target_content = targetContent;
 	}
 	return api.post<RewindExecuteResponse>(`/commands/rewind/execute/${sessionId}`, payload);

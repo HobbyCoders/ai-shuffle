@@ -10,9 +10,9 @@
 // Cases:
 //   answer         one question: pick an option and send it
 //   skip           one question: Skip sends at once and closes the tray
-//   answer-two     two questions: the transcript step waits on the reader,
-//                  a pick moves to the next question, the tray reads at body
-//                  size, and the answer shows as question and answer pairs
+//   answer-two     two questions: a pick moves to the next question, which
+//                  starts unpicked (even after a double-click) and takes
+//                  the option in the same place
 //   skip-two       two questions: Skip moves to the next open one, undo
 //                  works, and skipping the last open one sends the batch
 //   skip-offline   while the socket is down Skip is disabled and sends
@@ -176,6 +176,30 @@ const answerCase = {
 	}
 };
 
+const answerTwoCase = {
+	name: 'answer-two',
+	setup: (ctx) => ask(ctx, 'ask-questions'),
+	async act({ page, mark, log }) {
+		await mark('double-click the first option; the next question opens');
+		// The picked radio leaves with its question; the second click lands on
+		// the option now in its place and must not answer it.
+		await form(page).getByRole('radio', { name: /^Teal/ }).dblclick();
+		await heading(page).getByText(POSITION, { exact: true }).waitFor({ timeout: 5_000 });
+		expect((await form(page).getByRole('radio', { checked: true }).count()) === 0, 'the next question starts unpicked');
+		await page.waitForTimeout(400);
+
+		await mark('pick the option in the same place and send');
+		await form(page).getByRole('radio', { name: /^Top/ }).click();
+		await holdAcks(page);
+		await form(page).getByRole('button', { name: 'Send answers', exact: true }).click({ timeout: 5_000 });
+		await expectClosedOnTap(page);
+		await expectTrayClosed(page);
+		const reply = await finalReply(page);
+		log(`reply: ${JSON.stringify(reply.slice(0, 300))}`);
+		expect(reply.includes(`${COLOUR}\nTeal`) && reply.includes(`${POSITION}\nTop`), `the agent received both answers (${reply})`);
+	}
+};
+
 const skipTwoCase = {
 	name: 'skip-two',
 	setup: (ctx) => ask(ctx, 'ask-questions'),
@@ -193,7 +217,7 @@ const skipTwoCase = {
 		expect((await undo.getAttribute('aria-pressed')) === 'true', 'the skipped question shows its undo');
 		await undo.click();
 		await form(page).getByRole('button', { name: 'Skip this question', exact: true }).waitFor();
-		await form(page).getByRole('radio', { name: /^Teal/ }).check();
+		await form(page).getByRole('radio', { name: /^Teal/ }).click();
 		await page.waitForTimeout(400);
 
 		await mark('skip the last open question');
@@ -229,7 +253,7 @@ const relayOfflineCase = {
 	setup: (ctx) => ask(ctx, 'ask-questions'),
 	async act({ page, mark, log }) {
 		await mark('pick one answer, write the other, send; delivery fails');
-		await form(page).getByRole('radio', { name: /^Teal/ }).check();
+		await form(page).getByRole('radio', { name: /^Teal/ }).click();
 		await form(page).getByRole('button', { name: /^Position/ }).click();
 		await heading(page).getByText(POSITION, { exact: true }).waitFor();
 		await form(page).getByRole('textbox').fill('Top, full width');
@@ -292,6 +316,7 @@ await runJourney({
 	name: 'question-tray',
 	cases: [
 		{ ...withProbe(answerCase), viewports: ['desktop'], throttles: ['fast'] },
+		{ ...withProbe(answerTwoCase), viewports: ['desktop'], throttles: ['fast'] },
 		{ ...withProbe(skipTwoCase), viewports: ['desktop'], throttles: ['fast'] },
 		{ ...withProbe(relayOfflineCase), viewports: ['desktop'], throttles: ['fast'] },
 		// The dock's "Type an answer" exists only in the /mobile/ shell.

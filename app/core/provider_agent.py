@@ -31,7 +31,7 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import (
-    TYPE_CHECKING, Any, Callable, Container, Dict, List, Mapping, Optional, Sequence, Tuple,
+    TYPE_CHECKING, Any, Callable, Container, Dict, List, Mapping, Optional, Sequence, Set, Tuple,
 )
 
 from app.core import rate_limit_breaker
@@ -494,29 +494,54 @@ def bound_report(text: Optional[str]) -> Tuple[str, bool]:
     return bounded, True
 
 
-def _load_session_events(session_id: str) -> List[Dict[str, Any]]:
-    """The whole V2 ``session_events`` log for a session, in seq order.
+#: Every event type :func:`closing_text` and the readers of a turn's report use.
+#: Thinking, tool input and progress are most of a long log and are not read.
+_REPORT_EVENT_TYPES = (
+    "turn.started", "turn.parked", "turn.completed", "turn.aborted",
+    "message.user", "message.assistant", "assistant.text_delta", "tool.result", "system.note",
+)
+
+
+def _load_session_events(
+    session_id: str, turn_id: Optional[str] = None, *,
+    reported: Container[str] = (), since_turn: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """The events that ``turn_id``'s report (default: the last completed
+    turn's) is made of, in seq order. Blocking: call it off the event loop.
+
+    That is every turn boundary, and from the start of the request the turn
+    belongs to also the messages, text, tool results and notes. A worker woken
+    several times wrote its report over several turns, so the request can start
+    well before the turn (:func:`_request_turns`); ``since_turn`` reaches back
+    to an earlier turn still. :func:`closing_text` answers the same from this
+    as from the whole log. A log that does not say where to start is read whole.
 
     Never raises — a reader error yields ``[]`` (no derivable outcome).
-    Mirrors ``AutomationManager._load_session_events``.
     """
     from app.db import session_events as session_events_db
 
-    events: List[Dict[str, Any]] = []
     try:
-        from_seq = 0
-        while True:
-            batch = session_events_db.get_events(session_id, from_seq=from_seq, limit=500)
-            if not batch:
-                break
-            events.extend(batch)
-            if len(batch) < 500:
-                break
-            from_seq = batch[-1].get("seq") or from_seq
+        bounds = session_events_db.read_events(
+            session_id, event_types=session_events_db.TURN_LIFECYCLE_TYPES)
+        started: Dict[Any, int] = {}
+        for ev in bounds:
+            if ev["event_type"] == "turn.started":
+                started.setdefault(ev["turn_id"], ev["seq"])
+        target = turn_id if turn_id is not None else _last_completed_turn(bounds)
+        needed = {target, *_request_turns(bounds, target, reported)}
+        if since_turn is not None:
+            needed.add(since_turn)
+        first = min(started[turn] for turn in needed) if needed <= started.keys() else 0
+        return [ev for ev in bounds if ev["seq"] < first] + session_events_db.read_events(
+            session_id, max(first - 1, 0), _REPORT_EVENT_TYPES)
     except Exception:  # noqa: BLE001
         logger.debug("ProviderAgent: event log read failed for %s", session_id, exc_info=True)
         return []
-    return events
+
+
+def _last_completed_turn(events: Sequence[Mapping[str, Any]]) -> Optional[str]:
+    return next((ev.get("turn_id") for ev in reversed(events)
+                 if ev.get("event_type") == "turn.completed"), None)
 
 
 def final_turn_outcome(session_id: str) -> Dict[str, Any]:
@@ -533,12 +558,14 @@ def final_turn_outcome(session_id: str) -> Dict[str, Any]:
     resolve as a SUCCESS. Callers that only care about the derived outcome may
     keep ignoring it; :func:`dispatch_worker` fails closed on it.
     """
-    events = _load_session_events(session_id)
-    terminal = None
-    for ev in reversed(events):
-        if ev.get("event_type") in ("turn.completed", "turn.aborted", "turn.parked"):
-            terminal = ev
-            break
+    from app.db import session_events as session_events_db
+
+    try:
+        terminal = session_events_db.get_last_lifecycle_event(
+            session_id, ("turn.completed", "turn.aborted", "turn.parked"))
+    except Exception:  # noqa: BLE001 — unreadable is "no derivable outcome"
+        logger.debug("ProviderAgent: event log read failed for %s", session_id, exc_info=True)
+        terminal = None
     result: Dict[str, Any] = {
         "usage": {},
         "error": None,
@@ -595,11 +622,7 @@ def final_report_blocks(session_id: str) -> List[str]:
     """:func:`final_assistant_text` as the blocks it is joined from."""
     events = _load_session_events(session_id)
 
-    target_turn_id = None
-    for ev in reversed(events):
-        if ev.get("event_type") == "turn.completed":
-            target_turn_id = ev.get("turn_id")
-            break
+    target_turn_id = _last_completed_turn(events)
     if target_turn_id is None:
         for ev in reversed(events):
             if ev.get("event_type") in ("assistant.text_delta", "message.assistant"):
@@ -611,10 +634,38 @@ def final_report_blocks(session_id: str) -> List[str]:
     return blocks or ([everything] if everything else [])
 
 
+def _read_worker_result(session_id: str) -> Tuple[Dict[str, Any], List[str]]:
+    """:func:`final_turn_outcome` and :func:`final_report_blocks`. Blocking."""
+    return final_turn_outcome(session_id), final_report_blocks(session_id)
+
+
 #: What the event log records as the source of a turn, or of an input resuming
 #: a parked one, that the session's own background work woke
 #: (``harness_adapter.fluid_turn_source``; a retried wake keeps it).
 _WAKE_EVENT_SOURCE = "unpark"
+
+
+def _request_turns(
+    events: Sequence[Mapping[str, Any]], turn_id: Optional[str], reported: Container[str],
+) -> Set[Any]:
+    """``turn_id`` and the turns before it that worked on the same request."""
+    opened: Dict[Any, Any] = {}
+    completed = set()
+    for ev in events:
+        payload = ev.get("payload") or {}
+        if ev.get("event_type") == "turn.started":
+            opened.setdefault(ev.get("turn_id"), payload.get("source"))
+        elif ev.get("event_type") == "turn.completed" and not payload.get("is_error"):
+            completed.add(ev.get("turn_id"))
+    order = list(opened)
+    turn_ids = {turn_id}
+    index = order.index(turn_id) if turn_id in opened else 0
+    while index > 0 and opened[order[index]] == _WAKE_EVENT_SOURCE:
+        index -= 1
+        if order[index] in completed and order[index] in reported:
+            break
+        turn_ids.add(order[index])
+    return turn_ids
 
 
 def closing_text(
@@ -642,22 +693,7 @@ def closing_text(
     Neither holds what a dropped attempt wrote, or a run whose app process died
     before it ran again (:func:`surviving_events`).
     """
-    opened: Dict[Any, Any] = {}
-    completed = set()
-    for ev in events:
-        payload = ev.get("payload") or {}
-        if ev.get("event_type") == "turn.started":
-            opened.setdefault(ev.get("turn_id"), payload.get("source"))
-        elif ev.get("event_type") == "turn.completed" and not payload.get("is_error"):
-            completed.add(ev.get("turn_id"))
-    order = list(opened)
-    turn_ids = {turn_id}
-    index = order.index(turn_id) if turn_id in opened else 0
-    while index > 0 and opened[order[index]] == _WAKE_EVENT_SOURCE:
-        index -= 1
-        if order[index] in completed and order[index] in reported:
-            break
-        turn_ids.add(order[index])
+    turn_ids = _request_turns(events, turn_id, reported)
 
     #: One ``(tail, parts)`` per input since the last request: the text after
     #: the last ``tool.result``, and all text.
@@ -3573,7 +3609,8 @@ async def _dispatch_worker(
                 frames_forwarded=feed.frames_forwarded, killed=True,
             )
 
-        outcome = final_turn_outcome(worker_session_id)
+        # One read serves the outcome, the report and its headline.
+        outcome, report_blocks = await asyncio.to_thread(_read_worker_result, worker_session_id)
         usage_seen = outcome["usage"] if isinstance(outcome["usage"], dict) else {}
         if background and not nested and worker_turn_id:
             # A usage limit stopped the worker and its provider resumes by
@@ -3646,7 +3683,7 @@ async def _dispatch_worker(
                 frames_forwarded=feed.frames_forwarded,
             )
 
-        final_text = final_assistant_text(worker_session_id)
+        final_text = "\n\n".join(report_blocks)
         num_turns = usage_seen.get("num_turns")
         marker = (
             leaked_tool_call_marker(final_text)
@@ -3739,7 +3776,7 @@ async def _dispatch_worker(
         # The card has its own 64-KiB paragraph-aware bound. Do not feed it the
         # Task report's independent 60,000-character head/tail truncation.
         preview = final_text.strip()
-        completion_summary = (report_headline(final_report_blocks(worker_session_id))
+        completion_summary = (report_headline(report_blocks)
                               or _completion_summary(report))
         if background:
             # A SYNC dispatch still returns its report inline to a live caller

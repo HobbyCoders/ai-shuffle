@@ -78,9 +78,9 @@ class Chat:
                              else [calls[0], results[0], calls[1], results[1]])
             self.cli.append(self._add(Message('assistant', [Text(f'Done with {t}. ' + 'y' * 400)])))
 
-    def compact(self, trigger: str = 'manual', window: int = 200_000) -> list[dict]:
+    def compact(self, trigger: str = 'manual', window: int = 200_000, **options) -> list[dict]:
         posted = [dict(r) for r in self.cli]
-        out = compact_messages(posted, self.stored, context_window=window, trigger=trigger)
+        out = compact_messages(posted, self.stored, context_window=window, trigger=trigger, **options)
         assert_mod_accepts(out, posted)
         # Claude Code keeps a handled row as it is and builds the rest anew.
         self.cli = [r if 'handle' in r else {**r, 'handle': f'built{next(self._ids)}'} for r in out]
@@ -399,13 +399,17 @@ def test_claude_code_rows_of_the_newest_request_stay_verbatim(newest):
     chat = Chat()
     chat.grow(6)
     body = _skill_turn(chat, 'deploy-skill', 8)
+    host: frozenset[str] = frozenset()
     if newest is not None:
         chat.cli.append(chat._add(Message('assistant', [Text('API Error: usage limit')])))
         chat.cli.append(chat._add(Message('user', [Text(newest)])))
+        if newest.startswith(('[', '<')):
+            host = frozenset({chat.stored[-1].node_id})
         _steps(chat, 'deploy-skill', 8, 14)
     for trigger in ('manual', 'auto'):
         archive: list[dict] = []
-        out = compact_messages([dict(r) for r in chat.cli], chat.stored, trigger=trigger, archive=archive)
+        out = compact_messages([dict(r) for r in chat.cli], chat.stored, trigger=trigger, archive=archive,
+                               host_turns=host)
         assert body in out
         assert not any('SKILL-BODY' in e['text'] for e in archive)
 
@@ -494,8 +498,9 @@ def test_a_host_started_turn_is_not_a_request_of_its_own(resume):
     second = _skill_turn(chat, 'skill-two', 6)
     chat.cli.append(chat._add(Message('assistant', [Text('API Error: usage limit')])))
     chat.cli.append(chat._add(Message('user', [Text(resume)])))
+    host = frozenset({chat.stored[-1].node_id})
     _steps(chat, 'skill-two', 6, 12)
-    out = compact_messages([dict(r) for r in chat.cli], chat.stored, archive=[])
+    out = compact_messages([dict(r) for r in chat.cli], chat.stored, archive=[], host_turns=host)
     assert first in out and second in out
 
 

@@ -2502,7 +2502,11 @@ def build_options_from_profile(
     # Keep account/mode rotation visible to the warm pool using only a digest.
     from app.core import claude_auth_mode
 
-    options.aih_claude_auth_fingerprint = claude_auth_mode.spawn_fingerprint() if not provider_id else None
+    # The sign-in check behind the digest rides along, so the credential gate
+    # and the CLI launch of this turn need not ask the CLI again.
+    options.aih_claude_auth_fingerprint, options.aih_claude_sign_in = (
+        claude_auth_mode.spawn_identity() if not provider_id else (None, None)
+    )
     _build_part("auth_fingerprint")
     # ``ai-tools`` owns a persistent Node worker whose FAL_KEY is fixed at
     # spawn. Force a fresh pooled session when the configured credential moves
@@ -2585,6 +2589,8 @@ def build_options_from_profile(
     # (``turns.entry_state``: a reason code says why not, anything else is "no").
     from app.db.turns import entry_state
     options.aih_turn_person_entered = entry_state(overrides.get("turn_person_entered"))
+    # An Away mode answer (host-set too): the engine records it as the host's.
+    options.aih_turn_answered_automatically = overrides.get("turn_answered_automatically") is True
     options.aih_owner_receipt = {key: overrides.get(key) for key in ("owner_message_at", "owner_input_id")}
     # The scheduler's emergency compaction at the context limit (a pair's
     # last-resort ``/compact``); the fluid adapter hands it to the engine.

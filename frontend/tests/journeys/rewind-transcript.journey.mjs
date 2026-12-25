@@ -13,6 +13,8 @@
 import { join } from 'node:path';
 import { runJourney } from './runner.mjs';
 import {
+	api,
+	chatIdByToken,
 	chatState,
 	composer,
 	countText,
@@ -188,6 +190,42 @@ await runJourney({
 			},
 			verify({ recording }) {
 				expectOneStepRewind(recording, { from: 4, to: 2, surfaces: ['active'] });
+			}
+		},
+		{
+			// Three messages with the same words: the one picked is the one that
+			// goes, on screen and in the conversation the agent continues from.
+			name: 'middle-of-three-equal',
+			viewports: ['desktop', 'phone'],
+			throttles: ['fast'],
+			expectShift: rowsLeave(6, 2),
+			async setup(ctx) {
+				await startClaudeChat(ctx);
+				const words = `continue-${uniq()}`;
+				for (const messages of [2, 4, 6]) await sendTurn(ctx.page, ctx.variant, words, messages, 'rewind-short');
+				ctx.state = { words };
+			},
+			async act({ page, variant, mark, state }) {
+				const session = await chatIdByToken(page, state.words);
+				const prompts = async () => (await api(page, 'GET', `/commands/rewind/checkpoints/${session}`))
+					.checkpoints.filter((c) => c.role === 'user').map((c) => c.uuid);
+				const before = await prompts();
+				expect(before.length === 3, `the agent holds the three messages, not ${before.length}`);
+				await mark(REWIND);
+				const asked = page.waitForRequest((r) => r.url().includes('/rewind/execute/'));
+				await rewindUserMessage(page, 1);
+				const body = (await asked).postDataJSON();
+				expect(body.target_event_id && !('target_occurrence' in body), 'the request names the message, not a count');
+				await waitChat(page, { messages: '2', loading: 'false', streaming: 'false' }, { timeout: 15_000 });
+				expect(JSON.stringify(await prompts()) === JSON.stringify(before.slice(0, 1)), 'the agent keeps only the first message');
+				expect((await composer(page).innerText()).includes(state.words), 'the removed words came back to the composer');
+				await mark(NEXT);
+				await sendTurn(page, variant, `next-${uniq()}`, 4, 'rewind-short');
+				const after = await prompts();
+				expect(after.length === 2 && after[0] === before[0], 'the next message follows the first one');
+			},
+			verify({ recording }) {
+				expectOneStepRewind(recording, { from: 6, to: 2, surfaces: ['active'] });
 			}
 		}
 	],

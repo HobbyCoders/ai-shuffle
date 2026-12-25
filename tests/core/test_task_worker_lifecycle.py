@@ -151,7 +151,7 @@ def worker_env(monkeypatch, tmp_path, session_factory):
             "usage": {}, "error": None, "interrupted": False, "terminal_found": True,
         },
     )
-    monkeypatch.setattr(pa, "final_assistant_text", lambda sid: "the report")
+    monkeypatch.setattr(pa, "final_report_blocks", lambda sid: ["the report"])
     monkeypatch.setattr(pa, "WAIT_SLICE_SECONDS", 0.01)
     monkeypatch.setattr(pa, "PARK_RECHECK_SECONDS", 0.01)
 
@@ -1611,8 +1611,8 @@ class TestWorkerEndsWithOutstandingWork:
             sid, "mon-1", "shell", "pytest tests/core"
         )
         monkeypatch.setattr(
-            pa, "final_assistant_text",
-            lambda sid: "Baseline tests are running. No files changed yet.",
+            pa, "final_report_blocks",
+            lambda sid: ["Baseline tests are running. No files changed yet."],
         )
         from app.mcp import builtin_tools
         stopped = []
@@ -1662,7 +1662,7 @@ class TestWorkerEndsWithOutstandingWork:
             state["task"] = asyncio.ensure_future(_finish())
 
         worker_env.tm.on_wait = _start_monitor
-        monkeypatch.setattr(pa, "final_assistant_text", lambda sid: "All 42 tests pass.")
+        monkeypatch.setattr(pa, "final_report_blocks", lambda sid: ["All 42 tests pass."])
 
         outcome = _run(pa.dispatch_worker(
             parent_session_id="parent-1",
@@ -1713,7 +1713,7 @@ class TestWorkerEndsWithOutstandingWork:
             state["task"] = asyncio.ensure_future(_retry_then_finish())
 
         worker_env.tm.on_wait = _child_backing_off
-        monkeypatch.setattr(pa, "final_assistant_text", lambda sid: "Child reported back.")
+        monkeypatch.setattr(pa, "final_report_blocks", lambda sid: ["Child reported back."])
 
         outcome = _run(pa.dispatch_worker(
             parent_session_id="parent-1", profile_id="p1", prompt="go", background=True,

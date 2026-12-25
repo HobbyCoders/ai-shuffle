@@ -505,23 +505,6 @@
 	// reasoned about (and tested) without a DOM. This component only decides
 	// which component each surviving message becomes.
 
-	// Rewind fallback occurrence: 0-based index of a user PROMPT among the
-	// PRIOR user prompts with IDENTICAL (trimmed) content — usually 0. The
-	// backend resolves the target by content match against the SDK transcript,
-	// so this only disambiguates duplicate prompts. Content anchoring instead
-	// of a global ordinal because the SDK transcript contains user-role lines
-	// we never render (synthetic "[Request interrupted by user]" markers, task
-	// notifications, prompts retained after an empty-turn discard) — global
-	// positions skew in any session that has seen an interrupt. No-match still
-	// fails closed server-side (content guard).
-	//
-	// Computed ONCE for the whole transcript by buildTranscriptModel (it already
-	// walks the array); this is the O(1) read. It used to be an O(N) scan run
-	// per rendered user row per streaming fold — see work-log.ts.
-	function userPromptOccurrence(messageIndex: number): number {
-		return promptOccurrence[messageIndex] ?? 0;
-	}
-
 	const rawLatestTurnUnsettled = $derived(
 		$activeSession.isStreaming ||
 		Boolean($activeSession.liveTurnId) ||
@@ -585,7 +568,6 @@
 			thinkingShown: true,
 			model: {
 				items: [],
-				promptOccurrence: [],
 				rewindEligible: [],
 				subagentToolIds: new Set<string>(),
 				itemIndexByTurnId: new Map<string, number>(),
@@ -679,7 +661,6 @@
 	// streaming fast path in createTranscriptModelBuilder keeps both arrays by
 	// identity while only the tail text grows, so these deriveds do not notify and
 	// historic user rows are not re-evaluated on every streaming fold.
-	const promptOccurrence = $derived(transcript.promptOccurrence);
 	const rewindEligible = $derived(transcript.rewindEligible);
 	const midTurnUserIds = $derived(transcript.midTurnUserIds);
 	// Question steps whose question is still open in the tray.
@@ -3282,7 +3263,6 @@
 			sessionId={activeSessionId}
 			rowId={message.serverId ?? message.id}
 			messageUuid={message.jsonlUuid}
-			userPromptOccurrence={userPromptOccurrence(messageIndex)}
 			rewindEligible={rewindEligible[messageIndex]}
 			notSent={!!message.metadata?.not_sent}
 			notSentMessageId={typeof message.metadata?.not_sent_id === 'string' ? message.metadata.not_sent_id : null}

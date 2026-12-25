@@ -132,6 +132,22 @@ async def test_changing_the_default_changes_every_unpinned_agent(lane):
     assert [s["model_id"] for s in seen] == ["sonnet", "opus", "haiku"]
 
 
+@pytest.mark.parametrize("caller_provider", [None, "lane"])
+@pytest.mark.parametrize("stored, runs_on", [
+    ("haiku", (None, "haiku")), ("prov:lane:sol", ("lane", "sol")),
+])
+async def test_one_model_for_the_agent_runs_whichever_provider_calls(
+        lane, caller_provider, stored, runs_on):
+    """Its own model, not the default, and no other agent changes."""
+    db, seen, _ = lane
+    subagent_default.write("opus")
+    db.create_profile("single", "Single", None, {"provider_models": {"__any__": stored}})
+    for agent in ("single", "plain"):
+        result = await _task({"agent": agent}, provider=caller_provider)
+        assert result["ok"], result
+    assert [(s["provider_id"], s["model_id"]) for s in seen] == [runs_on, (None, "opus")]
+
+
 async def test_a_default_on_another_provider_pins_that_provider(lane):
     """Like an assignment that names another leg: the worker runs there."""
     _, seen, _ = lane

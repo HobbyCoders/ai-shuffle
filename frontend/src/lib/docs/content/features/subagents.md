@@ -51,7 +51,7 @@ For a local review of a different commit, the delegating agent can supply Task's
 
 ## Choosing the model
 
-A subagent runs on the model set in its agent's **Models** section. If that is empty, it uses your subagent default. The first time an agent starts a subagent with no default set, AI Shuffle asks **Which model should subagents use?** Your answer becomes the default, which you can change on the **Agents** page.
+A subagent runs on the model set in its agent's **Models** section: either one model for that agent, whichever provider calls it, or a model per provider. If neither is set, it uses your subagent default. The first time an agent starts a subagent with no default set, AI Shuffle asks **Which model should subagents use?** Your answer becomes the default, which you can change on the **Agents** page.
 
 ## Models the user asks for
 

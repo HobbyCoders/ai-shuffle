@@ -19,10 +19,9 @@ jobs:
     # Three groups of checks on three runners at once, each on its own build of
     # the same candidate image from the BuildKit layers cached in GitHub
     # Actions. A rebuild from cache is quicker than passing a saved image
-    # between jobs, and the slowest group (the signed update, about 4.5 min)
-    # sets the wall time. The release paths (docker-publish.yml,
-    # build-branch.yml) still run both phases of verify_container_postgres.py
-    # (lifecycle and updater) in one job.
+    # between jobs, and the slowest group sets the wall time. The release paths
+    # (docker-publish.yml, build-branch.yml) still run both phases of
+    # verify_container_postgres.py (lifecycle and updater) in one job.
     name: Container checks (${{ matrix.lane }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -71,6 +70,17 @@ jobs:
           driver: docker
           # A hosted runner is discarded with everything on it.
           cleanup: false
+      # The updater lane tests the updater, whose synthetic release builds the
+      # real UI itself. Building that UI into this lane's image too took about
+      # 87 s more, so a placeholder page replaces the Dockerfile's
+      # frontend-builder stage here. The lifecycle and install lanes, and every
+      # release build, keep the real one.
+      - name: Placeholder UI for the updater lane
+        if: matrix.lane == 'updater'
+        run: |
+          build="$RUNNER_TEMP/placeholder-ui/src/frontend/build"
+          mkdir -p "$build/mobile"
+          echo '<!doctype html><title>Placeholder UI (updater checks)</title>' | tee "$build/index.html" > "$build/mobile/index.html"
       - name: Build candidate image
         uses: docker/build-push-action@v6
         with:
@@ -80,6 +90,7 @@ jobs:
           tags: ai-shuffle:postgres-candidate
           load: true
           push: false
+          build-contexts: ${{ matrix.lane == 'updater' && format('frontend-builder={0}/placeholder-ui', runner.temp) || '' }}
           # Shared scope; GitHub cache access remains branch-isolated.
           cache-from: type=gha,scope=Dockerfile
           # Writing the cache took 43 s of a pull request's build, and a pull
@@ -97,10 +108,13 @@ jobs:
         run: docker compose config --quiet
       # lifecycle: boot, UI, restart, backup and restore, PostgreSQL failure,
       # identity and inherited-environment checks. updater: the synthetic
-      # signed source update and the controlled restart that loads it.
+      # signed source update and the controlled restart that loads it. The
+      # supervisor probes the app every 30 s, and this check twice waited for
+      # that timer; this lane alone probes every 2 s, with the same time
+      # limits. The release paths run the same check with the real timing.
       - name: Verify actual container lifecycle and UI
         if: matrix.lane != 'install'
-        run: python scripts/verify_container_postgres.py --phases "$LANE" --image ai-shuffle:postgres-candidate --artifacts "$RUNNER_TEMP/container-postgres"
+        run: python scripts/verify_container_postgres.py --phases "$LANE" ${{ matrix.lane == 'updater' && '--test-only-probe-interval 2' || '' }} --image ai-shuffle:postgres-candidate --artifacts "$RUNNER_TEMP/container-postgres"
         env:
           LANE: ${{ matrix.lane }}
       # Opt-in agent isolation (#1957) on the same image: an install switched

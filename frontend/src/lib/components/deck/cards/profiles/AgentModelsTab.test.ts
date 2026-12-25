@@ -29,9 +29,9 @@ function setup(providerModels: Record<string, string>, ...rest: [SubagentDefault
 const choice = (name: RegExp) => screen.getByRole('radio', { name });
 
 describe('with the subagent default', () => {
-	it('selects "Pin" and shows the per-provider pickers for a pinned agent', () => {
+	it('selects "Pin per provider" and shows the per-provider pickers for a pinned agent', () => {
 		setup({ __native__: 'opus' });
-		expect(choice(/Pin a model/).getAttribute('aria-checked')).toBe('true');
+		expect(choice(/Pin a model per provider/).getAttribute('aria-checked')).toBe('true');
 		expect(screen.getByText('Callers on native Claude.')).toBeTruthy();
 	});
 
@@ -39,6 +39,36 @@ describe('with the subagent default', () => {
 		const { onModelsChange } = setup({ __native__: 'opus', __voice__: 'sonnet' });
 		await fireEvent.click(choice(/Use the subagent default/));
 		expect(onModelsChange).toHaveBeenCalledWith({ __voice__: 'sonnet' });
+	});
+
+	it('shows one picker for an agent with one model of its own', () => {
+		setup({ __any__: 'opus' });
+		expect(choice(/Use one model/).getAttribute('aria-checked')).toBe('true');
+		expect(screen.getByText('For work other agents hand to this one.')).toBeTruthy();
+		expect(screen.queryByText('Callers on native Claude.')).toBeNull();
+	});
+
+	it('keeps the saved pins until one model is chosen for the agent', async () => {
+		const { onModelsChange } = setup({ __native__: 'opus' });
+		await fireEvent.click(choice(/Use one model/));
+		expect(choice(/Use one model/).getAttribute('aria-checked')).toBe('true');
+		expect(onModelsChange).not.toHaveBeenCalled();
+	});
+
+	it('shows both kinds when an agent has a provider pin and a model for the rest', () => {
+		setup({ __native__: 'opus', __any__: 'sonnet' });
+		expect(choice(/per provider/).getAttribute('aria-checked')).toBe('true');
+		expect(screen.getByText('Any other provider')).toBeTruthy();
+	});
+
+	it('arrow keys step through the three choices', async () => {
+		setup({});
+		await fireEvent.keyDown(choice(/Use the subagent default/), { key: 'ArrowDown' });
+		expect(choice(/Use one model/).getAttribute('aria-checked')).toBe('true');
+		await fireEvent.keyDown(choice(/Use one model/), { key: 'ArrowDown' });
+		expect(choice(/per provider/).getAttribute('aria-checked')).toBe('true');
+		await fireEvent.keyDown(choice(/per provider/), { key: 'ArrowDown' });
+		expect(choice(/Use the subagent default/).getAttribute('aria-checked')).toBe('true');
 	});
 
 	it('has no list of models agents may choose from (#1830)', () => {
@@ -70,7 +100,7 @@ describe('the Claude row when its sign-in has lapsed', () => {
 		const lastWeek = Date.now() - 7 * 24 * 60 * 60 * 1000;
 		store.current = { claude: lapsed, usage: { windows: [{ type: 'five_hour', observed_at: lastWeek }] } };
 		setup({});
-		await fireEvent.click(choice(/Pin a model/));
+		await fireEvent.click(choice(/Pin a model per provider/));
 		expect(screen.getByText('Callers on native Claude.')).toBeTruthy();
 	});
 
@@ -78,14 +108,14 @@ describe('the Claude row when its sign-in has lapsed', () => {
 		const longAgo = Date.now() - 90 * 24 * 60 * 60 * 1000;
 		store.current = { claude: lapsed, usage: { windows: [{ type: 'five_hour', observed_at: longAgo }] } };
 		setup({});
-		await fireEvent.click(choice(/Pin a model/));
+		await fireEvent.click(choice(/Pin a model per provider/));
 		expect(screen.queryByText('Callers on native Claude.')).toBeNull();
 	});
 
 	it('has no Claude row for an owner who never used Claude', async () => {
 		store.current = { claude: lapsed, usage: { windows: [] } };
 		setup({});
-		await fireEvent.click(choice(/Pin a model/));
+		await fireEvent.click(choice(/Pin a model per provider/));
 		expect(screen.queryByText('Callers on native Claude.')).toBeNull();
 	});
 });

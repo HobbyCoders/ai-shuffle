@@ -59,6 +59,9 @@
 	// Clicking the option that is already chosen (picked with the arrows) fires
 	// no `change`, so the click itself moves on; this remembers it was chosen.
 	let pressedChosen = false;
+	// A pick just opened this question: the second click of a double-click
+	// belongs to the previous one and must not answer this one unseen.
+	let justMoved = false;
 
 	// Hydration can replace an object without replacing the question. Keep drafts.
 	$effect(() => {
@@ -104,9 +107,14 @@
 			const next = nextOpen(index);
 			if (next === -1) return;
 			active = next;
+			justMoved = true;
 			// The picked radio goes with its question; keep focus in the tray.
 			void tick().then(() => form?.querySelector<HTMLElement>('fieldset input, textarea')?.focus());
 		}
+	}
+	function guardDoubleClick(event: MouseEvent) {
+		if (justMoved && event.detail > 1) event.preventDefault();
+		else justMoved = false;
 	}
 	// After choosing with the arrows, Space on the chosen option moves on (it
 	// fires no `change` of its own once the radio is already checked).
@@ -215,11 +223,15 @@
 			</div>
 		{:else}
 		{#if current.multiSelect}<p class="selection-hint">Choose one or more.</p>{/if}
+		<!-- Fresh inputs per question: a reused radio keeps the browser's own
+		     checked state from the click that moved on, and clicking it again
+		     fires no `change`. -->
+		{#key active}
 		<fieldset aria-labelledby={`${id}-question`}>
 			<legend class="sr-only">{current.multiSelect ? 'Select all that apply' : 'Choose one answer'}</legend>
 			<div class="choices">
 				{#each current.options ?? [] as option}
-					<label class:selected={(selections[active] ?? []).includes(option.label)}
+					<label class:selected={(selections[active] ?? []).includes(option.label)} onclickcapture={guardDoubleClick}
 						onpointerdown={() => { pressedChosen = !current.multiSelect && (selections[active] ?? []).includes(option.label); }}>
 						{#if current.multiSelect}
 							<input type="checkbox" checked={(selections[active] ?? []).includes(option.label)} onchange={() => select(active, option.label)} {disabled} />
@@ -234,6 +246,7 @@
 				{/each}
 			</div>
 		</fieldset>
+		{/key}
 		<div class="answer-row">
 			<div class="written-answer">
 				<label for={`${id}-written`}>{current.options?.length ? 'Or write your own answer' : 'Your answer'}</label>

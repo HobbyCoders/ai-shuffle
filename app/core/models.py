@@ -63,10 +63,11 @@ class ProfileConfig(BaseModel):
     # (see ``environment.apply_provider_env``) instead of native Anthropic auth.
     provider: Optional[str] = None  # model_providers.id; None = native Anthropic
     # Model used when this agent is invoked as a subagent from each provider.
-    # ``__native__`` is the native-Claude key; every other key is a
-    # ``model_providers.id``. Values are a Claude alias or a
-    # ``prov:<providerId>:<modelId>`` composite (any leg). Missing key = do
-    # not expose this agent as a subagent to callers on that provider. The
+    # ``__native__`` is the native-Claude key, ``__any__`` one model for every
+    # calling provider without its own entry, ``__voice__`` voice calls; every
+    # other key is a ``model_providers.id``. Values are a Claude alias or a
+    # ``prov:<providerId>:<modelId>`` composite (any leg). Neither the
+    # caller's key nor ``__any__`` = the owner's subagent default. The
     # legacy provider/model pair above remains the default top-level chat
     # binding.
     provider_models: Optional[Dict[str, str]] = None
