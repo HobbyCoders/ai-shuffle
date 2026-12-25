@@ -1340,7 +1340,7 @@ describe('Sidebar streaming folds (R2)', () => {
 		mocks.compactingSessions.set(new Set(['active']));
 		await tick();
 		expect(cardFrame('Active chat').textContent).toContain('Compacting');
-		expect(cardFrame('Active chat').querySelector('.pip.compacting')).not.toBeNull();
+		expect(cardFrame('Active chat').querySelector('.pip')).not.toBeNull();
 
 		mocks.compactingSessions.set(new Set());
 		await tick();

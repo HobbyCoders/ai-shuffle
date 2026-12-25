@@ -194,7 +194,7 @@
 						<TextField bind:value={form.host} label="Address" placeholder="192.168.1.20" mono maxlength={253} width={260} />
 					</SettingRow>
 					<SettingRow label="Port">
-						<NumberField bind:value={form.port} label="Port" min={1} max={65535} />
+						<NumberField bind:value={form.port} label="Port" stepper={false} min={1} max={65535} />
 					</SettingRow>
 					<SettingRow label="Username">
 						<TextField bind:value={form.username} label="Username" placeholder="root" mono maxlength={128} autocomplete="off" width={260} />

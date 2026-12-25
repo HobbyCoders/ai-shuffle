@@ -64,7 +64,10 @@
 	import { fastAppliesNotice, speedAppliesNotice } from '$lib/utils/fast-outcome';
 	import SpeedLabel from '$lib/components/chat/SpeedLabel.svelte';
 	import { SPEED_NAMES, SPEED_OPTIONS, pickedSpeed, shownSpeed, ultrafastCost } from '$lib/components/chat/speed-tier';
-	import { NO_ADJUSTABLE_EFFORT, UNKNOWN_EFFORT, autoEffortLabel } from '$lib/constants/model-effort';
+	import EffortBar from '../EffortBar.svelte';
+	import RollingText from '$lib/components/ui/RollingText.svelte';
+	import { segmentThumb } from '$lib/components/ui/segment-thumb';
+	import { NO_ADJUSTABLE_EFFORT, UNKNOWN_EFFORT, effortLevelLabel } from '$lib/constants/model-effort';
 	import {
 		ACCESS_LABEL, ACCESS_LINE, ACCESS_SHORT, BYPASS, VelocityTracker, chipEffort, dragAxis, settlesClosed,
 		stepValue, taskSummary
@@ -83,7 +86,6 @@
 		onUsageOpenChange
 	}: Props = $props();
 	const uid = $props.id();
-	const effortDefaultNoteId = `${uid}-effort-default`;
 
 	type Page = 'main' | 'agent' | 'runner' | 'project' | 'tasks';
 	/** Which question the sheet answers: its title and its main body. */
@@ -137,13 +139,9 @@
 
 	const effortLocked = $derived(modelLocked || !effortKnown || effortOptions.length === 0);
 	/** The level the model chip reads out; only said while there is a level to choose. */
-	const effortLabel = $derived(
-		(effortValue ? effortOptions.find((o) => o.value === effortValue)?.label : undefined)
-			?? autoEffortLabel(effortOptions, effortDefaultValue)
-	);
-	const effortPinned = $derived(effortOptions.some((o) => o.value === effortValue));
-	/** The level that runs: the pinned one, else the model's default (#1526). */
-	const effortChecked = $derived(effortPinned ? effortValue : effortDefaultValue);
+	const effortLabel = $derived(effortLevelLabel(effortOptions, effortValue, effortDefaultValue));
+	/** What the bar shows now: it moves with the thumb, before anything is picked. */
+	let effortLevel = $state<{ text: string; down: boolean }>();
 	/**
 	 * Capability refreshes may arrive after the sheet opens. Keep one effort slot
 	 * in every state, with the truthful explanation replacing its controls. All
@@ -155,7 +153,7 @@
 		{ text: NO_ADJUSTABLE_EFFORT, current: effortKnown && !effortOptions.length },
 		{ text: 'The model is locked for this chat.', current: effortKnown && !!effortOptions.length && modelLocked }
 	]);
-	/** The model chip's effort word: the level that runs, muted when Auto picked it. */
+	/** The model chip's effort word: the level that runs. */
 	const effortChip = $derived(effortLocked ? null : chipEffort(effortOptions, effortValue, effortDefaultValue));
 	// Tool access exists in code chats; chat and voice run a fixed tool surface.
 	const accessShown = $derived(showCodeControls);
@@ -263,7 +261,7 @@
 		}
 	}
 	$effect(() => {
-		void [modelLabel, effortChip?.label, shownAccess, labelSpeed, awayOn, usagePercent, usageOverLimit, usageUnknownUsed, permissionUpdating, permissionPending, modelLocked, accessShown];
+		void [modelLabel, effortChip, shownAccess, labelSpeed, awayOn, usagePercent, usageOverLimit, usageUnknownUsed, permissionUpdating, permissionPending, modelLocked, accessShown];
 		untrack(() => void measureFit());
 	});
 	$effect(() => {
@@ -817,8 +815,8 @@
 	 * An effort pick: a level pins it, null goes back to Auto. The sheet closes
 	 * either way, also when the tap changes nothing.
 	 */
-	function pickEffort(value: string | null) {
-		if (value === null ? effortPinned : value !== effortValue || !effortPinned) onEffortSelect(value);
+	function pickEffort(value: string) {
+		if (value !== (effortOptions.find((o) => o.value === effortValue)?.value ?? effortDefaultValue)) onEffortSelect(value);
 		closePanel();
 	}
 
@@ -876,7 +874,7 @@
 			onclick={() => openSheet('model')}
 		>
 			<span class="ql"><SpeedLabel text={modelLabel} speed={labelSpeed} bolt={false} /></span>
-			{#if effortChip}<span class="qeffort" class:auto={effortChip.auto} data-effort-level aria-hidden="true"><span class="qdot">·</span>{effortChip.label}</span>{/if}
+			{#if effortChip}<span class="qeffort" data-effort-level aria-hidden="true"><span class="qdot">·</span>{effortChip}</span>{/if}
 			{#if labelSpeed !== 'standard'}<span class="qi" data-fast-badge data-speed={labelSpeed} aria-hidden="true"><Zap size={12} fill="currentColor" />{#if labelSpeed === 'ultrafast'}<Zap size={12} fill="currentColor" />{/if}</span>{/if}
 			{#if modelLocked}<Lock size={14} class="qchev qlock" aria-hidden="true" />{:else}<ChevronDown size={14} class="qchev" aria-hidden="true" />{/if}
 		</button>
@@ -979,7 +977,7 @@
 												{#if fastPending}<LoaderCircle size={18} class="mcc-spin mcp-chev" aria-hidden="true" />{/if}
 											</div>
 											<!-- While the chat's own value loads, no tier is checked. -->
-											<div class="mcp-seg" role="radiogroup" aria-label="Speed" aria-busy={fastPending || undefined} style:--n={SPEED_OPTIONS.length}>
+											<div class="mcp-seg" role="radiogroup" aria-label="Speed" aria-busy={fastPending || undefined} style:--n={SPEED_OPTIONS.length} use:segmentThumb>
 												{#each SPEED_OPTIONS as option (option.value)}
 													<button type="button" role="radio" aria-checked={!fastPending && sheetSpeed === option.value}
 														disabled={fastPending} title={option.title} data-speed={option.value}
@@ -995,7 +993,7 @@
 												onclick={() => { if (!fastPending) onToggleFast?.(); }}>
 												<span class="mcp-ic" aria-hidden="true"><Zap size={18} /></span>
 												<span class="mcp-lbl"><span>Fast mode</span><small>Higher price</small></span>
-												{#if fastPending}<LoaderCircle size={18} class="mcc-spin mcp-chev" aria-hidden="true" />{:else}<span class="mcp-sw" aria-hidden="true"></span>{/if}
+												{#if fastPending}<LoaderCircle size={18} class="mcc-spin mcp-chev" aria-hidden="true" />{:else}<span class="ctl-switch" aria-hidden="true"></span>{/if}
 											</button>
 											{#if fastWaitsForNextMessage}<p class="mcp-help in-row" data-testid="fast-applies-notice" role="status">{fastAppliesNotice(fastEnabled)}</p>{/if}
 										</div>
@@ -1008,29 +1006,15 @@
 												<!-- A level pinned before the model's levels are known still runs: say it. -->
 												<span class="mcp-val" data-effort-pinned>{effortValue}</span>
 											{/if}
-											{#if !effortLocked}
-												<!-- Auto is an effort pick like the levels: it closes the sheet too. -->
-												<button type="button" class="mcp-chip mcp-auto" aria-pressed={!effortPinned}
-													title={effortPinned ? "Back to Auto: run at the model's default" : "Auto: the model's default is in use"}
-													onclick={() => pickEffort(null)}>Auto</button>
-											{/if}
+											{#if !effortLocked && effortLevel}<span class="mcp-val level" data-effort-value aria-hidden="true"><RollingText text={effortLevel.text} down={effortLevel.down} /></span>{/if}
 										</div>
 										<div class="mcp-effort-body">
 											{#each effortNotes as note}
 												<p class="mcp-effort-note" class:current={note.current} aria-hidden={!note.current}>{note.text}</p>
 											{/each}
 											{#if !effortLocked}
-												<!-- The outlined segment is the model's default, said for screen readers too. -->
-												<!-- svelte-ignore a11y_no_static_element_interactions, a11y_interactive_supports_focus -->
-												<div class="mcp-seg accent" role="radiogroup" aria-label="Reasoning effort" style:--n={effortOptions.length} onkeydown={roveFocus}>
-													<span id={effortDefaultNoteId} hidden>Model default</span>
-													{#each effortOptions as option (option.value)}
-														<button type="button" role="radio" aria-checked={option.value === effortChecked}
-															class:auto={!effortValue && option.value === effortDefaultValue}
-															aria-describedby={!effortValue && option.value === effortDefaultValue ? effortDefaultNoteId : undefined}
-															title={option.description} onclick={() => pickEffort(option.value)}>{option.label}</button>
-													{/each}
-												</div>
+												<!-- Moving only shows a level: the pick, which closes the sheet, is letting go. -->
+												<EffortBar options={effortOptions} value={effortValue} defaultValue={effortDefaultValue} deferred names={false} bind:level={effortLevel} onSelect={pickEffort} />
 											{/if}
 										</div>
 									</div>
@@ -1079,7 +1063,7 @@
 										aria-disabled={awayGlobal || !awayAvailable || awayBusy || undefined} onclick={toggleAway}>
 										<span class="mcp-ic" aria-hidden="true"><Moon size={18} /></span>
 										<span class="mcp-lbl"><span>Away mode</span><small>{awayGlobal ? 'On for all chats' : awayAvailable ? 'Answers questions for you. Approval requests are declined.' : 'Available after the first message'}</small></span>
-										{#if awayBusy}<LoaderCircle size={18} class="mcc-spin mcp-chev" aria-hidden="true" />{:else}<span class="mcp-sw" aria-hidden="true"></span>{/if}
+										{#if awayBusy}<LoaderCircle size={18} class="mcc-spin mcp-chev" aria-hidden="true" />{:else}<span class="ctl-switch" aria-hidden="true"></span>{/if}
 									</button>
 								</div>
 							{/if}
@@ -1174,8 +1158,6 @@
 	/* Model · effort: the level that runs. A pinned level is in the full text
 	   colour; the one Auto picks is muted. */
 	.qeffort { display: inline-flex; gap: 4px; flex: none; font-size: 13px; font-weight: 500; line-height: 1.2; }
-	/* Picked by Auto, not pinned: lighter and muted, so it reads as a report. */
-	.qeffort.auto { color: var(--muted-foreground); font-weight: 400; }
 	.qdot { color: var(--muted-foreground); opacity: 0.8; }
 	.qi { display: inline-flex; align-items: center; flex: none; color: var(--primary); }
 	.qi :global(svg + svg) { margin-left: -5px; }
@@ -1361,32 +1343,6 @@
 	}
 	.mcp-scroll::-webkit-scrollbar { display: none; }
 
-	/* The Auto pill in Reasoning effort's row head. The negative block margin
-	   keeps it out of the head's height, so late effort metadata adding or
-	   removing it never moves the rows. */
-	.mcp-chip {
-		display: inline-flex;
-		align-items: center;
-		flex: none;
-		min-height: 28px;
-		padding: 4px 12px;
-		margin-block: -4px;
-		border: 0;
-		border-radius: 999px;
-		background: var(--muted);
-		color: var(--muted-foreground);
-		font: inherit;
-		font-size: 12.5px;
-		font-weight: 500;
-		line-height: 1.2;
-		white-space: nowrap;
-		cursor: pointer;
-	}
-	/* 44px of touch height around a 28px pill. */
-	.mcp-chip::after { content: ''; position: absolute; inset: -8px -4px; }
-	.mcp-chip { position: relative; }
-	.mcp-chip.mcp-auto[aria-pressed='true'] { color: var(--primary); background: color-mix(in oklab, var(--primary) 14%, transparent); font-weight: 600; }
-
 	/* Grouped list */
 	.mcp-glabel { margin: 0; padding: 4px 8px 7px; font-size: 13px; font-weight: 500; color: var(--muted-foreground); }
 	.mcp-group { margin-bottom: 20px; overflow: hidden; border: 1px solid var(--border); border-radius: var(--mcp-row-radius); background: var(--card); }
@@ -1430,44 +1386,30 @@
 	.mcp-scroll :global(.mcp-chev) { flex: none; color: var(--muted-foreground); opacity: 0.75; }
 
 	/* Switch rows */
-	/* The shared Switch's phone measure (36x22, 18px thumb); the whole row is its tap area. */
-	.mcp-sw { position: relative; width: 36px; height: 22px; flex: none; border-radius: 999px; background: var(--switch-off); box-shadow: inset 0 0 0 1px var(--switch-off-edge); transition: background-color 0.2s; }
-	.mcp-sw::after {
-		content: '';
-		position: absolute;
-		top: 2px;
-		left: 2px;
-		width: 18px;
-		height: 18px;
-		border-radius: 50%;
-		background: var(--switch-thumb);
-		box-shadow: 0 0 0 0.5px var(--switch-thumb-edge), 0 1px 2px var(--switch-thumb-edge);
-		transition: transform 0.22s var(--mcp-ease);
-	}
-	.mcp-row[aria-checked='true'] .mcp-sw { background: var(--switch-on); box-shadow: none; }
-	.mcp-row[aria-checked='true'] .mcp-sw::after { transform: translateX(14px); }
+	/* The shared switch at its phone measure; the whole row is its tap area. */
+	.mcp-row .ctl-switch { --w: 38px; --h: 22px; }
 	.mcp-row[aria-disabled='true'] { cursor: default; }
 	.mcp-row[aria-disabled='true'] .mcp-lbl > span, .mcp-row[aria-disabled='true'] .mcp-ic { opacity: 0.5; }
-	.mcp-row[aria-disabled='true'] .mcp-sw { opacity: 0.4; }
+	.mcp-row[aria-disabled='true'] .ctl-switch { opacity: 0.4; }
 
 	/* Stacked rows: label over a segmented control */
 	.mcp-stack { padding: 12px 14px 14px; }
 	.mcp-rowhead { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; font-size: 15px; }
 	.mcp-val { flex: none; font-size: 14px; color: var(--muted-foreground); }
+	.mcp-val.level { font-weight: 550; color: var(--foreground); }
 	/* Reserve the intrinsic height of both the choices and their full explanations.
 	   visibility (not display:none) keeps the slot stable at narrow widths/text zoom. */
-	.mcp-effort-body { display: grid; min-height: 46px; }
+	.mcp-effort-body { --slider-height: 38px; display: grid; min-height: 38px; }
 	.mcp-effort-body > * { grid-area: 1 / 1; }
 	.mcp-effort-note { align-self: center; margin: 0; font-size: 12.5px; line-height: 16px; color: var(--muted-foreground); visibility: hidden; }
 	.mcp-effort-note.current { visibility: visible; }
 	.mcp-seg {
 		display: grid;
 		grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr));
-		gap: 3px;
 		padding: 3px;
-		border: 1px solid var(--border);
-		border-radius: calc(var(--radius) * 0.9);
-		background: var(--muted);
+		border-radius: 9px;
+		background: var(--ctl-track);
+		box-shadow: inset 0 0 0 1px var(--ctl-edge-soft);
 	}
 	.mcp-seg button {
 		min-width: 0;
@@ -1475,7 +1417,7 @@
 		padding: 4px 2px;
 		overflow: hidden;
 		border: 0;
-		border-radius: calc(var(--radius) * 0.65);
+		border-radius: 7px;
 		background: transparent;
 		color: var(--muted-foreground);
 		font: inherit;
@@ -1489,23 +1431,10 @@
 		transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
 	}
 	.mcp-seg button:hover:not(:disabled) { color: var(--foreground); }
-	/* Settings' Segmented, thumb-sized: a grey tray and a card-coloured selected
-	   segment with a hairline. */
+	/* Settings' Segmented, thumb-sized. */
+	.mcp-seg { --seg-r: 7px; }
 	.mcp-seg button[aria-checked='true'] {
 		background: var(--segment-selected);
-		color: var(--foreground);
-		font-weight: 600;
-		box-shadow: 0 0 0 1px color-mix(in oklch, var(--foreground) 16%, transparent);
-	}
-	.mcp-seg.accent button[aria-checked='true'] {
-		background: color-mix(in oklab, var(--primary) 20%, var(--card));
-		box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--primary) 55%, transparent);
-	}
-	/* No pinned level: the model's default is the level that runs (checked), drawn
-	   outlined rather than filled so it reads as Auto, not pinned. */
-	.mcp-seg button.auto, .mcp-seg.accent button.auto[aria-checked='true'] {
-		background: transparent;
-		box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--primary) 40%, transparent);
 		color: var(--foreground);
 	}
 	.mcp-seg[aria-busy='true'] button { cursor: wait; opacity: 0.6; }
@@ -1513,11 +1442,11 @@
 	.mcp-note { margin: -8px 8px 18px; font-size: 12.5px; color: var(--muted-foreground); }
 
 	/* Focus */
-	.mcp-row:focus-visible, .mcp-seg button:focus-visible, .mcp-chip:focus-visible, .mcp-back:focus-visible {
+	.mcp-row:focus-visible, .mcp-seg button:focus-visible, .mcp-back:focus-visible {
 		outline: 1px solid var(--ring);
 		outline-offset: -1px;
 	}
-	.mcp-back:focus-visible, .mcp-chip:focus-visible { outline-offset: 2px; }
+	.mcp-back:focus-visible { outline-offset: 2px; }
 
 	/* Setup rows: the shared ContextPillBar selectors (sheet mode), drawn as
 	   list rows. The labels are generated so the selectors stay the shared
@@ -1647,29 +1576,7 @@
 		font-size: 14.5px;
 		color: var(--muted-foreground);
 	}
-	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-cb) {
-		order: 2;
-		position: relative;
-		width: 36px;
-		height: 22px;
-		border-radius: 999px;
-		background: var(--switch-off); box-shadow: inset 0 0 0 1px var(--switch-off-edge);
-		transition: background-color 0.2s;
-	}
-	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-cb::after) {
-		content: '';
-		position: absolute;
-		top: 2px;
-		left: 2px;
-		width: 18px;
-		height: 18px;
-		box-shadow: 0 0 0 0.5px var(--switch-thumb-edge), 0 1px 2px var(--switch-thumb-edge);
-		border-radius: 50%;
-		background: var(--switch-thumb);
-		transition: transform 0.2s;
-	}
-	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-cb.checked) { background: var(--switch-on); box-shadow: none; }
-	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-cb.checked::after) { transform: translateX(14px); }
+	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-cb) { --w: 38px; --h: 22px; order: 2; }
 	.mcp-setup :global(.sheet-mode .degraded::before) { content: 'Runs on'; }
 	/* The Project row names the project; the Branch row shows the branch alone. */
 	.mcp-setup :global(.sheet-mode .branch-btn .project-name),
@@ -1807,7 +1714,7 @@
 	@media (prefers-reduced-motion: reduce) {
 		.mcp, .mcp.shown, .mcp-scrim, .qcell,
 		.mcp-grab, .mcp-back, .mcp-page, .mcp-page:not(.active):not(.under),
-		.mcp-row, .mcp-sw, .mcp-sw::after, .mcp-seg button { transition: none; }
+		.mcp-row, .mcp-seg button { transition: none; }
 		:global(.mcc-spin) { animation-duration: 2.4s; }
 	}
 </style>

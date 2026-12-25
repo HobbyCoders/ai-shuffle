@@ -21,7 +21,7 @@ describe('EffortPopoverCard', () => {
 		render(EffortPopoverCard, { props: { options: EFFORT_OPTIONS, value: null, defaultValue: 'max', onSelect } });
 		expect(slider().max).toBe('7');
 		expect(slider().value).toBe('6');
-		expect(document.querySelectorAll('.stops span')).toHaveLength(8);
+		expect(document.querySelectorAll('.tick')).toHaveLength(8);
 		await fireEvent.input(slider(), { target: { value: '0' } });
 		expect(onSelect).toHaveBeenLastCalledWith('none');
 		await fireEvent.input(slider(), { target: { value: '1' } });
@@ -66,10 +66,20 @@ describe('EffortPopoverCard', () => {
 	it('names the model default the thumb rests on while no level is pinned', () => {
 		render(EffortPopoverCard, { props: { options, value: null, defaultValue: 'high', onSelect: vi.fn() } });
 
-		expect(slider().getAttribute('aria-valuetext')).toBe('Auto (High)');
+		expect(slider().getAttribute('aria-valuetext')).toBe('High');
 		expect(slider().value).toBe(String(options.findIndex((o) => o.value === 'high')));
-		expect(document.querySelector('[data-effort-value]')?.textContent).toBe('Auto (High)');
+		expect(document.querySelector('[data-effort-value]')?.textContent).toBe('High');
+		expect(document.querySelector('.slider.unpinned')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Auto' })).toBeNull();
+	});
+
+	it('rests grey where the provider does not name its default, and picks the level it is let go on', async () => {
+		const onSelect = vi.fn();
+		render(EffortPopoverCard, { props: { options, value: null, defaultValue: null, onSelect } });
+		expect(slider().getAttribute('aria-valuetext')).toBe('Default');
 		expect(document.querySelector('.slider.unpinned')).toBeTruthy();
+		await fireEvent.keyDown(slider(), { key: 'Enter' });
+		expect(onSelect).toHaveBeenCalledExactlyOnceWith('low');
 	});
 
 	it('energizes only a supported, enabled fast tier and leaves effort unchanged', async () => {

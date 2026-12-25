@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './lib/styles/controls.css';
 
 /* Tailwind v4 discovers template sources itself (project root, honouring
    .gitignore). The docs markdown is prose, not markup — keep it out of the

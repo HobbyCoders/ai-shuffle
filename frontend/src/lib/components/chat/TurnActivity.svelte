@@ -1,4 +1,5 @@
 <script lang="ts" module>
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
 	import type { LiveCompaction } from '$lib/stores/session/v2/reducer';
 
 	/** How long a thinking estimate counts as live: past this it says Working again. */
@@ -95,7 +96,7 @@
 	aria-label={shownCompaction ? 'Context compaction' : queued ? 'Waiting for the database' : 'Assistant is working'}
 	data-testid="turn-activity"
 >
-	<span class="activity-dot" aria-hidden="true"></span>
+	<StateIcon state={shownCompaction?.phase === 'failed' ? 'failed' : queued ? 'idle' : 'active'} size={14} />
 	<span>{label}</span>
 </div>
 {/if}
@@ -120,32 +121,12 @@
 		border-bottom-color: color-mix(in oklch, var(--border) 72%, transparent);
 	}
 
-	.activity-dot {
-		width: 5px;
-		height: 5px;
-		border-radius: 999px;
-		background: var(--primary);
-		box-shadow: 0 0 0 3px color-mix(in oklch, var(--primary) 12%, transparent);
-		animation: activity-breathe 1.8s ease-in-out infinite;
-	}
-
-	.compaction-failed .activity-dot {
-		background: var(--destructive);
-		box-shadow: none;
-		animation: none;
-	}
-
 	@keyframes activity-enter {
 		from { opacity: 0; transform: translateY(2px); }
 		to { opacity: 1; transform: translateY(0); }
 	}
 
-	@keyframes activity-breathe {
-		50% { opacity: 0.38; }
-	}
-
 	@media (prefers-reduced-motion: reduce) {
-		.turn-activity,
-		.activity-dot { animation: none; }
+		.turn-activity { animation: none; }
 	}
 </style>

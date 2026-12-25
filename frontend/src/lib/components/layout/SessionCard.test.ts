@@ -447,11 +447,10 @@ describe('SessionCard state word', () => {
 	});
 
 	it('draws a stopped chat and a queued one with their own marks', () => {
-		expect(renderCard({}, { status: 'stopped' }).container.querySelector('.lead .pip.stop')).toBeTruthy();
+		expect(renderCard({}, { status: 'stopped' }).container.querySelector('.lead [data-work-state="cancelled"]')).toBeTruthy();
 		cleanup();
 		const queued = renderCard({}, { status: 'queued' }).container;
-		expect(queued.querySelector('.lead.live svg')).toBeTruthy();
-		expect(queued.querySelector('.lead .pip')).toBeNull();
+		expect(queued.querySelector('.lead [data-work-state="idle"]')).toBeTruthy();
 	});
 
 	it("names another worker's chat and drops the branch prefix", () => {

@@ -23,6 +23,7 @@
 	 * trigger and no positioning — the parent owns the popover chrome and sizes
 	 * the panel via `--mpp-height` / `--mpp-width`.
 	 */
+	import Slider from '$lib/components/ui/Slider.svelte';
 	import { ArrowDown, Check, Lock, Search, Star } from 'lucide-svelte';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import ProviderGlyph from './ProviderGlyph.svelte';
@@ -383,11 +384,6 @@
 	const shownCap = $derived(contextControl ? (capDraft ?? savedCap) : 0);
 	const capRaised = $derived(contextControl != null && shownCap > contextControl.standardTokens);
 	const capPresets = $derived(contextControl ? standardCapPresets(contextControl) : []);
-	const capFill = $derived.by(() => {
-		if (!contextControl) return 0;
-		const span = contextControl.standardMaxTokens - contextControl.standardTokens;
-		return span > 0 ? ((shownCap - contextControl.standardTokens) / span) * 100 : 0;
-	});
 
 	let capEditorOpen = $state(false);
 	let capText = $state('');
@@ -467,10 +463,6 @@
 		e.preventDefault();
 		e.stopPropagation();
 		if (next !== shownCap) scheduleCapCommit(next);
-	}
-
-	function onCapSliderInput(e: Event) {
-		capDraft = snapCap(Number((e.currentTarget as HTMLInputElement).value));
 	}
 
 	function onCapSliderChange(e: Event) {
@@ -849,17 +841,15 @@
 					data-context-cap-editor
 				>
 					<div class="mpp-cap-track">
-						<input
-							type="range"
-							class="mpp-cap-slider"
+						<Slider
 							min={contextControl.standardTokens}
 							max={contextControl.standardMaxTokens}
 							step={CONTEXT_CAP_UNIT}
 							value={shownCap}
-							style="--fill: {capFill}%"
+							text={formatContextTokens(shownCap)}
 							aria-label="Standard context cap"
 							aria-valuetext="{formatContextTokens(shownCap)} tokens"
-							oninput={onCapSliderInput}
+							oninput={(tokens) => (capDraft = snapCap(tokens))}
 							onchange={onCapSliderChange}
 							onkeydown={onCapSliderKeydown}
 						/>
@@ -1501,62 +1491,7 @@
 		align-items: center;
 		column-gap: 8px;
 	}
-	.mpp-cap-slider {
-		--thumb: 16px;
-		--rail: color-mix(in srgb, var(--muted-foreground) 22%, transparent);
-		width: 100%;
-		min-width: 0;
-		height: 24px;
-		margin: 0;
-		background: transparent;
-		cursor: pointer;
-		appearance: none;
-		-webkit-appearance: none;
-	}
-	.mpp-cap-slider::-webkit-slider-runnable-track {
-		height: 6px;
-		border-radius: 999px;
-		background: linear-gradient(to right, var(--primary) var(--fill), var(--rail) var(--fill));
-	}
-	.mpp-cap-slider::-moz-range-track {
-		height: 6px;
-		border-radius: 999px;
-		background: linear-gradient(to right, var(--primary) var(--fill), var(--rail) var(--fill));
-	}
-	.mpp-cap-slider::-webkit-slider-thumb {
-		width: var(--thumb);
-		height: var(--thumb);
-		margin-top: calc((6px - var(--thumb)) / 2);
-		border: 2px solid var(--primary);
-		border-radius: 50%;
-		background: var(--popover);
-		box-shadow: 0 1px 3px color-mix(in srgb, var(--foreground) 22%, transparent);
-		appearance: none;
-		-webkit-appearance: none;
-		transition: transform 0.12s ease;
-	}
-	.mpp-cap-slider::-moz-range-thumb {
-		width: var(--thumb);
-		height: var(--thumb);
-		box-sizing: border-box;
-		border: 2px solid var(--primary);
-		border-radius: 50%;
-		background: var(--popover);
-		box-shadow: 0 1px 3px color-mix(in srgb, var(--foreground) 22%, transparent);
-	}
-	.mpp-cap-slider:active::-webkit-slider-thumb {
-		transform: scale(1.12);
-	}
-	.mpp-cap-slider:focus {
-		outline: none;
-	}
-	.mpp-cap-slider:focus-visible::-webkit-slider-thumb {
-		box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 55%, transparent);
-	}
-	.mpp-cap-slider:focus-visible::-moz-range-thumb {
-		box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 55%, transparent);
-	}
-	.mpp-cap-locked {
+		.mpp-cap-locked {
 		display: inline-flex;
 		flex-shrink: 0;
 		align-items: center;
@@ -1699,9 +1634,8 @@
 			height: 32px;
 			padding: 0 12px;
 		}
-		.mpp-cap-slider {
-			--thumb: 22px;
-			height: 40px;
+		.mpp-cap-track {
+			--slider-height: 34px;
 		}
 		.mpp-cap-chip,
 		.mpp-cap-field {
@@ -1715,9 +1649,6 @@
 	@media (prefers-reduced-motion: reduce) {
 		.mpp-cap {
 			animation: none;
-		}
-		.mpp-cap-slider::-webkit-slider-thumb {
-			transition: none;
 		}
 	}
 

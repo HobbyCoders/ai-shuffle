@@ -28,14 +28,14 @@ const renderDock = () => {
  dock = view;
  return view;
 };
-/** The Model sheet's effort choices, portaled to <body>: one radio per level. */
-const panelEfforts = () => document.querySelectorAll<HTMLButtonElement>('.mcp [data-row="effort"] [role="radiogroup"][aria-label="Reasoning effort"] [role="radio"]');
+/** The Model sheet's effort bar, portaled to <body>; a model with one level has a button. */
+const panelBar = () => document.querySelector<HTMLInputElement>('.mcp [data-row="effort"] input[aria-label="Reasoning effort"]');
+const panelLevels = () => panelBar() ? Number(panelBar()!.max) + 1 : document.querySelectorAll('.mcp [data-row="effort"] .single').length;
 /** The effort the quick bar's model cell names: what the chat runs at once the sheet has closed. */
 const shownEffort = () => /reasoning effort ([^,]+)/.exec(document.querySelector('.qbar [data-cell="model"]')?.getAttribute('aria-label') ?? '')?.[1];
 /** The sentence the effort row shows where there is no level to pick. */
 const effortNote = () => document.querySelector('.mcp [data-row="effort"] .mcp-effort-note.current')?.textContent?.trim();
 /** The sheet's own Auto chip (the desktop popover has one too while it is open). */
-const sheetAuto = () => document.querySelector<HTMLButtonElement>('.mcp [data-row="effort"] .mcp-auto')!;
 /** The model cell opens the Model sheet through the dock's exported setter. An effort pick closes it, so each look reopens it. */
 const openPanel = async () => {
  dock!.component.setMobileSheetOpen(true, null, 'model');
@@ -44,7 +44,8 @@ const openPanel = async () => {
 /** Pick a level in the Model sheet: reopen it first, since the last pick closed it. */
 const pickLevel = async (index: number) => {
  await openPanel();
- await fireEvent.click(panelEfforts()[index]);
+ await fireEvent.input(panelBar()!, { target: { value: String(index) } });
+ await fireEvent.keyDown(panelBar()!, { key: 'Enter' });
  await tick();
 };
 afterEach(() => document.querySelectorAll('.mcp-portal').forEach((n) => n.remove()));
@@ -100,11 +101,10 @@ describe('ControlsDock dynamic effort', () => {
   if (surface === 'desktop') {
    await fireEvent.click(screen.getByRole('button', { name: /^Effort: Low(,|$)/ }));
    expect(screen.getByRole('slider').getAttribute('max')).toBe('5');
-   expect(Array.from(container.querySelectorAll('.stops span'), el => el.textContent)).toEqual(['Low', 'Medium', 'High', 'XHigh', 'Max', 'Ultra']);
    await fireEvent.input(screen.getByRole('slider'), { target: { value: '5' } });
   } else {
    await openPanel();
-   expect(Array.from(panelEfforts(), el => el.textContent?.trim())).toEqual(['Low', 'Medium', 'High', 'XHigh', 'Max', 'Ultra']);
+   expect(panelLevels()).toBe(6);
    await pickLevel(5);
   }
   expect(get(activeSession).effortLevelOverride).toBe('ultra');
@@ -121,10 +121,10 @@ describe('ControlsDock dynamic effort', () => {
   expect(get(activeSession).effortLevelOverride).toBe('max');
   if (surface === 'desktop') {
    expect(screen.getByRole('slider').getAttribute('max')).toBe('2');
-   expect(Array.from(container.querySelectorAll('.stops span'), el => el.textContent)).toEqual(['Low', 'High', 'Max']);
   } else {
    await openPanel();
-   expect(Array.from(panelEfforts(), el => el.textContent?.trim())).toEqual(['Low', 'High', 'Max']);
+   expect(panelLevels()).toBe(3);
+   expect(panelBar()?.getAttribute('aria-valuetext')).toBe('Max');
   }
  });
  it.each(['desktop', 'mobile'])('restores independent model efforts through the rendered %s controls', async surface => {
@@ -157,9 +157,9 @@ describe('ControlsDock dynamic effort', () => {
   activeSession.setModelOverride('prov:or:z-ai/glm-5.3-flash'); await tick();
   expect(get(activeSession).effortLevelOverride).toBe('high');
  });
- // #1579: once a level was pinned nothing brought Auto back. The pin still
- // carries to a model the owner has not picked for; Auto carries the same way.
- it.each(['desktop', 'mobile'])('returns a pinned effort to Auto on %s, and Auto holds across a model switch', async (surface) => {
+ // Never picked: the controls name the level each model runs at by itself, and
+ // the chat still sends none.
+ it.each(['desktop', 'mobile'])('names the level that runs while none is picked on %s, across a model switch', async (surface) => {
   mocks.get.mockResolvedValue(payload);
   await hydrateModelRegistry();
   activeSession.newChat();
@@ -169,35 +169,21 @@ describe('ControlsDock dynamic effort', () => {
   await tick();
   const chip = () => screen.getByRole('button', { name: /^Effort:/ }).textContent?.trim();
   const shown = () => surface === 'desktop' ? chip() : shownEffort();
-  // The phone's Model sheet closes on an effort pick, Auto included: reopen it to look again.
-  const auto = () => surface === 'desktop' ? screen.getByRole('button', { name: 'Auto' }) : sheetAuto();
   if (surface === 'desktop') await fireEvent.click(screen.getByRole('button', { name: /^Effort:/ }));
   else await openPanel();
-  expect(shown()).toBe('Auto (High)');
-  expect(auto().getAttribute('aria-pressed')).toBe('true');
-
-  // One step below High pins Medium, as the issue's ArrowLeft did.
-  if (surface === 'desktop') await fireEvent.input(screen.getByRole('slider'), { target: { value: '1' } });
-  else await pickLevel(1);
-  await tick();
-  expect(get(activeSession).effortLevelOverride).toBe('medium');
-  expect(shown()).toBe('Medium');
-  if (surface === 'mobile') await openPanel();
-  expect(auto().getAttribute('aria-pressed')).toBe('false');
-
-  await fireEvent.click(auto());
-  await tick();
-  expect(get(activeSession).effortLevelOverride).toBeNull();
-  expect(shown()).toBe('Auto (High)');
-  if (surface === 'mobile') await openPanel();
-  expect(auto().getAttribute('aria-pressed')).toBe('true');
+  expect(shown()).toBe('High');
   expect(composerPreferences.effortForModel('opus')).toBeNull();
 
   activeSession.setModelOverride('prov:or:openai/gpt-5.6-sol');
   await tick();
   expect(get(activeSession).effortLevelOverride).toBeNull();
-  expect(shown()).toBe('Auto (Medium)');
-  expect(auto().getAttribute('aria-pressed')).toBe('true');
+  expect(shown()).toBe('Medium');
+
+  if (surface === 'desktop') await fireEvent.input(screen.getByRole('slider'), { target: { value: '0' } });
+  else await pickLevel(0);
+  await tick();
+  expect(get(activeSession).effortLevelOverride).toBe('none');
+  expect(shown()).toBe('None');
  });
  it('preserves XHigh on Astra after metadata hydration', async () => {
   activeSession.newChat();
@@ -227,13 +213,13 @@ describe('ControlsDock dynamic effort', () => {
   expect(get(activeSession).effortLevelOverride).toBe('high');
   expect(screen.getByRole('slider').getAttribute('max')).toBe('2');
   await openPanel();
-  expect(panelEfforts()).toHaveLength(3);
+  expect(panelLevels()).toBe(3);
   activeSession.setModelOverride('prov:or:openai/gpt-5.6-sol');
   await tick();
-  expect(panelEfforts()).toHaveLength(6);
+  expect(panelLevels()).toBe(6);
   activeSession.setModelOverride('prov:or:seven');
   await tick();
-  expect(panelEfforts()).toHaveLength(7);
+  expect(panelLevels()).toBe(7);
   await pickLevel(0);
   expect(get(activeSession).effortLevelOverride).toBe('none');
   await pickLevel(1);
@@ -242,7 +228,7 @@ describe('ControlsDock dynamic effort', () => {
   activeSession.setEffortLevelOverride('minimal');
   await tick();
   await openPanel();
-  expect(panelEfforts()).toHaveLength(1);
+  expect(panelLevels()).toBe(1);
   expect(get(activeSession).effortLevelOverride).toBe('high');
  });
  it('distinguishes unknown from unsupported on both surfaces without wiping unknown pins', async () => {
@@ -260,8 +246,7 @@ describe('ControlsDock dynamic effort', () => {
   await openPanel();
   expect(document.querySelector('.mcp [data-effort-pinned]')?.textContent?.trim()).toBe('minimal');
   expect(effortNote()).toMatch(/Reasoning effort capabilities are not known yet/);
-  expect(panelEfforts()).toHaveLength(0);
-  expect(sheetAuto()).toBeNull();
+  expect(panelLevels()).toBe(0);
   expect(get(activeSession).effortLevelOverride).toBe('minimal');
   activeSession.setModelOverride('prov:or:unsupported');
   await tick();
@@ -270,6 +255,6 @@ describe('ControlsDock dynamic effort', () => {
   expect(document.querySelector('.mcp [data-effort-pinned]')).toBeNull();
   expect(effortNote()).toBeTruthy();
   expect(effortNote()).not.toMatch(/not known yet/);
-  expect(panelEfforts()).toHaveLength(0);
+  expect(panelLevels()).toBe(0);
  });
 });
