@@ -73,6 +73,8 @@
 		JUMP_TO_LATEST_DELAY_MS,
 		MIN_TRANSCRIPT_TAIL_RESERVE,
 		isNearBottom,
+		isReaderScrollUp,
+		isScrollUpKey,
 		isUserScrollUpGesture,
 		nextStickToBottom,
 		readingAnchorOf,
@@ -2026,6 +2028,12 @@
 		if (!containerRef) return;
 		if (anchorRounding && containerRef.scrollTop !== anchorRounding.scrollTop) anchorRounding = null;
 		scheduleReadingAnchorCapture();
+		// Before the guard below: a fast reply keeps it up on every frame, and the
+		// next delta would take the reader back down.
+		if (shouldAutoScroll && !windowShifting && readerIsScrolling()) {
+			const metrics = readScrollMetrics();
+			if (metrics && isReaderScrollUp(lastKnownScrollTop, metrics)) disengageAutoScroll();
+		}
 		if (programmaticScrollDepth > 0) {
 			// Scroll event triggered by (or racing with) a programmatic scroll or a
 			// resize-induced scrollTop clamp. Make no auto-scroll decision, but keep
@@ -2158,6 +2166,49 @@
 		}
 		return true;
 	}
+
+	// Scrollbar drags, scroll keys and middle-click autoscroll emit no wheel or
+	// touch event. Note that one is in progress, so handleScroll can tell the
+	// upward move it makes from our own scrolling and layout.
+	let pointerScrolling = false;
+	let keyScrollingUntil = 0;
+	/** Outlasts a smooth key scroll; a held key repeats and extends it. */
+	const KEY_SCROLL_MS = 1000;
+	function readerIsScrolling(): boolean {
+		return pointerScrolling || performance.now() < keyScrollingUntil;
+	}
+	$effect(() => {
+		if (!isMounted) return;
+		let autoscrolling = false;
+		const pointerdown = (e: PointerEvent) => {
+			const container = containerRef;
+			if (!container || e.pointerType === 'touch' || !(e.target instanceof Node)) { pointerScrolling = false; return; }
+			// Autoscroll goes on after its button is released, until the next press.
+			const autoscroll = e.button === 1 && container.contains(e.target);
+			const onScrollbar = e.button === 0 && e.target === container &&
+				e.clientX >= container.getBoundingClientRect().left + container.clientLeft + container.clientWidth;
+			pointerScrolling = autoscroll || onScrollbar;
+			autoscrolling = autoscroll;
+		};
+		// Chrome sends no pointerup for a scrollbar; the next plain move says it ended.
+		const released = (e: PointerEvent) => { if (!autoscrolling && !(e.buttons & 1)) pointerScrolling = false; };
+		const keydown = (e: KeyboardEvent) => {
+			const editing = e.target instanceof HTMLElement &&
+				(e.target.isContentEditable || !!e.target.closest('input, textarea, select'));
+			if (isScrollUpKey(e, editing)) keyScrollingUntil = performance.now() + KEY_SCROLL_MS;
+		};
+		const passive = { capture: true, passive: true };
+		document.addEventListener('pointerdown', pointerdown, passive);
+		document.addEventListener('pointermove', released, passive);
+		document.addEventListener('pointerup', released, passive);
+		document.addEventListener('keydown', keydown, passive);
+		return () => {
+			document.removeEventListener('pointerdown', pointerdown, passive);
+			document.removeEventListener('pointermove', released, passive);
+			document.removeEventListener('pointerup', released, passive);
+			document.removeEventListener('keydown', keydown, passive);
+		};
+	});
 
 	// Wheel/trackpad: an upward wheel is an unambiguous intent to read earlier
 	// content. Passive — we never preventDefault, just observe direction.

@@ -29,6 +29,7 @@ const code = transformSync([
 	between("\tlet layoutBoundary = '';", '\t// Rendered geometry has one lifecycle'),
 	between("\t// Give a queue handoff's held slot back", '\t// Keep a freshly-sent pending bubble in view'),
 	between('\tfunction handleScroll() {', '\t/**\n\t * Release stick-to-bottom'),
+	between('\tfunction disengageAutoScroll() {', '\t// A reader-controlled disclosure'),
 	`const onMutation = () => {${observer.slice(observerStart.length, observer.lastIndexOf('});'))}};`,
 	`const onResize = (entries) => {${resize.slice(resizeStart.length, resize.lastIndexOf('});'))}};`,
 	`const onFollow = () => {${follow.slice('$effect(() => {'.length, follow.lastIndexOf('});'))}};`
@@ -52,6 +53,7 @@ function view(layout: Layout, anchored: boolean) {
 		scrollRafPending: false, lastScrollMetrics: null, anchorRounding: null, manualNavigationReleaseUntil: 0,
 		mountedStart: 0, mountedEnd: 0, displayItems: [], pinnedTranscriptRange: () => null, STREAM_DEBUG: false,
 		scrollPositionCache: new Map(), scrollTopPersist: { schedule: () => {} },
+		queuedPrompts: { releaseStopFollow: () => {} }, pendingScrollToBottom: false,
 		document: { getElementById: () => (layout.unmounted ? null : anchorEl) },
 		liveActiveSession: { clearError: () => {} },
 		getComputedStyle: () => ({ rowGap: String(ROW_GAP), marginTop: '0', marginBottom: '0', getPropertyValue: () => '0' }),
@@ -71,6 +73,8 @@ function view(layout: Layout, anchored: boolean) {
 		let windowShifting = false, windowShiftVersion = 0, isMounted = true, shouldAutoScroll = true;
 		let programmaticScrollDepth = 0, showJumpToLatest = false, selectionBlocksNavigation = false;
 		let currentTurnAnchorId = anchored ? 'turn' : null, anchorMaintenanceRaf = null, anchorPlacementOwedFor = null;
+		let readerScrolling = false;
+		const readerIsScrolling = () => readerScrolling;
 		let cleanup, frames = [], effects = [], viewportHeight = 0;
 		const transcript = { latestUserTurnId: 'turn' };
 		const activeSession = {}, get = () => $activeSession;
@@ -179,6 +183,14 @@ function view(layout: Layout, anchored: boolean) {
 				for (let i = 0; i < 8; i++) await Promise.resolve();
 				if (!was && shouldAutoScroll) onFollow();
 			},
+			/** A small upward step of a drag or key scroll, right after a streamed delta was followed. */
+			async stepWhileFollowing(px, readerInput) {
+				readerScrolling = readerInput;
+				followGrowthNow();
+				layout.scrollTop -= px;
+				handleScroll();
+				for (let i = 0; i < 8; i++) await Promise.resolve();
+			},
 			/** The banner's dismiss button. */
 			dismiss() { dismissTailError(); },
 			start(id) { startCurrentTurnAnchor(id, true); },
@@ -197,6 +209,7 @@ function view(layout: Layout, anchored: boolean) {
 		resize(height: number): Promise<void>;
 		scroll(px: number): void;
 		drag(px: number): Promise<void>;
+		stepWhileFollowing(px: number, readerInput: boolean): Promise<void>;
 		dismiss(): void;
 		start(id: string): void;
 		place(): Promise<void>;
@@ -227,6 +240,20 @@ async function streamingTurn(clientHeight = 600, reply = 1000) {
 /** The next queued prompt's row lands in the same commit its bubble leaves. */
 const dequeue = (v: ReturnType<typeof view>, layout: Layout, messages: number, bubbles: number[]) =>
 	v.update(turn(messages, bubbles.length), () => { layout.proseEnd += 60; layout.bubbles = bubbles; });
+
+describe('a reader scrolling up while a reply streams', () => {
+	it.each([[true, false], [false, true]])('scrollbar or key input in progress=%s: following=%s', async (readerInput, following) => {
+		const { layout, v } = await streamingTurn();
+		layout.proseEnd += 40;
+		await v.stepWhileFollowing(8, readerInput);
+		const { scrollTop } = v.read();
+		expect(v.read().following).toBe(following);
+		if (!readerInput) return;
+		// The next delta leaves the reader where they are.
+		await v.grow(200);
+		expect(v.read().scrollTop).toBe(scrollTop);
+	});
+});
 
 describe('queue handoff hold geometry', () => {
 	it('gives each dequeue its freed blank back on the pass that measures it, with the slot still', async () => {

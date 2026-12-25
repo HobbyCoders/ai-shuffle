@@ -127,6 +127,26 @@ export function isUserScrollUpGesture(wheelDeltaY: number, touchDeltaY: number):
 }
 
 /**
+ * Whether a key press can scroll the transcript up. Keys typed into a text
+ * field move its caret instead, so the caller passes those as `editing`.
+ */
+export function isScrollUpKey(e: Pick<KeyboardEvent, 'key' | 'shiftKey'>, editing: boolean): boolean {
+	if (editing) return false;
+	return e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home' || (e.key === ' ' && e.shiftKey);
+}
+
+/**
+ * Whether the transcript just moved up under a reader who is scrolling without
+ * a wheel or touch event: dragging the scrollbar, scroll keys, middle-click
+ * autoscroll. The caller must know such an input is in progress. Position alone
+ * is not proof, because the browser also moves scrollTop up when content
+ * shrinks. That clamp leaves the view at the very bottom, so it is not counted.
+ */
+export function isReaderScrollUp(previousTop: number, next: ScrollMetrics): boolean {
+	return previousTop - next.scrollTop > 0.5 && distanceFromBottom(next) > 1;
+}
+
+/**
  * Decide the next `stickToBottom` (auto-scroll) flag in response to a *user*
  * scroll event. The caller must only invoke this for real user scrolls — events
  * fired by our own programmatic scrollToBottom() (or while one is in flight) are
