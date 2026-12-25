@@ -42,6 +42,7 @@ def _state(monkeypatch):
     task_registry.reset_all()
     sr._park_warned.clear()
     sr._park_deferred.clear()
+    turn_scheduler.watchdog_acted_on.clear()
     session_runtime.register_scheduler(None)
     turn_manager.register_kick(turn_scheduler.kick)
     turn_scheduler._kick_tasks.clear()
@@ -54,6 +55,7 @@ def _state(monkeypatch):
     task_registry.reset_all()
     sr._park_warned.clear()
     sr._park_deferred.clear()
+    turn_scheduler.watchdog_acted_on.clear()
 
 
 class _Engine:
@@ -138,11 +140,18 @@ def _turn_state(turn_id):
     return (turns_db.get_turn(turn_id) or {}).get("state")
 
 
-def _supervised_coordinator(monkeypatch, *, window):
-    """``fq-coord`` parked on a worker that is quiet but still supervised."""
-    from app.core import provider_agent_supervisor
+@pytest.mark.parametrize("report_first", [False, True])
+async def test_a_late_watchdog_kill_joins_the_wake_of_the_real_report(
+    mock_db, monkeypatch, report_first,
+):
+    """The watchdog's kill is announced twice: by the watchdog once its settle
+    frame is written, and by the chat layer once its transcript write is done.
+    The real report arrives between the two, or before both; whichever comes
+    after it must still find its wake waiting."""
+    from app.api import chat_ws_handler
+    from app.core import provider_agent_supervisor, turn_recorder
 
-    monkeypatch.setattr(turn_scheduler, "TERMINAL_BATCH_WINDOW_SECONDS", window)
+    monkeypatch.setattr(turn_scheduler, "TERMINAL_BATCH_WINDOW_SECONDS", 3.0)
     monkeypatch.setattr(turn_scheduler, "_restart_notices_due", False)
     _coordinator("fq-coord", [("fq-worker", "fq-worker")])
     _worker_writes("fq-worker", old=True)
@@ -150,36 +159,43 @@ def _supervised_coordinator(monkeypatch, *, window):
         parent_session_id="fq-coord", worker_session_id="fq-worker", task_id="fq-worker",
         tool_use_id="fq-worker", background=True))
 
+    settling, settle = asyncio.Event(), asyncio.Event()
+    writing, write = threading.Event(), threading.Event()
+    settle_frame, add_message = turn_recorder.record_task_settle_frame, database.add_session_message
 
-async def test_a_late_watchdog_kill_joins_the_wake_of_the_real_report(mock_db, monkeypatch):
-    """The watchdog's kill is announced twice: by the watchdog, and by the chat
-    layer once its transcript write is done. The real report arriving in between
-    replaces the first; the second must still find that wake waiting."""
-    from app.api import chat_ws_handler
-
-    _supervised_coordinator(monkeypatch, window=3.0)
-    writing, release = threading.Event(), threading.Event()
-    write = database.add_session_message
+    async def held_settle_frame(*args, **kwargs):
+        settling.set()
+        await asyncio.wait_for(settle.wait(), 10)
+        return await settle_frame(*args, **kwargs)
 
     def held_write(*args, **kwargs):
         if (kwargs.get("metadata") or {}).get("subtype") == "task_updated":
             writing.set()
-            release.wait(10)
-        return write(*args, **kwargs)
+            write.wait(10)
+        return add_message(*args, **kwargs)
 
+    monkeypatch.setattr(turn_recorder, "record_task_settle_frame", held_settle_frame)
     monkeypatch.setattr(database, "add_session_message", held_write)
     task_registry.set_terminal_notification_callback(chat_ws_handler._on_task_terminal)
+    if not report_first:
+        settle.set()
     engine = _Engine()
     try:
         with patch.object(session_runtime, "execute", new=engine), _read_no_output_file():
-            assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 1
+            sweep = asyncio.create_task(sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120))
+            await asyncio.wait_for(settling.wait(), 5)
+            if not report_first:
+                assert await sweep == 1
             await _report("fq-coord", "fq-worker", "fq-worker", "real report: all green")
-            assert await asyncio.to_thread(writing.wait, 2)
+            settle.set()
+            assert await sweep == 1
+            assert await asyncio.to_thread(writing.wait, 5)
             await asyncio.sleep(0.6)
-            release.set()
+            write.set()
             started = await _wait_for_starts(engine, 1, timeout=6)
     finally:
-        release.set()
+        settle.set()
+        write.set()
 
     # A second wake would still be queued, waiting out a window of its own.
     second = turn_scheduler._queued_unpark_turn("fq-coord")
@@ -187,51 +203,6 @@ async def test_a_late_watchdog_kill_joins_the_wake_of_the_real_report(mock_db, m
     assert len(started) == 1
     assert "real report: all green" in started[0]["prompt"]
     assert "no progress" not in started[0]["prompt"]
-
-
-async def test_a_wake_that_held_a_forced_frame_keeps_its_window_through_every_rewrite(
-    mock_db, monkeypatch,
-):
-    _supervised_coordinator(monkeypatch, window=60)
-
-    def may_close_early():
-        return turn_scheduler._tasks_of_a_complete_wake("fq-coord", time.monotonic() + 5) is not None
-
-    def wake():
-        return turn_scheduler._queued_unpark_turn("fq-coord")
-
-    with _read_no_output_file():
-        assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 1
-        await _report("fq-coord", "fq-worker", "fq-worker", "real report: all green")
-        assert not may_close_early()
-
-        for other in ("fq-second", "fq-third"):
-            _dispatch_worker("fq-coord", other, other)
-            await _report("fq-coord", other, other, f"{other} is done")
-        assert set(wake()["payload"]["task_ids"]) == {"fq-worker", "fq-second", "fq-third"}
-        assert not may_close_early()
-
-        await turn_scheduler._hold_in_queued_unpark("fq-coord", "a peer's note")
-        assert not may_close_early()
-        assert turn_scheduler.discard_queued_task_wakes("fq-coord", ["fq-third"]) == 1
-        assert not may_close_early()
-
-        turn_id = wake()["id"]
-        turns_db.start_turn(turn_id, None, "runner")
-        assert turns_db.requeue_turn(turn_id)["state"] == "queued"
-        assert not may_close_early()
-
-        row = wake()
-        assert turn_scheduler._HAD_FORCED_FRAME_KEY not in row["prompt"]
-        assert turn_scheduler._HAD_FORCED_FRAME_KEY not in turn_scheduler._context_payload(row)
-        # The mark alone holds it: the same wake without one may close early.
-        payload = {k: v for k, v in row["payload"].items()
-                   if k != turn_scheduler._HAD_FORCED_FRAME_KEY}
-        turns_db.update_queued_turn_prompt(turn_id, row["prompt"], payload)
-        assert may_close_early()
-
-    for window in list(turn_scheduler._batch_kick_tasks.values()):
-        window.cancel()
 
 
 def _read_no_output_file():

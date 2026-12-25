@@ -1333,11 +1333,6 @@ def _frame_is_richer(incoming: Dict[str, Any], stored: Dict[str, Any]) -> bool:
 #: import cycle).
 _FORCED_FRAME_REASON = "park_watchdog"
 
-#: Set for good on a wake's payload once a task's own report replaced such a
-#: frame. The watchdog's kill is also announced by the chat layer, later and on
-#: its own, so the wake keeps its full batch window to absorb that too.
-_HAD_FORCED_FRAME_KEY = "had_forced_frame"
-
 
 def _replaces_forced_frame(incoming: Dict[str, Any], stored: Dict[str, Any]) -> bool:
     """True iff ``stored`` was forced by the park watchdog and ``incoming`` is
@@ -2890,15 +2885,21 @@ def _reports(*, here: Callable[[str, Set[str]], bool] = lambda *_: False,
     return mark
 
 
+# Chats the park watchdog acted on, for the life of this process. It reports for
+# a task that may still report itself, and re-arms that task's wake.
+watchdog_acted_on: Set[str] = set()
+
+
 def _own_task_here(session_id: str, carried: Set[str]) -> bool:
     """A task runs (a serving one reports its exit too), was launched but has no
     row yet, waits to be dispatched again, ended without its report being in the
-    wake yet, or its worker lives on although the park watchdog settled its row."""
+    wake yet, its worker lives on, or the park watchdog ever acted on this chat."""
     from app.core import provider_agent_supervisor as supervisor
     from app.core.task_dispatch import dispatch_without_a_row
     from app.core.task_registry import task_registry
 
-    if (task_registry.get_active(session_id) or dispatch_without_a_row(session_id)
+    if (session_id in watchdog_acted_on
+            or task_registry.get_active(session_id) or dispatch_without_a_row(session_id)
             or task_registry.has_unresolved_background_launches(session_id)):
         return True
     if any(task["id"] not in carried for task in task_registry.finished_awaiting_report(session_id)):
@@ -2967,9 +2968,7 @@ _early_close_busy = threading.Lock()
 
 @background_database_work
 def _tasks_of_a_complete_wake(session_id: str, deadline: float) -> Optional[Set[str]]:
-    """The tasks the queued wake reports, or None when it may still change: a
-    stored source can report, or it carries or ever carried the watchdog's
-    stand-in for a task."""
+    """The tasks the queued wake reports, or None when a stored source can report."""
     with get_brief_db(deadline) as conn:
         cursor = conn.cursor()
         limit_statements(cursor, deadline)
@@ -2978,9 +2977,7 @@ def _tasks_of_a_complete_wake(session_id: str, deadline: float) -> Optional[Set[
         row = cursor.fetchone()
         payload = (parse_jsonb(row["payload"]) if row else None) or {}
         carried = set(payload.get("task_ids") or [])
-        if not carried or payload.get(_HAD_FORCED_FRAME_KEY) or any(
-                frame.get("reason") == _FORCED_FRAME_REASON
-                for frame in payload.get("pending_frames") or []):
+        if not carried:
             return None
         for source in REPORT_SOURCES.values():
             limit_statements(cursor, deadline)
@@ -3263,10 +3260,8 @@ async def _on_task_terminal_locked(
                         _frame_is_richer(frame, existing_pending[stored_idx])
                         or _replaces_forced_frame(frame, existing_pending[stored_idx])
                     ):
-                        upgraded_payload = dict(existing_payload)
-                        if _replaces_forced_frame(frame, existing_pending[stored_idx]):
-                            upgraded_payload[_HAD_FORCED_FRAME_KEY] = True
                         existing_pending[stored_idx] = frame
+                        upgraded_payload = dict(existing_payload)
                         upgraded_payload["pending_frames"] = existing_pending
                         prompt = await asyncio.to_thread(
                             _unpark_prompt, existing_pending, upgraded_payload

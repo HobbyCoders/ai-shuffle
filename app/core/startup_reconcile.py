@@ -683,6 +683,9 @@ async def _force_stalled_park(
     touched and False is returned: the park is a long wait, not a lost wake.
     Returns True when the park was forced.
     """
+    from app.core import turn_scheduler
+
+    turn_scheduler.watchdog_acted_on.add(session_id)  # Before the first await.
     from app.core.task_registry import task_registry
     from app.core.turn_recorder import record_task_settle_frame
     from app.db import turns as turns_db
@@ -776,7 +779,6 @@ async def _force_stalled_park(
                     session_id, task_id, "killed", row_summary,
                     reason=PARK_WATCHDOG_REASON, tool_use_id=tool_use_id,
                 )
-            from app.core import turn_scheduler
 
             await turn_scheduler.on_task_terminal(session_id, {
                 "task_id": task_id,
