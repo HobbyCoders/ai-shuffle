@@ -21,20 +21,21 @@ afterEach(() => {
 });
 
 describe('with the installed Svelte plugin', () => {
-	const app = (files: Record<string, string>) => {
-		mkdirSync(join(root, 'app'), { recursive: true });
-		for (const [name, text] of Object.entries(files)) writeFileSync(join(root, 'app', name), text);
+	const app = (files: Record<string, string>, checkout = 'app') => {
+		mkdirSync(join(root, checkout), { recursive: true });
+		for (const [name, text] of Object.entries(files)) writeFileSync(join(root, checkout, name), text);
 	};
 
 	/** The built files, and how many components the cache supplied. */
-	async function run(cached: boolean, compilerOptions = {}, modules?: string) {
+	async function run(cached: boolean, compilerOptions = {}, modules?: string, name = 'app') {
+		const checkout = join(root, name);
 		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 		log.mockClear();
 		const [{ output }] = (await build({
-			root: join(root, 'app'),
+			root: checkout,
 			configFile: false,
 			logLevel: 'silent',
-			plugins: [svelte({ configFile: false, compilerOptions }), ...(cached ? [compileCache(dir, modules)] : [])],
+			plugins: [svelte({ configFile: false, compilerOptions: { dev: false, rootDir: `${checkout}/`, ...compilerOptions } }), ...(cached ? [compileCache({ dir, modules, checkout })] : [])],
 			build: {
 				write: false,
 				sourcemap: true,
@@ -65,6 +66,24 @@ describe('with the installed Svelte plugin', () => {
 		}
 		const kept = { preserveComments: true };
 		expect(await run(true, kept)).toEqual({ ...(await run(false, kept)), hits: 0 });
+	});
+
+	it.each([
+		['the checkout', (checkout: string) => checkout, true],
+		['the phone folder', (checkout: string) => join(checkout, 'mobile'), false],
+		['a folder above', () => root, false],
+		['unset', () => undefined, false]
+	])('gives each checkout its own clean output with rootDir = %s', async (_, rootDir, shared) => {
+		const clean = [];
+		for (const name of ['one', 'two']) {
+			app({ 'App.svelte': '<p>shared</p><style>p { margin: 0 }</style>' }, name);
+			const options = { rootDir: rootDir(join(root, name)) };
+			clean.push(await run(false, options, undefined, name));
+			expect(await run(true, options, undefined, name)).toEqual({ ...clean.at(-1), hits: shared && name === 'two' ? 1 : 0 });
+		}
+		// The clean scope names differ exactly where the cache has to stay out.
+		const [one, two] = clean.map(({ files }) => /p\.(svelte-\w+)/.exec(files.join())![1]);
+		expect(one === two).toBe(shared);
 	});
 
 	it('compiles everything when it cannot tell which compiler is installed', async () => {

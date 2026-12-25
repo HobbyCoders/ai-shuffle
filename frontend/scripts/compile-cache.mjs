@@ -76,6 +76,18 @@ export function toolchain(modules = join(FRONTEND, 'node_modules')) {
 const spellings = (checkout) => [...new Set([checkout, checkout.replaceAll('\\', '/')])].map((path) => JSON.stringify(path).slice(1, -1));
 
 /**
+ * CSS scope names hash the path below the compiler's `rootDir`. Only from the
+ * checkout itself is that the same path in every worktree: from any other folder,
+ * some component's name comes from the checkout's own path, which the key leaves out.
+ * @param {any} options
+ * @param {string} checkout
+ */
+function namesFromCheckout(options, checkout) {
+	const rootDir = options.compilerOptions?.rootDir ?? process.cwd();
+	return String(rootDir).replaceAll('\\', '/').replace(/\/$/, '') === checkout.replaceAll('\\', '/');
+}
+
+/**
  * The entry for one compile, or undefined when an input cannot be hashed.
  * @param {string} tools
  * @param {any} request
@@ -85,7 +97,7 @@ const spellings = (checkout) => [...new Set([checkout, checkout.replaceAll('\\',
  * @param {string} [checkout]
  */
 export function cacheKey(tools, request, code, options, sourcemap, checkout = CHECKOUT) {
-	if (options.dynamicCompileOptions) return undefined;
+	if (options.dynamicCompileOptions || !namesFromCheckout(options, checkout)) return undefined;
 	let opaque = false;
 	let inputs = JSON.stringify(
 		{
@@ -95,8 +107,7 @@ export function cacheKey(tools, request, code, options, sourcemap, checkout = CH
 			ssr: request.ssr,
 			raw: request.raw,
 			emitCss: options.emitCss,
-			// The compiler's own default, spelled out because CSS scope names depend on it.
-			compilerOptions: { rootDir: process.cwd(), ...options.compilerOptions },
+			compilerOptions: options.compilerOptions,
 			sourcemap: sourcemap ?? null
 		},
 		(_, value) => {
@@ -221,11 +232,10 @@ export function cachedCompile(compile, { dir, tools, checkout = CHECKOUT, count 
 }
 
 /**
- * @param {string | undefined} [dir]
- * @param {string} [modules]
+ * @param {{ dir?: string, modules?: string, checkout?: string }} [folders]
  * @returns {import('vite').Plugin}
  */
-export function compileCache(dir = cacheDir(), modules) {
+export function compileCache({ dir = cacheDir(), modules, checkout = CHECKOUT } = {}) {
 	const count = { cached: 0, compiled: 0 };
 	return {
 		name: 'svelte-compile-cache',
@@ -242,16 +252,20 @@ export function compileCache(dir = cacheDir(), modules) {
 				let cached;
 				/** @type {Compile} */
 				const compile = api.compileSvelte;
-				const start = () => {
+				const start = (/** @type {any} */ options) => {
+					if (!namesFromCheckout(options, checkout)) {
+						off('the Svelte option rootDir is not the checkout');
+						return compile;
+					}
 					try {
-						return cachedCompile(compile, { dir, tools: toolchain(modules), count });
+						return cachedCompile(compile, { dir, tools: toolchain(modules), checkout, count });
 					} catch (error) {
 						off(`cannot tell which compiler is installed (${error})`);
 						return compile;
 					}
 				};
 				// Hash the compiler only when something is compiled: SvelteKit also resolves this config in its workers.
-				api.compileSvelte = (/** @type {Parameters<Compile>} */ ...args) => (cached ??= start())(...args);
+				api.compileSvelte = (/** @type {Parameters<Compile>} */ ...args) => (cached ??= start(args[2]))(...args);
 			}
 		},
 		closeBundle() {

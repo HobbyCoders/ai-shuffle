@@ -294,7 +294,8 @@ changed. `SHUFFLE_SKIP_MOBILE_UI=1` works with both.
   component's full source before and after preprocessing, its path in the
   repository, every compiler option, npm's record of the installed packages, the
   compiler's own files and the cache's format version. A changed input is another
-  entry. A damaged entry, or an option that is a function, means compiling.
+  entry. A damaged entry, an option that is a function, or a compiler `rootDir`
+  other than the checkout means compiling.
 * **Where it is:** `ui-compile-cache` in the clone's Git folder (`git rev-parse
   --git-common-dir`), shared by all its worktrees and never part of a build, a
   package or a Docker context. Outside a Git clone everything is compiled.
@@ -302,7 +303,8 @@ changed. `SHUFFLE_SKIP_MOBILE_UI=1` works with both.
   ones beyond 512 MB. Deleting the folder is always safe.
 * **Releases and CI never use it.** They run `npm run build`, which does not load
   the cache at all, and `build:cached` itself compiles everything when `CI` is
-  set. Keep it that way: use `build:cached` only for a build you look at yourself.
+  set. Keep it that way: use `build:cached` only for a build you look at yourself,
+  and `npm run build` for `--ci`, journeys and measurements.
 
 The code is `frontend/scripts/compile-cache.mjs`; its log line says how many
 components came from the cache.
@@ -803,7 +805,7 @@ finds nothing and exits.
 `python -m scripts.devloop up --ci` (or `DEVLOOP_CI=1`) is the
 non-interactive form: loopback only, no Vite (it serves this checkout's
 stamped production build, checked before anything starts: `(cd frontend &&
-SHUFFLE_SKIP_MOBILE_UI=1 npm run build:cached) && python -m app.preview stamp`), no
+SHUFFLE_SKIP_MOBILE_UI=1 npm run build) && python -m app.preview stamp`), no
 file watching or restarts, the default seed and an instant fake AI. Once
 ready it prints one line, `DEVLOOP_READY {"status": ..., "ui": ..., "pid":
 ..., "seconds": ...}`; an instance that cannot be used (the app exits before

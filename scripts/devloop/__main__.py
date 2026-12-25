@@ -560,8 +560,9 @@ def _validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
     if args.no_vite:
         problem = stamped_build_problem()
         if problem:
+            build = "build" if args.ci else "build:cached"  # CI evidence never comes from the compile cache.
             parser.error(f"--no-vite{'/--ci' if args.ci else ''} serves the stamped build, "
-                         f"but {problem}: (cd frontend && SHUFFLE_SKIP_MOBILE_UI=1 npm run build:cached) "
+                         f"but {problem}: (cd frontend && SHUFFLE_SKIP_MOBILE_UI=1 npm run {build}) "
                          "&& python -m app.preview stamp")
 
 

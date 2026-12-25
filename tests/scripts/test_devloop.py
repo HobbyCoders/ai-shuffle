@@ -150,6 +150,8 @@ def test_ci_serves_the_stamped_build_on_loopback_only(monkeypatch):
     with pytest.raises(SystemExit):
         devloop._validate(parser, args)
     assert "has no stamp" in parser.error.call_args.args[0]
+    # CI evidence is a clean build, never one from the compile cache.
+    assert "npm run build)" in parser.error.call_args.args[0]
 
 
 def _ci_instance(tmp_path, seed):

@@ -76,7 +76,7 @@ that responsive UI, not `/mobile/`. Native cases in `notes-writing`,
 instead when the flag is set, so `--list` names cases, not the shell they open.
 A journey uses the flag only if its file reads `--mobile-shell`; check the file
 before reporting a run as native or responsive evidence.
-For native evidence, build both bundles (`cd frontend && npm run build:cached`), stamp
+For native evidence, build both bundles (`cd frontend && npm run build`), stamp
 with `python -m app.preview stamp`, and start the dev instance with `--no-vite`.
 Run the selected journey with `--mobile-shell` and report it separately from
 hosted responsive results. Native setup must assert it stayed on `/mobile/` so
