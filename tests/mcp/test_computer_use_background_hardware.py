@@ -515,6 +515,9 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             with capsys.disabled():
                 print("BACKGROUND evidence", kind, "Return", "closed" if presses else "refused", "message OK closed")
 
+            # view=False preserved the now-closed dialog's screenshot ID.
+            fresh = await run("screenshot", window_id=win.id)
+            assert fresh["window_id"] == win.id
             tree = await run("ui_tree", window_id=win.id)
             ask = next(line.split()[0] for line in tree["elements"] if ' Button "Ask"' in line)
             choice = await run("click_element", element_id=ask, route="mouse")
@@ -523,6 +526,8 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             await command(choice["view"]["window_id"], "No")
             wait(lambda: ":choice:No" in win32gui.GetWindowText(win.id))
 
+            fresh = await run("screenshot", window_id=win.id)
+            assert fresh["window_id"] == win.id
             validation = await run("key", text="F9")
             assert validation["view"]["dialog"], validation
             restored()
