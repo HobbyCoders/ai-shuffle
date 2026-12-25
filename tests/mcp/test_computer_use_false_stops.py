@@ -252,14 +252,14 @@ def test_non_windows_listener_stops_on_physical_escape(esc_state):
 
 
 def test_windows_escape_records_evidence(esc_state):
-    safety._win32_event_filter(0x100, SimpleNamespace(vkCode=0x1B, flags=0, scanCode=1))
+    safety._win32_event_filter(0x100, SimpleNamespace(time=1, vkCode=0x1B, flags=0, scanCode=1))
     assert abort.stop_reason("s") == "escape"
     assert "flags=0x0" in abort._REASONS["s"]["detail"]
 
 
 def test_windows_lower_il_injected_escape_is_ignored(esc_state):
     # LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED
-    safety._win32_event_filter(0x100, SimpleNamespace(vkCode=0x1B, flags=0x12, scanCode=1))
+    safety._win32_event_filter(0x100, SimpleNamespace(time=1, vkCode=0x1B, flags=0x12, scanCode=1))
     assert not abort.is_stopped("s")
 
 

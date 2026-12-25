@@ -76,6 +76,9 @@ class WindowInfo:
     bounds: Optional[tuple[int, int, int, int]]  # x, y, width, height; None when minimized
     display: Optional[int]
     names: tuple[str, ...] = field(default=(), repr=False)  # identities for grant matching
+    owner: Optional[int] = None  # listed root for an owned transient surface
+    modal: bool = False
+    menu: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -143,15 +146,14 @@ def frame(win: WindowInfo) -> Optional[dict]:
 
 
 def app_granted(name: str, apps: Iterable[str]) -> bool:
-    """Whether ``open_application(name)`` launches an app the session was granted.
+    """Launch names are full display names, not fuzzy window identifiers."""
+    import unicodedata
 
-    Stricter than window matching: the name is typed into Start-menu search,
-    which launches whatever it best matches, so only a name equal to a granted
-    one (ignoring case, punctuation and spacing) may be typed. 'Edge' does not
-    launch under a grant for 'Microsoft Edge'; request the exact name.
-    """
-    want = "".join(_tokens(name))
-    return bool(want) and any("".join(_tokens(app)) == want for app in apps)
+    def canonical(label):
+        return unicodedata.normalize("NFC", (label or "").strip()).casefold()
+
+    want = canonical(name)
+    return bool(want) and any(canonical(app) == want for app in apps)
 
 
 #: The AI Shuffle desktop app's identity for grants. Its source-updated build
@@ -176,6 +178,94 @@ def identity_names(path: str, desc: str, product: str) -> tuple[str, ...]:
 # Win32 plumbing
 # ---------------------------------------------------------------------------
 
+def unicode_available() -> bool:
+    return sys.platform == "win32"
+
+
+def key_events(text: str) -> list[tuple[int, int, int]]:
+    """(virtual key, UTF-16 unit, flags). No synthesized Shift state."""
+    data = text.encode("utf-16-le")
+    events = []
+    for i in range(0, len(data), 2):
+        unit = data[i] | data[i + 1] << 8
+        if unit == 13:  # CRLF: the LF sends Enter
+            continue
+        vk, scan, flags = (13 if unit == 10 else 9, 0, 0) if unit in (10, 9) else (0, unit, 4)
+        events.extend(((vk, scan, flags), (vk, scan, flags | 2)))  # KEYEVENTF_KEYUP
+    return events
+
+
+def send_text(chunk: str) -> int:
+    """Send one bounded batch. INPUT's union is sized by MOUSEINPUT."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class Keyboard(c.Structure):
+        _fields_ = [("vk", w.WORD), ("scan", w.WORD), ("flags", w.DWORD),
+                    ("time", w.DWORD), ("extra", c.c_size_t)]
+
+    class Mouse(c.Structure):
+        _fields_ = [("x", w.LONG), ("y", w.LONG), ("data", w.DWORD), ("flags", w.DWORD),
+                    ("time", w.DWORD), ("extra", c.c_size_t)]
+
+    class Data(c.Union):
+        _fields_ = [("keyboard", Keyboard), ("mouse", Mouse)]
+
+    class Input(c.Structure):
+        _fields_ = [("type", w.DWORD), ("data", Data)]
+
+    events = key_events(chunk)
+    array = (Input * len(events))(*(Input(1, Data(keyboard=Keyboard(*event))) for event in events))
+    send = _api()[2].SendInput
+    sent = send(len(events), array, c.sizeof(Input))
+    if sent % 2:  # A partial batch ended on a down event. Best-effort matching up only.
+        send(1, c.byref(array[sent]), c.sizeof(Input))
+    return sent
+
+
+def unique_app(name: str, entries):
+    matches = [item for label, item in entries if app_granted(name, (label,))]
+    return matches[0] if len(matches) == 1 else None
+
+
+def resolve_app(name: str):
+    """Resolve by shell display name only. Launch the returned item, never a
+    user-supplied path, verb or command line. Caller owns the COM apartment.
+    """
+    import comtypes.client
+
+    shell = comtypes.client.CreateObject("Shell.Application", dynamic=True)
+    items = shell.NameSpace("shell:AppsFolder").Items()
+    entries = (items.Item(index) for index in range(items.Count))
+    return unique_app(name, ((item.Name, item) for item in entries))
+
+
+def launch_app(name: str, dispatch) -> bool:
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    # Shell automation prefers an STA. Match comtypes' import-time apartment
+    # on first use (UIA may already have selected MTA for this process).
+    ole = ctypes.WinDLL("ole32")
+    hr = ole.CoInitializeEx(None, getattr(sys, "coinit_flags", 2))
+    try:
+        try:
+            item = resolve_app(name)
+        except Exception:
+            logger.debug("AppsFolder unavailable", exc_info=True)
+            return False
+        if item is None:
+            return False
+        # Never fall back to a second launch after an uncertain dispatch.
+        dispatch(item.InvokeVerb)
+        del item
+        return True
+    finally:
+        if hr >= 0:
+            ole.CoUninitialize()
+
+
 def _require_windows() -> None:
     if sys.platform != "win32":
         raise ActionError("UNSUPPORTED_CAPABILITY", WINDOWS_ONLY)
@@ -197,6 +287,16 @@ def _api():
     enum_proc = ctypes.WINFUNCTYPE(B, H, wintypes.LPARAM)
     sig = {
         (user32, "EnumWindows"): ([enum_proc, wintypes.LPARAM], B),
+        (user32, "GetWindowDisplayAffinity"): ([H, ctypes.POINTER(D)], B),
+        (user32, "ScreenToClient"): ([H, ctypes.POINTER(wintypes.POINT)], B),
+        (user32, "ChildWindowFromPointEx"): ([H, wintypes.POINT, ctypes.c_uint], H),
+        (user32, "PostMessageW"): ([H, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM], B),
+        (user32, "SendMessageTimeoutW"): ([H, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM,
+                                          ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p], wintypes.LPARAM),
+        (user32, "GetDlgCtrlID"): ([H], ctypes.c_int),
+        (user32, "GetDlgItem"): ([H, ctypes.c_int], H),
+        (user32, "IsWindowEnabled"): ([H], B),
+        (user32, "PrintWindow"): ([H, wintypes.HDC, ctypes.c_uint], B),
         (user32, "EnumChildWindows"): ([H, enum_proc, wintypes.LPARAM], B),
         (user32, "IsWindow"): ([H], B),
         (user32, "IsWindowVisible"): ([H], B),
@@ -445,6 +545,80 @@ def find_window(window_id, displays) -> WindowInfo:
                       f"window {wid} is not open (or not an app window); call list_windows again")
 
 
+def owned_by(parent, hwnd):
+    if not parent or not hwnd:
+        return False
+    u = _api()[2]
+    for _ in range(16):
+        hwnd = u.GetWindow(hwnd, _GW_OWNER)
+        if not hwnd or hwnd == parent:
+            return bool(hwnd)
+    return False
+
+
+def owned_surfaces(parent, displays):
+    """Return owned windows in z order without promoting a palette to modal."""
+    if not parent.bounds:
+        return []
+    u = _api()[2]
+    hwnd = parent.id
+    candidates = []
+    for _ in range(256):
+        hwnd = u.GetWindow(hwnd, 3)  # GW_HWNDPREV
+        if not hwnd:
+            break
+        if not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd) or _cloaked(hwnd):
+            continue
+        owner = u.GetWindow(hwnd, _GW_OWNER)
+        # Track the owner chain, not a second document in the same process.
+        cls = class_name(hwnd)
+        if cls in ("tooltips_class32", "SysShadow", "IME", "MSCTFIME UI"):
+            continue
+        if (owner and owned_by(parent.id, hwnd)) or (_pid(hwnd) == parent.pid and not owner
+                                   and cls in ("#32768", "ComboLBox", "ComboBoxEx32")):
+            candidates.append(hwnd)
+    children = []
+    disabled = not u.IsWindowEnabled(parent.id)
+    for hwnd in reversed(candidates):
+        if not related_window(parent.id, hwnd, displays):
+            continue
+        if not parent.pid or _pid(hwnd) != parent.pid:
+            if not disabled:
+                continue
+            raise ActionError("PERMISSION_REQUIRED", "A dialog opened in a different process. "
+                              "The app grant does not cover it. Ask the user to handle it.")
+        child = _describe(hwnd, displays, foreground_window())
+        if child.bounds and child.display and child.pid == parent.pid:
+            child.owner = parent.id
+            child.menu = class_name(hwnd) in ("#32768", "ComboLBox", "ComboBoxEx32")
+            child.modal = disabled and bool(u.IsWindowEnabled(hwnd))
+            children.append(child)
+    return children
+
+
+def disabled(hwnd):
+    return not _api()[2].IsWindowEnabled(hwnd)
+
+
+def popup_for(parent, displays):
+    return next((item for item in owned_surfaces(parent, displays) if item.modal or item.menu), None)
+
+
+def find_surface(window_id, displays):
+    """A listed window or its currently open popup, never an arbitrary HWND."""
+    try:
+        return find_window(window_id, displays)
+    except ActionError as exc:
+        if exc.code != "TARGET_NOT_FOUND":
+            raise
+        for parent in list_windows(displays):
+            if parent.pid and parent.pid == owner_pid(int(window_id)):
+                for child in owned_surfaces(parent, displays):
+                    if child.id == int(window_id):
+                        return child
+        raise
+
+
 def _wait(check: Callable[[], bool], sleep: Callable[[float], None], timeout=_SETTLE_S) -> bool:
     end = time.monotonic() + timeout
     while True:
@@ -455,12 +629,24 @@ def _wait(check: Callable[[], bool], sleep: Callable[[float], None], timeout=_SE
         sleep(0.05)
 
 
-def _set_foreground(hwnd) -> None:
+def _set_foreground(hwnd, *, expected=...) -> None:
     _, _, user32, kernel32 = _api()[:4]
     # Windows only lets the foreground thread hand focus over; borrow its
     # input state for the call.
     current = kernel32.GetCurrentThreadId()
-    fg_thread = user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), None)
+    front = user32.GetForegroundWindow()
+    if expected is not ... and front and front != expected:
+        return
+    if user32.IsHungAppWindow(hwnd) or (front and user32.IsHungAppWindow(front)):
+        return
+    # A busy window can take seconds to acquire the hung flag. Never
+    # synchronise input queues without a fresh, bounded WM_NULL reply.
+    for target in (front, hwnd):
+        if target and not user32.SendMessageTimeoutW(target, 0, 0, 0, 2, 12, None):  # SMTO_ABORTIFHUNG
+            return
+    if front != user32.GetForegroundWindow():
+        return  # changed while probing; never attach to a new foreground
+    fg_thread = user32.GetWindowThreadProcessId(front, None)
     attached = bool(fg_thread and fg_thread != current
                     and user32.AttachThreadInput(current, fg_thread, True))
     try:
@@ -626,6 +812,47 @@ def _elevated(process_handle) -> Optional[bool]:
         kernel32.CloseHandle(token)
 
 
+def class_name(hwnd):
+    return _text(_api()[2].GetClassNameW, hwnd, 256) if hwnd else ""
+
+
+def owner_pid(hwnd):
+    return _pid(hwnd) if hwnd else 0
+
+
+def foreground(hwnd, *, return_by=None, expected=None, can_retry=None):
+    """Our last input normally permits a direct, asynchronous handback."""
+    if not hwnd:
+        return False
+    previous = foreground_window()
+    if previous == hwnd:
+        return True
+    if return_by is None:
+        _set_foreground(hwnd)
+        return _wait(lambda: foreground_window() == hwnd, time.sleep, .2)
+    if previous and previous != expected:
+        return False
+    direct = _api()[2].SetForegroundWindow(hwnd)
+    if not direct and return_by - time.perf_counter() > .025:
+        _set_foreground(hwnd, expected=previous)
+    # Windows can accept activation while GetForegroundWindow still returns
+    # NULL. Check until delivery, without reactivating over a user's choice.
+    while (current := foreground_window()) != hwnd:
+        remaining = return_by - time.perf_counter()
+        if remaining <= 0:
+            return False
+        if current and direct and can_retry and can_retry(current) and foreground_window() == current:
+            # A closing dialog can reactivate its owner before our first
+            # check or later. Retry once on that target, never on NULL.
+            direct = False
+            previous = current
+            _api()[2].SetForegroundWindow(hwnd)
+        elif current and current != previous:
+            return False
+        time.sleep(min(.003, remaining))
+    return True
+
+
 def window_at(point) -> Optional[int]:
     """Root window under a physical desktop point, without requiring UIA/COM."""
     if sys.platform != "win32":
@@ -666,6 +893,10 @@ def related_window(target: int, other: Optional[int], displays) -> bool:
         seen.add(other)
         other = user32.GetWindow(other, 4)  # GW_OWNER
     return False
+
+
+def is_shell_window(hwnd):
+    return os.path.basename(_exe_path(_pid(hwnd))).casefold() == "explorer.exe"
 
 
 def start_search_focused() -> bool:

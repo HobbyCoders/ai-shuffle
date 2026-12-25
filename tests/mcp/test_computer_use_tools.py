@@ -116,7 +116,7 @@ def notepad_elements():
 
 
 @pytest.fixture
-def desktop(monkeypatch):
+def desktop(monkeypatch, request):
     monkeypatch.setattr(abort, "_HALTED", {})
     monkeypatch.setattr(abort, "_GENERATIONS", {})
     monkeypatch.setattr(activity, "_sessions", {})
@@ -126,7 +126,7 @@ def desktop(monkeypatch):
     mouse.position = (20, 20)
     keys = SimpleNamespace(**{name: name for name in ["ctrl", "shift", "alt", "cmd", "enter", "esc", "tab"]})
     monkeypatch.setitem(sys.modules, "pynput.mouse", SimpleNamespace(
-        Controller=lambda: mouse, Button=SimpleNamespace(left="left", right="right", middle="middle")))
+        Controller=lambda: mouse, Listener=MagicMock, Button=SimpleNamespace(left="left", right="right", middle="middle")))
     monkeypatch.setitem(sys.modules, "pynput.keyboard", SimpleNamespace(
         Controller=lambda: keyboard, Key=keys,
         KeyCode=SimpleNamespace(from_vk=lambda vk: ("vk", vk))))
@@ -142,6 +142,7 @@ def desktop(monkeypatch):
                 {"left": 0, "top": 0, "width": 200, "height": 100},
                 {"left": -300, "top": -100, "width": 300, "height": 200}]
     captures = []
+    screen = SimpleNamespace(color=(40, 90, 150))
     class Capture:
         def __enter__(self):
             return self
@@ -152,10 +153,14 @@ def desktop(monkeypatch):
             return monitors
         def grab(self, region):
             captures.append(region)
-            img = Image.new("RGB", (region["width"], region["height"]), (40, 90, 150))
+            img = Image.new("RGB", (region["width"], region["height"]), screen.color)
             return SimpleNamespace(width=img.width, height=img.height, rgb=img.tobytes())
     monkeypatch.setitem(sys.modules, "mss", SimpleNamespace(mss=Capture))
-    monkeypatch.setattr("app.mcp.sdk_compat.patch_sdk_server", lambda cfg, tools: {t.name: t.handler for t in tools})
+    catalog = {}
+    def register(cfg, tools):
+        catalog.update({t.name: t for t in tools})
+        return {t.name: t.handler for t in tools}
+    monkeypatch.setattr("app.mcp.sdk_compat.patch_sdk_server", register)
     read, write = MagicMock(return_value="clipboard text"), MagicMock()
     monkeypatch.setattr(sdk, "_clipboard_read", read)
     monkeypatch.setattr(sdk, "_clipboard_write", write)
@@ -202,13 +207,78 @@ def desktop(monkeypatch):
     fake_uia.trees[101] = notepad_elements()
     uia_backend = uia.Backend(lambda: fake_uia, budget=0.5)
     monkeypatch.setattr(sdk, "_uia_backend", lambda: uia_backend)
+    # No test using this fixture may inject native input or launch a real app.
+    monkeypatch.setattr(windows, "unicode_available", lambda: False)
+    monkeypatch.setattr(windows, "launch_app", lambda name, dispatch: False)
+    quiet = getattr(request, "param", None) == "background"
+    if not quiet:
+        monkeypatch.setattr(safety, "start_idle_watch", lambda sid: False)
+    if quiet:
+        from app.mcp.computer_use import window_capture
+        native.last_input = 202
+        native.refuse = set()
+        native.popup = None
+        native.frames = []
+        native.held = False
+
+        def surface(hwnd):
+            if native.popup and native.popup.id == hwnd:
+                return native.popup
+            return next((w for w in open_windows if w.id == hwnd), None)
+
+        def foreground(hwnd, *, return_by=None, expected=None, can_retry=None):
+            if hwnd in native.refuse or not surface(hwnd):
+                return False
+            result = fake_focus(hwnd, None)
+            if native.popup:
+                native.popup.foreground = hwnd == native.popup.id
+            return result
+
+        def bounds(hwnd):
+            win = surface(hwnd)
+            if win and win.bounds:
+                x, y, w, h = win.bounds
+                return x, y, x + w, y + h
+
+        def capture(win, region, validate):
+            validate(win)
+            color = native.frames.pop(0) if native.frames else screen.color
+            return Image.new("RGB", (region["width"], region["height"]), color)
+
+        monkeypatch.setattr(safety, "sys", SimpleNamespace(platform="win32"))
+        monkeypatch.setattr(safety, "escape_available", lambda: True)
+        monkeypatch.setattr(safety, "_mouse_listener", SimpleNamespace(is_alive=lambda: True, stop=lambda: None))
+        monkeypatch.setattr(safety, "_watchers", set())
+        monkeypatch.setattr(safety, "_uptime_ms", lambda: 2)
+        monkeypatch.setattr(safety, "_last_tick", lambda: 1)
+        monkeypatch.setattr(safety, "_seen_tick", 1)
+        monkeypatch.setattr(safety, "physical_held", lambda: native.held)
+        monkeypatch.setattr(safety, "_physical", 0.)
+        monkeypatch.setattr(windows, "start_search_focused", lambda: False)
+        monkeypatch.setattr(windows, "foreground", foreground)
+        monkeypatch.setattr(windows, "disabled", lambda hwnd: False)
+        monkeypatch.setattr(windows, "foreground_window", lambda: native.popup.id
+                            if native.popup and native.popup.foreground else
+                            next((w.id for w in open_windows if w.foreground), None))
+        monkeypatch.setattr(safety, "presentation_busy", lambda: False)
+        monkeypatch.setattr(windows, "owned_surfaces", lambda win, displays: [native.popup]
+                            if native.popup and native.popup.owner == win.id else [])
+        monkeypatch.setattr(windows, "class_name", lambda hwnd: "Chrome_WidgetWin_1")
+        monkeypatch.setattr(windows, "owner_pid", lambda h: surface(h).pid if surface(h) else 0)
+        monkeypatch.setattr(windows, "_app_pid", lambda h, cls: windows.owner_pid(h))
+        monkeypatch.setattr(windows, "_frame_rect", bounds)
+        monkeypatch.setattr(windows, "_api", lambda: pytest.fail("native API in unit test"))
+        monkeypatch.setattr(window_capture, "capture", capture)
+    else:
+        monkeypatch.setattr(scaling.DisplayManager, "reference", lambda *args: ({}, b""))
+        monkeypatch.setattr(scaling, "settle", lambda *args, **kwargs: (True, True))
     tools = sdk.create_computer_use_server(enabled=True, permission_mode="bypassPermissions",
                                            session_id="test", virtual_size=(150, 100))
     # The session's first request was approved: these tests drive the actions.
     access.grant("test")
-    yield SimpleNamespace(tools=tools, mouse=mouse, keyboard=keyboard, captures=captures,
+    yield SimpleNamespace(tools=tools, catalog=catalog, mouse=mouse, keyboard=keyboard, captures=captures,
                           monitors=monitors, read=read, write=write, windows=open_windows,
-                          native=native, uia=fake_uia, uia_backend=uia_backend)
+                          native=native, uia=fake_uia, uia_backend=uia_backend, screen=screen)
     abort.request_stop("test")
     fake_uia.release.set()  # let any "hung" fake call finish
     uia_backend.shutdown()
@@ -237,8 +307,17 @@ async def test_screenshot_png_dimensions_mapping_and_display_switch(desktop):
     assert activity.snapshot()["cursor"] is None
 
 
-async def test_zoom_intersects_both_corners_and_preserves_full_image_coordinates(desktop):
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
+async def test_zoom_intersects_both_corners_and_preserves_full_image_coordinates(desktop, monkeypatch):
     t = desktop.tools
+    moves = []
+    move = safety.SafeInput.move
+    def record(self, point):
+        move(self, point)
+        moves.append(self.mouse.position)
+    monkeypatch.setattr(safety.SafeInput, "move", record)
+    access.grant("test", ["Microsoft Edge"])
+    desktop.uia.window_hit = 202
     await t["switch_display"]({"display": "2"})
     await t["screenshot"]({})
     result = await t["zoom"]({"region": [-10, -10, 50, 30]})
@@ -249,8 +328,12 @@ async def test_zoom_intersects_both_corners_and_preserves_full_image_coordinates
     assert image.size == (400, 240)
     assert payload(result)["zoom_factor"] == 8.0
     assert "last full screenshot" in payload(result)["note"]
-    await t["mouse_move"]({"coordinate": [75, 50]})
-    assert desktop.mouse.position == (-150, 0)
+    moved = payload(await t["mouse_move"]({"coordinate": [75, 50]}))
+    assert moves[0] == (-150, 0)
+    if hasattr(desktop.native, "last_input"):
+        assert moved["route"] == "borrowed" and desktop.mouse.position == (20, 20)
+    else:
+        assert desktop.mouse.position == (-150, 0)
     assert (await t["zoom"]({"region": [200, 200, 250, 250]}))["isError"]
 
 
@@ -290,9 +373,10 @@ async def test_clipboard_grants_and_open_application(desktop, monkeypatch):
     assert payload(await desktop.tools["read_clipboard"]({}))["text"] == "clipboard text"
     await desktop.tools["write_clipboard"]({"text": "text"})
     desktop.write.assert_called_with("text")
-    assert payload(await desktop.tools["type"]({"text": "x" * 50}))["method"] == "clipboard"
-    monkeypatch.setattr(safety.SafeInput, "sleep", lambda self, seconds: self.check())
     monkeypatch.setattr(sdk.sys, "platform", "win32")
+    assert payload(await desktop.tools["type"]({"text": "x" * 50}))["method"] == "paced"
+    desktop.write.assert_called_once_with("text")
+    monkeypatch.setattr(safety.SafeInput, "sleep", lambda self, seconds: self.check())
     # Notepad is open and granted: focus it instead of launching another.
     result = payload(await desktop.tools["open_application"]({"app": "Notepad"}))
     assert result["method"] == "focused_existing_window"
@@ -583,7 +667,8 @@ async def test_batch_supports_window_actions_and_zoom(desktop):
     ]})
     assert not result.get("isError")
     assert [c["type"] for c in result["content"]] == ["text", "text", "text", "image",
-                                                      "text", "image", "text", "image", "text"]
+                                                      "text", "image", "text", "image", "text", "text", "image"]
+    assert json.loads(result["content"][-2]["text"])["settled"]
     assert desktop.native.focused == [101] and desktop.native.states == [(101, "maximize")]
     result = await desktop.tools["computer_batch"]({"actions": [
         {"action": "focus_window", "window_id": 202}, {"action": "type", "text": "no"}]})

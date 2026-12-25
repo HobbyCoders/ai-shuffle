@@ -84,6 +84,12 @@ class LivePanelTests(TestCase):
         self.assertEqual(self.events, [("pick", {"window": self.info, "revision": 1})])
         self.native.user.SetForegroundWindow.assert_not_called()
 
+    def test_stop_hint_needs_a_keyboard_hook(self):
+        self.ui.pinned = self.info
+        with patch("app.mcp.computer_use.safety.escape_available", return_value=False):
+            self.render(phase="thinking")
+        self.assertNotIn("Esc", self.ui.hint.config.call_args.kwargs["text"])
+
     def test_active_shortcut_edits_without_repicking_and_enter_restores_before_send(self):
         self.ui.pinned = self.info
         self.render(phase="thinking")

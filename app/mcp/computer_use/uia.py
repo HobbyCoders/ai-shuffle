@@ -84,6 +84,8 @@ class Element:
     actions: tuple[str, ...] = ()    # invoke, toggle, select, expand, collapse, set_value
     toggle_state: Optional[str] = None  # "on", "off", "indeterminate"
     automation_id: str = ""
+    selected: Optional[bool] = None
+    scroll: Optional[tuple[float, float]] = None
     depth: int = 1
     parent: Optional[int] = None     # index of the nearest listed ancestor in the tree
 
@@ -265,9 +267,12 @@ class Backend:
         """Run ``fn(provider)`` on the worker; poll ``check`` (the stop
         switch) while waiting. Past the budget the worker is abandoned and
         ``on_timeout()`` (or a default UNSUPPORTED_CAPABILITY) is raised."""
+        deadline = time.monotonic() + budget if budget is not None else None
         worker = self._current()
         if not worker.ready.is_set():
             end = time.monotonic() + self.init_budget
+            if deadline is not None:
+                end = min(end, deadline)
             while not worker.ready.wait(_POLL_S):
                 check()
                 if time.monotonic() >= end:
@@ -279,7 +284,7 @@ class Backend:
             raise self._init_failure(worker.init_error)
         fut: Future = Future()
         worker.tasks.put((fn, fut))
-        end = time.monotonic() + (self.budget if budget is None else budget)
+        end = deadline if deadline is not None else time.monotonic() + self.budget
         while True:
             try:
                 return fut.result(timeout=_POLL_S)
@@ -343,13 +348,15 @@ _P_HAS_EXPAND, _P_HAS_INVOKE, _P_HAS_SELECT = 30028, 30031, 30036
 _P_HAS_TOGGLE, _P_HAS_VALUE = 30041, 30043
 _P_VALUE, _P_VALUE_READONLY = 30045, 30046
 _P_EXPAND_STATE, _P_TOGGLE_STATE = 30070, 30086
+_P_SELECTED, _P_HAS_SCROLL = 30079, 30034
+_P_HORIZONTAL, _P_VERTICAL = 30053, 30055
 _PROPS = (_P_RUNTIME_ID, _P_RECT, _P_TYPE, _P_NAME, _P_FOCUSABLE, _P_ENABLED,
           _P_AUTOMATION_ID, _P_PASSWORD, _P_OFFSCREEN, _P_HAS_EXPAND, _P_HAS_INVOKE,
-          _P_HAS_SELECT, _P_HAS_TOGGLE, _P_HAS_VALUE, _P_VALUE, _P_VALUE_READONLY,
-          _P_EXPAND_STATE, _P_TOGGLE_STATE)
+          _P_HAS_SELECT, _P_HAS_TOGGLE, _P_HAS_VALUE, _P_VALUE_READONLY,
+          _P_EXPAND_STATE, _P_TOGGLE_STATE, _P_SELECTED, _P_HAS_SCROLL, _P_HORIZONTAL, _P_VERTICAL)
 # UIA_* pattern ids.
 _PATTERNS = {"invoke": 10000, "set_value": 10002, "expand": 10005, "collapse": 10005,
-             "select": 10010, "toggle": 10015}
+             "select": 10010, "toggle": 10015, "scroll": 10004}
 _TOGGLE_STATES = {0: "off", 1: "on", 2: "indeterminate"}
 _EXPAND_LEAF = 3
 
@@ -380,15 +387,10 @@ class ComProvider:
         self._comtypes = comtypes
         self.UIA = comtypes.client.GetModule("UIAutomationCore.dll")
         U = self.UIA
-        self.auto = comtypes.client.CreateObject(U.CUIAutomation, interface=U.IUIAutomation)
-        try:
-            auto2 = self.auto.QueryInterface(U.IUIAutomation2)
-            # Let UIA give up on a hung app on its own too, so an abandoned
-            # worker does not wait for ever.
-            auto2.ConnectionTimeout = 1000
-            auto2.TransactionTimeout = int(CALL_BUDGET_S * 1000)
-        except Exception:
-            logger.debug("IUIAutomation2 timeouts not available", exc_info=True)
+        self.auto = comtypes.client.CreateObject(U.CUIAutomation8, interface=U.IUIAutomation2)
+        self.auto.AutoSetFocus = False
+        self.auto.ConnectionTimeout = 1000
+        self.auto.TransactionTimeout = int(CALL_BUDGET_S * 1000)
         cache = self.auto.CreateCacheRequest()
         for pid in _PROPS:
             cache.AddProperty(pid)
@@ -422,7 +424,7 @@ class ComProvider:
             if width > 0 and height > 0:
                 rect = (int(round(left)), int(round(top)),
                         int(round(left + width)), int(round(top + height)))
-        password = bool(prop(_P_PASSWORD, False))
+        password = bool(prop(_P_PASSWORD, True))
         actions = []
         if prop(_P_HAS_INVOKE, False):
             actions.append("invoke")
@@ -441,7 +443,13 @@ class ComProvider:
             if not prop(_P_VALUE_READONLY, False):
                 actions.append("set_value")
             if not password:
-                value = clip(prop(_P_VALUE, ""))
+                # Never cache Value: a cache request runs before we know whether
+                # an element is a password control. Read only after checking it.
+                try:
+                    if not el.GetCurrentPropertyValue(_P_PASSWORD):
+                        value = clip(el.GetCurrentPropertyValue(_P_VALUE))
+                except Exception:
+                    pass
         runtime = prop(_P_RUNTIME_ID, ()) or ()
         ctype = prop(_P_TYPE, 0)
         return Element(
@@ -451,6 +459,8 @@ class ComProvider:
             enabled=bool(prop(_P_ENABLED, True)), focusable=bool(prop(_P_FOCUSABLE, False)),
             password=password, offscreen=bool(prop(_P_OFFSCREEN, False)), rect=rect,
             actions=tuple(actions), toggle_state=toggle,
+            selected=bool(prop(_P_SELECTED)) if "select" in actions else None,
+            scroll=(prop(_P_HORIZONTAL, -1), prop(_P_VERTICAL, -1)) if prop(_P_HAS_SCROLL, False) else None,
             automation_id=clip(prop(_P_AUTOMATION_ID, ""), 80), depth=depth, parent=parent)
 
     def _root(self, hwnd: int):
@@ -529,6 +539,7 @@ class ComProvider:
                  "select": U.IUIAutomationSelectionItemPattern,
                  "expand": U.IUIAutomationExpandCollapsePattern,
                  "collapse": U.IUIAutomationExpandCollapsePattern,
+                 "scroll": U.IUIAutomationScrollPattern,
                  "set_value": U.IUIAutomationValuePattern}[route]
         unknown = handle.GetCurrentPattern(_PATTERNS[route])
         if not unknown:
@@ -539,7 +550,13 @@ class ComProvider:
         # window, pixels and stop token *after* that lookup, before dispatch.
         if before_input is not None:
             before_input()
-        if route == "invoke":
+        if route == "scroll":
+            horizontal, vertical, count = value
+            for i in range(count):
+                if i and before_input:
+                    before_input()
+                pattern.Scroll(horizontal, vertical)
+        elif route == "invoke":
             pattern.Invoke()
         elif route == "toggle":
             pattern.Toggle()
@@ -555,17 +572,31 @@ class ComProvider:
     def read(self, handle):
         return self._element(handle, cached=False)
 
-    def focused_value(self):
-        """Best-effort readable field evidence for paste verification; never passwords."""
+    def focused_menu(self, pid):
+        # An HTML menu can share its HWND with the whole page. Check only
+        # the role and process of the focused control, never its contents.
+        el = self.auto.GetFocusedElement()
+        return bool(el and el.CurrentProcessId == pid and el.CurrentControlType in (50009, 50011))
+
+    def focused_control(self):
+        el = self.auto.GetFocusedElement()
+        if not el:
+            return None, "no focused control"
+        current = self._element(el, cached=False)
+        name = "password field" if current.password else clip(current.name)
+        return current.runtime_id, f"{current.control_type} {name}".strip()
+
+    def focused_value(self, expected=None):
+        """Only read the intended field. A password's focus is observable, its text isn't."""
         el = self.auto.GetFocusedElement()
         if not el:
             return None
         get = el.GetCurrentPropertyValue
-        if get(_P_PASSWORD) or not get(_P_HAS_VALUE):
-            return None
-        # Do not use _element: its display-oriented clipping would reject a
-        # successful long paste merely because the inserted text was truncated.
         runtime = tuple(int(v) for v in (get(_P_RUNTIME_ID) or ()))
+        if expected is not None and expected != runtime:
+            return None
+        if get(_P_PASSWORD) or not get(_P_HAS_VALUE):
+            return (runtime, None) if expected is not None else None
         return runtime, str(get(_P_VALUE) or "")
 
     def window_at(self, x, y):
@@ -618,6 +649,23 @@ class ActResult:
     route: str
     element: Element          # as found before the action
     after: Optional[Element]  # re-read after a pattern action
+    value_matches: Optional[bool] = None
+
+
+def value_matches(provider, handle, after, expected):
+    """Compare on the COM thread. Only return a boolean, never the full text."""
+    if after is None or after.password:
+        return None
+    actual = after.value
+    if isinstance(provider, ComProvider):
+        if handle.GetCurrentPropertyValue(_P_PASSWORD):
+            return None
+        actual = handle.GetCurrentPropertyValue(_P_VALUE)
+    if not isinstance(actual, str):
+        return None
+    def normalize(text):
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+    return normalize(actual) == normalize(expected)
 
 
 def act(backend: Backend, hwnd: int, stored: Element, *, route_for: Callable[[Element], str],
@@ -643,7 +691,7 @@ def act(backend: Backend, hwnd: int, stored: Element, *, route_for: Callable[[El
                 "screenshot and call ui_tree again.")
         current = replace(current, depth=stored.depth, parent=stored.parent)
         route = route_for(current)
-        if route == "mouse":
+        if route == "mouse" or (route == "invoke" and current.control_type == "MenuItem"):
             return ActResult("mouse", current, None)
         if not current.enabled:
             raise ActionError("ACTION_FAILED", "The element is disabled. Nothing was done.")
@@ -668,9 +716,10 @@ def act(backend: Backend, hwnd: int, stored: Element, *, route_for: Callable[[El
             provider.perform(handle, route, value)
         try:
             after = provider.read(handle)
+            match = value_matches(provider, handle, after, value) if route == "set_value" else None
         except Exception:
-            after = None
-        return ActResult(route, current, after)
+            after = match = None
+        return ActResult(route, current, after, match)
 
     def timed_out() -> ActionError:
         with dispatch_lock:
