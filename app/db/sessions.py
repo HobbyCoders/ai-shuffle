@@ -3173,6 +3173,8 @@ def _search_piece_patterns(query: str) -> tuple[str, List[str], bool]:
       match across a cut starts with some words of the query and then, in the
       projection, the note's opening line (``cuts``).
 
+    Prompts that search joins without any separator: :func:`_search_joined_prompts`.
+
     ``indexed``: the trigram index can look the phrase up. Letters other than A
     to Z are not in it in the C locale.
     """
@@ -3186,11 +3188,37 @@ def _search_piece_patterns(query: str) -> tuple[str, List[str], bool]:
     return f"%{pattern(head)}%", cuts, re.search(r"[0-9a-z]{3}", head) is not None
 
 
+def _search_joined_prompts(cursor: Any, pieces: str, word: str, sdk_ids: List[str]) -> List[Any]:
+    """The native prompts of these chats that search joins from several blocks with nothing between.
+
+    It does so up to a numeric ``submitted_prompt``; one within the first block
+    joins nothing. The projection has a newline there, at no known place of the
+    query, so these prompts take the test of :func:`_native_search_cte`: the
+    first word. The app writes none; other users of the engine may.
+    """
+    # A statement of its own: PostgreSQL shares no scan among its workers in one that
+    # calls sse_entry_text(). It does here because the first condition, which says no
+    # more than the CASE, tells it that few rows match.
+    boundary = "jsonb_typeof(n.message->'submitted_prompt') = 'number'"
+    cursor.execute(f"""
+        WITH prompts AS MATERIALIZED (
+            SELECT n.session_id, n.node_id, n.ts FROM fluid_session_nodes n
+            WHERE n.session_id = ANY(%s) AND {boundary} AND CASE WHEN {boundary}
+                THEN (n.message->>'submitted_prompt')::numeric > COALESCE(length(jsonb_path_query_first(
+                    n.message, '$.content[*] ? (@.kind == "text")')->>'text'), 0) END
+        )
+        SELECT * FROM prompts p WHERE EXISTS (
+            SELECT 1 FROM {pieces} WHERE r.source = 'n' AND r.session_id = p.session_id AND r.row_key = p.node_id
+            AND r.part >= 0 AND r.body LIKE %s OFFSET 0)
+        """, (sdk_ids, word))
+    return cursor.fetchall()
+
+
 def _search_content_page(
-    cursor: Any, query: str, scope: str, params: Dict[str, Any], limit: int, offset: int,
+    cursor: Any, query: str, scope: str, params: Dict[str, Any], wanted: int,
     stop: Optional[SearchStop] = None,
 ) -> Optional[List[Any]]:
-    """The chats whose messages, but not title, hold ``query``: newest first, from ``offset``.
+    """The first ``wanted`` chats whose messages, but not title, hold ``query``: newest first.
 
     None when the projection cannot stand in for the transcripts here, so the
     caller has to read those. The rule for a match is that of
@@ -3213,7 +3241,9 @@ def _search_content_page(
     if not session_recall.stored_forms(cursor, ())[1]:
         return None  # ICU: a piece of the lowercased text is not the lowercased piece.
     cursor.execute("SELECT lower(%s) AS query", (query,))
-    phrase, cuts, indexed = _search_piece_patterns(cursor.fetchone()["query"])
+    lowered = cursor.fetchone()["query"]
+    phrase, cuts, indexed = _search_piece_patterns(lowered)
+    words = lowered.split()
     partial = f"(r.part = {session_recall.PENDING} OR r.part >= {session_recall.NATIVE_CAPPED_PART})"
     ts_query = "plainto_tsquery('english', %(query)s)"
     messages = search_table(cursor, "session_messages", "sm")
@@ -3244,6 +3274,7 @@ def _search_content_page(
     first, largest = _SEARCH_BATCH_CHATS
     params = {
         **params, "query": query, "phrase": phrase,
+        "prompt_chats": [], "prompt_keys": [], "prompt_times": [],
         **{f"cut{i}": cut for i, cut in enumerate(cuts)},
         "listed": _SEARCH_LIST_ROWS, "near": _SEARCH_NEAR_CHATS, "largest": largest,
     }
@@ -3287,7 +3318,9 @@ def _search_content_page(
             WHERE sm.role IN ('user', 'assistant') AND sm.content ILIKE %(literal)s
         ),
         entry_pieces AS MATERIALIZED ({listed("s")}),
-        node_pieces AS MATERIALIZED ({listed("n")}),
+        prompts AS (SELECT * FROM unnest(%(prompt_chats)s::text[], %(prompt_keys)s::text[], %(prompt_times)s::float8[])
+                    p(session_id, row_key, ts)),
+        node_pieces AS MATERIALIZED ({listed("n")} UNION ALL SELECT * FROM prompts),
         ml AS MATERIALIZED (SELECT * FROM message_literal WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
         ep AS MATERIALIZED (SELECT * FROM entry_pieces WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
         np AS MATERIALIZED (SELECT * FROM node_pieces WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
@@ -3350,6 +3383,7 @@ def _search_content_page(
                 FROM (SELECT k.row_key, k.ts FROM (
                           SELECT * FROM unnest(c.node_keys, c.node_times) k(row_key, ts)
                           UNION ALL {within_chat("n", "FALSE", "(SELECT node_pieces FROM in_each_chat)")}
+                          UNION ALL SELECT p.row_key, p.ts FROM prompts p WHERE p.session_id = c.sdk_session_id
                       ) k GROUP BY k.row_key, k.ts ORDER BY k.ts DESC, k.row_key DESC) k
                 CROSS JOIN LATERAL (
                     SELECT texts.content FROM {search_table(cursor, "fluid_session_nodes", "n")}
@@ -3373,23 +3407,38 @@ def _search_content_page(
         ended_early = [row.pop("ended_early") for row in found][0]
         return [row for row in found if row["id"]], ended_early
 
-    wanted = offset + limit
-    rows: List[Any] = []
-    if indexed:
-        rows, ended_early = page(wanted)
-        if len(rows) == wanted or not ended_early:
-            return rows[offset:]
-    cursor.execute(f"SELECT s.id {untitled} ORDER BY s.updated_at DESC, s.id DESC", params)
-    chats = [row["id"] for row in cursor.fetchall()][largest if indexed else 0:]
-    size = first
-    while chats and len(rows) < wanted:
-        if stop:
-            stop.check()
-        started = time.monotonic()
-        rows += page(wanted - len(rows), chats[:size])[0]
-        del chats[:size]
-        size = min(size * 2, largest) if time.monotonic() - started < 1 else max(size // 2, 1)
-    return rows[offset:]
+    def search() -> List[Any]:
+        rows: List[Any] = []
+        if indexed:
+            rows, ended_early = page(wanted)
+            if len(rows) == wanted or not ended_early:
+                return rows
+        cursor.execute(f"SELECT s.id {untitled} ORDER BY s.updated_at DESC, s.id DESC", params)
+        chats = [row["id"] for row in cursor.fetchall()][largest if indexed else 0:]
+        size = first
+        while chats and len(rows) < wanted:
+            if stop:
+                stop.check()
+            started = time.monotonic()
+            rows += page(wanted - len(rows), chats[:size])[0]
+            del chats[:size]
+            size = min(size * 2, largest) if time.monotonic() - started < 1 else max(size // 2, 1)
+        return rows
+
+    rows = search()
+    if not words[1:]:
+        return rows  # One word has to be whole in a piece, and the phrase finds it there.
+    # Nothing after the end of a full page can change it.
+    end = "AND ((s.updated_at, s.id) < (%(end_time)s, %(end_id)s)) IS NOT TRUE" if len(rows) == wanted else ""
+    cursor.execute(f"SELECT DISTINCT s.sdk_session_id AS id {untitled} AND s.sdk_session_id IS NOT NULL {end}",
+                   {**params, "end_time": rows[-1]["updated_at"], "end_id": rows[-1]["id"]} if end else params)
+    word = _search_literal_pattern(words[0][:session_recall.CHUNK_OVERLAP + 1])
+    prompts = _search_joined_prompts(cursor, pieces, word, [row["id"] for row in cursor.fetchall()])
+    if prompts:
+        for name, column in ("prompt_chats", "session_id"), ("prompt_keys", "node_id"), ("prompt_times", "ts"):
+            params[name] = [row[column] for row in prompts]
+        rows = search()
+    return rows
 
 
 def _search_page_unindexed(
@@ -3545,18 +3594,21 @@ def search_sessions_paginated(
             "ORDER BY s.updated_at DESC, s.id DESC LIMIT %(limit)s OFFSET %(offset)s",
             {**params, "limit": wanted, "offset": offset})
         rows = rows_to_list(cursor.fetchall())
+        total = offset + len(rows)
         if len(rows) < wanted:
-            skip = 0
-            if offset and not rows:
+            if offset and not rows:  # also right for a page past the last match
                 cursor.execute(f"SELECT COUNT(*) AS n {titled}", params)
-                skip = offset - cursor.fetchone()["n"]
-            more = _search_content_page(cursor, query, scope, params, wanted - len(rows), skip, stop)
-            if more is None:
+                total = cursor.fetchone()["n"]
+            found = _search_content_page(cursor, query, scope, params, offset + wanted - total, stop)
+            if found is None:
                 scope, params = _search_scope(lambda _name: ph(), *scope_args)
-                rows = _search_page_unindexed(cursor, query, literal, scope, list(params.values()), wanted, offset)
+                scan = (cursor, query, literal, scope, list(params.values()))
+                rows = _search_page_unindexed(*scan, wanted, offset)
+                total = offset + len(rows) if rows or not offset else len(_search_page_unindexed(*scan, offset, 0))
             else:
-                rows += more
-    return rows[:limit], offset + len(rows)
+                rows += found[max(offset - total, 0):]
+                total += len(found)
+    return rows[:limit], total
 
 
 # ============================================================================

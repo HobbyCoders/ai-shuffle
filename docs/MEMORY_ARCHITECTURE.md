@@ -855,6 +855,12 @@ Claude Code transcripts as well, and stops at a full page:
 - `_search_piece_patterns` states how a piece differs from the text a person sees: other
   separators between text blocks, no empty blocks, and the harness notes still in place.
   Markers and rows cut off at the cap are always candidates.
+- A prompt with a numeric `submitted_prompt` past its first text block is searched as its
+  blocks joined with nothing between them, which no pattern on the projection can follow.
+  For searches of several words, `_search_joined_prompts` reads the node table for such
+  prompts and gives them the older test: the first word in a piece.
+- An imported native message counts as soon as it is promoted itself, even while its pieces
+  still wait. The full scan misses it until the piece with the first word is promoted.
 - An unfinished projection, or a database whose `lower()` changes the length of a text
   (ICU), gets the full scan. `tests/db/test_chat_search_oracle_postgres.py` compares the
   two on random histories. Change the projection's text only together with that test.

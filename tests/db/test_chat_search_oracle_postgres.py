@@ -1,9 +1,9 @@
 """The owner's chat search against the full scan it replaced, on disposable PostgreSQL.
 
 ``search_sessions_paginated`` finds candidates in the search table and tests them
-chat by chat until the page is full. ``_search_page_unindexed`` reads every
-transcript: it is the search as it was before, and still the way when the search
-table cannot be used. Both must return the same page for any query.
+chat by chat until the page is full. ``chat_search_before`` is a frozen copy of the
+search as it was, which reads every transcript. Both must return the same page for
+any query, and the total must be the real one as soon as nothing follows.
 
 The random histories cut messages into pieces of some fifty characters and take most
 queries out of the texts themselves, so that matches cross the borders of pieces,
@@ -17,6 +17,7 @@ import pytest
 from psycopg2.extras import Json, execute_values
 
 from app.core.harness_reminders import HARNESS_REMINDER_OPENERS, search_visible_text
+from tests.db import chat_search_before
 from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401
 from tests.db.test_session_recall_postgres import PREFIX, _backfill_all, clean  # noqa: F401
 from tests.db.test_session_search_oracle_postgres import cut  # noqa: F401
@@ -71,10 +72,11 @@ class History:
         self.sessions.append((
             sid, rng.choice((None, "Untitled", "Untitled", _text(rng, 3))),
             rng.choice((sid + "-sdk", sid + "-sdk", PREFIX + "shared-sdk", None)),
-            START + timedelta(days=rng.randint(0, 6)),
+            START + timedelta(days=rng.randint(0, 6)) if rng.random() < 0.95 else None,
             rng.choice(("active", "active", "active", "active", None, "failed")),
             rng.random() < 0.1 or None, rng.random() < 0.1 or None,
-            rng.choice((None, None, PREFIX + "user")), rng.choice((None, None, "this-install", "other-install"))))
+            rng.choice((None, None, PREFIX + "user")), rng.choice((None, None, "this-install", "other-install")),
+            rng.choice((None, PREFIX + "one", PREFIX + "two")), rng.choice((None, PREFIX + "one", PREFIX + "two"))))
         sdk = self.sessions[-1][2] or sid + "-orphan"
         kinds = rng.choice(("m", "s", "n", "n", "mn", "msn"))
         for i in range(rng.randint(1, 5)):
@@ -106,8 +108,11 @@ class History:
         self.seen.append(" ".join(map(search_visible_text, texts)))
         message = {"role": role, "content": [{"kind": "text", "text": t} for t in texts]}
         if role == "user" and rng.random() < 0.3:
-            # The end of the typed prompt; the engine puts that whole into the first block.
-            message["submitted_prompt"] = rng.choice((rng.randint(0, len(texts[0])), _text(rng), 9_999))
+            # The end of the typed prompt in all blocks together: search joins these with nothing between.
+            joined = "".join(texts)
+            end = rng.choice((rng.randint(0, len(texts[0])), rng.randint(0, len(joined)), len(joined)))
+            message["submitted_prompt"] = rng.choice((end, end, end, _text(rng), 9_999))
+            self.seen.append(joined[:end])
         if rng.random() < 0.3:
             message["content"].insert(rng.randint(0, 1), {
                 "kind": "toolresultblock", "content": [{"kind": "text", "text": _text(rng)}]})
@@ -119,9 +124,13 @@ class History:
         with base.get_db() as conn:
             cur = conn.cursor()
             cur.execute("INSERT INTO api_users(id, name, api_key_hash) VALUES (%s, 'u', %s)", (PREFIX + "user",) * 2)
+            for name in (PREFIX + "one", PREFIX + "two"):
+                cur.execute("INSERT INTO projects(id, name, path) VALUES (%s, 'p', %s) ON CONFLICT DO NOTHING", (name,) * 2)
+                cur.execute("INSERT INTO agents(id, name, config) VALUES (%s, 'a', '{}') ON CONFLICT DO NOTHING", (name,))
+            sessions = [(*row, None, None)[:11] for row in self.sessions]
             for table, columns, rows in (
-                ("sessions", "id, title, sdk_session_id, updated_at, status, hidden, is_worker, api_user_id, instance_id",
-                 self.sessions),
+                ("sessions", "id, title, sdk_session_id, updated_at, status, hidden, is_worker, api_user_id, instance_id, "
+                             "project_id, profile_id", sessions),
                 ("session_messages", "session_id, role, content, created_at", self.messages),
                 ("session_store_entries", "project_key, session_id, subpath, entry, created_at", self.entries),
                 ("fluid_session_nodes", "session_id, node_id, ts, message", self.nodes),
@@ -145,35 +154,28 @@ class History:
         return rng.choice((text, text, text.upper(), text.lower(), text + rng.choice(WORDS)))
 
 
-def _full_scan(query, limit, offset, **filters):
-    from app.db import base, compat, sessions
-
-    query = query.strip()
-    if not query:
-        return []
-    scope, params = sessions._search_scope(
-        lambda _name: compat.ph(), filters.get("project_id"), filters.get("profile_id"),
-        filters.get("api_user_id"), filters.get("admin_only", False))
-    with base.get_db() as conn:
-        return sessions._search_page_unindexed(
-            base.get_cursor(conn), query, sessions._search_literal_pattern(query), scope, list(params.values()),
-            limit, offset)
+def _before(query, **filters):
+    """All chats the old search finds, in its order."""
+    rows, total = chat_search_before.search_sessions_paginated(query, limit=1_000, **filters)
+    assert len(rows) == total
+    return rows
 
 
-def _check(query, limit, offset, exact_quotes=(), want=None, **filters):
+def _check(query, limit, offset, exact_quotes=(), before=None, **filters):
     from app.db import sessions
 
-    if want is None:
-        want = _full_scan(query, limit + 1, offset, **filters)
+    before = _before(query, **filters) if before is None else before
+    want = before[offset:offset + limit]
     rows, total = sessions.search_sessions_paginated(query, limit=limit, offset=offset, **filters)
     said = (query, limit, offset, filters)
-    assert [(r["id"], r["match_type"]) for r in rows] == [(r["id"], r["match_type"]) for r in want[:limit]], said
-    assert total == (offset + len(want) if query.strip() else 0), said
+    assert [(r["id"], r["match_type"]) for r in rows] == [(r["id"], r["match_type"]) for r in want], said
+    # The real total, or one more than this page when others follow.
+    assert total == min(len(before), offset + limit + 1), said
     for row, old in zip(rows, want):
         # A chat with matches at one time, or of two sources, had no defined quote.
         if row["match_type"] == "title" or row["id"] in exact_quotes:
             assert (row["match_snippet"], row["match_time"]) == (old["match_snippet"], old["match_time"]), said
-    return len(want)
+    return len(before[offset:offset + limit + 1])
 
 
 @pytest.fixture(autouse=True)
@@ -226,10 +228,8 @@ def test_every_page_is_the_page_of_the_full_scan(small, monkeypatch, seed):
             _disturb(rng, conn.cursor())
     monkeypatch.setattr("app.core.config.settings.instance_id", "this-install", raising=False)
     monkeypatch.setattr(sessions, "_share_sessions_across_installs", lambda: seed % 3 > 0)
-    unindexed = sessions._search_page_unindexed
     monkeypatch.setattr(sessions, "_search_page_unindexed",
                         lambda *args: pytest.fail("the search table was not used"))
-    monkeypatch.setitem(globals(), "_full_scan", _scan_with(unindexed))
     quotable = _one_quote(history)
     found = 0
     for _ in range(60):
@@ -237,22 +237,11 @@ def test_every_page_is_the_page_of_the_full_scan(small, monkeypatch, seed):
         monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", rng.choice((0, 0, 0, 2, 150)))
         monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", rng.choice(((1, 1), (1, 2), (2, 2), (50, 400))))
         filters = rng.choice(({}, {}, {"admin_only": True}, {"api_user_id": PREFIX + "user"}))
+        for name in ("project_id", "profile_id"):
+            if rng.random() < 0.3:
+                filters = {**filters, name: PREFIX + rng.choice(("one", "two"))}
         found += _check(history.query(), rng.choice((1, 2, 5, 20)), rng.choice((0, 0, 1, 3, 10)), quotable, **filters)
     assert found
-
-
-def _scan_with(unindexed):
-    """``_full_scan`` while the product's own name for it is out of use."""
-    def scan(query, limit, offset, **filters):
-        from app.db import sessions
-
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(sessions, "_search_page_unindexed", unindexed)
-            return _FULL_SCAN(query, limit, offset, **filters)
-    return scan
-
-
-_FULL_SCAN = _full_scan
 
 
 def _one_quote(history):
@@ -322,6 +311,52 @@ def test_each_border_a_match_can_cross(small, monkeypatch, case, state):
             monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", near)
             found = _check(query, 20, 0)
             assert (found == 0) == (case.startswith("no ") or case.endswith(("and other", "not fold"))), found
+
+
+# The text blocks of a prompt, where the typed text ends in them, and whether "zebra crossing" is found.
+PROMPTS = {
+    "in one block": (["zebra crossing", NOTE], 14, True),
+    "in one block, cut before the end": (["zebra crossing", NOTE], 13, False),
+    "a space, then the border": (["zebra ", "crossing", NOTE], 14, True),
+    "the border, then a space": (["zebra", " crossing", NOTE], 14, True),
+    "within the second word": (["zebra cro", "ssing", NOTE], 14, True),
+    "one letter in the second block": (["zebra crossin", "g", NOTE], 14, True),
+    "two borders": (["zebra", " cros", "sing", NOTE], 14, True),
+    "within the first word, as before": (["zeb", "ra crossing", NOTE], 14, False),
+    "an empty block first": (["", "zebra crossing", NOTE], 14, True),
+    "a block without text first": ([None, "zebra ", "crossing", NOTE], 14, True),
+    "a border before the words": (["look, ", "a zebra crossing", NOTE], 22, True),
+    "ends in the second block": (["zebra ", "crossing ahead", NOTE], 14, True),
+    "ends in the second block, too early": (["zebra ", "crossing ahead", NOTE], 10, False),
+    "no typed text ends here": (["zebra ", "crossing"], 99, False),
+}
+
+
+@pytest.mark.parametrize("case", PROMPTS)
+def test_prompts_joined_from_blocks(small, monkeypatch, case):
+    """Up to the recorded end of a prompt, its blocks are joined with nothing between them."""
+    from app.db import sessions
+
+    texts, end, found = PROMPTS[case]
+    history = History.__new__(History)
+    history.sessions, history.messages, history.entries, history.nodes = [], [], [], []
+    # Newest first: a plain match, the prompt, two plain matches, the prompt again.
+    for i, joined in enumerate((False, True, False, False, True)):
+        sid = f"{PREFIX}prompt{i}"
+        history.sessions.append((sid, None, sid, START - timedelta(days=i), "active", None, None, None, None))
+        history.nodes.append((sid, "n", 1.0, Json(
+            {"role": "user", "content": [{"kind": "text", "text": t} for t in texts], "submitted_prompt": end}
+            if joined else {"role": "assistant", "content": [{"kind": "text", "text": "a zebra crossing"}]})))
+    history.store()
+    for listed, near, batches in ((20_000, 0, (50, 400)), (1, 0, (1, 2)), (20_000, 150, (50, 400))):
+        monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", listed)
+        monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", near)
+        monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", batches)
+        for limit in (1, 2, 20):
+            for offset in (0, 1, 4, 7):
+                before = _before("zebra crossing")
+                _check("zebra crossing", limit, offset, {row["id"] for row in before}, before)
+        assert len(before) == (5 if found else 3)
 
 
 @pytest.mark.parametrize("query", ["zebra", "ebra", "eb"])
@@ -409,7 +444,7 @@ def test_chats_that_change_between_two_batches(between_batches, query):
     from app.db import base
 
     _row_of_chats(range(9))
-    want = [row["id"] for row in _full_scan(query, 20, 0)]
+    want = [row["id"] for row in _before(query)]
     changes = {
         1: ("UPDATE sessions SET updated_at = now() WHERE id = %s", "row00"),  # from the end to the front
         2: ("UPDATE sessions SET updated_at = '2020-01-01' WHERE id = %s", "row07"),  # and the other way
@@ -487,11 +522,12 @@ def test_a_slow_batch_is_followed_by_a_smaller_one(monkeypatch):
 
 
 def test_messages_imported_but_not_indexed_yet(small, monkeypatch):
-    """Messages of a hand-off wait outside the word indexes: the full scan leaves them out.
+    """Messages of a hand-off wait outside the word indexes: search leaves them out.
 
-    Their pieces are promoted on their own, a few rows at a time. The new search
-    finds a message whichever of its pieces still wait; the full scan needs those
-    with the first word, so it is asked while all are there.
+    Their pieces are promoted on their own, a few rows at a time. The old search
+    missed a native message until the piece with the first word was promoted. This
+    one finds it as soon as the message itself is: what the old one finds then, and
+    besides only such chats, and what the old one finds once no piece waits.
     """
     from app.db import base, history_indexing, sessions
     from tests.db.test_history_indexing_postgres import finish_migration, hold_autovacuum
@@ -519,14 +555,25 @@ def test_messages_imported_but_not_indexed_yet(small, monkeypatch):
         with base.get_db() as conn:
             _wait(conn.cursor(), [table for table in history_indexing.TABLES if table != "session_recall_text"])
         asked = [(history.query(), rng.choice((2, 20)), rng.choice((0, 2))) for _ in range(120)]
-        found = [_full_scan(query, limit + 1, offset) for query, limit, offset in asked]
+        promoted = [_before(query) for query, *_ in asked]
         with base.get_db() as conn:
-            _wait(conn.cursor(), ["session_recall_text"])
-        for page, want in zip(asked, found):
+            cur = conn.cursor()
+            _wait(cur, ["session_recall_text"])
+            cur.execute(f"SELECT s.id FROM sessions s JOIN session_recall_text r ON r.session_id = s.sdk_session_id "
+                        f"WHERE r.source = 'n' AND r.{history_indexing.COLUMN} = 1")
+            waiting = {row["id"] for row in cur.fetchall()}
+        missed = 0
+        for page, all_there in zip(asked, promoted):
             monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", rng.choice((1, 10, 20_000)))
             monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", rng.choice((0, 150)))
             monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", rng.choice(((1, 2), (50, 400))))
-            _check(*page, want=want)
+            _check(*page, before=all_there)
+            before = [row["id"] for row in _before(page[0])]
+            now = [row["id"] for row in sessions.search_sessions_paginated(page[0], limit=1_000)[0]]
+            more = set(now) - set(before)
+            assert more <= waiting and [sid for sid in now if sid not in more] == before, page
+            missed += len(more)
+        assert missed
         # An older build promoted a message before its pieces: the pieces still count.
         with base.get_db() as conn:
             cur = conn.cursor()
@@ -560,7 +607,7 @@ def test_an_unfinished_search_table_is_not_used(monkeypatch, missing):
     used, unindexed = [], sessions._search_page_unindexed
     monkeypatch.setattr(sessions, "_search_page_unindexed", lambda *args: used.append(args) or unindexed(*args))
     try:
-        assert sum(_check(history.query(), 20, 0) for _ in range(20))
+        assert sum(_check(history.query(), limit, offset) for limit in (2, 20) for offset in (0, 1, 30) for _ in range(5))
         assert used
     finally:
         with base.get_db() as conn:
