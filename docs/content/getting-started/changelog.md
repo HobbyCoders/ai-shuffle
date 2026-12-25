@@ -14,6 +14,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 - A message you send while an agent works is read as soon as the running step finishes, before the agent starts anything else.
 - **Send now** on a waiting message replaces **Interrupt**. It stops the current step and the agent carries on with your message in the same turn. Background work keeps running.
+- While an agent thinks or works, the chat shows a small pill with an animated dot grid in your theme's colours. Thinking pulses outwards; working draws sparks inwards.
 
 ### Agents and providers
 

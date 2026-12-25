@@ -2820,7 +2820,7 @@
 	// indicator back" — the dots were never missing, just off-screen.
 	//
 	// When the indicator is showing and we're still stuck to the bottom, pin across
-	// two frames (the StreamingIndicator's dots can lay out a frame late) so its
+	// two frames (the activity pill can lay out a frame late) so its
 	// full height is revealed. Gated on shouldAutoScroll so a user who scrolled up
 	// to read is not yanked back down.
 	$effect(() => {
@@ -3225,14 +3225,10 @@
 			     - with neither, in the trailing breathing room, out of flow. -->
 			{#snippet workingLine()}
 				{#if showGapIndicator || openRow?.start_queued}
-					<!-- Above the tasks list its rule is the one line; alone, the line
-					     carries its own. -->
 					<TurnActivity
 						startedAt={liveTurnStartedAt}
 						queued={!!openRow?.start_queued}
-						thinking={$activeSession.liveThinking?.sessionId === $activeSession.sessionId ? $activeSession.liveThinking : null}
-						ruled={!tasksListShown}
-					/>
+						thinking={$activeSession.liveThinking?.sessionId === $activeSession.sessionId ? $activeSession.liveThinking : null}					/>
 				{/if}
 			{/snippet}
 			{#snippet turnStatus()}
@@ -3240,9 +3236,7 @@
 					<TurnActivity
 						startedAt={liveTurnStartedAt}
 						compaction={$activeSession.liveCompaction ?? null}
-						working={showGapIndicator}
-						ruled={!tasksListShown}
-					/>
+						working={showGapIndicator}					/>
 				{:else}
 					{@render workingLine()}
 				{/if}
@@ -3254,9 +3248,7 @@
 				<TurnActivity
 					startedAt={liveTurnStartedAt}
 					compaction={$activeSession.liveCompaction ?? null}
-					working={showGapIndicator}
-					ruled={!tasksListShown}
-				/>
+					working={showGapIndicator}				/>
 			{/if}
 
 			<!-- In-flight background work pinned to the history tail: agents (swarms

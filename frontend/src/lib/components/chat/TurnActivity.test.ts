@@ -19,7 +19,20 @@ function compaction(over: Partial<LiveCompaction> = {}): LiveCompaction {
 	};
 }
 
+const pattern = () => screen.getByRole('status').querySelector('[data-pattern]')?.getAttribute('data-pattern') ?? null;
+
 describe('TurnActivity', () => {
+	it('gives each state its own dots, and a failure none', async () => {
+		const view = render(TurnActivity, { props: {} });
+		expect(pattern()).toBe('converge');
+		await view.rerender({ thinking: { tokens: 10, at: Date.now() } });
+		expect(pattern()).toBe('pulse');
+		await view.rerender({ queued: true });
+		expect(pattern()).toBe('idle');
+		await view.rerender({ compaction: compaction({ phase: 'failed' }) });
+		expect(pattern()).toBeNull();
+	});
+
 	it('says a held turn is queued, with no working timer (#583)', () => {
 		render(TurnActivity, { props: { startedAt: new Date(Date.now() - 8000).toISOString(), queued: true } });
 		const status = screen.getByRole('status');
