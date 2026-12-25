@@ -18,7 +18,7 @@ import { escapeHtml } from './escape-html';
 import { renderInlineCode } from './inline-code';
 import { registerTable } from './table-export';
 import { commandBlock, registerCommandBlock } from '$lib/terminal/commands';
-import { collapseRawBase64, embedKind, mediaHtml } from './media';
+import { collapseRawBase64, embedKind, mediaHtml, PLACEHOLDER, PLACEHOLDER_OPEN } from './media';
 
 /** Parsed fence info string: ```ts title="src/a.ts" / ```ts:src/a.ts / ```ts src/a.ts */
 export interface FenceMeta {
@@ -248,7 +248,9 @@ const chatMarked = new Marked({
  * block other than a lone void tag ends splitting: the rest of the reply
  * renders whole, and the block before it goes in the tail too, so the
  * sanitizer never parses a fragment that starts with raw HTML (it moves a
- * leading `<title>`, `<template>` or `<noscript>` out of the body).
+ * leading `<title>`, `<template>` or `<noscript>` out of the body). The one
+ * exception is the app's own placeholder for a raw base64 blob: pass text
+ * that `collapseRawBase64` has been through, as the renderer will see it.
  */
 // `media` must match the renderer: player labels escape HTML; normal links do not.
 export function streamingSplit(text: string, media = false): number {
@@ -332,6 +334,11 @@ function followTags(token: Token, state: SplitState, media: boolean, rendered = 
 		if ('inRawBlock' in token) state.inRawBlock = token.inRawBlock;
 		if (!rendered) return true;
 		const open = state.open;
+		if (token.block && token.raw.includes(PLACEHOLDER) && !token.raw.replaceAll(PLACEHOLDER, '').includes('<')) return true;
+		if (!token.block && token.raw === PLACEHOLDER_OPEN) {
+			open.push('div');
+			return true;
+		}
 		const tag = TAG_RE.exec(token.raw.trim());
 		if (!tag) return false;
 		const name = tag[2].toLowerCase();

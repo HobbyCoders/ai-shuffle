@@ -18,7 +18,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); finishedMessageCache.clear(); vi.restoreAllMocks(); });
 
-const show = (props: { content: string; streaming: boolean }) => render(AssistantMessage, props);
+const show = (props: { content: string; streaming: boolean; gallerySources?: ReadonlySet<string> }) => render(AssistantMessage, props);
 type View = ReturnType<typeof show>;
 const prose = (view: View) => view.container.querySelector('.abody') as HTMLElement;
 /** The markup without Svelte's own marker comments. A placed page loads on its own: only its place counts. */
@@ -91,6 +91,9 @@ const documents: [string, string][] = [
 	['a page placed in the reply', 'Zero.\n\nOpen [it](/api/files/by-path?path=%2Fw%2Fr.html) now.\n\nAfter it.\n\nend'],
 	['CRLF line endings', 'One.\r\n\r\n- a\r\n- b\r\n\r\nTwo.\r\n'],
 	['a base64 blob split by a blank line', `One.\n\n"image_base64":\n\n"${'A'.repeat(120)}"\n\nend`],
+	['a base64 blob that is the last block', `One.\n\n"image_base64":\n\n"${'A'.repeat(120)}"`],
+	['a base64 blob in dumped JSON, twice', `Zero.\n\nOne.\n\n{\n  "image_base64": "${'A'.repeat(120)}",\n  "mime": "image/png"\n}\n\nTwo.\n\n- x "image_base64":"${'B'.repeat(110)}" y\n\nThree.\n\nend`],
+	['base64 that is code or only a mention', `The \`image_base64\` field.\n\n\`\`\`json\n{"image_base64": "${'A'.repeat(120)}"}\n\`\`\`\n\n"image_base64": "short"\n\nend`],
 	['trailing blank lines', 'One.\n\n- a\n- b \n\n\n'],
 	['entities, breaks and emoji', 'a &amp; b &lt;i&gt;<br>c\n\n<br>\n\n\u00a0\u{1F600} é\n\nend']
 ];
@@ -118,7 +121,7 @@ describe('a streamed reply', () => {
 		}
 	}, 60_000);
 
-	it.each(documents.filter(([name]) => !name.startsWith('a base64')))('shows only sanitised markup, and the text so far, on the way: %s', async (_name, content) => {
+	it.each(documents)('shows only sanitised markup, and the text so far, on the way: %s', async (_name, content) => {
 		await stream(content, 9, (view, text) => {
 			expect(prose(view).querySelector(FORBIDDEN), text).toBeNull();
 			expect(shape(prose(view)), text).toBe(shownInFull(text));
@@ -126,7 +129,8 @@ describe('a streamed reply', () => {
 	}, 60_000);
 
 	it('renders each settled block once and keeps its elements through the end', async () => {
-		const content = Array.from({ length: 30 }, (_, i) => `Paragraph ${i} with some words in it.\n\n- item a\n- item b\n\n`).join('');
+		// A mention of the field a raw image comes in must not cost the kept blocks.
+		const content = Array.from({ length: 30 }, (_, i) => `Paragraph ${i} with some \`image_base64\` in it.\n\n- item a\n- item b\n\n`).join('');
 		const parse = vi.spyOn(markdown, 'renderChatMarkdown');
 		let first: Element | null = null;
 		const view = await stream(content, 11, (current) => {
@@ -166,6 +170,73 @@ describe('a streamed reply', () => {
 		expect(markup(view)).toBe(opened(content));
 		expect([...prose(view).querySelectorAll('.codeblock code')].every((code) => code.querySelector('span'))).toBe(true);
 	}, 30_000);
+
+	// Each test takes a language no other uses: a grammar loads once per file.
+	const loaded = async (lang: string) => {
+		await vi.waitFor(() => expect(isHighlightReady(lang)).toBe(true), { timeout: 20_000 });
+		await tick();
+	};
+
+	it('replaces only the code block when its grammar loads after the end', async () => {
+		const content = '# Title\n\n[Voice](/api/generated-audio/v.mp3)\n\nSome words.\n\n```sql\nselect 1;\n```';
+		const view = await stream(content, 7);
+		const kept = [...prose(view).querySelectorAll('h1, audio, p')];
+		expect(kept).toHaveLength(3);
+		expect(prose(view).querySelector('.codeblock code span')).toBeNull();
+		await loaded('sql');
+		expect(prose(view).querySelector('.codeblock code span')).not.toBeNull();
+		expect([...prose(view).querySelectorAll('h1, audio, p')]).toEqual(kept);
+		kept.forEach((el) => expect(el.isConnected).toBe(true));
+		// The kept copy for reopening has the colours too, without another parse.
+		const html = markup(view);
+		const parse = vi.spyOn(markdown, 'renderChatMarkdown');
+		view.unmount();
+		expect(markup(show({ content, streaming: false }))).toBe(html);
+		expect(parse).not.toHaveBeenCalled();
+	}, 30_000);
+
+	it.each([
+		['go', true, '1. Run:\n\n    ```go\n    x := 1\n    ```\n'],
+		['css', true, '> - quoted\n>\n>   ```css\n>   a { color: red }\n>   ```'],
+		['yaml', false, 'Words.\n\n- ```yaml\n  a: 1\n  ```']
+	])('highlights code whose only %s fence is nested, with no further text (streamed: %s)', async (lang, streamed, content) => {
+		const view = streamed ? await stream(content, 6) : show({ content, streaming: false });
+		expect(prose(view).querySelector('.codeblock')).not.toBeNull();
+		expect(prose(view).querySelector('.codeblock code span')).toBeNull();
+		await loaded(lang);
+		expect(prose(view).querySelector('.codeblock code span')).not.toBeNull();
+		const html = markup(view);
+		view.unmount();
+		expect(markup(show({ content, streaming: false }))).toBe(html);
+	}, 30_000);
+
+	it.each([9, 60, 1000])('replaces only the block whose picture the gallery takes when the reply ends (chunks of %s)', async (size) => {
+		const image = '/api/generated-images/a.png';
+		const content = `# Title\n\n[Voice](/api/generated-audio/v.mp3)\n\n![Pic](${image})\n\nSome words.\n\nLast words.`;
+		const gallerySources = new Set([image]);
+		const opened = show({ content, streaming: false, gallerySources });
+		const expected = markup(opened);
+		opened.unmount();
+		const view = show({ content: content.slice(0, size), streaming: true });
+		for (let n = size; n < content.length; n += size) await view.rerender({ content: content.slice(0, n + size), streaming: true });
+		expect(prose(view).querySelector('img')).not.toBeNull();
+		const kept = [...prose(view).querySelectorAll('h1, audio')];
+		expect(kept).toHaveLength(2);
+		await view.rerender({ content, streaming: false, gallerySources });
+		expect([...prose(view).querySelectorAll('h1, audio')]).toEqual(kept);
+		kept.forEach((el) => expect(el.isConnected).toBe(true));
+		expect(markup(view)).toBe(expected);
+	});
+
+	it('keeps the other blocks when a page is placed in the reply at its end', async () => {
+		const content = '# Title\n\n[Voice](/api/generated-audio/v.mp3)\n\nOpen [it](/api/files/by-path?path=%2Fw%2Fr.html).\n\nLast words.';
+		const view = show({ content: content.slice(0, -3), streaming: true });
+		const kept = [...prose(view).querySelectorAll('h1, audio')];
+		expect(kept).toHaveLength(2);
+		await view.rerender({ content, streaming: false });
+		expect(prose(view).querySelector('.html-artifact')).not.toBeNull();
+		kept.forEach((el) => expect(el.isConnected).toBe(true));
+	});
 
 	it('drops the buttons of a settled reply that streams again', async () => {
 		const content = 'One.\n\n| A |\n| - |\n| 1 |\n\nTwo.\n\n';
