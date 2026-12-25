@@ -36,6 +36,23 @@ describe('worker presence store', () => {
 		await expect(refreshWorkerPresence()).rejects.toThrow('down');
 		expect(get(workerInstalls)?.[0].id).toBe('unraid');
 	});
+
+	it('lets a caller with a deadline join a read, leave it when stuck, and keep the newer answer', async () => {
+		let late!: (value: unknown) => void;
+		listInstallsMock.mockReturnValueOnce(new Promise((done) => { late = done; }));
+		const first = refreshWorkerPresence();
+		const deadline = new AbortController();
+		const joined = refreshWorkerPresence({ signal: deadline.signal });
+		expect(listInstallsMock).toHaveBeenCalledTimes(1);
+		deadline.abort();
+		await expect(joined).rejects.toThrow();
+		// Not joined to the stuck read any more: a new one goes out and answers.
+		await refreshWorkerPresence();
+		expect(listInstallsMock).toHaveBeenCalledTimes(2);
+		late({ installs: [install({ id: 'outdated' })] });
+		await first;
+		expect(get(workerInstalls)?.[0].id).toBe('unraid');
+	});
 });
 
 describe('presenceOf', () => {
