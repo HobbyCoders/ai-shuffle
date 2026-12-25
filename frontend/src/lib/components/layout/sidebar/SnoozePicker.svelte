@@ -168,7 +168,7 @@
 	label { font-size: 12px; color: var(--muted-foreground); }
 	/* The native date-time field needs the full width, so Snooze sits under it. */
 	.row { display: flex; flex-direction: column; gap: 6px; }
-	input {
+	.custom input {
 		width: 100%;
 		min-width: 0;
 		box-sizing: border-box;
@@ -182,8 +182,8 @@
 		font-size: 12.5px;
 		color-scheme: light dark;
 	}
-	input:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
-	input[aria-invalid='true'] { border-color: var(--destructive); }
+	.custom input:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
+	.custom input[aria-invalid='true'] { border-color: var(--destructive); }
 	.go {
 		align-self: flex-end;
 		height: 30px;

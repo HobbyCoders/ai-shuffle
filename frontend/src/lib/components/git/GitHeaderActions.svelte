@@ -20,7 +20,7 @@
 	 * progress share the same surface, with Back returning to the overview.
 	 *
 	 * In a narrow web window the panel becomes a bottom sheet behind a scrim; the
-	 * phone app shows the same contents in its shared PhoneSheet. A real Git load failure keeps a
+	 * phone app shows the next step and a More menu in its shared PhoneSheet. A real Git load failure keeps a
 	 * direct "Git unavailable" retry. Confirmed non-repositories render nothing.
 	 */
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
@@ -40,6 +40,7 @@
 	import { computeCompactBadge, computeHeaderSummary, computePipeline, computeUncommittedChanges, computeUnreadableCheckoutSummary } from '$lib/stores/derived/git-header-summary';
 	import { gitWritesBlocked, shouldShowGitPanelTrigger } from '$lib/components/layout/git-header-visibility';
 	import GitActionOptionsDropdown, { editorTitles } from './GitActionOptionsDropdown.svelte';
+	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
 	import { computeShipItSteps, pendingPrNotice } from '$lib/stores/derived/git-action-options';
@@ -572,6 +573,21 @@
 		openHeaderDropdown.update((cur) => (isPanelId(cur) ? null : cur));
 	});
 
+	// ── The phone's overview ────────────────────────────────────────────────
+	type PhoneStep = 'pull' | 'commit' | 'push' | 'create-pr' | 'pr';
+	/** What can be done now, the next step first. */
+	const phoneSteps = $derived<PhoneStep[]>([
+		...(needsPull ? ['pull' as const] : []),
+		...(primaryAction === 'commit' ? ['commit' as const] : []),
+		...(canPush ? ['push' as const] : []),
+		...(primaryAction === 'create-pr' ? ['create-pr' as const] : []),
+		...(namedPr ? ['pr' as const] : [])
+	]);
+	const phoneErrors = $derived((sessionId && autoMerge.error[sessionId]) || prWatches.error[watchBusyKey] || '');
+	const hasPhoneMore = $derived(!githubAvailable || !!shownPr || phoneSteps.length > 2 || (!actionsBusy && (showShipIt || phoneSteps.some((step) => step !== 'pr'))));
+	let phoneMoreOpen = $state(false);
+	$effect(() => { if (!panelOpen) phoneMoreOpen = false; });
+
 	const fileLabel = (n: number) => `${n} file${n === 1 ? '' : 's'}`;
 	const commitLabel = (n: number) => `${n} commit${n === 1 ? '' : 's'}`;
 	const MAX_FILES = 6;
@@ -846,6 +862,66 @@
 	{/if}
 {/snippet}
 
+<!-- The phone app's overview (ui/PhoneMenu.svelte): the one next step, large,
+     then the changes. More has each action's options and the pull request's
+     switches. A step that cannot run now is left out; why everything waits is
+     said once. -->
+{#snippet phoneStep(step: PhoneStep, look: string)}
+	{#if step === 'pull'}
+		<button type="button" class={look} aria-label={isDiverged ? 'Sync' : 'Pull'} disabled={primaryDisabled} onclick={() => fire(onClickPull)}>{isDiverged ? 'Sync' : 'Pull'} {commitLabel(commitsBehindUpstream)}</button>
+	{:else if step === 'commit'}
+		<button type="button" class={look} aria-label="Commit" disabled={primaryDisabled} onclick={() => quickCommitNeedsChoice ? toggleActionDropdown('git-commit') : fire(onClickCommit)}>Commit {fileLabel(filesChanged)}</button>
+	{:else if step === 'push'}
+		<button type="button" class={look} aria-label="Push" disabled={primaryDisabled} onclick={() => fire(onClickPush)}>Push {commitLabel(commitsAheadUpstream)}</button>
+	{:else if step === 'create-pr'}
+		<button type="button" class={look} aria-label="Create PR" disabled={primaryDisabled} onclick={() => fire(onClickCreatePR)}>Open {isGitlab ? 'merge' : 'pull'} request</button>
+	{:else if namedPr}
+		<a class={look} href={namedPr.url} target="_blank" rel="noopener noreferrer" title={namedPr.title}
+			aria-label="Open {isGitlab ? 'MR !' : 'PR #'}{namedPr.number} on {forgeName}{lastKnownPr ? ' (last known)' : ''}">See {isGitlab ? 'merge request !' : 'pull request #'}{namedPr.number}</a>
+	{/if}
+{/snippet}
+{#snippet phoneOptions(id: GitActionDropdownId, label: string, name: string)}
+	<button type="button" class="phone-sheet-row" data-editor={id} aria-label={name} onclick={() => toggleActionDropdown(id)}>{label}</button>
+{/snippet}
+{#snippet phoneOverview()}
+	<GitProgressPopover />
+	<PhoneMenu label="Git" bind:moreOpen={phoneMoreOpen} more={hasPhoneMore ? phoneMore : undefined}>
+		{#snippet lead()}
+			{#if phoneSteps.length}{@render phoneStep(phoneSteps[0], 'phone-menu-lead')}{:else}<p class="phone-menu-lead">{snapshotPending ? 'Checking' : 'Up to date'}</p>{/if}
+			{#if lockReason || prIsLastKnown || phoneErrors}
+				<p class="phone-menu-note">{lockReason ?? (phoneErrors || `${forgeName} cannot be reached. This is how it was last time.`)}</p>
+			{/if}
+		{/snippet}
+		{#if hasChanges && onOpenDiffReview}
+			<button type="button" class="phone-sheet-row" onclick={() => leaveForReview(onOpenDiffReview)}>See changes<span class="value">{additions || deletions ? `+${additions} −${deletions}` : fileLabel(filesChanged)}</span></button>
+		{/if}
+		{#if showShipIt && !mergeBlocked && !primaryDisabled}
+			<button type="button" class="phone-sheet-row" title={shipItSummary} onclick={() => fire(onClickShipIt)}>Ship It</button>
+		{/if}
+		{#if phoneSteps.length > 1}{@render phoneStep(phoneSteps[1], 'phone-sheet-row')}{/if}
+	</PhoneMenu>
+{/snippet}
+{#snippet phoneMore()}
+	{#each phoneSteps.slice(2) as step (step)}{@render phoneStep(step, 'phone-sheet-row')}{/each}
+	{#if shownPr && sessionId && !isGitlab}
+		<button type="button" class="phone-sheet-row" role="switch" aria-checked={mergeWhenGreen} disabled={!!autoMerge.busy[sessionId]} onclick={() => sessionId && autoMerge.toggle(sessionId)}
+			title="Merge this PR automatically once every CI check passes and no session is working in its branch"><span class="grow">Merge when green</span><span class="ctl-switch" aria-hidden="true"></span></button>
+	{/if}
+	{#if shownPr && watchRepo}
+		<button type="button" class="phone-sheet-row" role="switch" aria-checked={!!prWatch} disabled={!!prWatches.busy[watchBusyKey]}
+			onclick={() => watchRepo && shownPr && prWatches.toggle({ repo: watchRepo, number: shownPr.number, url: shownPr.url, title: shownPr.title, sessionId })}
+			title="Check this PR for failed CI, reviews and conflicts, and wake this chat when it needs attention. Limits are in Settings > Usage > PR watch."><span class="grow">Watch it for me</span><span class="ctl-switch" aria-hidden="true"></span></button>
+	{/if}
+	{#if !actionsBusy}
+		{#if phoneSteps.includes('pull')}{@render phoneOptions('git-pull', 'Pull with options', 'Pull options')}{/if}
+		{#if phoneSteps.includes('commit')}{@render phoneOptions('git-commit', 'Commit with options', 'Commit options')}{/if}
+		{#if phoneSteps.includes('push')}{@render phoneOptions('git-push', 'Push with options', 'Push options')}{/if}
+		{#if phoneSteps.includes('create-pr')}{@render phoneOptions('git-pr', 'Pull request with options', 'Pull request options')}{/if}
+		{#if showShipIt}{@render phoneOptions('git-shipit', 'Ship It with options', 'Ship It options')}{/if}
+	{/if}
+	{#if !githubAvailable}<p class="phone-menu-note">Pull requests need GitHub or GitLab.</p>{/if}
+{/snippet}
+
 {#if !repositoryAbsent}
 <div class="git-actions" class:sheet-layout={sheetLayout}>
 	{#if refusal}
@@ -938,18 +1014,11 @@
 	</button>
 
 	{#if phone}
-		<PhoneSheet open={panelOpen} title={activeEditor ? editorTitles[activeEditor] : 'Git'}
-			subtitle={[projectName, currentBranch ?? 'no branch'].filter(Boolean).join(' / ')} marker="git-panel"
+		<PhoneSheet open={panelOpen} title={activeEditor ? editorTitles[activeEditor] : (currentBranch ?? 'Git')} label={activeEditor ? editorTitles[activeEditor] : 'Git'}
+			subtitle={activeEditor ? undefined : (projectName ?? undefined)} marker="git-panel" initialFocus=".phone-menu-lead"
 			onBack={activeEditor ? () => void leaveEditor(`git-${activeEditor}` as GitActionDropdownId) : undefined} onClose={closePanel}>
 			<div class="git-sheet sheet-layout" bind:this={panelRef}>
-				{#if !activeEditor}
-					<div class="gp-state">
-						{@render statusLine()}
-						<!-- A touch screen has no tooltip to say why the steps below wait. -->
-						{#if lockReason}<p>{lockReason}</p>{/if}
-					</div>
-				{/if}
-				{@render panelBody()}
+				{#if activeEditor || !isGitRepo}{@render panelBody()}{:else}{@render phoneOverview()}{/if}
 			</div>
 		</PhoneSheet>
 	{:else if panelOpen}

@@ -18,7 +18,8 @@
 	 * tools), which the hidden native bar no longer reaches (#951).
 	 */
 	import { onMount, untrack } from 'svelte';
-	import { Check, Info, LoaderCircle, Settings, Smartphone } from 'lucide-svelte';
+	import { Check, LoaderCircle } from 'lucide-svelte';
+	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
 	import type { Install } from '$lib/api/installs';
 	import { refreshWorkerPresence } from '$lib/stores/worker-presence';
@@ -142,8 +143,10 @@
 		if (open) untrack(() => void load());
 	});
 
+	let moreOpen = $state(false);
 	function closeSheet() {
 		open = false;
+		moreOpen = false;
 	}
 
 	function connect(worker: ConnectionWorker) {
@@ -204,7 +207,6 @@
 {/if}
 
 <PhoneSheet {open} title="Connected to" marker="connectedWorkerSheet" initialFocus="[aria-checked='true']" onClose={closeSheet}>
-	<p class="sub">The worker this phone connects through. Pick one to switch now.</p>
 	{#if !loaded}
 		<p class="empty" role="status"><LoaderCircle size={16} class="conn-spin" aria-hidden="true" />Loading workers</p>
 	{:else}
@@ -221,8 +223,9 @@
 						<span class="dot" class:off={loadError || !browserOnline || !worker.online} aria-hidden="true"></span>
 						<span class="grow">
 							<span class="wk-name">{worker.name}</span>
-							<small>{loadError || !browserOnline ? 'Status unavailable' : worker.online ? 'Online' : 'Offline'} · {worker.running} running chat{worker.running === 1 ? '' : 's'}</small>
+							<span class="sr-only">{loadError || !browserOnline ? 'Status unavailable' : worker.online ? 'Online' : 'Offline'}, {worker.running} running chat{worker.running === 1 ? '' : 's'}</span>
 						</span>
+						{#if loadError || !browserOnline || !worker.online || worker.running}<span class="value" aria-hidden="true">{loadError || !browserOnline ? 'Unknown' : !worker.online ? 'Offline' : `${worker.running} running`}</span>{/if}
 						<span class="ck">{#if connecting === worker.id}<LoaderCircle size={18} class="conn-spin" aria-hidden="true" />{:else if worker.current}<Check size={18} aria-hidden="true" />{/if}</span>
 					</button>
 				{/each}
@@ -231,21 +234,16 @@
 			<p class="empty">No workers found. Add a worker in Settings > Devices.</p>
 		{/if}
 	{/if}
-	<div class="phone-sheet-group more">
-		<button type="button" class="phone-sheet-row" aria-label={nativeManagement ? 'Open app Workers' : 'Manage workers'} disabled={!!connecting} onclick={manageWorkers}>
-			<Settings size={18} strokeWidth={1.8} aria-hidden="true" />
-			<span class="grow">{nativeManagement ? 'Open app Workers' : 'Manage workers'}
-				{#if !nativeManagement}<small>Settings > Devices</small>{/if}</span>
-		</button>
-		{#if appSettingsRoute}
-			<button type="button" class="phone-sheet-row" aria-label="App settings" aria-describedby="conn-app-settings" disabled={!!connecting} onclick={appSettings}>
-				<Smartphone size={18} strokeWidth={1.8} aria-hidden="true" />
-				<span class="grow">App settings
-					<small id="conn-app-settings">{appSettingsRoute === 'workers' ? 'Via app Workers' : 'Account, sign out'}</small></span>
-			</button>
-		{/if}
-	</div>
-	<p class="note"><Info size={15} aria-hidden="true" />To move one chat, use Runs on in Setup, under the composer.</p>
+	<PhoneMenu bind:moreOpen>
+		{#snippet more()}
+			<button type="button" class="phone-sheet-row" disabled={!!connecting} onclick={manageWorkers}>{nativeManagement ? 'Open app Workers' : 'Manage workers'}</button>
+			{#if appSettingsRoute}
+				<button type="button" class="phone-sheet-row" aria-label="App settings" disabled={!!connecting} onclick={appSettings}>
+					App settings<span class="value">{appSettingsRoute === 'workers' ? 'Via app Workers' : 'Account, sign out'}</span></button>
+			{/if}
+			<p class="phone-menu-note">To move one chat, use Runs on in Setup.</p>
+		{/snippet}
+	</PhoneMenu>
 </PhoneSheet>
 
 <style>
@@ -288,21 +286,17 @@
 	/* A hollow dot distinguishes unknown/offline without relying on color. */
 	.dot.off { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted-foreground); }
 
-	.sub { margin: 4px 8px 12px; font-size: 13px; line-height: 1.45; color: var(--muted-foreground); }
-	.phone-sheet-row > .dot { margin: 0 6px; }
+	.phone-sheet-row > .dot { width: 8px; height: 8px; }
 	.wk-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.phone-sheet-row[aria-checked='true'] .wk-name { font-weight: 600; }
-	.ck { flex: none; display: grid; place-items: center; width: 22px; color: var(--primary); }
-	.empty { display: flex; align-items: center; gap: 8px; margin: 0; padding: 14px 8px; font-size: 13px; color: var(--muted-foreground); }
-	.more { margin-top: 16px; }
+	.ck { flex: none; display: grid; place-items: center; width: 22px; color: var(--foreground); }
+	.empty { display: flex; align-items: center; gap: 8px; margin: 0; padding: 14px 0; font-size: 17px; color: var(--muted-foreground); }
 	.retry { min-height: 44px; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--card); color: var(--foreground); font: inherit; cursor: pointer; }
 	.retry:active:not(:disabled) { background: var(--active-overlay); }
 	.retry:disabled { cursor: progress; opacity: 0.6; }
 	.retry:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-	.load-error { margin: 0 8px 12px; }
-	.load-error p { margin: 0 0 8px; font-size: 13px; color: var(--muted-foreground); }
-	.note { display: flex; align-items: flex-start; gap: 8px; margin: 14px 8px 2px; font-size: 12px; line-height: 1.5; color: var(--muted-foreground); }
-	.note :global(svg) { flex: none; margin-top: 2px; }
+	.load-error { margin: 0 0 12px; }
+	.load-error p { margin: 0 0 8px; font-size: 15px; color: var(--muted-foreground); }
 	:global(.conn-spin) { animation: conn-spin 0.9s linear infinite; }
 	@keyframes conn-spin { to { transform: rotate(360deg); } }
 	@media (prefers-reduced-motion: reduce) {

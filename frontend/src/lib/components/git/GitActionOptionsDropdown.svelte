@@ -7,6 +7,7 @@
 	 * Saved preferences persist; message/force/PR overrides reset on mount.
 	 */
 	import { ChevronLeft } from 'lucide-svelte';
+	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
 	import GenerationModelSelect from '$lib/components/settings/GenerationModelSelect.svelte';
 	import { gitActionPreferences } from '$lib/stores/gitActionPreferences.svelte';
 	import {
@@ -114,7 +115,8 @@
 	// Only the parent workspace owns outside-click dismissal. Escape backs out
 	// of this editor without closing the Git panel beneath it.
 	$effect(() => {
-		window.addEventListener('keydown', onKeydown);
+		// The phone's sheet has its own Back: More closes first, then this editor.
+		if (!titled) window.addEventListener('keydown', onKeydown);
 		// Editors without a text field focus Back; the chevron that opened them is gone.
 		// The optional generation-model picker leads every AI editor, so it never takes initial focus.
 		// The phone's sheet starts on Back too, so its keyboard does not cover the choices.
@@ -230,195 +232,241 @@
 	</button>
 {/snippet}
 
-<section class="options-dropdown" {id} bind:this={panelRef} aria-label="{action} options">
-	<div class="opt-heading">
-		{#if !titled}<button type="button" class="opt-back" onclick={onClose} aria-label="Back to Git actions"><ChevronLeft size={16} /> Back</button>{/if}
-		<div>{#if !titled}<h3>{editorTitles[action]}</h3>{/if}<p>{descriptions[action]}</p></div>
-	</div>
-	{#if busy}<p class="opt-blocked" role="status">This action is currently unavailable. Return to Git to check its status.</p>
-	{:else if submitBlocked}<p class="opt-blocked" role="status">{submitBlocked}</p>{/if}
-	<fieldset class="opt-fields" disabled={busy}>
-	{#if action === 'commit' || action === 'pr' || action === 'shipit'}
-		<GenerationModelSelect bind:value={generationModel} disabled={busy} />
+{#snippet includeUnstagedToggle()}
+	<button
+		type="button"
+		class="opt-toggle"
+		role="switch"
+		aria-checked={prefs.includeUnstaged}
+		onclick={() => gitActionPreferences.setIncludeUnstaged(!prefs.includeUnstaged)}
+	>
+		<span class="opt-toggle-label">Include unstaged changes</span>
+		<span class="ctl-switch opt-switch" class:on={prefs.includeUnstaged}></span>
+	</button>
+{/snippet}
+
+{#snippet autoStashToggle()}
+	<button
+		type="button"
+		class="opt-toggle"
+		role="switch"
+		aria-checked={prefs.autoStash}
+		onclick={() => gitActionPreferences.setAutoStash(!prefs.autoStash)}
+	>
+		<span class="opt-toggle-label">Auto-stash local changes</span>
+		<span class="ctl-switch opt-switch" class:on={prefs.autoStash}></span>
+	</button>
+{/snippet}
+
+{#snippet draftToggle()}
+	<button
+		type="button"
+		class="opt-toggle"
+		role="switch"
+		aria-checked={prDraft}
+		onclick={() => (prDraft = !prDraft)}
+	>
+		<span class="opt-toggle-label">Open as draft</span>
+		<span class="ctl-switch opt-switch" class:on={prDraft}></span>
+	</button>
+{/snippet}
+
+{#snippet baseField()}
+	<label class="opt-field">
+		<span class="opt-label">Base branch</span>
+		<select class="opt-input opt-select" bind:value={prBase}>
+			{#each baseOptions as b (b)}
+				<option value={b}>{b}</option>
+			{/each}
+		</select>
+	</label>
+{/snippet}
+
+{#snippet modelField()}
+{#if action === 'commit' || action === 'pr' || action === 'shipit'}
+	<GenerationModelSelect bind:value={generationModel} disabled={busy} />
+{/if}
+{/snippet}
+
+{#snippet fields()}
+{#if action === 'commit'}
+	<label class="opt-field">
+		<span class="opt-label">Message</span>
+		<textarea
+			class="opt-textarea"
+			rows="2"
+			bind:value={commitMessage}
+			placeholder="AI-generated if empty"
+		></textarea>
+	</label>
+
+	{#if !titled}{@render includeUnstagedToggle()}{/if}
+
+	{#if onDefaultBranch}
+		<p class="opt-warning" role="note">
+			<strong>You’re on {defaultBranch}.</strong>
+			{canCommitOnNewBranch
+				? 'Commit on a new branch to open a pull request, or push to it directly only if you mean to.'
+				: 'This checkout is bound to its branch, so a push from here goes straight to it.'}
+		</p>
+		{#if canCommitOnNewBranch}
+			<fieldset class="opt-radio-group">
+				<legend class="opt-label">Where to commit</legend>
+				<button type="button" class="opt-radio" class:selected={commitWhere === 'new'} aria-pressed={commitWhere === 'new'} onclick={() => (commitWhere = 'new')}>
+					<span class="ctl-radio opt-radio-dot" class:on={commitWhere === 'new'}></span>New branch
+				</button>
+				<button type="button" class="opt-radio" class:selected={commitWhere === 'default'} aria-pressed={commitWhere === 'default'} onclick={() => (commitWhere = 'default')}>
+					<span class="ctl-radio opt-radio-dot" class:on={commitWhere === 'default'}></span>{defaultBranch}
+				</button>
+			</fieldset>
+		{/if}
+		{#if committingOnNewBranch}
+			<label class="opt-field">
+				<span class="opt-label">Branch name</span>
+				<input class="opt-input" type="text" bind:value={newBranchName} placeholder="Named from the commit message if empty" spellcheck="false" autocomplete="off" />
+			</label>
+		{/if}
 	{/if}
-	{#if action === 'commit'}
-		<label class="opt-field">
-			<span class="opt-label">Message</span>
-			<textarea
-				class="opt-textarea"
-				rows="2"
-				bind:value={commitMessage}
-				placeholder="AI-generated if empty"
-			></textarea>
-		</label>
 
-		<button
-			type="button"
-			class="opt-toggle"
-			role="switch"
-			aria-checked={prefs.includeUnstaged}
-			onclick={() => gitActionPreferences.setIncludeUnstaged(!prefs.includeUnstaged)}
-		>
-			<span class="opt-toggle-label">Include unstaged changes</span>
-			<span class="ctl-switch opt-switch" class:on={prefs.includeUnstaged}></span>
-		</button>
-
-		{#if onDefaultBranch}
-			<p class="opt-warning" role="note">
-				<strong>You’re on {defaultBranch}.</strong>
-				{canCommitOnNewBranch
-					? 'Commit on a new branch to open a pull request, or push to it directly only if you mean to.'
-					: 'This checkout is bound to its branch, so a push from here goes straight to it.'}
-			</p>
-			{#if canCommitOnNewBranch}
-				<fieldset class="opt-radio-group">
-					<legend class="opt-label">Where to commit</legend>
-					<button type="button" class="opt-radio" class:selected={commitWhere === 'new'} aria-pressed={commitWhere === 'new'} onclick={() => (commitWhere = 'new')}>
-						<span class="ctl-radio opt-radio-dot" class:on={commitWhere === 'new'}></span>New branch
-					</button>
-					<button type="button" class="opt-radio" class:selected={commitWhere === 'default'} aria-pressed={commitWhere === 'default'} onclick={() => (commitWhere = 'default')}>
-						<span class="ctl-radio opt-radio-dot" class:on={commitWhere === 'default'}></span>{defaultBranch}
-					</button>
-				</fieldset>
-			{/if}
-			{#if committingOnNewBranch}
-				<label class="opt-field">
-					<span class="opt-label">Branch name</span>
-					<input class="opt-input" type="text" bind:value={newBranchName} placeholder="Named from the commit message if empty" spellcheck="false" autocomplete="off" />
-				</label>
-			{/if}
-		{/if}
-
-		{#if onDefaultBranch && !committingOnNewBranch}
-			<fieldset class="opt-radio-group">
-				<legend class="opt-label">After commit</legend>
-				{#each [{ v: 'commit', l: 'Commit only' }, { v: 'push', l: `Commit + push to ${defaultBranch}` }] as opt (opt.v)}
-					<button
-						type="button"
-						class="opt-radio"
-						class:selected={defaultStep === opt.v}
-						aria-pressed={defaultStep === opt.v}
-						onclick={() => (defaultStep = opt.v as 'commit' | 'push')}
-					>
-						<span class="ctl-radio opt-radio-dot" class:on={defaultStep === opt.v}></span>{opt.l}
-					</button>
-				{/each}
-			</fieldset>
-		{:else}
-			<fieldset class="opt-radio-group">
-				<legend class="opt-label">After commit</legend>
-				{#each [{ v: 'commit', l: 'Commit only' }, { v: 'push', l: 'Commit + push' }, { v: 'pr', l: 'Commit + push + PR' }] as opt (opt.v)}
-					<button
-						type="button"
-						class="opt-radio"
-						class:selected={prefs.nextStep === opt.v}
-						aria-pressed={prefs.nextStep === opt.v}
-						onclick={() => gitActionPreferences.setNextStep(opt.v as 'commit' | 'push' | 'pr')}
-					>
-						<span class="ctl-radio opt-radio-dot" class:on={prefs.nextStep === opt.v}></span>{opt.l}
-					</button>
-				{/each}
-			</fieldset>
-			{#if prPendingNote && prefs.nextStep === 'pr' && !committingOnNewBranch}
-				<p class="opt-warning" role="note">{prPendingNote}</p>
-			{/if}
-		{/if}
-
-		<button type="button" class="opt-submit" class:warn={onDefaultBranch && !committingOnNewBranch && defaultStep === 'push'} disabled={cannotSubmit} onclick={submitCommit}>{commitSubmitLabel}</button>
-
-	{:else if action === 'push'}
-		<p class="opt-readonly">Pushing <strong>{currentBranch ?? 'current branch'}</strong> to remote.</p>
-
-		<button
-			type="button"
-			class="opt-toggle destructive"
-			role="switch"
-			aria-checked={forcePush}
-			onclick={() => (forcePush = !forcePush)}
-		>
-			<span class="opt-toggle-label">
-				Force push
-				<span class="opt-hint">Overwrites remote history</span>
-			</span>
-			<span class="ctl-switch opt-switch danger" class:on={forcePush}></span>
-		</button>
-
-		<button type="button" class="opt-submit" class:danger={forcePush} disabled={cannotSubmit} onclick={submitPush}>
-			{forcePush ? 'Force push' : 'Push'}
-		</button>
-
-	{:else if action === 'pull'}
+	{#if onDefaultBranch && !committingOnNewBranch}
 		<fieldset class="opt-radio-group">
-			<legend class="opt-label">Strategy</legend>
-			{#each [{ v: 'rebase', l: 'Rebase' }, { v: 'merge', l: 'Merge' }] as opt (opt.v)}
+			<legend class="opt-label">After commit</legend>
+			{#each [{ v: 'commit', l: 'Commit only' }, { v: 'push', l: `Commit + push to ${defaultBranch}` }] as opt (opt.v)}
 				<button
 					type="button"
 					class="opt-radio"
-					class:selected={prefs.pullStrategy === opt.v}
-					aria-pressed={prefs.pullStrategy === opt.v}
-					onclick={() => gitActionPreferences.setPullStrategy(opt.v as 'merge' | 'rebase')}
+					class:selected={defaultStep === opt.v}
+					aria-pressed={defaultStep === opt.v}
+					onclick={() => (defaultStep = opt.v as 'commit' | 'push')}
 				>
-					<span class="ctl-radio opt-radio-dot" class:on={prefs.pullStrategy === opt.v}></span>{opt.l}
+					<span class="ctl-radio opt-radio-dot" class:on={defaultStep === opt.v}></span>{opt.l}
 				</button>
 			{/each}
 		</fieldset>
-
-		<button
-			type="button"
-			class="opt-toggle"
-			role="switch"
-			aria-checked={prefs.autoStash}
-			onclick={() => gitActionPreferences.setAutoStash(!prefs.autoStash)}
-		>
-			<span class="opt-toggle-label">Auto-stash local changes</span>
-			<span class="ctl-switch opt-switch" class:on={prefs.autoStash}></span>
-		</button>
-
-		<button type="button" class="opt-submit" disabled={cannotSubmit} onclick={submitPull}>Pull</button>
-
-	{:else if action === 'pr'}
-		<label class="opt-field">
-			<span class="opt-label">Title</span>
-			<input class="opt-input" type="text" bind:value={prTitle} placeholder="AI-generated if empty" />
-		</label>
-		<label class="opt-field">
-			<span class="opt-label">Description</span>
-			<textarea class="opt-textarea" rows="2" bind:value={prBody} placeholder="AI-generated if empty"></textarea>
-		</label>
-		<label class="opt-field">
-			<span class="opt-label">Base branch</span>
-			<select class="opt-input opt-select" bind:value={prBase}>
-				{#each baseOptions as b (b)}
-					<option value={b}>{b}</option>
-				{/each}
-			</select>
-		</label>
-
-		<button
-			type="button"
-			class="opt-toggle"
-			role="switch"
-			aria-checked={prDraft}
-			onclick={() => (prDraft = !prDraft)}
-		>
-			<span class="opt-toggle-label">Open as draft</span>
-			<span class="ctl-switch opt-switch" class:on={prDraft}></span>
-		</button>
-
-		<button type="button" class="opt-submit" disabled={cannotSubmit} onclick={submitCreatePR}>Create PR</button>
-
-	{:else if action === 'shipit'}
-		<ol class="opt-steps">
-			{#each shipSteps as step (step.id)}
-				<li class="opt-step">{step.label}</li>
+	{:else}
+		<fieldset class="opt-radio-group">
+			<legend class="opt-label">After commit</legend>
+			{#each [{ v: 'commit', l: 'Commit only' }, { v: 'push', l: 'Commit + push' }, { v: 'pr', l: 'Commit + push + PR' }] as opt (opt.v)}
+				<button
+					type="button"
+					class="opt-radio"
+					class:selected={prefs.nextStep === opt.v}
+					aria-pressed={prefs.nextStep === opt.v}
+					onclick={() => gitActionPreferences.setNextStep(opt.v as 'commit' | 'push' | 'pr')}
+				>
+					<span class="ctl-radio opt-radio-dot" class:on={prefs.nextStep === opt.v}></span>{opt.l}
+				</button>
 			{/each}
-		</ol>
+		</fieldset>
+		{#if prPendingNote && prefs.nextStep === 'pr' && !committingOnNewBranch}
+			<p class="opt-warning" role="note">{prPendingNote}</p>
+		{/if}
+	{/if}
 
+{:else if action === 'push'}
+	<p class="opt-readonly">Pushing <strong>{currentBranch ?? 'current branch'}</strong> to remote.</p>
+
+	<button
+		type="button"
+		class="opt-toggle destructive"
+		role="switch"
+		aria-checked={forcePush}
+		onclick={() => (forcePush = !forcePush)}
+	>
+		<span class="opt-toggle-label">
+			Force push
+			<span class="opt-hint">Overwrites remote history</span>
+		</span>
+		<span class="ctl-switch opt-switch danger" class:on={forcePush}></span>
+	</button>
+
+{:else if action === 'pull'}
+	<fieldset class="opt-radio-group">
+		<legend class="opt-label">Strategy</legend>
+		{#each [{ v: 'rebase', l: 'Rebase' }, { v: 'merge', l: 'Merge' }] as opt (opt.v)}
+			<button
+				type="button"
+				class="opt-radio"
+				class:selected={prefs.pullStrategy === opt.v}
+				aria-pressed={prefs.pullStrategy === opt.v}
+				onclick={() => gitActionPreferences.setPullStrategy(opt.v as 'merge' | 'rebase')}
+			>
+				<span class="ctl-radio opt-radio-dot" class:on={prefs.pullStrategy === opt.v}></span>{opt.l}
+			</button>
+		{/each}
+	</fieldset>
+
+	{#if !titled}{@render autoStashToggle()}{/if}
+
+{:else if action === 'pr'}
+	<label class="opt-field">
+		<span class="opt-label">Title</span>
+		<input class="opt-input" type="text" bind:value={prTitle} placeholder="AI-generated if empty" />
+	</label>
+	<label class="opt-field">
+		<span class="opt-label">Description</span>
+		<textarea class="opt-textarea" rows="2" bind:value={prBody} placeholder="AI-generated if empty"></textarea>
+	</label>
+	{#if !titled}{@render baseField()}{/if}
+
+	{#if !titled}{@render draftToggle()}{/if}
+
+{:else if action === 'shipit'}
+	<ol class="opt-steps">
+		{#each shipSteps as step (step.id)}
+			<li class="opt-step">{step.label}</li>
+		{/each}
+	</ol>
+
+	{#if !titled}
 		{@render mergeMethodFieldset()}
 		{@render cleanupToggle()}
+	{/if}
+{/if}
+{/snippet}
 
+<!-- The phone puts these behind More, under the one or two things worth setting. -->
+{#snippet extras()}
+	{#if action === 'commit'}{@render includeUnstagedToggle()}
+	{:else if action === 'pull'}{@render autoStashToggle()}
+	{:else if action === 'pr'}{@render baseField()}{@render draftToggle()}
+	{:else if action === 'shipit'}{@render mergeMethodFieldset()}{@render cleanupToggle()}{/if}
+	{@render modelField()}
+{/snippet}
+
+{#snippet submit()}
+	{#if action === 'commit'}
+		<button type="button" class="opt-submit" class:warn={onDefaultBranch && !committingOnNewBranch && defaultStep === 'push'} disabled={cannotSubmit} onclick={submitCommit}>{commitSubmitLabel}</button>
+	{:else if action === 'push'}
+		<button type="button" class="opt-submit" class:danger={forcePush} disabled={cannotSubmit} onclick={submitPush}>
+			{forcePush ? 'Force push' : 'Push'}
+		</button>
+	{:else if action === 'pull'}
+		<button type="button" class="opt-submit" disabled={cannotSubmit} onclick={submitPull}>Pull</button>
+	{:else if action === 'pr'}
+		<button type="button" class="opt-submit" disabled={cannotSubmit} onclick={submitCreatePR}>Create PR</button>
+	{:else if action === 'shipit'}
 		<button type="button" class="opt-submit" disabled={cannotSubmit} onclick={submitShipIt}>Ship It</button>
 	{/if}
+{/snippet}
+
+<section class="options-dropdown" class:phone={titled} {id} bind:this={panelRef} aria-label="{action} options">
+	{#if !titled}
+		<div class="opt-heading">
+			<button type="button" class="opt-back" onclick={onClose} aria-label="Back to Git actions"><ChevronLeft size={16} /> Back</button>
+			<div><h3>{editorTitles[action]}</h3><p>{descriptions[action]}</p></div>
+		</div>
+	{/if}
+	{#if busy}<p class="opt-blocked" role="status">This action is currently unavailable. Return to Git to check its status.</p>
+	{:else if submitBlocked}<p class="opt-blocked" role="status">{submitBlocked}</p>{/if}
+	<fieldset class="opt-fields" disabled={busy}>
+	{#if titled}
+		<PhoneMenu more={action === 'push' ? undefined : extras}>{@render fields()}</PhoneMenu>
+	{:else}
+		{@render modelField()}
+		{@render fields()}
+	{/if}
+	{@render submit()}
 	</fieldset>
 </section>
 
@@ -672,4 +720,25 @@
 		outline-offset: 1px;
 	}
 
+	/* The phone's sheet: its type sizes, and no boxes around the choices. */
+	.phone { padding: 0 0 16px; }
+	.phone .opt-fields, .phone :global(:is(.phone-menu, .phone-menu-extra)) { display: flex; flex-direction: column; gap: 16px; }
+	.phone :global(.phone-menu-foot) { position: static; padding: 0; }
+	.phone :is(.opt-label, .opt-hint, .opt-readonly, .opt-step, .opt-blocked, .opt-warning) { font-size: 15px; line-height: 21px; }
+	.phone :is(.opt-toggle, .opt-radio) { min-height: 48px; padding: 4px 0; border: 0; background: none; font-size: 17px; }
+	.phone .opt-toggle-label { font-size: 17px; }
+	.phone .opt-radio-group { gap: 0; }
+	/* Chosen: bold with a tick, as in every other list of the sheets. */
+	.phone .opt-radio-dot { display: none; }
+	.phone .opt-radio.selected { font-weight: 600; }
+	.phone .opt-radio.selected::after { content: ''; width: 18px; height: 18px; margin-left: auto; background: currentColor; -webkit-mask: var(--ctl-check) center / contain no-repeat; mask: var(--ctl-check) center / contain no-repeat; }
+	.phone .opt-steps { gap: 4px; }
+	.phone .opt-step { color: var(--foreground); font-size: 17px; line-height: 26px; }
+	.phone .opt-step::before { content: none; }
+	.phone :is(.opt-input, .opt-textarea) { min-height: 52px; padding: 13px 16px; border: 0; border-radius: 16px; background-color: var(--field-bg); box-shadow: inset 0 0 0 1px var(--field-border); font-size: 17px; }
+	.phone :is(.opt-input, .opt-textarea):focus { box-shadow: inset 0 0 0 2px var(--ring); }
+	.phone .opt-select { padding-right: 32px; background-position: right 18px center, right 14px center; }
+	.phone .opt-textarea { min-height: 76px; resize: none; field-sizing: content; }
+	.phone .opt-submit { min-height: 50px; border: 0; border-radius: 25px; font-size: 17px; }
+	.phone .opt-submit:not(.warn, .danger) { background: var(--action); color: var(--action-foreground); }
 </style>

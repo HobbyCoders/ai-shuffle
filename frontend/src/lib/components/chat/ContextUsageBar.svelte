@@ -446,8 +446,13 @@
 	});
 
 	// Expansion choices are shared across mounted instances and account devices.
-	const breakdownOpen = $derived($contextBreakdown);
-	function toggleBreakdown() { contextBreakdown.set(!breakdownOpen); }
+	// On the phone's own page the parts of the window stay folded until asked for.
+	let inlineBreakdown = $state(false);
+	const breakdownOpen = $derived(inline ? inlineBreakdown : $contextBreakdown);
+	function toggleBreakdown() {
+		if (inline) inlineBreakdown = !inlineBreakdown;
+		else contextBreakdown.set(!breakdownOpen);
+	}
 	function isSectionOpen(id: string): boolean { return $usageSections[id] !== false; }
 	function toggleSection(id: string) {
 		usageSections.set({ ...$usageSections, [id]: !isSectionOpen(id) });
@@ -1486,6 +1491,10 @@
 					aria-label="Context window breakdown — {breakdownOpen ? 'collapse' : 'expand'}"
 					onclick={toggleBreakdown}
 				>
+					{#if inline}
+						<span class="ctx-lead {displayBreakdown.severity}">{!windowKnown ? `${usedText} used` : displayBreakdown.overLimit ? 'Over the limit' : `${Math.round(displayBreakdown.totalPercent)}% full`}</span>
+						{#if windowKnown}<span class="ctx-of">{usedText} of {formatTokenCount(displayBreakdown.contextMax)}</span>{/if}
+					{:else}
 					<span class="row-label">Context window</span>
 					<span class="ctx-value">
 						{usedOfMax}
@@ -1495,6 +1504,7 @@
 							<span class="ctx-pct unknown">· window unknown</span>
 						{/if}
 					</span>
+					{/if}
 					<svg
 						class="ctx-chevron {breakdownOpen ? '' : 'collapsed'}"
 						viewBox="0 0 24 24"
@@ -1752,6 +1762,30 @@
 		border-radius: 0;
 		box-shadow: none;
 	}
+
+	/* The phone's type sizes, one large figure and no lines between sections. */
+	.ctx-lead { font-size: 28px; font-weight: 600; line-height: 34px; letter-spacing: -0.022em; }
+	.ctx-lead.warning { color: var(--warning); }
+	.ctx-lead.danger { color: var(--destructive); }
+	.ctx-of { margin: 0 auto 0 12px; font-size: 17px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+	.inline .ctx-section { gap: 10px; padding-bottom: 8px; }
+	.inline .ctx-header { min-height: 52px; }
+	.inline .popover-divider { display: none; }
+	.inline .breakdown-row { min-height: 28px; }
+	.inline .model-row { margin: 0; padding: 0; border: 0; }
+	.inline .usage-group + .usage-group { padding: 0; border: 0; }
+	.inline :is(.sec-header, .group-header) { min-height: 48px; }
+	.inline :is(.row-label, .section-device, .group-title) { font-size: 17px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--foreground); }
+	.inline :is(.group-title, .section-in-use) { color: var(--muted-foreground); }
+	.inline .group-count { display: none; }
+	.inline .section-in-use { padding: 0; border: 0; font-size: 15px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+	.inline :is(.breakdown-label, .breakdown-value, .ctx-unknown, .ctx-next, .row-sub, .row-reset, .row-reset-inline, .section-account, .group-who, .usage-meta, .provider-dashboard-link, .hidden-providers) { font-size: 15px; }
+	.inline :is(.row-pct, .sec-credits, .breakdown-value) { font-family: inherit; font-size: 15px; font-weight: 400; }
+	.inline .cat-pct { margin-left: 6px; font-weight: 400; }
+	.inline :is(.row-bar, .ctx-segbar) { height: 4px; }
+	.inline .popover-row { gap: 8px; padding-bottom: 6px; }
+	.inline .usage-meta { height: 44px; line-height: 44px; }
+	.inline .ctx-chevron { width: 16px; height: 16px; }
 
 	/* ===== Context section ===== */
 	.ctx-section {

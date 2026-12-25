@@ -29,6 +29,7 @@
 		type SheetDrag
 	} from '$lib/components/ui/sheet-drag';
 	import { platform } from '$lib/stores/platform.svelte';
+	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
 	import { obscuresTranscript } from '$lib/components/chat/transcript-reading-area';
 	import { buildWorkspacePickerItems, pickerGroupIds } from './workspace-catalog';
 	import { groups, organizeByGroups } from '$lib/stores/groups.svelte';
@@ -337,12 +338,32 @@
 
 <svelte:window onkeydown={onKeydown} />
 
+{#snippet changes()}
+	<div class="checkout-row">
+		<span class="row-lbl">Checkout</span>
+		<span class="row-val">Main checkout</span>
+	</div>
+
+	<div class="gains" aria-label="Appears after attaching">
+		<span class="row-lbl">Appears after attaching</span>
+		<ul>
+			{#each ATTACH_GAINS as gain, i (gain)}
+				<li style:--d="{i * 40}ms">
+					{#if i === 0 || i === 1}<GitBranch size={13} strokeWidth={1.8} aria-hidden="true" />{:else if i === 3}<SquareTerminal size={13} strokeWidth={1.8} aria-hidden="true" />{:else}<FolderClosed size={13} strokeWidth={1.8} aria-hidden="true" />{/if}
+					{gain}
+				</li>
+			{/each}
+		</ul>
+	</div>
+{/snippet}
+
 {#if open}
 	<div class="attach-layer" use:portal use:obscuresTranscript>
 		<button type="button" class="attach-scrim" aria-label="Close" tabindex="-1" style:opacity={scrimOpacity} onclick={() => !attaching && onClose()}></button>
 		<div
 			bind:this={sheetRef}
 			class="attach-sheet"
+			class:phone={platform.isMobile}
 			class:dragging
 			class:leaving
 			role="dialog"
@@ -420,22 +441,11 @@
 				</div>
 			</div>
 
-			<div class="checkout-row">
-				<span class="row-lbl">Checkout</span>
-				<span class="row-val">Main checkout</span>
-			</div>
-
-			<div class="gains" aria-label="Appears after attaching">
-				<span class="row-lbl">Appears after attaching</span>
-				<ul>
-					{#each ATTACH_GAINS as gain, i (gain)}
-						<li style:--d="{i * 40}ms">
-							{#if i === 0 || i === 1}<GitBranch size={13} strokeWidth={1.8} aria-hidden="true" />{:else if i === 3}<SquareTerminal size={13} strokeWidth={1.8} aria-hidden="true" />{:else}<FolderClosed size={13} strokeWidth={1.8} aria-hidden="true" />{/if}
-							{gain}
-						</li>
-					{/each}
-				</ul>
-			</div>
+			{#if platform.isMobile}
+				<PhoneMenu more={changes} moreLabel="What changes" />
+			{:else}
+				{@render changes()}
+			{/if}
 
 			<div class="one-way" role="note">
 				<Lock size={15} strokeWidth={2} aria-hidden="true" />
@@ -559,6 +569,31 @@
 	.btn:disabled { opacity: 0.45; cursor: not-allowed; }
 	.btn.primary:disabled { opacity: var(--action-disabled-opacity, 0.4); }
 	.btn :global(.spin) { animation: spin 0.9s linear infinite; }
+
+	/* The phone's sheets: one look (ui/phone-sheet.css). */
+	.phone h2 { font-family: inherit; font-size: 28px; font-weight: 600; line-height: 34px; letter-spacing: -0.022em; }
+	.phone .sub { font-size: 15px; line-height: 21px; }
+	.phone .proj-list { max-height: 208px; margin: 0 0 4px; padding: 0; gap: 0; scrollbar-width: none; }
+	.phone .proj-row { min-height: 52px; padding: 0; border: 0; border-radius: 10px; background: none; color: var(--foreground); font-size: 17px; }
+	.phone .proj-row > :global(.lucide-folder-closed) { display: none; }
+	.phone .proj-name { font-weight: 400; }
+	.phone .proj-row.selected .proj-name { font-weight: 600; }
+	.phone .proj-row :global(.proj-check) { width: 18px; height: 18px; color: var(--foreground); }
+	.phone :is(.proj-note, .group-count, .row-lbl, .row-val, .empty) { padding: 0; background: none; font-size: 15px; font-weight: 400; }
+	.phone :is(.group-divider) { display: none; }
+	.phone .checkout-row { padding: 8px 0; margin: 0; background: none; }
+	.phone .gains li { height: auto; padding: 0; border: 0; font-size: 15px; }
+	.phone .gains li :global(svg) { display: none; }
+	.phone .gains li:not(:last-child)::after { content: ','; margin-left: -6px; }
+	.phone .one-way { padding: 4px 0 16px; margin: 0; border: 0; background: none; }
+	.phone .one-way > :global(svg) { display: none; }
+	.phone .one-way strong { font-size: 17px; line-height: 24px; color: var(--warning); }
+	.phone .one-way p { font-size: 15px; line-height: 21px; font-weight: 400; }
+	.phone .one-way .access-note :global(svg) { display: none; }
+	.phone :is(.blocked, .error) { font-size: 15px; }
+	.phone .btn { min-height: 50px; justify-content: center; border-radius: 25px; font-size: 17px; font-weight: 600; }
+	.phone .btn.primary { flex: 1; background: var(--action); color: var(--action-foreground); }
+	.phone .btn.ghost { border: 0; font-weight: 400; color: var(--muted-foreground); }
 
 	@keyframes fade-in { from { opacity: 0; } }
 	@keyframes sheet-in { from { opacity: 0; transform: translateY(10px) scale(0.98); } }
