@@ -9,9 +9,11 @@ mode         allowed (SURFACE)           disallowed
 ===========  ==========================  =====================
 ``all``      None                        None
 ``none``     None                        ``["*"]``
-``allow``    the saved list              None
+``allow``    the saved list [1]_         None
 ``disallow`` None                        the saved list
 ===========  ==========================  =====================
+
+.. [1] And ``getGeneration`` when it has a generation tool (:func:`with_job_lookup`).
 
 ``allow`` with an empty list is treated as ``none`` — "allow only these" with
 nothing selected is a request for no tools, never for all of them. A missing or
@@ -251,7 +253,7 @@ def _resolve_tool_selection(config: Dict[str, Any]) -> ToolAccess:
             # tools. Degrading to unrestricted here would silently grant every
             # tool.
             return ToolAccess(allowed=None, disallowed=[DENY_ALL])
-        return ToolAccess(allowed=allowed, disallowed=None)
+        return ToolAccess(allowed=with_job_lookup(allowed, config.get("disallowed_tools")), disallowed=None)
 
     if mode == "disallow":
         disallowed = apply_legacy_tool_aliases(config.get("disallowed_tools") or [])
@@ -259,6 +261,22 @@ def _resolve_tool_selection(config: Dict[str, Any]) -> ToolAccess:
 
     # "all" (and anything unrecognized that inferred to it)
     return ToolAccess(allowed=None, disallowed=None)
+
+
+#: Shows a finished fal job; free, and only of the chat that asks.
+JOB_LOOKUP = "mcp__ai-tools__getGeneration"
+
+
+def with_job_lookup(allowed, denied=None):
+    """An allow-list with a generation tool also offers ``getGeneration``, unless it is denied.
+
+    A fal job can outlast its call; the lookup then gives this chat what the
+    generation tool would have returned itself. It is free and generates nothing.
+    """
+    generates = any(str(name).startswith("mcp__ai-tools__") and name != "mcp__ai-tools__searchModels" for name in allowed or ())
+    if not generates or matches_any(JOB_LOOKUP, allowed) or matches_any(JOB_LOOKUP, denied or ()):
+        return allowed
+    return [*allowed, JOB_LOOKUP]
 
 
 def shell_companion_tools(allowed, disallowed=None):

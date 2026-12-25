@@ -471,7 +471,8 @@ accounting rules.
 Worker presence advertises `generation: 2`. Versioned catalog, prepare,
 reservation, overrun accounting and execution use authenticated worker controls. An old
 worker refuses with an update message; there is no fallback provider or replay
-of an uncertain paid submission. Native media and fal outputs are returned as
+of an uncertain paid submission. A fal job can outlast the call that started it: see
+[Long-running fal jobs](#long-running-fal-jobs). Native media and fal outputs are returned as
 session-owned artifacts, not peer-local paths. Chat generation cannot read
 local media outside chat uploads.
 
@@ -552,3 +553,67 @@ Default models. A remembered or last-used generation pick never changes it.
 Results use the generation envelope: `status`, `price` and `choice`, with the
 tool's own output in `result`. An edit on the ChatGPT plan returns the tool's
 output directly, without the envelope.
+
+`imageTo3D` takes `topology`, `enable_pbr` and `target_polycount` only for a
+model that declares them. They are part of the price and the approval; for any
+other model they are refused before anything is submitted. A `prompt` goes to the
+model's texture prompt when that is the only prompt it has, as with Meshy 7.5.
+
+## Long-running fal jobs
+
+fal charges for a job once it accepts it, however long it then takes. Every fal
+job, from any of the tools above, is therefore stored as soon as fal confirms it
+and followed until its files are saved, whatever happens to the call that started
+it: a timeout, **Stop**, a closed chat or an app restart does not lose it. A job
+is never submitted twice.
+
+- A call waits up to 4 minutes after fal has the job. If the job is not done by
+  then, the call returns `status: "submitted"` with `success: null`, a `message`
+  and a `job`: `job_id`, `request_id`, `model`, `price`, `submitted_at` and
+  `state`. The time you take to approve the price does not count.
+- When the job ends, the chat gets a new turn that shows the result. After
+  **Stop** the file is still saved, but the chat only gets a note. That is also
+  so if **Stop** comes after the job ended and before that turn showed it.
+- If a call is cut off before it could answer (an app restart, **Stop**) and the
+  chat then makes the identical request, that call returns the job already paid
+  for, without a new price approval. Asking once more after that starts another.
+- `textTo3D` and `imageTo3D` accept `wait_for_completion: false`, which returns
+  `submitted` right away. The result still comes by itself.
+- **`getGeneration`** returns a job of this chat by `job_id` (or fal's request
+  ID), in the same form as the tool that started it. `collected: true` marks a
+  charge an earlier result already showed.
+  Without an ID it lists the chat's jobs, 10 at most: first those that still run
+  or were not shown yet, then the newest. It is free, needs no approval and
+  never reads another chat's jobs. An agent whose list of allowed tools has a
+  generation tool can use it too, unless it is denied.
+- Trouble reaching fal, a missing key or a failed download is retried. If a
+  finished file cannot be saved, the job stays `submitted` and `message` gives
+  fal's own link to it. Only fal's own answer that the job failed makes it
+  `failed`. A finished job whose result holds no file the app recognises also
+  stays `submitted`, with its request ID, fal's links and the names of the
+  result's fields. 48 hours after the job was submitted, or after an hour of failed
+  downloads, the app stops looking on its own; `getGeneration` makes it look again for at
+  least 10 minutes.
+- If no confirmation came back while submitting, the result says it is not known
+  whether the job runs. Look at your requests on fal.ai before trying again.
+- A submitted job counts once toward the daily limit and the chat's API usage.
+- A 3D result has the saved file in `file_path` and `output_url`, preferring GLB,
+  and fal's own links, which expire, in `model_url`, `model_urls` and
+  `thumbnail_url`.
+- A file over 100 MB is saved but not copied into the chat: `note` says so and
+  the result points to the saved file.
+
+For a fal account on another worker, that worker runs and stores the job and this
+one collects it (`generation_jobs: 1` in its presence). Through a worker on an
+older version, video and 3D are refused before anything is priced or submitted,
+and the error names the worker to update; images and audio are waited for as
+before, at most 5 minutes.
+
+Jobs stay on the worker they were started on. A chat therefore cannot move to
+another worker while one of its jobs runs, or while a finished one has not been
+shown in the chat: the move answers `409`, says which of the two it is and names the
+`job_id`. Jobs
+that failed, or that the app stopped looking for, do not hold the chat. They stay
+behind, `getGeneration` on the new worker does not find them, and asking for the
+same thing there starts and charges a new job. If a chat is deleted, its open jobs
+are still saved to disk.

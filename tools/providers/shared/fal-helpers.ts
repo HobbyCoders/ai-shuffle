@@ -6,8 +6,10 @@
  */
 
 import { fal } from '@fal-ai/client';
-import { writeFileSync, mkdirSync, existsSync } from 'fs';
+import { createWriteStream, mkdirSync, renameSync, rmSync } from 'fs';
 import { join } from 'path';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 
 // ============================================================================
 // Client Configuration
@@ -34,39 +36,40 @@ export function configureFal(): void {
 // File Download
 // ============================================================================
 
+const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+
 /**
  * Download a file from a URL and save it to disk.
  *
  * fal.ai returns temporary URLs for generated content. This downloads
  * the file immediately and saves it locally so it can be served by our API.
+ * Models can be hundreds of megabytes, so the file is streamed, and it gets
+ * its name only once complete.
  */
 export async function downloadToFile(
   url: string,
   outputDir: string,
   prefix: string,
-  extension: string
+  extension: string,
+  name = `${prefix}-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`
 ): Promise<{ file_path: string; filename: string } | { error: string }> {
+  let part = '';
   try {
-    const response = await fetch(url);
-    if (!response.ok) {
+    const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+    if (!response.ok || !response.body) {
       return { error: `Failed to download from fal.ai: HTTP ${response.status}` };
     }
 
-    const buffer = Buffer.from(await response.arrayBuffer());
-
-    if (!existsSync(outputDir)) {
-      mkdirSync(outputDir, { recursive: true });
-    }
-
-    const timestamp = Date.now();
-    const randomSuffix = Math.random().toString(36).substring(2, 8);
-    const filename = `${prefix}-${timestamp}-${randomSuffix}.${extension}`;
+    mkdirSync(outputDir, { recursive: true });
+    const filename = `${name}.${extension}`;
     const filePath = join(outputDir, filename);
-
-    writeFileSync(filePath, buffer);
+    part = `${filePath}.part`;
+    await pipeline(Readable.fromWeb(response.body as any), createWriteStream(part));
+    renameSync(part, filePath);
 
     return { file_path: filePath, filename };
   } catch (error) {
+    if (part) rmSync(part, { force: true });
     return { error: error instanceof Error ? error.message : 'Failed to download file from fal.ai' };
   }
 }

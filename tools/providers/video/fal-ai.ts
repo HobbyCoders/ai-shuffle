@@ -16,11 +16,12 @@ import {
   ProviderCredentials,
 } from '../types.js';
 import {
-  downloadToFile,
   handleFalError,
   getGeneratedVideosDir,
   applyExtraParams,
 } from '../shared/fal-helpers.js';
+import { runFal, type FalTarget } from '../shared/fal-queue.js';
+import { saveFalResult } from '../fal-generic.js';
 
 // ============================================================================
 // Helpers
@@ -198,35 +199,8 @@ export const falVideoProvider: VideoProvider = {
         falInput.negative_prompt = input.negative_prompt;
       }
 
-      const result = await fal.subscribe(model, {
-        input: applyExtraParams(falInput, input.extra_params),
-      }) as any;
-
-      // Different models return video in different shapes
-      const videoData = result.data?.video || result.video;
-      const videoUrl = videoData?.url || result.data?.video_url || result.video_url;
-
-      if (!videoUrl) {
-        return { success: false, error: 'No video was generated. Please try a different prompt.' };
-      }
-
-      const outputDir = getGeneratedVideosDir();
-      const downloaded = await downloadToFile(videoUrl, outputDir, 'fal-video', 'mp4');
-
-      if ('error' in downloaded) {
-        return { success: false, error: downloaded.error };
-      }
-
-      const encodedPath = encodeURIComponent(downloaded.file_path);
-      return {
-        success: true,
-        video_url: `/api/generated-videos/by-path?path=${encodedPath}`,
-        file_path: downloaded.file_path,
-        filename: downloaded.filename,
-        mime_type: 'video/mp4',
-        duration_seconds: duration,
-      };
-
+      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-video', extra: { duration_seconds: duration } };
+      return await saveFalResult(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -273,34 +247,8 @@ export const falVideoProvider: VideoProvider = {
         falInput.negative_prompt = input.negative_prompt;
       }
 
-      const result = await fal.subscribe(i2vModel, {
-        input: applyExtraParams(falInput, input.extra_params),
-      }) as any;
-
-      const videoData = result.data?.video || result.video;
-      const videoUrl = videoData?.url || result.data?.video_url || result.video_url;
-
-      if (!videoUrl) {
-        return { success: false, error: 'No video was generated. Please try a different prompt.' };
-      }
-
-      const outputDir = getGeneratedVideosDir();
-      const downloaded = await downloadToFile(videoUrl, outputDir, 'fal-i2v', 'mp4');
-
-      if ('error' in downloaded) {
-        return { success: false, error: downloaded.error };
-      }
-
-      const encodedPath = encodeURIComponent(downloaded.file_path);
-      return {
-        success: true,
-        video_url: `/api/generated-videos/by-path?path=${encodedPath}`,
-        file_path: downloaded.file_path,
-        filename: downloaded.filename,
-        mime_type: 'video/mp4',
-        duration_seconds: duration,
-      };
-
+      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-i2v', extra: { duration_seconds: duration } };
+      return await saveFalResult(await runFal(i2vModel, applyExtraParams(falInput, input.extra_params), target), target, i2vModel);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -329,33 +277,8 @@ export const falVideoProvider: VideoProvider = {
         falInput.negative_prompt = input.negative_prompt;
       }
 
-      const result = await fal.subscribe(model, {
-        input: applyExtraParams(falInput, input.extra_params),
-      }) as any;
-
-      const videoData = result.data?.video || result.video;
-      const videoUrl = videoData?.url || result.data?.video_url || result.video_url;
-
-      if (!videoUrl) {
-        return { success: false, error: 'No extended video was generated. Please try again.' };
-      }
-
-      const outputDir = getGeneratedVideosDir();
-      const downloaded = await downloadToFile(videoUrl, outputDir, 'fal-extend', 'mp4');
-
-      if ('error' in downloaded) {
-        return { success: false, error: downloaded.error };
-      }
-
-      const encodedPath = encodeURIComponent(downloaded.file_path);
-      return {
-        success: true,
-        video_url: `/api/generated-videos/by-path?path=${encodedPath}`,
-        file_path: downloaded.file_path,
-        filename: downloaded.filename,
-        mime_type: 'video/mp4',
-      };
-
+      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-extend' };
+      return await saveFalResult(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }

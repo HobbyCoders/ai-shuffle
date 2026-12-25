@@ -958,7 +958,7 @@ curl -X POST http://localhost:8000/api/v1/sessions/sess_abc123/move \
 
 ### Move when this turn ends
 
-A session that is running a turn, has messages queued behind it, has a scheduled wake-up about to fire, or is parked on background work (subagents, Monitors, background shells), cannot move until that work ends. These endpoints queue the same hand-off the agent's `HandOffSession` tool uses. They run on the worker that owns the session, whichever device you call.
+A session that is running a turn, has messages queued behind it, has a scheduled wake-up about to fire, is parked on background work (subagents, Monitors, background shells), or has a media generation running, cannot move until that work ends. A finished generation the chat has not shown and will not show by itself (after **Stop**) is not waited for: the move fails at once and says to ask for it first. These endpoints queue the same hand-off the agent's `HandOffSession` tool uses. They run on the worker that owns the session, whichever device you call.
 
 | Method | Path | Body | Result |
 |---|---|---|---|

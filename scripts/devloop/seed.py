@@ -49,7 +49,12 @@ def seed_id(kind: str) -> uuid.UUID:
 def ensure_dev_agent() -> str:
     """The seeded agent. Created before the access session so that session
     (and the picker) uses it; bound to the provider by :func:`seed`."""
+    from app.core.config import settings
     from app.db.profiles import create_profile, get_profile
+    from scripts.devloop import fake_fal
+
+    # Runs at every start on disposable data, before anything can call fal.
+    fake_fal.point_app(settings.effective_data_dir.resolve().parent)
 
     if get_profile(DEV_AGENT_ID) is None:
         create_profile(

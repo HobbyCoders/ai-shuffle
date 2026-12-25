@@ -891,6 +891,17 @@
 			]
 		},
 		{
+			"why": "a fal.ai job's way back to its chat: stored, collected, woken for and shown",
+			"journeys": ["generation-wake"],
+			"globs": [
+				"app/core/generation_jobs.py",
+				"app/db/generation_jobs.py",
+				"tools/providers/shared/fal-queue.ts",
+				"scripts/devloop/fake_fal*",
+				"scripts/devloop/scenarios/generation-wake.json"
+			]
+		},
+		{
 			"why": "in-app documentation text: no journey reads it, so it needs none (and is not an uncovered UI source file)",
 			"journeys": [],
 			"globs": ["frontend/src/lib/docs/content/**"]
