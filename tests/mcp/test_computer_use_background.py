@@ -297,9 +297,58 @@ def test_return_probes_only_after_refusal(monkeypatch, direct, busy):
     api.SendMessageTimeoutW.return_value = not busy
     monkeypatch.setattr(bg.windows, "foreground_window", lambda: current[0])
     monkeypatch.setattr(bg.windows, "_api", lambda: (None, None, api, Mock()))
-    assert bg.windows.foreground(202, returning=True) == (direct or not busy)
+    assert bg.windows.foreground(202, return_by=bg.time.perf_counter() + .05, expected=101) == (direct or not busy)
     assert api.SendMessageTimeoutW.called == (not direct)
     assert api.AttachThreadInput.called == (not direct and not busy)
+
+
+@pytest.mark.parametrize("destination,sequence,takeover", [
+    (202, False, False), (202, True, False), (303, False, False),
+    (None, False, False), (101, False, False), (101, False, True), (101, True, False),
+    (101, False, "panel"),
+])
+def test_retry_only_after_owner_reactivation(monkeypatch, destination, sequence, takeover):
+    from unittest.mock import Mock
+    windows = bg.windows
+    current = [101]  # Owner reactivated when the dialog was destroyed.
+    elapsed = [.04 if not sequence else .39]
+    limit = .5 if sequence else .15
+    def request(hwnd):
+        if takeover == "panel" and api.SetForegroundWindow.call_count == 1:
+            # Take over arrives after the initial return, before the dialog owner reactivates.
+            monkeypatch.setattr(bg.activity, "_sessions", {session_id: {"action": "key"}})
+            monkeypatch.setattr(safety.abort, "_GENERATIONS", {})
+            assert safety.abort.handover(session_id, None, pause=True)
+        immediate = sequence and destination == 101
+        current[0] = (101 if immediate else None) if api.SetForegroundWindow.call_count == 1 else hwnd
+        return True
+    def sleep(seconds):
+        elapsed[0] += seconds
+        if elapsed[0] >= limit - .02 and current[0] is None:
+            current[0] = destination
+    api = Mock()
+    api.SetForegroundWindow.side_effect = request
+    clock = SimpleNamespace(perf_counter=lambda: elapsed[0], sleep=sleep)
+    monkeypatch.setattr(bg, "time", clock)
+    monkeypatch.setattr(windows, "time", clock)
+    monkeypatch.setattr(windows, "foreground_window", lambda: current[0])
+    monkeypatch.setattr(windows, "owner_pid", {101: 1, 202: 2, 303: 3}.get)
+    monkeypatch.setattr(windows, "_api", lambda: (None, None, api, Mock()))
+    session_id = "dialog-return"
+    inputs = safety.SafeInput(session_id, None, None)
+    inputs.borrow_stamp = None if takeover is True else safety._physical
+    loan = bg.Borrow(inputs, None)
+    loan.active, loan.started, loan.sequence, loan.deadline = True, 0, sequence, limit - .05
+    loan.front, loan.pid, loan.target, loan.owner = 202, 2, (404, 1), 101
+    retry = destination == 101 and not takeover
+    if destination == 202 or retry:
+        loan.restore_focus()
+    else:
+        with pytest.raises(ActionError, match="could not return focus"):
+            loan.restore_focus()
+    assert elapsed[0] <= limit and current[0] == (202 if retry else destination)
+    assert [c.args for c in api.SetForegroundWindow.call_args_list] == [(202,)] * (2 if retry else 1)
+    api.AttachThreadInput.assert_not_called()
 
 
 async def test_delivered_click_before_takeover_keeps_completion(desktop, monkeypatch):
@@ -632,7 +681,7 @@ def test_message_checks_again_before_every_character(desktop, monkeypatch):
 async def test_borrow_is_shared_for_gesture(desktop, monkeypatch):
     from app.mcp.computer_use import windows
     d = desktop
-    def activate(wid, *, returning=False):
+    def activate(wid, *, return_by=None, expected=None, can_retry=None):
         d.native.focused.append(wid)
         for window in d.windows:
             window.foreground = window.id == wid

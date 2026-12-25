@@ -135,6 +135,14 @@ class BackgroundWindow {
         var tick = new F.Timer { Interval=20 };
         if (args[0] == "cover") {
             form.Text="QuietCover";
+            if (args.Length>1 && args[1]=="busy") {
+                int n=0;
+                // Busy *after* deactivation: no sleep in a synchronous
+                // callback on the attached thread during activation.
+                var busy = new F.Timer { Interval=10 };
+                busy.Tick += delegate { busy.Stop(); System.Threading.Thread.Sleep(101); };
+                form.Deactivate += delegate { if (++n%2==0) busy.Start(); };
+            }
             form.WindowState=F.FormWindowState.Maximized;
             form.KeyDown += (sender, ev) => {
                 if (ev.KeyCode == F.Keys.F24) form.Text = "QuietCover:input";

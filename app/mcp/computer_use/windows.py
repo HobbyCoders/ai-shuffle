@@ -629,12 +629,14 @@ def _wait(check: Callable[[], bool], sleep: Callable[[float], None], timeout=_SE
         sleep(0.05)
 
 
-def _set_foreground(hwnd) -> None:
+def _set_foreground(hwnd, *, expected=...) -> None:
     _, _, user32, kernel32 = _api()[:4]
     # Windows only lets the foreground thread hand focus over; borrow its
     # input state for the call.
     current = kernel32.GetCurrentThreadId()
     front = user32.GetForegroundWindow()
+    if expected is not ... and front and front != expected:
+        return
     if user32.IsHungAppWindow(hwnd) or (front and user32.IsHungAppWindow(front)):
         return
     # A busy window can take seconds to acquire the hung flag. Never
@@ -642,6 +644,8 @@ def _set_foreground(hwnd) -> None:
     for target in (front, hwnd):
         if target and not user32.SendMessageTimeoutW(target, 0, 0, 0, 2, 12, None):  # SMTO_ABORTIFHUNG
             return
+    if front != user32.GetForegroundWindow():
+        return  # changed while probing; never attach to a new foreground
     fg_thread = user32.GetWindowThreadProcessId(front, None)
     attached = bool(fg_thread and fg_thread != current
                     and user32.AttachThreadInput(current, fg_thread, True))
@@ -816,13 +820,37 @@ def owner_pid(hwnd):
     return _pid(hwnd) if hwnd else 0
 
 
-def foreground(hwnd, *, returning=False):
+def foreground(hwnd, *, return_by=None, expected=None, can_retry=None):
     """Our last input normally permits a direct, asynchronous handback."""
     if not hwnd:
         return False
-    if hwnd != foreground_window() and not (returning and _api()[2].SetForegroundWindow(hwnd)):
+    previous = foreground_window()
+    if previous == hwnd:
+        return True
+    if return_by is None:
         _set_foreground(hwnd)
-    return _wait(lambda: foreground_window() == hwnd, time.sleep, .05 if returning else .2)
+        return _wait(lambda: foreground_window() == hwnd, time.sleep, .2)
+    if previous and previous != expected:
+        return False
+    direct = _api()[2].SetForegroundWindow(hwnd)
+    if not direct and return_by - time.perf_counter() > .025:
+        _set_foreground(hwnd, expected=previous)
+    # Windows can accept activation while GetForegroundWindow still returns
+    # NULL. Check until delivery, without reactivating over a user's choice.
+    while (current := foreground_window()) != hwnd:
+        remaining = return_by - time.perf_counter()
+        if remaining <= 0:
+            return False
+        if current and direct and can_retry and can_retry(current) and foreground_window() == current:
+            # A closing dialog can reactivate its owner before our first
+            # check or later. Retry once on that target, never on NULL.
+            direct = False
+            previous = current
+            _api()[2].SetForegroundWindow(hwnd)
+        elif current and current != previous:
+            return False
+        time.sleep(min(.003, remaining))
+    return True
 
 
 def window_at(point) -> Optional[int]:

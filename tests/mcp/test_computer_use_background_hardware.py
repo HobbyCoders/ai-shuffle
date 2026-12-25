@@ -131,6 +131,15 @@ def browser(tmp, kind):
                                        ("chrome", True), ("electron", True),
                                        ("chrome", False), ("electron", False)])
 async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
+    await _covered(monkeypatch, tmp_path, capsys, fixture, kind, full)
+
+
+async def test_wpf_pressure(monkeypatch, tmp_path, capsys, fixture):
+    await _covered(monkeypatch, tmp_path, capsys, fixture, "wpf", True, pressure=True)
+
+
+async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressure=False):
+
     import win32gui
     from app.mcp import computer_use_sdk as sdk
     from app.mcp.computer_use import access, overlay, scaling, windows
@@ -233,7 +242,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         access.grant(sid, [win.process])
         windows.foreground(win.id)
         time.sleep(.5)
-        cover = subprocess.Popen([fixture, "cover"])
+        cover = subprocess.Popen([fixture, "cover", "busy" if pressure else ""])
         front = wait(lambda: named("QuietCover"))
         if not full:
             win32gui.ShowWindow(front.id, 9)
@@ -277,6 +286,25 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         assert shot.get("source") == "window"
         if web and full:
             assert shot["possibly_stale"] and not shot["settled"]
+        if pressure:
+            # The cover is busy each time Return destroys the WPF dialog.
+            # Check actual delivery and actual foreground, not just Win32's
+            # acceptance of the activation request. run() enforces 150 ms.
+            access.grant(sid, [win.process], system_keys=True)
+            for _ in range(3):
+                await run("screenshot", window_id=win.id)
+                opened = await run("key", text="F8")
+                assert windows.foreground_window() == front.id and mouse.position == pointer
+                assert opened["view"]["dialog"]
+                dialog = opened["view"]["window_id"]
+                assert windows.owner_pid(dialog) == win.pid
+                answer = await run("key", text="Return", view=False)
+                assert answer["route"] == "borrowed"
+                assert windows.foreground_window() == front.id and mouse.position == pointer
+                assert win32gui.GetWindowText(front.id) == "QuietCover:input"
+                wait(lambda: not win32gui.IsWindow(dialog) and win32gui.IsWindowEnabled(win.id))
+                wait(lambda: ":answered" in win32gui.GetWindowText(win.id))
+            return
         tree = await run("ui_tree", window_id=win.id)
         def control(role):
             line = next((s for s in tree["elements"] if s.split()[1] == role
