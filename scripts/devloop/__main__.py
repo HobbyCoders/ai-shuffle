@@ -561,7 +561,7 @@ def _validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
         problem = stamped_build_problem()
         if problem:
             parser.error(f"--no-vite{'/--ci' if args.ci else ''} serves the stamped build, "
-                         f"but {problem}: (cd frontend && SHUFFLE_SKIP_MOBILE_UI=1 npm run build) "
+                         f"but {problem}: (cd frontend && SHUFFLE_SKIP_MOBILE_UI=1 npm run build:cached) "
                          "&& python -m app.preview stamp")
 
 

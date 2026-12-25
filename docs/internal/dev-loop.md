@@ -280,8 +280,32 @@ keeps the original single-worker behavior.
   the next save restart it, but the start that save triggers is held again: if
   the very first start crashed before seeding, the fixed start seeds, and a
   second save during it waits. After the first ready start, saves restart at once.
-* `--no-vite` serves the stamped build instead (`(cd frontend && npm run build)
-  && python -m app.preview stamp` first).
+* `--no-vite` serves the stamped build instead (`(cd frontend && npm run
+  build:cached) && python -m app.preview stamp` first).
+
+### Repeated UI builds: `npm run build:cached`
+
+`npm run build` compiles every Svelte component twice for the web UI and twice
+for the phone UI, which is most of its time. `npm run build:cached` makes the same
+files but keeps the compiled components, so a repeated build only compiles what
+changed. `SHUFFLE_SKIP_MOBILE_UI=1` works with both.
+
+* **It cannot serve an outdated component.** An entry is found by a hash of the
+  component's full source before and after preprocessing, its path in the
+  repository, every compiler option, npm's record of the installed packages, the
+  compiler's own files and the cache's format version. A changed input is another
+  entry. A damaged entry, or an option that is a function, means compiling.
+* **Where it is:** `ui-compile-cache` in the clone's Git folder (`git rev-parse
+  --git-common-dir`), shared by all its worktrees and never part of a build, a
+  package or a Docker context. Outside a Git clone everything is compiled.
+  Entries unused for 14 days go after each cached build, and the longest unused
+  ones beyond 512 MB. Deleting the folder is always safe.
+* **Releases and CI never use it.** They run `npm run build`, which does not load
+  the cache at all, and `build:cached` itself compiles everything when `CI` is
+  set. Keep it that way: use `build:cached` only for a build you look at yourself.
+
+The code is `frontend/scripts/compile-cache.mjs`; its log line says how many
+components came from the cache.
 
 ## Performance fixture (`--seed long`)
 
@@ -779,7 +803,7 @@ finds nothing and exits.
 `python -m scripts.devloop up --ci` (or `DEVLOOP_CI=1`) is the
 non-interactive form: loopback only, no Vite (it serves this checkout's
 stamped production build, checked before anything starts: `(cd frontend &&
-SHUFFLE_SKIP_MOBILE_UI=1 npm run build) && python -m app.preview stamp`), no
+SHUFFLE_SKIP_MOBILE_UI=1 npm run build:cached) && python -m app.preview stamp`), no
 file watching or restarts, the default seed and an instant fake AI. Once
 ready it prints one line, `DEVLOOP_READY {"status": ..., "ui": ..., "pid":
 ..., "seconds": ...}`; an instance that cannot be used (the app exits before
