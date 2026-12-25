@@ -12,8 +12,9 @@ export const svelteOptions = {
 	preprocess: vitePreprocess(),
 
 	compilerOptions: {
-		// CSS scope names hash a component's path from here. The default, the folder
-		// Vite runs in, put the checkout's absolute path into the phone UI's names.
+		// CSS scope names and <svelte:head> markers hash a component's path from here.
+		// The default, the folder Vite runs in, put the checkout's absolute path into
+		// the phone UI's names.
 		rootDir: fileURLToPath(new URL('..', import.meta.url))
 	},
 

@@ -76,9 +76,10 @@ export function toolchain(modules = join(FRONTEND, 'node_modules')) {
 const spellings = (checkout) => [...new Set([checkout, checkout.replaceAll('\\', '/')])].map((path) => JSON.stringify(path).slice(1, -1));
 
 /**
- * CSS scope names hash the path below the compiler's `rootDir`. Only from the
- * checkout itself is that the same path in every worktree: from any other folder,
- * some component's name comes from the checkout's own path, which the key leaves out.
+ * CSS scope names and `<svelte:head>` markers hash the path below the compiler's
+ * `rootDir`. Only from the checkout itself is that the same path in every worktree:
+ * from any other folder, some component's name comes from the checkout's own path,
+ * which the key leaves out.
  * @param {any} options
  * @param {string} checkout
  */
