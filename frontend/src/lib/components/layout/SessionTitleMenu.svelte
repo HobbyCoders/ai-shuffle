@@ -15,16 +15,16 @@
 	 *
 	 * `sheet` (the phone's one-bar AppTopBar): one button fills the bar's middle,
 	 * the title and its chevron on line one; the bar lays the worker's name over
-	 * the button's second line. It opens a PhoneSheet with the whole title (the
-	 * bar can only fit one ellipsized line) above the chat's actions: Settle and
-	 * Snooze as on its sidebar row, Rename (in place, inside the sheet), Fork,
-	 * the worker, and a page with the chat ID and the exports. Renders nothing
-	 * for an unbound chat.
+	 * the button's second line. It opens a PhoneSheet named after the chat with a
+	 * PhoneMenu: Settle large (Move to Active on a settled chat), then Snooze,
+	 * Rename and Fork; More has the other workers, the exports, the chat ID, the
+	 * worker and Delete. Renders nothing for an unbound chat.
 	 */
 	import { onDestroy, tick, untrack } from 'svelte';
-	import { AlarmClock, Check, ChevronDown, ChevronRight, Copy, FileDown, GitFork, Pencil, Power, Server, Trash2, Undo2 } from 'lucide-svelte';
+	import { ChevronDown } from 'lucide-svelte';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
+	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
 	import { sessions } from '$lib/stores/app-data.svelte';
 	import { workerInstalls, refreshWorkerPresence } from '$lib/stores/worker-presence';
 	import { forkTargets, type ForkTarget } from './fork-targets';
@@ -54,7 +54,7 @@
 		sessionId: string | null;
 		/** Desktop breadcrumb menu, or the phone bar's title button + bottom sheet. */
 		variant?: 'crumb' | 'sheet';
-		/** Sheet only: the project named under "Chat actions". */
+		/** Sheet only: the project named after the chat's title. */
 		projectLabel?: string | null;
 		/** Sheet only: the worker this phone is connected to, in words, and what its row opens. */
 		worker?: { label: string; onOpen: () => void } | null;
@@ -97,7 +97,7 @@
 	/** The menu shows the workers to fork to instead of the actions. */
 	let pickingWorker = $state(false);
 	/** Sheet: the page opened from its list. */
-	let sheetPage = $state<'fork' | 'snooze' | 'export' | null>(null);
+	let sheetPage = $state<'fork' | 'snooze' | null>(null);
 	let sheetOpenedAt = $state(Date.now());
 	let copiedId = $state(false);
 	/** The always-on agent's conversation: no Rename, no Delete (see pinnedAgentChat). */
@@ -122,6 +122,7 @@
 			return;
 		}
 		sheetPage = null;
+		moreOpen = false;
 		copiedId = false;
 		sheetOpenedAt = Date.now();
 		void refreshWorkerPresence().catch(() => {});
@@ -136,7 +137,13 @@
 		const until = sessionRow ? snoozeUntilMs(sessionRow) : null;
 		return until !== null && until > sheetOpenedAt ? snoozeLabel(until, sheetOpenedAt) : null;
 	});
-	const SHEET_TITLE = { fork: 'Fork to another worker', snooze: 'Snooze chat', export: 'Export and details' } as const;
+	const SHEET_TITLE = { fork: 'Fork to another worker', snooze: 'Snooze chat' } as const;
+
+	/** Sheet: the everyday actions in order. The first is the large one, three more show, the rest is under More. */
+	type SheetRow = CardAction | 'rename' | 'fork';
+	const sheetRows = $derived<SheetRow[]>([...moves, ...(pinned ? [] : ['rename' as const]), 'fork']);
+	/** Stays as it was while one of the sheet's pages is up, so Back lands on the row that opened it. */
+	let moreOpen = $state(false);
 
 	function closeMenu() {
 		closeDropdown('session-title');
@@ -275,6 +282,13 @@
 		renameValue = '';
 	}
 
+	/** Sheet: Back leaves the field and lands on the row that opened it. */
+	async function leaveRename() {
+		cancelRename();
+		await tick();
+		sheetBody?.querySelector<HTMLElement>('[data-opens="rename"]')?.focus({ preventScroll: true });
+	}
+
 	async function commitRename() {
 		if (!renaming || !sessionId || !bound) return;
 		const next = renameValue;
@@ -289,7 +303,7 @@
 		if (sheet && event.key === 'Escape') {
 			// Escape leaves the edit, not the sheet.
 			event.preventDefault();
-			cancelRename();
+			void leaveRename();
 			return;
 		}
 		if (event.key === 'Enter') {
@@ -378,17 +392,20 @@
 	onDestroy(() => closeDropdown('session-title'));
 </script>
 
-{#snippet moveRow(action: CardAction)}
-	{#if action === 'settle'}
-		<button type="button" class="phone-sheet-row" aria-label="Settle chat" disabled={renaming} onclick={() => runMove(action)}><Check size={18} strokeWidth={1.8} aria-hidden="true" />Settle</button>
-	{:else if action === 'snooze'}
-		<button type="button" class="phone-sheet-row" data-opens="snooze" aria-label={snoozedUntil ? `Snooze chat, snoozed ${snoozedUntil}` : 'Snooze chat'} disabled={renaming} onclick={() => runMove(action)}>
-			<AlarmClock size={18} strokeWidth={1.8} aria-hidden="true" /><span class="grow">Snooze</span>
-			{#if snoozedUntil}<span class="value">{snoozedUntil}</span>{/if}
-			<ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" />
+{#snippet row(id: SheetRow, lead: boolean)}
+	{@const look = lead ? 'phone-menu-lead' : 'phone-sheet-row'}
+	{#if id === 'settle'}
+		<button type="button" class={look} aria-label="Settle chat" onclick={() => runMove(id)}>Settle</button>
+	{:else if id === 'snooze'}
+		<button type="button" class={look} data-opens="snooze" aria-label={snoozedUntil ? `Snooze chat, snoozed ${snoozedUntil}` : 'Snooze chat'} onclick={() => runMove(id)}>
+			Snooze{#if snoozedUntil}<span class="value">{snoozedUntil}</span>{/if}
 		</button>
+	{:else if id === 'rename'}
+		<button type="button" class={look} data-opens="rename" aria-label="Rename chat" onclick={startRename}>Rename</button>
+	{:else if id === 'fork'}
+		<button type="button" class={look} aria-label="Fork chat" onclick={() => handleFork()}>Fork</button>
 	{:else}
-		<button type="button" class="phone-sheet-row" aria-label="Move chat to Active" disabled={renaming} onclick={() => runMove(action)}><Undo2 size={18} strokeWidth={1.8} aria-hidden="true" />Move to Active</button>
+		<button type="button" class={look} aria-label="Move chat to Active" onclick={() => runMove(id)}>Move to Active</button>
 	{/if}
 {/snippet}
 
@@ -412,76 +429,53 @@
 		</button>
 		<PhoneSheet
 			{open}
-			title={sheetPage ? SHEET_TITLE[sheetPage] : 'Chat actions'}
-			subtitle={sheetPage ? title : (projectLabel ?? undefined)}
+			title={renaming ? 'Rename' : sheetPage ? SHEET_TITLE[sheetPage] : title}
+			label={renaming ? 'Rename chat' : sheetPage ? SHEET_TITLE[sheetPage] : 'Chat actions'}
+			subtitle={renaming || sheetPage ? undefined : (projectLabel ?? undefined)}
 			marker="chatActionsSheet"
-			initialFocus=".phone-sheet-row"
-			onBack={renaming ? cancelRename : sheetPage ? () => void showPage(null) : undefined}
+			initialFocus=".phone-menu-lead"
+			onBack={renaming ? leaveRename : sheetPage ? () => void showPage(null) : undefined}
 			onClose={closeSheet}
 		>
 			<div bind:this={sheetBody}>
-				{#if sheetPage === 'fork'}
-					<div class="phone-sheet-group" role="group" aria-label="Fork to another worker">
+				{#if renaming}
+					<form class="phone-sheet-form" onsubmit={(e) => { e.preventDefault(); void commitRename(); }}>
+						<input type="text" enterkeyhint="done" bind:value={renameValue} use:focusSelect onkeydown={handleRenameKeydown} aria-label="Rename chat" />
+						<button type="submit" class="phone-sheet-action" disabled={!renameValue.trim()}>Save</button>
+					</form>
+				{:else if sheetPage === 'fork'}
+					<PhoneMenu label="Fork to another worker">
 						{#each targets as target (target.id)}
 							<button type="button" class="phone-sheet-row" disabled={!target.online} onclick={() => handleFork(target)}>
-								<span class="worker-dot" class:online={target.online} aria-hidden="true"></span><span class="grow worker-name">{target.label}</span>{#if !target.online}<span class="value">offline</span>{/if}
+								<span class="grow">{target.label}</span>{#if !target.online}<span class="value">offline</span>{/if}
 							</button>
 						{/each}
-					</div>
+					</PhoneMenu>
 				{:else if sheetPage === 'snooze'}
 					<SnoozePicker now={sheetOpenedAt} phone onPick={(at) => runMove('snooze', at)} />
-				{:else if sheetPage === 'export'}
-					<div class="phone-sheet-group" role="group" aria-label="Export and details">
-						<button type="button" class="phone-sheet-row" onclick={copyChatId}>
-							{#if copiedId}<Check size={18} strokeWidth={1.8} aria-hidden="true" />{:else}<Copy size={18} strokeWidth={1.8} aria-hidden="true" />{/if}
-							<span aria-live="polite">{copiedId ? 'Chat ID copied' : 'Copy chat ID'}</span>
-						</button>
-						{#if canExport && sessionId}
-							<ChatExportActions {sessionId} sheet onStart={closeSheet} />
-						{/if}
-					</div>
 				{:else}
-					{#if renaming}
-						<form class="stm-rename" onsubmit={(e) => { e.preventDefault(); void commitRename(); }}>
-							<input
-								class="stm-input"
-								type="text"
-								bind:value={renameValue}
-								use:focusSelect
-								onkeydown={handleRenameKeydown}
-								aria-label="Rename chat"
-							/>
-							<div class="stm-rename-actions">
-								<button type="button" class="stm-btn" onclick={cancelRename}>Cancel</button>
-								<button type="submit" class="stm-btn primary" disabled={!renameValue.trim()}>Save</button>
-							</div>
-						</form>
-					{:else}
-						<p class="stm-title">{title}</p>
-					{/if}
-					<div class="phone-sheet-group" role="group" aria-label="Chat actions">
-						{#each moves as action (action)}{@render moveRow(action)}{/each}
-						{#if !pinned}
-							<button type="button" class="phone-sheet-row" aria-label="Rename chat" disabled={renaming} onclick={startRename}><Pencil size={18} strokeWidth={1.8} aria-hidden="true" />Rename</button>
-						{/if}
-						<button type="button" class="phone-sheet-row" aria-label="Fork chat" disabled={renaming} onclick={() => handleFork()}><GitFork size={18} strokeWidth={1.8} aria-hidden="true" />Fork</button>
-						{#if targets.length}
-							<button type="button" class="phone-sheet-row" data-opens="fork" disabled={renaming} onclick={() => showPage('fork')}><GitFork size={18} strokeWidth={1.8} aria-hidden="true" /><span class="grow">Fork to another worker…</span><ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-						{/if}
-					</div>
-					<div class="phone-sheet-group" role="group" aria-label="About this chat">
-						{#if worker}
-							<button type="button" class="phone-sheet-row" disabled={renaming} onclick={openWorker}><Server size={18} strokeWidth={1.8} aria-hidden="true" /><span class="grow worker-name">{worker.label}</span><ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-						{/if}
-						<button type="button" class="phone-sheet-row" data-opens="export" disabled={renaming} onclick={() => showPage('export')}><FileDown size={18} strokeWidth={1.8} aria-hidden="true" /><span class="grow">Export and details</span><ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-					</div>
-					<div class="phone-sheet-group">
-						{#if pinned}
-							<button type="button" class="phone-sheet-row danger" disabled={renaming} onclick={startRetire}><Power size={18} strokeWidth={1.8} aria-hidden="true" />Retire agent…</button>
-						{:else}
-							<button type="button" class="phone-sheet-row danger" disabled={renaming} onclick={startDelete}><Trash2 size={18} strokeWidth={1.8} aria-hidden="true" />Delete</button>
-						{/if}
-					</div>
+					<PhoneMenu label="Chat actions" bind:moreOpen>
+						{#snippet lead()}{@render row(sheetRows[0], true)}{/snippet}
+						{#each sheetRows.slice(1, 4) as id (id)}{@render row(id, false)}{/each}
+						{#snippet more()}
+							{#each sheetRows.slice(4) as id (id)}{@render row(id, false)}{/each}
+							{#if targets.length}
+								<button type="button" class="phone-sheet-row" data-opens="fork" onclick={() => showPage('fork')}>Fork to another worker</button>
+							{/if}
+							{#if canExport && sessionId}
+								<ChatExportActions {sessionId} sheet onStart={closeSheet} />
+							{/if}
+							<button type="button" class="phone-sheet-row" onclick={copyChatId}><span aria-live="polite">{copiedId ? 'Chat ID copied' : 'Copy chat ID'}</span></button>
+							{#if worker}
+								<button type="button" class="phone-sheet-row" onclick={openWorker}><span class="grow">{worker.label}</span></button>
+							{/if}
+							{#if pinned}
+								<button type="button" class="phone-sheet-row danger" onclick={startRetire}>Retire agent</button>
+							{:else}
+								<button type="button" class="phone-sheet-row danger" onclick={startDelete}>Delete</button>
+							{/if}
+						{/snippet}
+					</PhoneMenu>
 				{/if}
 			</div>
 		</PhoneSheet>
@@ -648,23 +642,6 @@
 		outline: none;
 	}
 
-	/* The sheet's "Fork to another worker" rows (the desktop menu's are
-	   SessionActionsMenu's): a presence dot, and why a row is greyed. */
-	.worker-dot {
-		flex: none;
-		width: 7px;
-		height: 7px;
-		margin: 0 5px;
-		border-radius: 50%;
-		background: var(--muted-foreground);
-		opacity: 0.5;
-	}
-	.worker-dot.online {
-		background: var(--success, oklch(0.7 0.15 150));
-		opacity: 1;
-	}
-	.worker-name { overflow-wrap: anywhere; }
-
 	/* ── Phone one-bar: the title button and its sheet ───────────────────── */
 	/* Fills the bar's middle, so the title, the chevron and the worker line
 	   under them are one target. The bar sets the title's font. */
@@ -693,30 +670,6 @@
 	.chev-trigger:active { background: var(--active-overlay, var(--hover-overlay)); }
 	.chev-trigger.open :global(svg) { transform: rotate(180deg); }
 	.chev-trigger:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-
-	/* The whole title the bar had to cut. */
-	.stm-title { margin: 6px 8px 14px; font-size: 15px; font-weight: 550; line-height: 1.45; letter-spacing: -0.01em; overflow-wrap: anywhere; }
-	.stm-rename { margin: 8px 0 14px; }
-	.stm-input {
-		box-sizing: border-box;
-		width: 100%;
-		height: 48px;
-		padding: 0 12px;
-		border: 1px solid var(--ring);
-		border-radius: var(--radius);
-		background: var(--background);
-		color: var(--foreground);
-		font: inherit;
-		font-size: 16px;
-		outline: none;
-	}
-	.stm-rename-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-	.stm-btn { min-width: 72px; min-height: 44px; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--card); color: var(--foreground); font: inherit; font-size: 13.5px; cursor: pointer; }
-	.stm-btn:hover:not(:disabled) { background: var(--hover-overlay); }
-	.stm-btn.primary { border-color: transparent; background: var(--primary); color: var(--primary-foreground); font-weight: 600; }
-	.stm-btn.primary:hover:not(:disabled) { background: color-mix(in oklab, var(--primary) 88%, var(--foreground)); }
-	.stm-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-	.stm-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 	@media (prefers-reduced-motion: reduce) {
 		button.title-trigger,

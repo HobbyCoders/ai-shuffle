@@ -2,13 +2,13 @@
 	/**
 	 * PhoneSheet — the phone app's one bottom sheet.
 	 *
-	 * Drawn like the composer's sheets (MobileComposerControlsSheet): full width,
-	 * docked to the bottom edge, a grab handle, one centred title with a 44px
-	 * Close, and inset grouped rows under it (`phone-sheet-group`,
-	 * `phone-sheet-row`; see phone-sheet.css). Pull it down, flick it, tap the
-	 * dimmed page, press Escape or Android Back to close it.
+	 * One rounded panel floating at the bottom: a grab handle, one title with a
+	 * 44px Close, and a PhoneMenu under it (phone-sheet.css). Pull it down, flick
+	 * it, tap the dimmed page, press Escape or Android Back to close it; an open
+	 * "More" inside it closes first (sheet-layers.ts).
 	 *
-	 * It is as tall as its content, up to 85% of the screen; `tall` fills the
+	 * It is as tall as its content, up to 82% of the screen, and springs to its
+	 * new height when a tap changes what it shows; `tall` fills the
 	 * screen under the app bar instead, for a sheet with a list to search. It is
 	 * portaled to <body>, so a transformed ancestor (the drawer) never clips it.
 	 *
@@ -21,13 +21,17 @@
 	import { focusTrap } from './focus-trap';
 	import { portal } from './portal';
 	import { shieldTaps } from './tap-shield';
+	import { growsWithContent, provideSheetLayers } from './sheet-layers';
+	import { reducedMotion } from '$lib/motion/spring';
 	import { canStartSheetDrag, moveSheetDrag, sheetDragDismisses, startSheetDrag, type SheetDrag } from './sheet-drag';
 	import './phone-sheet.css';
 
 	interface Props {
 		open: boolean;
 		title: string;
-		/** One quiet line under the title: which chat, branch or project it acts on. */
+		/** Accessible name, when the title on screen is not enough ("Chat actions" for a chat's name). */
+		label?: string;
+		/** Quiet, after the title on its line: which chat, branch or project it acts on. */
 		subtitle?: string;
 		/** Names this sheet's history entry. Two sheets that can be open together need different ones. */
 		marker: string;
@@ -41,7 +45,7 @@
 		children: Snippet;
 	}
 
-	let { open, title, subtitle, marker, role = 'dialog', tall = false, initialFocus, onBack, onClose, children }: Props = $props();
+	let { open, title, label = title, subtitle, marker, role = 'dialog', tall = false, initialFocus, onBack, onClose, children }: Props = $props();
 
 	const LEAVE_MS = 220;
 	let rendered = $state(false);
@@ -49,19 +53,25 @@
 	let leaveTimer: ReturnType<typeof setTimeout> | undefined;
 	let sheetRef = $state<HTMLElement | null>(null);
 
-	// Android Back closes the sheet; on one of its pages it goes back a page
-	// first, and the sheet stands on a new entry.
+	/** What is open inside the sheet ("More"), closed before the sheet. */
+	const layers = provideSheetLayers();
+
+	// Android Back closes the sheet; with something open inside it, or on one of
+	// its pages, that goes back first and the sheet stands on a new entry.
 	const entry = untrack(() =>
 		overlayEntry(marker, () => {
 			if (!open) return;
-			if (onBack) {
-				onBack();
-				entry.opened();
-			} else onClose();
+			if (stepBack()) entry.opened();
+			else onClose();
 		})
 	);
 
-	const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+	function stepBack(): boolean {
+		if (layers.closeTop()) return true;
+		if (!onBack) return false;
+		onBack();
+		return true;
+	}
 
 	$effect(() => {
 		const isOpen = open;
@@ -101,8 +111,7 @@
 		const dialog = document.activeElement?.closest('[aria-modal="true"]');
 		if (dialog && dialog !== sheetRef) return;
 		event.preventDefault();
-		if (onBack) onBack();
-		else onClose();
+		if (!stepBack()) onClose();
 	}
 
 	// ── Pull down to close ────────────────────────────────────────────────
@@ -171,13 +180,14 @@
 			class:leaving
 			{role}
 			aria-modal={role === 'dialog' ? 'true' : undefined}
-			aria-label={title}
+			aria-label={label}
 			inert={leaving}
 			tabindex="-1"
 			style:--sheet-drag="{dragY}px"
 			use:focusTrap={{ initial: initialFocus, returnFocus: holdsFocus }}
 			use:obscuresTranscript={true}
 			use:pullToClose
+			use:growsWithContent
 		>
 			<header class="phone-sheet-head">
 				<span class="phone-sheet-grab" aria-hidden="true"></span>
@@ -186,8 +196,7 @@
 						<button type="button" class="phone-sheet-btn back" aria-label="Back" onclick={onBack}><ChevronLeft size={20} strokeWidth={1.8} aria-hidden="true" /></button>
 					{/if}
 					<div class="phone-sheet-titles">
-						<h2 class="phone-sheet-title">{title}</h2>
-						{#if subtitle}<p class="phone-sheet-subtitle">{subtitle}</p>{/if}
+						<h2 class="phone-sheet-title">{title}{#if subtitle}<span class="phone-sheet-subtitle">{subtitle}</span>{/if}</h2>
 					</div>
 					<button type="button" class="phone-sheet-btn close" aria-label="Close" onclick={onClose}><X size={20} strokeWidth={1.8} aria-hidden="true" /></button>
 				</div>

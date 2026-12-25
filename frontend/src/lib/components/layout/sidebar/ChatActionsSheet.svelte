@@ -1,20 +1,23 @@
 <script lang="ts">
 	/**
-	 * ChatActionsSheet — the phone's overflow for the one chat selected in the
-	 * list: the actions the selection bar has no room for. Rename is a page of
-	 * the sheet, so its field sits above the keyboard; Delete asks first.
+	 * ChatActionsSheet — the phone's actions for one chat of the list. The same
+	 * menu as the open chat's (SessionTitleMenu): Settle large (Move to Active on
+	 * a settled chat), then Snooze, Rename and Fork; More has the chat ID and
+	 * Delete. Snooze and Rename are pages of the sheet; Delete asks first.
 	 */
 	import { untrack } from 'svelte';
-	import { AlarmClock, Copy, GitFork, Pencil, Trash2 } from 'lucide-svelte';
 	import type { Session } from '$lib/api/client';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
+	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
-	import { copySessionId, deleteSessionById, forkSessionTo, renameSessionTo } from '../session-actions';
+	import { copySessionId, deleteSessionById, forkSessionTo, moveChat, pinnedAgentChat, renameSessionTo } from '../session-actions';
+	import { cardActions } from '../session-card-data';
+	import SnoozePicker from './SnoozePicker.svelte';
 
 	interface Props {
 		open: boolean;
 		session: Session | null;
-		/** Set when the bar itself offers no Snooze (a settled chat). */
+		/** Opens the list's own snooze picker instead of this sheet's page. */
 		onSnooze?: () => void;
 		/** An action was taken: the selection ends with the sheet. */
 		onDone: () => void;
@@ -25,26 +28,39 @@
 
 	// Ending the selection drops `session`; the sheet names its chat until it has left.
 	let chat = $state.raw<Session | null>(null);
-	let renaming = $state(false);
+	let page = $state<'rename' | 'snooze' | null>(null);
 	let renameValue = $state('');
 	let confirmDelete = $state(false);
+	let moreOpen = $state(false);
+	let openedAt = $state(Date.now());
 	$effect.pre(() => {
 		if (!open) return;
 		chat = session ?? untrack(() => chat);
 	});
 	$effect.pre(() => {
-		if (open) renaming = confirmDelete = false;
+		if (!open) return;
+		page = null;
+		confirmDelete = moreOpen = false;
+		openedAt = Date.now();
 	});
 
 	// Android Back answers the question with Cancel (ConfirmDialog) and leaves the sheet up.
 	const asking = $derived(open && confirmDelete);
 
 	const title = $derived(chat?.title?.trim() || 'Untitled');
+	const moves = $derived(chat && !pinnedAgentChat(chat.id) ? cardActions(chat, openedAt, true) : []);
+	const settles = $derived(moves.includes('settle'));
+	const returns = $derived(moves.includes('unsnooze') || moves.includes('activate'));
 
 	function act(action: (id: string) => unknown) {
 		const id = chat?.id;
 		onDone();
 		if (id) void action(id);
+	}
+
+	function move(active: boolean, until: Date | null = null) {
+		const moved = chat;
+		if (moved) act(() => moveChat(moved, active, until));
 	}
 
 	function saveName(event: SubmitEvent) {
@@ -59,31 +75,46 @@
 	}
 </script>
 
+{#snippet settle(look: string)}
+	<button type="button" class={look} aria-label="Settle chat" onclick={() => move(false)}>Settle</button>
+{/snippet}
+
 <PhoneSheet
 	{open}
-	title={renaming ? 'Rename chat' : 'Chat actions'}
-	subtitle={title}
+	title={page === 'rename' ? 'Rename' : page === 'snooze' ? 'Snooze chat' : title}
+	label={page === 'rename' ? 'Rename chat' : page === 'snooze' ? 'Snooze chat' : 'Chat actions'}
 	marker="drawerChatActions"
-	onBack={renaming ? () => (renaming = false) : undefined}
+	initialFocus=".phone-menu-lead"
+	onBack={page ? () => (page = null) : undefined}
 	{onClose}
 >
-	{#if renaming}
-		<form class="rename" onsubmit={saveName}>
+	{#if page === 'rename'}
+		<form class="phone-sheet-form" onsubmit={saveName}>
 			<input type="text" aria-label="Chat name" enterkeyhint="done" bind:value={renameValue} use:focusField />
-			<button type="submit" disabled={!renameValue.trim()}>Save</button>
+			<button type="submit" class="phone-sheet-action" disabled={!renameValue.trim()}>Save</button>
 		</form>
+	{:else if page === 'snooze'}
+		<SnoozePicker now={openedAt} phone onPick={(at) => move(false, at)} />
 	{:else}
-		<div class="phone-sheet-group">
-			{#if onSnooze}
-				<button type="button" class="phone-sheet-row" onclick={onSnooze}><AlarmClock size={20} strokeWidth={1.75} aria-hidden="true" />Snooze</button>
+		<PhoneMenu label="Chat actions" bind:moreOpen>
+			{#snippet lead()}
+				{#if returns}
+					<button type="button" class="phone-menu-lead" aria-label="Move chat to Active" onclick={() => move(true)}>Move to Active</button>
+				{:else if settles}
+					{@render settle('phone-menu-lead')}
+				{/if}
+			{/snippet}
+			{#if moves.includes('snooze')}
+				<button type="button" class="phone-sheet-row" onclick={onSnooze ?? (() => (page = 'snooze'))}>Snooze</button>
 			{/if}
-			<button type="button" class="phone-sheet-row" onclick={() => { renameValue = chat?.title ?? ''; renaming = true; }}><Pencil size={20} strokeWidth={1.75} aria-hidden="true" />Rename</button>
-			<button type="button" class="phone-sheet-row" onclick={() => act(forkSessionTo)}><GitFork size={20} strokeWidth={1.75} aria-hidden="true" />Fork</button>
-			<button type="button" class="phone-sheet-row" onclick={() => act(copySessionId)}><Copy size={20} strokeWidth={1.75} aria-hidden="true" />Copy chat ID</button>
-		</div>
-		<div class="phone-sheet-group">
-			<button type="button" class="phone-sheet-row danger" onclick={() => (confirmDelete = true)}><Trash2 size={20} strokeWidth={1.75} aria-hidden="true" />Delete</button>
-		</div>
+			<button type="button" class="phone-sheet-row" onclick={() => { renameValue = chat?.title ?? ''; page = 'rename'; }}>Rename</button>
+			<button type="button" class="phone-sheet-row" onclick={() => act(forkSessionTo)}>Fork</button>
+			{#snippet more()}
+				{#if returns && settles}{@render settle('phone-sheet-row')}{/if}
+				<button type="button" class="phone-sheet-row" onclick={() => act(copySessionId)}>Copy chat ID</button>
+				<button type="button" class="phone-sheet-row danger" onclick={() => (confirmDelete = true)}>Delete</button>
+			{/snippet}
+		</PhoneMenu>
 	{/if}
 </PhoneSheet>
 
@@ -96,33 +127,3 @@
 	onConfirm={() => act(deleteSessionById)}
 	onCancel={() => (confirmDelete = false)}
 />
-
-<style>
-	.rename { display: flex; flex-direction: column; gap: 10px; padding-top: 4px; }
-	input {
-		box-sizing: border-box;
-		width: 100%;
-		height: 48px;
-		padding: 0 14px;
-		border: 1px solid var(--field-border);
-		border-radius: var(--radius-control);
-		background: var(--field-bg);
-		color: var(--foreground);
-		font: inherit;
-		font-size: 16px;
-	}
-	input:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
-	.rename button {
-		height: 44px;
-		border: 0;
-		border-radius: var(--radius-control);
-		background: var(--action);
-		color: var(--action-foreground);
-		font: inherit;
-		font-size: 15px;
-		font-weight: 600;
-		cursor: pointer;
-	}
-	.rename button:disabled { opacity: 0.5; cursor: default; }
-	.rename button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-</style>
