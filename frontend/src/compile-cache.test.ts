@@ -27,14 +27,14 @@ describe('with the installed Svelte plugin', () => {
 	};
 
 	/** The built files, and how many components the cache supplied. */
-	async function run(cached: boolean, compilerOptions = {}) {
+	async function run(cached: boolean, compilerOptions = {}, modules?: string) {
 		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 		log.mockClear();
 		const [{ output }] = (await build({
 			root: join(root, 'app'),
 			configFile: false,
 			logLevel: 'silent',
-			plugins: [svelte({ configFile: false, compilerOptions }), ...(cached ? [compileCache(dir)] : [])],
+			plugins: [svelte({ configFile: false, compilerOptions }), ...(cached ? [compileCache(dir, modules)] : [])],
 			build: {
 				write: false,
 				sourcemap: true,
@@ -65,6 +65,12 @@ describe('with the installed Svelte plugin', () => {
 		}
 		const kept = { preserveComments: true };
 		expect(await run(true, kept)).toEqual({ ...(await run(false, kept)), hits: 0 });
+	});
+
+	it('compiles everything when it cannot tell which compiler is installed', async () => {
+		app({ 'App.svelte': '<p>one</p>' });
+		const clean = await run(false);
+		for (let build = 0; build < 2; build++) expect(await run(true, {}, join(root, 'missing'))).toEqual({ ...clean, hits: 0 });
 	});
 });
 

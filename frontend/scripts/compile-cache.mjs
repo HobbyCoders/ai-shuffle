@@ -222,9 +222,10 @@ export function cachedCompile(compile, { dir, tools, checkout = CHECKOUT, count 
 
 /**
  * @param {string | undefined} [dir]
+ * @param {string} [modules]
  * @returns {import('vite').Plugin}
  */
-export function compileCache(dir = cacheDir()) {
+export function compileCache(dir = cacheDir(), modules) {
 	const count = { cached: 0, compiled: 0 };
 	return {
 		name: 'svelte-compile-cache',
@@ -234,16 +235,23 @@ export function compileCache(dir = cacheDir()) {
 			order: 'pre',
 			handler(config) {
 				const { api } = config.plugins.find((plugin) => plugin.name === 'vite-plugin-svelte:config') ?? {};
-				if (!dir || typeof api?.compileSvelte !== 'function') {
-					config.logger.warn(`[compile-cache] off: ${dir ? 'this vite-plugin-svelte has no compile function to wrap' : 'not a Git clone'}`);
-					return;
-				}
+				const off = (/** @type {string} */ why) => config.logger.warn(`[compile-cache] off, compiling everything: ${why}`);
+				if (!dir) return off('not a Git clone');
+				if (typeof api?.compileSvelte !== 'function') return off('this vite-plugin-svelte has no compile function to wrap');
 				/** @type {Compile | undefined} */
 				let cached;
 				/** @type {Compile} */
 				const compile = api.compileSvelte;
+				const start = () => {
+					try {
+						return cachedCompile(compile, { dir, tools: toolchain(modules), count });
+					} catch (error) {
+						off(`cannot tell which compiler is installed (${error})`);
+						return compile;
+					}
+				};
 				// Hash the compiler only when something is compiled: SvelteKit also resolves this config in its workers.
-				api.compileSvelte = (/** @type {Parameters<Compile>} */ ...args) => (cached ??= cachedCompile(compile, { dir, tools: toolchain(), count }))(...args);
+				api.compileSvelte = (/** @type {Parameters<Compile>} */ ...args) => (cached ??= start())(...args);
 			}
 		},
 		closeBundle() {
