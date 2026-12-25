@@ -140,7 +140,7 @@ class BackgroundWindow {
                 // Busy *after* deactivation: no sleep in a synchronous
                 // callback on the attached thread during activation.
                 var busy = new F.Timer { Interval=10 };
-                busy.Tick += delegate { busy.Stop(); System.Threading.Thread.Sleep(83); };
+                busy.Tick += delegate { busy.Stop(); System.Threading.Thread.Sleep(101); };
                 form.Deactivate += delegate { if (++n%2==0) busy.Start(); };
             }
             form.WindowState=F.FormWindowState.Maximized;

@@ -310,6 +310,13 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, repeat=0,
                     return ok
                 monkeypatch.setattr(user, name, observed)
             epoch = time.perf_counter()
+            original = windows.foreground_window
+            def foreground():
+                f = original()
+                if events and events[-1][1] in ("check", "SetForegroundWindow") and events[-1][2] == front.id:
+                    events.append((round((time.perf_counter() - epoch)*1000, 1), "check", front.id, 1, 0, f))
+                return f
+            monkeypatch.setattr(windows, "foreground_window", foreground)
             for name in ("SetForegroundWindow", "SendMessageTimeoutW", "AttachThreadInput", "BringWindowToTop"):
                 trace(name)
             for index in range(repeat):
@@ -334,7 +341,7 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, repeat=0,
                         errors.append((index, key, code, current, ms))
                     with capsys.disabled():
                         print("HANDOFF", load or kind, index, key, code, ms, current == front.id, flush=True)
-                        if failed or any(not e[3] for e in events) or not index:
+                        if (failed and len(errors) <= 2) or any(not e[3] for e in events) or not index:
                             print("TRACE", load or kind, index, key, code, "cover", front.id, "owner", win.id,
                                   "end", current, "calls", events, flush=True)
                     assert mouse.position == pointer and win32gui.GetWindowText(front.id) == "QuietCover:input"
