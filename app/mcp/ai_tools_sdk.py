@@ -1093,16 +1093,17 @@ def create_ai_tools_server(
     # Normalize tools_dir path (remove trailing separators)
     tools_dir = tools_dir.rstrip("/\\")
 
-    # The worker inherits the host environment. While fal.ai is off, blank any
-    # fal key it would find there so a tool call cannot spend it.
+    # The worker inherits the host environment and outlives a change of the key.
+    # It gets the key with each submission, so blank any it would find there.
     from app.core import fal_credential
 
     try:
         fal_off = not fal_credential.is_enabled()
     except Exception:  # noqa: BLE001 - settings store optional in some contexts
         fal_off = False
-    if fal_off:
-        tool_env = {**(tool_env or {}), **{name: "" for name in fal_credential.ENV_KEYS}}
+    fal_usable = not fal_off and bool(_get_fal_api_key() or any(
+        (tool_env or {}).get(name) for name in fal_credential.ENV_KEYS))
+    tool_env = {**(tool_env or {}), **{name: "" for name in fal_credential.ENV_KEYS}}
 
     # Create persistent Node.js worker (started lazily on first tool call)
     worker_script = f"{tools_dir}/dist/worker.js"
@@ -1151,8 +1152,6 @@ def create_ai_tools_server(
 
     legacy_tools = {t.name: t for t in enabled_tools if t.name in UNIFIED_TOOL_NAMES}
     enabled_tools = [t for t in enabled_tools if t.name not in UNIFIED_TOOL_NAMES]
-    fal_usable = not fal_off and bool(_get_fal_api_key() or any(
-        (tool_env or {}).get(name) for name in fal_credential.ENV_KEYS))
     lanes = _settings_lanes(legacy_tools, tool_env, fal_usable)
     enabled_tools.extend(t for t in _create_unified_tools(worker, generation_context, lanes=lanes, tool_env=tool_env)
                          if _is_tool_enabled(t.name, ai_tools_config))

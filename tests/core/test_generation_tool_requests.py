@@ -5,6 +5,7 @@ so a routing change in one cannot drift silently from the other."""
 
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -69,8 +70,9 @@ async def test_the_quote_counts_every_reference(monkeypatch, tmp_path):
     images = [f"{n}.png" for n in range(case["references"])]
     for name in images:
         (tmp_path / name).write_bytes(b"x")
-    edit = EditSource(SimpleNamespace(), RunContext(session_id="s"), case["tool"], {"prompt": "x", "reference_images": images},
-                      env={"FAL_KEY": "fake"}, cwd=str(tmp_path))
+    edit = EditSource(SimpleNamespace(), RunContext(session_id="s", owner=True), case["tool"], {"prompt": "x", "reference_images": images},
+                      env={}, cwd=str(tmp_path))
+    monkeypatch.setattr(edit, "fal_key", AsyncMock(return_value="fake"))
     monkeypatch.setattr(edit, "fal_price", fal_price)
     prepared = await edit.prepare(Candidate("fal", "fal-ai", "w", case["model"], "image", False), {}, "x")
     assert quoted == [(case["endpoint"], case["references"])]

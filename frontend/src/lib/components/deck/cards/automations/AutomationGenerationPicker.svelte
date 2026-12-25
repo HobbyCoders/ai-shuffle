@@ -5,9 +5,10 @@
  import { workerInstalls } from '$lib/stores/worker-presence';
  import { getErrorMessage } from '$lib/api/client';
  import { getProviders, getModelLabel, decodeProviderModel } from '$lib/constants/models';
- import { LatestRequests, choiceLabel, choiceOf, choiceValue, formatValue, modelIdentity, modelLabel, optionsKey, priceView, quoteKey, saveOutcome, sourceLabel,
-  type GenerationChoice, type GenerationKind, type GenerationOption, type GenerationPrice,
+ import { choiceLabel, choiceOf, choiceValue, formatValue, modelLabel, priceView, saveOutcome, sourceLabel,
+  type GenerationChoice, type GenerationKind, type GenerationOption,
   type ModelRow, type NativeValue, type SaveOutcome, type SaveQuote, type SchemaField } from '$lib/utils/generation-choice';
+ import { PickerQuotes } from '$lib/utils/generation-quotes.svelte';
  import ModelPicker from '$lib/components/settings/ModelPicker.svelte';
  import { groupModelChoices } from '$lib/constants/model-picker';
  import { SettingRow, SelectField, Switch, InlineBanner } from '$lib/components/layout/view';
@@ -18,24 +19,14 @@
   kind: GenerationKind; options: GenerationOption[];
   onpick: (choice: GenerationChoice) => Promise<Partial<SaveQuote> | void>; pickLabel?: string;
  } = $props();
- const QUOTE_DEBOUNCE_MS = 350;
  let selected = $state(untrack(() => Math.max(0,options.findIndex(o => o.available))));
  let values = $state<Record<string,unknown>[]>(untrack(() => options.map(o => ({...o.options}))));
- // Quotes are kept by model identity and exact options (quoteKey), as on the chat card.
- let quoted = $state<Record<string, { price: GenerationPrice | null; error: string | null }>>({});
- let asking = $state<Record<string, true>>({});
- let shown = $state<Record<string, GenerationPrice>>({});
+ const quotes = new PickerQuotes((option, chosen) => generationChoices.quote(kind, choiceOf(option, chosen), ''));
  let saving = $state(false);
  let saveError = $state<string | null>(null);
  let advancedOpen = $state(false);
  let outcome = $state<SaveOutcome | null>(null);
- let tick = $state(0);
- let quoteTimer: ReturnType<typeof setTimeout> | null = null;
- let timerKey: string | null = null;
  let destroyed = false;
- // Only the newest request for a key settles it, as on the chat card.
- const requests = new LatestRequests();
- const prompt = '';
  // A model picked from the shared browser joins the options as one extra slot.
  let browsed = $state<GenerationOption | null>(null);
  let browseOpen = $state(false);
@@ -173,75 +164,20 @@
 		if (value === undefined || value === '') delete next[field.name];
 		else next[field.name] = value;
 		values = values.map((v, i) => (i === selected ? next : v));
-		scheduleQuote();
+		if (current) quotes.schedule(current, next);
 	}
 
 	function resetAdvanced() {
-		cancelQuote();
+		quotes.cancel();
 		values = values.map((v, i) => (i === selected ? { ...list[i].options } : v));
 	}
 
-	/** A suggested option as it came carries its price; anything else is fresh only once quoted as it stands. */
 	function quoteAt(index: number) {
-		const option = list[index];
-		if (!option) return { price: null, error: null, pending: false };
-		const key = quoteKey(option, values[index]);
-		const stale = shown[modelIdentity(option)] ?? option.price;
-		const done = quoted[key]
-			?? (index < options.length && optionsKey(values[index]) === optionsKey(option.options) ? { price: option.price, error: null } : null);
-		if (!done) return { price: stale, error: null, pending: true };
-		return { price: done.error ? stale : done.price, error: done.error, pending: !!asking[key] };
-	}
-
-	function unask(key: string | null) {
-		if (!key) return;
-		const { [key]: _drop, ...rest } = asking;
-		void _drop;
-		asking = rest;
-	}
-
-	function cancelQuote() {
-		if (quoteTimer) clearTimeout(quoteTimer);
-		quoteTimer = null;
-		if (timerKey) requests.drop(timerKey);
-		unask(timerKey);
-		timerKey = null;
-	}
-
-	function scheduleQuote(index = selected, delay = QUOTE_DEBOUNCE_MS) {
-		const option = list[index];
-		if (!option) return;
-		const chosen = { ...values[index] };
-		const key = quoteKey(option, chosen);
-		cancelQuote();
-		const token = requests.begin(key);
-		asking = { ...asking, [key]: true };
-		timerKey = key;
-		quoteTimer = setTimeout(async () => {
-			quoteTimer = null;
-			timerKey = null;
-			let result: { price: GenerationPrice | null; error: string | null };
-			try {
-				const quote = await generationChoices.quote(kind, choiceOf(option, chosen), prompt);
-				result = quote.ok && quote.price ? { price: quote.price, error: null } : { price: null, error: quote.error || 'These options cannot be priced.' };
-			} catch (e) {
-				result = { price: null, error: getErrorMessage(e, 'Could not update the price.') };
-			}
-			if (destroyed || !requests.settle(key, token)) return;
-			quoted = { ...quoted, [key]: result };
-			if (result.price) {
-				shown = { ...shown, [modelIdentity(option)]: result.price };
-				if (key === quoteKey(list[selected], values[selected])) tick++;
-			}
-			unask(key);
-		}, delay);
+		return quotes.at(list[index], values[index], index < options.length);
 	}
 
 	function retryQuote() {
-		if (!current) return;
-		const { [quoteKey(current, values[selected])]: _drop, ...rest } = quoted;
-		void _drop;
-		quoted = rest;
+		if (current) quotes.retry(current, values[selected]);
 	}
 
 	// The selection is quoted once as it stands (a browsed model, unquoted
@@ -250,18 +186,18 @@
 		const option = current;
 		// Not while a browsed model loads: the user has moved on from this one.
 		if (!option?.available || saving || browseLoading) return;
-		const state = quoteAt(selected);
-		if (state.pending && !asking[quoteKey(option, values[selected])]) untrack(() => scheduleQuote(selected));
+		const chosen = values[selected];
+		if (quoteAt(selected).pending && !quotes.asking(option, chosen)) untrack(() => quotes.schedule(option, chosen));
 	});
 
- onDestroy(() => { destroyed = true; requests.reset(); if (quoteTimer) clearTimeout(quoteTimer); });
+ onDestroy(() => { destroyed = true; quotes.void(); });
  // A browsed model still loading means the user moved on from the current one.
  const canUse = $derived(!!current?.available && currentPrice.priced && !quoting && !quoteError && !saving && !browseLoading);
  let browseSeq = 0;
  /** Select an option; a model still loading and the left row's unsent quote are dropped. */
  function select(index: number) {
   browseSeq++; browseLoading = false; browseError = null;
-  if (index !== selected) cancelQuote();
+  if (index !== selected) quotes.cancel();
   selected = index; saveError = null;
  }
  async function pickBrowsed(row: ModelRow, listed?: string) {
@@ -270,7 +206,7 @@
   if (existing >= 0 && list[existing].available) { select(existing); return; }
   const mine = ++browseSeq;
   // Moving to another row: the previous model's unsent quote is dropped.
-  cancelQuote();
+  quotes.cancel();
   browseLoading = true;
   try {
    // The detail lookup checks the model's inputs against the operation it was listed for.
@@ -289,7 +225,7 @@
  async function use() {
   if (!canUse || !current) return;
   // A save voids every quote still out: none may settle state after it starts.
-  cancelQuote(); requests.reset(); asking = {};
+  quotes.void();
   saving = true; saveError = null; outcome = null;
   try { const result = await onpick(choiceOf(current,values[selected])); if (!destroyed) outcome = saveOutcome(result || null,kind); }
   catch (error) { if (!destroyed) saveError = getErrorMessage(error,'Could not use this choice.'); }

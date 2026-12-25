@@ -151,7 +151,7 @@ async def test_a_job_still_running_reads_well_on_an_older_worker(monkeypatch, de
     from app.mcp.node_worker import NodeWorker
     from app.network import runners
 
-    fal = replace(ENTRY, source="fal", account="fal-ai", kind="video", model="fal-ai/x")
+    fal = Sources._priced(replace(ENTRY, source="fal", account="fal-ai", kind="video", model="fal-ai/x"), PRICE, "k")
     job = {"job_id": "j", "request_id": "req-1", "model": fal.model, "price": "$0.05"}
     monkeypatch.setattr(runners, "self_device_id", lambda: ENTRY.worker)
     monkeypatch.setattr(Sources, "local_catalog", AsyncMock(return_value=[fal]))
@@ -178,6 +178,42 @@ async def test_a_job_still_running_reads_well_on_an_older_worker(monkeypatch, de
     else:
         assert all(fact in output["error"] for fact in ("req-1", "fal-ai/x", "$0.05", "still working", "Do not submit it again"))
         assert "getGeneration" not in output["error"]
+
+
+@pytest.mark.parametrize("now", ["rotated", None], ids=["rotated", "turned off"])
+async def test_a_worker_whose_key_changed_after_pricing_claims_reserves_and_sends_nothing(monkeypatch, now):
+    from app.core import fal_credential
+    from app.mcp.node_worker import NodeWorker
+    from app.network import runners
+    from app.services.fal_schema import ModelSchema, ParamField, schema_service
+
+    keys = ["k"]
+    fal = replace(ENTRY, source="fal", account="fal-ai", model="fal-ai/x", options={})
+    schema = ModelSchema(fal.model, [ParamField("prompt", is_primary_text=True)], "prompt")
+
+    async def price(self, model, options, *, key, **_):
+        assert key == keys[-1]
+        if len(keys) == 1:
+            keys.append(now)
+        return dict(PRICE)
+
+    monkeypatch.setattr(runners, "self_device_id", lambda: ENTRY.worker)
+    monkeypatch.setattr(fal_credential, "api_key", lambda user=None: keys[-1])
+    monkeypatch.setattr("app.core.provider.subscription_images.plan_images_configured", lambda: False)
+    monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=schema))
+    monkeypatch.setattr(Sources, "local_catalog", AsyncMock(return_value=[fal]))
+    monkeypatch.setattr(Sources, "fal_price", price)
+    claimed, reserve, submit = [], AsyncMock(return_value=True), AsyncMock()
+    monkeypatch.setattr(peer, "claim", lambda command: claimed.append(command) or True)
+    monkeypatch.setattr(peer, "reserve", reserve)
+    monkeypatch.setattr(NodeWorker, "submit", submit)
+    with pytest.raises(ValueError, match="key was changed" if now else "turned off"):
+        await peer.handle({"version": peer.WIRE_VERSION, "operation": "execute", "source": "fal", "kind": "image", "model": fal.model,
+                           "options": {}, "prompt": "tree", "price": PRICE, "session_id": "session",
+                           "command_id": "00000000-0000-4000-8000-000000000002"}, "origin-worker")
+    assert claimed == []
+    reserve.assert_not_awaited()
+    submit.assert_not_awaited()
 
 
 async def test_reported_overrun_goes_to_founder_not_each_account_worker(network, monkeypatch):

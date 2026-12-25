@@ -16,7 +16,7 @@ import { File } from 'buffer';
 import { readFileSync, statSync, openSync, readSync, closeSync, renameSync } from 'fs';
 import { basename, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
-import { jobResult, jobStatus, readFailure, runFal, submitTimeLeft, type FalJobRef, type FalOutputType, type FalTarget } from './shared/fal-queue.js';
+import { falKey, jobResult, jobStatus, readFailure, runFal, submitTimeLeft, type FalJobRef, type FalOutputType, type FalTarget } from './shared/fal-queue.js';
 import {
   downloadToFile,
   type DownloadOptions,
@@ -339,9 +339,9 @@ function compareNumbers(a: number[], b: number[]): number {
 /**
  * Extract the output files from a fal.ai response.
  *
- * The usual keys of the requested kind are the whole output when present,
- * unless the reply names several copies of a 3D model: the best one is not
- * always under a usual key. Otherwise every file in the reply is an output, ranked: the real product
+ * The usual keys of the requested kind are the whole output when present.
+ * Otherwise, and always for a 3D model (its best copy is not always under a
+ * usual key), every file in the reply is an output, ranked: the real product
  * first, then its companions, then masks, and previews last. `products`
  * counts the leading files that are the product itself; `others` are the
  * reply's further files (a mask, a last frame); `found` says the files were ranked, not
@@ -363,13 +363,23 @@ export function extractOutputs(
     audio: [[data.audio], [data.audio_file], [data.audio_url], [data.output_url]],
   };
   const seen = new Set<string>();
+  // A file named twice counts where it ranks best, whichever name comes first.
   const ranked = all
-    .filter((file) => !seen.has(file.url) && seen.add(file.url))
     .map((file) => ({ file, ...rankFile(file, outputType) }))
-    .sort((a, b) => compareNumbers(a.group, b.group) || compareNumbers(a.order, b.order));
+    .sort((a, b) => compareNumbers(a.group, b.group) || compareNumbers(a.order, b.order))
+    .filter(({ file }) => !seen.has(file.url) && seen.add(file.url));
   const products = ranked.filter((entry) => compareNumbers(entry.group, ranked[0].group) === 0).length;
 
-  for (const values of outputType === '3d' && products > 1 ? [] : usual[outputType] ?? []) {
+  if (outputType === '3d') {
+    // The ranking alone picks the model. A usual key only says that a lone file no name or type describes is one.
+    const [first, ...rest] = ranked.map((entry) => entry.file);
+    const named = products === 1 && usual['3d'].flat().some((value) => outputFile(value)?.url === first.url)
+      && !['image', 'video', 'audio'].includes(kindOf(declaredMediaType(first) ?? keyFormat(first.path), first.content_type, first.path) ?? '');
+    if (named) return { files: [first], fallback: KIND_TYPES['3d'], products: 1, others: rest, found: false };
+    return { files: ranked.map((entry) => entry.file), fallback: UNKNOWN_TYPE, products, others: [], found: true };
+  }
+
+  for (const values of usual[outputType] ?? []) {
     const files = values.map(outputFile).filter((file): file is FalOutputFile => file !== null);
     if (files.length > 0) {
       const urls = new Set(files.map((file) => file.url));
@@ -510,7 +520,7 @@ async function upload(file: File): Promise<string> {
   if (left === 0) throw new Error('There was no time left to upload it.');
   const signal = left === undefined ? undefined : AbortSignal.timeout(left);
   const client = createFalClient({
-    credentials: process.env.FAL_KEY,
+    credentials: falKey(),
     fetch: async (url: any, init?: any) => {
       signal?.throwIfAborted(); // a large file goes in parts, each one a request that is tried again
       return fetch(url, { ...init, signal });
@@ -721,7 +731,8 @@ export async function saveFalResult(result: any, target: FalTarget, endpoint: st
   }
 
   // Companions are extra: saved within limits once the products are, else linked.
-  const companions = target.only ? [] : [...files.slice(products), ...others];
+  // A 3D tool hands back one model, with links to its other formats (model_urls).
+  const companions = target.only && type === '3d' ? [] : [...files, ...others].filter((file) => !made.includes(file));
   const wanted = again || !outputs[0].file_path ? [] : companions.slice(0, MAX_COMPANIONS);
   const limits = { maxBytes: COMPANION_BYTES, signal: AbortSignal.timeout(COMPANION_MS) };
   const items = await Promise.all(wanted.map((file, index) => saveFile(file, products + index, target, fallback, requestId, limits)));
@@ -788,7 +799,7 @@ export async function executeFalModel(input: RunFalModelInput): Promise<GenericR
     return { success: false, error: 'endpoint_id is required' };
   }
 
-  const apiKey = process.env.FAL_KEY;
+  const apiKey = falKey();
   if (!apiKey) {
     return {
       success: false,

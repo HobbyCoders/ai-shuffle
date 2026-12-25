@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 ARTIFACT_BYTES = 100 * 1024 * 1024
 FAL_LINK_NOTE = "This is fal.ai's own link, which stops working after a while: download the file soon."
 NO_LINK_NOTE = "fal.ai gave no link to it; the run is in the request history at fal.ai."
+FAL_UNAVAILABLE = "fal.ai is turned off or has no key on this worker."
 DATA_CHARS = 60_000
 
 # Only these kinds have per-account stored Native generation settings.
@@ -158,6 +159,23 @@ class Sources:
             from app.core import fal_credential
             return await run_sync(fal_credential.api_key)
         return None
+
+    async def submission_key(self, candidate):
+        """The key that submits a fal run priced by ``prepare``: the current
+        one, and only while it is the one that priced it. Raises when the key
+        was changed or fal turned off since. None: this worker's key does not
+        pay for ``candidate``."""
+        if candidate.source != "fal" or candidate.worker != self.local_worker():
+            return None
+        from app.services.fal_pricing import FalRates
+
+        key = await self.fal_key()
+        if not key:
+            raise ValueError(f"{FAL_UNAVAILABLE} Nothing was submitted.")
+        if FalRates._scope(key) != candidate.priced_by:
+            raise ValueError("The fal.ai key was changed after this run was priced, so another account would pay for it. "
+                             "Nothing was submitted. Make the call again to get its price on the account in use now.")
+        return key
 
     async def catalog(self, kind, *, source=None, model=None, query=None, limit=15, prompt=None, worker=None,
                       operation=None, listing_prices=True, fal=True):
@@ -401,15 +419,15 @@ class Sources:
             return fal_pricing.unknown("not_quoted", row=row)
         return fal_pricing.price_from_row(row, schema, options, prompt)
 
-    async def fal_price(self, model, options, *, prompt=None, rows=None, fresh=False):
+    async def fal_price(self, model, options, *, prompt=None, rows=None, fresh=False, key=None):
         """The price of ``options``. ``fresh`` (admission) asks fal to price
         this exact request (``fal_pricing.quote``); a listing price comes from
         ``rows``, an already fetched ``{endpoint: row}`` batch, or the shared
-        rate cache.
+        rate cache. ``key``: the one the run is submitted with, when it is known.
         """
         from app.services import fal_pricing
         from app.services.fal_schema import schema_service
-        key = await self.fal_key()
+        key = key or await self.fal_key()
         try:
             schema = await schema_service.get_schema(model, key)
             if fresh:
@@ -443,13 +461,24 @@ class Sources:
                 price["typical"] = usual
         return price
 
+    @staticmethod
+    def _priced(candidate, price, key):
+        """``candidate`` at ``price``, bound to the account that gave it (``submission_key``)."""
+        from app.services.fal_pricing import FalRates
+
+        priced = replace(candidate, price=price)
+        priced.priced_by = FalRates._scope(key)
+        return priced
+
     async def prepare(self, candidate, options, prompt):
         if candidate.worker != self.local_worker():
             from app.network.generation import prepare
             return await prepare(candidate, options, prompt, self.context)
         if candidate.source == "fal":
             from app.services.fal_schema import schema_service
-            schema = await schema_service.get_schema(candidate.model, await self.fal_key())
+            if not (key := await self.fal_key()):
+                raise ValueError(f"{FAL_UNAVAILABLE} Nothing was submitted.")
+            schema = await schema_service.get_schema(candidate.model, key)
             if schema is None:
                 raise ValueError("The model's declared options are unavailable.")
             values = schema.validate_options(options, prompt)
@@ -464,7 +493,7 @@ class Sources:
                     raise ValueError(f"Local file not found ({named}). Nothing was submitted.")
                 # Prepared prices admit runs (cap, confirmation, the peer's
                 # price-equality check), so they come from fal's current rate.
-                return replace(asked, price=await self.fal_price(candidate.model, asked.options, prompt=prompt, fresh=True))
+                return self._priced(asked, await self.fal_price(candidate.model, asked.options, prompt=prompt, fresh=True, key=key), key)
             except ValueError as exc:
                 exc.candidate = asked  # what was asked: this request may have been paid for already (Resolver._cut_off)
                 raise
@@ -605,16 +634,18 @@ class Sources:
             # Only a session artifact may leave here; raw Node output holds
             # this worker's paths. Refused before anything is submitted.
             return {"success": False, "error": "A saved session is required for this generation; nothing was submitted."}
+        try:
+            key = await self.submission_key(candidate)
+        except ValueError as exc:
+            return {"success": False, "error": str(exc)}
         job = {"wait": generation_jobs.WAIT_SECONDS if context.wait_for_result else 0, **(self.peer_job or {})}
-        return await generation_jobs.run(self.node, tool, args, candidate=candidate, prompt=prompt, context=context, raw=raw, **job)
+        return await generation_jobs.run(self.node, tool, args, credential=key, candidate=candidate, prompt=prompt, context=context, raw=raw, **job)
 
     async def execute_local(self, candidate, prompt, context):
         if candidate.source == "fal":
             from app.services.fal_schema import schema_service
             schema = await schema_service.get_schema(candidate.model, await self.fal_key())
             values = schema.validate_options(candidate.options, prompt)
-            if not await self.fal_key():
-                return {"success": False, "error": "fal.ai is disabled or its account is unavailable."}
             return await self.run_fal("runFalModel", {"endpoint_id": candidate.model, "input": values, "output_type": candidate.kind},
                                       candidate, prompt, context)
         # Save session-owned artifacts for native routes, including requests
@@ -744,7 +775,8 @@ class EditSource(Sources):
 
     ``prepare`` builds the one request (``run``) that is both quoted and sent
     to the tool's Node handler. The resolver keeps every rule: price, approval,
-    threshold, cap. ``env`` and ``cwd`` are the Node worker's own.
+    threshold, cap. ``env`` (the saved models and options) and ``cwd`` are the
+    Node worker's own; the fal key is read for each call, as everywhere.
     """
 
     def __init__(self, worker, context: RunContext, tool, args, *, env, cwd):
@@ -775,9 +807,6 @@ class EditSource(Sources):
         stored = {self.op.kind: {"source": "fal", "model": self.chosen}} if self.chosen else {}
         return request, replace(self.context, remembered_choice=None, remembered_choices=stored, choices_unreadable=False,
                                 last_choice=None, last_choices=None, job_choice=None, job_choices=None)
-
-    async def fal_key(self):
-        return self.env.get("FAL_KEY")
 
     async def catalog(self, kind, *, model=None, **_):
         accepted = ("prompt", self.media_arg, "model", *self.extra)
@@ -819,10 +848,10 @@ class EditSource(Sources):
         return (f"Not started: a source file changed after this run was priced ({', '.join(names)}). Nothing was submitted. "
                 "Call again to price and approve the file as it is now.")
 
-    async def _schema(self, model):
+    async def _schema(self, model, key):
         from app.services.fal_schema import schema_service
 
-        schema = await schema_service.get_schema(model, await self.fal_key())
+        schema = await schema_service.get_schema(model, key)
         if schema is None:
             raise ValueError(f"The declared options of {model} are unavailable.")
         return schema, {f.name for f in schema.fields} - {schema.primary_text_field}
@@ -831,18 +860,18 @@ class EditSource(Sources):
         from app.core.generation_operations import tool_request
         from app.services.fal_schema import SAMPLE_MEDIA
 
-        if not await self.fal_key():
-            raise ValueError("fal.ai is disabled or its account is unavailable.")
+        if not (key := await self.fal_key()):
+            raise ValueError(f"{FAL_UNAVAILABLE} Nothing was submitted.")
         shown = await self._sources()
         if options.get(self.media_arg, shown) != shown:  # approved for other contents
             raise ValueError(self.changed_text())
         count = len(shown) if isinstance(shown, list) else 1
         route = tool_request(self.op, candidate.model, None, count)
         if route is None:
-            route = tool_request(self.op, candidate.model, (await self._schema(candidate.model))[1], count)
+            route = tool_request(self.op, candidate.model, (await self._schema(candidate.model, key))[1], count)
         if not hasattr(route, "endpoint"):
             raise ValueError(route)
-        schema, declared = await self._schema(route.endpoint)
+        schema, declared = await self._schema(route.endpoint, key)
         if route.media not in declared:
             raise ValueError(f"{route.endpoint} does not take the {route.media} {self.tool} sends.")
         saved, kling = self._saved_options(), "kling-video" in route.endpoint
@@ -876,7 +905,7 @@ class EditSource(Sources):
         self.identity = (_digest(json.dumps([self.tool, self.run], sort_keys=True).encode()), _digest(json.dumps(shown).encode()))
         asked = replace(candidate, model=route.endpoint, price=dict(UNKNOWN_PRICE), options={**chosen, self.media_arg: shown})
         try:
-            return replace(asked, price=await self.fal_price(route.endpoint, quoted, prompt=self.args.get("prompt"), fresh=True))
+            return self._priced(asked, await self.fal_price(route.endpoint, quoted, prompt=self.args.get("prompt"), fresh=True, key=key), key)
         except ValueError as exc:
             exc.candidate = asked  # as in Sources.prepare: it may have been paid for already
             raise

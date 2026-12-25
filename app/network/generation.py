@@ -379,17 +379,12 @@ async def handle(body, from_device):
         return {"version": WIRE_VERSION, "candidate": asdict(candidate)}
     if price_total(candidate.price) is None or not same_price(candidate.price, body.get("price")):
         raise ValueError("The generation price changed or is unavailable. Request a new quote before submitting.")
+    await backend.submission_key(candidate)  # the account that just priced it, still in use
     if not await run_sync(claim, body.get("command_id")):
         raise ValueError("This generation command was already submitted; its outcome may be unknown. No retry was made.")
     if not await reserve(price_total(candidate.price)):
         return {"version": WIRE_VERSION, "result": {"success": False, "error": await cap_refusal(price_total(candidate.price))}}
     if candidate.source == "fal":
-        key = await backend.fal_key()
-        if not key:
-            raise ValueError("fal.ai is disabled or its account is unavailable.")
-        worker = NodeWorker(str(settings.effective_tools_dir / "dist" / "worker.js"),
-                            env={"FAL_KEY": key, "FAL_API_KEY": key}, cwd=str(settings.effective_workspace_dir))
-        backend.node = worker
         # The job outlives this request, so it closes the Node process itself.
         backend.peer_job = {"job_id": str(UUID(body["command_id"])), "requested_by": from_device, "close_node": True,
                             "until": started + (0 if body.get("detach") is True else EXECUTE_ANSWER_SECONDS)}

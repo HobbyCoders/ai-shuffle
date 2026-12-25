@@ -22,6 +22,7 @@
 import { registry } from '../providers/registry.js';
 import { ImageResult, ProviderCredentials } from '../providers/types.js';
 import { parseModelParamsEnv } from '../providers/shared/fal-helpers.js';
+import { falKey } from '../providers/shared/fal-queue.js';
 
 export interface ReferenceImage {
   /**
@@ -161,8 +162,8 @@ export interface GenerateWithReferenceResponse {
  * ```
  */
 export async function generateWithReference(input: GenerateWithReferenceInput): Promise<GenerateWithReferenceResponse> {
-  // Get API key from environment
-  const apiKey = process.env.FAL_KEY;
+  // The fal.ai key of this call
+  const apiKey = falKey();
   if (!apiKey) {
     return {
       success: false,

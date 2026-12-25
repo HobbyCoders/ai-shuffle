@@ -171,7 +171,7 @@ def test_ai_tools_credential_fingerprint_is_non_secret_and_stable():
     assert _ai_tools_credential_fingerprint({}) is None
 
 
-def test_ai_tools_server_passes_current_fal_key_to_fresh_node_worker():
+def test_ai_tools_server_gives_its_node_worker_no_fal_key():
     from app.mcp import ai_tools_sdk
 
     captured = {}
@@ -187,11 +187,12 @@ def test_ai_tools_server_passes_current_fal_key_to_fresh_node_worker():
         server = ai_tools_sdk.create_ai_tools_server(
             {"image_generation": True},
             "C:/tools",
-            tool_env={"FAL_KEY": "fal-current"},
+            tool_env={"FAL_KEY": "fal-current", "IMAGE_MODEL": "a/b"},
             tool_cwd="C:/workspace",
         )
 
     assert server is not None
-    assert captured["env"] == {"FAL_KEY": "fal-current"}
+    # It outlives a change of the key: each submission brings its own.
+    assert captured["env"] == {"FAL_KEY": "", "FAL_API_KEY": "", "IMAGE_MODEL": "a/b"}
     assert captured["worker_script"].endswith("/dist/worker.js")
     assert captured["cwd"] == "C:/workspace"

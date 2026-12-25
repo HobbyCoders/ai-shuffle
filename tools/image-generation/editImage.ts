@@ -30,6 +30,7 @@
 import { registry } from '../providers/registry.js';
 import { ImageResult, ProviderCredentials } from '../providers/types.js';
 import { parseModelParamsEnv } from '../providers/shared/fal-helpers.js';
+import { falKey } from '../providers/shared/fal-queue.js';
 
 export interface EditImageInput {
   /** Model options the caller priced. Set, they replace the ones saved in the environment. */
@@ -164,10 +165,10 @@ function getProviderId(_inputProvider?: string): string {
 }
 
 /**
- * Get API key from FAL_KEY environment variable
+ * The fal.ai key of this call
  */
 function getApiKey(_providerId: string): string {
-  return process.env.FAL_KEY || '';
+  return falKey();
 }
 
 /**

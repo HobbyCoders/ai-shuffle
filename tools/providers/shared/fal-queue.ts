@@ -22,7 +22,7 @@ export interface FalTarget {
   prefix: string;
   /** Result fields the request decides, e.g. duration_seconds. */
   extra?: Record<string, unknown>;
-  /** For a tool that promises this type: such files alone, and one 3D model, with links to its other formats. */
+  /** For a tool that promises this type: its output is such a file, others are extras; and one 3D model, with links to its other formats. */
   only?: true;
 }
 
@@ -38,6 +38,8 @@ interface SubmitCall {
   unknown?: string;
   /** Epoch ms after which nothing may be sent: the app has stopped listening. */
   deadline: number;
+  /** The key that priced this job and pays for it. */
+  credential: string;
 }
 
 /** What a submit-mode call ended with; `result` is the handler's refusal. */
@@ -73,7 +75,7 @@ async function submit(call: SubmitCall, endpoint: string, input: Record<string, 
   let status = 0;
   const left = () => submitTimeLeft() ?? 0;
   const client = createFalClient({
-    credentials: process.env.FAL_KEY,
+    credentials: call.credential,
     fetch: async (url: any, init?: any) => {
       if (!left()) throw new Error(TOO_LATE);
       let response: Response;
@@ -113,6 +115,15 @@ async function submit(call: SubmitCall, endpoint: string, input: Record<string, 
   throw new SubmitEnded('submitted');
 }
 
+/**
+ * The fal key of the current call. In the app's worker, only the one its submission
+ * came with: the process outlives a change of the key, so its environment says nothing.
+ */
+export function falKey(): string {
+  const call = submitCall.getStore();
+  return (call ? call.credential : process.env.FAL_KEY) || '';
+}
+
 /** Milliseconds in which the current call may still submit; undefined when nothing limits it. */
 export function submitTimeLeft(): number | undefined {
   const call = submitCall.getStore();
@@ -130,8 +141,8 @@ export async function runFal(endpoint: string, input: Record<string, any>, targe
  * Run a tool handler up to its submission. Handlers turn every exception into
  * an error result, so the outcome is read from the call, not from what they return.
  */
-export async function submitOnly(handler: () => Promise<any>, deadline: number): Promise<SubmitOutcome> {
-  const call: SubmitCall = { deadline };
+export async function submitOnly(handler: () => Promise<any>, deadline: number, credential: string): Promise<SubmitOutcome> {
+  const call: SubmitCall = { deadline, credential };
   let result: any;
   try {
     result = await submitCall.run(call, handler);

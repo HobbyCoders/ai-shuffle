@@ -185,11 +185,12 @@ def _media_fits(schema, name: str, value) -> bool:
 
 def _card_takes(schema, name: str) -> bool:
     """Whether the choice card has a proper field for this input: a choice, a
-    number or a text. A file, a list or an object takes a tool of its own."""
+    number or a text. A file, a list or an object takes a tool of its own. Only
+    the type decides: the value typed is checked when it is quoted."""
     field = next((f for f in schema.fields if f.name == name), None)
     if field is None or field.is_file or _file_input(name):
         return False
-    return bool(field.enum) or field.type in ("integer", "number") or (field.type == "string" and _media_fits(schema, name, "text"))
+    return bool(field.enum) or field.type in ("integer", "number", "string")
 
 
 def input_problem(op: Operation, schema, options: dict | None = None, *, on_card: bool = False) -> str | None:

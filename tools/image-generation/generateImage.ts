@@ -14,6 +14,7 @@ import { registry } from '../providers/registry.js';
 import { ImageResult, ProviderCredentials, GeneratedImage as ProviderGeneratedImage } from '../providers/types.js';
 import { parseModelParamsEnv } from '../providers/shared/fal-helpers.js';
 import { catalogGenerateCheck } from '../providers/image/fal-ai.js';
+import { falKey } from '../providers/shared/fal-queue.js';
 
 export interface GenerateImageInput {
   /**
@@ -136,10 +137,10 @@ function getProviderId(_inputProvider?: string): string {
 }
 
 /**
- * Get fal.ai API key from environment
+ * The fal.ai key of this call
  */
 function getApiKey(_providerId: string): string {
-  return process.env.FAL_KEY || '';
+  return falKey();
 }
 
 /**

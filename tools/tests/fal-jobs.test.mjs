@@ -9,6 +9,14 @@ import { executeFalModel, falJobResult, falJobStatus } from '../dist/providers/f
 import { submitOnly } from '../dist/providers/shared/fal-queue.js';
 import { falImageProvider } from '../dist/providers/image/fal-ai.js';
 import { imageTo3D } from '../dist/model3d-generation/imageTo3D.js';
+import { textTo3D } from '../dist/model3d-generation/textTo3D.js';
+import { generateImage } from '../dist/image-generation/generateImage.js';
+import { editImage } from '../dist/image-generation/editImage.js';
+import { generateWithReference } from '../dist/image-generation/generateWithReference.js';
+import { generateVideo } from '../dist/video-generation/generateVideo.js';
+import { imageToVideo } from '../dist/video-generation/imageToVideo.js';
+import { extendVideo } from '../dist/video-generation/extendVideo.js';
+import { audioToAudio } from '../dist/audio-generation/audioToAudio.js';
 
 const GLB = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(16)]);
 const PNG = Buffer.from('89504e470d0a1a0a0000000000000000', 'hex');
@@ -39,7 +47,7 @@ beforeEach(() => {
   requests = [];
   respond = () => json({ status: 'IN_QUEUE', request_id: 'req-1' });
   globalThis.fetch = async (url, init = {}) => {
-    const request = { url: String(url), method: (init.method ?? 'GET').toUpperCase() };
+    const request = { url: String(url), method: (init.method ?? 'GET').toUpperCase(), key: new Headers(init.headers).get('authorization') };
     requests.push(request);
     if (request.url.includes('/files/')) return new Response(request.url.endsWith('.png') ? PNG : GLB);
     return respond(request);
@@ -53,7 +61,7 @@ afterEach(() => {
 
 const soon = (ms = 60_000) => Date.now() + ms + 0.5; // the app sends a fraction
 const submit = (deadline = soon()) =>
-  submitOnly(() => executeFalModel({ endpoint_id: MODEL, input: { image_url: 'https://x/a.png' }, output_type: '3d' }), deadline);
+  submitOnly(() => executeFalModel({ endpoint_id: MODEL, input: { image_url: 'https://x/a.png' }, output_type: '3d' }), deadline, 'k');
 const job = (more) => ({
   endpoint: MODEL, request_id: 'req-1', credential: 'k', target: { type: '3d', dir, prefix: 'fal-3d', only: true }, ...more,
 });
@@ -69,9 +77,40 @@ test('a submission returns the request ID without waiting for the job', async ()
 test('a tool handler that turns errors into results still hands back its submission', async () => {
   const image = join(dir, 'in.png');
   writeFileSync(image, PNG);
-  const { submitted } = await submitOnly(() => imageTo3D({ image_path: image, model: MODEL, topology: 'quad' }), soon());
+  const { submitted } = await submitOnly(() => imageTo3D({ image_path: image, model: MODEL, topology: 'quad' }), soon(), 'k');
   assert.equal(submitted.request_id, 'req-1');
 });
+
+// The process outlives a change of the key, so what it was started with must never pay.
+const PAID = {
+  runFalModel: () => executeFalModel({ endpoint_id: 'x/any', input: { video_url: join(dir, 'big.mp4') }, output_type: 'video' }),
+  generateImage: () => generateImage({ prompt: 'x', model: 'fal-ai/flux/schnell' }),
+  editImage: () => editImage({ image_path: join(dir, 'in.png'), prompt: 'x', model: 'fal-ai/flux-pro/kontext' }),
+  generateWithReference: () => generateWithReference({ reference_images: [join(dir, 'in.png')], prompt: 'x', model: 'fal-ai/flux-pro/kontext' }),
+  generateVideo: () => generateVideo({ prompt: 'x', model: 'fal-ai/veo3.1' }),
+  imageToVideo: () => imageToVideo({ image_path: join(dir, 'in.png'), prompt: 'x', model: 'fal-ai/example/image-to-video' }),
+  extendVideo: () => extendVideo({ video_path: join(dir, 'in.mp4'), model: 'fal-ai/example/extend' }),
+  textTo3D: () => textTo3D({ prompt: 'x', model: 'fal-ai/meshy/text-to-3d' }),
+  imageTo3D: () => imageTo3D({ image_path: join(dir, 'in.png'), model: MODEL }),
+  audioToAudio: () => audioToAudio({ audio_path: join(dir, 'in.wav'), model: 'fal-ai/demucs' }),
+};
+for (const [tool, run] of Object.entries(PAID)) {
+  test(`${tool} is paid by the key its submission carries, never the one in the environment`, async () => {
+    process.env.FAL_KEY = 'started-with';
+    for (const [name, size] of [['in.png', 16], ['in.mp4', 16], ['in.wav', 16], ['big.mp4', 11 * 1024 * 1024]]) writeFileSync(join(dir, name), Buffer.alloc(size));
+    respond = ({ url }) => json(url.includes('/storage/upload/') ? { upload_url: 'https://storage.test/up', file_url: link('up') } : { request_id: 'req-1' });
+    const answers = await Promise.all(['one', 'two'].map((key) => submitOnly(run, soon(), key)));
+    assert.deepEqual(answers.map((answer) => answer.submitted?.request_id), ['req-1', 'req-1'], JSON.stringify(answers));
+    const jobs = requests.filter((r) => r.url.startsWith('https://queue.fal.run/'));
+    assert.deepEqual(jobs.map((r) => r.key).sort(), ['Key one', 'Key two']);
+    assert.ok(!requests.some((r) => r.key?.includes('started-with')), JSON.stringify(requests));
+
+    requests = [];
+    const none = await submitOnly(run, soon(), undefined);
+    assert.equal(none.result.success, false, 'without a key nothing is sent');
+    assert.deepEqual(requests.filter((r) => r.method === 'POST'), []);
+  });
+}
 
 for (const [name, answer] of [
   ['a gateway timeout', () => json({ detail: 'timeout' }, 504)],
@@ -104,10 +143,10 @@ test('nothing is submitted once the deadline has passed, however the time was sp
     return json({ models: [{ endpoint_id: 'x/slow-edit', openapi }] });
   };
   const edit = () => falImageProvider.edit({ prompt: 'red', source_image: image }, { apiKey: 'k' }, 'x/slow-edit');
-  const slow = await submitOnly(edit, soon(40));
+  const slow = await submitOnly(edit, soon(40), 'k');
   assert.match(slow.result.error, /nothing was submitted/);
   assert.deepEqual(requests.map((r) => r.method), ['GET']);
-  assert.equal((await submitOnly(edit, soon())).submitted.request_id, 'req-1');
+  assert.equal((await submitOnly(edit, soon(), 'k')).submitted.request_id, 'req-1');
 });
 
 test('the submit request itself ends at the deadline, as an unknown outcome', async () => {
@@ -238,21 +277,21 @@ test('an upload comes before the submission and is stopped at its deadline', asy
 
   const slow = storage(2_000);
   const before = Date.now();
-  const late = await submitOnly(call(big, second), soon(300));
+  const late = await submitOnly(call(big, second), soon(300), 'k');
   assert.match(late.result.error, /big\.mp4: .*took too long and was stopped.*Nothing was submitted/);
   assert.ok(Date.now() - before < 1_500, 'the call does not wait for the upload');
   assert.deepEqual(slow, [{ jobs: 0, ended: 'aborted' }], 'the transfer itself ends, and the second file is never started');
 
   globalThis.fetch = answer;
   const none = storage(0);
-  const expired = await submitOnly(call(big), Date.now() - 1);
+  const expired = await submitOnly(call(big), Date.now() - 1, 'k');
   assert.match(expired.result.error, /big\.mp4: .*no time left to upload it.*Nothing was submitted/);
   assert.deepEqual(none, [], 'nothing is sent without time left');
   assert.deepEqual(requests, []);
 
   globalThis.fetch = answer;
   const quick = storage(5);
-  assert.equal((await submitOnly(call(big, second), soon())).submitted.request_id, 'req-1');
+  assert.equal((await submitOnly(call(big, second), soon(), 'k')).submitted.request_id, 'req-1');
   assert.deepEqual(quick, [{ jobs: 0, ended: 'sent' }, { jobs: 0, ended: 'sent' }], 'both uploads came first');
   assert.deepEqual(requests.map((r) => r.method), ['POST']);
 });
@@ -371,3 +410,57 @@ test('a failed read carries its HTTP status', async () => {
   respond = () => json({ status: 'IN_PROGRESS' }, 202);
   assert.deepEqual(await falJobStatus(job()), { ok: true, status: 'IN_PROGRESS' });
 });
+
+// One rule picks the model, whatever key it is under and wherever that key stands.
+for (const [name, other] of [['another format', 'm.obj'], ['a picture', 'view.png'], ['a file of unknown format', 'blob']]) {
+  test(`the finished GLB is the model, not ${name} under a usual key`, async () => {
+    const reply = { output_url: link(other), model_urls: { glb: link('m.glb') } };
+    for (const data of [reply, Object.fromEntries(Object.entries(reply).reverse())]) {
+      for (const only of [true, undefined]) {
+        respond = () => json(data);
+        const { output } = await falJobResult(job({ target: { type: '3d', dir, prefix: 'fal-3d', only } }));
+        assert.equal(output.model_url, link('m.glb'), JSON.stringify(output));
+        assert.match(output.filename, /\.glb$/);
+        assert.equal(output.outputs?.length ?? 1, only ? 1 : 2, 'a 3D tool hands back one model');
+      }
+    }
+  });
+}
+
+test('a model that is also listed as a low-poly copy is still the model, in either order', async () => {
+  const reply = { low_poly: { model_glb: link('m.glb') }, model_urls: { '3mf': link('m.3mf'), glb: link('m.glb') } };
+  for (const data of [reply, Object.fromEntries(Object.entries(reply).reverse())]) {
+    respond = () => json(data);
+    assert.equal((await falJobResult(job())).output.model_url, link('m.glb'));
+  }
+});
+
+test('a lone file of unknown format under a usual key is still the model, and a lone picture is not', async () => {
+  respond = () => json({ model_mesh: { url: link('blob') } });
+  assert.match((await falJobResult(job())).output.filename, /\.glb$/);
+  respond = () => json({ output_url: link('view.png') });
+  const { output } = await falJobResult(job());
+  assert.equal(output.success, false);
+  assert.deepEqual(output.source_urls, [link('view.png')]);
+});
+
+// A dedicated tool promises its own kind as the output; what else fal made is kept beside it, as runFalModel keeps it.
+for (const [type, reply, main, extra] of [
+  ['video', { video: file('clip.mp4', 'video/mp4'), last_frame: file('last.png', 'image/png') }, 'video_url', 'last_frame'],
+  ['image', { images: [file('a.png', 'image/png')], mask: file('mask.png', 'image/png') }, 'image_url', 'mask'],
+]) {
+  test(`a tool that promises ${type} also saves the ${extra}, or hands back its link`, async () => {
+    const target = { type, dir, prefix: 'fal-x', only: true };
+    respond = () => json(reply);
+    const { output } = await falJobResult(job({ target }));
+    assert.equal(output[main], output.outputs[0].url);
+    assert.deepEqual(output.outputs.map((item) => item.key), [undefined, extra]);
+    assert.ok(output.outputs.every((item) => item.file_path) && !output.files && !output.data);
+
+    const answer = globalThis.fetch;
+    globalThis.fetch = async (url, init) => (String(url) === reply[extra].url ? new Response('', { status: 503 }) : answer(url, init));
+    const lost = (await falJobResult(job({ target }))).output;
+    assert.equal(lost.success, true);
+    assert.deepEqual([lost.outputs, lost.files], [undefined, [{ key: extra, url: reply[extra].url }]]);
+  });
+}

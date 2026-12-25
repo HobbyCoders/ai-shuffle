@@ -528,6 +528,7 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 			return listing(url);
 		});
 	}
+	type Held = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
 	const useButton = () => screen.getByRole('button', { name: /^Use / }) as HTMLButtonElement;
 
 	it('never lets a late quote for one browsed model price the model picked after it', async () => {
@@ -581,6 +582,38 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		await fireEvent.click(screen.getByRole('radio', { name: /Same as last time/ }));
 		expect(screen.queryByText(/This model needs voice/)).toBeNull();
 		expect(useButton().disabled).toBe(false);
+	});
+
+	// S23: every way a quote can end, after its model lost the selection to a refused one.
+	it.each([
+		['a price', (q: Held) => q.resolve({ ok: true, priced: true, price: { ...PRICE, amount: '0.04', total: '0.04' } }), true],
+		['a refusal', (q: Held) => q.resolve({ ok: false, error: 'These options cannot be priced.' }), false],
+		['an error', (q: Held) => q.reject(new Error('That worker is offline.')), false],
+		['an abort', (q: Held) => q.reject(new DOMException('The operation was aborted.', 'AbortError')), false]
+	] as const)('a quote that ends in %s after a refused pick leaves its model selectable', async (_name, end, usable) => {
+		const refused = { ...RECRAFT, model: 'fal-ai/odd', available: false, reason: 'This model needs voice.', status: 'unavailable' };
+		withModels([row('fal-ai/recraft/v3', 'Recraft V3'), row('fal-ai/odd', 'Odd Model')],
+			(model) => (model === 'fal-ai/odd' ? refused : { ...RECRAFT, status: 'available' }));
+		const held: Held[] = [];
+		mocks.post.mockImplementation(() => new Promise((resolve, reject) => held.push({ resolve, reject })));
+		card();
+		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
+		await fireEvent.click(await screen.findByRole('button', { name: /Recraft V3/ }));
+		await waitFor(() => expect(held.length).toBe(1));
+		await fireEvent.click(screen.getByRole('button', { name: /Odd Model/ }));
+		expect(await screen.findByText(/Odd Model: This model needs voice\./)).toBeTruthy();
+		end(held[0]);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(useButton().disabled).toBe(true);
+		await fireEvent.click(screen.getByRole('radio', { name: /Picked/ }));
+		if (usable) await waitFor(() => expect(useButton().disabled).toBe(false));
+		else {
+			// It says why and can be asked again; it does not wait for ever.
+			await fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+			await waitFor(() => expect(held.length).toBe(2));
+			held[1].resolve({ ok: true, priced: true, price: { ...PRICE, amount: '0.04', total: '0.04' } });
+			await waitFor(() => expect(useButton().disabled).toBe(false));
+		}
 	});
 
 	it('asks for the inputs a model needs before it prices or runs it', async () => {

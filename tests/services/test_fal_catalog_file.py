@@ -736,6 +736,9 @@ LISTED = {
         ("fal-ai/heygen/tts", {"prompt": TEXT, "voice": {"type": "object", "properties": {"id": TEXT, "speed": {"type": "number"}}}},
          ("prompt", "voice"), "This model needs voice, which generateAudio does not send."),
         ("cassetteai/music-generator", {"prompt": TEXT, "duration": {"type": "integer", "minimum": 10, "maximum": 180}}, ("prompt", "duration"), ["duration"]),
+        # Only the type decides whether the card can take it, never whether some sample value fits.
+        ("vendor/dub", {"prompt": TEXT, "language_code": {"type": "string", "minLength": 2, "maxLength": 2}}, ("prompt", "language_code"),
+         ["language_code"]),
         ("vendor/speech", {"text": TEXT, "voice": {"type": "object", "properties": {"id": {"type": "string", "default": "a"}}}}, ("text", "voice"), [])]}
 
 
@@ -769,10 +772,14 @@ async def test_only_models_the_tool_can_run_are_suggested_in_fals_order(fal, cat
         assert (row.available, row.reason) == ((True, None) if isinstance(asks, list) else (False, asks)), endpoint
         assert not row.available or ops.card_asks(op, row.schema) == asks
         # What the picker offers, the run accepts, with what the card asked for.
-        given = {name: {"avatar_id": "emily", "duration": 30, "voice": {"name": "Cleo"}}[name] for name in asks} if row.available else {}
+        given = {name: {"avatar_id": "emily", "duration": 30, "voice": {"name": "Cleo"}, "language_code": "en"}[name] for name in asks} if row.available else {}
         attempt = sources.prepare(Candidate("fal", "fal-ai", row.worker, endpoint, kind, False), {**row.options, **given}, "a small red fox")
         if row.available:
             assert (await attempt).price["total"] == "0.01"
+            if "language_code" in given:  # its value is checked when it is quoted, in words that name the rule
+                with pytest.raises(ValueError, match="language_code takes at most 2 characters"):
+                    await sources.prepare(Candidate("fal", "fal-ai", row.worker, endpoint, kind, False),
+                                          {**row.options, "language_code": "english"}, "a small red fox")
         else:
             with pytest.raises(ValueError, match="voice|image_url|text"):
                 await attempt

@@ -27,16 +27,12 @@
 	import { getErrorMessage } from '$lib/api/client';
 	import {
 		KIND_LABEL,
-		LatestRequests,
 		choiceOf,
 		choiceLabel,
 		choiceValue,
 		formatValue,
-		modelIdentity,
 		modelLabel,
-		optionsKey,
 		pickMessage,
-		quoteKey,
 		priceView,
 		saveOutcome,
 		repliedFigure,
@@ -46,12 +42,12 @@
 		workerLabel,
 		type GenerationKind,
 		type GenerationOption,
-		type GenerationPrice,
 		type ModelRow,
 		type NativeValue,
 		type SaveOutcome,
 		type SchemaField
 	} from '$lib/utils/generation-choice';
+	import { PickerQuotes, type Quoted } from '$lib/utils/generation-quotes.svelte';
 
 	interface Props {
 		kind: GenerationKind;
@@ -93,12 +89,10 @@
 	let destroyed = false;
 	onDestroy(() => {
 		destroyed = true;
-		requests.reset();
-		cancelQuote();
+		quotes.void();
 	});
 
 	const KIND_ICON = { image: ImageIcon, video: Film, audio: AudioLines, '3d': Box } as const;
-	const QUOTE_DEBOUNCE_MS = 350;
 	const uid = `gcc-${Math.random().toString(36).slice(2, 9)}`;
 
 	const presentation = getContext<TranscriptPresentation>(TRANSCRIPT_PRESENTATION) ?? activeSession;
@@ -121,23 +115,14 @@
 	// -1 while the model picked last cannot be used: nothing else takes its place.
 	let selected = $state(firstUsable);
 	let values = $state<Record<string, unknown>[]>(untrack(() => options.map((o) => ({ ...o.options }))));
-	/**
-	 * Quotes are kept by what they priced: the model (source, account, worker,
-	 * model, operation) and its exact options. A late answer for another model
-	 * or for options since changed never prices what is on screen.
-	 */
-	interface Quoted {
-		price: GenerationPrice | null;
-		error: string | null;
-	}
-	let quoted = $state<Record<string, Quoted>>({});
-	// Keys whose quote is waiting for the debounce or on its way.
-	let asking = $state<Record<string, true>>({});
-	// Only the newest request for a key settles it (an older one for the same
-	// key, e.g. edit X, Y, back to X, is ignored when it lands).
-	const requests = new LatestRequests();
-	// The last price quoted for each model, shown (marked busy) while it re-quotes.
-	let shown = $state<Record<string, GenerationPrice>>({});
+	// "Use this" waits for the price of exactly what is on screen.
+	const quotes = new PickerQuotes(
+		(option, chosen) => generationChoices.quote(kind, choiceOf(option, chosen), prompt, operation),
+		() => operation,
+		(key) => {
+			if (current && key === quotes.key(current, values[selected])) tick++;
+		}
+	);
 	let advancedOpen = $state(false);
 	// "Use this every time" starts ticked only when the selected option costs
 	// nothing (free or included in a plan). Until the box is touched, changing
@@ -150,8 +135,6 @@
 	/** What the last save reported: the fresh price, or why unattended runs will skip it. */
 	let outcome = $state<{ index: number; verb: string; view: SaveOutcome } | null>(null);
 	let tick = $state(0);
-	let quoteTimer: ReturnType<typeof setTimeout> | null = null;
-	let timerKey: string | null = null;
 
 	/**
 	 * A model picked from the browser joins the suggested options as one extra
@@ -315,97 +298,23 @@
 		if (value === undefined || value === '') delete next[field.name];
 		else next[field.name] = value;
 		values = values.map((v, i) => (i === selected ? next : v));
-		if (unmet.length) cancelQuote();
-		else scheduleQuote();
+		if (unmet.length) quotes.cancel();
+		else if (current) quotes.schedule(current, values[selected]);
 	}
 
 	function resetAdvanced() {
-		cancelQuote();
+		quotes.cancel();
 		values = values.map((v, i) => (i === selected ? { ...list[i].options } : v));
 	}
 
-	const identityOf = (o: GenerationOption) => modelIdentity(o, operation);
-	const keyOf = (o: GenerationOption, v: Record<string, unknown> | undefined) => quoteKey(o, v, operation);
-
-	/**
-	 * The price for one option as it stands. A suggested option with its own
-	 * options carries the resolver's price for this call; anything else (a
-	 * browsed model, edited options) is fresh only once /quote priced exactly
-	 * it with this prompt. Until then `pending` holds "Use this".
-	 */
+	/** The price for one option as it stands; until it is known, `pending` holds "Use this". */
 	function quoteAt(index: number): Quoted & { pending: boolean } {
-		const option = list[index];
-		if (!option) return { price: null, error: null, pending: false };
-		const key = keyOf(option, values[index]);
-		const stale = shown[identityOf(option)] ?? option.price;
-		const done = quoted[key]
-			?? (index < options.length && optionsKey(values[index]) === optionsKey(option.options) ? { price: option.price, error: null } : null);
-		if (!done) return { price: stale, error: null, pending: true };
-		return { price: done.error ? stale : done.price, error: done.error, pending: !!asking[key] };
-	}
-
-	function unask(key: string) {
-		const { [key]: _drop, ...rest } = asking;
-		void _drop;
-		asking = rest;
-	}
-
-	/** Drop the quote still waiting on its debounce (one on its way still lands, if it is the newest for its key). */
-	function cancelQuote() {
-		if (quoteTimer) clearTimeout(quoteTimer);
-		quoteTimer = null;
-		if (timerKey) {
-			requests.drop(timerKey);
-			unask(timerKey);
-		}
-		timerKey = null;
-	}
-
-	/** Void every outstanding quote (a save starts): none of them may settle anything. */
-	function voidQuotes() {
-		cancelQuote();
-		requests.reset();
-		asking = {};
-	}
-
-	function scheduleQuote(index = selected, delay = QUOTE_DEBOUNCE_MS) {
-		const option = list[index];
-		if (!option) return;
-		const chosen = { ...values[index] };
-		const key = keyOf(option, chosen);
-		cancelQuote();
-		const token = requests.begin(key);
-		asking = { ...asking, [key]: true };
-		timerKey = key;
-		quoteTimer = setTimeout(async () => {
-			quoteTimer = null;
-			timerKey = null;
-			let result: Quoted;
-			try {
-				const quote = await generationChoices.quote(kind, choiceOf(option, chosen), prompt, operation);
-				result = quote.ok && quote.price
-					? { price: quote.price, error: null }
-					: { price: null, error: quote.error || 'These options cannot be priced.' };
-			} catch (e) {
-				result = { price: null, error: getErrorMessage(e, 'Could not update the price.') };
-			}
-			// A newer request for this key, a save, or unmount voids this answer.
-			if (destroyed || !requests.settle(key, token)) return;
-			quoted = { ...quoted, [key]: result };
-			if (result.price) {
-				shown = { ...shown, [identityOf(option)]: result.price };
-				if (key === keyOf(list[selected], values[selected])) tick++;
-			}
-			unask(key);
-		}, delay);
+		return quotes.at(list[index], values[index], index < options.length);
 	}
 
 	/** Ask again after a failed quote (a dropped connection, a busy provider). */
 	function retryQuote() {
-		if (!current) return;
-		const { [keyOf(current, values[selected])]: _drop, ...rest } = quoted;
-		void _drop;
-		quoted = rest;
+		if (current) quotes.retry(current, values[selected]);
 	}
 
 	// Whatever is selected and not yet priced as it stands is quoted once,
@@ -418,9 +327,8 @@
 		const option = current;
 		// Not while a browsed model loads: the user has moved on from this one.
 		if (!option?.available || collapsed || saving || browseLoading || unmet.length) return;
-		const state = quoteAt(selected);
-		const key = keyOf(option, values[selected]);
-		if (state.pending && !asking[key]) untrack(() => scheduleQuote(selected));
+		const chosen = values[selected];
+		if (quoteAt(selected).pending && !quotes.asking(option, chosen)) untrack(() => quotes.schedule(option, chosen));
 	});
 
 	function select(index: number) {
@@ -430,7 +338,7 @@
 		browseLoading = '';
 		browseError = null;
 		// The quote still waiting for the row the user leaves is never sent.
-		if (index !== selected) cancelQuote();
+		if (index !== selected) quotes.cancel();
 		selected = index;
 		saveError = null;
 	}
@@ -450,7 +358,7 @@
 		}
 		const mine = ++browseSeq;
 		// Moving to another row: the previous model's unsent quote is dropped.
-		cancelQuote();
+		quotes.cancel();
 		browseLoading = row.model;
 		let option: GenerationOption;
 		try {
@@ -505,7 +413,7 @@
 		if (!canUse || !current || (variant === 'chat' && !canAct(sourceSessionId))) return;
 		saving = true;
 		saveError = null;
-		voidQuotes();
+		quotes.void();
 		const index = selected;
 		const option = list[index];
 		const chosen = values[index];

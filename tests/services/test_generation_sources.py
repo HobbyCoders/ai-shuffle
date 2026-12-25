@@ -174,8 +174,9 @@ async def test_fal_declared_options_reach_price_and_execution_identically(backen
     output = await Resolver(backend).generate("image", {"prompt": "tree", "source": "fal", "model": entry.model,
         "options": {"num_images": 2, "size": "wide"}}, CONTEXT)
     assert output["status"] == "completed"
-    backend.fal_price.assert_awaited_with("fake/model", {"num_images": 2, "size": "wide"}, prompt="tree", fresh=True)
+    backend.fal_price.assert_awaited_with("fake/model", {"num_images": 2, "size": "wide"}, prompt="tree", fresh=True, key="test-fal-key")
     backend.node.submit.assert_awaited_once()
+    assert backend.node.submit.await_args.kwargs == {"credential": "test-fal-key"}, "the key that priced it pays for it"
     assert backend.node.submit.await_args.args[:2] == ("runFalModel", {
         "endpoint_id": "fake/model", "output_type": "image", "input": {"prompt": "tree", "num_images": 2, "size": "wide"}})
 

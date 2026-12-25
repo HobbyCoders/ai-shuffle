@@ -37,7 +37,7 @@ class Fal:
         self.folder, self.submitted, self.status, self.answers = folder, [], {}, []
         self.on_submit, self.fast = None, False
 
-    async def submit(self, tool, args, timeout):
+    async def submit(self, tool, args, timeout, *, credential):
         if self.on_submit is not None:
             return self.on_submit
         request_id = f"req-{len(self.submitted) + 1}"
@@ -85,7 +85,7 @@ async def fal(mock_db, tmp_path, monkeypatch):
 
 
 async def start(fal, *, wait=0.0, context=OWNER, raw=True, **job):
-    return await jobs.run(fal, "imageTo3D", {"image_path": "in.png"}, candidate=PICK, prompt="a robot", context=context, raw=raw,
+    return await jobs.run(fal, "imageTo3D", {"image_path": "in.png"}, credential="fal-key", candidate=PICK, prompt="a robot", context=context, raw=raw,
                           wait=wait, **job)
 
 
@@ -143,9 +143,9 @@ async def test_a_cancelled_call_does_not_lose_its_job(fal):
 async def test_a_call_cancelled_while_submitting_keeps_the_request_id(fal):
     gate, real = asyncio.Event(), fal.submit
 
-    async def slow(*args):
+    async def slow(*args, **kw):
         await gate.wait()
-        return await real(*args)
+        return await real(*args, **kw)
 
     fal.submit = slow
     call = asyncio.create_task(start(fal, wait=30))
@@ -188,7 +188,7 @@ async def test_a_call_cut_off_before_it_answered_is_not_paid_for_twice(fal):
     context = replace(OWNER, spend_prompt=asking)
 
     async def execute(candidate, prompt, context):
-        return await jobs.run(fal, "imageTo3D", {}, candidate=candidate, prompt=prompt, context=context, wait=30)
+        return await jobs.run(fal, "imageTo3D", {}, credential="fal-key", candidate=candidate, prompt=prompt, context=context, wait=30)
 
     backend = SimpleNamespace(
         catalog=AsyncMock(return_value=[PICK]), prepare=AsyncMock(return_value=PICK), reserve=AsyncMock(return_value=True),
@@ -214,7 +214,7 @@ async def test_a_call_cut_off_before_it_answered_is_not_paid_for_twice(fal):
 
 async def test_a_cut_off_job_is_found_however_many_came_after_it(fal):
     row = await jobs._new_row("imageTo3D", PICK, "a robot", OWNER, raw=True)
-    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1))
+    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1, credential="fal-key"))
     for n in range(60):
         await jobs._new_row("imageTo3D", PICK, f"another {n}", OWNER, raw=True)
     assert (await jobs.cut_off(PICK, "a robot", OWNER))["job"]["request_id"] == "req-1"
@@ -239,7 +239,7 @@ async def test_a_free_lookup_does_not_let_the_same_request_buy_again(fal, monkey
 async def test_a_wake_about_an_unknown_job_does_not_let_the_rerun_turn_buy_it_again(fal):
     fal.on_submit = {"submit_unknown": True, "error": "timed out"}
     row = await jobs._new_row("imageTo3D", PICK, "a robot", OWNER, raw=True)  # its call is cut off while submitting
-    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1))
+    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1, credential="fal-key"))
     await until(wakes)
     assert store.get(row["id"])["told"] is False, "the wake waits behind the turn that is run again"
     again = await jobs.cut_off(PICK, "a robot", OWNER)
@@ -288,7 +288,7 @@ async def test_a_request_id_that_arrives_late_reopens_its_settled_row(fal):
         await jobs._settle(row["id"], "unknown", error="the app stopped while the job was being sent")
         await until(lambda: store.get(row["id"])["delivered"])
         store.update(row["id"], told=True)
-        return await fal.submit("imageTo3D", {}, 1)
+        return await fal.submit("imageTo3D", {}, 1, credential="fal-key")
 
     await jobs._submit(row, submission)
     now = store.get(row["id"])
@@ -506,7 +506,7 @@ async def test_a_reply_without_a_file_finishes_its_job_and_comes_to_the_chat(fal
     kind, reply = REPLIES[case]
     fal.answers = [{"ok": True, "output": reply}]
     pick = replace(PICK, kind=kind)
-    first = await jobs.run(fal, "runFalModel", {}, candidate=pick, prompt="", context=OWNER, raw=raw, wait=0.0)
+    first = await jobs.run(fal, "runFalModel", {}, credential="fal-key", candidate=pick, prompt="", context=OWNER, raw=raw, wait=0.0)
     job_id = first["job"]["job_id"]
     fal.finish()
     row = await until(lambda: (r := store.get(job_id))["delivered"] and r)
@@ -520,7 +520,7 @@ async def test_a_reply_without_a_file_finishes_its_job_and_comes_to_the_chat(fal
 async def test_a_run_whose_call_was_cut_off_is_found_without_a_prompt(fal):
     kind, reply = REPLIES["text"]
     fal.answers, pick = [{"ok": True, "output": reply}], replace(PICK, kind=kind)
-    call = asyncio.create_task(jobs.run(fal, "runFalModel", {}, candidate=pick, prompt="", context=OWNER, wait=30))
+    call = asyncio.create_task(jobs.run(fal, "runFalModel", {}, credential="fal-key", candidate=pick, prompt="", context=OWNER, wait=30))
     await until(lambda: (r := store.for_session(SID)) and r[0]["status"] == "running")
     call.cancel()
     await asyncio.gather(call, return_exceptions=True)
@@ -616,9 +616,50 @@ async def test_what_the_chat_is_told_of_a_finished_job_says_which_files_were_sav
     assert said in text and ("and saved" in text) is (not lost) and ("stop working after a while" in text) is bool(lost), text
 
 
+@pytest.mark.parametrize("extra,said", [
+    ([{"key": "last_frame", "url": "https://v3b.fal.media/files/x/last.png"}], "1 of its 2 files could not be saved here"),
+    ([{"key": "video", "url": LINK}], None),  # the saved file itself, at fal's own link
+])
+async def test_an_extra_file_left_at_fal_is_counted_and_the_main_file_only_once(fal, tmp_path, extra, said):
+    (tmp_path / "a.mp4").write_bytes(b"a")
+    fal.answers = [{"ok": True, "output": {"success": True, "video_url": "/api/x", "file_path": str(tmp_path / "a.mp4"),
+                                           "provider_url": LINK, "files": extra, "source_urls": [LINK]}}]
+    await start(fal)
+    fal.finish()
+    text = (await until(wakes))[0]["prompt"]
+    assert (said in text and "and saved" not in text) if said else "is done and saved" in text, text
+
+
+@pytest.mark.parametrize("code", [401, 403, 404])
+async def test_a_job_the_new_key_cannot_see_says_that_the_key_was_changed(fal, monkeypatch, code):
+    job_id = (await start(fal))["job"]["job_id"]
+    row = store.get(job_id)
+    assert row["spec"]["account"] == jobs._account("fal-key") and "fal-key" not in json.dumps(row)
+    real = fal.call
+
+    async def for_the_new_key(tool, args, timeout=300):
+        if args["credential"] == "fal-key":
+            return await real(tool, args, timeout)
+        return {"ok": False, "http_status": code, "error": "Something went wrong."}
+
+    monkeypatch.setattr(fal, "call", for_the_new_key)
+    monkeypatch.setattr(jobs, "_credential", lambda user: "another-key")
+    await until(lambda: "key was changed" in (store.get(job_id)["error"] or ""))
+    shown = (await jobs.fetch(OWNER, job_id))["message"]
+    assert "key was changed" in shown and "still working on it" not in shown, shown
+    monkeypatch.setattr(jobs, "RESULT_GIVE_UP_SECONDS", 0.01)
+    await until(lambda: store.get(job_id)["status"] == "gave_up")
+    ended = (await until(wakes))[0]["prompt"]
+    assert "paid for" in ended and "key was changed" in ended and "another-key" not in json.dumps(store.get(job_id))
+    # With the first key back, it is still there to be fetched.
+    monkeypatch.setattr(jobs, "_credential", lambda user: "fal-key")
+    fal.finish()
+    assert (await jobs.fetch(OWNER, job_id))["status"] == "completed" and len(fal.submitted) == 1
+
+
 async def test_an_interrupted_job_deleted_while_it_is_looked_up_does_not_refuse_the_request(fal, monkeypatch):
     row = await jobs._new_row("imageTo3D", PICK, "a robot", OWNER, raw=True)
-    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1))
+    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1, credential="fal-key"))
     untold = store.untold
 
     def then_deleted(*args):
@@ -650,7 +691,7 @@ async def test_a_database_outage_does_not_end_the_collector(fal, monkeypatch):
 async def test_a_missing_key_waits_and_a_given_up_job_can_still_be_fetched(fal, monkeypatch):
     monkeypatch.setattr(jobs, "_credential", lambda user: None)
     job_id = (await start(fal))["job"]["job_id"]
-    await until(lambda: "key is missing" in (store.get(job_id)["error"] or ""))
+    await until(lambda: "no key" in (store.get(job_id)["error"] or ""))
     monkeypatch.setattr(jobs, "GIVE_UP_SECONDS", 0.0)
     await until(lambda: store.get(job_id)["status"] == "gave_up")
     monkeypatch.setattr(jobs, "GIVE_UP_SECONDS", 3600.0)
@@ -1107,7 +1148,7 @@ async def test_the_same_request_for_another_workers_account_is_another_job(fal, 
 
     monkeypatch.setattr(runners, "own_device_id", lambda: None)
     row = await jobs._new_row("imageTo3D", PICK, "a robot", OWNER, raw=True)
-    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1))
+    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1, credential="fal-key"))
     other = replace(PICK, worker="worker-b")
     assert await jobs.cut_off(other, "a robot", OWNER) is None
     # A restart brings this worker its device ID: the row, stored as "local", is still its own.
@@ -1174,7 +1215,7 @@ def _crash(turn, times=1):
 async def test_a_job_told_to_a_turn_that_died_is_not_paid_for_again(fal):
     """One response calls two tools: the first job is answered, then the app dies during the second."""
     old = await jobs._new_row("imageTo3D", PICK, "an old one", OWNER, raw=True)
-    await jobs._submit(old, lambda: fal.submit("imageTo3D", {}, 1))
+    await jobs._submit(old, lambda: fal.submit("imageTo3D", {}, 1, credential="fal-key"))
     turn = turns.enqueue_turn(SID, "user", prompt="make a robot")
     with database.get_db() as conn:  # SQLite keeps whole seconds, PostgreSQL does not
         conn.cursor().execute("UPDATE turns SET created_at = %s WHERE id = %s", ("2026-01-01T00:00:00+00:00", turn["id"]))
@@ -1260,7 +1301,7 @@ async def test_one_limit_covers_sending_the_request_and_its_answer(stuck):
     worker._started = True
     worker._process = SimpleNamespace(returncode=None, stdin=SimpleNamespace(write=written.append, drain=drain))
     before = time.time()
-    outcome = await asyncio.wait_for(worker.submit("imageTo3D", {}, 0.05), 5)
+    outcome = await asyncio.wait_for(worker.submit("imageTo3D", {}, 0.05, credential="fal-key"), 5)
     assert outcome["submit_unknown"] and worker._pending == {}
     left = json.loads(written[0])["deadline"] / 1000 - before
     assert abs(left - (0.05 - ANSWER_SECONDS)) < 1, "Node stops submitting before this side stops listening"

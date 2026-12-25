@@ -275,6 +275,9 @@ class Candidate:
     schema: dict | None = None
     available: bool = True
     reason: str | None = None
+    # No field, so it never leaves this process and any copy is unpriced again:
+    # which fal account gave ``price`` (a hash of its key; Sources.submission_key).
+    priced_by = None
 
     @classmethod
     def from_wire(cls, value):
@@ -522,6 +525,18 @@ class Resolver:
         return result("refused", price=again.price, reason="price_changed", kind=kind, choice=candidate.choice(),
                       error="fal's price changed while waiting for approval; nothing was submitted. Ask again for the new price.")
 
+    async def _account_changed(self, kind, candidate) -> dict | None:
+        """The refusal when the account that priced a run would not be the one
+        charged (``Sources.submission_key``), asked before anything is reserved."""
+        check = getattr(self.backend, "submission_key", None)
+        try:
+            if check is not None:
+                await check(candidate)
+        except ValueError as exc:
+            return result("refused", price=candidate.price, reason="account_changed", kind=kind, choice=candidate.choice(),
+                          error=str(exc))
+        return None
+
     def _may_ask_unpriced(self, candidate, context) -> bool:
         """INTERACTIVE_UNPRICED_APPROVAL applies: see its comment."""
         local = getattr(self.backend, "local_worker", None)
@@ -546,6 +561,8 @@ class Resolver:
             return result("refused", price=candidate.price, reason="declined", kind=kind,
                           choice=candidate.choice(), error=declined)
         if (changed := await self._price_changed(kind, candidate, prompt)) is not None:
+            return changed
+        if (changed := await self._account_changed(kind, candidate)) is not None:
             return changed
         try:
             reserved = await bounded(self.backend.reserve_amount(max(
@@ -823,6 +840,8 @@ class Resolver:
                                   confirmation_token=token,
                                   retry={"source": candidate.account, "model": candidate.model, "worker": candidate.worker,
                                          "options": candidate.options, "confirmed": True, "confirmation_token": token})
+            if (changed := await self._account_changed(kind, candidate)) is not None:
+                return changed
             try:
                 reserved = await bounded(self.backend.reserve(candidate, context))
             except DailyCapReached as exc:

@@ -159,6 +159,8 @@ def message(row: dict) -> str:
     if row["status"] in store.OPEN:
         state = (f"fal.ai finished this {kind} job ({facts}), but its files could not all be saved here yet "
                  f"({row.get('error')}). The download is being retried.{links}" if links else
+                 f"fal.ai accepted this {kind} job ({facts}), but the last look at it failed: {row['error'].rstrip('.')}. It may still be "
+                 "running or already be done." if row.get("error") else
                  f"fal.ai accepted this {kind} job and is still working on it ({facts}).")
         return (f"{state} It is already paid for and keeps being collected, also after this turn ends or the app "
                 f"restarts. The result comes to this chat by itself when it is done, so tell the user it is running "
@@ -195,7 +197,9 @@ def _shown_first(output: dict) -> dict:
 def _saved(result: dict) -> str:
     """Where a finished job's files are, to follow "it is done". A link that is
     not this app's own is fal's; a reply without files has nothing to say."""
-    links = [item.get("url") for item in result.get("outputs") or ()] or [result[key] for key in _LINKS if result.get(key)][:1]
+    made = result.get("outputs") or [{**result, "url": url} for key in _LINKS if (url := result.get(key))][:1]
+    known = {url for item in made for url in (item.get("url"), item.get("provider_url"))}
+    links = [item.get("url") for item in made] + [item.get("url") for item in result.get("files") or () if item.get("url") not in known]
     lost = [link for link in links if not str(link or "").startswith("/")]
     if not lost:
         return " and saved" if links else ""
@@ -255,7 +259,7 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
 
 
 async def _new_row(tool: str, candidate, prompt: str, context, *, raw: bool, job_id=None, requested_by=None,
-                   run_by=None) -> dict:
+                   run_by=None, account=None) -> dict:
     """The job's row, stored before anything is sent. A call that is over by then
     (cancelled, or its client left) leaves no row and submits nothing."""
     from app.db.wakeups import current_stop_seq
@@ -266,7 +270,8 @@ async def _new_row(tool: str, candidate, prompt: str, context, *, raw: bool, job
         "id": job_id or str(uuid4()), "instance_id": _instance(), "session_id": context.session_id,
         "api_user_id": context.api_user_id, "chat_mode": context.chat_mode, "requested_by": requested_by, "run_by": run_by,
         "tool": tool, "kind": candidate.kind, "endpoint": candidate.model, "status": "submitting",
-        "spec": {"choice": candidate.choice(), "price": candidate.price, "raw": raw, "asked": _asked(candidate, prompt)},
+        "spec": {"choice": candidate.choice(), "price": candidate.price, "raw": raw, "asked": _asked(candidate, prompt),
+                 **({"account": account} if account else {})},
         "stop_seq": await run_sync(current_stop_seq, context.session_id) if context.session_id else 0,
         "created_at": time.time(),
     }
@@ -336,23 +341,26 @@ async def _submit(row: dict, submission, node_to_close=None) -> Optional[dict]:
             await node_to_close.shutdown()
 
 
-async def run(node, tool: str, args: dict, *, candidate, prompt: str, context, raw: bool = False, wait: float = WAIT_SECONDS,
+async def run(node, tool: str, args: dict, *, credential: str, candidate, prompt: str, context, raw: bool = False, wait: float = WAIT_SECONDS,
               job_id: Optional[str] = None, requested_by: Optional[str] = None, until: Optional[float] = None,
               close_node: bool = False) -> dict:
     """Run one priced and admitted fal job through ``node`` and answer for it.
 
+    ``credential`` is the fal key that priced it and pays for it. It goes to
+    ``node`` only; the row keeps a hash that tells its account from another.
     ``raw`` keeps the Node tool's own result (the edit tools); otherwise the
     files become chat artifacts. The rest is for a job run for another worker,
     ``requested_by``: its job ID, and the ``time.monotonic()`` to answer by.
     """
     try:
-        row = await _new_row(tool, candidate, prompt, context, raw=raw, job_id=job_id, requested_by=requested_by)
+        row = await _new_row(tool, candidate, prompt, context, raw=raw, job_id=job_id, requested_by=requested_by,
+                             account=_account(credential))
     except Exception:  # noqa: BLE001 - a job that cannot be recorded could be lost, so it is not started
         logger.exception("A generation job could not be recorded")
         return {"success": False, "error": "Not started: this job could not be recorded. Nothing was submitted."}
 
     async def submission():
-        outcome = await node.submit(tool, args, SUBMIT_SECONDS)
+        outcome = await node.submit(tool, args, SUBMIT_SECONDS, credential=credential)
         ended = outcome.get("result")
         return {"done": ended} if ended and ended.get("success") else outcome
 
@@ -566,13 +574,26 @@ async def _close_node() -> None:
 
 
 def _credential(api_user_id: Optional[str]) -> Optional[str]:
-    if api_user_id:
-        from app.core import fal_credential
+    """The key in use now for whoever started a job: the one its next run would be submitted with."""
+    from app.core import fal_credential
 
-        return fal_credential.api_key(api_user_id)
-    from app.mcp.ai_tools_sdk import _get_fal_api_key
+    return fal_credential.api_key(api_user_id)
 
-    return _get_fal_api_key()
+
+def _account(key: str) -> str:
+    from app.services.fal_pricing import FalRates
+
+    return FalRates._scope(key)
+
+
+def _refused_problem(row: dict, key: str, answer: dict) -> tuple[str, Optional[float]]:
+    """Why fal did not show a job, and how long to keep asking. After a key
+    change the account asked may simply not be the one that ran it."""
+    if answer["http_status"] in (401, 403, 404) and row["spec"].get("account") not in (None, _account(key)):
+        return ("the fal.ai key was changed after this job started, and fal.ai does not show the job to the new key. If the new key "
+                "is for another account, the result is in the request history of the account that started it, or can be fetched "
+                "here after its key is set again"), RESULT_GIVE_UP_SECONDS
+    return answer["error"], RESULT_GIVE_UP_SECONDS if answer["http_status"] == 404 else None
 
 
 async def _read(tool: str, args: dict, timeout: float) -> dict:
@@ -586,11 +607,11 @@ async def _look_at_fal(row: dict) -> bool:
     """One look at fal's queue. True once the job is settled."""
     key = await run_sync(_credential, row.get("api_user_id"))
     if not key:
-        raise _Retry("fal.ai is off or its key is missing on this worker")
+        raise _Retry("fal.ai is turned off or has no key on this worker")
     job = {"endpoint": row["endpoint"], "request_id": row["request_id"], "credential": key}
     status = await _read("falJobStatus", job, 80)
     if not status["ok"]:
-        raise _Retry(status["error"], RESULT_GIVE_UP_SECONDS if status["http_status"] == 404 else None)
+        raise _Retry(*_refused_problem(row, key, status))
     if status["status"] != "COMPLETED":
         return False
     answer = await _read("falJobResult", {**job, "target": row["target"]}, 720)
@@ -600,7 +621,7 @@ async def _look_at_fal(row: dict) -> bool:
         if verdict or status.get("error"):  # what fal says of the job, not that this read failed too
             await _settle(row["id"], "failed", error=answer["error"] if verdict else status["error"])
             return True
-        raise _Retry(answer["error"], RESULT_GIVE_UP_SECONDS)
+        raise _Retry(_refused_problem(row, key, answer)[0], RESULT_GIVE_UP_SECONDS)
     output = answer["output"]
     if output.get("download_failed"):
         await run_sync(store.update, row["id"], only_from=("running",), result=output)
