@@ -160,10 +160,11 @@ def _full_scan(query, limit, offset, **filters):
             limit, offset)
 
 
-def _check(query, limit, offset, exact_quotes=(), **filters):
+def _check(query, limit, offset, exact_quotes=(), want=None, **filters):
     from app.db import sessions
 
-    want = _full_scan(query, limit + 1, offset, **filters)
+    if want is None:
+        want = _full_scan(query, limit + 1, offset, **filters)
     rows, total = sessions.search_sessions_paginated(query, limit=limit, offset=offset, **filters)
     said = (query, limit, offset, filters)
     assert [(r["id"], r["match_type"]) for r in rows] == [(r["id"], r["match_type"]) for r in want[:limit]], said
@@ -345,12 +346,27 @@ def test_a_list_that_is_cut_off_is_not_the_answer(monkeypatch, source, query):
 
 
 def test_messages_imported_but_not_indexed_yet(small, monkeypatch):
-    """Rows of a hand-off wait outside the word indexes: the full scan leaves them out."""
+    """Messages of a hand-off wait outside the word indexes: the full scan leaves them out.
+
+    Their pieces are promoted on their own, a few rows at a time. The new search
+    finds a message whichever of its pieces still wait; the full scan needs those
+    with the first word, so it is asked while all are there.
+    """
     from app.db import base, history_indexing, sessions
     from tests.db.test_history_indexing_postgres import finish_migration, hold_autovacuum
 
     # Without it an update makes every row an ordinary, indexed one.
     keep_state = f"SELECT set_config('{history_indexing.SETTING}', '1', true)"
+
+    def _wait(cur, tables):
+        cur.execute(keep_state)
+        for table in tables:
+            keys, column = history_indexing.TABLES[table][0], history_indexing.COLUMN
+            cur.execute(f"UPDATE {table} SET {column} = abs(hashtext(concat({keys}))) %% 3 WHERE session_id LIKE %s",
+                        (PREFIX + "%",))
+        cur.execute(f"SELECT count(DISTINCT {column}) AS states FROM {tables[0]}")
+        assert cur.fetchone()["states"] == 3
+
     hold_autovacuum()
     try:
         finish_migration()
@@ -360,17 +376,15 @@ def test_messages_imported_but_not_indexed_yet(small, monkeypatch):
             history = History(rng)
         history.store()
         with base.get_db() as conn:
-            conn.cursor().execute(keep_state)
-            for table in history_indexing.TABLES:
-                conn.cursor().execute(f"UPDATE {table} SET {history_indexing.COLUMN} = (ARRAY[0, 1, 2])[1 + (random() * 2)::int] "
-                                      "WHERE session_id LIKE %s", (PREFIX + "%",))
-            cur = conn.cursor()
-            cur.execute(f"SELECT count(DISTINCT {history_indexing.COLUMN}) AS states FROM session_recall_text")
-            assert cur.fetchone()["states"] == 3
-        for _ in range(80):
+            _wait(conn.cursor(), [table for table in history_indexing.TABLES if table != "session_recall_text"])
+        asked = [(history.query(), rng.choice((2, 20)), rng.choice((0, 2))) for _ in range(120)]
+        found = [_full_scan(query, limit + 1, offset) for query, limit, offset in asked]
+        with base.get_db() as conn:
+            _wait(conn.cursor(), ["session_recall_text"])
+        for page, want in zip(asked, found):
             monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", rng.choice((1, 10, 20_000)))
             monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", rng.choice((0, 150)))
-            _check(history.query(), rng.choice((2, 20)), rng.choice((0, 2)))
+            _check(*page, want=want)
         # An older build promoted a message before its pieces: the pieces still count.
         with base.get_db() as conn:
             cur = conn.cursor()

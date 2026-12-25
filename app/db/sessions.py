@@ -3212,29 +3212,27 @@ def _search_content_page(
     ts_query = "plainto_tsquery('english', %(query)s)"
     messages = search_table(cursor, "session_messages", "sm")
     in_message = f"sm.content_tsv @@ {ts_query} OR sm.content ILIKE %(literal)s"
-    pieces = {
-        # Entries written by an older build's import wait for promotion only in the projection.
-        "s": (search_table(cursor, session_recall.TABLE, "r", include_pending=True), "r.body LIKE %(phrase)s"),
-        "n": (search_table(cursor, session_recall.TABLE, "r"),
-              " OR ".join(["r.body LIKE %(phrase)s", *(f"r.body LIKE %(cut{i})s" for i in range(len(cuts)))])),
+    # A message that an older build imported may be promoted before all its pieces are.
+    pieces = search_table(cursor, session_recall.TABLE, "r", include_pending=True)
+    holds = {
+        "s": "r.body LIKE %(phrase)s",
+        "n": " OR ".join(["r.body LIKE %(phrase)s", *(f"r.body LIKE %(cut{i})s" for i in range(len(cuts)))]),
     }
 
     def listed(source: str) -> str:
-        table, holds = pieces[source]
-        arms = [f"r.part >= 0 AND ({holds})", f"r.part = {session_recall.PENDING}",
+        arms = [f"r.part >= 0 AND ({holds[source]})", f"r.part = {session_recall.PENDING}",
                 f"r.part >= {session_recall.NATIVE_CAPPED_PART}"] if indexed else ["FALSE"]
         return " UNION ALL ".join(
-            f"SELECT r.session_id, r.row_key, r.ts FROM {table} WHERE r.source = '{source}' AND {arm}" for arm in arms)
+            f"SELECT r.session_id, r.row_key, r.ts FROM {pieces} WHERE r.source = '{source}' AND {arm}" for arm in arms)
 
     def within_chat(source: str, every_piece: str, matching: str) -> str:
-        table, holds = pieces[source]
         # OFFSET keeps the text conditions away from the trigram index, which
         # would be read once per chat.
         return f"""SELECT r.row_key, r.ts FROM (
-                SELECT r.row_key, r.ts, r.part, r.body FROM {table}
+                SELECT r.row_key, r.ts, r.part, r.body FROM {pieces}
                 WHERE ({every_piece} OR {matching}) AND r.source = '{source}' AND r.session_id = c.sdk_session_id
                 OFFSET 0
-            ) r WHERE {every_piece} OR (r.part >= 0 AND ({holds})) OR {partial}"""
+            ) r WHERE {every_piece} OR (r.part >= 0 AND ({holds[source]})) OR {partial}"""
 
     # MATERIALIZED: planned as if read to the end. With the LIMIT in view PostgreSQL
     # may choose to read the whole table for a word it wrongly expects to be common.
