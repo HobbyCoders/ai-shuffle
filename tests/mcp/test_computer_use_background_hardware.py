@@ -41,7 +41,7 @@ def test_hook_cost_and_escape(monkeypatch, capsys):
     from unittest.mock import Mock
     from app.mcp.computer_use import safety
 
-    event = SimpleNamespace(flags=0, pt=SimpleNamespace(x=42, y=43))
+    event = SimpleNamespace(time=1, flags=0, pt=SimpleNamespace(x=42, y=43))
     count = 100000
     start = time.perf_counter_ns()
     for _ in range(count):
@@ -58,12 +58,12 @@ def test_hook_cost_and_escape(monkeypatch, capsys):
     safety.stop_idle_watch("one")
     try:
         assert safety.hooks_ready()
-        safety._win32_event_filter(0x100, SimpleNamespace(flags=0, vkCode=27))
+        safety._win32_event_filter(0x100, SimpleNamespace(time=1, flags=0, vkCode=27))
         stop.assert_called_once()
     finally:
         safety.stop_idle_watch("two")
     assert not safety.hooks_ready() and safety.escape_available()
-    safety._win32_event_filter(0x100, SimpleNamespace(flags=0, vkCode=27))
+    safety._win32_event_filter(0x100, SimpleNamespace(time=1, flags=0, vkCode=27))
     assert stop.call_count == 2
 
 
@@ -95,6 +95,7 @@ def browser(tmp, kind):
     page = tmp / "app.html"
     page.write_text("""<!doctype html><body style='height:2000px'>
         <input id='a' type='checkbox' aria-label='Check'><input id='b' aria-label='Editor'>
+        <button onclick="b.value='probe'">Probe</button>
         <section id="list" style="height:200px;overflow:auto"><p style="height:1800px">Scroll here</p></section><script>
         </script><canvas id="pad" style="position:fixed;left:310px;top:75px;background:blue" width=100 height=125></canvas>
         <dialog id="box"><form method="dialog"><button>Answer</button></form></dialog>
@@ -147,10 +148,6 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
     mouse.position = (32, 32)
     web = kind in ("chrome", "electron")
     cmd = browser(tmp_path, kind) if web else [fixture, kind]
-    logfile = tmp_path / "fixture-events.log"
-    calls = []
-    if kind in ("wpf", "win32"):
-        cmd.append(logfile)
     target = subprocess.Popen(cmd)
     cover = None
     done = threading.Event()
@@ -200,8 +197,6 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
                 limit += 1000*params["duration"]
             elif tool == "computer_batch":
                 limit = 500 if any(a["action"] in ("type", "right_click") for a in params["actions"]) else 250
-            elif tool == "scroll" and web and full:
-                limit += 300  # Chromium wake budget, in addition to the input budget.
             assert 0 < elapsed <= limit, (kind, tool, elapsed, limit)
         if response.get("isError") and web:
             time.sleep(.6)
@@ -323,6 +318,11 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         result = await run("click_element", element_id=control("CheckBox"), view=False)
         assert result["route"] == "uia"
         wait(lambda: named("QuietTest:Y::N"))
+        probe = next(line.split()[0] for line in tree["elements"] if ' Button "Probe"' in line)
+        invoked = await run("click_element", element_id=probe, view=False)
+        assert invoked["route"] == "uia" and invoked["pattern"] == "invoke", invoked
+        wait(lambda: named("QuietTest:Y:probe:N"))
+        assert not changes and mouse.position == pointer and windows.foreground_window() == front.id
         result = await run("set_value", element_id=control("Edit"), value="hello", view=False)
         assert result["route"] == "uia"
         wait(lambda: named("QuietTest:Y:hello:N"))
@@ -384,26 +384,20 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             return [round((px-win.bounds[0])*shot["virtual_width"]/shot["physical_width"]),
                     round((py-win.bounds[1])*shot["virtual_height"]/shot["physical_height"])]
 
-        if kind in ("wpf", "win32"):
-            def trace(obj, name):
-                original = getattr(obj, name)
-                def logged(*args, **kwargs):
-                    event = name + ":" + str(args[-1])
-                    calls.append((time.perf_counter_ns()//1000, event))
-                    result = original(*args, **kwargs)
-                    if name == "foreground":
-                        calls.append((time.perf_counter_ns()//1000, "foreground-return"))
-                    return result
-                monkeypatch.setattr(obj, name, logged)
-            for attr in ("foreground", "send_text"):
-                trace(windows, attr)
-            for attr in ("press", "release"):
-                trace(safety.SafeInput, attr)
         updated = await run("computer_batch", actions=[
             {"action":"key", "text":"F2"},
             {"action":"set_value", "element_id":control("Edit"), "value":"changed"}], view=False)
         assert [step["route"] for step in updated["steps"]] == ["borrowed", "uia"]
         wait(lambda: ":changed:Y" in win32gui.GetWindowText(win.id))
+        restored()
+        changes.clear()
+        rejected = await tools["computer_batch"]({"actions":[
+            {"action":"click_element", "element_id":control("Edit"), "route":"mouse"},
+            {"action":"type", "text":"x" * 257}], "view":False})
+        error = json.loads(rejected["content"][-1]["text"])
+        assert rejected.get("isError") and error["code"] == "INVALID_ARGUMENT", error
+        assert not error["completed_actions"] and error["characters_sent"] == 0
+        assert "set_value" in error["error"] and not changes and ":changed:Y" in win32gui.GetWindowText(win.id)
         restored()
         actions = [
             {"action":"click_element", "element_id":control("Edit"), "route":"mouse"},
@@ -476,18 +470,23 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         if kind == "win32":
             # Windows may reactivate the MessageBox without any focused
             # control. A lost Return is always a failure; the only other
-            # truthful outcome is refusal before the key goes out. The UIA
+            # truthful outcome is refusal before the key goes out. The dialog
             # button must work every time, regardless of keyboard focus.
             dialog = opened["view"]["window_id"]
-            start = len(calls)
-            answer = await run("key", text="Return", view=False, dialog_key=True)
+            presses = []
+            press = safety.SafeInput.press
+            def count_press(inputs, device, key):
+                presses.append(str(key))
+                return press(inputs, device, key)
+            with monkeypatch.context() as patch:
+                patch.setattr(safety.SafeInput, "press", count_press)
+                answer = await run("key", text="Return", view=False, dialog_key=True)
             restored()
-            presses = [event for _, event in calls[start:] if event.startswith("press:")]
             if answer.get("code"):
                 assert answer["dialog"] == dialog and not presses
                 assert win32gui.IsWindowVisible(dialog) and not win32gui.IsWindowEnabled(win.id)
             else:
-                assert presses == ["press:Key.enter"]
+                assert presses == ["Key.enter"]
                 wait(lambda: not win32gui.IsWindow(dialog) and ":answered" in win32gui.GetWindowText(win.id))
                 opened = await run("key", text="F8")
                 assert opened["view"]["dialog"], opened
@@ -519,6 +518,11 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             fresh = await run("screenshot", window_id=win.id)
             assert fresh["window_id"] == win.id
             tree = await run("ui_tree", window_id=win.id)
+            block = next(line.split()[0] for line in tree["elements"] if ' Button "Block"' in line)
+            blocked = await run("click_element", element_id=block, route="mouse", view=False)
+            assert blocked["route"] == "borrowed", blocked  # run enforces the 150 ms handback
+            wait(lambda: ":unblocked" in win32gui.GetWindowText(win.id))
+            restored()
             ask = next(line.split()[0] for line in tree["elements"] if ' Button "Ask"' in line)
             choice = await run("click_element", element_id=ask, route="mouse")
             assert choice["route"] == "borrowed" and choice["view"]["dialog"], choice
@@ -532,6 +536,13 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             assert validation["view"]["dialog"], validation
             restored()
             dialog = validation["view"]["window_id"]
+            for name in ("Nested", "Custom"):
+                buttons = await run("ui_tree", window_id=win.id)
+                button = next(line.split()[0] for line in buttons["elements"] if f' Button "{name}"' in line)
+                clicked = await run("click_element", element_id=button, view=False)
+                assert clicked["route"] == "borrowed", clicked
+                wait(lambda: win32gui.GetWindowText(win.id).endswith(":" + name))
+                restored()
             await command(dialog, "Apply", close=False)
             wait(lambda: ":validation:1" in win32gui.GetWindowText(win.id))
             await command(dialog, "Cancel")
@@ -576,7 +587,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         from types import SimpleNamespace
         def takeover():
             wait(lambda: ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000)
-            safety._mouse_filter(0x200, SimpleNamespace(flags=0, pt=SimpleNamespace(x=7, y=9)))
+            safety._mouse_filter(0x200, SimpleNamespace(time=1, flags=0, pt=SimpleNamespace(x=7, y=9)))
         interrupter = threading.Thread(target=takeover)
         interrupter.start()
         response = await tools["left_click_drag"]({"start_coordinate":client(327,135),
@@ -588,15 +599,6 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         assert win32gui.GetWindowText(front.id) == "QuietCover:input"
     finally:
         done.set()
-        if calls and logfile.exists():
-            zero = calls[0][0]
-            for line in logfile.read_text(encoding="utf-8-sig").splitlines():
-                stamp, label = line.split(" ", 1)
-                calls.append((int(stamp), label))
-            with capsys.disabled():
-                for stamp, label in sorted(calls):
-                    if stamp >= zero:
-                        print("BACKGROUND timeline", kind, round((stamp-zero)/1000, 1), label)
         await tools["release_control"]({})
         for process in (cover, target):
             if process:

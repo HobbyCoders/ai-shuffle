@@ -17,30 +17,14 @@ class BackgroundWindow {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern int GetWindowText(IntPtr h, System.Text.StringBuilder value, int size);
 
-    // Fixture-local events only. Share the performance counter clock with
-    // the runner and flush outside the message handlers.
-    static string output;
-    static System.Text.StringBuilder log=new System.Text.StringBuilder();
-    static void Mark(string name) {
-        if (output!=null) log.AppendLine((System.Diagnostics.Stopwatch.GetTimestamp()*1000000.0 /
-            System.Diagnostics.Stopwatch.Frequency).ToString("F0")+" "+name);
-    }
-    static void Flush() {
-        if (output!=null && log.Length>0) {
-            System.IO.File.AppendAllText(output,log.ToString()); log.Clear();
+    sealed class Commands : F.NativeWindow {
+        readonly IntPtr button;
+        readonly Action clicked;
+        public Commands(IntPtr parent,IntPtr button,Action clicked) {
+            this.button=button; this.clicked=clicked; AssignHandle(parent);
         }
-    }
-    sealed class Watch : F.NativeWindow {
-        public Watch(IntPtr handle) { AssignHandle(handle); }
         protected override void WndProc(ref F.Message msg) {
-            switch(msg.Msg) {
-                case 7: Mark("focus"); break;
-                case 8: Mark("blur"); break;
-                case 0x201: Mark("down"); break;
-                case 0x202: Mark("up"); break;
-                case 0x100: Mark("edit:"+(F.Keys)msg.WParam.ToInt32()); break;
-                case 0x102: Mark("text:"+(char)msg.WParam.ToInt32()); break;
-            }
+            if (msg.Msg==0x111 && msg.LParam==button && (msg.WParam.ToInt32()>>16)==0) clicked();
             base.WndProc(ref msg);
         }
     }
@@ -54,18 +38,24 @@ class BackgroundWindow {
     static extern bool SetWindowText(IntPtr hwnd,string text);
     static void ValidationDialog(IntPtr owner) {
         int count=0;
-        IntPtr apply=IntPtr.Zero, label=IntPtr.Zero;
+        IntPtr apply=IntPtr.Zero, label=IntPtr.Zero, custom=IntPtr.Zero;
+        Commands pageCommands=null;
         // WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME, no resources.
-        ushort[] template={0x80,0x80c8, 0,0, 0, 40,40,170,80, 0,0,0};
+        ushort[] template={0x80,0x80c8, 0,0, 0, 40,40,190,120, 0,0,0};
         DialogBoxIndirectParamW(IntPtr.Zero,template,owner,delegate(IntPtr h,uint msg,IntPtr wp,IntPtr lp) {
             if (msg==0x110) { // WM_INITDIALOG
                 SetWindowText(h,"Validation");
                 label=CreateWindowEx(0,"Static","",0x50000000,10,10,200,25,h,(IntPtr)55,IntPtr.Zero,IntPtr.Zero);
                 apply=CreateWindowEx(0,"Button","Apply",0x50010001,10,50,80,30,h,(IntPtr)42,IntPtr.Zero,IntPtr.Zero);
                 CreateWindowEx(0,"Button","Cancel",0x50010000,110,50,80,30,h,(IntPtr)2,IntPtr.Zero,IntPtr.Zero);
+                custom=CreateWindowEx(0,"Button","Custom",0x5001000b,110,95,80,30,h,(IntPtr)43,IntPtr.Zero,IntPtr.Zero);
+                IntPtr page=CreateWindowEx(0,"Static","",0x50000000,10,95,90,40,h,(IntPtr)60,IntPtr.Zero,IntPtr.Zero);
+                IntPtr nested=CreateWindowEx(0,"Button","Nested",0x50010000,0,0,80,30,page,(IntPtr)42,IntPtr.Zero,IntPtr.Zero);
+                pageCommands=new Commands(page,nested,delegate { outcome=":Nested"; });
                 return (IntPtr)1;
             }
             if (msg!=0x111) return IntPtr.Zero;
+            if (wp==(IntPtr)43 && lp==custom) { outcome=":Custom"; return (IntPtr)1; }
             if (wp==(IntPtr)42 && lp==apply) {
                 outcome=":validation:"+(++count);
                 SetWindowText(label,"Enter a name first");
@@ -77,6 +67,7 @@ class BackgroundWindow {
             }
             return IntPtr.Zero;
         },IntPtr.Zero);
+        GC.KeepAlive(pageCommands);
     }
     sealed class Shortcuts : F.IMessageFilter {
         public F.Form Owner;
@@ -106,13 +97,15 @@ class BackgroundWindow {
         return "QuietTest:" + (check ? "Y" : "N") + ":" + text + ":" + (scroll > 0 ? "Y" : "N") + outcome;
     }
     [STAThread] static void Main(string[] args) {
-        if (args.Length>1) output=args[1];
         if (args[0] == "wpf") {
             var root = new C.StackPanel();
             var check = new C.CheckBox { Content="Check", Height=40 };
             var edit = new C.TextBox { Height=40 };
             var scroll = new C.ScrollViewer { Height=180, Content=new C.TextBlock { Text="Scroll here", Height=2000 } };
             root.Children.Add(check); root.Children.Add(edit); root.Children.Add(scroll);
+            var probe=new C.Button { Content="Probe", Height=30 };
+            probe.Click += delegate { edit.Text="probe"; };
+            root.Children.Add(probe);
             var layout = new C.Grid();
             layout.Children.Add(root);
             var pad = new C.Canvas { Width=100,Height=100,Background=W.Media.Brushes.Blue,
@@ -122,29 +115,19 @@ class BackgroundWindow {
             var menu = new C.ContextMenu();
             var choice = new C.MenuItem { Header="Pick" };
             int picked=0;
-            menu.Opened += delegate { Mark("menu-open"); };
-            menu.Closed += delegate { Mark("menu-closed"); };
-            choice.Click += delegate { Mark("picked"); outcome=":picked"+(++picked); };
+            choice.Click += delegate { outcome=":picked"+(++picked); };
             menu.Items.Add(choice); pad.ContextMenu=menu;
             double down=-1;
             pad.MouseLeftButtonDown += (s,e) => down=e.GetPosition(pad).X;
             pad.MouseLeftButtonUp += (s,e) => { if (down>=0 && e.GetPosition(pad).X-down>25) outcome=":dragged"; };
             var window = new W.Window { Top=100, Left=100, Width=450, Height=360, Content=layout };
-            window.Activated += (s,e) => Mark("active");
-            window.Deactivated += (s,e) => Mark("inactive");
-            window.PreviewMouseDown += (s,e) => Mark("down");
-            window.PreviewMouseUp += (s,e) => Mark("up");
-            edit.GotKeyboardFocus += (s,e) => Mark("focus");
-            edit.LostKeyboardFocus += (s,e) => Mark("blur");
-            edit.PreviewTextInput += (s,e) => Mark("text:"+e.Text);
             window.PreviewKeyDown += (s,e) => {
-                Mark((edit.IsKeyboardFocused ? "edit:" : "other:")+e.Key);
                 if (e.Key==W.Input.Key.F8) {
                     W.MessageBox.Show(window,"Answer","Question"); outcome=":answered";
                 }
             };
             var timer = new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromMilliseconds(20) };
-            timer.Tick += delegate { window.Title=Report(check.IsChecked==true, edit.Text, scroll.VerticalOffset); Flush(); };
+            timer.Tick += delegate { window.Title=Report(check.IsChecked==true, edit.Text, scroll.VerticalOffset); };
             timer.Start(); new W.Application().Run(window); return;
         }
         var form = new F.Form { Width=450, Height=360, Location=new Point(100,100),
@@ -167,10 +150,12 @@ class BackgroundWindow {
             IntPtr c=CreateWindowEx(0,"Button","Check",0x50000003,10,10,240,40,form.Handle,(IntPtr)1,IntPtr.Zero,IntPtr.Zero);
             IntPtr e=CreateWindowEx(0,"Edit","",0x50800000,10,60,240,40,form.Handle,(IntPtr)2,IntPtr.Zero,IntPtr.Zero);
             IntPtr s=CreateWindowEx(0,"ListBox","",0x50200000,10,110,300,150,form.Handle,(IntPtr)3,IntPtr.Zero,IntPtr.Zero);
-            var watch=new Watch(e);
-            form.Activated += (sender,ev)=>Mark("active");
-            form.Deactivate += (sender,ev)=>Mark("inactive");
-            tick.Tick += delegate { Flush(); GC.KeepAlive(watch); };
+            IntPtr probe=CreateWindowEx(0,"Button","Probe",0x50010000,300,55,90,36,form.Handle,(IntPtr)4,IntPtr.Zero,IntPtr.Zero);
+            var commands=new Commands(form.Handle,probe,delegate { SetWindowText(e,"probe"); });
+            tick.Tick += delegate { GC.KeepAlive(commands); };
+            var block=new F.Button { Text="Block", Left=15, Top=270, Width=90, Height=36 };
+            block.Click += delegate { System.Threading.Thread.Sleep(2000); outcome=":unblocked"; };
+            form.Controls.Add(block);
             var ask=new F.Button { Text="Ask", Left=300, Top=12, Width=90, Height=36 };
             ask.Click += delegate {
                 var result=F.MessageBox.Show(form,"Choose","Answer",F.MessageBoxButtons.YesNoCancel);
@@ -187,7 +172,9 @@ class BackgroundWindow {
             var edit=new F.TextBox { Top=60, Width=240 };
             var list=new F.ListBox { Top=110, Height=150, Width=300 };
             for (int i=0;i<100;i++) list.Items.Add("Row "+i);
-            form.Controls.AddRange(new F.Control[]{check,edit,list});
+            var probe=new F.Button { Text="Probe", Left=300, Top=55, Width=90, Height=36 };
+            probe.Click += delegate { edit.Text="probe"; };
+            form.Controls.AddRange(new F.Control[]{check,edit,list,probe});
             tick.Tick += delegate { form.Text=Report(check.Checked,edit.Text,list.TopIndex); };
         }
         if (args[0]!="cover") {
