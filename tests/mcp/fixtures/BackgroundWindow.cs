@@ -47,7 +47,9 @@ class BackgroundWindow {
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     delegate bool Visit(IntPtr window, IntPtr arg);
     [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread,Visit visit,IntPtr arg);
-    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr child);
     [DllImport("user32.dll")] static extern IntPtr GetActiveWindow();
     sealed class MessageWatch : F.NativeWindow {
         string kind;
@@ -159,9 +161,9 @@ class BackgroundWindow {
                         var title=new System.Text.StringBuilder(64);
                         GetWindowText(popup,title,64);
                         if (title.ToString()!="Question") return true;
-                        var ok=GetDlgItem(popup,1);
-                        Mark("dialog-found:"+popup+":ok:"+ok);
+                        var ok=FindWindowEx(popup,IntPtr.Zero,"Button",null);
                         if (ok==IntPtr.Zero) return true;
+                        Mark("dialog-found:"+popup+":ok:"+ok+":id:"+GetDlgCtrlID(ok));
                         box=new MessageWatch("dialog",popup);
                         button=new MessageWatch("button",ok);
                         return false;
