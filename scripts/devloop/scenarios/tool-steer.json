@@ -1,7 +1,8 @@
 {
-  "description": "A long Bash call and a second one behind it, then the final text. A message sent meanwhile is read once the first ends (the second never starts), or at once with Send now.",
+  "description": "A long Bash call and a second one behind it, then the final text. A message sent meanwhile is read once the first ends (the second never starts), or at once with Send now. [script:tool-steer tps=1] slows only the final text.",
   "steps": [
     {
+      "tps": 0,
       "text": "Starting the long check.",
       "tool_calls": [
         {

@@ -12,7 +12,7 @@
 //   send-now-reply  Send now while a long reply is streaming
 //   send-now-stop   Stop right after Send now: the message has one outcome
 
-import { fakeAiTag, runJourney } from './runner.mjs';
+import { runJourney } from './runner.mjs';
 import {
 	PROJECT,
 	SLOW_REPLY,
@@ -52,21 +52,42 @@ async function sendMeanwhile(page, text) {
 	return seen;
 }
 
-/** Start the two-command turn and wait until the long one is running. */
-async function startLongCommand(page, variant) {
-	await typeAndSend(page, `check tok-${uniq()} ${fakeAiTag(variant, 'tool-steer')}`);
+/**
+ * Start the two-command turn and wait until the long one is running. `pace`
+ * ({ tps }) slows the answer that follows the message, and nothing before it.
+ */
+async function startLongCommand(page, variant, pace) {
+	await typeAndSend(page, `check tok-${uniq()} ${scriptTag(variant, 'tool-steer', pace)}`);
 	await waitChat(page, { streaming: 'true' });
 	await page.getByRole('button', { name: /long-check-started.*Running/ }).first().waitFor({ timeout: 60_000 });
 }
 
 async function pressSendNow(page) {
 	const button = pendingRow(page).getByRole('button', { name: 'Send now' });
-	const box = await button.boundingBox();
+	await button.waitFor();
+	// Delivery can remove the row before a poll from here sees it, so the page notes what the press shows.
+	await page.evaluate(() => {
+		const row = () => document.querySelector('.pending-messages .pending-actions');
+		const top = () => [...row().querySelectorAll('button')].find((el) => el.textContent.includes('Send now')).getBoundingClientRect().top;
+		const press = (window.__sendNowPress = { before: top(), after: null });
+		new MutationObserver((_, observer) => {
+			if (!row()?.textContent.includes('Sending now…')) return;
+			observer.disconnect();
+			press.after = top();
+		}).observe(document.body, { childList: true, subtree: true, characterData: true });
+	});
 	await button.click();
 	// The press answers at once, and nothing in the row moves under the finger.
-	await pendingRow(page).getByText('Sending now…').waitFor({ timeout: 1000 });
-	const after = await button.boundingBox().catch(() => null);
-	expect(!after || Math.abs(after.y - box.y) < 1, 'the row keeps its height when the hint changes');
+	await page.waitForFunction(() => window.__sendNowPress.after !== null, null, { timeout: 1000 });
+	const { before, after } = await page.evaluate(() => window.__sendNowPress);
+	expect(Math.abs(after - before) < 1, 'the row keeps its height when the hint changes');
+}
+
+/** How many words of the answer to the message the chat shows. */
+async function answerWords(page) {
+	const chat = await page.getByRole('log', { name: 'Conversation messages' }).innerText();
+	const words = READ_IT.split(' ');
+	return words.findLastIndex((_, i) => chat.includes(words.slice(0, i + 1).join(' '))) + 1;
 }
 
 /** The cards of the two commands, read from the opened work log. */
@@ -184,7 +205,8 @@ await runJourney({
 			},
 			async act({ page, mark, variant, log, state }) {
 				await mark('send the first');
-				await startLongCommand(page, variant);
+				// A word every 2 s: the answer takes 10 s, so Stop always meets a running turn.
+				await startLongCommand(page, variant, { tps: 0.5 });
 				const text = `instead tok-${uniq()}`;
 				const seen = await sendMeanwhile(page, text);
 				await mark('send now, then stop');
@@ -193,16 +215,20 @@ await runJourney({
 				await page.getByRole('button', { name: 'Stop generating' }).click();
 				await waitChat(page, { streaming: 'false' });
 				await page.locator(PENDING).waitFor({ state: 'detached', timeout: 10_000 });
-				await page.waitForTimeout(1500); // a late second verdict would land here
+				await page.waitForTimeout(500); // what had arrived before the Stop is painted by now
+				const words = await answerWords(page);
+				await page.waitForTimeout(2500); // a late second verdict, or the answer's next word, would land here
 				const peak = await seen();
 				expect(peak.max === 1, `the message showed ${peak.max} times at once (at ${peak.at}ms)`);
 				state.outcome = async () => {
 					const shown = await countText(page, text);
 					expect(shown === 1, `the message shows once (${shown})`);
+					const now = await answerWords(page);
+					expect(now === words, `the stopped answer did not go on (${words} words, then ${now})`);
 					return (await page.locator('[data-not-sent="true"]').filter({ hasText: text }).count()) ? 'not sent' : 'read';
 				};
 				state.live = await state.outcome();
-				log(`the message was ${state.live}`);
+				log(`the message was ${state.live}; ${words} words of the answer`);
 			},
 			// Not recorded: a reload replaces the page.
 			async verify({ page, state: { outcome, live } }) {
