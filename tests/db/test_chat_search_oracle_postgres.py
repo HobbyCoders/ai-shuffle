@@ -340,10 +340,11 @@ def test_prompts_joined_from_blocks(small, monkeypatch, case):
     texts, end, found = PROMPTS[case]
     history = History.__new__(History)
     history.sessions, history.messages, history.entries, history.nodes = [], [], [], []
-    # Newest first: a plain match, the prompt, two plain matches, the prompt again.
-    for i, joined in enumerate((False, True, False, False, True)):
+    # In page order: the prompt in a chat without a time, a plain match, the prompt, two plain matches, the prompt.
+    for i, joined in enumerate((True, False, True, False, False, True)):
         sid = f"{PREFIX}prompt{i}"
-        history.sessions.append((sid, None, sid, START - timedelta(days=i), "active", None, None, None, None))
+        at = START - timedelta(days=i) if i else None
+        history.sessions.append((sid, None, sid, at, "active", None, None, None, None))
         history.nodes.append((sid, "n", 1.0, Json(
             {"role": "user", "content": [{"kind": "text", "text": t} for t in texts], "submitted_prompt": end}
             if joined else {"role": "assistant", "content": [{"kind": "text", "text": "a zebra crossing"}]})))
@@ -356,7 +357,7 @@ def test_prompts_joined_from_blocks(small, monkeypatch, case):
             for offset in (0, 1, 4, 7):
                 before = _before("zebra crossing")
                 _check("zebra crossing", limit, offset, {row["id"] for row in before}, before)
-        assert len(before) == (5 if found else 3)
+        assert len(before) == (6 if found else 3)
 
 
 @pytest.mark.parametrize("query", ["zebra", "ebra", "eb"])
