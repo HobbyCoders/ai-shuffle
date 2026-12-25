@@ -5,7 +5,7 @@
  * Fast off. Drives the real store through the switch and the hydration.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import ControlsDock from '$lib/components/chat/ControlsDock.svelte';
@@ -72,6 +72,8 @@ async function show(kind: SheetKind) {
 	await tick();
 	dock.setMobileSheetOpen(true, null, kind);
 	await tick();
+	const more = document.querySelector<HTMLElement>('.mcp .phone-menu-more[aria-expanded="false"]');
+	if (more) await fireEvent.click(more);
 }
 async function openControls() {
 	const view = render(ControlsDock, { props: {} });
@@ -81,7 +83,7 @@ async function openControls() {
 }
 
 const panel = () => document.querySelector<HTMLElement>('.mcp')!;
-const panelAccess = () => within(panel().querySelector<HTMLElement>('[role="radiogroup"][aria-label="Tool access"]')!);
+const panelAccess = () => within(panel().querySelector<HTMLElement>('[role="radiogroup"][aria-label="Permission"]')!);
 const fastSwitch = () => within(panel()).queryByRole('switch', { name: /^Fast mode/ }) as HTMLButtonElement | null;
 const agentChip = () => within(panel()).getByRole('button', { name: /^Agent:/ });
 const accessChip = () => document.querySelector<HTMLElement>('.qbar [data-cell="access"]')!;
@@ -110,10 +112,10 @@ describe('phone controls on a hidden Task worker (#418)', () => {
 		// The permission chip and its sheet claim no mode, Ask included.
 		expect(accessChip().getAttribute('aria-label')).toBe('Permission mode: loading');
 		expect(accessChip().getAttribute('aria-busy')).toBe('true');
-		await show('permissions');
+		await show('setup');
 		expect(panelAccess().getAllByRole('radio').filter(r => r.getAttribute('aria-checked') === 'true')).toHaveLength(0);
 		// Fast is neither On nor Off and cannot be flipped from a guess.
-		await show('model');
+		await show('setup');
 		// A switch has no "mixed": it reports busy, and On is not claimed.
 		expect(fastSwitch()!.getAttribute('aria-checked')).toBe('false');
 		expect(fastSwitch()!.getAttribute('aria-busy')).toBe('true');
@@ -125,7 +127,7 @@ describe('phone controls on a hidden Task worker (#418)', () => {
 		expect(fastSwitch()!.hasAttribute('aria-busy')).toBe(false);
 		expect(fastSwitch()!.disabled).toBe(false);
 		expect(accessChip().getAttribute('aria-label')).toBe('Permission mode: Bypass');
-		await show('permissions');
+		await show('setup');
 		expect(panelAccess().getByRole('radio', { name: 'Bypass' }).getAttribute('aria-checked')).toBe('true');
 		await show('setup');
 		expect(agentChip().getAttribute('aria-label')).toBe('Agent: Investigator');

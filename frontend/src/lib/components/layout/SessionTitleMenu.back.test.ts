@@ -53,6 +53,7 @@ const question = () => screen.queryByRole('dialog', { name: 'Delete chat' });
 async function askToDelete() {
 	await fireEvent.click(screen.getByRole('button', { name: /^Chat actions: / }));
 	await settled();
+	await fireEvent.click(screen.getByRole('button', { name: 'More' }));
 	await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 	await waitFor(() => expect(question()).not.toBeNull());
 	await settled();
@@ -109,6 +110,23 @@ describe('the title sheet’s Delete question and Back', () => {
 		await view.rerender({ title: 'Chat A', sessionId: 'chat-a' });
 		await waitFor(() => expect(question()).toBeNull());
 		expect(mocks.deleteSession).not.toHaveBeenCalled();
+	});
+});
+
+describe('the title sheet’s More and Back', () => {
+	it('Back closes More first, then the sheet', async () => {
+		render(SessionTitleMenu, { props: { title: 'Chat B', sessionId: 'chat-b', variant: 'sheet' } });
+		await fireEvent.click(screen.getByRole('button', { name: /^Chat actions: / }));
+		await settled();
+		await fireEvent.click(screen.getByRole('button', { name: 'More' }));
+		browserBack();
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull());
+		await settled();
+		expect(screen.getByRole('button', { name: 'More' }).getAttribute('aria-expanded')).toBe('false');
+		browserBack();
+		await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Chat actions' })).toBeNull());
+		await settled();
+		expect(h.stack[h.index]).toEqual({ chatSession: 'chat-b' });
 	});
 });
 

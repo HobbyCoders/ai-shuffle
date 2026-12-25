@@ -969,15 +969,16 @@ describe('GitHeaderActions in the phone app', () => {
 	const sheet = () => screen.getByRole('dialog', { name: 'Git' });
 	const step = (name: string) => within(sheet()).getByRole('button', { name }) as HTMLButtonElement;
 
-	it('opens the shared phone sheet with every step, and why an unavailable one waits', async () => {
+	it('opens on the one next step, and leaves out what cannot be done now', async () => {
 		dirtyFeatureBranch();
 		platform.set('mobile');
 		const { handlers } = renderHeader();
 		await fireEvent.click(trigger());
 		expect(sheet().classList.contains('phone-sheet')).toBe(true);
 		expect(queryPanel()).toBeNull();
-		expect(step('Pull').disabled).toBe(true);
-		expect(step('Pull').textContent).toMatch(/nothing to pull|no upstream yet/);
+		expect(step('Commit').classList.contains('phone-menu-lead')).toBe(true);
+		expect(within(sheet()).queryByRole('button', { name: 'Pull' })).toBeNull();
+		expect(within(sheet()).queryByRole('button', { name: 'Commit options' })).toBeNull();
 		await fireEvent.click(step('Commit'));
 		expect(handlers.onClickCommit).toHaveBeenCalledTimes(1);
 	});
@@ -988,8 +989,8 @@ describe('GitHeaderActions in the phone app', () => {
 		renderHeader({ isStreaming: true });
 		await fireEvent.click(trigger());
 		expect(step('Commit').disabled).toBe(true);
-		expect(step('Commit options').disabled).toBe(true);
-		expect(step('Ship It').disabled).toBe(true);
+		expect(within(sheet()).queryByRole('button', { name: 'Ship It' })).toBeNull();
+		expect(within(sheet()).queryByRole('button', { name: 'More' })).toBeNull();
 		expect(within(sheet()).getByText('Git actions wait until this reply finishes.')).toBeTruthy();
 	});
 
@@ -998,11 +999,15 @@ describe('GitHeaderActions in the phone app', () => {
 		platform.set('mobile');
 		renderHeader();
 		await fireEvent.click(trigger());
+		await fireEvent.click(step('More'));
 		await fireEvent.click(step('Commit options'));
 		expect(screen.getByRole('dialog', { name: 'Commit changes' })).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Back to Git actions' })).toBeNull();
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		await waitFor(() => expect(sheet()).toBeTruthy());
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		// More was open under the settings page: it closes before the sheet does.
+		await waitFor(() => expect(step('More').getAttribute('aria-expanded')).toBe('false'));
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Git' })).toBeNull());
 	});

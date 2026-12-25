@@ -1791,7 +1791,9 @@ describe('The phone app’s drawer', () => {
 		await press('More actions');
 		const sheet = screen.getByRole('dialog', { name: 'Chat actions' });
 		expect(within(sheet).getAllByRole('button').map((n) => n.textContent?.trim() || n.getAttribute('aria-label')))
-			.toEqual(['Close', 'Rename', 'Fork', 'Copy chat ID', 'Delete']);
+			.toEqual(['Close', 'Settle', 'Snooze', 'Rename', 'Fork', 'More']);
+		await fireEvent.click(within(sheet).getByRole('button', { name: 'More' }));
+		expect(within(sheet).getByRole('button', { name: 'Copy chat ID' })).toBeTruthy();
 
 		// Escape on the question asked over the sheet answers the question alone.
 		await fireEvent.click(within(sheet).getByRole('button', { name: 'Delete' }));
