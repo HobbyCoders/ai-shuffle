@@ -115,22 +115,24 @@ class Takeover:
 
 # Only timing, never keys, characters or pointer history. Start with a full
 # quiet interval: the user may already be typing as we install the hooks.
-_physical = 0.0
+_physical = _mouse_moved = 0.0
 _mouse_listener = None
-_watchers: set[str] = set()
+_watchers: set[object] = set()
 _seen_tick = None
 _placement = None
 
 
 def _mouse_filter(msg, data):
-    global _physical, _seen_tick
-    _seen_tick = getattr(data, "time", _seen_tick)
+    global _physical, _seen_tick, _mouse_moved
+    _seen_tick = data.time
     if not data.flags & 1:  # LLMHF_INJECTED
         placed = _placement
         if msg == 0x200 and placed and time.monotonic() - placed[1] < .1:
             if placed[0] == (data.pt.x, data.pt.y):
                 return True  # SetCursorPos echo (as for call takeover)
         _physical = time.monotonic()
+        if msg == 0x200:
+            _mouse_moved = _physical
     return True
 
 
@@ -152,12 +154,22 @@ def _last_tick():
     return info[1] if ctypes.windll.user32.GetLastInputInfo(info) else None
 
 
-def hooks_current():
-    # LastInputInfo includes injected events. Compare against *all* hook
-    # timestamps, not the physical idle timer. Account for 32-bit wrap.
+def hooks_current(quiet):
+    # Compare GetLastInputInfo with all events, including our injected
+    # timestamps, not the physical idle timer. If an elevated window hid
+    # input from our hooks, wait a full quiet interval from that event.
     tick = _last_tick()
     seen = _seen_tick
-    return tick is not None and seen is not None and not 0 < (tick - seen) % (1 << 32) < (1 << 31)
+    if tick is None or seen is None:
+        return False
+    if not 0 < (tick - seen) % (1 << 32) < (1 << 31):
+        return True
+    return (_uptime_ms() - tick) % (1 << 32) >= quiet * 1000
+
+
+def _uptime_ms():
+    import ctypes
+    return ctypes.windll.kernel32.GetTickCount()
 
 
 def physical_held():
@@ -183,11 +195,6 @@ def start_idle_watch(session_id):
     with _listener_lock:
         if hooks_ready():
             _watchers.add(session_id or "_global")
-            if not hooks_current():
-                # An input may still be in flight. A persistent gap means
-                # Windows dropped a hook even if pynput's thread is alive.
-                time.sleep(.016)
-                return hooks_current()
             return True
         try:
             _seen_tick = _last_tick()
@@ -215,7 +222,7 @@ def start_idle_watch(session_id):
 
 def _win32_event_filter(msg, data):
     global _physical, _seen_tick
-    _seen_tick = getattr(data, "time", _seen_tick)
+    _seen_tick = data.time
     if not data.flags & _LLKHF_INJECTED:
         _physical = time.monotonic()
     # Physical Escape only: the agent's key('Escape') must still close
@@ -291,7 +298,7 @@ class SafeInput:
         self.keyboard = keyboard
         self.escape_key = escape_key
         # Count of input events sent; tells "nothing happened" from "partial".
-        self.sent = 0
+        self.sent = self.typed = 0
         self.borrow_stamp = None
         self.before_send = None
         self.token = abort.generation(session_id)
@@ -359,6 +366,14 @@ class SafeInput:
             global _placement
             if self.borrow_stamp is not None:
                 _placement = (tuple(point), time.monotonic())
+            self.mouse.position = point
+
+    def return_pointer(self, point):
+        # Like releasing held keys, cleanup is allowed after a keyboard
+        # interruption. A moved mouse or stopped hook cancels the return.
+        global _placement
+        if self.mouse.position != point and hooks_ready() and _mouse_moved == self.mouse_stamp:
+            _placement = (tuple(point), time.monotonic())
             self.mouse.position = point
 
     def press(self, device, key):

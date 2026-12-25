@@ -661,7 +661,11 @@ def value_matches(provider, handle, after, expected):
         if handle.GetCurrentPropertyValue(_P_PASSWORD):
             return None
         actual = handle.GetCurrentPropertyValue(_P_VALUE)
-    return actual == expected if isinstance(actual, str) else None
+    if not isinstance(actual, str):
+        return None
+    def normalize(text):
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+    return normalize(actual) == normalize(expected)
 
 
 def act(backend: Backend, hwnd: int, stored: Element, *, route_for: Callable[[Element], str],

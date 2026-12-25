@@ -270,10 +270,11 @@ It uses `CUIAutomation8` with automatic focus disabled and finds controls by
 bounds within the target. Visible points must agree with the control under
 the pointer. Covered points must match one chain of controls. Otherwise it
 borrows a click. It avoids Tk patterns and legacy menu Invoke. Some classic
-controls can receive a posted scroll, canvas drag or text in a focused edit
+controls can receive a posted scroll or text in a focused edit
 (`message`). A native dialog's standard push button gets its `BN_CLICKED`
 command instead of Invoke. Invoke can repaint an inactive dialog without
-clicking the button. Checkboxes and radio buttons keep their UIA patterns.
+clicking the button. Nested buttons, ambiguous IDs and custom button styles
+use a real click. Checkboxes and radio buttons keep their UIA state patterns.
 Right-clicks borrow so the menu and the pick share focus. If an
 edit loses focus, batch the click and typing together. Use `set_value` for a
 whole field. WPF can take longer to focus than the handoff allows. The host
@@ -288,10 +289,19 @@ the key without sending it and names the dialog.
 A step that needs the real mouse or keyboard (`borrowed`) waits up to three
 seconds for one second without physical input. `USER_BUSY` means that step
 sent nothing. Do other work or tell the user. Physical input during a borrow
-interrupts it and releases held inputs. After a real click on a known edit,
+interrupts it and releases held inputs. The host returns the pointer unless
+the user moved the mouse. Recent input unseen by the hooks also prevents a
+borrow for one second, but does not switch the chat to foreground mode.
+After a real click on a known edit,
 Windows must report focus on that field before the batch sends keys. When
 inserting text, the host checks the native selection or focused UIA value for
-delivery, reserving time to return input within 500 ms. A missing read-back
+delivery. A click and short insertion share 500 ms. For up to four 64-character
+packets (eight characters if paced), put the click and `type` in one batch.
+Tab and newline end a packet. For longer text, use `set_value` to replace
+the field, or click and call `type` separately to insert at the caret. A
+separate `type`, long scroll or `hold_key` can take longer than 500 ms.
+Physical input still interrupts immediately. On interruption `characters_sent`
+counts complete characters sent, not confirmed insertions. A missing read-back
 means `confirmed: false`, not permission to resend. Other actions get a short
 delivery interval. The host returns the pointer and foreground before settling.
 A `wait` ends the borrow. A full-screen app, presentation or full-screen game
@@ -302,7 +312,9 @@ menu may still open. Observe again before deciding what to do. Physical Esc
 and Stop work in every mode.
 
 A successful send alone doesn't prove an effect. The tool checks the relevant
-control property or waits for a change in the target window. `confirmed: false`
+control property or waits for a change in the target window. A lasting focus
+ring can count as a visible change without proving the intended effect. Verify
+important results against the app's state. `confirmed: false`
 without an error means the send succeeded but nothing visibly changed. The
 batch continues. A contradictory property read or a stale browser reports
 `NOT_CONFIRMED`. Observe before deciding what to do. Never automatically retry.

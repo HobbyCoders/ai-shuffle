@@ -33,12 +33,12 @@ def test_activity_persists_through_thinking_and_only_owner_stop_hides_it(monkeyp
                                                (0x10, 0x100, False), (0, 0x101, False)])
 def test_physical_escape_only(flags, msg, stopped):
     activity.record(1, session_id="s")
-    assert safety._win32_event_filter(msg, SimpleNamespace(vkCode=0x1B, flags=flags))
+    assert safety._win32_event_filter(msg, SimpleNamespace(time=1, vkCode=0x1B, flags=flags))
     assert abort.is_stopped("s") is stopped
 
 
 def test_escape_while_idle_does_not_halt_future_control():
-    safety._win32_event_filter(0x100, SimpleNamespace(vkCode=0x1B, flags=0))
+    safety._win32_event_filter(0x100, SimpleNamespace(time=1, vkCode=0x1B, flags=0))
     assert not abort.is_stopped("s")
 
 

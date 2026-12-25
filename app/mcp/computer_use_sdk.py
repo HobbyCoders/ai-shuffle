@@ -775,6 +775,35 @@ def create_computer_use_server(
         except Exception:
             return None
 
+    def _packets(text):
+        # Never split a surrogate pair. Enter and Tab can redirect input.
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        offset = 0
+        while offset < len(text):
+            chunk = text[offset:offset + 64]
+            for i, ch in enumerate(chunk):
+                if ch in "\n\t":
+                    chunk = chunk[:i + 1]
+                    break
+            yield chunk
+            offset += len(chunk)
+
+    def _check_click_typing(steps):
+        # Selection keys share the loan too. The slowest measured handoff
+        # took 170 ms. Reserve four packets (three 16 ms gaps) or eight
+        # paced keys, leaving headroom for a slow dispatcher and handback.
+        step = next((s for s in steps if s.get("action") != "key"), {})
+        if step.get("action") != "type":
+            return
+        text = str(step.get("text") or "")
+        if step.get("paced") or not windows.unicode_available():
+            fits = len(text) <= 8 and len(text) * _TYPE_DELAY <= .1
+        else:
+            fits = not any(i > 4 for i, _ in enumerate(_packets(text), 1))
+        if not fits:
+            raise ActionError("INVALID_ARGUMENT", "Too much text for a 500 ms handoff. No click or text sent. "
+                              "Use set_value or click and then make a separate type call.", characters_sent=0)
+
     def _type_text(text: str, *, launching: bool = False, paced: bool = False) -> str:
         if not text:
             return "noop"
@@ -796,20 +825,12 @@ def create_computer_use_server(
             target = windows.foreground_window()
             if not target:
                 raise ActionError("TARGET_CHANGED", "No window has keyboard focus.")
-            text = text.replace("\r\n", "\n").replace("\r", "\n")
             offset = 0
-            while offset < len(text):
+            for chunk in _packets(text):
                 # SendInput reports enqueue, not delivery. Give the target a
                 # scheduling slice between chunks; never replay a short send.
                 if offset:
                     inputs.sleep(0.016)
-                # Slice characters, not UTF-16 units: never split a surrogate pair.
-                chunk = text[offset:offset + 64]
-                # Enter and Tab can redirect subsequent input to another target.
-                for i, ch in enumerate(chunk):
-                    if ch in "\n\t":
-                        chunk = chunk[:i + 1]
-                        break
                 inputs.check()
                 _ready("type")
                 _enforce_grant("type", {"text": chunk})
@@ -821,9 +842,12 @@ def create_computer_use_server(
                 expected = len(chunk.encode("utf-16-le"))  # two events per two bytes
                 sent = inputs.call(windows.send_text, chunk)
                 if sent != expected:
+                    complete = chunk.encode("utf-16-le")[:2 * (sent // 2)]
+                    inputs.typed += len(complete.decode("utf-16-le", errors="ignore"))
                     raise ActionError("ACTION_FAILED", f"Windows accepted {sent}/{expected} key events "
                                       f"after {offset} characters. Check the field before retrying.",
                                       outcome="partial" if sent or offset else "unknown")
+                inputs.typed += len(chunk)
                 inputs.check()
                 offset += len(chunk)
             return "unicode"
@@ -839,6 +863,8 @@ def create_computer_use_server(
                 _chord([], Key.tab)
             elif ch != "\r":
                 inputs.call(keyboard.type, ch)
+            if ch != "\r":
+                inputs.typed += 1
             if _TYPE_DELAY:
                 inputs.sleep(_TYPE_DELAY)
         return "paced"
@@ -1060,6 +1086,8 @@ def create_computer_use_server(
     def _route(action, p, following):
         nonlocal route, working_app, indicator
         route = indicator = None
+        if action == "type":
+            inputs.typed = 0
         element = point = end = None
         pin = pinned["window"]
         keyboard_action = action in ("type", "key", "hold_key", "key_up", "key_down")
@@ -1185,7 +1213,7 @@ def create_computer_use_server(
                             break
             elif (not element and not p.get("hold") and not p.get("drop_delay")
                   and not (keyboard_action and (target, pid) in pending_focus)
-                  and bg.message(win, cls, action, p, point, end, inputs, validate)):
+                  and bg.message(win, cls, action, p, point, inputs, validate)):
                 route = "message"
         if not route:
             if action == "set_value":
@@ -1208,8 +1236,6 @@ def create_computer_use_server(
                     raise ActionError("TARGET_CHANGED", f"Focus moved to {name}. Observe before sending keys.")
                 pending_focus.pop((target, pid))
             _user_mouse_wait()
-            wake_scroll = (win and action == "scroll" and bg.chromium(cls)
-                           and window_capture.possibly_stale(win))
             # A cold WPF dispatcher can take longer than the entire loan
             # to focus an edit. Refuse before sending even the click.
             if (cls.startswith("HwndWrapper") and following in ("key", "type")
@@ -1263,7 +1289,7 @@ def create_computer_use_server(
                 if front != target and not (win.menu and win.owner == front and windows.owner_pid(front) == pid):
                     if not windows.foreground(target):
                         raise ActionError("FOCUS_BLOCKED", "Windows refused to activate the target.")
-                    inputs.sleep(.3 if wake_scroll else .016)
+                    inputs.sleep(.016)
             if point and action != "window_control" and windows.window_at(point) != target:
                 hit = windows.window_at(point)
                 if windows.class_name(hit) != "#32768" or windows.owner_pid(hit) != pid:
@@ -1432,9 +1458,10 @@ def create_computer_use_server(
                 return None
             if action == "left_click" and pattern not in ("invoke", "toggle"):
                 return None
-            if (cls == "#32770" and el.control_type == "Button" and pattern == "invoke"
-                    and bg.dialog_button(_uia_backend(), win, el, inputs, validate)):
-                return uia.ActResult("button_command", el, None)
+            if cls == "#32770" and pattern == "invoke":
+                command = bg.dialog_button(_uia_backend(), win, el, inputs, validate)
+                if command is not None:
+                    return uia.ActResult("button_command", el, None) if command else None
 
         def select(current):
             if (current.rect != el.rect or (pattern != "scroll" and pattern not in current.actions)
@@ -2422,13 +2449,18 @@ def create_computer_use_server(
             content = await asyncio.to_thread(_serialized, run, token, lease)
             return {"content": content}
         except _Aborted:
-            return _fail(_aborted_payload(sent_before))
+            result = _aborted_payload(sent_before)
+            if action == "type" and inputs.sent > sent_before:
+                result["characters_sent"] = inputs.typed
+            return _fail(result)
         except asyncio.CancelledError:
             _cancelled(action)
             raise
         except (ActionError, ValueError) as e:
             error = e if isinstance(e, ActionError) else ActionError("INVALID_ARGUMENT", str(e))
             result = error.payload()
+            if action == "type" and inputs.sent > sent_before:
+                result["characters_sent"] = inputs.typed
             if inputs.sent > sent_before and result["outcome"] == "rejected":
                 result["outcome"] = "partial"
             return _fail(result)
@@ -3080,6 +3112,8 @@ def create_computer_use_server(
                     if i is not None:
                         if background() or a.get("action") in ("screenshot", "ui_tree"):
                             _check_saved(a["action"], a)
+                        if background() and a.get("action") in ("click_element", "left_click", "double_click"):
+                            _check_click_typing(actions[i+1:])
                         following = actions[i+1].get("action") if i+1 < len(actions) else None
                         out.extend(_execute(a.get("action"), a, following=following))
                         if a.get("action") == "open_application":
@@ -3119,6 +3153,8 @@ def create_computer_use_server(
                 # changed nothing, so a refusal after them stays rejected.
                 if failure.get("outcome") == "rejected" and inputs.sent > batch_start:
                     failure["outcome"] = "partial"
+                if a.get("action") == "type" and inputs.sent > sent_before:
+                    failure["characters_sent"] = inputs.typed
                 next_index = i + 1 if i is not None else len(done)
                 out.append(_text_item({"success": False, **failure, "action_index": i,
                                        "completed_actions": done,

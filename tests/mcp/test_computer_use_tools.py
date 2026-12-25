@@ -126,7 +126,7 @@ def desktop(monkeypatch, request):
     mouse.position = (20, 20)
     keys = SimpleNamespace(**{name: name for name in ["ctrl", "shift", "alt", "cmd", "enter", "esc", "tab"]})
     monkeypatch.setitem(sys.modules, "pynput.mouse", SimpleNamespace(
-        Controller=lambda: mouse, Button=SimpleNamespace(left="left", right="right", middle="middle")))
+        Controller=lambda: mouse, Listener=MagicMock, Button=SimpleNamespace(left="left", right="right", middle="middle")))
     monkeypatch.setitem(sys.modules, "pynput.keyboard", SimpleNamespace(
         Controller=lambda: keyboard, Key=keys,
         KeyCode=SimpleNamespace(from_vk=lambda vk: ("vk", vk))))
@@ -211,7 +211,8 @@ def desktop(monkeypatch, request):
     monkeypatch.setattr(windows, "unicode_available", lambda: False)
     monkeypatch.setattr(windows, "launch_app", lambda name, dispatch: False)
     quiet = getattr(request, "param", None) == "background"
-    monkeypatch.setattr(safety, "start_idle_watch", lambda sid: quiet)
+    if not quiet:
+        monkeypatch.setattr(safety, "start_idle_watch", lambda sid: False)
     if quiet:
         from app.mcp.computer_use import window_capture
         native.last_input = 202
@@ -225,7 +226,7 @@ def desktop(monkeypatch, request):
                 return native.popup
             return next((w for w in open_windows if w.id == hwnd), None)
 
-        def foreground(hwnd):
+        def foreground(hwnd, *, returning=False):
             if hwnd in native.refuse or not surface(hwnd):
                 return False
             result = fake_focus(hwnd, None)
@@ -244,7 +245,11 @@ def desktop(monkeypatch, request):
             color = native.frames.pop(0) if native.frames else screen.color
             return Image.new("RGB", (region["width"], region["height"]), color)
 
-        monkeypatch.setattr(safety, "hooks_ready", lambda: True)
+        monkeypatch.setattr(safety, "sys", SimpleNamespace(platform="win32"))
+        monkeypatch.setattr(safety, "escape_available", lambda: True)
+        monkeypatch.setattr(safety, "_mouse_listener", SimpleNamespace(is_alive=lambda: True, stop=lambda: None))
+        monkeypatch.setattr(safety, "_watchers", set())
+        monkeypatch.setattr(safety, "_uptime_ms", lambda: 2)
         monkeypatch.setattr(safety, "_last_tick", lambda: 1)
         monkeypatch.setattr(safety, "_seen_tick", 1)
         monkeypatch.setattr(safety, "physical_held", lambda: native.held)

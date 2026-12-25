@@ -55,15 +55,28 @@ def dialog_button(backend, win, el, inputs, validate):
 
     child = backend.call(resolve, inputs.check)
     if not child or windows.class_name(child) != "Button":
-        return False
+        return None  # not a native button: leave the provider's pattern alone
     u = windows._api()[2]
     style = u.GetWindowLongW(child, -16)  # GWL_STYLE
     if not style & 0x40000000 or style & 0xf not in (0, 1):  # WS_CHILD, push or default push
         return False
     control = u.GetDlgCtrlID(child)
+    # A property page routes commands through an intermediate parent.
+    # GetDlgItem alone cannot detect a duplicate if it returns us first.
+    if not 0 < control < 0xffff or u.GetAncestor(child, 1) != win.id or u.GetDlgItem(win.id, control) != child:
+        return False
+    sibling = u.GetWindow(win.id, 5)  # GW_CHILD
+    for _ in range(512):
+        if not sibling:
+            break
+        if sibling != child and u.GetDlgCtrlID(sibling) == control:
+            return False
+        sibling = u.GetWindow(sibling, 2)  # GW_HWNDNEXT
+    else:
+        return False
     validate()
-    if (not 0 < control < 0xffff or u.GetDlgItem(win.id, control) != child
-            or u.GetAncestor(child, 1) != win.id or u.GetWindowLongW(child, -16) != style
+    if (u.GetAncestor(child, 1) != win.id or u.GetWindowLongW(child, -16) != style
+            or u.GetDlgCtrlID(child) != control or u.GetDlgItem(win.id, control) != child
             or not u.IsWindowVisible(child) or not u.IsWindowEnabled(child) or not u.IsWindowEnabled(win.id)
             or not u.IsWindowVisible(win.id) or windows.class_name(win.id) != "#32770"
             or windows.owner_pid(win.id) != win.pid or windows.owner_pid(child) != win.pid
@@ -171,8 +184,6 @@ def message_allowed(cls, child, action):
     name = name.casefold()
     if action == "type":
         return name in {"edit", "richedit20w", "richedit50w"}
-    if action == "left_click_drag":
-        return not forms and name in {"static", "canvas"}
     return action == "scroll" and name in {
         "button", "edit", "static", "canvas", "listbox", "syslistview32", "systreeview32",
         "richedit20w", "richedit50w", *({"window"} if forms else set())}
@@ -280,10 +291,10 @@ def packed(x, y):
     return (x & 65535) | ((y & 65535) << 16)
 
 
-def message(win, cls, action, p, point, end, inputs, validate):
+def message(win, cls, action, p, point, inputs, validate):
     # A posted right-click can open an unfocused menu which promptly
     # disappears when the next step borrows focus to select its item.
-    if action not in ("scroll", "type", "left_click_drag"):
+    if action not in ("scroll", "type"):
         return False
     if chromium(cls) or unsafe_patterns(cls) or p.get("path") or p.get("button", "left") != "left":
         return False
@@ -298,45 +309,26 @@ def message(win, cls, action, p, point, end, inputs, validate):
     if not message_allowed(cls, target, action):
         return False
     u = windows._api()[2]
-    if end and child_at(win.id, end) != child:
-        return False
 
-    def post(msg, wp, lp, *, release=False):
-        if not release:
-            validate()
+    def post(msg, wp, lp):
+        validate()
         if (windows.owner_pid(win.id) != win.pid or windows.owner_pid(child) != win.pid or u.GetAncestor(child, 2) != win.id
                 or windows.class_name(child) != target or (typing and focused_child(win.id) != child)):
             raise changed()
-        # A release is cleanup, like SafeInput.release: never stop between
-        # down and up, but never post it to a recycled HWND either.
-        ok = u.PostMessageW(child, msg, wp, lp) if release else inputs.call(u.PostMessageW, child, msg, wp, lp)
-        if not ok:
+        if not inputs.call(u.PostMessageW, child, msg, wp, lp):
             raise ActionError("ACTION_FAILED", "Window rejected a posted message.", outcome="unknown")
 
-    def coords(pt):
-        where = client(child, pt)
-        return packed(where.x, where.y)
-
     if typing:
-        data = text.encode("utf-16-le")
-        for i in range(0, len(data), 2):
-            post(0x102, int.from_bytes(data[i:i+2], "little"), 1)
+        for char in text:
+            data = char.encode("utf-16-le")
+            for i in range(0, len(data), 2):
+                post(0x102, int.from_bytes(data[i:i+2], "little"), 1)
+            inputs.typed += 1
     elif action == "scroll":
         direction = p.get("scroll_direction", "down")
         delta = 120 if direction in ("up", "right") else -120
         for _ in range(int(p.get("scroll_amount", 3))):
             post(0x20A if direction in ("up", "down") else 0x20E, packed(0, delta), packed(*point))
-    else:
-        last = coords(point)
-        post(0x201, 1, last)
-        try:
-            if end:
-                for step in range(1, 13):
-                    inputs.sleep(float(p.get("duration", .3)) / 12)
-                    last = coords(tuple(round(a + (b - a) * step / 12) for a, b in zip(point, end)))
-                    post(0x200, 1, last)
-        finally:
-            post(0x202, 0, last, release=True)
     return True
 
 
@@ -375,13 +367,14 @@ class Borrow:
                 raise ActionError("USER_BUSY", "Input hooks stopped. No real input sent.")
             if (time.monotonic() - stamp >= QUIET and not safety.physical_held()
                     and not safety.presentation_busy()):
-                if not safety.hooks_current():
-                    raise ActionError("USER_BUSY", "Input hook lost. No real input sent.")
+                if not safety.hooks_current(QUIET):
+                    raise ActionError("USER_BUSY", "Recent input outside the hooks. No real input sent.")
                 break
             if time.monotonic() >= until:
                 raise ActionError("USER_BUSY", "User still active. Nothing sent for this step.")
             self.status("waiting")
             inputs.sleep(.05)
+        inputs.mouse_stamp = safety._mouse_moved
         self.pointer = inputs.mouse.position
         if self.pointer is None:
             raise ActionError("DESKTOP_LOCKED", "Pointer unavailable.")
@@ -392,6 +385,10 @@ class Borrow:
         self.popups = self.page_menu = self.popup = self.reference = None
         self.edit = None
         self.read_back = False
+        # Stop releases the session's watch. Keep it alive through pointer
+        # cleanup so we can distinguish Escape from a mouse takeover.
+        if not safety.start_idle_watch(self):
+            raise ActionError("USER_BUSY", "Input hooks stopped. No real input sent.")
         self.started = time.perf_counter()
         self.active = True
         inputs.borrow_stamp = stamp
@@ -409,13 +406,14 @@ class Borrow:
                 current not in (hwnd, self.owner) and not windows.owned_by(hwnd, current)):
             return  # user chose another window
         if (not self.pid or windows.owner_pid(self.front) != self.pid
-                or not windows.foreground(self.front)):
+                or not windows.foreground(self.front, returning=True)):
             raise ActionError("FOCUS_BLOCKED", "Input ended but Windows could not return focus. "
                               "Tell the user and do not retry the action.", outcome="partial")
 
     def dispatched(self):
         # Launch polling isn't a borrow. Remember the old foreground, but
         # physical input after dispatch must no longer interrupt this call.
+        safety.stop_idle_watch(self)
         self.inputs.borrow_stamp = None
         self.edit = self.reference = self.page_menu = None  # no retained field, frame or callback
         self.active = False
@@ -523,10 +521,11 @@ class Borrow:
                     inputs.sleep(delay)
                     if completed and self.surface and not self.deadline and self.pid != self.target[1]:
                         self.wait_for_dialog_focus()
-                if inputs.mouse.position != self.pointer:
-                    inputs.move(self.pointer)
             finally:
-                self.restore_focus()
+                try:
+                    inputs.return_pointer(self.pointer)
+                finally:
+                    self.restore_focus()
         except ActionError as exc:
             # Physical input during the delivery gap takes the pointer, but
             # cannot undo a step whose final event has already been sent.

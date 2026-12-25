@@ -291,6 +291,8 @@ def _api():
         (user32, "ScreenToClient"): ([H, ctypes.POINTER(wintypes.POINT)], B),
         (user32, "ChildWindowFromPointEx"): ([H, wintypes.POINT, ctypes.c_uint], H),
         (user32, "PostMessageW"): ([H, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM], B),
+        (user32, "SendMessageTimeoutW"): ([H, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM,
+                                          ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p], wintypes.LPARAM),
         (user32, "GetDlgCtrlID"): ([H], ctypes.c_int),
         (user32, "GetDlgItem"): ([H, ctypes.c_int], H),
         (user32, "IsWindowEnabled"): ([H], B),
@@ -635,6 +637,11 @@ def _set_foreground(hwnd) -> None:
     front = user32.GetForegroundWindow()
     if user32.IsHungAppWindow(hwnd) or (front and user32.IsHungAppWindow(front)):
         return
+    # A busy window can take seconds to acquire the hung flag. Never
+    # synchronise input queues without a fresh, bounded WM_NULL reply.
+    for target in (front, hwnd):
+        if target and not user32.SendMessageTimeoutW(target, 0, 0, 0, 2, 12, None):  # SMTO_ABORTIFHUNG
+            return
     fg_thread = user32.GetWindowThreadProcessId(front, None)
     attached = bool(fg_thread and fg_thread != current
                     and user32.AttachThreadInput(current, fg_thread, True))
@@ -809,13 +816,13 @@ def owner_pid(hwnd):
     return _pid(hwnd) if hwnd else 0
 
 
-def foreground(hwnd):
-    """Borrow the foreground thread for activation only. Never nudge Alt."""
+def foreground(hwnd, *, returning=False):
+    """Our last input normally permits a direct, asynchronous handback."""
     if not hwnd:
         return False
-    if hwnd != foreground_window():
+    if hwnd != foreground_window() and not (returning and _api()[2].SetForegroundWindow(hwnd)):
         _set_foreground(hwnd)
-    return _wait(lambda: foreground_window() == hwnd, time.sleep, .2)
+    return _wait(lambda: foreground_window() == hwnd, time.sleep, .05 if returning else .2)
 
 
 def window_at(point) -> Optional[int]:

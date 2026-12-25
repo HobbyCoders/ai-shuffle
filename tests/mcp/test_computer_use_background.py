@@ -28,10 +28,10 @@ def test_noop():
 
 def test_hook_ignores_injected(monkeypatch):
     monkeypatch.setattr(safety, '_physical', 0)
-    safety._win32_event_filter(256, SimpleNamespace(flags=16, vkCode=1))
-    safety._mouse_filter(512, SimpleNamespace(flags=1))
+    safety._win32_event_filter(256, SimpleNamespace(time=1, flags=16, vkCode=1))
+    safety._mouse_filter(512, SimpleNamespace(time=1, flags=1))
     assert safety._physical == 0
-    safety._win32_event_filter(256, SimpleNamespace(flags=0, vkCode=1))
+    safety._win32_event_filter(256, SimpleNamespace(time=1, flags=0, vkCode=1))
     assert safety._physical > 0
 
 @pytest.fixture
@@ -120,9 +120,9 @@ def test_loan(monkeypatch, desktop, stop, during):
         if stop == "user":
             abort.request_stop("test", reason="user")
         elif stop == "escape":
-            safety._win32_event_filter(256, SimpleNamespace(flags=0, vkCode=27))
+            safety._win32_event_filter(256, SimpleNamespace(time=1, flags=0, vkCode=27))
         elif stop == "physical":
-            safety._mouse_filter(513, SimpleNamespace(flags=0))
+            safety._mouse_filter(512, SimpleNamespace(time=1, flags=0, pt=SimpleNamespace(x=7, y=9)))
         elif stop == "missing":
             monkeypatch.setattr(safety, "hooks_ready", lambda: False)
     if during == "wait" and stop in ("user", "escape", "busy", "missing"):
@@ -142,7 +142,7 @@ def test_loan(monkeypatch, desktop, stop, during):
     if stop in ("user", "escape", "physical", "missing"):
         with pytest.raises(abort.Aborted if stop in ("user", "escape") else ActionError):
             loan.finish()
-        assert d.mouse.position == (30, 30)
+        assert d.mouse.position == ((30, 30) if stop in ("physical", "missing") else (20, 20))
     else:
         loan.finish()
         assert d.mouse.position == (20, 20)
@@ -153,6 +153,8 @@ def test_loan(monkeypatch, desktop, stop, during):
 @pytest.mark.parametrize("value", ["x" * 250, "line one\nline two"])
 def test_value_matches_full_text_on_provider_thread(value):
     el = uia.Element((1,), "Edit", "Title", value=uia.clip(value))
+    for ending in ("\r", "\r\n"):
+        assert uia.value_matches(None, None, uia.Element((1,), "Edit", "Title", value=value.replace("\n", ending)), value)
     for actual, expected in [(value, True), (value.replace("\n", " ") if "\n" in value else value + "x", False)]:
         assert uia.value_matches(SimpleNamespace(), None, uia.Element((1,), "Edit", "Title", value=actual), value) is expected
         assert bg.confirm(uia.ActResult("set_value", el, el, expected), value) is expected
@@ -246,6 +248,60 @@ async def test_clicked_edit_waits_for_focus_and_consumption(desktop, monkeypatch
         assert last["confirmed"] is (state == "late")
 
 
+@pytest.mark.parametrize("text, keys, paced", [
+    ("x" * 257, [], False), ("line\n" * 5, [{"action":"key", "text":"Home"}], False),
+    ("tab\t" * 5, [], False), ("x" * 9, [], True)])
+async def test_long_handoff_refused_before_click(desktop, monkeypatch, text, keys, paced):
+    import json
+    monkeypatch.setattr(bg.windows, "unicode_available", lambda: True)
+    await call(desktop, "screenshot", window_id=101)
+    result = await desktop.tools["computer_batch"]({"actions":[
+        {"action":"left_click", "coordinate":[30,20]}, *keys,
+        {"action":"type", "text":text, "paced":paced}], "view":False})
+    error = json.loads(result["content"][-1]["text"])
+    assert error["characters_sent"] == 0 and "set_value" in error["error"] and not error["completed_actions"]
+    assert not desktop.native.focused and not desktop.mouse.press.called
+
+
+@pytest.mark.parametrize("interrupt", ["key", "stop", "short"])
+async def test_typing_partial_count(desktop, monkeypatch, interrupt):
+    await call(desktop, "focus_window", window_id=101, view=False)
+    monkeypatch.setattr(bg.windows, "unicode_available", lambda: True)
+    def send(text):
+        if interrupt == "short":
+            return 5
+        if interrupt == "stop":
+            safety.abort.request_stop("test", reason="user")
+        else:
+            safety._win32_event_filter(256, SimpleNamespace(time=1, flags=0, vkCode=1))
+        return len(text) * 2
+    monkeypatch.setattr(bg.windows, "send_text", send)
+    error = await call(desktop, "type", text="x" * 300, view=False)
+    assert error["outcome"] == "partial" and error["characters_sent"] == (2 if interrupt == "short" else 64)
+    assert desktop.windows[1].foreground
+
+
+@pytest.mark.parametrize("direct,busy", [(True, True), (False, True), (False, False)])
+def test_return_probes_only_after_refusal(monkeypatch, direct, busy):
+    from unittest.mock import Mock
+    api = Mock()
+    current = [101]
+    def request(hwnd):
+        if direct or api.AttachThreadInput.called:
+            current[0] = hwnd
+            return True
+        return False
+    api.GetForegroundWindow.side_effect = lambda: current[0]
+    api.SetForegroundWindow.side_effect = request
+    api.IsHungAppWindow.return_value = False
+    api.SendMessageTimeoutW.return_value = not busy
+    monkeypatch.setattr(bg.windows, "foreground_window", lambda: current[0])
+    monkeypatch.setattr(bg.windows, "_api", lambda: (None, None, api, Mock()))
+    assert bg.windows.foreground(202, returning=True) == (direct or not busy)
+    assert api.SendMessageTimeoutW.called == (not direct)
+    assert api.AttachThreadInput.called == (not direct and not busy)
+
+
 async def test_delivered_click_before_takeover_keeps_completion(desktop, monkeypatch):
     import json
     d = desktop
@@ -253,7 +309,7 @@ async def test_delivered_click_before_takeover_keeps_completion(desktop, monkeyp
     sleep = safety.SafeInput.sleep
     def interrupt(self, seconds):
         if d.mouse.release.called and self.borrow_stamp is not None:
-            safety._mouse_filter(513, SimpleNamespace(flags=0))
+            safety._mouse_filter(512, SimpleNamespace(time=1, flags=0, pt=SimpleNamespace(x=7, y=9)))
         return sleep(self, seconds)
     monkeypatch.setattr(safety.SafeInput, "sleep", interrupt)
     response = await d.tools["computer_batch"]({"actions":[{"action":"left_click", "coordinate":[30,20]},
@@ -333,6 +389,23 @@ async def test_not_quiet(desktop, monkeypatch, reason):
     assert result["code"] == "USER_BUSY" and not desktop.native.focused
 
 
+@pytest.mark.parametrize("user", ["active", "elevated", "injected"])
+async def test_real_idle_watch_gap_stays_in_background(desktop, monkeypatch, user):
+    monkeypatch.setattr(bg, "WAIT", 0)
+    monkeypatch.setattr(safety, "_last_tick", lambda: 2)
+    if user != "elevated":
+        safety._win32_event_filter(256, SimpleNamespace(time=2, flags=16 if user == "injected" else 0, vkCode=1))
+    await call(desktop, "focus_window", window_id=101, view=False)
+    assert "test" in safety._watchers and not desktop.native.focused
+    reply = await call(desktop, "key", text="a", view=False)
+    if user != "injected":
+        assert reply["code"] == "USER_BUSY" and not desktop.native.focused
+        monkeypatch.setattr(safety, "_physical", 0.)
+        monkeypatch.setattr(safety, "_uptime_ms", lambda: 2 + int(bg.QUIET * 1000))
+        reply = await call(desktop, "key", text="a", view=False)
+    assert reply["route"] == "borrowed"
+
+
 async def test_launch_host_pid_and_pointer(desktop, monkeypatch):
     from dataclasses import replace
     from app.mcp.computer_use import access, windows
@@ -348,7 +421,7 @@ async def test_launch_host_pid_and_pointer(desktop, monkeypatch):
         def open_window():
             d.windows.append(replace(calc, bounds=(0,0,100,40), state="normal", display=1))
             assert windows.foreground(calc.id)
-            safety._mouse_filter(513, SimpleNamespace(flags=0))
+            safety._mouse_filter(512, SimpleNamespace(time=1, flags=0, pt=SimpleNamespace(x=7, y=9)))
         dispatch(open_window)
         return True
     monkeypatch.setattr(windows, "launch_app", launch)
@@ -456,6 +529,7 @@ def test_match_hit_path(desktop, visible, overlap):
 
 
 @pytest.mark.parametrize("case", ["send", "check", "radio", "hidden", "disabled", "missing_id",
+                                  "nested", "duplicate", "owner_draw", "split", "command_link",
                                   "grant", "process", "owner", "elevated", "stop", "post_failed"])
 def test_native_dialog_dispatch(monkeypatch, desktop, case):
     sent = []
@@ -464,9 +538,10 @@ def test_native_dialog_dispatch(monkeypatch, desktop, case):
     backend = SimpleNamespace(call=lambda fn, check: fn(SimpleNamespace(find=lambda h, rid: (el, handle))))
     window = SimpleNamespace(id=404, pid=5, owner=101)
     inputs = safety.SafeInput("test", desktop.mouse, desktop.keyboard)
-    style = 0x50000000 | {"check": 3, "radio": 9}.get(case, 1)
+    style = 0x50000000 | {"check": 3, "radio": 9, "owner_draw": 11, "split": 12, "command_link": 14}.get(case, 1)
     user = SimpleNamespace(
-        GetWindowLongW=lambda child, i: style, GetAncestor=lambda child, mode: 404,
+        GetWindowLongW=lambda child, i: style, GetAncestor=lambda child, mode: 22 if case == "nested" else 404,
+        GetWindow=lambda h, rel: 55 if rel == 5 else (56 if h == 55 and case == "duplicate" else 0),
         GetDlgCtrlID=lambda child: 0 if case == "missing_id" else 7, GetDlgItem=lambda hwnd, ctrl: 55,
         IsWindowVisible=lambda child: case != "hidden", IsWindowEnabled=lambda child: case != "disabled",
         PostMessageW=lambda *args: sent.append(args) or case != "post_failed")
@@ -488,7 +563,7 @@ def test_native_dialog_dispatch(monkeypatch, desktop, case):
                 safety.abort.request_stop("test")
     def dispatch():
         return bg.dialog_button(backend, window, el, inputs, validate)
-    if case in ("check", "radio"):
+    if case in ("check", "radio", "nested", "duplicate", "missing_id", "owner_draw", "split", "command_link"):
         assert not dispatch()
     elif case == "send":
         assert dispatch()
@@ -498,27 +573,9 @@ def test_native_dialog_dispatch(monkeypatch, desktop, case):
     assert sent == ([(404, 0x111, 7, 55)] if case in ("send", "post_failed") else [])
 
 
-@pytest.mark.parametrize("recycled", [False, True])
-def test_stop_drag_always_releases_same_owner(monkeypatch, desktop, recycled):
-    from app.mcp.computer_use import windows
-    posted = []
-    owners = {55: 1, 101: 1}
-    user = SimpleNamespace(PostMessageW=lambda hwnd, m, wp, lp: posted.append(m) or True,
-                           GetAncestor=lambda child, mode: 101)
-    monkeypatch.setattr(windows, "_api", lambda: (None,None,user))
-    monkeypatch.setattr(windows, "owner_pid", owners.get)
-    monkeypatch.setattr(windows, "class_name", lambda h: "Canvas")
-    monkeypatch.setattr(bg, "child_at", lambda h,p: 55)
-    monkeypatch.setattr(bg, "client", lambda h,p: SimpleNamespace(x=p[0],y=p[1]))
-    def interrupt(seconds):
-        if recycled:
-            owners[55] = 2
-        raise safety.abort.Aborted()
-    inputs = safety.SafeInput("test", desktop.mouse, desktop.keyboard)
-    inputs.sleep = interrupt
-    with pytest.raises(ActionError if recycled else safety.abort.Aborted):
-        bg.message(desktop.windows[0], "Frame", "left_click_drag", {}, (1,1), (4,4), inputs, lambda: None)
-    assert posted == ([0x201] if recycled else [0x201,0x202])
+def test_drag_never_posts_to_canvas():
+    assert not bg.message_allowed("Frame", "Static", "left_click_drag")
+    assert not bg.message_allowed("Frame", "Canvas", "left_click_drag")
 
 
 def test_guidance(monkeypatch, desktop):
@@ -568,14 +625,14 @@ def test_message_checks_again_before_every_character(desktop, monkeypatch):
         if inputs.sent:
             raise bg.changed()
     with pytest.raises(ActionError, match="target changed"):
-        bg.message(win, "Frame", "type", {"text": "ab"}, None, None, inputs, validate)
+        bg.message(win, "Frame", "type", {"text": "ab"}, None, inputs, validate)
     user32.PostMessageW.assert_called_once_with(55, 0x102, ord("a"), 1)
 
 
 async def test_borrow_is_shared_for_gesture(desktop, monkeypatch):
     from app.mcp.computer_use import windows
     d = desktop
-    def activate(wid):
+    def activate(wid, *, returning=False):
         d.native.focused.append(wid)
         for window in d.windows:
             window.foreground = window.id == wid
