@@ -143,7 +143,10 @@ When you add mobile-specific styling to a shared component, add it to
    and postbuild analysis/prerender, while mobile reads it for shared sources
    and its Vite config, so the builds must not overlap. Its `postbuild` copies
    `mobile/build` into
-   `frontend/build/mobile`. Every install path
+   `frontend/build/mobile`, then writes a gzip copy next to each larger hashed
+   JS, CSS and SVG file of both UIs (`frontend/scripts/precompress.mjs`). The
+   worker sends the copy to clients that accept gzip (`app/static_assets.py`).
+   Every install path
    copies `frontend/build` into `app/static` (Docker image, source archive,
    desktop source build), so every worker has `app/static/mobile`. A build
    without it fails unless `SHUFFLE_SKIP_MOBILE_UI=1` is set on purpose.

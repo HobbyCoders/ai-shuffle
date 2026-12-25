@@ -35,6 +35,8 @@ from fluid.context.compaction import (
     is_wake_text,
     strip_system_reminders,
 )
+from fluid.context.peer import PEER_OPEN_PREFIX
+from fluid.context.steering import NOTICE_OPEN, STEER_CLOSE, STEER_OPEN
 from fluid.context.trim import block_chars
 from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.store.base import SessionNode
@@ -107,11 +109,19 @@ _EPOCH_HEADER = re.compile(r"\[epoch (\S+?)\.\.(\S+?) — \d+ older turns folded
 _NOTE_COUNT = re.compile(re.escape(NOTE_HEADER) + r"(\d+) ")
 
 
-class NothingToCompact(ValueError):
+class CompactionRefused(ValueError):
+    """Fluid does not answer these rows. The message is always one written in
+    Fluid's own code, with counts and never message content, so it is safe to
+    log. A log names any other error by its type alone.
+    """
+
+
+class NothingToCompact(CompactionRefused):
     """Fluid's compaction cannot make this conversation (enough) smaller.
 
     The bridge answers it as an honest no-op: a manual compaction leaves the
-    conversation as it is, an automatic one falls back to Claude Code.
+    conversation as it is, an automatic one falls back to Claude Code. The
+    message says why in numbers.
     """
 
 
@@ -231,36 +241,36 @@ def group_tool_calls(rows: Any) -> Any:
 
 def validate_rows(rows: Any, *, handles: bool) -> None:
     if not isinstance(rows, list) or not 0 < len(rows) <= MAX_MESSAGES:
-        raise ValueError("invalid message count")
+        raise CompactionRefused("invalid message count")
     if not isinstance(rows[0], dict) or rows[0].get("role") != "user":
-        raise ValueError("history must start with a user message")
+        raise CompactionRefused("history must start with a user message")
     seen_handles: set[str] = set()
     calls: set[str] = set()
     pending: set[str] = set()
     previous_role: str | None = None
 
-    def unpaired(reason: str) -> ValueError:
+    def unpaired(reason: str) -> CompactionRefused:
         # Where, without content: enough for a log line to name the shape.
         kinds = "+".join(k for k, v in (("text", row["text"]), ("calls", row["toolUses"]),
                                         ("results", row.get("toolResults"))) if v) or "empty"
-        return ValueError(f"{reason} (row {r + 1} of {len(rows)}: {row['role']} {kinds}, "
-                          f"{len(pending)} open)")
+        return CompactionRefused(f"{reason} (row {r + 1} of {len(rows)}: {row['role']} {kinds}, "
+                                 f"{len(pending)} open)")
 
     for r, row in enumerate(rows):
         if not isinstance(row, dict) or row.get("role") not in ("user", "assistant"):
-            raise ValueError("invalid message role")
+            raise CompactionRefused("invalid message role")
         if not isinstance(row.get("text"), str) or not isinstance(row.get("toolUses"), list):
-            raise ValueError("invalid message projection")
+            raise CompactionRefused("invalid message projection")
         if handles or "handle" in row:
             handle = row.get("handle")
             if not isinstance(handle, str) or not handle or handle in seen_handles:
-                raise ValueError("missing or duplicate handle")
+                raise CompactionRefused("missing or duplicate handle")
             seen_handles.add(handle)
         results = row.get("toolResults", [])
         if not isinstance(results, list):
-            raise ValueError("invalid tool results")
+            raise CompactionRefused("invalid tool results")
         if (row["toolUses"] and row["role"] != "assistant") or (results and row["role"] != "user"):
-            raise ValueError("tools on wrong role")
+            raise CompactionRefused("tools on wrong role")
         # The CLI can stream a parallel call/result group as multiple rows.
         # A call group must be followed by only its results, with no unrelated
         # user text or new assistant turn inserted before it is complete.
@@ -272,27 +282,27 @@ def validate_rows(rows: Any, *, handles: bool) -> None:
         for result in results:
             if (not isinstance(result, dict) or not isinstance(result.get("text"), str)
                     or type(result.get("isError", False)) is not bool):
-                raise ValueError("invalid tool result")
+                raise CompactionRefused("invalid tool result")
             tid = result.get("tool_use_id")
             if not isinstance(tid, str) or tid not in pending:
-                raise ValueError("orphan tool result")
+                raise CompactionRefused("orphan tool result")
             pending.remove(tid)
         for use in row["toolUses"]:
             if (not isinstance(use, dict) or not isinstance(use.get("tool"), str)
                     or not isinstance(use.get("input"), dict)):
-                raise ValueError("invalid tool use")
+                raise CompactionRefused("invalid tool use")
             tid = use.get("tool_use_id")
             if not isinstance(tid, str) or not tid or tid in calls:
-                raise ValueError("duplicate or missing tool id")
+                raise CompactionRefused("duplicate or missing tool id")
             calls.add(tid)
             pending.add(tid)
         previous_role = row["role"]
         try:
             _signature(row)
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("invalid message content") from exc
+            raise CompactionRefused("invalid message content") from exc
     if pending:
-        raise ValueError("unfinished tool call")
+        raise CompactionRefused("unfinished tool call")
 
 
 
@@ -596,7 +606,7 @@ def _built(message: Message, node_id: str) -> dict[str, Any]:
 
 def _checked(row: dict[str, Any], calls: set[Any]) -> dict[str, Any]:
     if any(use["tool_use_id"] not in calls for use in row["toolUses"]):
-        raise ValueError("cannot rebuild a call Claude Code does not have")
+        raise CompactionRefused("cannot rebuild a call Claude Code does not have")
     return row
 
 
@@ -608,7 +618,7 @@ def _stand_in(role: str, node_ids: list[str]) -> dict[str, Any]:
 
 
 def _alternate(out: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Roles alternate outside an open tool group, as the mod demands.
+    """No two user rows in a row outside an open tool group, as the mod demands.
 
     Two built rows of one role merge: a parallel group's calls with calls and
     its results with results, so a rebuilt group is one call message and one
@@ -616,6 +626,12 @@ def _alternate(out: list[dict[str, Any]]) -> list[dict[str, Any]]:
     epoch and note rows with each other. Any other text is never merged into
     another row (the next compaction must still recognise each stored
     message): it gets a separator row, as a kept row (it has a handle) does.
+
+    Assistant rows follow each other with nothing between them, as Claude Code
+    lists the text and the calls of one message. A user row there made each
+    such message read as "I'll go on with X", a full stop, and somebody asking
+    for more; a model that saw a few of them ended its own turn the same way,
+    in the middle of the work.
     """
     final: list[dict[str, Any]] = []
     pending: set[Any] = set()
@@ -636,11 +652,10 @@ def _alternate(out: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if left.get("toolResults") or row.get("toolResults"):
                     merged["toolResults"] = left.get("toolResults", []) + row.get("toolResults", [])
                 final[-1] = merged
-            elif pending:
-                final.append(row)  # the engine's own rows of an open group
+            elif pending or row["role"] == "assistant":
+                final.append(row)  # the engine's own rows of an open group or message
             else:
-                final.append({"role": "assistant" if row["role"] == "user" else "user",
-                              "text": SPACER_TEXT, "toolUses": []})
+                final.append({"role": "assistant", "text": SPACER_TEXT, "toolUses": []})
                 final.append(row)
         else:
             if not final and row["role"] != "user":
@@ -666,8 +681,14 @@ def _tool_owners(nodes: list[SessionNode]) -> dict[str, int]:
 def _unit_members(
     group: list[dict[str, Any]], owners: dict[str, int], nodes: list[SessionNode],
 ) -> list[int] | None:
-    """The stored nodes, in stored order, that hold exactly a tool group's
-    calls and results; None unless every row is a tool row of one of them."""
+    """The stored nodes that hold exactly a tool group's calls and results, the
+    calls before the results; None unless every row is a tool row of one of them.
+
+    The order of an API request, not the stored one: Claude Code runs a tool
+    while it still streams the message, so the store can have call, call,
+    result, call, result, result. Rebuilt in that order the third call would
+    follow a result while another call is open, and the whole answer is refused.
+    """
     members: set[int] = set()
     for row in group:
         keys = ([use.get("tool_use_id") for use in row["toolUses"]]
@@ -684,7 +705,7 @@ def _unit_members(
             if isinstance(block, (ToolUseBlock, ToolResultBlock)) and (
                     block.id if isinstance(block, ToolUseBlock) else block.tool_use_id) not in ids:
                 return None  # the node also holds something outside the group
-    return sorted(members)
+    return sorted(members, key=lambda j: (nodes[j].message.role == "user", j))
 
 
 def _deep_history_end(view: list[SessionNode], tail: int, keep_chars: int) -> int | None:
@@ -702,11 +723,30 @@ def _deep_history_end(view: list[SessionNode], tail: int, keep_chars: int) -> in
     return None
 
 
+def _ends_with_unrecorded_steer(block: ToolResultBlock) -> bool:
+    """Whether a result ends with the user's mid-turn words and has no record of
+    them. An older build stored such results; a build of today records the words
+    beside the result (``delivered_steers``), and a trim repeats those. The
+    engine only ever appends, so a marker further up is a tool quoting one."""
+    if block.delivery_metadata_version or block.delivered_steers:
+        return False
+    for inner in block.content or ():
+        if isinstance(inner, Text) and STEER_OPEN in inner.text:
+            _, closed, after = inner.text.rpartition(STEER_CLOSE)
+            after = after.strip()
+            if closed and (not after or after.startswith((NOTICE_OPEN, PEER_OPEN_PREFIX))):
+                return True
+    return False
+
+
 def _opaque_nodes(nodes: list[SessionNode]) -> set[int]:
-    """Stored nodes whose rows carry blocks Fluid cannot rebuild: an image, or
+    """Stored nodes whose rows carry something a rebuild would lose: an image,
     the result of a tool whose result only Claude Code holds whole (a
     ToolSearch result's tool_reference blocks load the deferred tools later
-    calls use). Such a row is kept whole or left out whole, never rebuilt."""
+    calls use), or words of the user nobody recorded
+    (:func:`_ends_with_unrecorded_steer`). They stay in the result they came in:
+    text in a tool result is never promoted to a message of the user. Such a row
+    is kept whole or left out whole, never rebuilt."""
     names = {block.id: block.name for node in nodes for block in node.message.content
              if isinstance(block, ToolUseBlock)}
     opaque: set[int] = set()
@@ -714,6 +754,7 @@ def _opaque_nodes(nodes: list[SessionNode]) -> set[int]:
         for block in node.message.content:
             if isinstance(block, Image) or (isinstance(block, ToolResultBlock) and (
                     names.get(block.tool_use_id) in _OPAQUE_RESULT_TOOLS
+                    or _ends_with_unrecorded_steer(block)
                     or any(isinstance(inner, Image) for inner in block.content or ()))):
                 opaque.add(i)
     return opaque
@@ -1018,7 +1059,8 @@ def compact_messages(
         else:
             unknown.append((len(view), row))
     if not view:
-        raise NothingToCompact("no safe compaction saving")
+        raise NothingToCompact(f"no safe compaction saving: none of {len(rows)} rows is in the "
+                               f"stored history ({len(nodes)} messages)")
 
     compactor = Compactor(config=config)
     compactor.rehydrate(
@@ -1191,8 +1233,8 @@ def compact_messages(
     final = _alternate(([note] if note else []) + out)
     try:
         validate_rows(final, handles=False)
-    except ValueError as exc:
-        raise ValueError(f"answer: {exc}") from exc  # Fluid's own, not the CLI's rows
+    except CompactionRefused as exc:
+        raise CompactionRefused(f"answer: {exc}") from exc  # Fluid's own, not the CLI's rows
     # Answered whenever it would be with every input whole, with the same
     # archive and checkpoint (an earlier cut leaves less to save, and a
     # refusal here would drop both), and also when only the cut makes it
@@ -1202,7 +1244,9 @@ def compact_messages(
                          _alternate(([note] if note else []) + whole)) <= limit
     retained = _retained(rows, final)
     if not (retained <= limit or (as_whole and retained < 1)):
-        raise NothingToCompact("no safe compaction saving")
+        raise NothingToCompact(
+            f"no safe compaction saving: ~{_row_tokens(rows)} tokens would only become "
+            f"~{_row_tokens(final)} ({retained:.0%} kept, at most {limit:.0%} allowed)")
     if checkpoint is not None:
         checkpoint.clear()
         if as_whole:
@@ -1368,7 +1412,7 @@ def _checkpoint(
             for row in _alternate(([note] if note else []) + out[: cut + 1])]
     try:
         validate_rows(rows, handles=False)
-    except ValueError as exc:
+    except CompactionRefused as exc:
         return {"skipped": f"rows do not validate ({exc})"}
     size = len(json.dumps(rows, ensure_ascii=False))
     if size > CHECKPOINT_MAX_CHARS:

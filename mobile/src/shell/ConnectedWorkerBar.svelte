@@ -20,7 +20,8 @@
 	import { onMount, untrack } from 'svelte';
 	import { Check, Info, LoaderCircle, Settings, Smartphone } from 'lucide-svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
-	import { listInstalls, type Install } from '$lib/api/installs';
+	import type { Install } from '$lib/api/installs';
+	import { refreshWorkerPresence } from '$lib/stores/worker-presence';
 	import { isBundledMobile, nativeCapability } from '$lib/api/runtime';
 	import { sessions } from '$lib/stores/app-data.svelte';
 	import { streamingSessions } from '$lib/stores/active-session';
@@ -63,9 +64,10 @@
 		statusRequest = request;
 		statusTimer = setTimeout(() => request.abort(), STATUS_TIMEOUT_MS);
 		try {
-			const result = await listInstalls({ signal: request.signal });
+			// Shared with the composer, which asks for the same list at launch.
+			const result = await refreshWorkerPresence({ signal: request.signal });
 			if (!mounted) return;
-			installs = result.installs;
+			installs = result;
 			loadError = false;
 		} catch {
 			if (mounted) loadError = true;
