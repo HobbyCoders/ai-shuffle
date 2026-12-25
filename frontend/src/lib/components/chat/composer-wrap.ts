@@ -9,18 +9,7 @@
  * no draft, mic · Send · Stop with one. A worktree being created, or a send
  * waiting for the project catalog, shows a spinner in the slot instead.
  *
- * Wrap: while the text fits on one line, attach sits left of it and the
- * circles right of it. Once it needs a second line (or holds a line break),
- * the text takes the full width and attach and the circles move to the two
- * ends of the controls row below. It is measured at the width the text has
- * in the single-line layout, whichever layout is showing, so the composer
- * never flips back and forth at the boundary. While wrapped, that width is
- * estimated from the last single-line measurement, moved by any change in the
- * box's width and in the circles' width (the mic widening while it
- * listens). The circles keep one size in both layouts so the estimate stays
- * exact. Stop takes no seat while it is not shown, so in a chat, where it can
- * arrive and leave under a draft, the text is measured as if it were there
- * (`getReserve`): Stop coming or going never flips the layout.
+ * The phone has two seats, always (`phoneRow`): the mic, then one filled circle.
  */
 
 export type ComposerCircle = 'talk' | 'send' | 'stop' | 'busy';
@@ -45,182 +34,15 @@ export function composerCircles(input: {
 }
 
 /**
- * Whether the text needs the wrapped layout, given how many lines it takes
- * at the single-line width. Empty text never wraps (the placeholder is cut
- * to one line).
+ * The phone's two seats, left to right. The circle is Talk, Send once there is
+ * something to send, and Stop while work runs. With a draft while work runs,
+ * Stop takes the mic's seat so both Stop and Send show. Dictation keeps the mic:
+ * it is what ends the recording, and Send waits for the words anyway.
  */
-export function needsWrap(text: string, linesAtSingleWidth: number): boolean {
-	if (!text.trim()) return false;
-	// A line break after some text puts the caret on a second line.
-	if (text.includes('\n')) return true;
-	return linesAtSingleWidth > 1;
-}
-
-/** Widths taken in the single-line layout. */
-export interface SingleLineBase {
-	/** The text's own width. */
-	text: number;
-	/** The composer box's width. */
-	island: number;
-	/** The circles' width (dictate, Talk or Send, Stop). */
-	circles: number;
-}
-
-/**
- * The width the text would have in the single-line layout now: the base
- * measurement, wider by any growth of the box and narrower by any growth of
- * the circles beside it.
- */
-export function singleLineTextWidth(base: SingleLineBase, now: { island: number; circles: number }): number {
-	return base.text + (now.island - base.island) - (now.circles - base.circles);
-}
-
-/**
- * Characters of a single line laid out to see whether it wraps: far more than
- * fit on one line of any composer, so a line that does not fit within them
- * wraps without measuring the rest.
- */
-export const MEASURED_CHARS = 2000;
-
-const COPIED_STYLES = [
-	'fontFamily',
-	'fontSize',
-	'fontWeight',
-	'fontStyle',
-	'letterSpacing',
-	'wordSpacing',
-	'lineHeight',
-	'tabSize',
-	'textTransform'
-] as const;
-
-export interface WrapWatcherOptions {
-	getText: () => string;
-	/** The editable element (ProseMirror); its text box is what is measured. */
-	getEditor: () => HTMLElement | null;
-	/** The composer box; its width changes move the single-line width with it. */
-	getIsland: () => HTMLElement | null;
-	/** The circles right of the text; their width changes move it the other way. */
-	getCircles?: () => HTMLElement | null;
-	/** Width of circles not shown now that the text must leave room for: Stop's seat. */
-	getReserve?: () => number;
-	isWrapped: () => boolean;
-	setWrapped: (wrapped: boolean) => void;
-	/** Lines the text takes at a width. Defaults to a hidden copy of the editor's text. */
-	countLines?: (text: string, editor: HTMLElement, width: number) => number;
-}
-
-/**
- * Watches the composer and flips the wrapped layout. `measureNow()` settles
- * text/control updates before paint; `observe(island, circles)` coalesces
- * later box-size changes through `schedule()` to one measurement per frame.
- */
-export function createWrapWatcher(options: WrapWatcherOptions) {
-	let frame = 0;
-	let measurer: HTMLDivElement | null = null;
-	/** The last single-line measurement; null until the first one. */
-	let base: SingleLineBase | null = null;
-
-	function contentWidth(el: HTMLElement): number {
-		const css = getComputedStyle(el);
-		return el.clientWidth - (parseFloat(css.paddingLeft) || 0) - (parseFloat(css.paddingRight) || 0);
-	}
-
-	function lineCount(text: string, editor: HTMLElement, width: number): number {
-		if (!measurer) {
-			measurer = document.createElement('div');
-			measurer.setAttribute('aria-hidden', 'true');
-			Object.assign(measurer.style, {
-				position: 'fixed',
-				left: '-10000px',
-				top: '0',
-				visibility: 'hidden',
-				pointerEvents: 'none',
-				whiteSpace: 'pre-wrap',
-				overflowWrap: 'break-word',
-				wordBreak: 'break-word',
-				padding: '0',
-				border: '0'
-			});
-			document.body.appendChild(measurer);
-		}
-		const css = getComputedStyle(editor);
-		for (const key of COPIED_STYLES) measurer.style[key] = css[key];
-		measurer.style.width = `${Math.max(1, width)}px`;
-		measurer.textContent = text || ' ';
-		const lineHeight = parseFloat(css.lineHeight) || parseFloat(css.fontSize) * 1.5 || 20;
-		return Math.max(1, Math.round(measurer.scrollHeight / lineHeight));
-	}
-
-	function check() {
-		frame = 0;
-		const editor = options.getEditor();
-		const island = options.getIsland();
-		// A hidden/unlaid-out box has no line width. Keep the seeded/current
-		// layout until attachment or the size observer supplies real geometry.
-		if (!editor || !island || !editor.isConnected || editor.clientWidth <= 0 || island.clientWidth <= 0) return;
-		const reserve = options.getReserve?.() ?? 0;
-		const now = { island: island.clientWidth, circles: (options.getCircles?.()?.offsetWidth ?? 0) + reserve };
-		const wrapped = options.isWrapped();
-		let width: number;
-		if (!wrapped || !base) {
-			// Measured directly while the single-line layout shows.
-			width = contentWidth(editor) - reserve;
-			if (!wrapped) base = { text: width, ...now };
-		} else {
-			width = singleLineTextWidth(base, now);
-		}
-		const text = options.getText();
-		const wrap = needsWrap(text, measuredLines(text, editor, width));
-		if (wrap !== wrapped) options.setWrapped(wrap);
-	}
-
-	/**
-	 * Lines at the single-line width, laid out only when they decide the
-	 * layout: empty text and text with a line break are settled without a
-	 * measurement (needsWrap), and a long line is measured by its start. The
-	 * hidden copy re-lays out everything it holds, so copying a whole 200 KB
-	 * paste on every change cost a long task per keystroke (#912).
-	 */
-	function measuredLines(text: string, editor: HTMLElement, width: number): number {
-		if (!text.trim() || text.includes('\n')) return 1;
-		const count = options.countLines ?? lineCount;
-		const line = text.trimEnd();
-		const head = line.slice(0, MEASURED_CHARS);
-		const lines = count(head, editor, width);
-		// A start that already wraps settles it; one that fits (zero-width
-		// characters, a very wide box) falls back to the whole line.
-		return lines > 1 || head.length === line.length ? lines : count(line, editor, width);
-	}
-
-	function schedule() {
-		if (typeof window === 'undefined' || frame) return;
-		frame = requestAnimationFrame(check);
-	}
-
-	return {
-		/** Settle the current render without a narrow-text paint before the next rAF. */
-		measureNow() {
-			if (frame) cancelAnimationFrame(frame);
-			check();
-		},
-		schedule,
-		/** Re-measure when the box or the circles change size. Returns the teardown. */
-		observe(island: HTMLElement, circles?: HTMLElement | null): () => void {
-			schedule();
-			if (typeof ResizeObserver === 'undefined') return () => {};
-			const observer = new ResizeObserver(schedule);
-			observer.observe(island);
-			if (circles) observer.observe(circles);
-			return () => observer.disconnect();
-		},
-		destroy() {
-			if (frame) cancelAnimationFrame(frame);
-			frame = 0;
-			measurer?.remove();
-			measurer = null;
-		}
-	};
+export function phoneRow(input: Parameters<typeof composerCircles>[0] & { dictating: boolean }): RowButton[] {
+	const [first] = composerCircles({ ...input, working: false });
+	if (!input.working || input.busy) return ['mic', first];
+	return input.hasContent && !input.dictating ? ['stop', 'send'] : ['mic', 'stop'];
 }
 
 /** The action row left to right: dictate, then the circles after it. */
