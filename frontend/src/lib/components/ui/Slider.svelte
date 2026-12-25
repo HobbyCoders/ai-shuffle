@@ -61,6 +61,7 @@
 		release?.();
 		const input = event.currentTarget;
 		const startX = event.clientX;
+		const startValue = input.value;
 		followed = false;
 		const at = (e: PointerEvent) => {
 			const box = input.getBoundingClientRect();
@@ -80,8 +81,14 @@
 			const place = at(e);
 			if (!cancelled && place !== null && e.pointerType === 'touch') follow(input, place);
 			release?.();
-			// The browser reports a change only for a value it moved itself.
-			if (followed) input.dispatchEvent(new Event('change', { bubbles: true }));
+			if (followed && cancelled) {
+				// It was a scroll: put back what following the finger changed.
+				input.value = startValue;
+				input.dispatchEvent(new Event('input', { bubbles: true }));
+			} else if (followed) {
+				// The browser reports a change only for a value it moved itself.
+				input.dispatchEvent(new Event('change', { bubbles: true }));
+			}
 			onrelease?.(cancelled);
 		};
 		release = () => {

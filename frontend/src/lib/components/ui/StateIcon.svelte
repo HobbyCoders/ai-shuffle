@@ -112,7 +112,7 @@
 	.plain .glyph { color: inherit; }
 
 	.active { animation: turn 1.8s linear infinite; }
-	.still .active { animation: none; }
+	.still .active:not(.leaving) { animation: none; }
 	@keyframes turn { to { transform: rotate(360deg); } }
 	/* Waiting for the person: it calls, gently, by size so it never fades out. */
 	.attention { animation: call 2.4s ease-in-out infinite; }

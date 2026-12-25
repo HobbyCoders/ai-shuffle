@@ -30,7 +30,11 @@
 
 	let { options, value, defaultValue = null, onSelect, deferred = false, names = true, level = $bindable() }: Props = $props();
 
-	const pinnedIndex = $derived(options.findIndex((option) => option.value === value));
+	/** The newest pick, until the chat has answered every pick made here. */
+	let asked = $state<string | null>(null);
+	let asks = 0;
+	const chosen = $derived(asked ?? value);
+	const pinnedIndex = $derived(options.findIndex((option) => option.value === chosen));
 	const runs = $derived(pinnedIndex >= 0 ? pinnedIndex : options.findIndex((option) => option.value === defaultValue));
 	let preview = $state<number | null>(null);
 	const index = $derived(Math.min(preview ?? Math.max(0, runs), options.length - 1));
@@ -60,11 +64,18 @@
 			preview = next;
 			return;
 		}
-		if (option.value === value) return;
+		// Against the newest pick, not the last answer: back to the saved level
+		// while the way out is still being saved is a pick too.
+		if (option.value === chosen) return;
+		const ask = ++asks;
+		asked = option.value;
 		// The thumb moves before the chat answers. Once it has, put the thumb on
-		// the level in force: a refused pick leaves `index` unchanged, so Svelte
-		// would leave the thumb on a level that does not run.
-		void Promise.resolve(onSelect(option.value) as unknown).finally(() => { input.value = String(index); });
+		// the level in force: a refused pick would leave it on one that does not run.
+		void Promise.resolve(onSelect(option.value) as unknown).catch(() => {}).finally(() => {
+			if (ask !== asks) return;
+			asked = null;
+			input.value = String(index);
+		});
 	}
 
 	/** Let go, or Enter: choose what is shown, unless moving already chose it. */

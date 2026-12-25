@@ -199,24 +199,20 @@
 	box-shadow: none !important;
 }
 
-/* ── Chip that can be ticked ────────────────────────────────────────────────
-   A tick grows in ahead of the label. `.on` is the state. */
-.ctl-tick {
-	flex: none;
-	display: inline-block;
-	width: 0;
-	height: 13px;
-	background: currentColor;
-	-webkit-mask: var(--ctl-check) left center / 13px 13px no-repeat;
-	mask: var(--ctl-check) left center / 13px 13px no-repeat;
-	opacity: 0;
-	transition: width var(--ctl-dur) var(--ease-snap), opacity 100ms ease;
-}
-.ctl-tick.on { width: 13px; opacity: 1; }
-
+/* High contrast: fills, inset lines and mask ink are all dropped there, and they
+   are all these marks have. They keep them, in the system's own colours. */
 @media (forced-colors: active) {
-	.ctl-switch { border: 1px solid ButtonText; }
-	.ctl-switch::after { background: ButtonText; }
+	.ctl-box, .ctl-radio, .ctl-switch {
+		forced-color-adjust: none;
+		--ctl-track: Canvas;
+		--ctl-edge: ButtonText;
+		--ctl-well: Canvas;
+		--ctl-accent: Highlight;
+		--ctl-on-accent: HighlightText;
+		--switch-thumb: ButtonText;
+		--switch-thumb-edge: transparent;
+	}
+	:is(.ctl-switch:is(.on, .checked, :checked), [role='switch'][aria-checked='true'] .ctl-switch) { --switch-thumb: HighlightText; }
 	[data-seg-thumb]::before { border: 1px solid Highlight; }
 }
 

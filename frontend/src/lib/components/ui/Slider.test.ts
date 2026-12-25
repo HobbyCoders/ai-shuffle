@@ -45,11 +45,17 @@ describe('Slider', () => {
 		expect(changed).toHaveBeenCalledOnce();
 	});
 
-	it('leaves the value alone when the browser takes the touch for a scroll', async () => {
+	it('puts the value back, and saves nothing, when a touch that moved it turns into a scroll', async () => {
 		const { input, oninput, onrelease } = setup();
-		await pointer(input, 'pointerdown', 70, 'touch');
-		await pointer(window, 'pointercancel', 70, 'touch');
-		expect(oninput).not.toHaveBeenCalled();
+		const changed = vi.fn();
+		input.addEventListener('change', changed);
+		await pointer(input, 'pointerdown', 4, 'touch');
+		await pointer(window, 'pointermove', 52, 'touch');
+		expect(oninput).toHaveBeenLastCalledWith(2, expect.anything());
+		await pointer(window, 'pointercancel', 52, 'touch');
+		expect(oninput).toHaveBeenLastCalledWith(0, expect.anything());
+		expect(input.value).toBe('0');
+		expect(changed).not.toHaveBeenCalled();
 		expect(onrelease).toHaveBeenCalledWith(true);
 	});
 });

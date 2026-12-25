@@ -49,6 +49,20 @@ describe('EffortPopoverCard', () => {
 		expect(onSelect).toHaveBeenCalledWith('max');
 	});
 
+	it('asks again for the saved level when a drag comes back before the way out has saved', async () => {
+		const answers: (() => void)[] = [];
+		const onSelect = vi.fn(() => new Promise<void>((resolve) => { answers.push(resolve); }));
+		render(EffortPopoverCard, { props: { options, value: 'high', onSelect } });
+		await fireEvent.input(slider(), { target: { value: '1' } });
+		await fireEvent.input(slider(), { target: { value: '2' } });
+		expect(onSelect.mock.calls).toEqual([['medium'], ['high']]);
+		// The older answer does not move the thumb off the newer pick.
+		answers[0]();
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(slider().value).toBe('2');
+		expect(slider().getAttribute('aria-valuetext')).toBe('High');
+	});
+
 	it('puts the thumb back on the level in force when the chat refuses a pick', async () => {
 		let answer!: () => void;
 		const onSelect = vi.fn(() => new Promise<void>(resolve => { answer = resolve; }));
