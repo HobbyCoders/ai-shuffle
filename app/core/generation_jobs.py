@@ -22,7 +22,7 @@ started it:
 * :func:`resume` picks up after a restart.
 * :func:`cut_off` answers a repeated request with the job its first call paid
   for, when that call ended before the chat heard of it. Requests are compared
-  only among jobs of the same ``REQUEST_VERSION``. A job another version recorded
+  only if both were prepared as ``REQUEST_VERSION``. Otherwise a job of that kind
   is never matched by guessing: the chat is asked to look at it first.
 * Accepted gap: a job that ended as ``gave_up`` or ``unknown`` does not hold its
   chat and stays behind when it moves. Asked for again on the new worker, it is
@@ -247,6 +247,12 @@ def _account_worker(worker: Optional[str]) -> Optional[str]:
     return None if worker in (None, "", "local") or worker == runners.own_device_id() else worker
 
 
+def _version(candidate, account: Optional[str]) -> Optional[int]:
+    """How this request is recorded: None if the worker that prepared it, which
+    holds the ``account``, records requests another way or does not say."""
+    return REQUEST_VERSION if account is None or candidate.request_version == REQUEST_VERSION else None
+
+
 async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
     """The answer to a request whose earlier, identical call was paid for but
     cut off (a restart, Stop) before this chat heard of the job: that job. The
@@ -255,9 +261,14 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
     if not context.session_id:
         return None
     asked, account = _asked(candidate, prompt), await run_sync(_account_worker, candidate.worker)
+    version = _version(candidate, account)
     rows = [row for row in await run_sync(store.untold, context.session_id, context.api_user_id) if row["id"] not in _buying]
+
+    def comparable(row):
+        return version is not None and row["spec"].get("version") == version
+
     for row in rows:
-        if (row["spec"].get("version") == REQUEST_VERSION and row["spec"].get("asked") == asked
+        if (comparable(row) and row["spec"].get("asked") == asked
                 and await run_sync(_account_worker, (row["spec"].get("choice") or {}).get("worker")) == account):
             # Asked for again now, by this turn: if that is run again too, the job is still its own (turn_runs_again).
             await run_sync(store.update, row["id"], created_at=time.time())
@@ -270,7 +281,7 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
                 "Make the call again only if the user wants another one.")))
             return answer
     # Nothing was bought with a job that failed, and its own message says so.
-    other = [row for row in rows if row["spec"].get("version") != REQUEST_VERSION and row["kind"] == candidate.kind
+    other = [row for row in rows if not comparable(row) and row["kind"] == candidate.kind
              and row["status"] != "failed" and _held_back[row["id"], asked] < HOLD_BACK]
     return await _look_first(other, candidate.kind, prompt, asked) if other else None
 
@@ -287,8 +298,8 @@ async def _look_first(rows: list[dict], kind: str, prompt: str, asked: str) -> d
     kind, several = "3D" if kind == "3d" else kind, len(rows) > 1
     paid = "is already paid for" if all(row["status"] in ("running", "completed", "gave_up") for row in rows) else "may already be paid for"
     return result("refused", reason="interrupted_job", jobs=[describe(row) for row in rows], error=(
-        f"Nothing was submitted. This chat has {f'{len(rows)} {kind} jobs' if several else f'a {kind} job'} from before an update of the "
-        f"app, cut off before the chat heard of {'them' if several else 'it'}. The app cannot tell whether this call asks for the same: "
+        f"Nothing was submitted. This chat has {f'{len(rows)} {kind} jobs' if several else f'a {kind} job'} recorded by another version of "
+        f"the app and cut off before the chat heard of {'them' if several else 'it'}. The app cannot tell whether this call asks for the same: "
         + "; ".join(_recorded(row, prompt) for row in rows)
         + f". {'Each' if several else 'It'} {paid}. First show {'each' if several else 'it'} with getGeneration and its job_id, which is "
           "free. If this call asks for something else, make it again after that: it runs then."))
@@ -318,8 +329,7 @@ async def _new_row(tool: str, candidate, prompt: str, context, *, raw: bool, job
         "api_user_id": context.api_user_id, "chat_mode": context.chat_mode, "requested_by": requested_by, "run_by": run_by,
         "tool": tool, "kind": candidate.kind, "endpoint": candidate.model, "status": "submitting",
         "spec": {"choice": candidate.choice(), "price": candidate.price, "raw": raw, "asked": _asked(candidate, prompt),
-                 # Another worker prepared its request: of this version only if that worker says so.
-                 **({"version": REQUEST_VERSION} if run_by is None or candidate.request_version == REQUEST_VERSION else {}),
+                 "version": _version(candidate, run_by),
                  **({"account": account} if account else {})},
         "stop_seq": await run_sync(current_stop_seq, context.session_id) if context.session_id else 0,
         "created_at": time.time(),

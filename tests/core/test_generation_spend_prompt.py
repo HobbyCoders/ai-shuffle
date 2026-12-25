@@ -11,7 +11,9 @@ from app.core import owner_confirm as confirm
 from app.core import permission_handler as ph
 from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
 from app.core.generation_confirmations import SPEND_TOOL, ask_on_prompt
-from app.core.generation_resolver import Resolver, continues_approved_generation
+from app.core.generation_resolver import (
+    Resolver, bind_turn_context, clear_turn_context, continues_approved_generation, turn_context,
+)
 from app.core.query_options import _continues_approved_generation, _generation_context, _is_interactive_run
 from tests.core.test_approval_pending_message_delivery import (  # noqa: F401
     _pending, _steers, _wakes, assistant_fixture, clean_confirm, decide, home,
@@ -19,6 +21,7 @@ from tests.core.test_approval_pending_message_delivery import (  # noqa: F401
     reset_backfill_memo_on_setup, reset_interaction_wait_state,
 )
 from tests.core.test_generation_resolver import FakeBackend, candidate
+from tests.core.test_media_edit_spend_gate import rig as rig
 
 
 CANDIDATE = SimpleNamespace(
@@ -123,6 +126,36 @@ async def test_a_generation_approved_after_its_turn_ended_runs_exactly_once(
     again = await asyncio.wait_for(resolver.generate("image", args, wake_context), 5.0)
     assert again["status"] == "skipped" and _executed(backend) == 1
     assert confirm.pending_requests(home_id) == []
+
+
+@pytest.mark.parametrize("approved,other", [({}, {"prompt": "Extend video"}), ({"prompt": "Extend video"}, {})],
+                         ids=["none approved", "the label approved"])
+async def test_a_parked_approval_tells_no_prompt_from_the_tools_label(
+    home: Home, monkeypatch: pytest.MonkeyPatch, rig, approved, other,  # noqa: F811
+) -> None:
+    home_id, _ = home
+    _steers(monkeypatch)
+    rig.rate["unit_price"] = "0.25"
+
+    def call(args, overrides):
+        context = _context_for(home_id, overrides)
+        bind_turn_context(SimpleNamespace(aih_generation_context=context), session_id=home_id)
+        return rig.call("extendVideo", args, context=context, bind=False)
+
+    first = asyncio.create_task(call(approved, {"turn_source": "user"}))
+    [request] = await _pending(home_id)
+    assert request["tool_input"]["prompt"] == approved.get("prompt", "")
+    await owner_says(home_id, "and also check CI")
+    assert (await asyncio.wait_for(first, 12.0))["reason"] == "declined"
+    await decide(home_id, request, "allow")
+    [wake] = _wakes(home_id)
+    assert confirm.arm_pass(home_id, wake["payload"], wake["id"])
+    woken = {"turn_source": "wakeup", "continues_approved_generation": continues_approved_generation(wake["payload"])}
+
+    assert (await call(other, woken))["status"] == "skipped" and rig.sent == []
+    assert (await call(approved, woken))["status"] == "completed"
+    assert [args["input"].get("prompt") for _, args in rig.sent] == [approved.get("prompt")]
+    clear_turn_context(home_id, expected=turn_context(home_id))
 
 
 @pytest.mark.parametrize("later", ["0.25", "0.30"], ids=["same price", "other price"])

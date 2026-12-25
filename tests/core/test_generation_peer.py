@@ -107,6 +107,26 @@ async def test_a_worker_says_how_it_records_the_request_it_prepared(network, mon
     assert (await peer.prepare(fal, {}, "tree", CONTEXT)).request_version == generation_jobs.REQUEST_VERSION
 
 
+async def test_a_refused_request_also_says_how_it_is_recorded(network, monkeypatch):
+    """It may have been paid for already, and is looked up like any other."""
+    from app.core import generation_jobs
+
+    row, _ = network
+    row["capabilities"]["fal_estimates"] = 2
+    fal = replace(ENTRY, source="fal", account="fal-ai", verified=False)
+    refusal = ValueError("steps is not a number")
+    refusal.candidate = fal
+    monkeypatch.setattr(Sources, "local_catalog", AsyncMock(return_value=[fal]))
+    monkeypatch.setattr(Sources, "prepare", AsyncMock(side_effect=refusal))
+
+    async def request(worker, operation, **body):
+        return await peer.handle({"version": peer.WIRE_VERSION, "operation": operation, **body}, "asking-worker")
+    monkeypatch.setattr(peer, "request", request)
+    with pytest.raises(ValueError, match="steps is not a number") as refused:
+        await peer.prepare(fal, {}, "tree", CONTEXT)
+    assert refused.value.candidate.request_version == generation_jobs.REQUEST_VERSION
+
+
 async def test_older_protocol_request_is_refused_on_receiver():
     with pytest.raises(ValueError, match="Update that worker"):
         await peer.handle({"version": 0, "operation": "execute"}, "peer-worker")

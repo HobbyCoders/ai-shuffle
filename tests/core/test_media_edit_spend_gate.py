@@ -347,6 +347,25 @@ async def test_a_job_of_this_version_answers_only_its_own_request(rig):
     assert "Nothing new was submitted" in (await rig.call("editImage", {"model": "fal-ai/nano-banana-pro/edit"}))["message"]
 
 
+@pytest.mark.parametrize("label_first", [False, True], ids=["none, then the label", "the label, then none"])
+@pytest.mark.parametrize("tool,op", [(op.tools[0], op) for op in OPERATIONS.values() if op.tools and op.tools[0] in (
+    "extendVideo", "audioToAudio", "imageTo3D")], ids=lambda value: value if isinstance(value, str) else "")
+async def test_no_prompt_is_another_request_than_a_prompt_like_the_tools_label(rig, tool, op, label_first):
+    seed_session(SID)
+    first, other = ({"prompt": op.label}, {}) if label_first else ({}, {"prompt": op.label})
+    rig.held = asyncio.Event()
+    call = asyncio.create_task(rig.call(tool, first))
+    while not rig.sent:
+        await asyncio.sleep(0)
+    call.cancel()
+    await asyncio.gather(call, return_exceptions=True)
+    rig.held.set()
+    await asyncio.gather(*own_generation_tasks())
+    assert "message" not in await rig.call(tool, other)
+    assert [args["input"].get("prompt") for _, args in rig.sent] == [first.get("prompt"), other.get("prompt")]
+    assert "Nothing new was submitted" in (await rig.call(tool, first))["message"] and len(rig.sent) == 2
+
+
 async def test_an_edit_of_a_changed_file_is_another_request_though_fal_refuses_it(rig, monkeypatch):
     seed_session(SID)
     rig.held = asyncio.Event()

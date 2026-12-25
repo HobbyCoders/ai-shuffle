@@ -813,8 +813,8 @@ class EditSource(Sources):
         choices belong to its text operation."""
         named = self.args.get("model")
         request = {key: self.args.get(key) for key in ("prompt", "confirmed", "confirmation_token")}
-        if not request["prompt"] and self.optional_prompt:
-            request["prompt"] = self.op.label  # the approval still names the job
+        if self.optional_prompt:
+            request["prompt"] = request["prompt"] or ""  # none is not any text
         if named or not self.context.unattended:
             request.update(source="fal", model=named or self.chosen or self.default)
         stored = {self.op.kind: {"source": "fal", "model": self.chosen}} if self.chosen else {}

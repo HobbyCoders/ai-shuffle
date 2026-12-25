@@ -380,7 +380,8 @@ async def handle(body, from_device):
             raise
         # What is wrong with the request (a missing file, an option), for its caller.
         asked = getattr(exc, "candidate", None)
-        return {"version": WIRE_VERSION, "invalid": str(exc), **({"candidate": asdict(asked)} if asked else {})}
+        return {"version": WIRE_VERSION, "invalid": str(exc),
+                **({"candidate": asdict(asked), "request_version": generation_jobs.REQUEST_VERSION} if asked else {})}
     if operation == "prepare":
         return {"version": WIRE_VERSION, "candidate": asdict(candidate), "priced_by": candidate.priced_by,
                 "request_version": generation_jobs.REQUEST_VERSION}
