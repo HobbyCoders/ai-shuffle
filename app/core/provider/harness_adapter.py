@@ -7013,34 +7013,40 @@ class HarnessAdapter:
         dispatch = registry.dispatch
         assistant = _assistant_scope(options) is not None
 
+        async def saved_denial(name: str, input: Dict[str, Any]) -> Optional[str]:
+            """A saved Deny's refusal; it wins over every mode short of Bypass."""
+            if self.permission_mode == "bypassPermissions":
+                return None
+            try:
+                return SAVED_RULE_DENIAL if await self._saved_rule_decision(name, input) == "deny" else None
+            except Exception:  # noqa: BLE001 — fail closed: the call may be one the owner saved as Deny
+                logger.warning("[HarnessAdapter] saved-rule lookup failed for %s; denying it",
+                               name, exc_info=True)
+                return HOST_DENIES_UNREAD
+
         async def guarded_dispatch(
             name: str, input: Dict[str, Any], ctx: Optional[ToolCtx] = None, **kwargs: Any,
         ) -> ToolOutcome:
             from app.core.background_permissions import canonical, has_own_consent
             from app.core.tool_access import JOB_LOOKUP
 
-            denial = None
+            # A generation tool brought the lookup along (tool_access.with_job_lookup),
+            # so a saved Deny on it is read before anything below asks for the call.
+            denial = await saved_denial(name, input) if canonical(name) == JOB_LOOKUP else None
             agent_id = ctx.extra.get("agent_id") if ctx is not None else None
             spec = registry.get(name)
             source = getattr(spec, "source", None) if spec is not None else None
-            if self._is_delegated and await self._fence_asks(name, input, source=source):
+            if denial:
+                pass
+            elif self._is_delegated and await self._fence_asks(name, input, source=source):
                 # The Google fence for a bridged tool, whatever the mode.
                 denial = await self._ask_fence(name, input, agent_id=agent_id, source=source)
             elif assistant and not native and self._owner_needed(name, input):
                 denial = await self._ask_owner(name, input, agent_id=agent_id)
-            elif (self.permission_mode != "bypassPermissions"
-                  and (canonical(name) == JOB_LOOKUP or assistant and has_own_consent(name))):
+            elif assistant and has_own_consent(name):
                 # The tool's own card or grant is the owner's consent
-                # (background_permissions.OWN_CONSENT_TOOLS), or a generation
-                # tool brought it along (tool_access.with_job_lookup); a saved
-                # Deny still wins, as it does over every mode short of Bypass.
-                try:
-                    if await self._saved_rule_decision(name, input) == "deny":
-                        denial = SAVED_RULE_DENIAL
-                except Exception:  # noqa: BLE001 — fail closed: the call may be one the owner saved as Deny
-                    logger.warning("[HarnessAdapter] saved-rule lookup failed for %s; denying it",
-                                   name, exc_info=True)
-                    denial = HOST_DENIES_UNREAD
+                # (background_permissions.OWN_CONSENT_TOOLS).
+                denial = await saved_denial(name, input)
             if denial:
                 return ToolOutcome(text=denial, is_error=True)
             return await dispatch(name, input, ctx, **kwargs)
