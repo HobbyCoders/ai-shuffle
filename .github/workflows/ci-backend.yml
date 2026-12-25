@@ -629,11 +629,13 @@ jobs:
         # The ubuntu-24.04 runner image ships PostgreSQL 16 preinstalled and stopped;
         # starting it costs seconds, where a service container costs a pull
         # and a health-check wait on every run. This job only uses the safety database.
+        # The C locale is what docker/ and desktop/ create theirs with: lower() changes
+        # only A to Z in it, which the runner's own locale would hide.
         run: |
           sudo systemctl start postgresql.service
           sudo -u postgres psql -v ON_ERROR_STOP=1 \
             -c "CREATE USER shuffle_safety_test WITH PASSWORD 'safety-test-only'" \
-            -c "CREATE DATABASE shuffle_safety_test OWNER shuffle_safety_test" \
+            -c "CREATE DATABASE shuffle_safety_test OWNER shuffle_safety_test TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'" \
             -c "SET allow_in_place_tablespaces = true" \
             -c "CREATE TABLESPACE history_index_test LOCATION ''" \
             -c "GRANT CREATE ON TABLESPACE history_index_test TO shuffle_safety_test"
@@ -672,6 +674,7 @@ jobs:
             tests/db/test_agent_actions_postgres.py tests/db/test_agent_chat_postgres.py
             tests/db/test_agent_tasks_postgres.py
             tests/db/test_agent_session_search_postgres.py tests/db/test_session_recall_postgres.py
+            tests/db/test_session_search_oracle_postgres.py
             tests/db/test_assistant_postgres.py tests/db/test_fluid_replay_postgres.py
             tests/db/test_handoff_import_postgres.py tests/db/test_session_orchestration_postgres.py
             tests/db/test_session_plan_postgres.py tests/db/test_session_question_lock_postgres.py
@@ -681,6 +684,7 @@ jobs:
           slow=(tests/db/test_history_indexing_postgres.py tests/db/test_event_write_lock_timeout_postgres.py
             tests/db/test_handoff_bulk_postgres.py)
           sessions=(tests/db/test_agent_session_search_postgres.py tests/db/test_session_recall_postgres.py
+            tests/db/test_session_search_oracle_postgres.py
             tests/db/test_assistant_postgres.py tests/db/test_fluid_replay_postgres.py
             tests/db/test_handoff_import_postgres.py tests/db/test_session_orchestration_postgres.py
             tests/db/test_session_plan_postgres.py tests/db/test_session_question_lock_postgres.py

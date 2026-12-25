@@ -65,12 +65,20 @@ stays the real match. They cannot raise on any JSON shape.
 
 from __future__ import annotations
 
+import bisect
+import functools
+import heapq
+import itertools
 import json
 import logging
+import math
+import re
 import time
-from typing import Callable
+import unicodedata
+from typing import Callable, Iterable, Iterator
 
 import psycopg2.errors
+from fluid.store.base import searchable
 
 from app.db.base import get_db, table_exists
 
@@ -587,6 +595,138 @@ def ready(cursor) -> bool:
         return False
     cursor.execute("SELECT COUNT(*) AS n FROM session_recall_backfill WHERE done")
     return int(cursor.fetchone()["n"]) == len(SOURCES)
+
+
+# Matching the way the database stored the text. ``lower()`` there depends on its
+# locale: in C, which AI Shuffle creates its databases with, it changes A to Z only
+# and stores "RÉSUMÉ" as "rÉsumÉ". A search may skip only what cannot match, so SQL
+# has to find every word that Python counts. Python therefore lowercases letter by
+# letter (``searchable``), and a pattern accepts for each letter of a word whatever
+# this database makes of the letters that Python reads as it (``stored_forms``).
+
+@functools.lru_cache(maxsize=1)
+def _written_as() -> dict[str, list[str]]:
+    """Each lowercase letter -> all characters that ``searchable`` turns into it."""
+    letters: dict[str, list[str]] = {}
+    for char in map(chr, range(0x20000)):  # no letter past these has a capital
+        letters.setdefault(searchable(char), []).append(char)
+    # Which of the two a capital sigma becomes depends on what follows it.
+    letters["σ"] = letters["ς"] = letters["σ"] + letters["ς"]
+    return {lower: chars for lower, chars in letters.items() if len(chars) > 1}
+
+
+def stored_forms(cursor, terms: Iterable[str]) -> tuple[dict[str, list[str]], bool]:
+    """What this database may have stored for each character of ``terms``, and
+    whether its ``lower()`` keeps the length of a text. ICU's does not."""
+    asked = {char: _written_as().get(char, [char]) for char in set("".join(terms))}
+    probe = "\u0130I\u0307"
+    cursor.execute("SELECT c, lower(c) AS stored FROM unnest(%s::text[]) c",
+                   ([probe, *{c for chars in asked.values() for c in chars}],))
+    stored = {row["c"]: row["stored"] for row in cursor.fetchall()}
+    return ({char: sorted({stored[c] for c in chars}) for char, chars in asked.items()},
+            len(stored[probe]) == len(probe))
+
+
+def term_test(term: str, forms: dict[str, list[str]], same_length: bool = True) -> tuple[str, str, bool]:
+    """``(test, pattern, indexed)``: what a piece holding ``term`` always meets, as SQL
+    for the column ``{0}``, and whether the trigram index can look that up."""
+    # A longer term is matched by its prefix, which always lies within one piece.
+    prefix = term[: CHUNK_OVERLAP + 1]
+    if not same_length:
+        # One letter becomes three at most, and only marks change the letter before them.
+        marks = (at for at, char in enumerate(term) if unicodedata.combining(char))
+        prefix = term[: min((CHUNK_OVERLAP + 1) // 3, next(marks, len(term)))]
+    letters = [forms.get(char, [char]) for char in prefix]
+    fixed = "".join(form[0] if len(form) == 1 else " " for form in letters)
+    if " " in fixed:
+        pattern = "".join(f"(?:{'|'.join(map(re.escape, form))})" if len(form) > 1 else re.escape(form[0])
+                          for form in letters)
+        test = "{0} ~ %s"
+        if any(not any(map(str.isascii, form)) for form in letters):
+            # Testing a pattern takes five times a LIKE. Most pieces are plain ASCII, and
+            # none of those can hold a letter that is always stored as another.
+            test = "(octet_length({0}) <> length({0}) AND {0} ~ %s)"
+        return test, pattern, re.search(r"[^\W_]{3}", fixed) is not None
+    escaped = fixed.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return "{0} LIKE %s", f"%{escaped}%", True
+
+
+# Words count as found together when they lie within about one stored piece.
+PASSAGE_CHARS = CHUNK_CHARS
+# Places of words looked at in one text between two calls of ``stop``.
+_PASSAGE_STEPS = 5_000
+
+
+def best_passage(text: str, terms: Iterable[str], finding: Iterable[str] | None = None,
+                 joins: Iterable[int] = (), stop: Callable[[], bool] | None = None) -> tuple[int, int, int]:
+    """``(terms, chars, start)`` of a lowercased text's best passage: the most
+    distinct terms any ``PASSAGE_CHARS`` characters hold, the fewest characters
+    that hold that many, and where the last such passage starts. A paragraph
+    about the question beats a long tool output with the same words strewn
+    through it. A term longer than that is a passage of its own.
+
+    With ``finding`` only a passage that holds one of those terms counts, and
+    not one that runs across a character in ``joins``. Every place of every term
+    is looked at; a huge text takes seconds, so ``stop`` can end it early.
+    """
+    choosing = None if finding is None else set(finding)
+    joins = sorted(joins)
+
+    def places(index: int, term: str) -> Iterator[tuple[int, int, int, bool]]:
+        at = text.find(term)
+        while at >= 0:
+            end = at + len(term)
+            yield end, at, index, choosing is None or (
+                term in choosing and bisect.bisect_right(joins, at) == bisect.bisect_left(joins, end))
+            at = text.find(term, at + 1)
+
+    words = [t for t in dict.fromkeys(terms) if t]
+    # By where they END: a word may lie inside a longer one that starts before it.
+    # The best passage up to an end holds the last place of every term near enough.
+    last = [-math.inf] * len(words)
+    chosen = -math.inf
+    best, chars, begin = 0, 0, 0
+    for step, (end, at, index, chooses) in enumerate(heapq.merge(*itertools.starmap(places, enumerate(words))), 1):
+        if stop is not None and step % _PASSAGE_STEPS == 0 and stop():
+            break
+        if end - at > PASSAGE_CHARS:
+            if chooses and (best == 0 or (best == 1 and end - at <= chars)):
+                best, chars, begin = 1, end - at, at
+            continue
+        last[index] = at
+        if chooses:
+            chosen = max(chosen, at)
+        if chosen < end - PASSAGE_CHARS:
+            continue
+        near = [start for start in last if start >= end - PASSAGE_CHARS]
+        first = min(chosen, *near)
+        if len(near) > best or (len(near) == best and end - first <= chars):
+            best, chars, begin = len(near), end - first, first
+    return best, chars, begin
+
+
+# The newest part of the projection, which a search reads whole.
+NEWEST_SHARE = 0.02
+NEWEST_MIN_ROWS = 200_000
+
+
+def newest_slice(cursor) -> tuple:
+    """``(since, share)``: the time after which about ``share`` of all rows lie.
+
+    Taken from the planner's statistics, so it reads nothing of the table; stale
+    ones only make the slice larger. ``(None, 1.0)`` for a small or never
+    analysed table: read all of it.
+    """
+    cursor.execute(
+        "SELECT c.reltuples AS n, s.histogram_bounds::text::float8[] AS bounds FROM pg_class c "
+        "JOIN pg_namespace ns ON ns.oid = c.relnamespace LEFT JOIN pg_stats s ON s.schemaname = ns.nspname "
+        "AND s.tablename = c.relname AND s.attname = 'ts' WHERE c.oid = to_regclass(%s)", (TABLE,),
+    )
+    row = cursor.fetchone()
+    bounds = (row or {}).get("bounds") or []
+    if not row or row["n"] < NEWEST_MIN_ROWS or len(bounds) < 1 / NEWEST_SHARE:
+        return None, 1.0
+    return bounds[round((len(bounds) - 1) * (1 - NEWEST_SHARE))], NEWEST_SHARE
 
 
 def native_tail_index_ready(cursor) -> bool:

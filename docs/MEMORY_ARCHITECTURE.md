@@ -738,9 +738,48 @@ and fills the table in short background batches after start-up, keeping the
 older raw-JSON queries until that finishes. If the table or one of its
 functions goes missing, the triggers skip it rather than fail the transcript
 write, search falls back to the raw-JSON queries, and the next background pass
-rebuilds and refills it. A term matching more than a couple of thousand pieces
-is read newest-first, so a very common word ranks recent sessions rather than
-scanning the whole history.
+rebuilds and refills it.
+
+Chats are ranked by the most query words found together in one passage of up to
+1,000 characters, then by how close together those words are, then by how recent
+the passage is. A paragraph about the question so beats a long tool output that
+happens to contain the same words. In the default project scope, this project's
+chats come first and those with no recorded project next. Everyday words ("the",
+"why") and words without three letters or digits in a row count in a passage's
+score but never choose a chat: a passage counts only when it holds another word.
+
+Reading every piece that holds a common word would take most of a search's time,
+so a search skips older pieces, but only those that provably cannot change the best
+ten chats. It reads the newest 2 % of the table whole, scores the most promising
+chats, and takes the tenth best as the one to beat. From its number of words follows
+how many of the question's words an unread passage needs, whether it lies in one
+piece or across two, and so which words, or pairs or triples of words, have to be
+looked up. Each lookup can raise that bar for the next. Only chats whose text was
+read, that the reader may see and that are in the asked project can set the bar.
+Replies of a chat that runs on another worker are stored in fragments, so they are
+joined in the database before the words are counted; a tool result, a new run or a
+withdrawn attempt ends a reply. A word can choose such a chat only
+when one fragment holds it whole, because the index knows only fragments: a reply in
+which every word of the question is cut in two is not found.
+
+Questions and texts are lowercased alike, one character for one, so two characters stay
+as they were written: "İ" and the Kelvin sign. "İ" finds "İ", and "I" with a combining dot
+finds that; neither finds the other, as with the two spellings of "é".
+
+The proof needs SQL to find every word that Python counts. PostgreSQL lowercases the
+stored text by its locale, and AI Shuffle creates its databases with the C locale, where
+only A to Z change: "RÉSUMÉ" is stored as "rÉsumÉ". So each search asks the database what
+it makes of the letters in the question and accepts any of those forms. In the C locale a
+word without three plain letters or digits in a row (any Greek or Cyrillic word) cannot be
+looked up in the index then: it only counts in the score, unless the question has no other
+kind of word. In a database whose `lower()` can change the length of a text (ICU), nothing
+is skipped.
+
+A search stops after 20 seconds and returns what it has, and the tool's answer then
+starts with a "partial" note: better matches may be missing. A question made only of
+everyday or very short words searches the newest pieces only, and the answer says so.
+Chats of other projects are not read in the default scope, so the answer says that they
+may match, not how many do.
 
 Deferred history indexing, which keeps GIN merging out of hand-off imports, is
 experimental and off by default pending latency acceptance.

@@ -29,11 +29,18 @@ A store that never claimed (a reader, or a script) writes unchecked.
 from __future__ import annotations
 
 import asyncio
+import bisect
+import collections
+import heapq
+import itertools
 import json
 import logging
+import math
+import re
 import time
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, Iterable, Iterator, List, Optional
 
 import psycopg2.errors
 import psycopg2.extensions
@@ -41,8 +48,8 @@ from psycopg2.extras import Json
 
 from app.core import api_user_scope, artifact_access
 from app.db import session_recall
-from app.db.async_database import run_maintenance, run_sync, run_event_write
-from app.db.base import get_db, get_turn_db, get_event_db
+from app.db.async_database import run_maintenance, run_sync, run_event_write, sync_cancelled
+from app.db.base import execute_savepoint, get_db, get_turn_db, get_event_db
 from app.db.session_questions import ATTEMPT_NOTES, discards_attempt
 from app.db.sql_timeouts import transcript_decode_timeouts
 
@@ -81,11 +88,13 @@ from fluid.store.base import (
 from fluid.store.base import (
     RecallMessage,
     SessionSearchHit,
+    SessionSearchHits,
     SessionSlice,
     SessionSummary,
     message_texts,
     recall_message,
     recall_role,
+    same_project,
 )
 
 logger = logging.getLogger(__name__)
@@ -681,28 +690,62 @@ def _accumulate(
     texts: List[str],
     ts: float,
     terms: List[str],
+    finding: Optional[List[str]] = None,
+    stop=None,
 ) -> None:
-    """Score one row's texts into the per-session accumulator (fluid's contract:
-    score = total term hits, best = most terms in one text, last_ts = newest
-    matched row). The texts kept are the ones holding the most terms."""
+    """Score one row's texts into the per-session accumulator."""
     for text in texts:
-        lowered = text.lower()
-        n_hit = sum(1 for t in terms if t in lowered)
-        if not n_hit:
-            continue
-        slot = acc.setdefault(
-            session_id, {"score": 0, "best": 0, "last_ts": 0.0, "texts": []}
-        )
-        slot["score"] += n_hit
-        slot["best"] = max(slot["best"], n_hit)
-        slot["last_ts"] = max(slot["last_ts"], ts)
+        _score_text(acc, session_id, role, text, terms, finding, lambda _start: ts, stop=stop)
+
+
+def _score_text(acc: Dict[str, Dict[str, Any]], session_id: str, role: str, text: str, terms: List[str],
+                finding: Optional[List[str]], when, joins: Iterable[int] = (), stop=None) -> None:
+    """Score one text (fluid's contract: score = total term hits, best = most
+    terms in one passage, spread = how many characters that passage takes,
+    last_ts = newest matched row). The texts kept are the ones with the best
+    passages, the newest first among equals.
+
+    ``when(start)`` gives the time of the passage at that character. ``stop()``
+    may end the look through one huge text early.
+    """
+    lowered = session_recall.searchable(text)
+    n_hit = sum(1 for t in terms if t in lowered)
+    if not n_hit:
+        return
+    slot = acc.get(session_id)
+    kept = slot["texts"] if slot else []  # best first: (terms, -characters, time) of the passage, role, text, time
+    found, spread, start = 0, 0, 0
+    if len(kept) < _SEARCH_TEXTS_PER_SESSION or n_hit >= kept[-1][0][0]:
+        found, spread, start = session_recall.best_passage(lowered, terms, finding, joins, stop)
+        if not found:
+            return
+    elif finding and not any(t in lowered for t in finding):
+        return
+    if slot is None:
+        slot = acc[session_id] = {"score": 0, "last_ts": 0.0, "texts": []}
         kept = slot["texts"]
-        if len(kept) < _SEARCH_TEXTS_PER_SESSION:
-            kept.append((n_hit, role, text, ts))
-        else:
-            weakest = min(range(len(kept)), key=lambda i: kept[i][0])
-            if n_hit > kept[weakest][0]:
-                kept[weakest] = (n_hit, role, text, ts)
+    ts = when(start)
+    slot["score"] += n_hit
+    slot["last_ts"] = max(slot["last_ts"], ts)
+    if found:
+        kept.append(((found, -spread, ts), role, text, ts))
+        kept.sort(key=lambda t: t[0], reverse=True)
+        del kept[_SEARCH_TEXTS_PER_SESSION:]
+
+
+def _accumulate_events(acc: Dict[str, Dict[str, Any]], session_id: str, events: List[Dict[str, Any]],
+                       terms: List[str], finding: List[str], stop=None) -> None:
+    """Score the message these events of a remote chat hold. A word chooses the
+    chat only when one event holds it whole: the index knows no other."""
+    parts: Dict[int, List[tuple]] = {}
+    for message in _fold_events(events, parts):
+        starts, sources = zip(*parts.get(id(message)) or [(0, 0)])
+
+        def when(start: int) -> float:
+            event = events[sources[bisect.bisect_right(starts, start) - 1]]
+            return _event_ts(_as_dict(event["payload"] or {}), event["created_at"])
+
+        _score_text(acc, session_id, message.role, message.text, terms, finding, when, starts[1:], stop)
 
 
 def _titles_for(cur, session_ids: List[str]) -> Dict[str, str]:
@@ -770,6 +813,10 @@ _EVENT_VIEW_TYPES = _EVENT_TEXT_TYPES + ("tool.use", "tool.result")
 # note that takes back what the model was writing.
 _EVENT_BREAK_SQL = ("(event_type = 'turn.started' OR (event_type = 'system.note' "
                     f"AND payload->>'subtype' IN {ATTEMPT_NOTES}))")
+# The rows ``_fold_events`` needs for a chat's words, and their payload: a tool call
+# or result only parts the text around it, and holds most of a chat's bytes.
+_EVENT_WORDS_SQL = f"(event_type IN {_EVENT_VIEW_TYPES} OR {_EVENT_BREAK_SQL})"
+_EVENT_WORDS_PAYLOAD = "CASE WHEN event_type IN ('tool.use', 'tool.result') THEN NULL ELSE payload END AS payload"
 _WORKER_ID_CHARS = 12
 
 
@@ -812,13 +859,17 @@ def _event_ts(payload: Dict[str, Any], created_at: Any) -> float:
     return _entry_ts(stamp) if stamp else _entry_ts(created_at)
 
 
-def _fold_events(rows: List[Dict[str, Any]]) -> List[RecallMessage]:
+def _fold_events(rows: List[Dict[str, Any]],
+                 parts_of: Optional[Dict[int, List[tuple]]] = None) -> List[RecallMessage]:
     """A session's ``session_events`` (oldest first) as RecallMessages.
 
     The same shape the store arms give: a user message; an assistant message
     whose text is its streamed deltas (or final text) joined, with one line
     per tool call; then a "user" message holding the tool results, as fluid
     records them. Thinking and everything that is not a message is skipped.
+
+    ``parts_of`` receives, by ``id`` of each message with text, where the text of
+    each row starts in it: (character, index in ``rows``).
     """
     from app.core.harness_reminders import strip_harness_reminders
     from app.db.session_events import _parse_payload
@@ -828,7 +879,7 @@ def _fold_events(rows: List[Dict[str, Any]]) -> List[RecallMessage]:
     pieces: Dict[int, List[str]] = {}
     open_msg: Optional[RecallMessage] = None
     last_delta = False
-    for row in rows:
+    for index, row in enumerate(rows):
         etype = row["event_type"]
         payload = _parse_payload(row.get("payload"))
         ts = _event_ts(payload, row.get("created_at"))
@@ -837,6 +888,8 @@ def _fold_events(rows: List[Dict[str, Any]]) -> List[RecallMessage]:
                 continue
             text = strip_harness_reminders(str(payload.get("content") or ""))
             out.append(RecallMessage(role="user", text=text, ts=ts))
+            if parts_of is not None:
+                parts_of[id(out[-1])] = [(0, index)]
             open_msg, last_delta = None, False
         elif etype == "turn.started" or discards_attempt(etype, payload):
             # What a cut-short attempt wrote stays findable, as the chat still shows
@@ -856,6 +909,8 @@ def _fold_events(rows: List[Dict[str, Any]]) -> List[RecallMessage]:
             parts = pieces.setdefault(id(open_msg), [])
             if parts and not (delta and last_delta):
                 parts.append("\n")
+            if parts_of is not None:
+                parts_of.setdefault(id(open_msg), []).append((len(parts), index))
             parts.append(piece)
             last_delta = delta
         elif etype == "tool.use":
@@ -880,7 +935,11 @@ def _fold_events(rows: List[Dict[str, Any]]) -> List[RecallMessage]:
             last_delta = False
     for message in out:
         if id(message) in pieces:
-            message.text = "".join(pieces[id(message)])
+            parts = pieces[id(message)]
+            message.text = "".join(parts)
+            if parts_of is not None:
+                starts = [0, *itertools.accumulate(map(len, parts))]
+                parts_of[id(message)] = [(starts[at], index) for at, index in parts_of[id(message)]]
     return out
 
 
@@ -1037,37 +1096,156 @@ def _top_rows(cur, table: str, column: str, ts: str, where: str, where_params: L
 
 # ─── Indexed recall over ``session_recall_text`` ─────────────────────────────
 #
-# Once app.db.session_recall reports its projection backfilled, every arm
-# prefilters there instead: the lowercased text the Python scorer reads, in
-# small inline pieces, so a trigram recheck no longer detoasts whole JSON
-# messages. Patterns are escaped, making the prefilter an exact substring test
-# of that text (a term longer than the pieces' overlap by its prefix). Each term
-# (and, for several terms, their conjunction within one piece) contributes its
-# newest ``_SEARCH_TERM_ROWS`` matching pieces per arm: a term rarer than that
-# is scored exactly as before, while a common one (``the``) stops after its
-# newest matches instead of reading the whole history. A row's hit count is
-# the number of terms found in any of its candidate pieces.
-_SEARCH_TERM_ROWS = 2000
-# Sessions per arm whose rows are fetched and scored in Python. SQL ranks the
-# arm's candidate sessions with the scorer's own keys (most terms in one row,
-# total hits over the scored rows, newest match), so only sessions that can
-# reach the final ``_SEARCH_SESSION_CAP`` pay for their transcript JSON. A
-# scoped reader (API key, paired device) may drop sessions afterwards and keeps
-# the full prefilter window.
-_SEARCH_FETCH_SESSIONS = 2 * _SEARCH_SESSION_CAP
+# Once app.db.session_recall reports its projection backfilled, every source is
+# searched there instead: the lowercased text the Python scorer reads, in small
+# inline pieces, so a trigram recheck no longer detoasts whole JSON messages.
+# Patterns are escaped, making the prefilter an exact substring test of that text
+# (a term longer than the pieces' overlap by its prefix, and one with accented,
+# Greek or Cyrillic letters in every way this database may have stored them).
+#
+# What a search returns first is PROVEN, not guessed. Chats rank by ``_rank_key``:
+# this project before the others, the most words in one passage, the fewest
+# characters that passage takes, the newest. A passage counts only when it holds a
+# word that chooses chats (``_finding_terms``). The search then
+#
+# 1. reads the newest slice of the table whole, which gives good chats to beat and
+#    shows how common each word is;
+# 2. looks up older pieces, but only those whose chat could still beat the
+#    ``_SEARCH_PROVEN``-th best chat (``_word_groups`` says which those are);
+# 3. reads and scores messages, most promising first, until no message left could
+#    beat that chat either.
+#
+# The chat to beat is always a real one: its text was read and scored, this reader
+# may see it, and it is in the project asked for. When the time runs out before
+# the proof is complete, the answer is marked partial.
+
+# The best chats that are certain; more when more are asked for. The rest of the
+# ``_SEARCH_SESSION_CAP`` returned are the best that turned up on the way.
+_SEARCH_PROVEN = 10
+# Rows looked up in one statement. The next ones may turn out not to be needed.
+_SEARCH_LOOKUP_ROWS = 20_000
+# What an index lookup costs besides the rows it returns, in rows.
+_SEARCH_SCAN_ROWS = 1_500
+# Messages read and scored between two looks at the clock and the chat to beat.
+_SEARCH_SCORE_ROWS = 100
+# Remote chats whose messages are put together in one statement.
+_SEARCH_JOIN_CHATS = 200
+# Time for a whole indexed search. The first part finds pieces; what is left
+# scores them, so a search that runs out of time still has an answer.
+_SEARCH_SECONDS = 20.0
+_SEARCH_FIND_SECONDS = 14.0
+
+# Words found in most messages. Like one and two letter words, which no trigram
+# index can look up, they count in a chat's score but choose no chat: reading every
+# row that holds "the" was most of a search's time and told chats apart by nothing.
+_COMMON_WORDS = frozenset("""
+a about after again all also am an and any are as at back be because been before being but by
+came can come could did do does doing done down each even every few first for from get go good
+got had has have having he her here him his how i if in into is it its just know last let like
+made make many may me more most much must my new no not now of off on one only or other our out
+over own please same say see she should show so some such take tell than that the their them
+then there these they thing this those through to too two under until up us use used very want
+was way we well went were what when where which while who why will with without work would yes
+yet you your
+""".split())
+# A pasted paragraph is looked up by its longest words; every word still scores.
+_SEARCH_FIND_TERMS = 12
+# Words that only score and are tested in SQL; any beyond count as always there.
+_SEARCH_SCORING_TERMS = 12
 
 
-def _like_pattern(term: str) -> str:
-    # A longer term is matched by its prefix, which always lies within one piece.
-    prefix = term.lower()[: session_recall.CHUNK_OVERLAP + 1]
-    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
+def _finding_terms(terms: List[str], indexed=lambda _term: True) -> List[str]:
+    """The words that choose chats; none when all are common or short. Words the
+    index cannot look up do so only when there is no other."""
+    words = {t for t in terms
+             if t.strip("?!.,;:'\"()") not in _COMMON_WORDS and re.search(r"[^\W_]{3}", t)}
+    return sorted(set(filter(indexed, words)) or words, key=lambda t: (-len(t), t))[:_SEARCH_FIND_TERMS]
+
+
+class _SearchWords:
+    """A search's words, and the best a passage could be that holds some of them.
+
+    ``finding`` choose the chats. In a piece's ``hits`` they have the lowest bits,
+    then come the words that only score; ``untested`` words have no bit.
+    """
+
+    def __init__(self, terms: List[str], forms: Optional[Dict[str, List[str]]] = None, same_length: bool = True):
+        self.terms = [t for t in dict.fromkeys(terms) if t]
+        tests = {t: session_recall.term_test(t, forms or {}, same_length) for t in self.terms}
+        self.finding = _finding_terms(self.terms, lambda t: tests[t][2])
+        # Only common or short words: nothing to look up, so they all choose, but
+        # among the newest pieces only.
+        self.newest_only = not self.finding
+        self.finding = self.finding or self.terms[:_SEARCH_FIND_TERMS]
+        self.scoring = [t for t in self.terms if t not in self.finding]
+        tested = self.finding + self.scoring[:_SEARCH_SCORING_TERMS]
+        self.untested = len(self.terms) - len(tested)
+        self.tests = [tests[t][0] for t in tested]
+        self.patterns = [tests[t][1] for t in tested]
+        self.lengths = sorted(map(len, self.terms))
+
+    def shortest(self, words: int) -> int:
+        """No passage with this many words takes fewer characters: one of them is
+        at least as long as the ``words``-th shortest, even when words overlap."""
+        return self.lengths[min(words, len(self.lengths)) - 1]
+
+    def promise(self, hits: int, before: int = 0, after: int = 0) -> tuple:
+        """The best (-words, characters) of any passage that touches a piece with
+        these ``hits`` and maybe the piece before or after it.
+
+        No passage is longer than a piece, so it never touches three. One that no
+        piece holds whole is longer than the pieces' overlap.
+        """
+        alone = min(len(self.terms), hits.bit_count() + self.untested)
+        split = min(len(self.terms), max((hits | before).bit_count(), (hits | after).bit_count()) + self.untested)
+        return min((-alone, self.shortest(alone)),
+                   (-split, max(self.shortest(split), session_recall.CHUNK_OVERLAP + 1)))
+
+    def needed(self, bucket: int, bar: Optional[tuple], since: Optional[float]) -> tuple:
+        """How many finding words an unread passage needs for its chat to beat
+        ``bar`` (a ``_rank_key``): when one piece holds it whole, and when it
+        spans two. Unread pieces are older than ``since``, when that is given."""
+        if bar is None or bucket < bar[0]:
+            return 1, 1
+        if bucket > bar[0]:
+            return len(self.finding) + 1, len(self.finding) + 1
+        words, chars, newest = -bar[1], bar[2], -bar[3]
+
+        def need(least: int) -> int:
+            tie = least < chars or (least == chars and (since is None or newest <= since))
+            # The words that only score may all be there.
+            return max(1, words + (not tie) - len(self.scoring))
+
+        return need(self.shortest(words)), need(max(self.shortest(words), session_recall.CHUNK_OVERLAP + 1))
+
+
+def _word_groups(left: List[int], whole: int, split: int, rows) -> List[tuple]:
+    """The cheapest word groups that find every passage which holds ``whole`` of
+    the ``left`` words in one piece, or ``split`` of them across two pieces.
+
+    ``rows(group)`` says how many pieces hold all words of a group. Take the ``t``
+    most common words out and look up every group of ``n`` others. A piece that no
+    group finds then holds at most ``t + n - 1`` words, and two such pieces at most
+    ``t + 2 * (n - 1)`` together, so ``t`` may be as large as keeps the first below
+    ``whole`` and the second below ``split``.
+    """
+    rarest = sorted(left, key=lambda i: (rows((i,)), i))
+    best: Optional[tuple] = None
+    for n in (1, 2, 3):
+        t = min(whole - n, split - 1 - 2 * (n - 1))
+        if t < 0:
+            break
+        groups = list(itertools.combinations(sorted(rarest[:max(0, len(left) - t)]), n))
+        cost = sum(rows(g) + _SEARCH_SCAN_ROWS * n for g in groups)
+        if best is None or cost < best[0]:
+            best = cost, groups
+    return best[1] if best else []
 
 
 # A row too long for its write to index has a marker instead of pieces until
 # the background cuts it up, normally within a minute. Meanwhile its text is
 # read and matched in full from the source table, as legacy recall did:
-# newest markers first, up to this many characters per arm and search.
+# newest markers first, up to this many characters per source and search.
 _MARKER_CHARS = 4_000_000
 _MARKER_TEXT = {
     session_recall.NATIVE: ("(SELECT recall_node_text(d.message) FROM fluid_session_nodes d "
@@ -1078,133 +1256,431 @@ _MARKER_TEXT = {
 }
 
 
-def _recall_matches(source: str, where: str, where_params: List[Any],
-                    patterns: List[str], table: str = "session_recall_text") -> tuple:
-    """SQL (and params) for an arm's candidate rows: session_id, row_key, t, h."""
-    groups = [[p] for p in patterns]
-    if len(patterns) > 1:
-        groups.append(list(patterns))
-    arms: List[str] = []
-    params: List[Any] = list(patterns) if len(patterns) > 1 else []
-    for group in groups:
-        cond = " AND ".join(["body LIKE %s"] * len(group))
-        arms.append(
-            f"(SELECT session_id, row_key, part, ts, body FROM {table} "
-            f"WHERE source = %s AND part >= 0 AND {where} AND {cond} "
-            f"ORDER BY ts DESC LIMIT {_SEARCH_TERM_ROWS})"
-        )
-        params += [source, *where_params, *group]
-    any_term = " OR ".join(["x.body LIKE %s"] * len(patterns))
-    arms.append(
-        "(SELECT o.session_id, o.row_key, o.part, o.ts, x.body FROM ("
-        "SELECT * FROM (SELECT session_id, row_key, part, ts, raw, "
+def _hits_sql_bits(body: str, words: _SearchWords) -> str:
+    return " + ".join(f"(CASE WHEN {test.format(body)} THEN {1 << i} ELSE 0 END)" for i, test in enumerate(words.tests))
+
+
+def _recall_matches(source: str, where: str, where_params: List[Any], words: _SearchWords,
+                    table: str = "session_recall_text", *, since: Optional[float] = None,
+                    groups: Optional[List[tuple]] = None) -> tuple:
+    """SQL (and params) for a source's pieces holding any finding word: session_id,
+    row_key, ts, their ``hits`` and those of the pieces before and after.
+
+    With ``groups`` it finds, through the trigram index, the pieces that hold all
+    words (by position) of some group; without, it reads everything ``since`` a time.
+    """
+    hits = _hits_sql_bits("body", words)
+    finding = (1 << len(words.finding)) - 1
+    narrow, params = "", [*words.patterns, source, *where_params]
+    if groups:
+        narrow = " AND (" + " OR ".join(
+            "(" + " AND ".join(words.tests[i].format("body") for i in group) + ")" for group in groups) + ")"
+        params += [words.patterns[i] for group in groups for i in group]
+    elif since is not None:
+        narrow = " AND ts >= %s"
+        params.append(since)
+
+    found = (f"SELECT session_id, row_key, part, ts, length(body) AS chars, {hits} AS hits FROM {table} "
+             f"WHERE source = %s AND part >= 0{' AND ' + where if where else ''}{narrow}")
+    if not groups:
+        # OFFSET 0 keeps the words from being tested a second time in the filter. A
+        # lookup needs no filter: its groups hold finding words only.
+        found = f"SELECT * FROM ({found} OFFSET 0) f WHERE hits & {finding} <> 0"
+    if len(words.patterns) == 1 or source == session_recall.EVENT:
+        # Nothing to gain from the pieces next to it; events are joined by chat instead.
+        return f"SELECT session_id, row_key, ts, hits, 0, 0 FROM ({found}) p", params
+
+    def neighbour(name: str, part: str) -> str:
+        return (f" LEFT JOIN LATERAL (SELECT {_hits_sql_bits('n.body', words)} AS hits FROM {session_recall.TABLE} n WHERE n.source = %s "
+                f"AND n.session_id = p.session_id AND n.row_key = p.row_key AND n.part = {part}) {name} ON TRUE")
+
+    # A part that is NULL ends the lookup before the index is read.
+    sql = (f"SELECT p.session_id, p.row_key, p.ts, p.hits, COALESCE(a.hits, 0), COALESCE(b.hits, 0) FROM ({found}) p"
+           + neighbour("a", "NULLIF(p.part, 0) - 1")
+           + neighbour("b", f"CASE WHEN p.chars = {session_recall.CHUNK_CHARS} THEN p.part + 1 END"))
+    return sql, [*params, *words.patterns, source, *words.patterns, source]
+
+
+def _waiting_matches(source: str, where: str, where_params: List[Any], words: _SearchWords, table: str) -> tuple:
+    """As ``_recall_matches``, for the rows still waiting to be cut into pieces.
+    A row past the character budget comes back with NULL ``hits``: not read."""
+    return (
+        f"SELECT o.session_id, o.row_key, o.ts, CASE WHEN o.before < {_MARKER_CHARS} THEN "
+        f"(SELECT {_hits_sql_bits('x.body', words)} FROM (SELECT {_MARKER_TEXT[source]} AS body OFFSET 0) x) END, 0, 0 "
+        "FROM (SELECT session_id, row_key, ts, raw, "
         "SUM(chars) OVER (ORDER BY ts DESC, session_id, row_key) - chars AS before "
-        f"FROM {table} WHERE source = %s AND part = {session_recall.PENDING} AND {where}) m "
-        f"WHERE before < {_MARKER_CHARS}) o "
-        f"CROSS JOIN LATERAL (SELECT {_MARKER_TEXT[source]} AS body) x WHERE {any_term})"
+        f"FROM {table} WHERE source = %s AND part = {session_recall.PENDING}{' AND ' + where if where else ''}) o",
+        [*words.patterns, source, *where_params],
     )
-    params += [source, *where_params, *patterns]
-    hits = "1" if len(patterns) == 1 else " + ".join(
-        ["MAX(CASE WHEN body LIKE %s THEN 1 ELSE 0 END)"] * len(patterns))
-    sql = (
-        f"SELECT session_id, row_key, MAX(ts) AS t, {hits} AS h FROM ("
-        "SELECT DISTINCT ON (session_id, row_key, part) session_id, row_key, ts, body "
-        f"FROM ({' UNION ALL '.join(arms)}) u) c GROUP BY session_id, row_key"
-    )
-    return sql, params
 
 
-def _indexed_top_rows(cur, source: str, table: str, key: str, where: str,
-                      where_params: List[Any], select: str,
-                      patterns: List[str], fetch_sessions: int,
-                      me: Optional[str] = None) -> List[Dict[str, Any]]:
-    """``_top_rows`` over the projection: same session cap, row cap and
-    deterministic tie-breaks, then the JSON of just the capped rows."""
-    from app.db.history_indexing import search_table
-    ctes, cte_params, where = _local_search_filter(where, me)
-    matches, params = _recall_matches(source, where, where_params, patterns,
-                                     search_table(cur, "session_recall_text"))
-    # The row's own key order breaks exact ties, as the legacy query did.
-    order_key = "m.row_key::bigint" if key == "id" else "m.row_key"
-    join_key = "d.id = r.row_key::bigint" if key == "id" else f"d.{key} = r.row_key"
-    selected = ", ".join(f"d.{name.strip()}" for name in select.split(","))
-    cur.execute(
-        f"WITH {ctes}m AS ({matches}), "
-        "s AS (SELECT session_id, MAX(h) AS best, MAX(t) AS last FROM m "
-        f"GROUP BY session_id ORDER BY best DESC, last DESC, session_id LIMIT {_SEARCH_PREFILTER_SESSIONS}), "
-        "r AS (SELECT m.*, ROW_NUMBER() OVER (PARTITION BY m.session_id "
-        f"ORDER BY m.h DESC, m.t DESC, {order_key}) AS rn FROM m JOIN s ON s.session_id = m.session_id), "
-        f"k AS (SELECT session_id FROM r WHERE rn <= {_SEARCH_ROWS_PER_SESSION} GROUP BY session_id "
-        f"ORDER BY MAX(h) DESC, SUM(h) DESC, MAX(t) DESC, session_id LIMIT {int(fetch_sessions)}) "
-        f"SELECT {selected} FROM r JOIN k ON k.session_id = r.session_id "
-        f"JOIN {table} d ON d.session_id = r.session_id AND {join_key} "
-        f"WHERE rn <= {_SEARCH_ROWS_PER_SESSION} "
-        f"ORDER BY r.session_id, r.h DESC, r.t DESC, {order_key.replace('m.', 'r.')}",
-        cte_params + params,
-    )
-    return [dict(r) for r in cur.fetchall()]
+class _SearchClock:
+    """Runs a search's statements inside one overall time limit.
 
+    Each statement has its own short transaction: no connection is held while
+    Python scores, and one cut off by the limit loses nothing read before it.
+    """
 
-def _fold_payload(event_type: str, raw: Optional[str], stamp: Optional[str]) -> Dict[str, Any]:
-    """The payload fields ``_fold_events`` reads, rebuilt from the projection."""
-    payload: Dict[str, Any] = {"text" if event_type == "assistant.text_delta" else "content": raw}
-    if stamp:
+    def __init__(self, seconds: float):
+        self.deadline = time.monotonic() + seconds
+        self.partial = False
+
+    def over(self) -> bool:
+        """Whether to stop now, which leaves the search partial."""
+        if time.monotonic() >= self.deadline or sync_cancelled():
+            self.partial = True
+            return True
+        return False
+
+    def fetch(self, sql: str, params: List[Any], **settings: str) -> Optional[List[tuple]]:
+        """The rows, or None when time ran out."""
+        left = self.deadline - time.monotonic()
+        if self.over() or left < 0.05:
+            self.partial = True
+            return None
+        # JIT compiles hundreds of functions for these index-driven statements, for no
+        # gain. The memory keeps sorts off disk without lowering an operator's setting.
+        # Rows not in memory are read many at a time where the platform can (0 on Windows).
+        # Parallel workers share a lookup's rows through /dev/shm, which Docker limits to
+        # 64 MB: a broad search then failed with "No space left on device".
+        settings = {"statement_timeout": f"{int(left * 1000)}ms", "jit": "off",
+                    "max_parallel_workers_per_gather": "0", **settings}
         try:
-            payload["timestamp"] = float(stamp)  # ->> renders a JSON number as text
-        except ValueError:
-            payload["timestamp"] = stamp
-    return payload
+            with get_db() as conn:
+                # Plain tuples: a broad search reads tens of thousands of small rows.
+                cur = conn.cursor(cursor_factory=psycopg2.extensions.cursor)
+                cur.execute(
+                    "SELECT set_config(k, v, true) FROM unnest(%s::text[], %s::text[]) s(k, v) UNION ALL "
+                    "SELECT set_config('work_mem', '16MB', true) "
+                    "WHERE pg_size_bytes(current_setting('work_mem')) < 16777216 UNION ALL "
+                    "SELECT set_config('effective_io_concurrency', '200', true) "
+                    "WHERE current_setting('effective_io_concurrency')::int BETWEEN 1 AND 199",
+                    (list(settings), list(settings.values())))
+                cur.execute(sql, params)
+                rows = cur.fetchall()
+                # COMMIT is a statement too. Cut off, it would leave the pool a
+                # connection that psycopg2 takes for clean and PostgreSQL has aborted.
+                cur.execute("SET LOCAL statement_timeout = DEFAULT")
+                return rows
+        except psycopg2.errors.QueryCanceled as exc:
+            if "statement timeout" not in str(exc):
+                raise
+            self.partial = True
+            return None
 
 
-def _indexed_event_candidates(conn, cur, me: str, excluded: List[str],
-                              patterns: List[str], scope: Optional[List[str]]) -> tuple:
-    """(best candidate rows, their text events oldest first) for sessions
-    another worker runs, both read from the projection."""
-    cur.execute(f"SELECT id, owner_device_id FROM sessions WHERE {_remote_sql()}", (me,))
-    allowed = set(scope) if scope is not None else None
-    owners = {r["id"]: r["owner_device_id"] for r in cur.fetchall()
-              if r["id"] not in excluded and (allowed is None or r["id"] in allowed)}
-    if not owners:
-        return [], []
-    from app.db.history_indexing import search_table
-    matches, params = _recall_matches(session_recall.EVENT, "session_id = ANY(%s)",
-                                     [sorted(owners)], patterns,
-                                     search_table(cur, "session_recall_text"))
-    cur.execute(
-        f"WITH m AS ({matches}) SELECT session_id, MAX(h) AS best, MAX(t) AS last FROM m "
-        "GROUP BY session_id ORDER BY best DESC, last DESC, session_id "
-        f"LIMIT {_SEARCH_PREFILTER_SESSIONS}",
-        params,
+class _OutOfTime(Exception):
+    """Time ran out inside a text whose result would only have been an extra."""
+
+
+# Where a chat stands in the project asked for, best first; all alike without one.
+_HERE, _UNKNOWN_PROJECT, _ELSEWHERE = 0, 1, 2
+
+
+def _rank_key(bucket: int, slot: Dict[str, Any], session_id: str) -> tuple:
+    """Sorts chats best first. The total of all matches is not part of it: it
+    would take reading every message with one of the words."""
+    (words, chars, ts), *_ = slot["texts"][0]
+    return bucket, -words, -chars, -ts, session_id
+
+
+class _FoundChats:
+    """The chats scored so far, and which one a new chat has to beat: none, so that
+    every match is read, where a piece does not have the length of its text."""
+
+    def __init__(self, acc: Dict[str, Dict[str, Any]], wanted: int, bucket, readable):
+        self.acc, self.wanted, self.bucket, self.readable = acc, wanted, bucket, readable
+        self.same_length = True
+        self.may: Dict[str, bool] = {}
+
+    def best(self, count: int) -> List[tuple]:
+        """The keys of the best chats this reader may see."""
+        keys = sorted(_rank_key(self.bucket(sid), slot, sid) for sid, slot in self.acc.items())
+        kept: List[tuple] = []
+        for at in range(0, len(keys), count):
+            some = keys[at:at + count]
+            asked = [k[-1] for k in some if k[-1] not in self.may]
+            if asked:
+                may = self.readable(asked)
+                self.may.update((sid, sid in may) for sid in asked)
+            kept += [k for k in some if self.may[k[-1]]]
+            if len(kept) >= count:
+                break
+        return kept[:count]
+
+    def bar(self) -> Optional[tuple]:
+        best = self.best(self.wanted) if self.same_length else []
+        return best[-1] if len(best) == self.wanted else None
+
+
+class _SearchArm:
+    """The part of one source whose chats share a bucket."""
+
+    def __init__(self, source: str, bucket: int, where: str, params: List[Any]):
+        self.source, self.bucket, self.where, self.params = source, bucket, where, params
+        # What the newest slice, ``share`` of all rows, held: finding words -> pieces.
+        self.newest: collections.Counter = collections.Counter()
+        self.share = 1.0
+        self.done: set = set()  # word groups looked up
+        self.tried = False  # groups that prove nothing yet, to raise the bar first
+
+    def rows(self, group: tuple) -> float:
+        return sum(n for hits, n in self.newest.items() if all(hits >> i & 1 for i in group)) / self.share
+
+    def next_lookup(self, finding: int, whole: int, split: int) -> List[tuple]:
+        """The next word groups to look up, rarest first; none when no unread
+        piece can matter any more."""
+        left = [i for i in range(finding) if (i,) not in self.done]
+        if self.source == session_recall.EVENT:
+            # A fragment with one whole word says nothing about the others, so every
+            # word is needed, and none of them can raise the bar for the next.
+            return [(i,) for i in left] if whole <= finding else []
+        groups = [g for g in _word_groups(left, whole, split, self.rows) if g not in self.done]
+        if not self.tried:
+            self.tried = True
+            if sum(map(self.rows, groups)) > _SEARCH_LOOKUP_ROWS:
+                # Before many rows are read, the chats that hold two words are worth
+                # finding: few rows, and they can make most others pointless.
+                groups = [g for g in itertools.combinations(left, 2) if g not in groups] or groups
+        batch: List[tuple] = []
+        total = 0.0
+        for group in sorted(groups, key=lambda g: (self.rows(g), g)):
+            total += self.rows(group) + _SEARCH_SCAN_ROWS * len(group)
+            if batch and total > _SEARCH_LOOKUP_ROWS:
+                break
+            batch.append(group)
+        return batch
+
+
+# The text events of remote chat ``c.sid`` and the number of the message that
+# ``_fold_events`` puts each one in.
+_FOLD_SQL = (
+    "SELECT seq, event_type = 'message.user' AS asked, CASE WHEN event_type NOT IN "
+    f"{_EVENT_TEXT_TYPES} OR payload->'not_sent' = 'true'::jsonb THEN NULL "
+    "ELSE recall_event_raw(event_type, payload) END AS body, "
+    "COUNT(*) FILTER (WHERE (event_type = 'message.user' AND payload->'not_sent' IS DISTINCT FROM 'true'::jsonb) "
+    "OR event_type IN ('turn.started', 'tool.result') OR (event_type = 'system.note' AND (payload->>'subtype' = 'attempt_discarded' "
+    "OR payload #>> '{data,cause}' = 'connection_dropped'))) OVER (ORDER BY seq) AS message "
+    f"FROM session_events WHERE session_id = c.sid AND {_EVENT_WORDS_SQL}"
+)
+
+
+def _remote_messages(sessions: List[str], words: _SearchWords) -> tuple:
+    """SQL (and params) for the messages of remote chats that hold a finding word:
+    session_id, first and last event, and their ``hits``.
+
+    A streamed reply is stored in fragments that may cut any word in two, so what
+    one fragment holds says little about its message. The words are tested on the
+    joined text, which PostgreSQL makes much faster than Python.
+    """
+    finding = (1 << len(words.finding)) - 1
+    return (
+        # Chat by chat, each in its index order, rather than one sort of them all.
+        f"SELECT c.sid, m.first, m.last, m.hits FROM unnest(%s::text[]) c(sid) CROSS JOIN LATERAL ("
+        f"SELECT first, last, {_hits_sql_bits('body', words)} AS hits FROM ("
+        "SELECT MIN(seq) AS first, MAX(seq) AS last, lower(string_agg(body, '' ORDER BY seq)) AS body "
+        f"FROM ({_FOLD_SQL}) e WHERE body <> '' GROUP BY message, asked OFFSET 0) g OFFSET 0) m "
+        f"WHERE m.hits & {finding} <> 0",
+        [sessions, *words.patterns],
     )
-    found = [dict(r, owner=owners.get(r["session_id"])) for r in cur.fetchall()]
-    if not found:
-        return [], []
-    ids = [r["session_id"] for r in found]
-    # Each text event's first row (piece 0 or its overflow marker) carries
-    # what the fold reads, so a whole session folds without touching
-    # session_events or decoding JSON. Plain tuples: these are the bulk of a
-    # broad search's rows. Only a user message asks session_events anything:
-    # the projection has no "Not sent" mark, and that is no one's history. Where
-    # a run starts comes from the small lifecycle index, so a reply cut short by a
-    # crash is not joined to the retry's; notes have no index and are left out.
-    tuples = conn.cursor(cursor_factory=psycopg2.extensions.cursor)
-    tuples.execute(
-        "SELECT session_id, event_type, raw, stamp, ts FROM ("
-        "SELECT r.session_id, r.seq, r.event_type, r.raw, r.stamp, r.ts FROM session_recall_text r "
-        f"WHERE r.source = %s AND r.part <= 0 AND r.session_id IN ({_in(ids)}) "
-        "AND NOT (r.event_type = 'message.user' AND EXISTS ("
-        "SELECT 1 FROM session_events e WHERE e.session_id = r.session_id AND e.seq = r.seq "
-        "AND e.payload->>'not_sent' = 'true')) "
-        "UNION ALL SELECT s.session_id, s.seq, s.event_type, NULL, NULL, NULL FROM session_events s "
-        f"WHERE s.event_type = 'turn.started' AND s.session_id IN ({_in(ids)})) f "
-        "ORDER BY session_id, seq",
-        [session_recall.EVENT, *ids, *ids],
-    )
-    events = [
-        {"session_id": sid, "event_type": etype, "payload": _fold_payload(etype, raw, stamp), "created_at": ts}
-        for sid, etype, raw, stamp, ts in tuples.fetchall()
-    ]
-    return found, events
+
+
+class _IndexedSearch:
+    """One search over the projection, scored into ``found``."""
+
+    def __init__(self, words: _SearchWords, table: str, since: Optional[float], share: float, found: _FoundChats,
+                 remote_chats: Iterable[str]):
+        self.words, self.table, self.since, self.share, self.found = words, table, since, share, found
+        self.remote_chats = set(remote_chats)
+        self.clock = _SearchClock(_SEARCH_FIND_SECONDS)
+        self.end = self.clock.deadline + _SEARCH_SECONDS - _SEARCH_FIND_SECONDS
+        # Messages not scored yet, best promise first: (what its chat's key could be,
+        # source, session_id, row_key or for a remote message its first and last event).
+        self.waiting: List[tuple] = []
+        # Remote chats with a finding word whose messages are not known yet, and the
+        # most words one stored fragment of the chat holds.
+        self.remote: Dict[str, int] = {}
+        self.joined: set = set()  # remote chats whose messages are known
+        self.scored: set = set()
+        self.elsewhere: set = set()  # chats of other projects that may match; not read
+
+    def _keep(self, source: str, rows: Iterable[tuple]) -> None:
+        for sid, key, ts, hits, before, after in rows:
+            bucket = self.found.bucket(sid)
+            if bucket == _ELSEWHERE:
+                if hits is not None:
+                    self.elsewhere.add(sid)
+                continue
+            if hits is None:  # waiting to be indexed, and too much text to read now
+                self.clock.partial = True
+                continue
+            if source == session_recall.EVENT:
+                if sid not in self.joined:
+                    self.remote[sid] = max(self.remote.get(sid, 0), hits.bit_count())
+                continue
+            heapq.heappush(self.waiting, ((bucket, *self.words.promise(hits, before, after), -ts), source, sid, key))
+
+    def read_newest(self, source: str, arms: List[_SearchArm], where: str, params: List[Any]) -> None:
+        sql, args = _recall_matches(source, where, params, self.words, self.table, since=self.since)
+        finding = (1 << len(self.words.finding)) - 1
+        rows = self.clock.fetch(sql, args, enable_seqscan="off", enable_indexscan="off") or []
+        by_bucket = {arm.bucket: arm for arm in arms}
+        for sid, _key, _ts, hits, _before, _after in rows:
+            arm = by_bucket.get(self.found.bucket(sid))
+            if arm:
+                arm.newest[hits & finding] += 1
+        for arm in arms:
+            arm.share = self.share
+        self._keep(source, rows)
+        sql, args = _waiting_matches(source, where, params, self.words, self.table)
+        self._keep(source, [r for r in self.clock.fetch(sql, args) or [] if r[3] is None or r[3] & finding])
+
+    def look_up(self, arm: _SearchArm) -> bool:
+        """Read the arm's next older pieces; False when there are none to read."""
+        whole, split = self.words.needed(arm.bucket, self.found.bar(),
+                                         None if arm.source == session_recall.EVENT else self.since)
+        groups = arm.next_lookup(len(self.words.finding), whole, split)
+        if not groups:
+            return False
+        if arm.source == session_recall.EVENT and sum(map(arm.rows, groups)) > _SEARCH_LOOKUP_ROWS:
+            # Finding the fragments would take longer than joining every remote chat.
+            arm.done.update(groups)
+            for sid in self.remote_chats - self.joined:
+                self.remote.setdefault(sid, 0)
+            return True
+        sql, args = _recall_matches(arm.source, arm.where, arm.params, self.words, self.table, groups=groups)
+        # Only the trigram index can be meant: a word without statistics is taken for a rare one.
+        rows = self.clock.fetch(sql, args, enable_seqscan="off")
+        if rows is None:
+            return False
+        arm.done.update(groups)
+        self._keep(arm.source, rows)
+        return True
+
+    def _join_remote(self) -> bool:
+        """Find the messages of the next remote chats; False when time ran out."""
+        chats = sorted(self.remote, key=lambda sid: (-self.remote[sid], sid))[:_SEARCH_JOIN_CHATS]
+        rows = self.clock.fetch(*_remote_messages(chats, self.words))
+        if rows is None:
+            return False
+        for sid in chats:
+            del self.remote[sid]
+        self.joined.update(chats)
+        for sid, first, last, hits in rows:
+            count = min(len(self.words.terms), hits.bit_count() + self.words.untested)
+            # Its passage may carry the time of any of its events.
+            promise = self.found.bucket(sid), -count, self.words.shortest(count), -math.inf
+            heapq.heappush(self.waiting, (promise, session_recall.EVENT, sid, (first, last)))
+        return True
+
+    def score(self, rounds: Optional[int] = None) -> None:
+        """Read and score the most promising messages until none left can beat the
+        chat to beat, or for so many rounds."""
+        most = len(self.words.terms)
+        while rounds != 0:
+            bar = self.found.bar()
+            # Until its messages are known, a remote chat may hold every word.
+            remote = self.remote and (bar is None or (
+                self.found.bucket(next(iter(self.remote))), -most, self.words.shortest(most), -math.inf) <= bar[:4])
+            if not remote and not (self.waiting and (bar is None or self.waiting[0][0] <= bar[:4])):
+                return
+            if self.clock.over() or (remote and not self._join_remote()):
+                return
+            batch: List[tuple] = []
+            while self.waiting and len(batch) < _SEARCH_SCORE_ROWS and (bar is None or self.waiting[0][0] <= bar[:4]):
+                batch.append(heapq.heappop(self.waiting))
+            if not self._read(batch, self.clock.over):
+                return
+            rounds = None if rounds is None else rounds - 1
+
+    def _read(self, batch: List[tuple], stop) -> bool:
+        """Score these messages; False when time ran out. ``stop()`` may end the
+        look through one text early."""
+        picked: Dict[str, List[tuple]] = {}
+        for _promise, *message in batch:
+            if tuple(message) not in self.scored:
+                self.scored.add(tuple(message))
+                picked.setdefault(message[0], []).append((message[1], message[2]))
+        acc, terms, finding = self.found.acc, self.words.terms, self.words.finding
+        for source, messages in picked.items():
+            keys = [[m[0] for m in messages], [m[1] for m in messages]]
+            if source == session_recall.EVENT:
+                rows = self.clock.fetch(
+                    f"SELECT w.n, e.seq, e.event_type, {_EVENT_WORDS_PAYLOAD}, e.created_at "
+                    "FROM unnest(%s::text[], %s::bigint[], %s::bigint[]) WITH ORDINALITY w(sid, first, last, n) "
+                    "JOIN session_events e ON e.session_id = w.sid AND e.seq BETWEEN w.first AND w.last "
+                    f"WHERE {_EVENT_WORDS_SQL} ORDER BY w.n, e.seq",
+                    [keys[0], *map(list, zip(*keys[1]))])
+                if rows is None:
+                    return False
+                for n, events in itertools.groupby(rows, key=lambda row: row[0]):
+                    events = [dict(zip(("seq", "event_type", "payload", "created_at"), row[1:])) for row in events]
+                    _accumulate_events(acc, keys[0][n - 1], events, terms, finding, stop)
+            elif source == session_recall.NATIVE:
+                rows = self.clock.fetch(
+                    "SELECT d.session_id, d.ts, d.message FROM unnest(%s::text[], %s::text[]) w(sid, k) "
+                    "JOIN fluid_session_nodes d ON d.session_id = w.sid AND d.node_id = w.k", keys)
+                if rows is None:
+                    return False
+                for sid, ts, message in rows:
+                    message = _as_dict(message)
+                    _accumulate(acc, sid, recall_role(message), message_texts(message), float(ts or 0.0), terms,
+                                finding, stop)
+            else:
+                rows = self.clock.fetch(
+                    "SELECT d.session_id, d.created_at, d.entry FROM unnest(%s::bigint[]) w(k) "
+                    "JOIN session_store_entries d ON d.id = w.k", keys[1:])
+                if rows is None:
+                    return False
+                for sid, created, entry in rows:
+                    entry = _as_dict(entry)
+                    _accumulate(acc, sid, str(entry.get("type") or "?"), _sse_entry_texts(entry), _entry_ts(created),
+                                terms, finding, stop)
+        return True
+
+    def run(self, arms: List[_SearchArm]) -> None:
+        """After ``read_newest``: find and score what could still rank."""
+        self.score(rounds=2)
+        open_arms = list(arms) if self.since is not None and not self.words.newest_only else []
+        while open_arms:
+            for arm in list(open_arms):
+                if self.look_up(arm):
+                    # Every lookup can raise what the next one has to beat.
+                    self.score(rounds=2)
+                else:
+                    open_arms.remove(arm)
+        self.clock.deadline = self.end
+        self.score()
+        self._fill()
+
+    def _fill(self) -> None:
+        """With time left, more matches of the best chats to show, and more chats
+        after the certain ones. Neither changes which chats those are, and a text
+        cut off by the time limit is left out."""
+        def stop() -> bool:
+            if self.clock.over():
+                raise _OutOfTime
+            return False
+
+        partial = self.clock.partial
+        best = {key[-1]: 0 for key in self.found.best(_SEARCH_SESSION_CAP)}
+        spare = _SEARCH_SESSION_CAP - len(best)
+        batch = []
+        for entry in sorted(self.waiting):
+            sid = entry[2]
+            if sid not in best and spare > 0:
+                best[sid] = 0
+                spare -= 1
+            if best.get(sid, _SEARCH_ROWS_PER_SESSION) < _SEARCH_ROWS_PER_SESSION:
+                best[sid] += 1
+                batch.append(entry)
+        try:
+            for at in range(0, len(batch), _SEARCH_SCORE_ROWS):
+                if self.clock.over() or not self._read(batch[at:at + _SEARCH_SCORE_ROWS], stop):
+                    break
+        except _OutOfTime:
+            pass
+        self.clock.partial = partial
 
 
 # How far a worker's ownership is inherited up its parent chain, as in
@@ -1220,9 +1696,8 @@ def _scope_ids(cur, api_user_id: Optional[str], reader: Optional[Dict[str, Any]]
     for the owner, who reads everything.
 
     A superset of what ``api_user_scope.visible_store_ids`` and
-    ``artifact_access.readable_store_ids`` allow, which still decide every hit
-    afterwards. It only keeps the indexed prefilter's newest-first caps from
-    filling up with sessions this reader can never see.
+    ``artifact_access.readable_store_ids`` allow, which still decide every hit.
+    It only spares the indexed search reading sessions this reader can never see.
     """
     if not api_user_id and reader is None:
         return None
@@ -1255,17 +1730,6 @@ def _scope_ids(cur, api_user_id: Optional[str], reader: Optional[Dict[str, Any]]
     return sorted({sid for r in cur.fetchall() for sid in (r["id"], r["sdk_session_id"]) if sid})
 
 
-def _first_readable(items: List[Any], reader: Dict[str, Any], cap: int, *, key) -> List[Any]:
-    """The first ``cap`` of ``items`` (in order) whose chat ``reader`` may read."""
-    kept: List[Any] = []
-    for item in items:
-        if len(kept) >= cap:
-            break
-        if artifact_access.readable_store_ids([key(item)], reader):
-            kept.append(item)
-    return kept
-
-
 class SessionSearchTimedOut(RuntimeError):
     """The search hit the statement time limit; the text says why and what to do."""
 
@@ -1275,32 +1739,182 @@ def _cancelled_reason(exc: BaseException, indexed: Optional[bool]) -> str:
     # part, so explaining the failure must not query it again.
     if "statement timeout" not in str(exc):
         return "SessionSearch was cancelled before it finished. Try again."
+    return _too_slow_reason(indexed)
+
+
+def _too_slow_reason(indexed: Optional[bool]) -> str:
     if indexed is False:
         # Until the projection is backfilled (first start, or a rebuild)
         # search scans raw transcripts, which cannot finish in time on a
         # large history.
         return ("SessionSearch timed out: its search index is still being built, so search "
                 "scans raw transcripts, which is too slow on a large history. Try again later.")
-    return ("SessionSearch timed out because the database is busy. Try again in a minute, "
-            "or search with fewer, rarer words.")
+    return ("SessionSearch took too long and stopped before it found a match. Search again with "
+            "fewer or rarer words, such as a file name, an error text or a number.")
 
 
 def _search_sync(
-    terms: List[str], limit: int, exclude_session_id: Optional[str]
-) -> List[SessionSearchHit]:
+    terms: List[str], limit: int, exclude_session_id: Optional[str], project: Optional[str] = None
+) -> SessionSearchHits:
     path: Dict[str, bool] = {}
     try:
-        return _run_search(terms, limit, exclude_session_id, path)
+        hits = _run_search(terms, limit, exclude_session_id, path, project)
     except psycopg2.errors.QueryCanceled as exc:
         raise SessionSearchTimedOut(_cancelled_reason(exc, path.get("indexed"))) from exc
+    if hits.partial:
+        if not hits:
+            raise SessionSearchTimedOut(_too_slow_reason(path.get("indexed")))
+        logger.info("SessionSearch reached its time limit; returning %d chats found so far", len(hits))
+    return hits
 
 
-def _run_search(
-    terms: List[str], limit: int, exclude_session_id: Optional[str], path: Dict[str, bool]
-) -> List[SessionSearchHit]:
+@contextmanager
+def _keep_found(cur, path: Dict[str, bool]) -> Iterator[None]:
+    """Let a time limit cut off the raw-transcript search without losing what an
+    earlier arm found. Later arms are skipped: each may take the whole limit again."""
+    execute_savepoint(cur, "SAVEPOINT session_search")
+    try:
+        yield
+    except psycopg2.errors.QueryCanceled as exc:
+        if "statement timeout" not in str(exc):
+            raise
+        execute_savepoint(cur, "ROLLBACK TO SAVEPOINT session_search")
+        path["partial"] = True
+    execute_savepoint(cur, "RELEASE SAVEPOINT session_search")
+
+
+def _in_time(rows: Iterable[Any], clock: _SearchClock) -> Iterator[Any]:
+    """The rows there is time to score; always the first, the best its query found."""
+    for index, row in enumerate(rows):
+        if index and clock.over():
+            break
+        yield row
+
+
+def _raw_search(cur, terms: List[str], not_excluded: str, excluded: List[str], me: Optional[str],
+                cached: bool, acc: Dict[str, Dict[str, Any]], clock: _SearchClock) -> Dict[str, str]:
+    """The legacy raw-JSON queries, used until the projection is ready. No arm
+    starts once ``clock`` ran out."""
+    # Each local arm anti-joins moved chats with an existing event mirror
+    # before ranking/caps. Until any events arrive, keep the local fallback.
     patterns = [f"%{t}%" for t in terms]
+    # Arm A — this store's own native session node tree.
+    rows = _top_rows(cur, "fluid_session_nodes", "recall_text" if cached else "message::text", "ts",
+                     not_excluded, excluded, "session_id, ts, message", patterns, me)
+    for row in _in_time(rows, clock):
+        message = _as_dict(row["message"])
+        _accumulate(acc, row["session_id"], recall_role(message),
+                    message_texts(message), float(row["ts"] or 0.0), terms, stop=clock.over)
+    if clock.over():
+        return {}
+
+    # Arm B — the Claude-format transcript (subpath IS NULL = the main
+    # transcript; sidechain files live under a subpath and are not recall).
+    rows = _top_rows(cur, "session_store_entries", "recall_text" if cached else "entry::text", "created_at",
+                     f"subpath IS NULL AND {not_excluded}", excluded,
+                     "session_id, created_at, entry", patterns, me)
+    for row in _in_time(rows, clock):
+        entry = _as_dict(row["entry"])
+        _accumulate(acc, row["session_id"], str(entry.get("type") or "?"),
+                    _sse_entry_texts(entry), _entry_ts(row["created_at"]), terms, stop=clock.over)
+
+    # Arm C — sessions another worker runs, from their mirrored events.
+    # A match inside one streamed delta selects the session; the whole
+    # folded conversation is then scored, so a phrase split across
+    # deltas still counts as one text.
+    if not me or clock.over():
+        return {}
+    from app.db.history_indexing import search_table
+
+    types = list(_EVENT_TEXT_TYPES)
+    event_column = "recall_text" if cached else "payload"
+    source = (
+        f"(SELECT e.session_id, e.created_at, e.{event_column}, s.owner_device_id AS owner "
+        f"FROM {search_table(cur, 'session_events', 'e')} JOIN sessions s ON s.id = e.session_id "
+        f"WHERE {_remote_sql('s.')} "
+        f"AND e.event_type IN ({_in(types)})) ev"
+    )
+    found = _candidate_sessions(
+        cur, source, [me, *types], "recall_text" if cached else "payload::text", "created_at",
+        not_excluded, excluded, patterns, owner="owner",
+    )
+    if not found:
+        return {}
+    cur.execute(
+        f"SELECT session_id, event_type, {_EVENT_WORDS_PAYLOAD}, created_at FROM session_events "
+        f"WHERE session_id IN ({_in([r['session_id'] for r in found])}) AND {_EVENT_WORDS_SQL} ORDER BY session_id, seq",
+        [r["session_id"] for r in found],
+    )
+    by_session: Dict[str, List[Dict[str, Any]]] = {}
+    for row in cur.fetchall():
+        by_session.setdefault(row["session_id"], []).append(dict(row))
+    for sid, rows in _in_time(by_session.items(), clock):
+        for message in _fold_events(rows):
+            _accumulate(acc, sid, message.role, [message.text], message.ts, terms, stop=clock.over)
+    return {r["session_id"]: r["owner"] for r in found}
+
+
+def _project_buckets(cur, project: str) -> tuple:
+    """The recorded roots that are ``project``, and per native chat with a root
+    whether it is one of them. SessionSearch ranks a chat without a root, which
+    includes every other kind of chat, after this project's."""
+    cur.execute("SELECT DISTINCT project_root FROM fluid_sessions WHERE project_root <> ''")
+    roots = [r["project_root"] for r in cur.fetchall() if same_project(r["project_root"], project)]
+    cur.execute("SELECT session_id, project_root = ANY(%s) AS here FROM fluid_sessions WHERE project_root <> ''", (roots,))
+    return roots, {r["session_id"]: _HERE if r["here"] else _ELSEWHERE for r in cur.fetchall()}
+
+
+def _search_projection(cur, words: _SearchWords, excluded: List[str], scope: Optional[List[str]], me: Optional[str],
+                       project: Optional[str], found: _FoundChats, owners: Dict[str, str]) -> tuple:
+    """The search over the projection and its arms, ready to run without ``cur``.
+    Fills ``owners`` with the chats another worker runs (id to owner)."""
+    from app.db.history_indexing import search_table
+
+    where, params = "TRUE", []
+    if excluded:
+        where, params = "session_id <> ALL(%s)", [excluded]
+    if scope is not None:
+        # Chats this reader can never see would only cost time.
+        where += " AND session_id = ANY(%s)"
+        params.append(scope)
+    if me:
+        ctes, cte_params, _ = _local_search_filter("", me)
+        cur.execute(f"WITH {ctes}ids AS (SELECT ARRAY_AGG(mirrored_id) AS ids FROM mirrored_ids) SELECT ids FROM ids",
+                    cte_params)
+        moved = cur.fetchone()["ids"]
+        if moved:
+            where += " AND session_id NOT IN (SELECT unnest(%s::text[]))"
+            params.append(moved)
+        cur.execute(f"SELECT id, owner_device_id FROM sessions WHERE {_remote_sql()}", (me,))
+        allowed = set(scope) if scope is not None else None
+        owners.update((r["id"], r["owner_device_id"]) for r in cur.fetchall()
+                      if r["id"] not in excluded and (allowed is None or r["id"] in allowed))
+    since, share = session_recall.newest_slice(cur)
+    search = _IndexedSearch(words, search_table(cur, session_recall.TABLE), since, share, found, owners)
+    if project:
+        roots, buckets = _project_buckets(cur, project)
+        found.bucket = lambda sid: buckets.get(sid, _UNKNOWN_PROJECT)
+        rooted = "SELECT session_id FROM fluid_sessions WHERE project_root"
+        native = [
+            _SearchArm(session_recall.NATIVE, _HERE, f"{where} AND session_id IN ({rooted} = ANY(%s))", [*params, roots]),
+            _SearchArm(session_recall.NATIVE, _UNKNOWN_PROJECT, f"{where} AND session_id NOT IN ({rooted} <> '')", params),
+        ]
+    else:
+        native = [_SearchArm(session_recall.NATIVE, _HERE, where, params)]
+    other = _UNKNOWN_PROJECT if project else _HERE
+    sources = [(session_recall.NATIVE, native, where, params),
+               (session_recall.ENTRY, [_SearchArm(session_recall.ENTRY, other, where, params)], where, params)]
+    if owners:
+        mine = "session_id = ANY(%s)", [sorted(owners)]
+        sources.append((session_recall.EVENT, [_SearchArm(session_recall.EVENT, other, *mine)], *mine))
+    return search, sources
+
+
+def _run_search(terms: List[str], limit: int, exclude_session_id: Optional[str], path: Dict[str, bool],
+                project: Optional[str] = None) -> SessionSearchHits:
     acc: Dict[str, Dict[str, Any]] = {}
     workers: Dict[str, str] = {}
+    terms = [session_recall.searchable(t) for t in terms]
     me = _my_device_id()
     # An API key's session recalls only its own sessions; the owner, all. A
     # chat a member's device started recalls only what that device may read
@@ -1308,149 +1922,69 @@ def _run_search(
     api_user_id = api_user_scope.viewer_api_user_id(exclude_session_id)
     reader = artifact_access.chat_reader(exclude_session_id)
     private = _private_recall_ids(exclude_session_id)
-    fetch_sessions = (_SEARCH_PREFILTER_SESSIONS if api_user_id or reader is not None
-                      else _SEARCH_FETCH_SESSIONS)
 
+    def readable(ids: List[str]) -> set:
+        may = api_user_scope.visible_store_ids(ids, api_user_id) if api_user_id else set(ids)
+        return may if reader is None else artifact_access.readable_store_ids(may, reader)
+
+    wanted = min(max(_SEARCH_PROVEN, limit), _SEARCH_SESSION_CAP)
+    found = _FoundChats(acc, wanted, lambda _sid: _HERE, readable)
+    clock = _SearchClock(_SEARCH_SECONDS)
+    search = None
     with get_db() as conn:
         cur = conn.cursor()
         from app.db.schema_postgres import session_recall_cache_ready
 
         # The maintained projection once backfilled; until then the legacy
         # raw-JSON queries (over the opt-in stored cache when present).
-        indexed = session_recall.ready(cur)
-        path["indexed"] = bool(indexed)
-        cached = not indexed and session_recall_cache_ready(cur, legacy_only=True)
-        if indexed:
-            # Transaction-local, like the cost floor below. A broad search's
-            # plans cross the JIT cost thresholds, and compiling them (hundreds
-            # of functions per arm) cost about 2 s of CPU per arm on a large
-            # install for no gain on these index-driven statements. A little
-            # more sort memory keeps the per-term candidate sorts off disk.
-            # Never lowers an operator's larger work_mem.
-            cur.execute(
-                "SELECT set_config('jit', 'off', true) AS jit, set_config('work_mem', CASE "
-                "WHEN pg_size_bytes(current_setting('work_mem')) < 16777216 THEN '16MB' "
-                "ELSE current_setting('work_mem') END, true) AS work_mem"
-            )
-        if cached:
-            # The heap can contain little but TOAST pointers. PG's default
-            # per-tuple cost misses fetching/scanning the stored transcript,
-            # making a selective GIN lookup look dearer than a full scan.
-            # Price that work only in this recall transaction, without
-            # disabling scans or lowering an operator's higher cost setting.
-            cur.execute(
-                "SELECT set_config('cpu_tuple_cost', "
-                "GREATEST(current_setting('cpu_tuple_cost')::numeric, 0.05)::text, true)"
-            )
+        path["indexed"] = indexed = bool(session_recall.ready(cur))
         excluded = _exclusion_ids(cur, exclude_session_id) + sorted(private)
-        not_excluded = f"session_id NOT IN ({_in(excluded)})" if excluded else "TRUE"
-        # Each local arm anti-joins moved chats with an existing event mirror
-        # before ranking/caps. Until any events arrive, keep the local fallback.
-        likes = [_like_pattern(t) for t in terms]
-        scope = _scope_ids(cur, api_user_id, reader) if indexed else None
-        indexed_where, indexed_params = not_excluded, list(excluded)
-        if scope is not None:
-            indexed_where += " AND session_id = ANY(%s)"
-            indexed_params.append(scope)
-
-        # Arm A — this store's own native session node tree.
         if indexed:
-            native = _indexed_top_rows(cur, session_recall.NATIVE, "fluid_session_nodes", "node_id",
-                                       indexed_where, indexed_params, "session_id, ts, message", likes,
-                                       fetch_sessions, me)
+            scope = _scope_ids(cur, api_user_id, reader)
+            forms, found.same_length = session_recall.stored_forms(cur, terms)
+            words = _SearchWords(terms, forms, found.same_length)
+            search, sources = _search_projection(cur, words, excluded, scope, me, project, found, workers)
         else:
-            native = _top_rows(
-                cur, "fluid_session_nodes", "recall_text" if cached else "message::text", "ts",
-                not_excluded, excluded, "session_id, ts, message", patterns, me,
-            )
-        for row in native:
-            message = _as_dict(row["message"])
-            _accumulate(
-                acc, row["session_id"], recall_role(message),
-                message_texts(message), float(row["ts"] or 0.0), terms,
-            )
-
-        # Arm B — the Claude-format transcript (subpath IS NULL = the main
-        # transcript; sidechain files live under a subpath and are not recall).
-        if indexed:
-            delegated = _indexed_top_rows(cur, session_recall.ENTRY, "session_store_entries", "id",
-                                          indexed_where, indexed_params, "session_id, created_at, entry", likes,
-                                          fetch_sessions, me)
-        else:
-            delegated = _top_rows(
-                cur, "session_store_entries", "recall_text" if cached else "entry::text", "created_at",
-                f"subpath IS NULL AND {not_excluded}", excluded,
-                "session_id, created_at, entry", patterns, me,
-            )
-        for row in delegated:
-            entry = _as_dict(row["entry"])
-            _accumulate(
-                acc, row["session_id"], str(entry.get("type") or "?"),
-                _sse_entry_texts(entry), _entry_ts(row["created_at"]), terms,
-            )
-
-        # Arm C — sessions another worker runs, from their mirrored events.
-        # A match inside one streamed delta selects the session; the whole
-        # folded conversation is then scored, so a phrase split across
-        # deltas still counts as one text.
-        if me:
-            types = list(_EVENT_TEXT_TYPES)
-            if indexed:
-                found, events = _indexed_event_candidates(conn, cur, me, excluded, likes, scope)
-            else:
-                event_column = "recall_text" if cached else "payload"
-                from app.db.history_indexing import search_table
-                event_source = search_table(cur, "session_events", "e")
-                source = (
-                    f"(SELECT e.session_id, e.created_at, e.{event_column}, s.owner_device_id AS owner "
-                    f"FROM {event_source} JOIN sessions s ON s.id = e.session_id "
-                    f"WHERE {_remote_sql('s.')} "
-                    f"AND e.event_type IN ({_in(types)})) ev"
+            cached = session_recall_cache_ready(cur, legacy_only=True)
+            if cached:
+                # The heap can contain little but TOAST pointers. PG's default
+                # per-tuple cost misses fetching/scanning the stored transcript,
+                # making a selective GIN lookup look dearer than a full scan.
+                # Price that work only in this recall transaction, without
+                # disabling scans or lowering an operator's higher cost setting.
+                cur.execute(
+                    "SELECT set_config('cpu_tuple_cost', "
+                    "GREATEST(current_setting('cpu_tuple_cost')::numeric, 0.05)::text, true)"
                 )
-                found = _candidate_sessions(
-                    cur, source, [me, *types], "recall_text" if cached else "payload::text", "created_at",
-                    not_excluded, excluded, patterns, owner="owner",
-                )
-                events = []
-                if found:
-                    cur.execute(
-                        "SELECT session_id, event_type, payload, created_at FROM session_events "
-                        f"WHERE session_id IN ({_in([r['session_id'] for r in found])}) "
-                        f"AND (event_type IN ({_in(types)}) OR {_EVENT_BREAK_SQL}) ORDER BY session_id, seq",
-                        [r["session_id"] for r in found] + types,
-                    )
-                    events = [dict(r) for r in cur.fetchall()]
-            workers = {r["session_id"]: r["owner"] for r in found}
-            by_session: Dict[str, List[Dict[str, Any]]] = {}
-            for row in events:
-                by_session.setdefault(row["session_id"], []).append(row)
-            for sid, rows in by_session.items():
-                for message in _fold_events(rows):
-                    _accumulate(acc, sid, message.role, [message.text], message.ts, terms)
+            not_excluded = f"session_id NOT IN ({_in(excluded)})" if excluded else "TRUE"
+            with _keep_found(cur, path):
+                workers = _raw_search(cur, terms, not_excluded, excluded, me, cached, acc, clock)
 
-    if api_user_id:
-        visible = api_user_scope.visible_store_ids(acc, api_user_id)
-        acc = {sid: slot for sid, slot in acc.items() if sid in visible}
-    hits = [
-        SessionSearchHit(
+    hits = SessionSearchHits()
+    if search is not None:
+        for source in sources:
+            search.read_newest(*source)
+        search.run([arm for _source, arms, *_ in sources for arm in arms])
+        hits.partial = search.clock.partial
+        hits.newest_only = words.newest_only and search.since is not None
+        others = sorted(search.elsewhere)
+        hits.elsewhere = any(readable(others[at:at + _SEARCH_PREFILTER_SESSIONS])
+                             for at in range(0, len(others), _SEARCH_PREFILTER_SESSIONS))
+        hits.elsewhere_newest_only = bool(project) and search.since is not None
+    else:
+        hits.partial = clock.partial or bool(path.get("partial"))
+    for *_, sid in found.best(_SEARCH_SESSION_CAP):
+        slot = acc[sid]
+        (best, minus_spread, _time), *_ = slot["texts"][0]
+        hits.append(SessionSearchHit(
             session_id=sid,
             score=slot["score"],
             last_ts=slot["last_ts"],
-            texts=[(role, text) for _n, role, text, _ts in
-                   sorted(slot["texts"], key=lambda t: -t[0])],
-            text_times=[ts for _n, _role, _text, ts in
-                        sorted(slot["texts"], key=lambda t: -t[0])],
-            best=slot["best"],
-        )
-        for sid, slot in acc.items()
-        if slot["score"] > 0
-    ]
-    hits.sort(key=lambda h: (-h.best, -h.score, -h.last_ts))
-    # Readability is checked best-first, so only the hits that make the cut
-    # cost a lookup.
-    if reader is not None:
-        hits = _first_readable(hits, reader, _SEARCH_SESSION_CAP, key=lambda h: h.session_id)
-    hits = hits[:_SEARCH_SESSION_CAP]
+            texts=[(role, text) for _n, role, text, _ts in slot["texts"]],
+            text_times=[ts for _n, _role, _text, ts in slot["texts"]],
+            best=best,
+            spread=-minus_spread,
+        ))
     if hits:
         with get_db() as conn:
             cur = conn.cursor()
@@ -2356,12 +2890,14 @@ class PgFluidStore:
         *,
         limit: int = 5,
         exclude_session_id: Optional[str] = None,
-    ) -> List[SessionSearchHit]:
+        project: Optional[str] = None,
+        typed: Optional[List[str]] = None,
+    ) -> SessionSearchHits:
         """fluid's optional SessionStore recall hook (see
         ``fluid/fluid/store/base.py``) — backs the SessionSearch builtin
         over both the native fluid node tree and the Claude transcript store.
         """
-        return await run_sync(_search_sync, list(terms), int(limit), exclude_session_id)
+        return await run_sync(_search_sync, list(typed or terms), int(limit), exclude_session_id, project)
 
     async def recent_sessions(
         self,
