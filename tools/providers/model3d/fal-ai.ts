@@ -15,11 +15,12 @@ import {
   ProviderCredentials,
 } from '../types.js';
 import {
-  downloadToFile,
   handleFalError,
   getGeneratedModelsDir,
   applyExtraParams,
 } from '../shared/fal-helpers.js';
+import { runFal, type FalTarget } from '../shared/fal-queue.js';
+import { saveFalResult } from '../fal-generic.js';
 
 // ============================================================================
 // Helpers
@@ -39,31 +40,6 @@ function imageToDataUri(imagePath: string): string | null {
   } catch {
     return null;
   }
-}
-
-/**
- * Extract model URLs from fal.ai 3D generation result.
- * Different models return results in different shapes.
- */
-function extractModelUrls(result: any): Record<string, string> {
-  const urls: Record<string, string> = {};
-
-  // Meshy via fal returns model_urls or similar
-  if (result.model_urls) {
-    if (result.model_urls.glb) urls.glb = result.model_urls.glb;
-    if (result.model_urls.fbx) urls.fbx = result.model_urls.fbx;
-    if (result.model_urls.obj) urls.obj = result.model_urls.obj;
-    if (result.model_urls.usdz) urls.usdz = result.model_urls.usdz;
-  }
-
-  // Hunyuan-3D returns a glb field directly
-  if (result.glb?.url) urls.glb = result.glb.url;
-  if (result.model_mesh?.url) urls.glb = result.model_mesh.url;
-
-  // Generic model_url fallback
-  if (result.model_url) urls.glb = result.model_url;
-
-  return urls;
 }
 
 // ============================================================================
@@ -113,43 +89,8 @@ export const fal3DProvider: Model3DProvider = {
         if (input.target_polycount) falInput.target_polycount = input.target_polycount;
       }
 
-      const result = await fal.subscribe(model, {
-        input: applyExtraParams(falInput, input.extra_params),
-      }) as any;
-
-      const data = result.data || result;
-      const modelUrls = extractModelUrls(data);
-
-      if (Object.keys(modelUrls).length === 0) {
-        return { success: false, error: 'No 3D model was generated. Please try a different prompt.' };
-      }
-
-      // Download the primary model (GLB preferred)
-      const primaryUrl = modelUrls.glb || Object.values(modelUrls)[0];
-      const format = modelUrls.glb ? 'glb' : 'fbx';
-      const outputDir = getGeneratedModelsDir();
-      const downloaded = await downloadToFile(primaryUrl, outputDir, 'fal-3d', format);
-
-      if ('error' in downloaded) {
-        // Model generated but download failed — return URLs for manual download
-        return {
-          success: true,
-          model_urls: modelUrls,
-          error: `Model generated but failed to save locally: ${downloaded.error}`,
-          status: 'SUCCEEDED',
-        };
-      }
-
-      return {
-        success: true,
-        model_urls: modelUrls,
-        file_path: downloaded.file_path,
-        filename: downloaded.filename,
-        status: 'SUCCEEDED',
-        progress: 100,
-        thumbnail_url: data.thumbnail_url || data.thumbnail?.url,
-      };
-
+      const target: FalTarget = { type: '3d', dir: getGeneratedModelsDir(), prefix: 'fal-3d' };
+      return await saveFalResult(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model) as Model3DResult;
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -182,42 +123,12 @@ export const fal3DProvider: Model3DProvider = {
       };
 
       if (input.prompt) falInput.prompt = input.prompt.trim();
+      if (input.topology) falInput.topology = input.topology;
+      if (input.target_polycount) falInput.target_polycount = input.target_polycount;
+      if (input.enable_pbr !== undefined) falInput.enable_pbr = input.enable_pbr;
 
-      const result = await fal.subscribe(i3dModel, {
-        input: applyExtraParams(falInput, input.extra_params),
-      }) as any;
-
-      const data = result.data || result;
-      const modelUrls = extractModelUrls(data);
-
-      if (Object.keys(modelUrls).length === 0) {
-        return { success: false, error: 'No 3D model was generated from image.' };
-      }
-
-      const primaryUrl = modelUrls.glb || Object.values(modelUrls)[0];
-      const format = modelUrls.glb ? 'glb' : 'fbx';
-      const outputDir = getGeneratedModelsDir();
-      const downloaded = await downloadToFile(primaryUrl, outputDir, 'fal-i2-3d', format);
-
-      if ('error' in downloaded) {
-        return {
-          success: true,
-          model_urls: modelUrls,
-          error: `Model generated but failed to save locally: ${downloaded.error}`,
-          status: 'SUCCEEDED',
-        };
-      }
-
-      return {
-        success: true,
-        model_urls: modelUrls,
-        file_path: downloaded.file_path,
-        filename: downloaded.filename,
-        status: 'SUCCEEDED',
-        progress: 100,
-        thumbnail_url: data.thumbnail_url || data.thumbnail?.url,
-      };
-
+      const target: FalTarget = { type: '3d', dir: getGeneratedModelsDir(), prefix: 'fal-i2-3d' };
+      return await saveFalResult(await runFal(i3dModel, applyExtraParams(falInput, input.extra_params), target), target, i3dModel) as Model3DResult;
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -228,8 +139,8 @@ export const fal3DProvider: Model3DProvider = {
     taskType: 'text-to-3d' | 'image-to-3d' | 'retexture' | 'rigging' | 'animation',
     credentials: ProviderCredentials
   ): Promise<Model3DResult> {
-    // fal.ai handles async internally via subscribe() — tasks complete before returning.
-    // This method is here to satisfy the interface but isn't typically needed.
+    // Satisfies the interface: the app collects a submitted job by its request
+    // ID (tools/worker.ts), and library callers wait for theirs.
     return {
       success: false,
       task_id: taskId,

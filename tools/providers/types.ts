@@ -577,6 +577,10 @@ export interface Model3DResult {
   success: boolean;
   /** Task ID for tracking async operations */
   task_id?: string;
+  /** fal's link to the saved model, a plain string */
+  model_url?: string;
+  /** The saved model, served by this app */
+  output_url?: string;
   /** URLs to download the 3D model in various formats */
   model_urls?: {
     glb?: string;

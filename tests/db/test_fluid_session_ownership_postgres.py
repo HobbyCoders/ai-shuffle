@@ -908,7 +908,7 @@ async def test_abandoned_reseed_stops_at_compaction_and_writes_no_transcript(mon
     await retry.set_cli_session_id(sid, "cli-from-the-retry")
     before = _events_raw(sid)
 
-    def compact(rows, nodes, *, context_window, trigger, archive):
+    def compact(rows, nodes, *, host_turns, context_window, trigger, archive):
         archive.append(_archive_row())
         return rows[-1:]
 
@@ -938,7 +938,7 @@ async def test_current_owner_reseeds_and_archives(monkeypatch, tmp_path):
     await owner.append(sid, _node("n1", None))
     await owner.append(sid, _node("n2", "n1"))
 
-    def compact(rows, nodes, *, context_window, trigger, archive):
+    def compact(rows, nodes, *, host_turns, context_window, trigger, archive):
         archive.append(_archive_row())
         return rows[-1:]
 

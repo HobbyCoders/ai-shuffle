@@ -176,8 +176,8 @@ class ModelSchema:
         import math
 
         fields = {f.name: f for f in self.fields}
-        if set(options) - fields.keys():
-            raise ValueError("Unknown model option; use the model's declared parameters.")
+        if unknown := set(options) - fields.keys():
+            raise ValueError(f"Unknown model option {', '.join(sorted(map(str, unknown)))}; use the model's declared parameters.")
         values = {} if partial else {f.name: f.default for f in self.fields if f.default is not None}
         values.update(options)
         # Saved settings and quotes need no prompt; a request does.

@@ -1949,7 +1949,8 @@ def build_options_from_profile(
         name
         for name in ai_tool_names_for_config(None, every=True)
         if (_fal_available or name.split("__")[-1] in _subscription_only
-            or (not api_user_id and name.split("__")[-1] in {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels"}))
+            or (not api_user_id and name.split("__")[-1] in {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels",
+                                                             "getGeneration"}))
         and tool_permitted(name, access.allowed, access.disallowed)
     ]
     if ai_tool_names:
@@ -2589,6 +2590,8 @@ def build_options_from_profile(
     # (``turns.entry_state``: a reason code says why not, anything else is "no").
     from app.db.turns import entry_state
     options.aih_turn_person_entered = entry_state(overrides.get("turn_person_entered"))
+    # An Away mode answer (host-set too): the engine records it as the host's.
+    options.aih_turn_answered_automatically = overrides.get("turn_answered_automatically") is True
     options.aih_owner_receipt = {key: overrides.get(key) for key in ("owner_message_at", "owner_input_id")}
     # The scheduler's emergency compaction at the context limit (a pair's
     # last-resort ``/compact``); the fluid adapter hands it to the engine.

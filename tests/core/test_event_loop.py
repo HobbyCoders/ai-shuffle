@@ -147,6 +147,7 @@ def test_cancelling_a_spawn_kills_the_child_and_frees_its_pipes(monkeypatch, yie
 
 
 def test_a_loop_closed_over_a_running_child_ends_at_once_and_frees_its_descriptors():
+    event_loop.Loop().close()  # the first loop of a process opens a pipe that libuv keeps
     before = len(os.listdir("/proc/self/fd"))
 
     async def main():

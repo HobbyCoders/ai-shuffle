@@ -251,7 +251,7 @@ AI_TOOLS_RISK_MAP: Mapping[str, str] = {
     "generateVideo": "write", "imageToVideo": "write", "extendVideo": "write",
     "generateAudio": "write", "audioToAudio": "write",
     "imageTo3D": "write", "textTo3D": "write", "runFalModel": "write",
-    "searchModels": "safe",
+    "searchModels": "safe", "getGeneration": "safe",
 }
 
 COMPUTER_USE_RISK_MAP: Mapping[str, str] = {
@@ -633,6 +633,11 @@ def register_recorded_sdk_servers(
         call_timeouts: Optional[Mapping[str, Optional[float]]] = None
         if name == "builtins":
             call_timeouts = _builtins_call_timeouts(registry)
+        elif name == "ai-tools":
+            # A paid tool may wait hours for its owner's approval, so only its
+            # own steps are bounded (generation_resolver.bounded, generation_jobs,
+            # generation_sources.NATIVE_SECONDS): a cut here would lose a paid result.
+            call_timeouts = {tool: None for tool, risk in AI_TOOLS_RISK_MAP.items() if risk != "safe"}
         elif name == COMPUTER_USE_SERVER:
             tools = _detached_tools(registry, tools)
             call_timeouts = {getattr(t, "name", ""): None for t in tools}

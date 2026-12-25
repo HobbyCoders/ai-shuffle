@@ -503,6 +503,40 @@ def _as_owner_chat(b, monkeypatch, session_id="caller"):
         conn.cursor().execute("UPDATE sessions SET mode='chat' WHERE id=%s", (session_id,))
 
 
+async def test_a_command_waits_for_the_report_of_a_chat_started_on_another_worker(workers, monkeypatch, kicks):
+    """The real start leaves only a settled receipt here; the report still joins the command's wake."""
+    import asyncio
+
+    from app.core.task_registry import task_registry
+    monkeypatch.setattr(turn_scheduler, "TERMINAL_BATCH_WINDOW_SECONDS", 1.2)
+    monkeypatch.setattr(turn_scheduler, "_restart_notices_due", False)
+    a, b, _ = network(workers, monkeypatch)
+    with b.active():
+        outcome = await start(ARGS)
+        assert not outcome.is_error, outcome.text
+        child = json.loads(outcome.text)["session_id"]
+        [receipt] = receipts()
+        assert receipt["state"] == "completed" and "orchestration_sender" not in receipt["payload"]
+        kicks.clear()
+        task_registry.start_task("caller", "cmd", "shell", "cmd", tool_use_id="cmd")
+        task_registry.mark_monitor_shell_task("caller", "cmd")
+        task_registry.complete_task("caller", "cmd", "completed")
+        await turn_scheduler.on_task_terminal(
+            "caller", {"task_id": "cmd", "status": "completed", "kind": "shell", "summary": "cmd done"})
+        await asyncio.sleep(0.3)
+        assert kicks == []
+        await control.handle(orch.REPORT_ACTION, {"session_id": child, "report": {
+            "task_id": child, "status": "completed", "summary": "Done there", "agent_message_turn_id": "t1",
+            "title": "Folder sandbox test"}}, from_device=a.device_id)
+        for _ in range(300):
+            if kicks:
+                break
+            await asyncio.sleep(0.01)
+        assert kicks == ["caller"]
+        [wake] = [t for t in turns.get_queued_turns("caller") if t["source"] == "unpark"]
+        assert sorted(wake["payload"]["task_ids"]) == sorted(["cmd", child])
+
+
 async def test_old_peer_refuses_split_permissions(workers, monkeypatch, kicks):
     """The retired assistant home's exemption for older peers is gone (#371)."""
     a, b, served = network(workers, monkeypatch)
