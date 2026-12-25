@@ -261,9 +261,8 @@ const cases = [
 		}
 	},
 	{
-		// Last: it adds a turn to the chat. The view is full of older rows here,
-		// but fewer are mounted than would fit, and the next words of the reply
-		// must not mount more of them above the prompt.
+		// The chat opened with fewer rows mounted than would fit. The next words
+		// of the reply must not mount the new older ones above the prompt.
 		name: 'older-turns-during-a-short-reply',
 		throttles: ['fast'],
 		async setup(ctx) {
@@ -295,6 +294,14 @@ const cases = [
 			const after = await room(), taller = before.height - after.height;
 			expect(after.below - taller <= 2, `the view ends at the bottom (${after.below}px below, composer ${taller}px taller)`);
 			await expectNoRowTwice(page);
+		},
+		/** Take the turn out again: the other cases count the seeded messages. */
+		async verify({ page }) {
+			const trigger = page.getByTitle('Rewind to before this message', { exact: true }).last();
+			await trigger.focus();
+			await trigger.press('Enter');
+			await page.locator('[data-rewind-confirm]').click();
+			await waitChat(page, { messages: String(PROMPTS * 2), loading: 'false' });
 		}
 	}
 ];
