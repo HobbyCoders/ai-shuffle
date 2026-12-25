@@ -32,6 +32,7 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Sequence
 from contextlib import nullcontext
 from typing import Any
 
@@ -539,6 +540,7 @@ class RewindTargetNotFound(Exception):
 
 def _truncate_main_transcript_to_keep_count_sync(
     session_id: str, keep_count: int, *, reset_session_id: str | None = None,
+    log_events: Sequence[dict] = (),
 ) -> int:
     """Delete main-transcript (``subpath IS NULL``) rows beyond the first
     ``keep_count``, ordered by ``id ASC``. Returns the number of rows deleted.
@@ -582,7 +584,13 @@ def _truncate_main_transcript_to_keep_count_sync(
             )
             removed = cur.rowcount or 0
         if reset_session_id:
-            # The cut and "that failure no longer applies" land together or not at all.
+            # The cut, the chat's record of it and "that failure no longer
+            # applies" land together or not at all. The log goes first: every
+            # writer takes a chat's event counter before its session row.
+            if log_events:
+                from app.db.session_events import append_events_in
+
+                append_events_in(conn, reset_session_id, list(log_events))
             turns_db.mark_conversation_reset(reset_session_id, cursor=cur)
         return removed
 
@@ -593,6 +601,7 @@ def _truncate_session_store_to_checkpoint_sync(
     include_response: bool,
     target_role: str,
     reset_session_id: str | None = None,
+    log_events: Sequence[dict] = (),
 ) -> int:
     """Truncate the stored main transcript at a rewind checkpoint.
 
@@ -621,9 +630,12 @@ def _truncate_session_store_to_checkpoint_sync(
     if slice_error is not None or keep_count is None:
         raise RewindTargetNotFound(slice_error or "Rewind target could not be resolved")
 
-    return _truncate_main_transcript_to_keep_count_sync(
-        sdk_session_id, keep_count, reset_session_id=reset_session_id,
-    )
+    from app.db.session_events import with_lock_retry
+
+    return with_lock_retry(reset_session_id or sdk_session_id, len(log_events), lambda: (
+        _truncate_main_transcript_to_keep_count_sync(
+            sdk_session_id, keep_count, reset_session_id=reset_session_id, log_events=log_events)
+    ))
 
 
 async def truncate_session_store_to_checkpoint(
@@ -632,6 +644,7 @@ async def truncate_session_store_to_checkpoint(
     include_response: bool,
     target_role: str,
     reset_session_id: str | None = None,
+    log_events: Sequence[dict] = (),
 ) -> int:
     """Async wrapper around :func:`_truncate_session_store_to_checkpoint_sync`.
 
@@ -647,6 +660,7 @@ async def truncate_session_store_to_checkpoint(
         include_response,
         target_role,
         reset_session_id,
+        log_events,
     )
 
 

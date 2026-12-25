@@ -334,12 +334,26 @@ def _check_open_turns(cursor, sid):
         raise ValueError("Wait for this session's queued or active turn to finish before resuming here.")
 
 
+def _check_generations(cursor, sid):
+    """A paid fal.ai job and its result stay on this worker, so its chat does too until it was shown."""
+    from app.db import generation_jobs
+
+    held, job_id = generation_jobs.holding(cursor, sid)
+    if held == "running":
+        raise ValueError(f"A media generation of this chat (job {job_id}) is still running. The chat can move when it is "
+                         "finished. Nothing was moved.")
+    if held:
+        raise ValueError(f"A finished media generation (job {job_id}) has not been shown in this chat yet. Ask for it here "
+                         "first, then move the chat. Nothing was moved.")
+
+
 def _idle(cursor, sid):
     _check_unfinished_wakes(cursor, sid)
     work = _live_work(cursor, sid)
     if work:
         raise BackgroundBusy(background_refusal(work), len(work))
     _check_open_turns(cursor, sid)
+    _check_generations(cursor, sid)
     if open_prompt(cursor, sid):
         raise ValueError(OPEN_PROMPT)
 
@@ -1197,6 +1211,7 @@ def _commit(sid, target, payload, token):
         # started chat's report, #1443) is visible only now: refuse as _idle
         # does, rolling the flip back, so it runs here and the move is retried.
         _check_open_turns(cur, sid)
+        _check_generations(cur, sid)
         # Report receipts are written under this row lock too. One the receiver
         # does not install would stay behind, and the chat's new worker would
         # admit that report again (#1443): one written since begin's export, or

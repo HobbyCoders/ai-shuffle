@@ -1107,10 +1107,11 @@ class TestLegacyRewindEndpoints:
 
 
     @pytest.mark.asyncio
-    async def test_legacy_execute_option_1_chat_and_code(
-        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings
+    @pytest.mark.parametrize("restore_option", [1, 2])
+    async def test_legacy_execute_never_rewinds_a_chat_by_position(
+        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings, restore_option
     ):
-        """Option 1 should restore chat via V2 (code restore no longer supported)."""
+        """The index is a place in a list the page read earlier, not a message."""
         from app.api.commands import execute_rewind_legacy
         from app.core.models import RewindRequest
 
@@ -1136,13 +1137,12 @@ class TestLegacyRewindEndpoints:
             messages_removed=5
         )
 
-        request = RewindRequest(checkpoint_index=0, restore_option=1)
+        request = RewindRequest(checkpoint_index=0, restore_option=restore_option)
 
         response = await execute_rewind_legacy("session-1", request)
 
-        assert response.success is True
-        assert response.restore_option == 1
-        mock_jsonl_rewind_service.truncate_to_checkpoint.assert_called_once()
+        assert response.success is False and "Reload the page" in response.error
+        mock_jsonl_rewind_service.truncate_to_checkpoint.assert_not_called()
 
 
 # =============================================================================
@@ -1238,59 +1238,32 @@ class TestCommandsSessionOwnership:
 
 
 # =============================================================================
-# Legacy rewind -> V2 restore_option plumbing (regression for issue #584)
+# Legacy rewind by position
 # =============================================================================
 
-class TestExecuteRewindLegacyRestoreCode:
-    """execute_rewind_legacy must map restore_option onto RewindRequestV2.
-
-    Regression for #584: the legacy path constructed RewindRequestV2 with a
-    non-existent ``restore_code=`` kwarg (Pydantic silently dropped it), so
-    ``restore_files`` stayed False and code-restore was never requested.
-    """
+class TestExecuteRewindLegacy:
+    """An index names no message: every option but "cancel" is refused."""
 
     def _session(self):
         return {"id": "session-1", "project_id": "proj-A", "sdk_session_id": "sdk-1"}
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "restore_option, expect_chat, expect_files",
-        [
-            (1, True, True),    # code + conversation
-            (2, True, False),   # conversation only
-            (3, False, True),   # code only
-        ],
-    )
-    async def test_restore_option_maps_to_v2_flags(
-        self, restore_option, expect_chat, expect_files,
-        mock_database, mock_jsonl_rewind_service, mock_settings,
+    async def test_files_only_is_refused_before_anything_is_looked_up_or_stopped(
+        self, mock_database, mock_jsonl_rewind_service, mock_settings,
     ):
         from app.api.commands import execute_rewind_legacy
         from app.core.models import RewindRequest
 
         mock_database.get_session.return_value = self._session()
-        mock_jsonl_rewind_service.get_checkpoints.return_value = [
-            MockCheckpoint(uuid="uuid-0", index=0, message_preview="hi", full_message="hi"),
-        ]
+        with patch("app.api.commands.get_session_pool") as pool, \
+                patch("app.api.commands.session_admission") as admission:
+            result = await execute_rewind_legacy(
+                "session-1", RewindRequest(checkpoint_index=0, restore_option=3), http_request=None)
 
-        captured = {}
-
-        async def _fake_execute_rewind(session_id, request, http_request=None):
-            captured["request"] = request
-            return MagicMock(success=True, message="ok", error=None)
-
-        with patch("app.api.commands.execute_rewind", side_effect=_fake_execute_rewind):
-            await execute_rewind_legacy(
-                "session-1",
-                RewindRequest(checkpoint_index=0, restore_option=restore_option),
-                http_request=None,
-            )
-
-        v2_request = captured["request"]
-        assert v2_request.target_uuid == "uuid-0"
-        assert v2_request.restore_chat is expect_chat
-        # The crux of #584: restore_files must reflect the code-restore intent.
-        assert v2_request.restore_files is expect_files
+        assert result.success is False and "Nothing was removed" in result.error
+        mock_jsonl_rewind_service.get_checkpoints.assert_not_called()
+        pool.assert_not_called()
+        assert admission.mock_calls == []
 
     @pytest.mark.asyncio
     async def test_cancel_option_does_not_execute(

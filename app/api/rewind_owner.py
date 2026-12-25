@@ -25,6 +25,12 @@ async def forward_rewind(session: dict, operation: str, params: Optional[dict] =
     except control.ControlRefused as exc:
         raise HTTPException(409, "The owning device could not handle rewind. "
                             "Check that it is online and updated. " + str(exc)) from exc
+    if (operation == "execute" and not result.get("success") and (params or {}).get("target_event_id")
+            and str(result.get("error") or "").startswith("No rewind target")):
+        # An app from before target_event_id ignores it and answers this. It
+        # changed nothing, and a count it would accept could pick a wrong message.
+        result["error"] = ("The device that owns this session runs an older version of the app, which cannot "
+                           "rewind to this message exactly. Nothing was removed. Update it and try again.")
     target_seq = result.pop("_rewind_seq", None)
     if (result.get("chat_rewound") or result.get("unsent_restored")) and target_seq is not None:
         # The UI reads on from its cursor immediately on success. Pull signed owner

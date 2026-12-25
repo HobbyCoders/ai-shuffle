@@ -198,26 +198,22 @@ export type DisplayItem =
 /**
  * Everything the transcript view needs, derived together from `messages`.
  *
- * The view used to compute two of these per RENDERED ROW inside the template:
- * `userPromptOccurrence()` scanned every preceding message for each user row,
- * and the Task/Agent branch ran `messages.some(...)` for each delegation row.
+ * The view used to compute one of these per RENDERED ROW inside the template:
+ * the Task/Agent branch ran `messages.some(...)` for each delegation row.
  * With M rows mounted that is O(N·M) — re-run on every streaming fold, which is
  * why streaming got choppier as a session grew (see PERFORMANCE_REVIEW §3.2 R3).
- * Both are now accumulated by the walk `buildDisplayItems` already performs, so
+ * They are now accumulated by the walk `buildDisplayItems` already performs, so
  * the per-row lookup is a single array/Set read.
  */
 export interface TranscriptModel {
 	/** The grouped presentation list — identical to `buildDisplayItems()`. */
 	items: DisplayItem[];
 	/**
-	 * Occurrence ordinal of each user PROMPT among earlier prompts with the same
-	 * trimmed content, indexed by MESSAGE index (0 for every other message).
-	 * Indexed by message index — not item index — because the same lookup serves
+	 * Whether each raw message has an independently resolvable user checkpoint.
+	 * Indexed by message index, not item index, because the same lookup serves
 	 * rows rendered inline and rows rendered inside a work-log disclosure, which
 	 * both carry their original message index.
 	 */
-	promptOccurrence: number[];
-	/** Whether each raw message has an independently resolvable user checkpoint. */
 	rewindEligible: boolean[];
 	/**
 	 * Tool ids that own a linked `subagent` card, so a Task/Agent `tool_use`
@@ -1308,12 +1304,12 @@ export function buildDisplayItems(messages: ChatMessage[], options: BuildOptions
 }
 
 /**
- * Linear passes over `messages` producing the grouped display list AND the two
+ * Linear passes over `messages` producing the grouped display list AND the
  * whole-array lookups the template used to recompute per rendered row.
  *
  * The walk that de-duplicates ids and drops assistant phantoms already touches
- * every message, so the prompt-occurrence counter and the subagent-linked tool
- * ids ride along on it: O(N) once instead of O(N) per row per fold.
+ * every message, so the subagent-linked tool ids ride
+ * along on it: O(N) once instead of O(N) per row per fold.
  */
 /** Per-view cache for the common immutable streaming-tail update. Historical
  * identity, lifecycle, metadata, and Swarm changes all take the full builder.
@@ -1561,11 +1557,6 @@ export function buildTranscriptModel(
 	// Duplicate ids crash Svelte's keyed each; drop repeats defensively.
 	const seen = new Set<string>();
 	const positioned: Positioned[] = [];
-	// Prompt-occurrence bookkeeping: how many earlier prompts carried the exact
-	// same trimmed text. Counted over the RAW array (phantom/duplicate filtering
-	// below must not shift the ordinals the rewind API resolves against).
-	const promptOccurrence = new Array<number>(messages.length).fill(0);
-	const promptCounts = new Map<string, number>();
 	const promptTurnIds = new Set<string>();
 	const rewindEligible = new Array<boolean>(messages.length).fill(false);
 	const subagentToolIds = new Set<string>();
@@ -1579,12 +1570,7 @@ export function buildTranscriptModel(
 			// A not-sent row never ran, so it is not the turn the viewport follows.
 			if (message.id && !message.metadata?.not_sent) latestUserTurnId = message.id;
 		}
-		if (rewindEligible[index] && !message.metadata?.not_sent) {
-			const key = (message.content ?? '').trim();
-			const count = promptCounts.get(key) ?? 0;
-			promptOccurrence[index] = count;
-			promptCounts.set(key, count + 1);
-		} else if (message.type === 'subagent') {
+		if (message.type === 'subagent') {
 			subagentToolIds.add(message.toolId ?? NO_TOOL_ID);
 		}
 		if (message.role === 'assistant' && message.metadata) {
@@ -1796,7 +1782,6 @@ export function buildTranscriptModel(
 
 	return {
 		items,
-		promptOccurrence,
 		rewindEligible,
 		subagentToolIds,
 		itemIndexByTurnId,

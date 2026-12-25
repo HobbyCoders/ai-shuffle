@@ -204,3 +204,46 @@ def test_fold_is_a_no_op_shape_for_a_clean_config():
     )
     assert folded["tool_selection_mode"] == "all"
     assert not folded.get("disallowed_tools")
+
+
+# =============================================================================
+# A generation tool brings the lookup of its jobs
+# =============================================================================
+
+LOOKUP = "mcp__ai-tools__getGeneration"
+
+
+@pytest.mark.parametrize("mode", ["code", "chat"])
+@pytest.mark.parametrize("api_user_id", [None, "api-user"])
+@pytest.mark.parametrize("tools, denied, offered", [
+    (["mcp__ai-tools__textTo3D"], [], True),
+    (["mcp__ai-tools__text*"], [], True),
+    (["mcp__ai-tools__textTo3D"], [LOOKUP], False),
+    (["mcp__ai-tools__searchModels", "WebSearch"], [], False),
+])
+def test_an_agent_limited_to_a_generation_tool_can_look_up_its_job(mock_db, monkeypatch, mode, api_user_id, tools, denied, offered):
+    """The options both engines get: Claude Code (its surface) and Fluid (its allow list)."""
+    from app.core import query_options
+    from app.core.provider import harness_adapter as ha
+    from app.db import database
+
+    monkeypatch.setattr(query_options, "_ai_tools_available", lambda *a, **k: True)
+    database.create_profile("limited", "Limited", None, {
+        "model": "sonnet", "tool_selection_mode": "allow", "allowed_tools": tools, "disallowed_tools": denied})
+    database.create_session("s", "limited", mode=mode)
+    options, _ = query_options.build_options_from_profile(
+        database.get_profile("limited"), session_id="s", api_user_id=api_user_id)
+    assert tool_permitted(LOOKUP, options.aih_tool_allowlist, options.disallowed_tools) is offered
+    assert (LOOKUP in options.allowed_tools) is offered
+    assert not tool_permitted("mcp__ai-tools__imageTo3D", options.aih_tool_allowlist, options.disallowed_tools)
+    surface = ha._delegated_surface(options)
+    assert surface is None or (LOOKUP in surface) is offered
+
+
+def test_a_dispatched_agents_own_tool_list_brings_the_lookup_too():
+    from app.core.session_modes import turn_tool_surface
+
+    listed = {"tool_allowlist": ["Read", "mcp__ai-tools__textTo3D"]}
+    assert LOOKUP in turn_tool_surface(None, None, listed)[0]
+    assert not tool_permitted(LOOKUP, *turn_tool_surface(None, None, {**listed, "tool_denylist": [LOOKUP]}))
+    assert LOOKUP not in turn_tool_surface(["Read"], None, listed)[0]

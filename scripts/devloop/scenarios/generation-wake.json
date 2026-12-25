@@ -1,0 +1,46 @@
+{
+  "description": "Submits a fal.ai 3D job (up --fake-fal) without waiting for it and ends the turn. When the job is done its wake is answered by fetching the result with getGeneration, as in the default script.",
+  "captures": {
+    "job": "job_id \"([^\"]+)\""
+  },
+  "variants": [
+    {
+      "when": "[Automatic message: a generation finished]",
+      "steps": [
+        {
+          "text": "Your generation is ready.",
+          "tool_calls": [
+            {
+              "name": "getGeneration",
+              "input": {
+                "job_id": "{job}"
+              }
+            }
+          ]
+        },
+        {
+          "text": "It is saved and shown above."
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "text": "I'll start the 3D model.",
+      "tool_calls": [
+        {
+          "name": "textTo3D",
+          "input": {
+            "prompt": "a small red robot",
+            "source": "fal",
+            "model": "meshy/v7.5/text-to-3d",
+            "wait_for_completion": false
+          }
+        }
+      ]
+    },
+    {
+      "text": "The 3D model is being made. It will come to this chat by itself."
+    }
+  ]
+}

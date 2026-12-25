@@ -13,6 +13,7 @@
 
 import { apiUrl } from '$lib/api/runtime';
 import { chatFileUrl } from './chat-files';
+import { parseCutObject } from './cut-json';
 import { escapeHtml } from './escape-html';
 
 export type MediaKind = 'image' | 'video' | 'audio';
@@ -420,13 +421,7 @@ function mimeKind(mime: unknown): MediaKind | 'file' | null {
  */
 export function toolResultMedia(content: string | undefined): ToolResultMediaItem[] {
 	if (!content) return [];
-	let data: unknown;
-	try {
-		data = JSON.parse(content);
-	} catch {
-		return [];
-	}
-	const payload = generatedPayload(data);
+	const payload = generatedPayload(parseCutObject(content));
 	if (!payload) return [];
 
 	const items: ToolResultMediaItem[] = [];
@@ -465,7 +460,9 @@ export function toolResultMedia(content: string | undefined): ToolResultMediaIte
 			if (src) add(mimeKind(output.mime_type) ?? classifyMediaUrl(src) ?? hint, src, output.filename);
 		}
 	}
-	for (const key of ['file_url', 'model_url', 'output_url'] as const) {
+	for (const key of ['file_url', 'output_url', 'model_url'] as const) {
+		// A 3D result's model_url is fal's own, expiring link to the saved file.
+		if (key === 'model_url' && items.length > 0) continue;
 		const src = text(payload[key]);
 		if (src) add(mimeKind(payload.mime_type) ?? classifyMediaUrl(src) ?? hint, src, name);
 	}

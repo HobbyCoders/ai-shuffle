@@ -1,12 +1,10 @@
 /**
- * Payload-shape tests for executeRewind — pins the uuid-vs-content contract.
+ * Payload-shape tests for executeRewind — pins how a rewind names its message.
  *
  * Live v2 `message.user` events carry no JSONL uuid, so uuid-less USER prompts
- * rewind via a content-anchored fallback (backend resolves the checkpoint whose
- * text matches, occurrence disambiguates duplicates, and FAILS CLOSED when
- * nothing matches). The uuid path must stay byte-identical for existing
- * callers, and the content fields must only ever be sent when the uuid is
- * absent.
+ * name their row's durable id, with their text as a second check. A position
+ * is never sent: the page may hold only part of the chat. The uuid path must
+ * stay byte-identical for existing callers.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -41,12 +39,12 @@ describe('executeRewind payload shape', () => {
 			include_response: true,
 			target_role: 'assistant',
 		});
-		expect(body).not.toHaveProperty('target_occurrence');
+		expect(body).not.toHaveProperty('target_event_id');
 		expect(body).not.toHaveProperty('target_content');
 	});
 
-	it('no uuid + occurrence → occurrence+content payload with target_uuid ""', async () => {
-		await executeRewind('sess-1', '', false, 'user', 2, 'the repeated prompt');
+	it('no uuid → the row\'s durable id and its text, never a count', async () => {
+		await executeRewind('sess-1', '', false, 'user', 'event-7', 'the repeated prompt');
 
 		const [path, body] = apiPostMock.mock.calls[0] as unknown as [string, Record<string, unknown>];
 		expect(path).toBe('/commands/rewind/execute/sess-1');
@@ -56,25 +54,17 @@ describe('executeRewind payload shape', () => {
 			restore_files: false,
 			include_response: false,
 			target_role: 'user',
-			target_occurrence: 2,
+			target_event_id: 'event-7',
 			target_content: 'the repeated prompt',
 		});
 	});
 
-	it('occurrence 0 is a valid target (falsy-number guard)', async () => {
-		await executeRewind('sess-1', '', false, 'user', 0, 'first prompt');
-
-		const [, body] = apiPostMock.mock.calls[0] as unknown as [string, Record<string, unknown>];
-		expect(body.target_occurrence).toBe(0);
-		expect(body.target_content).toBe('first prompt');
-	});
-
-	it('uuid present wins over a supplied occurrence — content fields are NOT sent', async () => {
-		await executeRewind('sess-1', 'uuid-abc', false, 'user', 4, 'some prompt');
+	it('uuid present wins over a supplied row id', async () => {
+		await executeRewind('sess-1', 'uuid-abc', false, 'user', 'event-7', 'some prompt');
 
 		const [, body] = apiPostMock.mock.calls[0] as unknown as [string, Record<string, unknown>];
 		expect(body.target_uuid).toBe('uuid-abc');
-		expect(body).not.toHaveProperty('target_occurrence');
+		expect(body).not.toHaveProperty('target_event_id');
 		expect(body).not.toHaveProperty('target_content');
 	});
 });

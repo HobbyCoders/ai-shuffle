@@ -1072,7 +1072,8 @@ def test_a_tier3_fold_that_frees_nothing_is_rolled_back(monkeypatch) -> None:
     monkeypatch.setattr(
         compaction_module,
         "render_epoch_stub",
-        lambda spans, config: Message(role="user", content=[Text("stub " * 4_000)]),
+        lambda spans, config, host_turns=None: Message(
+            role="user", content=[Text("stub " * 4_000)]),
     )
     nodes = _history(12)
     compactor = Compactor(config=_cfg())
@@ -1101,7 +1102,8 @@ def test_an_overflow_rung_that_frees_nothing_falls_through(monkeypatch) -> None:
     monkeypatch.setattr(
         compaction_module,
         "render_epoch_stub",
-        lambda spans, config: Message(role="user", content=[Text("stub " * 4_000)]),
+        lambda spans, config, host_turns=None: Message(
+            role="user", content=[Text("stub " * 4_000)]),
     )
     nodes = _history(12)
     compactor = Compactor(config=_cfg())

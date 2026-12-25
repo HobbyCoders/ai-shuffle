@@ -866,6 +866,10 @@ class Broker:
         self._notifications.add(task)
         task.add_done_callback(self._notifications.discard)
 
+    def service_answer_due(self) -> bool:
+        """Whether any chat's service card is open or its answer is being delivered."""
+        return bool(self._notifications) or any(r.kind == "service" for r in self.requests.values())
+
     def pending_count(self, session_id: str) -> int:
         """Requests and one-shot approvals waiting for the owner in this chat's panel.
 

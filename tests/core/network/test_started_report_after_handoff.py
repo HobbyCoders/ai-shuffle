@@ -106,6 +106,10 @@ async def test_report_of_a_chat_left_on_the_old_worker_runs_on_the_new_one(pair,
     with a.active():
         start = _start_child()
     await _move_parent(a, b, monkeypatch)
+    with b.active(), get_db() as conn:
+        # Only the move tells B that a chat elsewhere may still report here.
+        from app.core import turn_scheduler
+        assert turn_scheduler._started_chat_stored(conn.cursor(), PARENT, set())
     with a.active():
         settled = _settle(start)
         await orch.report_settled_start(CHILD, settled, "completed")
