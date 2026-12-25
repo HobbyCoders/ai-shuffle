@@ -280,15 +280,13 @@ def test_a_lost_commit_answer_does_not_leave_chats_blocked(folder, monkeypatch):
     assert held == {} and owners(folder) == {}
 
 
-def drop_connections(pid=None):
-    """End one server process, or all of the pool's as a restart does, and wait until they are gone."""
+def drop_connections(pids):
+    """End these server processes of our own pool and wait until they are gone."""
     admin = psycopg2.connect(os.environ["TEST_POSTGRES_DSN"])
     try:
         with admin.cursor() as cur:
-            cur.execute("SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE pid <> pg_backend_pid() "
-                        "AND datname = current_database() AND (%s::int IS NULL OR pid = %s)", (pid, pid))
-            gone = cur.fetchall()
-        assert gone and all(row[0] for row in gone)
+            cur.execute("SELECT pg_terminate_backend(pid, 5000) FROM unnest(%s) AS pid", (pids,))
+            assert all(row[0] for row in cur.fetchall())
     finally:
         admin.close()
 
@@ -305,7 +303,7 @@ def test_a_connection_lost_between_two_releases_blocks_no_chat(folder, monkeypat
     def dropped_after_the_first(cursor, run_id, fence_token):
         calls.append(run_id)
         if len(calls) == 2:
-            drop_connections(cursor.connection.get_backend_pid())
+            drop_connections([cursor.connection.get_backend_pid()])
         return release(cursor, run_id, fence_token)
 
     monkeypatch.setattr(runs, "_release", dropped_after_the_first)
@@ -331,8 +329,9 @@ def test_a_database_restart_blocks_no_chat(folder):
 
     with ThreadPoolExecutor(idle) as pool:
         list(pool.map(use_a_connection, range(idle)))
-    assert base.pool_stats()["idle"] >= idle
-    drop_connections()
+    pids = [conn.get_backend_pid() for conn in base._pg_pool._pool]
+    assert len(pids) >= idle
+    drop_connections(pids)
     handoff._release(held)
     assert owners(folder) == {}
 
