@@ -21,7 +21,7 @@ def job(**values):
 
 
 @pytest.fixture
-def chat(pair, monkeypatch):
+def chat(pair, monkeypatch):  # noqa: F811
     a, b, _, _ = pair
     plain(a, b)
     wire(monkeypatch, a, b)

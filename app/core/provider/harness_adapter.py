@@ -4013,7 +4013,8 @@ class HarnessAdapter:
         hooks on them: this adapter builds DelegatedLoop without a permission
         engine, so a saved Deny on a bridged app tool is not enforced when the
         CLI runs that tool without a prompt (a safe tool on --allowed-tools,
-        an Auto classifier approval). Order here: ``inner``'s denial
+        an Auto classifier approval), except for the tools
+        ``_guard_assistant_dispatch`` looks up. Order here: ``inner``'s denial
         (``_delegated_tool_policy``) wins, then unless the live mode is
         Bypass a saved Deny denies with "Denied by saved rule". A failed
         lookup denies too. A saved Allow grants nothing here; asks stay with
@@ -7015,7 +7016,8 @@ class HarnessAdapter:
         async def guarded_dispatch(
             name: str, input: Dict[str, Any], ctx: Optional[ToolCtx] = None, **kwargs: Any,
         ) -> ToolOutcome:
-            from app.core.background_permissions import has_own_consent
+            from app.core.background_permissions import canonical, has_own_consent
+            from app.core.tool_access import JOB_LOOKUP
 
             denial = None
             agent_id = ctx.extra.get("agent_id") if ctx is not None else None
@@ -7024,14 +7026,14 @@ class HarnessAdapter:
             if self._is_delegated and await self._fence_asks(name, input, source=source):
                 # The Google fence for a bridged tool, whatever the mode.
                 denial = await self._ask_fence(name, input, agent_id=agent_id, source=source)
-            elif not assistant:
-                pass
-            elif not native and self._owner_needed(name, input):
+            elif assistant and not native and self._owner_needed(name, input):
                 denial = await self._ask_owner(name, input, agent_id=agent_id)
-            elif has_own_consent(name) and self.permission_mode != "bypassPermissions":
+            elif (self.permission_mode != "bypassPermissions"
+                  and (canonical(name) == JOB_LOOKUP or assistant and has_own_consent(name))):
                 # The tool's own card or grant is the owner's consent
-                # (background_permissions.OWN_CONSENT_TOOLS); a saved Deny still
-                # wins, as it does over every mode short of Bypass.
+                # (background_permissions.OWN_CONSENT_TOOLS), or a generation
+                # tool brought it along (tool_access.with_job_lookup); a saved
+                # Deny still wins, as it does over every mode short of Bypass.
                 try:
                     if await self._saved_rule_decision(name, input) == "deny":
                         denial = SAVED_RULE_DENIAL

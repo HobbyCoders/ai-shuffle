@@ -779,9 +779,10 @@ def wake_cancelled_by_stop(turn: Dict[str, Any]) -> bool:
 
 
 def _generation_wake_ended(conn: Any, turn: Optional[Dict[str, Any]]) -> None:
-    """In the transaction that ended ``turn``: if a Stop ended a generation's wake, the chat still has to hear of the job."""
-    if turn and str(turn.get("command_id")).startswith(GENERATION_WAKE) and (
-            turn.get("interrupt_mode") == "stop" or _wake_cancelled_by_stop(conn.cursor(), turn)):
+    """In the transaction that ended ``turn``: if the person's Stop cancelled a generation's wake, the chat still
+    has to hear of the job. Not for another end, such as an automation's time limit: that would wake it again."""
+    if (turn and str(turn.get("command_id")).startswith(GENERATION_WAKE)
+            and _wake_cancelled_by_stop(conn.cursor(), turn)):
         generation_jobs.wake_stopped(conn, turn["command_id"], started=turn.get("started_at") is not None)
 
 
@@ -1451,7 +1452,7 @@ def start_turn(
             if queued is None:
                 return None
             if _wake_cancelled_by_stop(cursor, queued):
-                _abort_cancelled_wake(cursor, queued)
+                _abort_cancelled_wake(conn, queued)
                 after_commit(conn, lambda: _wake_poster(queued["session_id"]))
                 return None
             # A reaped logical turn can already contain a later absorbed input.

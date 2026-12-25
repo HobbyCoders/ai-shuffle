@@ -77,7 +77,7 @@ async def fal(mock_db, tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "FETCH_SECONDS", 0.2)
     monkeypatch.setattr(wakeup_service, "_arm", lambda row, delay: None)  # the row is the wake; nothing fires here
     monkeypatch.setattr("app.core.artifact_store.ARTIFACTS_DIR", tmp_path / "artifacts")
-    monkeypatch.setattr(jobs, "_started", float("-inf"))
+    monkeypatch.setattr(jobs, "NETWORK_SECONDS", 0.0)
     monkeypatch.setattr(store, "on_undelivered", None)
     jobs._listen()
     yield fake
@@ -344,7 +344,7 @@ async def _wake_turn(monkeypatch, *, started):
 
 
 @pytest.mark.parametrize("when", ["pending", "queued", "running", "died while stopping", "stopped as it fired"])
-async def test_a_stop_that_drops_the_wake_leaves_one_note(fal, monkeypatch, clean_task_registry, when):
+async def test_a_stop_that_drops_the_wake_leaves_one_note(fal, monkeypatch, clean_task_registry, when):  # noqa: F811
     from app.core.query_session_lifecycle import enter_user_stop
 
     job_id = (await start(fal))["job"]["job_id"]
@@ -377,7 +377,7 @@ async def test_a_stop_that_drops_the_wake_leaves_one_note(fal, monkeypatch, clea
     assert len(stop_notes()) == 1 and len(fal.submitted) == 1
 
 
-async def test_a_dropped_wake_is_not_announced_if_it_showed_the_job_or_no_stop_dropped_it(fal, monkeypatch, clean_task_registry):
+async def test_a_dropped_wake_is_not_announced_if_it_showed_the_job_or_no_stop_dropped_it(fal, monkeypatch, clean_task_registry):  # noqa: F811
     from app.core.query_session_lifecycle import enter_user_stop
 
     fal.fast = True
@@ -396,7 +396,21 @@ async def test_a_dropped_wake_is_not_announced_if_it_showed_the_job_or_no_stop_d
     assert stop_notes() == stop_notes("other") == [] and wakes() == wakes("other") == []
 
 
-async def test_a_restart_writes_the_note_a_stop_still_owed(fal, monkeypatch, clean_task_registry):
+async def test_a_wake_turn_ended_by_a_time_limit_is_not_woken_again(fal, monkeypatch):
+    """An automation's time limit interrupts like a Stop, but no person stopped anything."""
+    fal.fast = True
+    job_id = (await start(fal))["job"]["job_id"]
+    turn = await _wake_turn(monkeypatch, started=True)
+    assert turns.interrupt_turn(SID, "stop", turn_id=turn["id"], source="automation")["interrupt_mode"] == "stop"
+    turns.settle_turn(turn["id"], "aborted", "interrupted")
+    await asyncio.sleep(0.05)
+    assert wakes() == [] and stop_notes() == [] and store.get(job_id)["delivered"]
+    with database.get_db() as conn:
+        assert store.holding(conn.cursor(), SID) == ("unshown", job_id)
+    assert (await jobs.fetch(OWNER))["jobs"][0]["job_id"] == job_id
+
+
+async def test_a_restart_writes_the_note_a_stop_still_owed(fal, monkeypatch, clean_task_registry):  # noqa: F811
     from app.core.query_session_lifecycle import enter_user_stop
 
     fal.fast = True
@@ -410,7 +424,7 @@ async def test_a_restart_writes_the_note_a_stop_still_owed(fal, monkeypatch, cle
     assert len(await until(stop_notes)) == 1
 
 
-async def test_a_lookup_cancelled_as_its_wake_was_stopped_still_leaves_the_note(fal, monkeypatch, clean_task_registry):
+async def test_a_lookup_cancelled_as_its_wake_was_stopped_still_leaves_the_note(fal, monkeypatch, clean_task_registry):  # noqa: F811
     """The turn ends while the result counts as shown, and only then that is taken back."""
     from app.core.query_session_lifecycle import enter_user_stop
 
@@ -511,24 +525,40 @@ async def test_a_missing_key_waits_and_a_given_up_job_can_still_be_fetched(fal, 
     assert (await jobs.fetch(OWNER, job_id))["status"] == "completed" and len(fal.submitted) == 1
 
 
-async def test_the_48_hours_are_the_jobs_own_and_not_the_process(fal, monkeypatch):
-    monkeypatch.setattr(jobs, "_credential", lambda user: None)
-    job_id = (await start(fal))["job"]["job_id"]
-    await until(lambda: "key is missing" in (store.get(job_id)["error"] or ""))
+async def test_the_48_hours_are_the_jobs_own_and_each_follower_gets_ten_minutes(fal, monkeypatch):
     looks = []
     monkeypatch.setattr(jobs, "_credential", lambda user: looks.append(1))
+    job_id = (await start(fal))["job"]["job_id"]
     store.update(job_id, submitted_at=time.time() - jobs.GIVE_UP_SECONDS - 1)
-    monkeypatch.setattr(jobs, "_started", time.monotonic())
-    await until(lambda: len(looks) > 3)
-    assert store.get(job_id)["status"] == "running", "its network may not be up yet, right after a start"
-    monkeypatch.setattr(jobs, "_started", time.monotonic() - jobs.NETWORK_SECONDS)
-    await until(lambda: store.get(job_id)["status"] == "gave_up")
-    # Asked for on purpose, it gets one more real look, which may end it again at once.
+    monkeypatch.setattr(jobs, "NETWORK_SECONDS", 600.0)
     looks.clear()
-    assert (await jobs.fetch(OWNER, job_id))["job"]["state"] == "gave_up" and len(looks) == 1
+    await until(lambda: len(looks) > 3)
+    assert store.get(job_id)["status"] == "running", "right after a start its network may not be up yet"
+    monkeypatch.setattr(jobs, "NETWORK_SECONDS", 0.0)
+    await until(lambda: store.get(job_id)["status"] == "gave_up" and wakes())
+    wakeups.pop_session_wakeups(SID)
+    # Asked for on purpose it is followed for as long again, but the answer does not wait for that.
+    monkeypatch.setattr(jobs, "NETWORK_SECONDS", 600.0)
+    asked = time.monotonic()
+    assert (await jobs.fetch(OWNER, job_id))["job"]["state"] == "running"
+    assert time.monotonic() - asked < jobs.FETCH_SECONDS + 1 and wakes() == []
     monkeypatch.setattr(jobs, "_credential", lambda user: "fal-key")
     fal.finish()
-    assert (await jobs.fetch(OWNER, job_id))["status"] == "completed" and len(fal.submitted) == 1
+    assert "is done" in (await until(wakes))[0]["prompt"] and len(fal.submitted) == 1
+
+
+async def test_an_old_job_is_not_given_up_while_the_worker_that_runs_it_comes_back(fal, monkeypatch):
+    from app.network import generation as peer
+
+    old = time.time() - jobs.GIVE_UP_SECONDS - 1
+    store.create({"id": "old", "session_id": SID, "tool": "imageTo3D", "kind": "3d", "endpoint": MODEL, "created_at": old,
+                  "submitted_at": old, "instance_id": jobs._instance(), "status": "running", "spec": {}, "run_by": "worker-b"})
+    monkeypatch.setattr(jobs, "NETWORK_SECONDS", 600.0)
+    monkeypatch.setattr(peer, "collect", AsyncMock(side_effect=[
+        {"state": "running"}, ValueError("offline"), {"state": "running"},
+        {"state": "completed", "result": {"success": True, "output_url": "/api/v1/artifacts/a"}}]))
+    await jobs.resume()
+    assert "is done" in (await until(wakes))[0]["prompt"]
 
 
 async def test_a_failed_download_is_retried_without_a_second_job(fal):
@@ -966,6 +996,16 @@ async def test_a_job_told_to_a_turn_that_died_is_not_paid_for_again(fal):
     _crash(turn)
     assert await jobs.cut_off(PICK, "an old one", OWNER)
     assert len(fal.submitted) == 2
+
+
+def test_a_wake_stopped_before_its_turn_is_claimed_is_aborted(mock_db):
+    """Any wake, with or without a generation job."""
+    database.create_session(SID, "default")
+    wake = turns.enqueue_turn(SID, "wakeup", prompt="look again", payload={turns.WAKE_STOP_SEQ_KEY: 0})
+    with database.get_db() as conn:
+        turns._stop_receipt(conn.cursor(), SID)
+    assert turns.start_turn(wake["id"], run_id=None) is None
+    assert turns.get_turn(wake["id"])["state"] == "aborted"
 
 
 @pytest.mark.parametrize("state", ["running", "interrupting", "draining"])
