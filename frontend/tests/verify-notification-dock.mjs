@@ -220,6 +220,47 @@ async function paired(width, peer, host, { localFirst = false, offline = false }
 	return { page, refresh, commands, chat, local, peerStop, hostStop, release };
 }
 
+// Render each real header. Body services are unnecessary for hit-testing.
+for (const width of [412, 206, 860]) {
+	for (const two of [false, true]) {
+		const { page, peerStop, hostStop, commands } = await paired(width, 'Desk', 'Laptop', { localFirst: two });
+		await page.route('**/api/v1/**', r => r.request().url().includes('/computer-use/') ? r.fallback() : r.fulfill({ status: 404, json: {} }));
+		await page.routeWebSocket('**/api/**', () => {});
+		await peerStop.waitFor();
+		if (two) await hostStop.waitFor();
+		const close = page.getByRole('button', { name: 'Close side panel' });
+		const stops = two ? [peerStop, hostStop] : [peerStop];
+		const centre = async button => button.evaluate(el => {
+			const b = el.getBoundingClientRect();
+			const x = b.left + b.width / 2, y = b.top + b.height / 2;
+			if (!el.contains(document.elementFromPoint(x, y))) throw new Error(`Covered: ${el.ariaLabel} at ${x},${y}`);
+			return { x, y };
+		});
+		for (const view of ['browser', 'terminal', 'changes', 'artifact', 'computer']) {
+			for (const expanded of width === 860 ? [false, true] : [false]) {
+				const tag = `${view} at ${width}px, expanded=${expanded}, two=${two}`;
+				const resting = await Promise.all(stops.map(centre));
+				await page.evaluate(([v, full]) => window.__dock.openPanel(v, full), [view, expanded]);
+				await close.waitFor();
+				const point = await centre(close);
+				for (const button of stops) await centre(button);
+				for (const old of resting) assert.equal(await close.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), old), false, tag);
+				await page.mouse.click(point.x, point.y);
+				await close.waitFor({ state: 'detached' });
+				await peerStop.waitFor();
+				for (const button of stops) {
+					await centre(button);
+					assert.equal(await button.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), point), false, tag);
+				}
+				assert.deepEqual(commands, [], tag);
+			}
+		}
+		await page.unrouteAll({ behavior: 'wait' });
+		await page.close();
+	}
+	console.log(`ok  Close and Stop on every side panel at ${width}px`);
+}
+
 // A position-only shift can go unnoticed until the user acts. A late first
 // click or Enter must still work, even after an unrelated dock resize.
 const missed = [];

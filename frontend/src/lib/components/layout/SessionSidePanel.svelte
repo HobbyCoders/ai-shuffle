@@ -79,6 +79,11 @@
 	.resize-handle { position: absolute; inset: 0 auto 0 -4px; width: 8px; cursor: col-resize; z-index: 30; touch-action: none; }
 	.resize-handle:hover { background: color-mix(in oklch, var(--ring) 30%, transparent); }
 	.resizing { user-select: none; }
+	/* At high zoom a non-shrinking toolbar can push Close offscreen. */
+	@media (max-width: 340px) {
+		.side-panel.mobile :global(header:has(> .panel-actions)) { flex-wrap: wrap; }
+		.panel-actions { margin-inline-start: auto; }
+	}
 	.resizing .panel-content { pointer-events: none; }
 	@media (max-width: 700px) { .side-panel { position: absolute; inset: 0 0 0 auto; max-width: 100%; } }
 </style>
