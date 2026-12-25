@@ -100,6 +100,9 @@ _REF = re.compile(r'HistoryExpand\("(node_[0-9a-f]+(?:\.\.node_[0-9a-f]+)?)"')
 # only Claude Code can show (a tool_reference, an image).
 _PLACEHOLDER_OPENINGS = ("[old tool result trimmed", "[large tool result", "[image consumed",
                          "[image attachment consumed")
+# What a trim can write after a delivered message: when the next one was sent, or
+# a long harness notice's receipt, one line (``steer_render``).
+_BETWEEN_DELIVERIES = re.compile(r"(?:\[sent/delivered [^\]\n]*\]|\n\[harness[^\n]*\])\Z")
 # Tools whose results carry blocks only Claude Code holds.
 _OPAQUE_RESULT_TOOLS = frozenset({"ToolSearch"})
 
@@ -507,7 +510,7 @@ def archive_ref(role: str, text: str) -> str:
     return f"node_{digest[:ARCHIVE_REF_HEX]}"
 
 
-def _excerpt(row: dict[str, Any], ref: str | None) -> str | None:
+def _excerpt(row: dict[str, Any], ref: str | None, mark: str = "") -> str | None:
     """One note line for a dropped row; None for a row with nothing visible
     (signed thinking alone, an image): it is counted, not quoted."""
     text = " ".join(row.get("text", "").split())
@@ -521,11 +524,12 @@ def _excerpt(row: dict[str, Any], ref: str | None) -> str | None:
     if len(text) > _NOTE_LINE_CHARS:
         text = text[:_NOTE_LINE_CHARS] + "…"
     where = f' HistoryExpand("{ref}")' if ref else ""
-    return f"- {row.get('role')}{where}: {text}"
+    return f"- {row.get('role')}{where}{mark}: {text}"
 
 
 def _note_row(
     dropped: list[dict[str, Any]], notes: list[str], archive: list[dict[str, str]] | None,
+    opening: dict[str, Any] | None = None, request: str = "",
 ) -> dict[str, Any] | None:
     """One bounded row for every dropped row not in the stored history,
     folding in the notes earlier compactions left.
@@ -537,7 +541,12 @@ def _note_row(
     row dropped again (a compaction Claude Code never applied, say, because
     its wait ran out) gets the same id, so the caller archives it once.
     Without one, the note says plainly that its excerpts are all that is left.
+
+    ``opening`` is the row the running request (node ``request``) opened with, a
+    skill body say. Its line comes first, here and in every later note while that
+    request runs, so newer rows never use up the room for its ref.
     """
+    mark = f" (what the running request {request} opened with)"
     count = len(dropped)
     refs: list[str | None] = [None] * len(dropped)
     if archive is not None:
@@ -549,13 +558,14 @@ def _note_row(
                 listed.add(ref)
                 archive.append({"node_id": ref, "role": role, "text": text})
     lines = [line for row, ref in zip(reversed(dropped), reversed(refs))
-             if (line := _excerpt(row, ref)) is not None]
+             if (line := _excerpt(row, ref, mark if row is opening else "")) is not None]
     for note in reversed(notes):
         match = _NOTE_COUNT.match(note)
         count += int(match.group(1)) if match else 0
         lines.extend(line for line in note.split("\n")[1:] if line.startswith("- "))
     if not count:
         return None
+    lines.sort(key=lambda line: mark not in line)
     kept: list[str] = []
     used = 0
     for line in lines:
@@ -593,14 +603,36 @@ def _group_spans(rows: list[dict[str, Any]]) -> list[tuple[int, int]]:
     return spans
 
 
+def shows_deliveries(text: str, block: ToolResultBlock) -> bool:
+    """Whether a result shown as ``text`` ends with every message delivered on it.
+
+    Fluid only ever appends them, to the output or to a trim's placeholder, so
+    only the end counts: the same words further up are a tool quoting them. What
+    a host adds after them (a reminder) is a text part of its own."""
+    parts = [c.text for c in block.content if isinstance(c, Text)]
+    return any(_ends_with_deliveries(end, block)
+               for end in (text, *(parts if text.startswith("".join(parts)) else ())))
+
+
+def _ends_with_deliveries(text: str, block: ToolResultBlock) -> bool:
+    for steer in reversed(block.delivered_steers):
+        text = text.rstrip()
+        while between := _BETWEEN_DELIVERIES.search(text, max(0, text.rfind("\n"))):
+            text = text[:between.start()].rstrip()
+        words = steer.render().strip()
+        if text.endswith(words):
+            text = text[:-len(words)]
+        elif steer.origin != "system":  # a notice may show as a receipt line, or not at all
+            return False
+    return True
+
+
 def with_deliveries(text: str, block: ToolResultBlock) -> str:
-    """A result's text with every message delivered on it that it does not show
-    yet (a trim shows them already). Harness notices are not repeated."""
-    told = [steer.render() for steer in block.delivered_steers if steer.origin != "system"]
-    for i, words in enumerate(told, 1):
-        if text.count(words.strip()) < told[:i].count(words):
-            text += words
-    return text
+    """``text``, a result, ending with the messages delivered on it. Harness
+    notices are not repeated."""
+    if shows_deliveries(text, block):
+        return text
+    return text + "".join(s.render() for s in block.delivered_steers if s.origin != "system")
 
 
 def _built(message: Message, node_id: str, deliveries: bool = True) -> dict[str, Any]:
@@ -1338,7 +1370,9 @@ def _compact(
     _fit_report(out, unknown, target, report)
     if report is not None:
         report["input_tokens_cut"] = cut_chars // 4
-    note = _note_row(dropped, notes, archive)
+    persons = [at[k] for k in _person_requests(nodes, host_turns) if k in at]
+    opening = next((row for position, row in unknown if persons and _owner(persons, position) == persons[-1]), None)
+    note = _note_row(dropped, notes, archive, opening, view[persons[-1]].node_id if persons else "")
     final = _alternate(([note] if note else []) + out)
     try:
         validate_rows(final, handles=False)

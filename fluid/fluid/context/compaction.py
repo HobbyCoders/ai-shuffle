@@ -1007,14 +1007,17 @@ def merge_told(
 
 def still_missing(
     told: list[ToldMessage], shown: str, kept: Iterable[str] = (), *, dated: bool = False,
+    onwards: bool = True,
 ) -> list[str]:
     """The messages to repeat beside a context that shows ``shown`` (whitespace
     collapsed): the first delivery it does not hold and everything after it. Each
     shown copy accounts for one delivery. Repeating from there keeps the newest
     instruction last, so a message restored after the one that overruled it can
     never read as the last word. ``kept`` names tool results whose rows stay, and
-    their hook context with them."""
+    their hook context with them. ``onwards=False`` leaves out the later ones that
+    still show, for a note that goes ahead of them."""
     copies: dict[str, int] = {}
+    missing: list[str] = []
     kept = set(kept)
     for index, item in enumerate(told):
         if item.carrier in kept:
@@ -1025,8 +1028,10 @@ def still_missing(
         if copies[text] > 0:
             copies[text] -= 1
             continue
-        return [later.render(dated=dated) for later in told[index:]]
-    return []
+        if onwards:
+            return [later.render(dated=dated) for later in told[index:]]
+        missing.append(item.render(dated=dated))
+    return missing
 
 
 def render_told(brief: str, messages: list[str], *, brief_at=None) -> str | None:

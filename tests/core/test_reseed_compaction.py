@@ -369,6 +369,39 @@ def test_a_reseed_keeps_every_message_typed_mid_turn_where_it_arrived(mock_db, t
     assert "repeated because" not in text
 
 
+@pytest.mark.parametrize("lost", ["folded", "unpaired"])
+def test_a_reseed_repeats_only_the_message_whose_result_is_gone(mock_db, tmp_path, lost):
+    """A checkpoint had folded the result of one correction and kept the next
+    one's: the note repeated both, and with no room for two it left out the one
+    that was nowhere else. A result with no call is not written, nor its message."""
+    said = [f"CORRECTION-{k} " + " ".join(f"word{k}x{i}" for i in range(900)) for k in range(2)]
+
+    def result(name, steer):
+        return fluid_message("user", [{
+            "kind": "toolresultblock", "tool_use_id": name, "is_error": False,
+            "content": [{"kind": "text", "text": f"OUT-{name}"}],
+            "delivered_steers": [{"text": steer, "id": name}], "delivery_metadata_version": 1}])
+
+    def call(name):
+        return fluid_message("assistant", [{"kind": "tooluseblock", "id": name, "name": "Read", "input": {}}])
+
+    messages = [_user("Migrate the store."), call("other" if lost == "unpaired" else "a"), result("a", said[0]),
+                call("b"), result("b", said[1]), fluid_message("assistant", [{"kind": "text", "text": "done"}])]
+    ids = [_node(i + 1) for i in range(len(messages))]
+    _insert("ses_mixed", list(zip(ids, [None, *ids], messages)))
+    if lost == "folded":
+        _insert_events("ses_mixed", [_evt("CompactionCheckpoint", through=ids[4], rows=[
+            {"role": "user", "text": "Migrate the store. (older work folded)", "toolUses": []},
+            {"role": "assistant", "text": "", "toolUses": [{"tool_use_id": "b", "tool": "Read", "input": {}}]},
+            {"role": "user", "text": "", "toolUses": [], "toolResults": [
+                {"tool_use_id": "b", "text": "OUT-b", "isError": False}]}])])
+
+    text = _plain(_reseed("ses_mixed", tmp_path))
+
+    assert [text.count(words) for words in said] == [1, 1]
+    assert text.index("repeated because") < text.index(said[0]) < text.index("OUT-b") < text.index(said[1])
+
+
 def test_a_reseed_after_a_compaction_repeats_the_brief_it_folded(mock_db, tmp_path):
     brief = "The original brief. " * 200 + "Never push to main."
     sid = _told_session("ses_reseed_fold", brief, "Stop using the staging key.")

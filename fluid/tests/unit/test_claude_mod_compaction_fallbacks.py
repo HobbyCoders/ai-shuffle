@@ -15,6 +15,7 @@ import random
 import pytest
 from fluid.context.compaction import CompactionConfig, is_turn_start, render_span_digest
 from fluid.context.peer import format_peer_message
+from fluid.context.recall import _render_node, expand_ref, search_path, steer_body_offset
 from fluid.context.steering import format_steer, format_system_notice
 from fluid.engine import claude_mod_compaction
 from fluid.engine.claude_mod_compaction import (
@@ -23,6 +24,7 @@ from fluid.engine.claude_mod_compaction import (
     NothingToCompact,
     _ends_with_unrecorded_steer,
     _row_tokens,
+    with_deliveries,
 )
 from fluid.engine.delegated import DelegatedLoop, compaction_summary_in_transcript
 from fluid.events.model import TurnStarted
@@ -294,6 +296,50 @@ def test_a_small_result_rebuilt_beside_trimmed_ones_keeps_the_words_it_brought()
         assert text == f"OUT-small {'x' * 20}{format_steer(STEER)}{format_steer('yes') * 2}"
 
 
+def test_a_marker_quoted_in_tool_output_is_not_a_delivery():
+    """A tool printed the very words that were then delivered. Counted as shown,
+    the newest message was left out and the one it overruled came last."""
+    first, last = format_steer('Deploy it.'), format_steer('Do not deploy.')
+    said = [SteerDelivery(text='Deploy it.'), SteerDelivery(text='Do not deploy.')]
+
+    def shown(*parts: str, steers=said) -> str:
+        block = ToolResultBlock('t', [Text(part) for part in parts], delivered_steers=steers)
+        text = with_deliveries(''.join(parts), block)
+        assert with_deliveries(text, block) == text  # a later pass adds nothing
+        return text
+
+    assert shown(f'log:{last}\nmore output').endswith('more output' + first + last)
+    assert shown(f'log:{first}{last}\nmore output').endswith('more output' + first + last)
+    # Where Fluid put them, they are shown: at the end of the output, ahead of a
+    # reminder of its own, and beside a trim with their times and a notice.
+    for parts in (['out' + first + last], ['out' + first + last, '<system-reminder>\nx\n</system-reminder>'],
+                  ['[old tool result trimmed]', f'[sent/delivered now]\n{first}', f'[sent/delivered now]\n{last}']):
+        assert shown(*parts) == ''.join(parts)
+    notice = SteerDelivery(text='a task ended', origin='system')
+    assert shown('out' + first + format_system_notice('a task ended') + last, steers=[said[0], notice, said[1]]).count('Deploy it.') == 1
+    twice = [SteerDelivery(text='yes'), SteerDelivery(text='yes')]
+    assert shown('out', steers=twice) == 'out' + format_steer('yes') * 2
+
+
+def test_recall_shows_a_message_only_the_record_holds():
+    """Claude Code shows a delivered message beside the result, so the stored text
+    lacks it, and a fold that had no room for it named a node that did not show it."""
+    def node(text: str, steers) -> SessionNode:
+        return SessionNode('node_a1', None, Message('user', [
+            ToolResultBlock('t', [Text(text)], delivered_steers=steers), Text('AFTER')]))
+
+    peer = SteerDelivery(text='Use staging.', origin='peer', sender='lead')
+    notice = SteerDelivery(text='NOTICE-BODY', origin='system')
+    beside = node('out', [SteerDelivery(text=STEER), peer, notice])
+    text, error = expand_ref([beside], 'node_a1')
+    assert not error and text.count(STEER) == text.count('Use staging.') == 1
+    assert text.index('AFTER') < text.index(STEER)  # an offset in a stored receipt still fits
+    assert search_path([beside], 'column names')
+    assert 'NOTICE-BODY' not in text and steer_body_offset(beside, STEER) is None
+    inline = node('out' + format_steer(STEER) + format_peer_message('lead', 'Use staging.') + ' more', [SteerDelivery(text=STEER), peer])
+    assert _render_node(inline) == _render_node(inline, deliveries=False)
+
+
 def test_who_wrote_a_turn_decides_which_skill_stays_never_its_text():
     """Two plain scheduled wakes after a skill, the first with a context row of
     its own: counted as requests they pushed the running skill's body out. A
@@ -395,6 +441,34 @@ def test_a_skill_kept_through_host_turns_never_costs_the_chat_its_compaction():
     assert body not in out and [e['text'] for e in archive] == [body['text']]
 
 
+def test_the_ref_of_a_skill_that_had_to_leave_is_never_crowded_out():
+    """Seven later rows left with it and used up the note's room, newest first:
+    nothing in the answer said where the running skill could be read."""
+    chat, host, archived = Chat(), set(), {}
+
+    def adds(text: str) -> None:
+        chat.cli.append({'role': 'user', 'toolUses': [], 'handle': f'row-{next(serial)}', 'text': text})
+
+    serial = itertools.count()
+    request = says(chat, 'user', '/deploy run it')
+    body = 'SKILL-BODY ' + 'S' * 60_000
+    adds(body)
+    for cycle in range(3):
+        for k in range(7):
+            adds(f'EXTRA-{cycle}-{k} ' + 'e' * 300)
+        works(chat, f'a{cycle}', 3 if not cycle else 110)
+        for k in range(2):
+            host.add(says(chat, 'user', 'Check progress'))
+            adds(f'WAKE-ROW {cycle}-{k}')
+            works(chat, f'w{cycle}-{k}', 1)
+        archive: list[dict] = []
+        chat.compact('auto', host_turns=frozenset(host), archive=archive)
+        archived.update({entry['node_id']: entry['text'] for entry in archive})
+        [line] = [line for line in shown_in(chat).splitlines() if 'SKILL-BODY' in line]
+        assert f'the running request {request} opened with' in line
+        assert archived[line.split('HistoryExpand("')[1].split('"')[0]] == body
+
+
 @pytest.mark.parametrize('host_opened', [True, False])
 def test_a_brief_the_host_wrote_is_kept_but_not_as_the_users(host_opened):
     """A watch or an automation can open a chat. Its brief stays; a fold called
@@ -465,6 +539,7 @@ def test_random_chains_keep_the_persons_words_and_every_pair(seed):
                                     attached.get(row['handle'], '')]) for row in chat.cli)
 
     skill: dict | None = None
+    folded = False  # whether the newest request, the one the skill is for, folded
     passes = folds = 0
 
     def group() -> None:
@@ -505,12 +580,13 @@ def test_random_chains_keep_the_persons_words_and_every_pair(seed):
         chat.cli.extend(listed)
 
     def turn(person: bool) -> None:
-        nonlocal skill
+        nonlocal skill, folded
         n = next(serial)
         text = rng.choice(['Check progress', RESUME, TASK_DONE, 'Answer to your question:\nyes']) + f' <turn {n}>'
         if person:
             text += '\n' + '\n'.join(f'RULE-{n}-{k} stays.' for k in range(rng.choice([1, 20, 700])))
             words[:] = [text]
+            folded = False
         node = says(chat, 'user', text)
         if not person:
             host.add(node)
@@ -542,14 +618,17 @@ def test_random_chains_keep_the_persons_words_and_every_pair(seed):
             continue
         passes += 1
         if report.get('request_folded'):  # a chat already near its floor: folded, never refused
-            folds += 1
-            words.clear()
+            folds, folded = folds + 1, True
         shown = visible()
+        if folded:  # what no longer shows can be read back
+            history = '\n'.join(_render_node(node) for node in chat.stored)
+            assert all(text in history for text in words)
+            words[:] = [text for text in words if text in shown]
         assert [shown.count(text) for text in words] == [1] * len(words)
         assert [shown.index(text) for text in words] == sorted(shown.index(text) for text in words)
         if skill is not None and not any(r.get('handle') == skill['handle'] for r in out):
             # Only once its request folded, and then it can be read back.
-            assert folds and skill['text'] in [entry['text'] for entry in archive]
+            assert folded and skill['text'] in [entry['text'] for entry in archive]
             skill = None
         used = [u['tool_use_id'] for r in out for u in r['toolUses']]
         assert sorted(used) == sorted(t['tool_use_id'] for r in out for t in r.get('toolResults', []))

@@ -198,7 +198,19 @@ def _user_text_for_recall(text: str, node_id: str) -> str:
             f'HistoryExpand("{node_id}") shows them]')
 
 
-def _render_node(node: SessionNode, *, reminders: bool = True) -> str:
+def _deliveries_not_inline(node: SessionNode) -> list[str]:
+    """The messages delivered on a node's results that their text does not hold:
+    Claude Code shows them beside a result, so only the record has them. The
+    opening line is not compared, since its wording has changed."""
+    return [
+        f"{node.message.role} ({node.node_id}) delivered with [{block.tool_use_id}]: {words}"
+        for block in node.message.content if isinstance(block, ToolResultBlock)
+        for words in (s.render().strip() for s in block.delivered_steers if s.origin != "system")
+        if words.partition("\n")[2] not in "".join(b.text for b in block.content if isinstance(b, Text))
+    ]
+
+
+def _render_node(node: SessionNode, *, reminders: bool = True, deliveries: bool = True) -> str:
     """Verbatim plain-text rendering of one stored node.
 
     ``reminders=False`` (range expansions) collapses <system-reminder>
@@ -241,6 +253,8 @@ def _render_node(node: SessionNode, *, reminders: bool = True) -> str:
         # rather than rendered.
     if loose_images:
         lines.append(f"{role} ({node.node_id}){_image_note(loose_images, '')}")
+    if deliveries:  # last, so an offset a stored receipt names still fits
+        lines.extend(_deliveries_not_inline(node))
     return "\n".join(lines)
 
 
@@ -253,7 +267,7 @@ def steer_body_offset(node: SessionNode, body: str) -> int | None:
     """
     if not body:
         return None
-    pos = _render_node(node).find(body)
+    pos = _render_node(node, deliveries=False).find(body)
     return pos if pos >= 0 else None
 
 
