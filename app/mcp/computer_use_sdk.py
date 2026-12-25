@@ -33,6 +33,7 @@ from time import monotonic, perf_counter
 from typing import Any, List, Optional
 
 from fluid.tools.child_env import scrub_child_env
+from fluid.tools.mcp.bundled_server import ends_with_client
 from fluid.tools.registry import ToolImage, ToolOutcome, current_step_view
 
 from app.mcp.computer_use import abort, access, activity, call_guidance, safety, uia, windows
@@ -2464,7 +2465,8 @@ def create_computer_use_server(
                 result = _execute(action, params)
                 return _with_view(result, params, token, lease, before)
 
-            content = await asyncio.to_thread(_serialized, run, token, lease)
+            with ends_with_client():  # a Claude Code call that was cut sends no more input
+                content = await asyncio.to_thread(_serialized, run, token, lease)
             return {"content": content}
         except _Aborted:
             result = _aborted_payload(sent_before)
@@ -3188,7 +3190,8 @@ def create_computer_use_server(
         sent_before = inputs.sent
         try:
             notice = args if direct and call_guidance.notice(args) else None
-            return await asyncio.to_thread(_serialized, _run_all, token, lease, notice)
+            with ends_with_client():
+                return await asyncio.to_thread(_serialized, _run_all, token, lease, notice)
         except _Aborted:
             return _fail(_aborted_payload(sent_before))
         except asyncio.CancelledError:

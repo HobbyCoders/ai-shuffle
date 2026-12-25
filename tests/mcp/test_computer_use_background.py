@@ -5,6 +5,7 @@ import pytest
 
 from app.mcp.computer_use import background as bg, safety, uia
 from app.mcp.computer_use.errors import ActionError
+from app.mcp.sdk_compat import patch_sdk_server
 
 
 def test_routes():
@@ -892,3 +893,80 @@ async def test_typed_promotion_switches_pill_and_input_only_for_approved_turn(de
         assert d.native.focused == [101]
     finally:
         talk_control.unbind(token)
+
+
+@pytest.mark.parametrize("lane", ["native", "claude-code"])
+async def test_a_call_cut_during_a_borrow_gives_the_mouse_back(desktop, monkeypatch, lane):
+    """Stop and "Send now" cancel the running call: directly on the native
+    engine, by closing its connection on Claude Code. Nothing after the click
+    in progress is sent, and the mouse and the focus go back."""
+    import asyncio
+    import json
+    import threading
+
+    from app.core.provider.fluid_tool_bridge import register_recorded_sdk_servers
+    from app.mcp import computer_use_sdk as sdk
+    from app.mcp.computer_use import windows
+    from fluid.tools.mcp.bundled_server import serve_registry_socket
+    from fluid.tools.registry import ToolCtx, ToolRegistry
+
+    d = desktop
+    monkeypatch.setattr("app.mcp.sdk_compat.patch_sdk_server", patch_sdk_server)
+    registry = ToolRegistry()
+    register_recorded_sdk_servers(registry, {
+        "computer-use": sdk.create_computer_use_server(enabled=True, session_id="test")})
+    await registry.dispatch("mcp__computer-use__screenshot", {"window_id": 101})
+    pressed, go_on, borrowed = threading.Event(), threading.Event(), []
+
+    def press(*args):
+        borrowed.append((windows.foreground_window(), d.mouse.position))
+        pressed.set()
+        go_on.wait(5)
+
+    d.mouse.press.side_effect = press
+    args = {"actions": [{"action": "left_click", "coordinate": [30, 15]},
+                        {"action": "left_click", "coordinate": [30, 15]}], "view": False}
+    cancelled = threading.Event()
+    invalidate = sdk.abort.cancel_inflight
+
+    def cancel(*a, **kw):
+        # On the event loop while the worker is mid-click: let that click end.
+        go_on.set()
+        invalidate(*a, **kw)
+        cancelled.set()
+
+    monkeypatch.setattr(sdk.abort, "cancel_inflight", cancel)
+    server = None
+    if lane == "native":
+        running = asyncio.create_task(registry.dispatch("mcp__computer-use__computer_batch", args))
+        assert await asyncio.to_thread(pressed.wait, 5)
+        running.cancel()
+    else:
+        server = await serve_registry_socket(registry, "tcp:127.0.0.1:0", ToolCtx(), token="tok")
+        host, port = server.sockets[0].getsockname()[:2]
+        _, writer = await asyncio.open_connection(host, port)
+        writer.write(json.dumps({"op": "call", "name": "mcp__computer-use__computer_batch",
+                                 "arguments": args, "token": "tok"}).encode() + b"\n")
+        assert await asyncio.to_thread(pressed.wait, 5)
+        writer.close()
+    try:
+        assert await asyncio.to_thread(cancelled.wait, 5)
+        for _ in range(200):
+            if safety.DESKTOP_LOCK.acquire(blocking=False):
+                safety.DESKTOP_LOCK.release()
+                break
+            await asyncio.sleep(.01)
+        else:
+            raise AssertionError("the desktop stayed locked")
+        assert borrowed and borrowed[0][0] == 101 and borrowed[0][1] != (20, 20)  # it really was borrowed
+        assert d.mouse.press.call_count == 1  # the second click never went out
+        assert d.mouse.position == (20, 20) and windows.foreground_window() == 202
+        assert d.mouse.release.called
+        # The chat is not halted: the model reads the message and can go on.
+        d.mouse.press.side_effect = None
+        await registry.dispatch("mcp__computer-use__screenshot", {"window_id": 101})
+        again = await registry.dispatch("mcp__computer-use__left_click", {"coordinate": [30, 15], "view": False})
+        assert not again.is_error and d.mouse.press.call_count == 2, again.text
+    finally:
+        if server is not None:
+            server.close()
