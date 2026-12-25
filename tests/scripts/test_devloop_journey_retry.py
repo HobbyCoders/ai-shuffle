@@ -41,7 +41,7 @@ def driver(tmp_path, monkeypatch):
     monkeypatch.setattr(ci, "WEIGHTS", weights)
 
     class Instance:
-        def __init__(self, out, ttl, *, fake_antigravity):
+        def __init__(self, out, ttl, *, fake_antigravity, fake_fal):
             instances.append(self)
             self.fake_antigravity = fake_antigravity
             self.status = tmp_path / "status.json"

@@ -51,6 +51,14 @@ describe('paidApiAccountOf', () => {
 		expect(paidApiChargeOf(call('mcp__ai-tools__editImage', { success: true }))).toEqual({ account: FAL_USAGE_ACCOUNT, worker: null });
 	});
 
+	it('a submitted job is a charge and collecting it later is not a second one', () => {
+		const submitted = { ...completed('fal', 'fal-ai'), status: 'submitted', success: null };
+		expect(paidApiAccountOf(call('mcp__ai-tools__imageTo3D', submitted))).toBe(FAL_USAGE_ACCOUNT);
+		for (const status of ['submitted', 'completed'])
+			expect(paidApiAccountOf(call('mcp__ai-tools__getGeneration', { ...submitted, status, collected: true }))).toBeNull();
+		expect(paidApiAccountOf(call('mcp__ai-tools__getGeneration', { status: 'list', success: true, jobs: [] }))).toBeNull();
+	});
+
 	it('other tools and unreadable results are ignored', () => {
 		expect(paidApiAccountOf(call('Bash', completed('fal', 'fal-ai')))).toBeNull();
 		expect(paidApiAccountOf(call('mcp__ai-tools__searchModels', { success: true }))).toBeNull();

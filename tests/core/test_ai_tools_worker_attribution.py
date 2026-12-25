@@ -6,20 +6,15 @@ result names the worker the way a generation choice does.
 """
 
 import asyncio
-import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
-from app.mcp.ai_tools_sdk import _create_image_tools, _FalToolWorker
-from app.mcp.node_worker import NodeWorker
+from app.core import generation_jobs
 
 
 def _edit(result, device_id):
-    worker = _FalToolWorker(NodeWorker(worker_script="worker.js"))
-    tools = {t.name: t for t in _create_image_tools(worker)}
-    with patch.object(NodeWorker, "call", AsyncMock(return_value=result)), \
-            patch("app.network.runners.self_device_id", return_value=device_id):
-        out = asyncio.run(tools["editImage"].handler({"prompt": "p", "image_path": "a.png"}))
-    return json.loads(out["content"][0]["text"])
+    row = {"id": "job", "session_id": "s", "chat_mode": False, "requested_by": None, "kind": "image", "spec": {"raw": True}}
+    with patch("app.network.runners.self_device_id", return_value=device_id):
+        return asyncio.run(generation_jobs._presentable(result, row))
 
 
 def test_a_network_member_names_its_device():

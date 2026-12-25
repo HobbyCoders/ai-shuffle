@@ -378,6 +378,12 @@ jobs:
         run: |
           npm ci --prefix frontend
           npm ci --ignore-scripts --prefix browser-mcp
+      - name: Build the AI tools the generation journey runs
+        # The only journey with the real Node worker (devloop up --fake-fal).
+        if: contains(steps.plan.outputs.files, 'generation-wake')
+        run: |
+          npm ci --ignore-scripts --prefix tools
+          npm run build --prefix tools
       - name: Cache managed Chromium
         if: steps.plan.outputs.files != ''
         uses: actions/cache@v4
@@ -493,6 +499,12 @@ jobs:
         run: |
           npm ci --prefix frontend
           npm ci --ignore-scripts --prefix browser-mcp
+      - name: Build the AI tools the generation journey runs
+        # The only journey with the real Node worker (devloop up --fake-fal).
+        if: contains(steps.plan.outputs.files, 'generation-wake')
+        run: |
+          npm ci --ignore-scripts --prefix tools
+          npm run build --prefix tools
       - name: Cache managed Chromium
         if: steps.plan.outputs.files != ''
         uses: actions/cache@v4
