@@ -24,7 +24,7 @@ import ntpath
 import os
 import posixpath
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from app.core.config import settings
 from app.db.base import get_db
@@ -380,6 +380,25 @@ def _checkout_candidates(cursor, project_id, runner_id, branch=None):
     if not rows and runner_id != "":
         rows = _checkouts_for_branch(cursor, project_id, "", branch)
     return rows
+
+
+def list_possible_checkouts(project_ids: Iterable[str], runner_id: str) -> List[Dict[str, Any]]:
+    """Every row a :func:`_checkout_candidates` lookup could return for these projects.
+
+    One read for any number of branches, own and ownerless rows together. It
+    does not say which row wins: a caller uses it only to rule sessions out.
+    """
+    ids = sorted(set(project_ids))
+    if not ids:
+        return []
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT project_id, branch, path FROM checkouts WHERE runner_id IN (%s, '') "
+            f"AND project_id IN ({', '.join(['%s'] * len(ids))})",
+            (runner_id, *ids),
+        )
+        return [dict(row) for row in cursor.fetchall()]
 
 
 def base_checkout_candidates(project_id: str, runner_id: str) -> tuple[List[Dict[str, Any]], bool]:

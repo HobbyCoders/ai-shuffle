@@ -650,9 +650,9 @@ class CursorPaginatedSessions(BaseModel):
 
 
 class PaginatedSessionSearchResults(BaseModel):
-    """Paginated session search results with total count"""
+    """One page of session search results"""
     items: List[SessionSearchResult]
-    total: int
+    total: int  # exact when has_more is false, else one more than the matches up to this page
     offset: int
     limit: int
     has_more: bool

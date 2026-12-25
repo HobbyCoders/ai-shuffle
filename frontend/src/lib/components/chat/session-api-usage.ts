@@ -12,6 +12,7 @@
  * unless it names another provider (a ChatGPT plan edit says so).
  */
 import type { ChatMessage } from '$lib/stores/types';
+import { parseCutObject } from '$lib/utils/cut-json';
 
 /** The fal usage row's id (app.core.provider_usage.FAL_USAGE_PROVIDER_ID). */
 export const FAL_USAGE_ACCOUNT = 'fal-ai';
@@ -27,21 +28,11 @@ const FAL_ONLY_TOOLS = new Set([
 ]);
 const AI_TOOL_NAME = /(?:^|__)ai-tools__([A-Za-z0-9]+)$/;
 
-function parseResult(text: string | undefined): Record<string, unknown> | null {
-	if (!text) return null;
-	try {
-		const value: unknown = JSON.parse(text.trim());
-		return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-	} catch {
-		return null;
-	}
-}
-
 /**
  * One paid charge: the account billed and the worker that ran the call — the
  * resolver's `choice.worker`, or the fal-only tools' top-level `worker` (a
  * device id, or "local" on an install with no network identity; see
- * app/mcp/ai_tools_sdk.py `_FalToolWorker`). Null when the result does not say
+ * app/core/generation_jobs.py `_presentable`). Null when the result does not say
  * (results from before the fal-only tools named their worker).
  */
 export interface PaidApiCharge {
@@ -54,12 +45,15 @@ export function paidApiChargeOf(message: ChatMessage): PaidApiCharge | null {
 	if (message.type !== 'tool_use' || message.toolStatus !== 'complete') return null;
 	const tool = AI_TOOL_NAME.exec(message.toolName ?? '')?.[1];
 	if (!tool) return null;
-	const result = parseResult(message.toolResult);
+	const result = parseCutObject(message.toolResult ?? '');
 	if (!result) return null;
 	const choice = result.choice;
 	if (choice && typeof choice === 'object') {
 		const { source, account, worker } = choice as Record<string, unknown>;
-		if (result.status !== 'completed' || typeof source !== 'string' || !PAID_API_SOURCES.has(source)) return null;
+		// fal bills a job once it is submitted; collecting it later (getGeneration)
+		// is the same charge, not another one.
+		if (result.collected === true || (result.status !== 'completed' && result.status !== 'submitted')) return null;
+		if (typeof source !== 'string' || !PAID_API_SOURCES.has(source)) return null;
 		const billed = typeof account === 'string' && account ? account : source === 'fal' ? FAL_USAGE_ACCOUNT : null;
 		return billed ? { account: billed, worker: typeof worker === 'string' && worker ? worker : null } : null;
 	}

@@ -197,6 +197,10 @@ class BackgroundWindow {
             var surface=new F.Panel { Left=310,Top=100,Width=100,Height=100,BackColor=Color.Blue };
             var popup=new F.ContextMenuStrip();
             popup.Items.Add("Pick",null,delegate { outcome=":picked"; });
+            // A cold menu can finish opening only after focus was handed back.
+            bool late=false;
+            popup.Opened += delegate { late=GetForegroundWindow()!=form.Handle; };
+            popup.Closed += delegate { if (late && outcome==":dragged") outcome=":lateClosed"; };
             surface.ContextMenuStrip=popup;
             int start=-1;
             surface.MouseDown += (s,ev) => start=ev.X;

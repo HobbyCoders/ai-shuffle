@@ -30,8 +30,9 @@ describe('desktop panel', () => {
 		['working', /mouse and keyboard are free/i], ['borrowing', /using the mouse/i],
 		['waiting', /quiet moment/i], ['paused', /you have control/i]
 	] as const)('shows %s', async (mode, message) => {
-		open({ mode });
+		open({ mode, escape_available: mode === 'borrowing' });
 		expect(await screen.findByText(message)).toBeTruthy();
+		expect(Boolean(screen.queryByText(/Esc on host/))).toBe(mode === 'borrowing');
 		expect(screen.getByText(mode === 'paused' ? 'Hand back' : 'Take over')).toBeTruthy();
 		expect(Boolean(screen.queryByText('Use the mouse now'))).toBe(mode === 'waiting');
 		expect(screen.getByText('Bring window to front')).toBeTruthy();
@@ -109,10 +110,11 @@ describe('desktop panel', () => {
 		expect(notify).toHaveBeenCalledOnce();
 		host = { ...host, active: false, stop_reason: 'escape' };
 		await localComputer.refresh();
-		expect(await screen.findByText(/Esc was pressed/)).toBeTruthy();
+		expect(await screen.findByText(/Stopped from the host keyboard/)).toBeTruthy();
+		expect(screen.queryByText(/Esc\b/)).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss computer use status' }));
 		await localComputer.refresh();
-		expect(screen.queryByText(/Esc was pressed/)).toBeNull();
+		expect(screen.queryByText(/Stopped from the host keyboard/)).toBeNull();
 	});
 	it('shows both local and remote safety switches without sharing the stop target', async () => {
 		getStatus.mockImplementation(async id => id ? { ...base, remote: true } : { ...base, chat_title: 'Invoices' });
@@ -193,12 +195,33 @@ describe('desktop panel', () => {
 			vi.useRealTimers();
 		}
 	});
+	it.each(['panel', 'banner'])('removes the %s shortcut after a failed Stop or lost connection', async surface => {
+		const armed = { ...base, mode: 'borrowing', escape_available: true } as const;
+		if (surface === 'panel') open(armed);
+		else {
+			getStatus.mockResolvedValue(armed);
+			store.selectSession('chat');
+			render(ComputerUseBanner);
+		}
+		expect(await screen.findByText(/Esc on host/)).toBeTruthy();
+		getStatus.mockRejectedValueOnce(new Error('lost'));
+		await store.refresh();
+		expect(await screen.findByText(/Connection lost/)).toBeTruthy();
+		expect(screen.queryByText(/Esc\b/)).toBeNull();
+		await store.refresh();
+		expect(await screen.findByText(/Esc on host/)).toBeTruthy();
+		command.mockRejectedValueOnce(new Error('failed'));
+		await fireEvent.click(screen.getByText('Stop'));
+		expect(await screen.findByText(/Could not confirm Stop. Use Stop in chat./)).toBeTruthy();
+		expect(screen.queryByText(/Esc\b/)).toBeNull();
+	});
 	it('keeps Stop and unavailable safety notices in another chat', async () => {
 		getStatus.mockImplementation(async id => id ? { ...base, active: false } : { ...base, chat_title: 'Invoices' });
 		store.selectSession('another');
 		render(ComputerUseBanner);
 		expect(await screen.findByText(/Invoices/)).toBeTruthy();
-		expect(screen.getByText(/Esc unavailable/i).textContent).toMatch(/overlay unavailable/i);
+		expect(screen.getByText(/Use Stop/i).textContent).toMatch(/overlay unavailable/i);
+		expect(screen.queryByText(/Esc\b/)).toBeNull();
 		expect(screen.queryByText('Show desktop')).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'Stop computer use' }));
 		expect(stopComputerUse).toHaveBeenCalledOnce();

@@ -80,7 +80,10 @@
 		{/if}
 	</div>
 	<div class="summary">
-		<p class="mode" role="status">{status && !status.active ? stopNotice(desktop.stopReason)?.detail ?? 'You have control.' : desktop.modeText}</p>
+		<p class="mode" role="status">
+			{status && !status.active ? stopNotice(desktop.stopReason)?.detail ?? 'You have control.' : desktop.modeText}
+			{#if status?.active && desktop.escapeHint}<small>{desktop.escapeHint}</small>{/if}
+		</p>
 		{@render desktop.hostBanner?.()}
 	</div>
 	<div class="body">

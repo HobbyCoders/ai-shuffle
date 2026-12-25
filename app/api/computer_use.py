@@ -188,6 +188,8 @@ async def _status(query: PanelQuery | None = None, *, host_request=None) -> Stat
         snap = activity.snapshot()
     else:
         snap = activity.inactive()
+    # Determine the safety hint before redacting an unreadable chat's mode.
+    escape_available = safety.escape_armed(snap)
     title = None
     if host_request is not None and snap["active"]:
         from app.api.sessions_helpers import require_transcript_session
@@ -232,7 +234,7 @@ async def _status(query: PanelQuery | None = None, *, host_request=None) -> Stat
         display_label=label,
         action=snap["action"], busy=snap["busy"], cursor=snap["cursor"], geometry=snap["geometry"],
         apps=apps, seconds_since=snap["seconds_since"], stop_reason=snap["stop_reason"],
-        escape_available=safety.escape_available(), overlay_available=overlay.status()["available"],
+        escape_available=escape_available, overlay_available=overlay.status()["available"],
         input_mode=input_mode,
     )
 

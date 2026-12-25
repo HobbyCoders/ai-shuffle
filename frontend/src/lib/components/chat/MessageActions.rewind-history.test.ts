@@ -25,7 +25,7 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-const base = { sessionId: 's1', messageContent: 'hello', messageRole: 'user' as const, userPromptOccurrence: 0 };
+const base = { sessionId: 's1', messageContent: 'hello', messageRole: 'user' as const };
 
 describe('MessageActions Rewind Back step', () => {
 	it('names its transcript row, so two rows with the same words are two dialogs', () => {

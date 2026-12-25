@@ -80,6 +80,24 @@ it.each([
 	expect(sessionStorage.getItem(NOTE_KEY)).toBeNull();
 });
 
+it('keeps a note until the whole chat has loaded, and asks for that once', async () => {
+	leaveNote();
+	const load = vi.spyOn(activeSession, 'loadFullHistory').mockResolvedValue(false);
+	openChat({ olderHistory: 'available', historyPartial: true });
+	const view = render(ChatInput);
+	await settle();
+	// The load failed: the row may be in the turns that are not here.
+	activeSession.setDraft('');
+	await settle();
+	expect(load).toHaveBeenCalledTimes(1);
+	expect(editorText(view)).toBe('');
+	expect(sessionStorage.getItem(NOTE_KEY)).not.toBeNull();
+
+	Object.assign(activeSession.current, { olderHistory: null, historyPartial: false });
+	activeSession.setDraft('');
+	await waitFor(() => expect(editorText(view)).toBe('my stopped words'));
+});
+
 it('leaves a note alone while its row is still on screen', async () => {
 	leaveNote();
 	openChat({ messages: [{ id: 'm1', role: 'user', content: 'my stopped words', metadata: { not_sent_id: 'row-1' } }] });
@@ -123,10 +141,10 @@ it.each([
 });
 
 describe('a rewound message cut off by a reload (#1083, review S3)', () => {
-	const SENT_KEY = 'restore-note:chat:sent:0:13:abc';
+	const SENT_KEY = 'restore-note:chat:sent:event-1';
 	const typed = (text: string) => JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
 	const leaveSentNote = (composerAtConfirm: string) => sessionStorage.setItem(SENT_KEY, JSON.stringify({
-		rowId: 'sent:0:13:abc', prompt: 'rewound words', uploadPaths: [], page: 'an-earlier-page', composerAtConfirm
+		rowId: 'sent:event-1', prompt: 'rewound words', uploadPaths: [], page: 'an-earlier-page', composerAtConfirm
 	}));
 	const stashPreviews = () => { let stash: { preview: string }[] = []; promptStash.subscribe(v => { stash = v; })(); return stash.map(e => e.preview); };
 	beforeEach(() => promptStash.setOwner('tester'));

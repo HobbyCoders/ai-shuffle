@@ -236,7 +236,7 @@ class EditDelivery:
         self.child, self.backend = child, backend
         self.before = None
 
-    def _sample(self, budget, validate):
+    def _sample(self, budget, validate, retry_selection):
         validate()
         if windows.foreground_window() != self.hwnd:
             raise changed()
@@ -250,6 +250,8 @@ class EditDelivery:
             c, w, u = windows._api()[:3]
             sel = c.c_size_t()
             ok = u.SendMessageTimeoutW(w.HWND(self.child), 0xB0, 0, 0, 2, 10, c.byref(sel))
+            if not ok and retry_selection:
+                return None  # Still unknown. Recheck focus on the next sample.
             return (self.child, sel.value if ok and sel.value < 0xffffffff else None)
 
         def focused(provider):
@@ -259,11 +261,16 @@ class EditDelivery:
             return provider.focused_value(self.runtime)
         return self.backend.call(focused, validate, budget=budget)
 
-    def observe(self, loan, validate, *, text=None):
+    def observe(self, loan, validate, *, text=None, baseline=False):
+        if text is not None and self.before is None:
+            return False  # No later caret position can supply a missing baseline.
         # Reserve the last 70 ms of 500 for thread scheduling and restoration.
         while (remaining := loan.deadline - time.perf_counter()) > 0:
             try:
-                sample = self._sample(remaining, validate)
+                # Retry read-back until the deadline. Before typing reserve
+                # 150 ms for packets and scheduling: focus alone permits a send.
+                retry_selection = text is not None or (baseline and remaining > .15)
+                sample = self._sample(remaining, validate, retry_selection)
             except ActionError as exc:
                 if exc.code == "UNSUPPORTED_CAPABILITY":
                     break
@@ -273,7 +280,7 @@ class EditDelivery:
                 if text is None:
                     self.before = value
                     return True
-                if value is None or self.before is None:
+                if value is None:
                     return False
                 if self.child:
                     # Wait for the caret to reach the end of the inserted text,
@@ -433,7 +440,8 @@ class Borrow:
 
     def check_deadline(self):
         if self.deadline and time.perf_counter() >= self.deadline:
-            raise ActionError("TARGET_CHANGED", "Input handoff expired. Observe again.")
+            warning = " A menu may remain open." if self.popups is not None else ""
+            raise ActionError("TARGET_CHANGED", f"Input handoff expired.{warning} Observe again.")
 
     def continues(self, action, following):
         if (action in ("click_element", "left_click", "double_click", "right_click")
@@ -473,7 +481,7 @@ class Borrow:
                 return
             self.inputs.sleep(.005)
         raise ActionError("NOT_CONFIRMED", "Right-click sent. No navigation key sent. "
-                          "A menu may open late. Observe before continuing.",
+                          "A menu may open late and remain open. Observe before continuing.",
                           confirmed=False, route="borrowed", navigation_sent=False)
 
     def cancel_popup(self):

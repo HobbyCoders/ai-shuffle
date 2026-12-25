@@ -60,6 +60,7 @@ def idle(session_id: str | None) -> None:
         state = _sessions.get(session_id or "_global")
         if state:
             state["busy"] = False
+            # Cancellation can invalidate the final guarded status update.
             if state["mode"] in ("waiting", "borrowing"):
                 state.update(mode="working", waiting_reason=None)
 
@@ -84,9 +85,15 @@ def release(session_id: str | None) -> None:
     finish(session_id)
 
 
-def active_sessions() -> list[str]:
+def uses_real_input(state: dict) -> bool:
+    # Only background Windows sessions lend the desktop intermittently.
+    # Live and promoted tasks can own it before their first action (mode None).
+    return state.get("mode") in (None, "foreground", "borrowing")
+
+
+def active_sessions(*, escape_only: bool = False) -> list[str]:
     with _LOCK:
-        return list(_sessions)
+        return [sid for sid, state in _sessions.items() if not escape_only or uses_real_input(state)]
 
 
 def paused(session_id):
@@ -111,8 +118,12 @@ def handover(session_id, control_id, pause):
         if not pause and (not state.get("_paused") or state["control_id"] != control_id):
             return False
         if pause or not state.get("_released"):
+            # A background borrow ends at takeover. Only continuous foreground
+            # control (including non-Windows) re-arms Esc on hand back.
+            if pause:
+                state["_resume_mode"] = "foreground" if state.get("mode") == "foreground" else "working"
             state.update(_paused=pause, _needs_view=True, control_id=uuid4().hex,
-                         waiting_reason=None, cursor=None, mode="paused" if pause else "working")
+                         waiting_reason=None, cursor=None, mode="paused" if pause else state.pop("_resume_mode"))
             state.pop("_frame", None)
             state.pop("_borrow", None)
             return True

@@ -372,9 +372,14 @@ def _reacted(before, current, width: int, dpi_scale=1.0) -> bool:
                 end += 4
                 if end - col > 4 * 16 * dpi_scale:
                     return True
-            # Thin insertion bar, block, or underline, in logical pixels.
-            span = (end - col) / (4 * dpi_scale)
-            height = 32 if span <= 3 else 20 if span <= 10 else 3
+            # A bar or block may round up to the next pixel at fractional DPI.
+            span = (end - col) // 4
+            if span <= math.ceil(3 * dpi_scale):
+                height = 32  # bar
+            elif span <= math.ceil(10 * dpi_scale):
+                height = 20  # block
+            else:
+                height = 3  # underline
             limit = pos + height * dpi_scale * stride
             old_run, new_run = a[col:end], b[col:end]
             expected = pos
@@ -396,7 +401,7 @@ def _thumbnail(raw, width):
 
 
 def settle(sample, sleep, reference, width, clock=time.monotonic, *, geometry_changed=False, dpi_scale=1.0):
-    """Report small edits but don't let a hover or clock tick hide a later dialog."""
+    """Wait at least 600 ms: even a large repaint can precede a dialog."""
     started = clock()
     quiet = None
     previous = None
@@ -422,7 +427,7 @@ def settle(sample, sleep, reference, width, clock=time.monotonic, *, geometry_ch
             # coarse motion the 600 ms observation window still applies.
             if elapsed >= .6:
                 return changed, changed
-        elif now - quiet >= .099 and elapsed <= 1.0:
+        elif now - quiet >= .099 and .6 <= elapsed <= 1.0:
             return True, True
         if elapsed >= 1.0:
             break

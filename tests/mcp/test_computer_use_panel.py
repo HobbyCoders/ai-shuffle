@@ -2,6 +2,7 @@
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.api import computer_use as api, sessions_helpers
 from app.api.auth import require_auth
 from app.mcp.computer_use import abort, activity, background, safety
-from tests.mcp.test_computer_use_background import call, desktop  # noqa: F401
+from tests.mcp.test_computer_use_background import call, desktop as desktop
 
 
 @pytest.fixture
@@ -80,6 +81,16 @@ async def test_panel_frames_and_scope(desktop, client, monkeypatch):
         assert not status(client, session_id=None)['active']
 
 
+async def test_foreground_escape_returns_on_handback(desktop, client):
+    activity.record(1, session_id='test', mode='foreground')
+    assert status(client)['escape_available']
+    assert command(client, 'pause').is_success
+    assert not status(client)['escape_available']
+    assert command(client, 'resume').is_success
+    resumed = status(client)
+    assert resumed['mode'] == 'foreground' and resumed['escape_available']
+
+
 async def test_pause_and_hand_back(desktop, client):
     shot = await desktop.tools['screenshot']({'window_id': 101, 'include_elements': True})
     info, tree = [json.loads(item['text']) for item in shot['content'] if item['type'] == 'text']
@@ -87,11 +98,14 @@ async def test_pause_and_hand_back(desktop, client):
     assert command(client, 'pause').is_success
     paused = status(client, panel=True)
     assert paused['mode'] == 'paused' and not paused.get('image')
-    assert not abort.is_stopped('test') and not activity.paused('other')
+    assert not paused['escape_available']
+    assert safety._win32_event_filter(0x100, SimpleNamespace(time=1, flags=0, vkCode=27))
+    assert activity.paused('test') and not abort.is_stopped('test') and not activity.paused('other')
     for name in ('screenshot', 'type', 'computer_batch', 'ui_tree', 'request_access'):
         result = await desktop.tools[name]({})
         assert not result.get('isError') and json.loads(result['content'][0]['text'])['code'] == 'USER_IN_CONTROL'
     assert command(client, 'resume').is_success
+    assert not status(client)['escape_available']
     for name, params in [('key', {'text': 'a'}), ('click_element', {'element_id': element}),
                          ('left_click', {'coordinate': [3, 3], 'screenshot_id': info['screenshot_id']})]:
         assert (await call(desktop, name, **params))['code'] == 'STALE_OBSERVATION'
@@ -160,6 +174,41 @@ async def test_pause_during_wait(desktop, client, monkeypatch):
     assert not result.get('isError') and not desktop.native.focused
 
 
+@pytest.mark.parametrize('end', ['complete', 'escape', 'cancel'])
+async def test_escape_during_allowed_borrow(desktop, client, monkeypatch, end):
+    await call(desktop, 'focus_window', window_id=101, view=False)
+    monkeypatch.setattr(safety, '_physical', time.monotonic())
+    monkeypatch.setattr(background, 'QUIET', 30)
+    task = asyncio.create_task(call(desktop, 'hold_key', text='a', duration=.5, view=False))
+    async with asyncio.timeout(3):
+        while activity.snapshot()['mode'] != 'waiting':
+            await asyncio.sleep(.01)
+        assert not status(client)['escape_available']
+        assert command(client, 'borrow').is_success
+        while not desktop.keyboard.press.called:
+            if task.done():
+                pytest.fail(str(await task))
+            await asyncio.sleep(.01)
+        armed = status(client, panel=True)
+        assert armed['mode'] == 'borrowing' and armed['escape_available']
+        if end == 'escape':
+            activity.record(1, session_id='other', mode='working')
+            try:
+                assert safety._win32_event_filter(0x100, SimpleNamespace(time=1, flags=0, vkCode=27))
+                assert abort.stop_reason('test') == 'escape'
+                assert activity.active_sessions() == ['other'] and not abort.is_stopped('other')
+            finally:
+                activity.finish('other')
+        elif end == 'cancel':
+            abort.cancel_inflight('test')
+        result = await task
+    assert not status(client, panel=True)['escape_available']
+    assert abort.is_stopped('test') == (end == 'escape')
+    assert result['success'] == (end == 'complete')
+    desktop.keyboard.release.assert_called_once()
+    assert desktop.native.focused == [101, 202]
+
+
 async def test_one_borrow(desktop, client, monkeypatch):
     await call(desktop, 'focus_window', window_id=101, view=False)
     monkeypatch.setattr(safety, '_physical', time.monotonic())
@@ -187,7 +236,6 @@ async def test_one_borrow(desktop, client, monkeypatch):
 
 
 def test_borrow_expires_and_real_input_cancels(monkeypatch):
-    from types import SimpleNamespace
     activity.record(1, session_id='wait', mode='waiting')
     try:
         key = activity.snapshot('wait')['control_id']
@@ -234,6 +282,8 @@ async def test_pause_during_input(desktop, client, monkeypatch, action):
         await event.wait()
         assert (await asyncio.to_thread(command, client, 'pause')).is_success
         assert desktop.windows[1].foreground and desktop.mouse.position == (20, 20)
+        assert desktop.native.focused == [101, 202]
+        assert not status(client)['escape_available']
         result = await task
     assert not result.get('isError') and json.loads(result['content'][-1]['text'])['code'] == 'USER_IN_CONTROL'
     if action == 'left_click_drag':
@@ -286,6 +336,7 @@ async def test_local_indicator_only_names_readable_chats(desktop, client, monkey
     from fastapi import HTTPException
     monkeypatch.setattr(sessions_helpers, 'require_transcript_session', AsyncMock(side_effect=HTTPException(403)))
     hidden = status(client, session_id=None)
+    assert not hidden['escape_available']
     assert hidden['active'] and not hidden['chat_title'] and not hidden['app'] and not hidden['apps']
     assert client.post('stop').is_success and abort.is_stopped('test')
 

@@ -4,6 +4,10 @@
  * Built from what the chat's view already receives: the worker chat each Task
  * card links to, and the chats it started with StartSession that are still
  * working. The running-tasks list shows both beside its subagents and swarms.
+ *
+ * A long chat opens on its newest turns, but a chat it started long ago can
+ * still be working, or be woken again. Pass `launchRows(session)` here, never
+ * `messages` alone, or that chat is missing from the list and from Stop all.
  */
 import type { ChatMessage, Task } from '$lib/stores/types';
 
@@ -19,7 +23,15 @@ export interface BackgroundWorkSession {
 	device_name?: string | null;
 }
 
+/** `messages`, after the launches from before the turns that are open. */
+export function launchRows(
+	session: { messages: readonly ChatMessage[]; earlierLaunches?: readonly ChatMessage[] }
+): readonly ChatMessage[] {
+	return session.earlierLaunches?.length ? [...session.earlierLaunches, ...session.messages] : session.messages;
+}
+
 export interface StartedChatsInput {
+	/** From `launchRows`. */
 	messages: readonly ChatMessage[];
 	sessions: readonly BackgroundWorkSession[];
 	/** Sessions streaming on any device (ids). */

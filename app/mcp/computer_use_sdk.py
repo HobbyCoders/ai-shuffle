@@ -224,6 +224,11 @@ def capabilities(*, escape_available: Optional[bool] = None) -> dict:
                                 for name in sorted(_UIA_TOOLS)})
     else:
         ui_automation = {"available": False, "reason": "Windows only"}
+    stop = ("Stop computer use or chat Stop halts control for this turn; "
+            "the user's next message re-arms it.")
+    if escape_available:
+        stop += (" Physical Esc stops foreground control or an active input borrow on Windows."
+                 if windows_ok else " Physical Esc on the host also stops control.")
     return {
         "platform": {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform),
         "tools": [t for t in _TOOL_NAMES if t not in unavailable],
@@ -233,8 +238,7 @@ def capabilities(*, escape_available: Optional[bool] = None) -> dict:
                         "its screenshot_id to refuse the action if a newer screenshot replaced it."),
         "batching": ("computer_batch runs steps in order and stops at the first error; one "
                      "desktop action at a time, never in parallel."),
-        "stop": ("Physical Esc on the host" if escape_available else "Stop computer use in the app")
-                + " or chat Stop halts control for this turn; the user's next message re-arms it.",
+        "stop": stop,
         "errors": "Errors carry code and outcome (rejected, partial, unknown).",
     }
 
@@ -245,8 +249,9 @@ def system_guidance() -> str:
     left out where those tools are not registered."""
     windows_ok = _windows_tools_supported()
     linux = not windows_ok and _linux()
-    target = ("- `list_windows`, then `focus_window` by window_id to pin. `open_application` only if absent. "
-              "Never hunt through Start or the taskbar. Background by default; foreground if hooks fail.\n"
+    target = ("- `list_windows`, `focus_window` by window_id to pin. `open_application` only if absent. "
+              "No Start/taskbar. Default background; foreground if hooks fail. "
+              "Host Esc if shown: foreground or borrows only.\n"
               "- `ui_tree(window_id)`: `click_element` for dialogs, `set_value` fills fields; `type` inserts. "
               "Keys only if no element. Batch mouse steps. "
               "USER_BUSY: unsent; do other work or tell user. Not confirmed: observe, don't repeat.\n"
@@ -1089,6 +1094,8 @@ def create_computer_use_server(
             mgr.end_action()
 
     def _execute_action(action: str, p: dict, *, automatic=False, following=None) -> list:
+        if action == "type":
+            inputs.typed = 0
         inputs.check()
         if action_lease is not None:
             _grant_info()  # recheck every step, including inspection in a batch
@@ -1112,8 +1119,6 @@ def create_computer_use_server(
     def _route(action, p, following):
         nonlocal route, working_app, indicator
         route = indicator = None
-        if action == "type":
-            inputs.typed = 0
         element = point = end = None
         pin = pinned["window"]
         keyboard_action = action in ("type", "key", "hold_key", "key_up", "key_down")
@@ -1352,7 +1357,7 @@ def create_computer_use_server(
 
             if keyboard_action and loan.edit:
                 if (target != loan.edit.hwnd or
-                        not loan.edit.observe(loan, validate)):
+                        not loan.edit.observe(loan, validate, baseline=action == "type")):
                     raise ActionError("TARGET_CHANGED", "The clicked field did not gain focus. "
                                       "No key sent. Observe again or use set_value to replace the field.")
             inputs.before_send = real_target
@@ -1795,8 +1800,8 @@ def create_computer_use_server(
                 # it; the stop key is never silenced, so the hold would stop
                 # this turn. Refuse before sending anything.
                 raise ActionError("UNSUPPORTED_CAPABILITY",
-                                  "Holding Escape is not supported on Linux: the user's physical "
-                                  "Escape stops computer use, and a held Escape repeats like one. "
+                                  "Holding Escape is not supported on Linux: repeats look like "
+                                  "the user's physical Escape to the stop listener. "
                                   "Use key('Escape') instead.")
             _chord(mods, main, dur)
             return [_text_item({"success": True, "action": action})]

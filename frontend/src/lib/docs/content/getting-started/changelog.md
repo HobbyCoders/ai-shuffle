@@ -17,6 +17,10 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Editing, animating, extending and transforming media now asks before a run above USD 0.10 and counts toward the daily spending limit, like generating it.
 - A media run refused at the daily spending limit, or because its price is not known, now says why and which setting changes it.
 
+### Search
+
+- An agent's search through past chats puts the right chat first more often, and no longer fails when a large history takes too long to search: it returns the best matches found so far and says they are partial.
+
 ## 1.3.10 (2026-11-26)
 
 ### Memory and learning

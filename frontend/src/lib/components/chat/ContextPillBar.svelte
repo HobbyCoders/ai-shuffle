@@ -38,7 +38,7 @@
 	import type { RunnerBadgeMenuItem } from './runner-badge-menu';
 	import WorkerStatusDot from '$lib/components/ui/WorkerStatusDot.svelte';
 	import WorkerMenuList from '$lib/components/ui/WorkerMenuList.svelte';
-	import { pendingHandoff, handoffActivitySince, moveBlocked } from './pending-handoff';
+	import { pendingHandoff, handoffActivitySince, moveBlocked, transcriptEnd, type TranscriptEnd } from './pending-handoff';
 	import { beginHandoffPendingRead, handoffPending, recordHandoffPending } from '$lib/stores/handoff-pending';
 	import { activeSession } from '$lib/stores/active-session';
 	import { clusterProjects, projects, sessions, appData } from '$lib/stores/app-data.svelte';
@@ -241,8 +241,8 @@
 	 * (from `seen` on) take over. `cancelled` hides a queued row the owning
 	 * worker has not yet answered with its `cancelled` row.
 	 */
-	let ownerQueued = $state<{ sessionId: string; worker: string; seen: number; afterQueued: boolean } | null>(null);
-	let queueCancelled = $state<{ sessionId: string; seen: number } | null>(null);
+	let ownerQueued = $state<{ sessionId: string; worker: string; seen: TranscriptEnd; afterQueued: boolean } | null>(null);
+	let queueCancelled = $state<{ sessionId: string; seen: TranscriptEnd } | null>(null);
 
 	/**
 	 * A queued hand-off: the agent's HandOffSession (#1809) or the owner's
@@ -448,7 +448,7 @@
 		busyChoice = null;
 		closeDropdown('runner');
 		const target = choice.item.action.kind === 'move' ? choice.item.action.targetInstanceId : undefined;
-		const seen = $activeSession.messages.length;
+		const seen = transcriptEnd($activeSession.messages);
 		try {
 			const result = await queueMove(choice.sessionId, target, stop);
 			const afterQueued = result.after === 'queued';
@@ -478,7 +478,7 @@
 	async function cancelQueued() {
 		const sessionId = $activeSession.sessionId;
 		if (!sessionId || !canCancelQueued) return;
-		const seen = $activeSession.messages.length;
+		const seen = transcriptEnd($activeSession.messages);
 		try {
 			await cancelQueuedMove(sessionId);
 			ownerQueued = null;

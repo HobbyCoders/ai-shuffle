@@ -334,7 +334,10 @@ def _savepoint(cursor, name: str):
 # 96: durable ad-hoc query terminal receipts, committed before provider work.
 #     Additive only; existing turns remain untouched and never become runnable.
 # 98: distinguish missing model prices from free usage. NULL = legacy evidence.
-SCHEMA_VERSION = 98
+# 99 (2026-12-24): ``generation_jobs``, one row per fal.ai job this worker
+#     submitted, so a timeout, Stop or restart never loses a paid job. Purely
+#     additive; lands via the always-run block in _run_column_migrations.
+SCHEMA_VERSION = 99
 
 
 def _migrate_omni_tables_to_fluid(cursor):
@@ -675,6 +678,9 @@ def _run_column_migrations(cursor: Any) -> None:
     from app.db.task_runs import create_schema as create_task_runs_schema
 
     create_task_runs_schema(cursor)
+    from app.db.generation_jobs import create_schema as create_generation_jobs_schema
+
+    create_generation_jobs_schema(cursor)
 
     # Session messages profile tracking (v30)
     if table_exists(cursor, "session_messages"):
@@ -4242,6 +4248,7 @@ from app.db.sessions import (  # noqa: F401
     set_message_jsonl_uuid,
     search_sessions,
     search_sessions_paginated,
+    SearchStop,
     add_sync_log,
     get_sync_logs,
     get_latest_sync_id,

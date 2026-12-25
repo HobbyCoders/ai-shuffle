@@ -61,9 +61,6 @@
 		untrack(() => localComputer.start());
 		return () => localComputer.stop();
 	});
-	function safety(esc: boolean, overlay: boolean) {
-		return `${esc ? 'Esc on host to stop' : 'Esc unavailable. Use Stop'}${overlay ? '' : ' · Screen overlay unavailable'}`;
-	}
 	let collapsed = $state(false);
 	let waitExpired = $state(false);
 	$effect(() => {
@@ -195,7 +192,7 @@
 						<strong class="cu-title">Computer use</strong>
 						<span class="cu-target">{target}</span>
 					</div>
-					<small class="cu-hint">{safety(store.escapeAvailable, store.overlayAvailable)}</small>
+					<small class="cu-hint">{store.escapeHint || 'Use Stop'}{store.overlayAvailable ? '' : ' · Screen overlay unavailable'}</small>
 				</div>
 			{/if}
 		{/if}

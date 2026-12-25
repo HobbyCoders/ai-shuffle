@@ -65,7 +65,7 @@ export function stopNotice(reason: string | null | undefined): StopNotice | null
 	if (!reason || reason === 'call_ended') return null;
 	const stopped = 'Computer use stopped';
 	const ended = 'Computer use ended';
-	if (reason === 'escape') return { title: stopped, detail: 'Esc was pressed on this computer. You have control.' };
+	if (reason === 'escape') return { title: stopped, detail: 'Stopped from the host keyboard. You have control.' };
 	if (reason === 'user') return { title: stopped, detail: 'Stopped with Stop computer use. You have control.' };
 	if (reason === 'disabled') return { title: stopped, detail: 'Computer use was turned off in Settings.' };
 	if (reason === 'completed') return { title: ended, detail: 'The turn finished. You have control.' };
@@ -121,6 +121,10 @@ class ComputerUseStore {
 	#commandId = 0;
 	#acknowledged = false;
 
+	get escapeHint(): string {
+		return this.escapeAvailable && !this.controlError ? 'Esc on host to stop' : '';
+	}
+
 	get modeText(): string {
 		if (this.connectionLost) return 'Connection lost. Desktop status is unknown.';
 		if (!this.status) return 'Checking the desktop…';
@@ -158,6 +162,7 @@ class ComputerUseStore {
 		this.#refreshAgain = false;
 		this.#commandId++;
 		this.status = null;
+		this.escapeAvailable = false;
 		this.active = false;
 		this.#wasActive = false;
 		this.controlError = '';
@@ -218,8 +223,9 @@ class ComputerUseStore {
 			// the poll that shows its result. Stop can still preempt this.
 			if (commandId === this.#commandId) this.#acknowledged = command === 'pause' || command === 'resume';
 		} catch {
+			if (commandId === this.#commandId && command === 'stop') this.escapeAvailable = false;
 			if (commandId === this.#commandId) this.controlError = command === 'stop'
-				? 'Could not confirm Stop. Press Esc on the host or use Stop in chat.'
+				? 'Could not confirm Stop. Use Stop in chat.'
 				: 'Could not confirm the change. Check the current desktop status.';
 		} finally {
 			if (commandId === this.#commandId) {
@@ -303,6 +309,7 @@ class ComputerUseStore {
 			if (revision === this.#revision) {
 				this.connectionLost = true;
 				if (this.status) this.status = { ...this.status, image: null, frame_id: null };
+				this.escapeAvailable = false;
 			}
 		} finally {
 			if (revision === this.#revision && this.#acknowledged) {
@@ -338,8 +345,9 @@ class ComputerUseStore {
 			this.display = null;
 			this.displayLabel = null;
 		} catch {
-			this.controlError = 'Could not stop computer use. Press Esc on the host computer or use Stop in chat.';
+			this.controlError = 'Could not stop computer use. Use Stop in chat.';
 		} finally {
+			this.escapeAvailable = false;
 			this.stopping = false;
 		}
 	}

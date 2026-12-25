@@ -57,7 +57,7 @@ await runJourney({
 			expect(await controls.getByText('Control computer', { exact: true }).count() === 0, 'one computer use row');
 			expect(await button('Open Live bar').count() === 0, 'single-window controls are secondary');
 			await button('About Computer use').click();
-			await page.getByText(/by text or during a voice call.*starting a call does not share your desktop.*recent screen images.*Press Esc or use Stop computer use/).first().waitFor();
+			await page.getByText(/by text or during a voice call.*starting a call does not share your desktop.*recent screen images.*Use Stop computer use at any time\. When shown, Esc stops foreground control or a Windows chat while it borrows your mouse or keyboard\./).first().waitFor();
 			await page.keyboard.press('Escape');
 			await mark('Show single-window controls');
 			await controls.getByRole('button', { name: /Single window/ }).click();

@@ -45,6 +45,7 @@ from typing import Any, Callable, Collection, Dict, List, Optional
 import psycopg2
 
 from app.core.config import settings
+from app.db import generation_jobs
 from app.db.base import after_commit, get_db, get_lease_db, parse_jsonb as _parse_json
 from app.db.compat import phs
 from app.db.query_recovery import RECOVERY_ERROR
@@ -128,6 +129,11 @@ UNSTATED_ENTRY_KEY = "person_entry_unstated"
 #: was the agent browser's preview link (``session_modes.CALLER_PREVIEW``). It
 #: only names the refusal; it never lets a row through.
 PREVIEW_ENTRY_KEY = "person_entry_preview"
+
+
+#: Command IDs of the wakes that bring a finished generation to its chat
+#: (``app.core.generation_jobs``).
+GENERATION_WAKE = generation_jobs.WAKE
 
 
 def person_entered(turn: Optional[Dict[str, Any]]) -> bool:
@@ -779,10 +785,32 @@ def wake_cancelled_by_stop(turn: Dict[str, Any]) -> bool:
         return _wake_cancelled_by_stop(conn.cursor(), turn)
 
 
-def _abort_cancelled_wake(cursor: Any, turn: Dict[str, Any]) -> Dict[str, Any]:
+def _generation_wake_ended(conn: Any, turn: Optional[Dict[str, Any]]) -> None:
+    """In the transaction that ended ``turn``: if the person's Stop cancelled a generation's wake, the chat still
+    has to hear of the job. Not for another end, such as an automation's time limit: that would wake it again."""
+    if (turn and str(turn.get("command_id")).startswith(GENERATION_WAKE)
+            and _wake_cancelled_by_stop(conn.cursor(), turn)):
+        generation_jobs.wake_stopped(conn, turn["command_id"], started=turn.get("started_at") is not None)
+
+
+def generation_unshown(job_id: str) -> None:
+    """A result counted as shown and was not: if its wake's turn ended meanwhile, that turn did not see it."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM turns WHERE command_id LIKE %s ORDER BY insert_order DESC LIMIT 1",
+                       (f"{GENERATION_WAKE}{job_id}:%",))
+        turn = _row(cursor.fetchone())
+        if turn and turn["state"] in TERMINAL_STATES:
+            _generation_wake_ended(conn, turn)
+
+
+def _abort_cancelled_wake(conn: Any, turn: Dict[str, Any]) -> Dict[str, Any]:
+    cursor = conn.cursor()
     cursor.execute("UPDATE turns SET state='aborted', stop_reason='interrupted', ended_at=NOW() "
                    "WHERE id=%s AND state='queued' RETURNING *", (turn["id"],))
-    return _row(cursor.fetchone()) or turn
+    aborted = _row(cursor.fetchone())
+    _generation_wake_ended(conn, aborted)
+    return aborted or turn
 
 # Stamped by ``turn_manager`` on what a person just sent, and never copied to a
 # row re-queued from it: only that lifts a Stop on the install that holds it.
@@ -1067,7 +1095,7 @@ def enqueue_turn(
             source == "watch"
             or (payload or {}).get("compact_first")
             or (source == "wakeup" and str(command_id).startswith("prwatch-"))
-            or (source == "wakeup" and str(command_id).startswith(("handoff-resume-", "handoff-failed-")))
+            or (source == "wakeup" and str(command_id).startswith(("handoff-resume-", "handoff-failed-", GENERATION_WAKE)))
         ):
             existing = get_turn_by_command(session_id, command_id, _conn=conn)
             if existing is not None:
@@ -1161,7 +1189,7 @@ def enqueue_turn(
         if row is None:  # INSERT ... RETURNING always yields the new row
             raise RuntimeError(f"enqueue_turn: INSERT returned no row for {turn_id}")
         if _wake_cancelled_by_stop(cursor, row):
-            return _abort_cancelled_wake(cursor, row)
+            return _abort_cancelled_wake(conn, row)
         return row
 
 
@@ -1431,7 +1459,7 @@ def start_turn(
             if queued is None:
                 return None
             if _wake_cancelled_by_stop(cursor, queued):
-                _abort_cancelled_wake(cursor, queued)
+                _abort_cancelled_wake(conn, queued)
                 after_commit(conn, lambda: _wake_poster(queued["session_id"]))
                 return None
             # A reaped logical turn can already contain a later absorbed input.
@@ -1628,6 +1656,8 @@ def stop_orphaned_turns(
                 row["payload"][STOP_RECEIPT_KEY] = receipt
                 cursor.execute("UPDATE turns SET payload=%s WHERE id=%s",
                                (json.dumps(row["payload"]), row["id"]))
+        for row in stopped:
+            _generation_wake_ended(conn, row)
     def bank():
         for row in stopped:
             _wake_poster(session_id)
@@ -1972,6 +2002,8 @@ def _settle_turn_once(
                 }, _conn=conn)
             elif row and keep_unsent_words:
                 kept_words = _keep_unsent_words(cursor, conn, _row(row))
+            if not recording_failed:
+                _generation_wake_ended(conn, _row(row))
     result = _row(row)
     if cancelled_peer or kept_words:
         from app.db import session_events
@@ -2003,6 +2035,7 @@ def _deliver_recording_failure(conn: Any, session_id: str, notice_id: str, data:
     if row is None:
         return
     after_commit(conn, lambda: _wake_poster(session_id))
+    _generation_wake_ended(conn, row)
     if data.get("keep_unsent_words"):
         _keep_unsent_words(cursor, conn, row)
     session_events.append_events(session_id, [{
@@ -2183,6 +2216,7 @@ def remove_queued_turn(
         row = _row(cursor.fetchone())
         if row:
             after_commit(conn, lambda: _wake_poster(row["session_id"]))
+            _generation_wake_ended(conn, row)
         if row and row.get("source") == "agent_message":
             from app.db import session_events
 
@@ -2653,8 +2687,9 @@ def requeue_turn(turn_id: str) -> Optional[Dict[str, Any]]:
             "AND (stop_reason IS NULL OR stop_reason <> 'recording_failed') RETURNING *",
             (json.dumps(overrides), turn_id),
         )
-        row = cursor.fetchone()
-    result = _row(row)
+        result = _row(cursor.fetchone())
+        if result is not None:
+            generation_jobs.turn_runs_again(cursor, result["session_id"], _to_utc(result["created_at"]).timestamp())
     if result is not None:
         _record_session_work(result.get("session_id"))
     return result
@@ -3013,7 +3048,8 @@ def reap_expired(skip_turn_ids: Collection[str] = ()) -> List[Dict[str, Any]]:
 
     * ``running`` ``user`` / ``queue`` / ``agent_message`` / ``promotion`` turns
       are **re-queued**
-      at their original position so accepted messages survive a runner crash;
+      at their original position so accepted messages survive a runner crash,
+      and so are the wakes that are a finished generation's only notice;
     * ``interrupting`` / ``draining`` turns are **aborted** regardless of
       source: the user already asked this turn to stop, so retrying it would
       re-run the very prompt they interrupted (replayed user message,
@@ -3030,6 +3066,14 @@ def reap_expired(skip_turn_ids: Collection[str] = ()) -> List[Dict[str, Any]]:
         # Serialize with late heartbeats and claims before resolving any turn.
         # A heartbeat that wins keeps its turn; a reaper that wins fences the
         # old owner permanently, so it cannot revive a requeued turn.
+        # Lock in session order first (step R in app/db/session_locks.py): a
+        # bare UPDATE takes rows in any order and can deadlock with a hand-off
+        # that claims several of these sessions in one transaction.
+        cursor.execute(
+            "SELECT id FROM runs WHERE state='active' AND lease_expires_at < NOW() "
+            "ORDER BY session_id, id FOR UPDATE",
+        )
+        cursor.fetchall()
         cursor.execute(
             "UPDATE runs SET state='expired', updated_at=NOW() "
             "WHERE state='active' AND lease_expires_at < NOW()",
@@ -3045,8 +3089,9 @@ def reap_expired(skip_turn_ids: Collection[str] = ()) -> List[Dict[str, Any]]:
         dead = [t for t in _rows(cursor.fetchall()) if t["id"] not in skip]
         banked: List[tuple] = []
         for turn in dead:
-            if turn["state"] == "running" and turn["source"] in (
-                "user", "queue", "agent_message", "promotion",
+            if turn["state"] == "running" and (
+                turn["source"] in ("user", "queue", "agent_message", "promotion")
+                or str(turn.get("command_id")).startswith(GENERATION_WAKE)
             ):
                 # Recovery is a continuation, not a new owner send. We cannot
                 # establish that the old grant is still current after a crash.
@@ -3059,6 +3104,7 @@ def reap_expired(skip_turn_ids: Collection[str] = ()) -> List[Dict[str, Any]]:
                     "AND (stop_reason IS NULL OR stop_reason <> 'recording_failed')",
                     (json.dumps(overrides), turn["id"]),
                 )
+                generation_jobs.turn_runs_again(cursor, turn["session_id"], _to_utc(turn["created_at"]).timestamp())
                 banked.append((turn["session_id"], None))
             else:
                 cursor.execute(
@@ -3070,6 +3116,8 @@ def reap_expired(skip_turn_ids: Collection[str] = ()) -> List[Dict[str, Any]]:
                     (turn["id"],),
                 )
                 ended = cursor.fetchone()
+                if ended:
+                    _generation_wake_ended(conn, turn)
                 banked.append((
                     turn["session_id"],
                     {"started_at": ended["started_at"], "ended_at": ended["ended_at"],

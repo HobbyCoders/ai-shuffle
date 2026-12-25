@@ -611,11 +611,12 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressu
             actions.append({"action":"key", "text":"Down"})
         actions.append({"action":"key", "text":"Return"})
         count = 0
-        for attempt in (("cold", "warm") if kind == "wpf" else ("cold",)):
+        cold_start = kind in ("wpf", "win32")
+        for attempt in (("cold", "warm") if cold_start else ("cold",)):
             from app.mcp.computer_use import background as bg
             existing = bg.popup_handles(win.id)
             pick = await run("computer_batch", actions=actions, view=False,
-                             cold_menu=kind == "wpf" and attempt == "cold")
+                             cold_menu=cold_start and attempt == "cold")
             picked = pick.get("navigation_sent") is not False
             if picked:
                 count += 1
@@ -623,11 +624,19 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressu
                 wait(lambda: label in win32gui.GetWindowText(win.id))
             else:
                 time.sleep(.5)  # include any late popup, outside the borrow
+                assert "remain open" in pick["error"]
                 assert ":picked" not in win32gui.GetWindowText(win.id)
+                if kind == "win32":
+                    # Only excuse a cold miss the app itself saw open after
+                    # handback and close. A lost click or missed popup fails.
+                    assert ":lateClosed" in win32gui.GetWindowText(win.id)
             assert not bg.popup_handles(win.id) - existing
             restored()
             with capsys.disabled():
                 print("BACKGROUND evidence", kind, attempt, "picked" if picked else "no navigation, no popup")
+            if kind == "win32" and picked:
+                break  # A real pick is required, as before.
+
         if kind == "forms":
             # Simulate recent activity, not the borrow or drag: the real HWND,
             # hooks, physical button state and foreground must all agree.

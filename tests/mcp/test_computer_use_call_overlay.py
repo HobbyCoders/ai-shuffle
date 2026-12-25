@@ -215,6 +215,21 @@ def test_native_ink_layer_tracks_pointer_and_remains_click_through():
         root.destroy()
 
 
+def test_chat_pill_offers_escape_only_during_a_borrow(desktop, monkeypatch):
+    from app.mcp.computer_use import windows
+
+    manager, _, snap, _ = desktop
+    monkeypatch.setitem(sys.modules, "app.mcp.computer_use.call_paint", Mock())
+    monkeypatch.setattr(windows, "_api", lambda: (None, None, None))
+    monkeypatch.setattr(safety, "hooks_ready", lambda: True)
+    snap.update(active=True, session_id="chat")
+    for mode in ("working", "waiting", "borrowing", "working", "paused"):
+        snap["mode"] = mode
+        overlay._OverlayManager._draw(manager, "Editor", snap)
+        hint = overlay._paint_call.call_args.args[-2]
+        assert hint == ("Esc to stop" if mode == "borrowing" else "Stop in AI Shuffle")
+
+
 def test_another_chats_safety_frame_is_not_suppressed(desktop):
     manager, state, snap, window = desktop
     snap.update(

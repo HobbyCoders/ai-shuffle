@@ -105,6 +105,54 @@ async def test_late_change_never_replays(desktop, monkeypatch, change):
     d.mouse.press.assert_not_called()
 
 
+@pytest.mark.parametrize("mode", ["working", "waiting", "paused", "borrowing", "foreground"])
+async def test_escape_follows_real_input_only(desktop, monkeypatch, mode):
+    from app.api import computer_use as api
+    from app.mcp.computer_use import abort, access, activity
+
+    monkeypatch.setattr(api, "computer_use_available", lambda: (True, "ok"))
+    monkeypatch.setattr(api, "get_computer_use_input_mode", lambda: "shared_desktop")
+    activity.record(None, session_id="test", mode=mode)
+    armed = mode in ("foreground", "borrowing")
+    event = SimpleNamespace(time=1, flags=16, vkCode=27)
+    assert safety._win32_event_filter(0x100, event)  # injected, never a stop
+    assert not abort.is_stopped("test")
+    query = api.PanelQuery(session_id="test")
+    assert (await api._status(query)).escape_available is armed
+    with monkeypatch.context() as hooks:
+        hooks.setattr(safety, "escape_available", lambda: False)
+        assert not (await api._status(query)).escape_available
+    event.flags = 0
+    assert safety._win32_event_filter(0x100, event)  # the app receives it too
+    assert abort.is_stopped("test") is armed
+    assert access.is_granted("test") is not armed
+    if not armed:
+        assert activity.snapshot()["mode"] == mode
+        assert abort.stop_active("user") == 1
+        assert abort.is_stopped("test")
+
+
+def test_cancelled_borrow_does_not_leave_escape_armed(desktop):
+    from app.mcp.computer_use import abort, activity
+
+    activity.record(1, session_id="test", mode="borrowing")
+    activity.idle("test")  # cleanup after cancellation can no longer record an action
+    assert not safety.escape_armed(activity.snapshot())
+    assert safety._win32_event_filter(0x100, SimpleNamespace(time=1, flags=0, vkCode=27))
+    assert not abort.is_stopped("test")
+
+
+def test_escape_stops_only_the_borrower(desktop, monkeypatch):
+    from app.mcp.computer_use import abort, activity
+
+    monkeypatch.setattr(activity, "_sessions", {})
+    activity.record(1, session_id="test", mode="borrowing")
+    activity.record(1, session_id="other", mode="working")
+    assert safety._win32_event_filter(0x100, SimpleNamespace(time=1, flags=0, vkCode=27))
+    assert abort.stop_reason("test") == "escape"
+    assert activity.active_sessions() == ["other"]
+
+
 @pytest.mark.parametrize("stop", ["user", "escape", "physical", "idle", "busy", "missing"])
 @pytest.mark.parametrize("during", ["wait", "borrow"])
 def test_loan(monkeypatch, desktop, stop, during):
@@ -128,8 +176,10 @@ def test_loan(monkeypatch, desktop, stop, during):
     if during == "wait" and stop in ("user", "escape", "busy", "missing"):
         original = inputs.sleep
         monkeypatch.setattr(inputs, "sleep", lambda seconds: (disturb(), original(seconds)))
-        with pytest.raises(abort.Aborted if stop in ("user", "escape") else ActionError):
+        with pytest.raises(abort.Aborted if stop == "user" else ActionError) as exc:
             loan.begin()
+        if stop == "escape":
+            assert exc.value.code == "USER_BUSY" and not abort.is_stopped("test")
         assert not inputs.sent
         return
     loan.begin()
@@ -139,6 +189,11 @@ def test_loan(monkeypatch, desktop, stop, during):
     inputs.press(d.keyboard, "a")
     d.mouse.position = (30, 30)
     disturb()
+    if stop == "escape":
+        with pytest.raises(abort.Aborted):
+            inputs.press(d.keyboard, "b")
+        d.keyboard.press.assert_called_once_with("a")
+        d.keyboard.release.assert_called_once_with("a")
     if stop in ("user", "escape", "physical", "missing"):
         with pytest.raises(abort.Aborted if stop in ("user", "escape") else ActionError):
             loan.finish()
@@ -205,14 +260,54 @@ def test_menu_navigation_waits_for_popup_and_dismissal(desktop, monkeypatch):
     loan.menu_ready()
     loan.wait_for_dismissal()
     assert loan.read_back and not list(frames)
-    loan.deadline = 0
+    loan.deadline = bg.time.perf_counter() - .01
     with pytest.raises(ActionError) as exc:
         loan.menu_ready()
     assert exc.value.payload()["navigation_sent"] is False
+    assert "remain open" in str(exc.value)
+    # A menu can also appear just as the budget runs out, before the next key.
+    with pytest.raises(ActionError, match="remain open"):
+        loan.check_deadline()
     monkeypatch.setattr(bg, "popup_handles", lambda hwnd: {202, 303})
     monkeypatch.setattr(bg.windows, "owner_pid", lambda hwnd: 88 if hwnd == 303 else loan.target[1])
     with pytest.raises(ActionError, match="target changed"):
         loan.cancel_popup()
+
+
+@pytest.mark.parametrize("stall", ["before", "after", "no baseline", "no receipt"])
+async def test_native_edit_selection_timeout(desktop, monkeypatch, stall):
+    import ctypes
+    import json
+
+    tree = await call(desktop, "ui_tree", window_id=101)
+    eid = tree["elements"][0].split()[0]
+    sent, reads = [], []
+
+    def selection(child, msg, wp, lp, flags, timeout, result):
+        assert (child, msg) == (55, 0xB0)
+        phase = "after" if sent else "before"
+        reads.append(phase)
+        unavailable = stall == ("no receipt" if sent else "no baseline")
+        if unavailable or (stall == phase and reads.count(phase) == 1):
+            return 0
+        result._obj.value = bg.packed(5, 5) if sent else bg.packed(0, 7)
+        return 1
+
+    api = ctypes, SimpleNamespace(HWND=int), SimpleNamespace(SendMessageTimeoutW=selection)
+    owner = bg.windows.owner_pid
+    monkeypatch.setattr(bg.windows, "_api", lambda: api)
+    monkeypatch.setattr(bg.windows, "owner_pid", lambda h: owner(101 if h == 55 else h))
+    monkeypatch.setattr(bg.windows, "class_name", lambda h: "Edit" if h == 55 else "Frame")
+    monkeypatch.setattr(bg, "child_at", lambda hwnd, point: 55)
+    monkeypatch.setattr(bg, "focused_child", lambda hwnd: 55)
+    monkeypatch.setattr(bg.windows, "unicode_available", lambda: True)
+    monkeypatch.setattr(bg.windows, "send_text", lambda text: sent.append(text) or 2 * len(text))
+    result = await desktop.tools["computer_batch"]({"actions": [
+        {"action": "click_element", "element_id": eid, "route": "mouse"},
+        {"action": "type", "text": "typed"}], "view": False})
+    assert not result.get("isError"), result
+    assert sent == ["typed"]
+    assert json.loads(result["content"][-1]["text"])["confirmed"] is (stall in ("before", "after"))
 
 
 @pytest.mark.parametrize("state", ["late", "lost", "unchanged"])
@@ -263,22 +358,44 @@ async def test_long_handoff_refused_before_click(desktop, monkeypatch, text, key
     assert not desktop.native.focused and not desktop.mouse.press.called
 
 
-@pytest.mark.parametrize("interrupt", ["key", "stop", "short"])
-async def test_typing_partial_count(desktop, monkeypatch, interrupt):
+@pytest.mark.parametrize("mode,interrupt", [
+    ("background", "key"), ("background", "stop"), ("background", "short"),
+    ("foreground", "esc"), ("foreground", "short"), ("foreground_batch", "esc"),
+    ("foreground_batch", "short"),
+])
+async def test_typing_partial_count(desktop, monkeypatch, mode, interrupt):
+    import json
+
+    if mode != "background":
+        monkeypatch.setattr(safety, "start_idle_watch", lambda sid: False)
     await call(desktop, "focus_window", window_id=101, view=False)
     monkeypatch.setattr(bg.windows, "unicode_available", lambda: True)
+    earlier = "a" * 40
+
     def send(text):
+        if text == earlier:
+            return len(text) * 2
         if interrupt == "short":
             return 5
         if interrupt == "stop":
             safety.abort.request_stop("test", reason="user")
         else:
-            safety._win32_event_filter(256, SimpleNamespace(time=1, flags=0, vkCode=1))
+            key = 0x1B if interrupt == "esc" else 1
+            safety._win32_event_filter(256, SimpleNamespace(time=1, flags=0, vkCode=key))
         return len(text) * 2
+
     monkeypatch.setattr(bg.windows, "send_text", send)
-    error = await call(desktop, "type", text="x" * 300, view=False)
+    if mode == "foreground_batch":
+        result = await desktop.tools["computer_batch"]({"actions": [
+            {"action": "type", "text": earlier}, {"action": "type", "text": "x" * 300}], "view": False})
+        error = json.loads(result["content"][-1]["text"])
+        assert error["action_index"] == 1 and len(error["completed_actions"]) == 1
+    else:
+        if mode == "foreground":
+            assert (await call(desktop, "type", text=earlier, view=False))["success"]
+        error = await call(desktop, "type", text="x" * 300, view=False)
     assert error["outcome"] == "partial" and error["characters_sent"] == (2 if interrupt == "short" else 64)
-    assert desktop.windows[1].foreground
+    assert desktop.windows[1].foreground == (mode == "background")
 
 
 @pytest.mark.parametrize("direct,busy", [(True, True), (False, True), (False, False)])
@@ -681,6 +798,9 @@ def test_guidance(monkeypatch, desktop):
     assert len(guidance.split("\n- ")) == len(set(guidance.split("\n- ")))
     assert len(guidance) <= 1990
     assert "USER_BUSY" in guidance and "Not confirmed" in guidance
+    assert "Esc" in guidance and "borrow" in guidance
+    assert "borrow" in sdk.capabilities(escape_available=True)["stop"]
+    assert "Esc" not in sdk.capabilities(escape_available=False)["stop"]
     assert "`click_element` for dialogs" in guidance and "`set_value` fills fields" in guidance
 
 async def test_system_keys_and_old_grants_still_apply(desktop):

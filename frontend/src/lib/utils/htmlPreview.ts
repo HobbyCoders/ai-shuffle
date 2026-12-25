@@ -641,11 +641,14 @@ function serializeNode(node: Node): string {
  * (paragraph, list, table, quote) that links to it. Previews whose link is not
  * found in the markup go after the reply. The input is already-sanitized
  * markup from the chat renderer; this only cuts it at element boundaries.
+ * `trailing` false leaves out the previews whose link is not here, for a
+ * caller that places them piece by piece.
  */
 export function placeHtmlPreviews(
 	html: string,
 	previews: HtmlPreviewLink[],
-	sanitize: (html: string) => string
+	sanitize: (html: string) => string,
+	trailing = true
 ): HtmlPreviewSegment[] {
 	if (!previews.length) return [{ kind: 'html', key: 'h0', html }];
 	const segments: HtmlPreviewSegment[] = [];
@@ -681,7 +684,7 @@ export function placeHtmlPreviews(
 		chunk = html;
 	}
 	flush();
-	for (const preview of remaining.values()) segments.push({ kind: 'preview', key: `p:${preview.path}`, preview });
+	if (trailing) for (const preview of remaining.values()) segments.push({ kind: 'preview', key: `p:${preview.path}`, preview });
 	return segments;
 }
 

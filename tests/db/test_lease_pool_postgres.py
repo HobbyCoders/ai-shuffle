@@ -1,9 +1,11 @@
 """Real PostgreSQL admission and row-lock races on a private disposable cluster."""
 from concurrent.futures import ThreadPoolExecutor
 import threading
+import time
 from uuid import uuid4
 
 import pytest
+import psycopg2.errors
 import psycopg2.pool
 
 from app.db import base, runs, turns
@@ -181,3 +183,53 @@ def test_reaper_fences_even_skipped_local_turns(lease_pool):
     assert not any(t["id"] == turn["id"] for t in turns.reap_expired([turn["id"]]))
     assert turns.get_turn(turn["id"])["state"] == "running"
     assert not runs.renew_run(run["id"], "old", run["fence_token"], 60)
+
+
+def test_a_brief_read_ends_by_itself_and_never_takes_an_ordinary_slot(lease_pool):
+    """The caller of a speculative read leaves when its time is up; the read must
+    not stay behind on a lock or in the queue for a connection."""
+    def read(seconds):
+        deadline = time.monotonic() + seconds
+        with base.get_brief_db(deadline) as conn:
+            cursor = conn.cursor()
+            base.limit_statements(cursor, deadline)
+            cursor.execute("SELECT 1 FROM turns LIMIT 1")
+            cursor.execute("SHOW statement_timeout")
+            return cursor.fetchone()["statement_timeout"]
+
+    brief = base.background_database_work(read)
+    assert brief(5) != "0"
+    with base.get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("LOCK TABLE turns IN ACCESS EXCLUSIVE MODE")
+        began = time.monotonic()
+        with pytest.raises(psycopg2.errors.QueryCanceled):
+            brief(0.3)
+        assert time.monotonic() - began < 2
+    lease_pool._background_limit = 1
+    ready, release = threading.Event(), threading.Event()
+
+    @base.background_database_work
+    def scan():
+        with base.get_db():
+            ready.set()
+            assert release.wait(5)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        holder = executor.submit(scan)
+        try:
+            assert ready.wait(5)
+            began = time.monotonic()
+            with pytest.raises(psycopg2.pool.PoolError, match="exhausted"):
+                brief(0.2)
+            assert time.monotonic() - began < 1
+            with base.get_db():  # an ordinary caller is not in that queue
+                pass
+        finally:
+            release.set()
+        holder.result(timeout=5)
+    # The limit went with its transaction.
+    with base.get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SHOW statement_timeout")
+        assert cursor.fetchone()["statement_timeout"] not in ("300ms", "299ms", "200ms", "199ms")

@@ -322,7 +322,25 @@ curl "http://localhost:8000/api/v1/sessions/search/query?q=authentication" \
 
 ### GET /api/v1/sessions/search/paginated
 
-Search with pagination metadata.
+Search titles and messages a page at a time. Title matches come first, then the sessions updated last. Takes the parameters of `/search/query`, plus:
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `admin_only` | boolean | Only sessions that belong to no API user (ignored for API users) |
+| `offset` | integer | Matches to skip (default: 0) |
+
+**Response:**
+```json
+{
+  "items": [...],
+  "total": 21,
+  "offset": 0,
+  "limit": 20,
+  "has_more": true
+}
+```
+
+Ask for the next page while `has_more` is `true`. The search stops as soon as the page is full, so `total` is the number of all matches only when `has_more` is `false`. Before that it counts the matches up to the end of this page and one more. Closing the connection also stops the search on the server.
 
 ## Session Details
 
@@ -376,6 +394,7 @@ Stream the session's event log as Server-Sent Events. This is how clients receiv
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `from_seq` | integer | Replay events after this sequence number, then stream live (default: 0, the whole transcript, or the part after the last compaction; see below) |
+| `tail` | boolean | With `from_seq=0`, open a long chat at its newest turns instead of replaying the whole transcript (default: `false`; see below) |
 
 ```bash
 curl -N "http://localhost:8000/api/v1/sessions/sess_abc123/events?from_seq=0" \
@@ -394,7 +413,9 @@ Common event types include `turn.started`, `message.user`, `assistant.text_delta
 
 In the replay, each run of consecutive `assistant.text_delta` (or `assistant.thinking_delta`) events from the same turn arrives as one merged frame: its `text` is the whole run and its `id` and `seq` are those of the run's last event. Live events after the replay are not merged.
 
-When `from_seq` is `0` and the conversation has been compacted, the replay skips the compacted part, except for its durable `system.compaction_boundary` audit records. Those arrive first with their original `id`, sequence and timestamp. Then one synthetic `event: system.compaction_boundary` frame (no `id`; `data.elidedEvents` counts the skipped prefix) precedes the events from the first turn kept after compaction. A reconnect with `from_seq` above `0` replays from that point and never skips.
+When `from_seq` is `0` and the conversation has been compacted, the replay skips the compacted part, except for its durable `system.compaction_boundary` audit records. Those arrive first with their original `id`, sequence and timestamp. Then one synthetic `event: system.compaction_boundary` frame (no `id`; `data.elidedEvents` counts the skipped prefix) precedes the events from the first turn kept after compaction. A reconnect with `from_seq` above `0` replays from that point and never skips. Add `full=1` to a load from `0` to get every event, whether or not the conversation was compacted.
+
+With `from_seq=0&tail=1`, a long chat opens at its newest turns: about 30, or fewer when they are large. The newest turn always arrives whole, and so does every turn that still has a running task or an unanswered question or permission request. The stream then starts with one `event: window_start` frame (`{"seq": S, "launches": [...]}`, no `id`): the replay starts at event `S`, and older events exist before it. `launches` holds the older events that started other chats and agents, which can still be working. To show the older turns, request `from_seq=0&full=1` and build the transcript from that replay. Do not join separately built parts, because a later event can change an older turn. Without a `window_start` frame, the replay is the whole transcript, also when the conversation was compacted. This happens for shorter chats and for chats whose open turns reach too far back. A reconnect with `from_seq` above `0` ignores `tail`.
 
 After the replay, the stream sends one `event: caught_up` frame (`{"seq": N}`, no `id`). Idle streams send `: keepalive` comment lines.
 
@@ -748,10 +769,10 @@ curl -X POST http://localhost:8000/api/v1/commands/rewind/execute/sess_abc123 \
 | `include_response` | boolean | `true` | Keep the reply to the target message; `false` also drops the target message |
 | `restore_chat` | boolean | `true` | Rewind the conversation |
 | `restore_files` | boolean | `false` | Not supported: reported in `error` while the conversation still rewinds |
-| `target_content` | string | | With `target_occurrence`, finds a message that has no `uuid` yet by its text |
-| `target_occurrence` | integer | | 0-based position among the user messages with that exact text |
+| `target_event_id` | string | | Names a user message that has no `uuid` yet by the `id` of its `message.user` event. Send `target_content` with it |
+| `target_content` | string | | The text of that message. The rewind is refused, and nothing changes, when the saved message has another text |
 
-Returns `success`, `message`, `chat_rewound`, `files_rewound`, `messages_removed`, `error`, `partial_success` and `warning`. When the target cannot be found, the rewind is refused with `success: false` and `error`.
+Returns `success`, `message`, `chat_rewound`, `files_rewound`, `messages_removed`, `error`, `partial_success` and `warning`. A rewind needs `target_uuid` or `target_event_id`: a request with only a text or a count is refused. It is also refused when the agent's history has no certain match for the message: a match needs the agent's own message id, or the same text and the same send time on both sides. So a chat cannot be rewound to a message from another agent, a schedule or a voice call, to one that was delivered into a running reply, or to one from before send times were stored (November 2026). A chat that used Antigravity cannot be rewound at all, because the agent keeps its own copy of the conversation. A refused rewind returns `success: false` and `error`, and changes nothing.
 
 ## Swarms
 
@@ -955,7 +976,7 @@ curl -X POST http://localhost:8000/api/v1/sessions/sess_abc123/move \
 
 ### Move when this turn ends
 
-A session that is running a turn, has messages queued behind it, has a scheduled wake-up about to fire, or is parked on background work (subagents, Monitors, background shells), cannot move until that work ends. These endpoints queue the same hand-off the agent's `HandOffSession` tool uses. They run on the worker that owns the session, whichever device you call.
+A session that is running a turn, has messages queued behind it, has a scheduled wake-up about to fire, is parked on background work (subagents, Monitors, background shells), or has a media generation running, cannot move until that work ends. A finished generation the chat has not shown and will not show by itself (after **Stop**) is not waited for: the move fails at once and says to ask for it first. These endpoints queue the same hand-off the agent's `HandOffSession` tool uses. They run on the worker that owns the session, whichever device you call.
 
 | Method | Path | Body | Result |
 |---|---|---|---|

@@ -51,6 +51,15 @@ export interface SseFeedOptions {
 	 *  with a `reset` frame instead of serving events past a cursor that no longer
 	 *  means anything. */
 	epoch?: string | null;
+	/** Let a load from the start of a long log open at its newest turns
+	 *  (`tail=1`). The server then sends a `window_start` frame first. */
+	tail?: boolean;
+	/** Ask a load from the start for every event, also those a compacted chat
+	 *  otherwise leaves out (`full=1`). */
+	full?: boolean;
+	/** A one-off history read next to the session's live feed: it neither
+	 *  closes that feed nor counts as it (see the single-feed invariant). */
+	background?: boolean;
 }
 
 export interface SseFeed {
@@ -189,10 +198,13 @@ export const REVIVE_COALESCE_MS = 1_000;
 export function createSseFeed(sessionId: string, options: SseFeedOptions): SseFeed {
 	// Idempotent per (device, session): a previous live feed for this session
 	// is closed before the new one opens.
-	liveFeeds.get(sessionId)?.stop();
+	if (!options.background) liveFeeds.get(sessionId)?.stop();
 
 	let running = true;
 	let lastReviveAt = 0;
+	const openedAt = Date.now();
+	/** The server has answered this feed at least once. */
+	let answered = false;
 	let lastSeq = typeof options.fromSeq === 'number' ? Math.max(0, options.fromSeq) : 0;
 	// `nextFrom` is the from_seq to use for the NEXT connect attempt. First
 	// connect replays from the seed cursor; reconnects resume at lastSeq. The
@@ -235,6 +247,9 @@ export function createSseFeed(sessionId: string, options: SseFeedOptions): SseFe
 		if (!running) return;
 		const now = Date.now();
 		if (now - lastReviveAt < REVIVE_COALESCE_MS) return;
+		// At page load the socket connects moments after the feed opens: that
+		// first request is still on its way and there is nothing to revive.
+		if (!answered && now - openedAt < REVIVE_COALESCE_MS) return;
 		lastReviveAt = now;
 		if (reconnectTimer !== null) {
 			clearTimeout(reconnectTimer);
@@ -343,7 +358,9 @@ export function createSseFeed(sessionId: string, options: SseFeedOptions): SseFe
 		const sentEpoch = from > 0 ? epoch : null;
 		const url =
 			`${apiBase()}/sessions/${encodeURIComponent(sessionId)}/events?from_seq=${from}` +
-			(sentEpoch ? `&epoch=${encodeURIComponent(sentEpoch)}` : '');
+			(sentEpoch ? `&epoch=${encodeURIComponent(sentEpoch)}` : '') +
+			(options.tail && from === 0 ? '&tail=1' : '') +
+			(options.full && from === 0 ? '&full=1' : '');
 
 		try {
 			const res = await fetch(url, withAuth({
@@ -352,6 +369,7 @@ export function createSseFeed(sessionId: string, options: SseFeedOptions): SseFe
 				signal: ac.signal,
 			}));
 
+			answered = true;
 			if (!ownsAttempt()) {
 				try {
 					await res.body?.cancel();
@@ -512,6 +530,6 @@ export function createSseFeed(sessionId: string, options: SseFeedOptions): SseFe
 			teardownReviveListeners();
 		},
 	};
-	liveFeeds.set(sessionId, feed);
+	if (!options.background) liveFeeds.set(sessionId, feed);
 	return feed;
 }
