@@ -35,13 +35,11 @@
  * import { textTo3D, imageTo3D } from '/opt/ai-tools/dist/model3d-generation/index.js';
  *
  * const model = await textTo3D({
- *   prompt: 'A medieval castle',
- *   wait_for_completion: true
+ *   prompt: 'A medieval castle'
  * });
  *
  * const fromImage = await imageTo3D({
- *   image_path: '/path/to/character.png',
- *   wait_for_completion: true
+ *   image_path: '/path/to/character.png'
  * });
  * ```
  *

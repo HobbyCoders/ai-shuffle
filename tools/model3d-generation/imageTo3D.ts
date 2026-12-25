@@ -14,8 +14,7 @@
  *
  *   const result = await imageTo3D({
  *     image_path: '/path/to/character.png',
- *     prompt: 'A fantasy warrior character',
- *     wait_for_completion: true
+ *     prompt: 'A fantasy warrior character'
  *   });
  *
  *   if (result.success) {
@@ -91,14 +90,6 @@ export interface ImageTo3DInput {
    * @default 30000
    */
   target_polycount?: number;
-
-  /**
-   * Whether to wait for the generation to complete.
-   * - true: Poll until complete and return the model (may take 1-5 minutes)
-   * - false: Return immediately with task_id for later checking
-   * @default false
-   */
-  wait_for_completion?: boolean;
 }
 
 export type ImageTo3DResponse = Model3DResponse;
@@ -107,11 +98,10 @@ export type ImageTo3DResponse = Model3DResponse;
  * Convert an image to a 3D model using fal.ai.
  *
  * The model is saved to disk and a URL is returned for display.
- * 3D generation is asynchronous by default - use wait_for_completion: true
- * to wait for the result, or check the task status with getTask3D.
+ * The call returns when the model is ready, which can take several minutes.
  *
  * @param input - The generation parameters including source image
- * @returns The generated model URL and file path, or task_id for async mode
+ * @returns The generated model URL and file path, or an error
  *
  * @example
  * ```typescript
@@ -119,8 +109,7 @@ export type ImageTo3DResponse = Model3DResponse;
  *   image_path: '/workspace/character.png',
  *   prompt: 'A cartoon character with big eyes',
  *   should_texture: true,
- *   enable_pbr: true,
- *   wait_for_completion: true
+ *   enable_pbr: true
  * });
  *
  * if (result.success) {
@@ -180,31 +169,18 @@ export async function imageTo3D(input: ImageTo3DInput): Promise<ImageTo3DRespons
   }
 
   try {
-    const result = await provider.imageTo3D(
+    return await provider.imageTo3D(
       {
         prompt: input.prompt || '',
         image_path: input.image_path,
         topology: input.topology,
         target_polycount: input.target_polycount,
+        enable_pbr: input.enable_pbr,
         extra_params: input.extra_params ?? parseModelParamsEnv('IMAGE_TO_3D_MODEL_PARAMS')
       },
       { apiKey: falKey },
       falModel
     );
-
-    // Map Model3DResult to Model3DResponse
-    return {
-      success: result.success,
-      task_id: result.task_id,
-      model_url: result.model_urls?.glb,
-      model_urls: result.model_urls,
-      file_path: result.file_path,
-      filename: result.filename,
-      status: result.status,
-      progress: result.progress,
-      thumbnail_url: result.thumbnail_url,
-      error: result.error,
-    };
 
   } catch (error) {
     console.error('[imageTo3D] Error:', error);

@@ -571,6 +571,7 @@ TOOL_LEVELS: Dict[str, Level] = {
     "mcp__chat-access__ChatCopySecret": HIGH,
     # Paid generation (spending outside the model calls themselves).
     "mcp__ai-tools__searchModels": LOW,
+    "mcp__ai-tools__getGeneration": LOW,  # reads a job already paid for
     **{
         f"mcp__ai-tools__{name}": HIGH
         for name in (
