@@ -13,14 +13,17 @@ started it:
 * The end reaches the chat once (``generation_jobs.delivered``): as the result
   of a call that is still waiting, or as a wake that asks the agent to show it
   with ``getGeneration``. A chat the person stopped is not woken; it gets a
-  note, and the file is saved all the same. If the chat has moved, its new
-  worker gets the ended job (:func:`_forward`, :func:`receive`) and tells it.
-  A job that ended before the move goes along in it (:func:`travelling`).
+  note, and the file is saved all the same.
+* A job never leaves this worker, so its chat does not either while the job is
+  open or its result was not shown (``generation_jobs.holding``). If another
+  worker took the chat over all the same, the file stays saved here and nobody
+  is told.
 * :func:`resume` picks up after a restart.
 * :func:`cut_off` answers a repeated request with the job its first call paid
-  for, when that call ended before the chat heard of it. Accepted gap: a stopped
-  chat that moves while its job is open and repeats the request on a worker that
-  does not run the job buys it again, past the usual price check.
+  for, when that call ended before the chat heard of it.
+* Accepted gap: a job that ended as ``gave_up`` or ``unknown`` does not hold its
+  chat and stays behind when it moves. Asked for again on the new worker, it is
+  a new job, past the usual price check.
 * Accepted gap: an image or audio job through a worker too old to store its jobs
   (:func:`~app.network.generation.keeps_jobs`) may be bought again after a Stop,
   until that worker is updated.
@@ -409,7 +412,7 @@ async def _show(job_id: str) -> Optional[dict]:
 async def _unshow(mark: asyncio.Task, job_id: str, lock: asyncio.Lock) -> None:
     try:
         before = await mark
-        undo = {"told": False} if before and not before["told"] else {}
+        undo = {key: False for key in ("told", "shown") if before and not before[key]}
         if before and not before["delivered"] and before["status"] not in store.OPEN:
             undo["delivered"] = False
         if undo:
@@ -613,9 +616,7 @@ async def _presentable(output: dict, row: dict) -> dict:
     from app.services.generation_sources import Sources
 
     if row.get("session_id") and (_is_guest(row) or not row["spec"].get("raw")):
-        links = output.get("source_urls")
-        output = await run_sync(Sources._artifact_result, output, row["kind"], row["session_id"], not _is_guest(row))
-        return {**output, **({"source_urls": links} if links else {})}
+        return await run_sync(Sources._artifact_result, output, row["kind"], row["session_id"], not _is_guest(row))
     output = dict(output)
     if row["spec"].get("raw"):
         # An edit names the worker whose fal account it billed, as a choice does.
@@ -676,21 +677,19 @@ async def _deliver_once(job_id: str) -> None:
     from app.db import database, session_events, turns, wakeups
 
     row = await run_sync(store.get, job_id)
-    if row is None or row["delivered"] or row["status"] in store.OPEN:
-        return
+    if row is None or row["delivered"] or row["status"] in store.OPEN or row.get("requested_by"):
+        return  # run for another worker, that one collects it and tells its chat
     sid = row.get("session_id")
     session = await run_sync(database.get_session, sid) if sid else None
-    if row.get("requested_by") and (session is None or await run_sync(_owner_now, sid)
-                                    or not await run_sync(store.take_over, job_id, row["requested_by"])):
-        return  # run for another worker, which collects it; unless the chat has moved here
     if session is None:
         if sid:
             await run_sync(store.delete, job_id)  # its chat was deleted; the file stays saved
         return
-    if await run_sync(_owner_now, sid):
-        await _forward(row)
+    if owner := await run_sync(_owner_now, sid):  # taken over: a chat with an open job does not move by itself
+        logger.warning("Generation job %s is saved here, but its chat now runs on %s and is not told", job_id, owner)
+        await run_sync(store.claim_delivery, job_id)
         return
-    if await wakeup_service._stays_stopped(sid) or await run_sync(store.stopped_at, sid, row["stop_seq"]):
+    if await wakeup_service._stays_stopped(sid) or await run_sync(store.stopped, sid, row["stop_seq"]):
         kind = "3D" if row["kind"] == "3d" else row["kind"]
         note = _translate_shared(wakeup_service.note_event(
             f"The {kind} generation you stopped waiting for has finished and is saved. Ask for it to see it."
@@ -714,10 +713,8 @@ async def _deliver_once(job_id: str) -> None:
         wakeup_service.arm_persisted(armed)
 
 
-#: What a job takes along when its chat has moved.
-_MOVES = ("id", "session_id", "api_user_id", "chat_mode", "tool", "kind", "endpoint", "request_id", "spec", "status",
-          "result", "error", "told", "created_at", "submitted_at", "finished_at")
-_ENDED = ("completed", "failed", "gave_up", "unknown")
+# ─── A job run for another worker's chat ─────────────────────────────────────
+
 #: A link that means the same on every worker, unlike ``/api/files/by-path?path=``.
 _LINK = re.compile(r"https://\S+|/api/v1/artifacts/\w+(/video\.mp4)?(\?[\w=&%.-]*)?")
 
@@ -728,8 +725,8 @@ def _text(value) -> Optional[str]:
 
 def _portable(result) -> Optional[dict]:
     """The part of a job's result that is good on another worker: known fields,
-    fal's links and chat artifacts. Never a path. For a result that leaves this
-    worker and for one that arrives, which is another worker's word."""
+    fal's links and chat artifacts. Never a path: what arrives here is another
+    worker's word."""
     def link(value):
         return value if isinstance(value, str) and _LINK.fullmatch(value) else None
 
@@ -757,133 +754,14 @@ def portable_answer(answer):
     return _portable(answer) if isinstance(answer, dict) and answer.get("success") else answer
 
 
-def _portable_spec(spec: dict) -> dict:
-    """``spec`` without this worker's paths: an edit's options name its source file."""
-    def has_path(value):
-        return any(isinstance(part, str) and re.search(r"[/\\]|sha256:", part) and not _LINK.fullmatch(part)
-                   for part in (value if isinstance(value, list) else [value]))
-
-    choice = spec.get("choice") if isinstance(spec.get("choice"), dict) else {}
-    options = choice.get("options") if isinstance(choice.get("options"), dict) else {}
-    price = spec.get("price")
-    return {"choice": {**{key: _text(choice.get(key)) for key in ("source", "account", "worker", "model")},
-                       "options": {key: value for key, value in options.items() if not has_path(value)}},
-            "price": price if isinstance(price, dict) else None, "asked": _text(spec.get("asked"))}
-
-
-def _moving(row: dict) -> dict:
-    """An ended job as it leaves with its chat."""
-    job = {**{key: row[key] for key in _MOVES}, "spec": _portable_spec(row["spec"]), "result": _portable(row["result"])}
-    if (row["result"] or {}).get("download_failed"):
-        job["error"] = "saving the file failed"  # the full text names a folder here
-    if row["status"] == "completed" and row["result"].get("file_path") and not row.get("run_by"):
-        from app.services.generation_sources import Sources
-
-        try:  # its files travel as the chat's artifacts, not as paths here
-            job["result"] = Sources._artifact_result(row["result"], row["kind"], row["session_id"], False)
-        except (OSError, KeyError) as exc:
-            logger.warning("Generation job %s moves without its file: %s", row["id"], exc)
-            job["result"]["note"] = "The saved file is no longer on the worker that made it."
-            if _links(row):
-                job["result"].setdefault("output_url", _links(row)[0])
-    return job
-
-
-def travelling(session_id: str) -> list[dict]:
-    """The ended jobs a chat takes along in its move to another worker."""
-    from app.db.base import get_db
-
-    with get_db() as conn:
-        rows = store.movable(conn.cursor(), session_id)
-    return [_moving(row) for row in rows]
-
-
-async def _forward(row: dict) -> None:
-    """The chat moved to another worker: hand the ended job over to it, however
-    long that worker is away, and to the next one if the chat moves on."""
-    from app.core.session_handoff import _owner_now
-    from app.network import generation as peer
-
-    job, failures = None, 0
-    while time.time() - row["finished_at"] < GIVE_UP_SECONDS:
-        try:
-            job = job or await run_sync(_moving, row)
-            owner = await run_sync(_owner_now, row["session_id"])
-            if owner is None:  # it came back, or was deleted
-                return await _deliver(row["id"])
-            await peer.deliver(owner, job)
-            # From here on it is that worker's, which may still ask for it.
-            await run_sync(store.update, row["id"], delivered=True, requested_by=owner)
-            return
-        except Exception as exc:  # noqa: BLE001 - that worker, the network or this app's database
-            logger.info("Generation job %s could not follow its chat yet: %s", row["id"], exc)
-            await asyncio.sleep(min(10.0 * 2 ** min(failures, 5), 300.0))
-            failures += 1
-    logger.warning("Generation job %s was not handed over: its chat's worker did not take it", row["id"])
-
-
-def _arrived(job, from_device: str) -> dict:
-    """The row of an ended job that comes with its chat from ``from_device``. What
-    that worker says is data: only known fields are kept, and never a path."""
-    from app.core.generation_resolver import KINDS
-
-    status = job.get("status") if isinstance(job, dict) else None
-    if (status not in _ENDED or job.get("kind") not in KINDS or not isinstance(job.get("spec"), dict)
-            or not all(isinstance(job.get(key), str) and job[key] for key in ("id", "session_id", "tool", "endpoint"))
-            or not all(isinstance(job.get(key), (int, float)) for key in ("created_at", "finished_at"))):
-        raise ValueError("Only an ended generation job can be handed over.")
-    result, spec, submitted = _portable(job.get("result")), _portable_spec(job["spec"]), job.get("submitted_at")
-    if spec["choice"]["worker"] in (None, "", "local"):  # that worker's own account, not this one's
-        spec["choice"]["worker"] = from_device
-    if status == "completed" and not result:
-        raise ValueError("This generation job came without its result.")
-    return {
-        **{key: job[key] for key in ("id", "session_id", "tool", "kind", "endpoint", "created_at", "finished_at")},
-        "status": status, "result": result, "error": _text(job.get("error")), "request_id": _text(job.get("request_id")),
-        "spec": spec, "submitted_at": submitted if isinstance(submitted, (int, float)) else None,
-        "api_user_id": _text(job.get("api_user_id")), "chat_mode": job.get("chat_mode") is True,
-        "told": job.get("told") is True, "instance_id": _instance(), "run_by": from_device}
-
-
-async def receive(job: dict, from_device: str) -> None:
-    """Take over a job that ended after its chat moved here from ``from_device``, and tell the chat."""
-    from app.core.session_handoff import _owner_now
-    from app.db import database
-
-    row = _arrived(job, from_device)
-    if not await run_sync(database.get_session, row["session_id"]) or await run_sync(_owner_now, row["session_id"]):
-        raise ValueError("The chat of this generation job is not on this worker.")
-    if not await run_sync(lambda: store.adopt(row, from_device, delivered=False)):
-        raise ValueError("This generation job belongs to another chat or worker.")
-    _spawn(_deliver(row["id"]), f"generation-deliver-{row['id']}")
-
-
-def arrive(cursor, session_id: str, moved, from_device: str) -> None:
-    """In the transaction that accepts a moved chat: store the ended jobs it
-    brought (:func:`travelling`). Its last worker already told it of them."""
-    for job in moved or []:
-        try:
-            row = _arrived(job, from_device)
-            if row["session_id"] != session_id or not store.adopt(row, from_device, delivered=True, cursor=cursor):
-                raise ValueError("This generation job belongs to another chat or worker.")
-        except ValueError as exc:  # the chat has moved: one bad job must not keep it from arriving
-            logger.warning("A generation job of chat %s did not move with it: %s", session_id, exc)
-
-
 async def collected(job_id: str, session_id: Optional[str], from_device: str) -> dict:
     """What the worker a job was run for may know about it (operation ``collect``)."""
-    from app.core.session_handoff import _owner_now
-    from app.db import database
-
     row = await run_sync(store.get, job_id)
     if row is None or row.get("requested_by") != from_device or row.get("session_id") != session_id:
         return {"state": "absent"}
     if row["status"] == "gave_up" and time.time() - row["finished_at"] > 30:
         row = await look(row, 0)  # it was asked for again
-    ended = row["status"] not in store.OPEN
-    if ended and await run_sync(database.get_session, session_id) and not await run_sync(_owner_now, session_id):
-        _spawn(_deliver(job_id), f"generation-deliver-{job_id}")  # the chat has moved here: it is told here
-    elif ended:
+    if row["status"] not in store.OPEN:
         await run_sync(store.claim_delivery, job_id)
     result = row["result"] if row["status"] == "completed" else {"source_urls": _links(row)} if _links(row) else None
     return {"state": row["status"], "request_id": row.get("request_id"), "error": row.get("error"), "result": result}
@@ -948,9 +826,7 @@ async def fetch(context, ident: Optional[str] = None, limit: int = 10) -> dict:
     row = await run_sync(store.find, sid, ident)
     if not mine(row):
         return result("refused", error="This chat has no generation job with that ID. Call getGeneration without an ID to list its "
-                      "jobs. A job started before this chat moved here from another worker arrives when it ends.")
-    if row["requested_by"]:  # the chat asks here, so it has moved here
-        await run_sync(store.take_over, row["id"], row["requested_by"])
+                      "jobs. One from before this chat moved here is on the worker it was started on.")
     row = await look(row, FETCH_SECONDS)
     # `collected`: an earlier result already showed this chat the charge.
     envelope = {"price": row["spec"].get("price"), "collected": row["told"], "choice": row["spec"].get("choice")}

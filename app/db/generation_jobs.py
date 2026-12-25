@@ -14,22 +14,15 @@ look up (NULL is the owner's).
 for). ``told``: some answer about the job reached the chat, so its agent knows
 it exists; a call cut off by a restart or Stop leaves it false, and so does a
 wake for a job whose outcome is ``unknown``, and an answer to the worker the job
-was run for. A turn that is run again takes it back (:func:`turn_runs_again`).
-
-``result`` keeps fal's own links (``source_urls``) for a move to another worker;
-a finished job's answer never shows them.
-
-A move takes along the ended jobs its chat may still ask for (:func:`movable`).
-The copy left behind names the new worker in ``requested_by`` and is ``told``:
-what the chat knows of the job is that worker's to say.
+was run for. ``shown``: the completed result itself reached the chat, not just a
+wake or a note about it; until then the chat stays on this worker
+(:func:`holding`). A turn that is run again takes both back
+(:func:`turn_runs_again`).
 """
 
 from __future__ import annotations
 
 import json
-import time
-from contextlib import nullcontext
-from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app.db.base import get_db, row_to_dict
@@ -37,7 +30,7 @@ from app.db.base import get_db, row_to_dict
 OPEN = ("submitting", "running")
 _JSON = ("target", "spec", "result")
 _COLUMNS = frozenset({
-    "endpoint", "request_id", "target", "status", "result", "error", "delivered", "told", "requested_by", "created_at", "submitted_at",
+    "endpoint", "request_id", "target", "status", "result", "error", "delivered", "told", "shown", "created_at", "submitted_at",
     "finished_at",
 })
 
@@ -62,6 +55,7 @@ def create_schema(cursor: Any) -> None:
         error TEXT,
         delivered BOOLEAN NOT NULL DEFAULT FALSE,
         told BOOLEAN NOT NULL DEFAULT FALSE,
+        shown BOOLEAN NOT NULL DEFAULT FALSE,
         stop_seq BIGINT NOT NULL DEFAULT 0,
         created_at DOUBLE PRECISION NOT NULL,
         submitted_at DOUBLE PRECISION,
@@ -80,7 +74,7 @@ def parse(row: Any) -> Optional[dict[str, Any]]:
             if isinstance(row.get(key), str):
                 row[key] = json.loads(row[key])
         row["target"], row["spec"] = row.get("target") or {}, row.get("spec") or {}
-        for key in ("delivered", "told", "chat_mode"):
+        for key in ("delivered", "told", "shown", "chat_mode"):
             row[key] = bool(row.get(key))
     return row
 
@@ -89,15 +83,13 @@ def _value(key: str, value: Any) -> Any:
     return json.dumps(value) if key in _JSON and value is not None else value
 
 
-def _insert(cursor: Any, row: dict[str, Any]) -> None:
-    keys = list(row)
-    cursor.execute(f"INSERT INTO generation_jobs ({', '.join(keys)}) VALUES ({', '.join(['%s'] * len(keys))})",
-                   tuple(_value(key, row[key]) for key in keys))
-
-
 def create(row: dict[str, Any]) -> dict[str, Any]:
+    keys = list(row)
     with get_db() as conn:
-        _insert(conn.cursor(), row)
+        conn.cursor().execute(
+            f"INSERT INTO generation_jobs ({', '.join(keys)}) VALUES ({', '.join(['%s'] * len(keys))})",
+            tuple(_value(key, row[key]) for key in keys),
+        )
     return get(row["id"])
 
 
@@ -124,68 +116,31 @@ def update(job_id: str, *, only_from: Optional[tuple[str, ...]] = None, **values
         return bool(cursor.rowcount and cursor.rowcount > 0)
 
 
-def take_over(job_id: str, requested_by: str) -> bool:
-    """Make a job run for ``requested_by`` this worker's own to tell, because its
-    chat is here now. True for one caller only."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("UPDATE generation_jobs SET requested_by = NULL WHERE id = %s AND requested_by = %s",
-                       (job_id, requested_by))
-        return bool(cursor.rowcount and cursor.rowcount > 0)
-
-
-def adopt(job: dict[str, Any], source: str, *, delivered: bool, cursor: Any = None) -> bool:
-    """Store an ended job that came with its chat from ``source``: a new row, or
-    this worker's own to tell again if it kept one for ``source``. False when
-    the ID is another chat's or worker's."""
-    with nullcontext() if cursor else get_db() as conn:
-        cursor = cursor or conn.cursor()
-        cursor.execute("SELECT * FROM generation_jobs WHERE id = %s FOR UPDATE", (job["id"],))
-        row = parse(cursor.fetchone())
-        if row is None:
-            _insert(cursor, {**job, "delivered": delivered})
-        elif row["session_id"] != job["session_id"] or row["requested_by"] not in (None, source):
-            return False
-        elif row["requested_by"]:
-            values = {"requested_by": None, "delivered": delivered, "told": job["told"]}
-            if job["status"] == "completed" != row["status"]:
-                values |= {"status": "completed", "result": job["result"], "error": None, "finished_at": job["finished_at"]}
-            cursor.execute(f"UPDATE generation_jobs SET {', '.join(f'{key} = %s' for key in values)} WHERE id = %s",
-                           (*(_value(key, value) for key, value in values.items()), job["id"]))
-        return True
-
-
-def movable(cursor: Any, session_id: str) -> list[dict[str, Any]]:
-    """The ended, delivered jobs a chat takes along when it moves: those it never
-    heard of, and those a wake or a note that moves with it tells it to ask for."""
+def holding(cursor: Any, session_id: str) -> Optional[str]:
+    """Why a chat cannot move to another worker, which would know nothing of its
+    jobs: one is ``running``, a finished one is ``coming`` to the chat by itself,
+    or is ``unshown`` until the person asks for it. None: nothing holds it. A job
+    without a result never does, or the chat could be held for good."""
     from app.db.wakeups import GENERATION_SOURCE
 
     cursor.execute(
-        "SELECT * FROM generation_jobs j WHERE session_id = %s AND requested_by IS NULL AND delivered = TRUE "
-        "AND status NOT IN ('submitting', 'running') AND (told = FALSE "
-        "OR EXISTS (SELECT 1 FROM pending_wakeups w WHERE w.session_id = j.session_id AND w.source = %s || j.id) "
-        "OR EXISTS (SELECT 1 FROM session_events e WHERE e.session_id = j.session_id AND e.event_type = 'system.note' "
-        "AND e.payload -> 'data' ->> 'source' = %s || j.id)) ORDER BY created_at",
-        (session_id, GENERATION_SOURCE, GENERATION_SOURCE))
-    return [parse(row) for row in cursor.fetchall() or []]
-
-
-def hand_over(cursor: Any, session_id: str, job_ids: list[str], target: str) -> bool:
-    """In the transaction that gives a chat to ``target``: the jobs it took along
-    are that worker's to tell. False when another job ended since they were read."""
-    if {row["id"] for row in movable(cursor, session_id)} - set(job_ids):
-        return False
-    for job_id in job_ids:
-        cursor.execute("UPDATE generation_jobs SET requested_by = %s, told = TRUE WHERE id = %s AND session_id = %s "
-                       "AND delivered = TRUE", (target, job_id, session_id))
-    return True
+        "SELECT status, delivered, EXISTS (SELECT 1 FROM pending_wakeups w WHERE w.session_id = j.session_id "
+        "AND w.source = %s || j.id) AS waking FROM generation_jobs j WHERE session_id = %s AND requested_by IS NULL "
+        "AND (status IN ('submitting', 'running') OR (status = 'completed' AND shown = FALSE))",
+        (GENERATION_SOURCE, session_id))
+    jobs = cursor.fetchall() or []
+    if any(job["status"] in OPEN for job in jobs):
+        return "running"
+    if any(not job["delivered"] or job["waking"] for job in jobs):
+        return "coming"
+    return "unshown" if jobs else None
 
 
 def turn_runs_again(cursor: Any, session_id: str, turn_created_at: float) -> None:
     """In the transaction that re-queues a dead turn: what its calls were told
     died with it, so an identical call is answered with the job it already paid
     for. By when the turn was created: ``started_at`` changes with every run."""
-    cursor.execute("UPDATE generation_jobs SET told = FALSE WHERE session_id = %s AND created_at >= %s",
+    cursor.execute("UPDATE generation_jobs SET told = FALSE, shown = FALSE WHERE session_id = %s AND created_at >= %s",
                    (session_id, turn_created_at))
 
 
@@ -213,15 +168,16 @@ def claim_delivery(job_id: str, wake: Optional[dict[str, Any]] = None, note: Opt
 
 def show(job_id: str) -> Optional[dict[str, Any]]:
     """Mark a job as answered for: told (unless the answer goes to the worker it
-    was run for), and delivered too once it has ended.
+    was run for), delivered too once it has ended, and shown if it has a result.
     Returns the job as it was before, read and marked in one transaction."""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM generation_jobs WHERE id = %s FOR UPDATE", (job_id,))
         row = parse(cursor.fetchone())
         if row:
-            cursor.execute("UPDATE generation_jobs SET told = %s, delivered = %s WHERE id = %s",
-                           (row["told"] or not row["requested_by"], row["delivered"] or row["status"] not in OPEN, job_id))
+            cursor.execute("UPDATE generation_jobs SET told = %s, delivered = %s, shown = %s WHERE id = %s",
+                           (row["told"] or not row["requested_by"], row["delivered"] or row["status"] not in OPEN,
+                            row["shown"] or row["status"] == "completed", job_id))
         return row
 
 
@@ -243,8 +199,8 @@ def untold(session_id: str, asked: Optional[str], api_user_id: Optional[str]) ->
     """Every job of a chat bought with this same request that it never heard of, newest first."""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM generation_jobs WHERE session_id = %s AND told = FALSE AND spec ->> 'asked' = %s "
-                       "AND api_user_id IS NOT DISTINCT FROM %s ORDER BY created_at DESC", (session_id, asked, api_user_id))
+        cursor.execute("SELECT * FROM generation_jobs WHERE session_id = %s AND requested_by IS NULL AND told = FALSE "
+                       "AND spec ->> 'asked' = %s AND api_user_id IS NOT DISTINCT FROM %s ORDER BY created_at DESC", (session_id, asked, api_user_id))
         return [parse(row) for row in cursor.fetchall() or []]
 
 
@@ -279,9 +235,8 @@ def session_deleted(cursor: Any, session_id: str) -> None:
                    (session_id,))
 
 
-def stopped_at(session_id: str, after: int = 0) -> Optional[float]:
-    """When the person pressed Stop, if that was after Stop number ``after`` and
-    they have not written since.
+def stopped(session_id: str, after: int) -> bool:
+    """Whether the person pressed Stop after Stop number ``after`` and has not written since.
 
     The in-process Stop latch (``task_registry``) does not survive a restart;
     a job can."""
@@ -289,23 +244,8 @@ def stopped_at(session_id: str, after: int = 0) -> Optional[float]:
         cursor = conn.cursor()
         cursor.execute("SELECT stop_seq, stopped_at FROM session_stops WHERE session_id = %s", (session_id,))
         stop = row_to_dict(cursor.fetchone())
-        if not stop or not stop["stopped_at"] or int(stop["stop_seq"]) <= int(after or 0):
-            return None
+        if not stop or int(stop["stop_seq"]) <= int(after or 0):
+            return False
         cursor.execute("SELECT 1 FROM turns WHERE session_id = %s AND created_at > %s "
                        "AND payload ->> 'person_input' IS NOT NULL LIMIT 1", (session_id, stop["stopped_at"]))
-        if cursor.fetchone() is not None:
-            return None
-    from app.db.turns import _to_utc
-
-    return _to_utc(stop["stopped_at"]).timestamp()
-
-
-def carry_stop(cursor: Any, session_id: str, stopped: Any) -> None:
-    """The Stop a chat moves here with (:func:`stopped_at` on its last worker).
-    None: it is not stopped, so an older Stop left here holds nothing any more."""
-    if isinstance(stopped, (int, float)):
-        when = datetime.fromtimestamp(max(0.0, min(stopped, time.time())), timezone.utc)
-        cursor.execute("INSERT INTO session_stops (session_id, stop_seq, stopped_at) VALUES (%s, 1, %s) ON CONFLICT (session_id) "
-                       "DO UPDATE SET stop_seq = session_stops.stop_seq + 1, stopped_at = EXCLUDED.stopped_at", (session_id, when))
-    else:
-        cursor.execute("UPDATE session_stops SET stopped_at = NULL WHERE session_id = %s", (session_id,))
+        return cursor.fetchone() is None
