@@ -69,7 +69,7 @@ def test_streamed_deltas_of_one_block_join_as_they_arrived():
 
 
 def test_a_first_report_separates_its_closing_text_blocks(monkeypatch):
-    monkeypatch.setattr(provider_agent, "_load_session_events", lambda sid: [
+    monkeypatch.setattr(provider_agent, "_load_session_events", lambda sid, *_, **__: [
         {"turn_id": "t1", "event_type": "message.assistant",
          "payload": {"kind": "text", "content": "Looking."}},
         {"turn_id": "t1", "event_type": "tool.result", "payload": {}},
@@ -100,7 +100,7 @@ async def test_a_continued_worker_saves_its_new_report_for_task_get(report_dir, 
     assert task_registry.get_task("parent-1", "w1").get("reportPath") is None
 
     settled = {"id": "wt2", "payload": {"agent_message_reply_to": "parent-1"}}
-    monkeypatch.setattr(provider_agent, "_load_session_events", lambda sid: [
+    monkeypatch.setattr(provider_agent, "_load_session_events", lambda sid, *_, **__: [
         {"turn_id": "wt1", "event_type": "message.assistant",
          "payload": {"kind": "text", "content": "Verdict: DO NOT MERGE"}},
         {"turn_id": "wt2", "event_type": "message.assistant",
@@ -170,7 +170,7 @@ async def test_a_continuation_with_no_text_after_the_message_reports_its_turn(
 
     task_registry.start_task("parent-1", "w1", "agent", "Review", tool_use_id="w1")
     settled = {"id": "wt2", "payload": {"agent_message_reply_to": "parent-1"}}
-    monkeypatch.setattr(provider_agent, "_load_session_events", lambda sid: [
+    monkeypatch.setattr(provider_agent, "_load_session_events", lambda sid, *_, **__: [
         {"turn_id": "wt2", "event_type": "message.user", "payload": {"content": "go"}},
         {"turn_id": "wt2", "event_type": "assistant.text_delta",
          "payload": {"text": "Verdict: MERGE"}},

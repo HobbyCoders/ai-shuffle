@@ -14,7 +14,7 @@ from tests.core.test_provider_agent import dispatch_env  # noqa: F401
 from tests.core.test_session_runtime import _runtime_env, _clean_module_state, _seed_session  # noqa: F401
 
 REAL_TERMINAL = ts.on_task_terminal
-REAL_REPORT = pa.final_assistant_text
+REAL_REPORT = pa.final_report_blocks
 REAL_OUTCOME = pa.final_turn_outcome
 REAL_RECORDER = sr.TurnRecorder.create_for_run
 REPORT = "Finished the requested work; all checks passed."
@@ -28,7 +28,7 @@ async def test_continued_worker_consumes_monitor_and_dispatches_final_report(
     monkeypatch.setattr("app.core.task_registry.task_registry", reg)
     monkeypatch.setattr(query_engine, "task_registry", reg)
     monkeypatch.setattr(pa, "PARK_RECHECK_SECONDS", 0)
-    monkeypatch.setattr(pa, "final_assistant_text", REAL_REPORT)
+    monkeypatch.setattr(pa, "final_report_blocks", REAL_REPORT)
     monkeypatch.setattr(pa, "final_turn_outcome", REAL_OUTCOME)
     waits = 0
     first = None
@@ -107,7 +107,7 @@ async def test_stranded_park_dispatches_last_report_without_another_wait(
     reg = TaskRegistry()
     monkeypatch.setattr("app.core.task_registry.task_registry", reg)
     monkeypatch.setattr("app.core.placement.resolve_placement", lambda row: None)
-    monkeypatch.setattr(pa, "final_assistant_text", REAL_REPORT)
+    monkeypatch.setattr(pa, "final_report_blocks", REAL_REPORT)
     monkeypatch.setattr(pa, "final_turn_outcome", REAL_OUTCOME)
     waits = 0
     first = None

@@ -73,7 +73,7 @@ async def test_the_parent_hears_once_with_the_resumed_report(monkeypatch):
 
     settled = {"id": "wt2", "payload": {"agent_message_reply_to": "parent-1",
                                          lr.PAYLOAD_KEY: {"limit_key": "claude:1"}}}
-    monkeypatch.setattr(provider_agent, "_load_session_events", lambda sid: [
+    monkeypatch.setattr(provider_agent, "_load_session_events", lambda sid, turn_id: [
         {"turn_id": "wt2", "event_type": "message.assistant",
          "payload": {"kind": "text", "content": "Done: the report."}},
     ])
