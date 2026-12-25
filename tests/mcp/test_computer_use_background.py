@@ -178,6 +178,19 @@ async def test_real_focus_boundaries(monkeypatch, desktop, case):
         assert d.keyboard.press.called == (case == "failed_restore")
 
 
+def test_menu_navigation_waits_for_popup_and_dismissal(desktop, monkeypatch):
+    loan = bg.Borrow(SimpleNamespace(check=lambda: None, sleep=lambda seconds: None), lambda state: None)
+    loan.target = 101, desktop.windows[0].pid
+    loan.deadline = bg.time.perf_counter() + .2
+    loan.popups = {202}
+    loan.read_back = False
+    frames = iter([{202}, {202, 303}, {202, 303}, {202}])
+    monkeypatch.setattr(bg, "popup_handles", lambda hwnd: next(frames))
+    loan.menu_ready()
+    loan.wait_for_dismissal()
+    assert loan.read_back and not list(frames)
+
+
 @pytest.mark.parametrize("state", ["late", "lost", "unchanged"])
 async def test_clicked_edit_waits_for_focus_and_consumption(desktop, monkeypatch, state):
     import json

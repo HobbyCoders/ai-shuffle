@@ -290,6 +290,22 @@ def message(win, cls, action, p, point, end, inputs, validate):
     return True
 
 
+def popup_handles(hwnd):
+    """Visible windows above the target on its UI thread, no titles or UIA."""
+    u = windows._api()[2]
+    tid = u.GetWindowThreadProcessId(hwnd, None)
+    current = hwnd
+    found = set()
+    for _ in range(128):
+        current = u.GetWindow(current, 3)  # GW_HWNDPREV
+        if not current:
+            break
+        if (u.IsWindowVisible(current) and tid and u.GetWindowThreadProcessId(current, None) == tid
+                and windows.class_name(current).startswith(("HwndWrapper", "WindowsForms10.", "#32768"))):
+            found.add(current)
+    return found
+
+
 class Borrow:
     """One short foreground interval per focus-dependent sequence."""
     def __init__(self, inputs, status):
@@ -323,6 +339,7 @@ class Borrow:
         self.pid = windows.owner_pid(self.front)
         self.target = self.owner = self.surface = self.deadline = None
         self.sequence = False
+        self.popups = None
         self.edit = None
         self.read_back = False
         self.started = time.perf_counter()
@@ -363,7 +380,7 @@ class Borrow:
                 and following in ("key", "type")):
             self.sequence = True
         if action == "right_click":
-            self.deadline = time.perf_counter() + .2
+            self.deadline = min(self.started + .215, time.perf_counter() + .2)
         if self.inputs.held:
             if following not in ("mouse_move", "mouse_up", "left_mouse_up", "key_up", "key_down",
                                   "mouse_down", "left_mouse_down", "key", "type", "left_click", "right_click"):
@@ -371,6 +388,41 @@ class Borrow:
         elif not (self.sequence and following in ("key", "type") and action != "type"):
             return False
         return True
+
+    def menu_ready(self):
+        if self.popups is None:
+            self.inputs.sleep(.05)  # an in-page menu may not have its own HWND
+            return
+        hwnd, pid = self.target
+        while True:
+            self.inputs.check()
+            self.check_deadline()
+            if windows.owner_pid(hwnd) != pid:
+                raise changed()
+            if popup_handles(hwnd) - self.popups:
+                return
+            self.inputs.sleep(.005)
+
+    def wait_for_dismissal(self):
+        # Enter may still be queued behind the dialog/menu's first paint.
+        # Release as soon as it closes, even if the screen hasn't repainted.
+        if self.popups is None and self.surface and self.surface.modal:
+            self.deadline = self.started + .1
+        elif self.popups is None:
+            return
+        try:
+            while time.perf_counter() < self.deadline:
+                if self.popups is not None:
+                    if not (popup_handles(self.target[0]) - self.popups):
+                        self.read_back = True
+                        break
+                elif windows.foreground_window() != self.target[0]:
+                    self.read_back = True
+                    break
+                self.inputs.sleep(.005)
+        except ActionError as exc:
+            if exc.code != "USER_INTERRUPTED":
+                raise
 
     def finish(self, *, completed=False):
         inputs = self.inputs

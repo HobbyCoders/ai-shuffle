@@ -1215,7 +1215,13 @@ def create_computer_use_server(
                     if candidate and candidate != target and bg.message_allowed(cls, windows.class_name(candidate), "type"):
                         child = candidate
                 delivery = bg.EditDelivery(target, hit[0].runtime_id, child, _uia_backend())
+            popups = None
+            if (action == "right_click" and following == "key"
+                    and cls.startswith(("HwndWrapper", "WindowsForms10."))):
+                popups = bg.popup_handles(target)
             loan.begin()
+            if popups is not None:
+                loan.popups = popups
             if delivery:
                 loan.edit = delivery
                 loan.deadline = loan.started + .43
@@ -1295,6 +1301,8 @@ def create_computer_use_server(
             if loan.continues(action, following):
                 _record(action, cursor=end or point)
                 return [_text_item({**out, "confirmed": bool(confirmed), "route": route})]
+            if action == "key" and str(p.get("text", "")).casefold() in ("return", "enter", "escape"):
+                loan.wait_for_dismissal()
             loan.finish(completed=True)
         _record(action, cursor=end or point)
         # Only a contradictory read-back is an error. A sent shortcut,
@@ -2998,7 +3006,7 @@ def create_computer_use_server(
                         # the first navigation key, inside the 200 ms cap.
                         prior = actions[i-1].get("action")
                         if prior == "right_click":
-                            inputs.sleep(.05)
+                            loan.menu_ready()
                         elif loan.edit and prior in (*_CLICKS, "click_element"):
                             inputs.check()  # the focused edit gates the first key
                         else:
