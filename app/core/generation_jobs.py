@@ -93,6 +93,7 @@ HOLD_BACK = 2
 _tasks: set[asyncio.Task] = set()
 _submitting: set[str] = set()
 _unwanted: set[str] = set()  # jobs whose call ended while they were being submitted
+_left: set[str] = set()  # of those being submitted, the ones whose request may be out: paid for, wanted or not
 _following: dict[str, asyncio.Task] = {}
 _waiting: dict[str, set[asyncio.Future]] = {}
 _buying: set[str] = set()  # jobs whose own paid call still waits; ``_waiting`` has free lookups too
@@ -286,7 +287,8 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
             return answer
     # Nothing was bought with a job that failed, and its own message says so.
     other = [row for row in rows if not comparable(row) and row["kind"] == candidate.kind
-             and row["status"] != "failed" and _held_back[row["id"], asked] < HOLD_BACK]
+             and row["status"] != "failed" and _held_back[row["id"], asked] < HOLD_BACK
+             and row["id"] not in _unwanted - _left]  # it will not be sent: there is nothing to look at
     return await _look_first(other, candidate.kind, prompt, asked) if other else None
 
 
@@ -297,8 +299,13 @@ async def _look_first(rows: list[dict], kind: str, prompt: str, asked: str) -> d
     from app.core.generation_resolver import result
 
     _held_back[rows[0]["id"], asked] += 1  # one job for one call: two calls at once may have been two jobs
-    for row in rows:  # as in cut_off: a turn that is run again finds them again
-        await run_sync(store.update, row["id"], created_at=time.time())
+    try:
+        for row in rows:  # as in cut_off: a turn that is run again finds them again
+            await run_sync(store.update, row["id"], created_at=time.time())
+        ensure_wanted()
+    except asyncio.CancelledError:
+        _held_back[rows[0]["id"], asked] -= 1  # the chat is told nothing, so the next call must be held back
+        raise
     kind, several = "3D" if kind == "3d" else kind, len(rows) > 1
     paid = "is already paid for" if all(row["status"] in ("running", "completed", "gave_up") for row in rows) else "may already be paid for"
     return result("refused", reason="interrupted_job", jobs=[describe(row) for row in rows], error=(
@@ -374,6 +381,7 @@ def _leaving(job_id: str) -> None:
         _unwanted.add(job_id)
         _submitting.discard(job_id)
         raise NotSent
+    _left.add(job_id)
 
 
 async def _submit(row: dict, submission, node_to_close=None) -> Optional[dict]:
@@ -414,6 +422,7 @@ async def _submit(row: dict, submission, node_to_close=None) -> Optional[dict]:
     finally:
         _submitting.discard(job_id)
         _unwanted.discard(job_id)
+        _left.discard(job_id)
         if node_to_close is not None:
             await node_to_close.shutdown()
 

@@ -1851,3 +1851,57 @@ async def test_a_call_cut_on_the_way_to_another_worker_buys_nothing(fal, monkeyp
     else:
         assert (store.for_session(SID), wakes()) == ([], [])
     assert (len(executed), len(wakes())) == (int(cut == "sent"), int(cut == "sent" and lane.startswith("fal")))
+
+
+@pytest.mark.parametrize("engine", ["native", "Claude Code"])
+async def test_a_call_cut_as_it_is_told_to_look_first_still_leaves_the_next_one_told(fal, monkeypatch, node, bridge, end_call, engine):
+    """The chat heard nothing, so it does not use up one of the times the request is held back."""
+    await recorded_before(fal)
+    shop = Shop(fal, monkeypatch, "fal", None)
+    shop.backend.node, real, answers = node, store.update, []
+
+    async def ask():
+        answers.append(await shop.ask())
+
+    for number in range(jobs.HOLD_BACK):
+        reached, go = asyncio.Event(), threading.Event()
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(store, "update", lambda *a, **kw: (loop.call_soon_threadsafe(reached.set), go.wait(5), real(*a, **kw)))
+        end = await end_call(engine, ask)
+        await reached.wait()
+        ending = asyncio.create_task(end())
+        await asyncio.sleep(0.4 if engine == "Claude Code" else 0)
+        go.set()
+        await ending
+        if engine == "Claude Code":
+            await until(lambda: len(bridge.ended) == number + 1)
+    monkeypatch.setattr(store, "update", real)
+    assert answers == [] and jobs._held_back.total() == 0
+    node.now("ready", "answer")
+    assert (await shop.ask())["reason"] == "interrupted_job" and node.sent() == []
+
+
+async def test_a_job_that_will_not_be_sent_is_not_shown_to_another_request_first(fal, monkeypatch, node):
+    """Its call was cut before Node started, so nothing was bought: there is nothing to look at."""
+    async def cut_call():
+        calling = asyncio.create_task(start(node, wait=5))
+        await until(lambda: jobs._submitting and node._process)
+        calling.cancel()
+        await asyncio.wait([calling], timeout=5)
+
+    other = replace(PICK, worker="worker-b")  # that worker records requests its own way
+    await cut_call()
+    assert await jobs.cut_off(other, "a robot", OWNER) is None
+    node.now("ready", "answer")
+    await until(lambda: not jobs._submitting)
+    assert (node.sent(), store.for_session(SID), jobs._unwanted) == ([], [], set())
+
+    # Once it has left it may be paid for, also while fal still answers.
+    (node.folder / "answer").unlink()
+    calling = asyncio.create_task(start(node, wait=5))
+    await until(node.sent)
+    calling.cancel()
+    await asyncio.wait([calling], timeout=5)
+    assert (await jobs.cut_off(other, "a robot", OWNER))["reason"] == "interrupted_job"
+    node.now("answer")
+    await until(wakes)
