@@ -61,7 +61,9 @@ import hashlib
 import json
 import logging
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 from weakref import WeakValueDictionary
@@ -69,7 +71,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
 from uuid import uuid4
 
 from app.db import turns as turns_db
-from app.db.base import get_db, parse_jsonb
+from app.db.base import background_database_work, get_brief_db, get_db, limit_statements, parse_jsonb
 
 logger = logging.getLogger(__name__)
 
@@ -2878,17 +2880,22 @@ def _reports(*, here: Callable[[str, Set[str]], bool] = lambda *_: False,
 
 
 def _own_task_here(session_id: str, carried: Set[str]) -> bool:
-    """A task runs (a serving one reports its exit too), it ended and its report
-    is not in the wake yet, or its worker lives on although the park watchdog
-    settled its row."""
-    from app.core import provider_agent_supervisor
+    """A task runs (a serving one reports its exit too), was launched but has no
+    row yet, waits to be dispatched again, ended without its report being in the
+    wake yet, or its worker lives on although the park watchdog settled its row."""
+    from app.core import provider_agent_supervisor as supervisor
+    from app.core.task_dispatch import dispatch_without_a_row
     from app.core.task_registry import task_registry
 
-    return bool(task_registry.get_active(session_id)) or any(
-        task["id"] not in carried for task in task_registry.finished_awaiting_report(session_id)
-    ) or any(
-        carried.isdisjoint((worker.task_id, worker.worker_session_id))
-        for worker in provider_agent_supervisor.live_workers(session_id))
+    if (task_registry.get_active(session_id) or dispatch_without_a_row(session_id)
+            or task_registry.has_unresolved_background_launches(session_id)):
+        return True
+    if any(task["id"] not in carried for task in task_registry.finished_awaiting_report(session_id)):
+        return True
+    # A nested worker is supervised under the main chat, not under its owner.
+    launched = map(supervisor.find_worker, task_registry.get_background_launches(session_id))
+    return any(carried.isdisjoint((worker.task_id, worker.worker_session_id))
+               for worker in (*supervisor.live_workers(session_id), *filter(None, launched)))
 
 
 def _own_task_stored(cursor: Any, session_id: str, carried: Set[str]) -> bool:
@@ -2940,27 +2947,55 @@ def _restart_notice_here(_session_id: str, _carried: Set[str]) -> bool:
     return _restart_notices_due
 
 
+# One check at a time in the whole app, on a thread of its own and a connection
+# of the background share: a wake that could start sooner never takes from one
+# that is due. Held until the read has really ended, not until its caller left.
+_early_close_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="early-close")
+_early_close_busy = threading.Lock()
+
+
+@background_database_work
+def _tasks_of_a_complete_wake(session_id: str, deadline: float) -> Optional[Set[str]]:
+    """The tasks the queued wake reports, or None when it may still change: a
+    stored source can report, or the watchdog's stand-in for a task can still be
+    replaced by the task's own report."""
+    with get_brief_db(deadline) as conn:
+        cursor = conn.cursor()
+        limit_statements(cursor, deadline)
+        cursor.execute("SELECT payload FROM turns WHERE session_id=%s AND state='queued' AND source='unpark' "
+                       "ORDER BY position, insert_order LIMIT 1", (session_id,))
+        row = cursor.fetchone()
+        payload = (parse_jsonb(row["payload"]) if row else None) or {}
+        carried = set(payload.get("task_ids") or [])
+        if not carried or any(frame.get("reason") == _FORCED_FRAME_REASON
+                              for frame in payload.get("pending_frames") or []):
+            return None
+        for source in REPORT_SOURCES.values():
+            limit_statements(cursor, deadline)
+            if source.stored(cursor, session_id, carried):
+                return None
+    return carried
+
+
 async def _nothing_else_can_report(session_id: str, within: float) -> bool:
     """True only when every source is known to have nothing left for ``session_id``
-    beyond what its queued wake carries. Any doubt, an error, or no answer
-    ``within`` seconds is False."""
-    def read() -> Optional[Set[str]]:
-        wake = _queued_unpark_turn(session_id)
-        if wake is None:
-            return None
-        carried = set((wake.get("payload") or {}).get("task_ids") or [])
-        with get_db() as conn:
-            cursor = conn.cursor()
-            if any(source.stored(cursor, session_id, carried) for source in REPORT_SOURCES.values()):
-                return None
-        return carried
-
+    beyond what its queued wake carries. Any doubt, an error, another check under
+    way, or no answer ``within`` seconds is False."""
     from app.core.task_registry import task_registry
 
-    if task_registry.get_active(session_id):
-        return False  # The usual case inside a burst: no read needed.
     try:
-        carried = await asyncio.wait_for(asyncio.to_thread(read), within)
+        if task_registry.get_active(session_id):
+            return False  # The usual case inside a burst: no read needed.
+        if not _early_close_busy.acquire(blocking=False):
+            return False
+        try:
+            reading = _early_close_thread.submit(
+                _tasks_of_a_complete_wake, session_id, time.monotonic() + within)
+        except BaseException:
+            _early_close_busy.release()
+            raise
+        reading.add_done_callback(lambda _: _early_close_busy.release())
+        carried = await asyncio.wait_for(asyncio.wrap_future(reading), within)
         # Memory last, with no await before the caller kicks.
         return carried is not None and not any(
             source.here(session_id, carried) for source in REPORT_SOURCES.values())

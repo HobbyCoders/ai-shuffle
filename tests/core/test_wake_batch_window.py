@@ -5,6 +5,7 @@ import ast
 import asyncio
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core import provider_agent_supervisor, turn_claim, turn_scheduler, vault_access
+from app.core import provider_agent, provider_agent_supervisor, session_runtime, turn_claim, turn_scheduler, vault_access
 from app.core.task_registry import task_registry
 from app.db import remote_tasks, sessions, turns
 from app.db.base import get_db
@@ -39,6 +40,7 @@ def kicks(mock_db, monkeypatch):
             turns.settle_turn(wake["id"], "completed")
 
     monkeypatch.setattr(turn_scheduler, "kick", kick)
+    monkeypatch.setattr(provider_agent, "_PENDING_RETRIES", {})
     with patch("app.core.session_pool.get_session_pool", lambda: SimpleNamespace(peek=lambda sid: None)):
         yield started
     turn_scheduler._batch_kick_tasks.clear()
@@ -70,8 +72,9 @@ async def _started_within(kicks, seconds, count=1):
     return False
 
 
-async def _runs_its_full_length(kicks):
-    return not await _started_within(kicks, WINDOW * 0.6) and await _started_within(kicks, WINDOW)
+async def _runs_its_full_length(kicks, before=0):
+    return (not await _started_within(kicks, WINDOW * 0.6, before + 1)
+            and await _started_within(kicks, WINDOW, before + 1))
 
 
 # --- One list of sources --------------------------------------------------
@@ -168,6 +171,25 @@ def _quiet_worker_the_watchdog_gave_up_on():
         parent_session_id=SID, worker_session_id="quiet", task_id="quiet", tool_use_id="quiet", background=True))
 
 
+def _quiet_nested_worker():
+    """The same, for a chat that is itself a subagent: supervised under the main chat."""
+    task_registry.start_task(SID, "nested", "agent", "nested", tool_use_id="nested")
+    task_registry.mark_background_launch(SID, "nested")
+    task_registry.complete_task(SID, "nested", "killed")
+    task_registry.mark_background_notification_delivered(SID, "nested")
+    provider_agent_supervisor.register_worker(provider_agent_supervisor.WorkerRecord(
+        parent_session_id="main-chat", worker_session_id="nested", task_id="nested", tool_use_id="nested",
+        background=True))
+
+
+def _launch_without_a_row():
+    task_registry.mark_background_launch(SID, "launching")
+
+
+def _worker_between_two_attempts():
+    provider_agent.hold_pending_retry(SID, "first-attempt", "worker")
+
+
 def _subagent_on_another_worker():
     """Even a finished one: a message resumes it there."""
     remote_tasks.record_dispatch(
@@ -201,7 +223,7 @@ def _service_answer_on_its_way():
 
 @pytest.mark.parametrize("source", [
     _running_task, _serving_monitor, _row_left_by_a_restart, _quiet_worker_the_watchdog_gave_up_on,
-    _subagent_on_another_worker, _started_chat, _boot_not_done, _open_service_card, _service_answer_on_its_way,
+    _quiet_nested_worker, _launch_without_a_row, _worker_between_two_attempts, _subagent_on_another_worker, _started_chat, _boot_not_done, _open_service_card, _service_answer_on_its_way,
 ])
 async def test_the_window_runs_its_full_length(kicks, source):
     _start("a")
@@ -232,15 +254,29 @@ async def test_a_failing_check_leaves_the_window_alone(kicks, monkeypatch):
     assert await _runs_its_full_length(kicks)
 
 
+async def test_an_unreadable_registry_leaves_the_window_alone(kicks, monkeypatch):
+    def broken(_session_id):
+        raise RuntimeError("no answer")
+
+    _start("a")
+    task_registry.complete_task(SID, "a", "completed")
+    await _deliver("a")
+    monkeypatch.setattr(task_registry, "get_active", broken)
+    assert await _runs_its_full_length(kicks)
+    assert kicks == [["a"]]
+
+
 # --- A check that gets no answer --------------------------------------------
 
 
 @pytest.fixture
 def blocked_check(monkeypatch):
-    """The stored check waits, as for a busy database, until the test ends."""
+    """The stored check waits, as for a busy database, until ``release`` is set."""
     release, asked = threading.Event(), threading.Event()
+    asked.release, asked.sessions = release, []
 
-    def stored(*_):
+    def stored(_cursor, session_id, _carried):
+        asked.sessions.append(session_id)
         asked.set()
         release.wait(20)
         return False
@@ -249,6 +285,8 @@ def blocked_check(monkeypatch):
                         turn_scheduler._ReportSource(lambda *_: False, stored))
     yield asked
     release.set()
+    with turn_scheduler._early_close_busy:  # its thread has ended the read
+        pass
 
 
 async def test_a_blocked_check_never_outlasts_the_window(kicks, blocked_check):
@@ -273,3 +311,48 @@ async def test_a_claim_during_a_blocked_check_starts_the_wake_at_once(kicks, blo
     assert kicks == [["a"]]
     await asyncio.sleep(WINDOW * 1.2)
     assert kicks == [["a"]]
+
+
+async def test_a_blocked_check_holds_up_no_other_chat(kicks, blocked_check, monkeypatch):
+    """Even with a single shared thread left for real work: the check runs beside
+    it, only once in the whole app, and until its read has really ended."""
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+    started = []
+
+    async def execute(turn):
+        started.append(turn["session_id"])
+
+    monkeypatch.setattr(session_runtime, "execute", execute)
+    _start("a")
+    await _finish("a")
+    await asyncio.to_thread(blocked_check.wait, 1)
+
+    others = [f"other-{n}" for n in range(10)]
+    for session_id in others:
+        sessions.create_session(session_id, None)
+        task_registry.start_task(session_id, session_id, "shell", "x", tool_use_id=session_id)
+        task_registry.mark_monitor_shell_task(session_id, session_id)
+        task_registry.complete_task(session_id, session_id, "completed")
+        await turn_scheduler.on_task_terminal(
+            session_id, {"task_id": session_id, "status": "completed", "kind": "shell", "summary": "done"})
+    began = time.monotonic()
+    await asyncio.gather(*(turn_scheduler._kick_impl(session_id) for session_id in others))
+    assert sorted(started) == others
+    assert time.monotonic() - began < WINDOW * 0.6
+
+    # The caller of the blocked read is long gone, the read is not.
+    assert await _started_within(kicks, WINDOW * 2, count=11)
+    assert blocked_check.sessions == [SID]
+    _start("b")
+    await _finish("b")
+    assert await _runs_its_full_length(kicks, before=11)
+    assert blocked_check.sessions == [SID]
+
+    blocked_check.release.set()
+    await asyncio.sleep(0.1)
+    for told in "ab":
+        task_registry.mark_background_notification_delivered(SID, told)
+    _start("c")
+    await _finish("c")
+    assert await _started_within(kicks, WINDOW * 0.6, count=13)
+    assert blocked_check.sessions == [SID, SID]

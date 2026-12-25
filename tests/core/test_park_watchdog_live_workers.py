@@ -137,6 +137,35 @@ def _turn_state(turn_id):
     return (turns_db.get_turn(turn_id) or {}).get("state")
 
 
+async def test_the_wake_waits_while_a_forced_frame_can_still_be_replaced(mock_db, monkeypatch):
+    """A quiet worker that is still supervised reports shortly after the watchdog
+    spoke for it: one wake with the real report, not one for each."""
+    from app.core import provider_agent_supervisor
+
+    monkeypatch.setattr(turn_scheduler, "TERMINAL_BATCH_WINDOW_SECONDS", 1.5)
+    monkeypatch.setattr(turn_scheduler, "_restart_notices_due", False)
+    _coordinator("fq-coord", [("fq-worker", "fq-worker")])
+    _worker_writes("fq-worker", old=True)
+    provider_agent_supervisor.register_worker(provider_agent_supervisor.WorkerRecord(
+        parent_session_id="fq-coord", worker_session_id="fq-worker", task_id="fq-worker",
+        tool_use_id="fq-worker", background=True))
+    engine = _Engine()
+
+    with patch.object(session_runtime, "execute", new=engine), _read_no_output_file():
+        assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 1
+        await asyncio.sleep(0.5)
+        assert engine.started == []
+        began = time.monotonic()
+        await _report("fq-coord", "fq-worker", "fq-worker", "real report: all green")
+        started = await _wait_for_starts(engine, 1)
+
+    assert len(started) == 1
+    assert "real report: all green" in started[0]["prompt"]
+    assert "no progress" not in started[0]["prompt"]
+    # With the real report in, nothing holds the window any more.
+    assert time.monotonic() - began < 0.8 + _WINDOW * 3
+
+
 def _read_no_output_file():
     return patch("app.core.query_engine._read_task_output_file", return_value="")
 
