@@ -138,7 +138,13 @@ async def test_wpf_pressure(monkeypatch, tmp_path, capsys, fixture):
     await _covered(monkeypatch, tmp_path, capsys, fixture, "wpf", True, pressure=True)
 
 
-async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressure=False):
+@pytest.mark.parametrize("delay", [0, 150])
+@pytest.mark.parametrize("group", range(3))
+async def test_cancel_loop(monkeypatch, tmp_path, capsys, fixture, delay, group):
+    await _covered(monkeypatch, tmp_path, capsys, fixture, "win32", True, cancel_delay=delay)
+
+
+async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressure=False, cancel_delay=None):
 
     import win32gui
     from app.mcp import computer_use_sdk as sdk
@@ -157,6 +163,8 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressu
     mouse.position = (32, 32)
     web = kind in ("chrome", "electron")
     cmd = browser(tmp_path, kind) if web else [fixture, kind]
+    if cancel_delay is not None:
+        cmd.append(str(cancel_delay))
     target = subprocess.Popen(cmd)
     cover = None
     done = threading.Event()
@@ -286,6 +294,43 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressu
         assert shot.get("source") == "window"
         if web and full:
             assert shot["possibly_stale"] and not shot["settled"]
+        if cancel_delay is not None:
+            access.grant(sid, [win.process], system_keys=True)
+            errors = []
+            for index in range(18):
+                await run("screenshot", window_id=win.id)
+                opened = await run("key", text="F9")
+                dialog = opened["view"]["window_id"]
+                assert dialog != win.id and windows.owner_pid(dialog) == win.pid
+                buttons = await run("ui_tree", window_id=win.id)
+                assert buttons["window_id"] == dialog
+                item = next(line.split()[0] for line in buttons["elements"] if ' Button "Cancel"' in line)
+                changes.clear()
+                failed_reads = []
+                find = windows.find_surface
+                def lookup(hwnd, displays):
+                    try:
+                        return find(hwnd, displays)
+                    except (ValueError, OSError):
+                        failed_reads.append((hwnd, win32gui.IsWindow(hwnd), win32gui.IsWindowVisible(hwnd)))
+                        raise
+                with monkeypatch.context() as patch:
+                    patch.setattr(windows, "find_surface", lookup)
+                    start = time.perf_counter()
+                    clicked = await run("click_element", element_id=item, view=False)
+                    ms = round((time.perf_counter()-start)*1000, 1)
+                alive, visible = win32gui.IsWindow(dialog), win32gui.IsWindowVisible(dialog)
+                assert clicked["route"] == "message" and not changes
+                assert windows.foreground_window() == front.id and mouse.position == pointer
+                ok = bool(clicked.get("dialog_closed") and clicked.get("confirmed") and not alive)
+                if not ok:
+                    errors.append((index, alive, visible, clicked.get("note")))
+                wait(lambda: not win32gui.IsWindow(dialog) and win32gui.IsWindowEnabled(win.id))
+                with capsys.disabled():
+                    print("CANCEL_PROBE", cancel_delay, index, ok, ms, alive, visible,
+                          clicked.get("settled"), failed_reads, flush=True)
+            assert not errors, errors[:2]
+            return
         if pressure:
             # The cover is busy each time Return destroys the WPF dialog.
             # Check actual delivery and actual foreground, not just Win32's
