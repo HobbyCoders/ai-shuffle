@@ -58,6 +58,12 @@ def test_stored_key_wins_over_env_while_on(owner_key, monkeypatch):
     assert ai_tools_sdk._get_fal_api_key() == OWNER_KEY
 
 
+def test_an_unreadable_stored_key_never_gives_way_to_the_environments(owner_key, monkeypatch):
+    monkeypatch.setenv("FAL_KEY", "fal-from-env")
+    monkeypatch.setattr("app.core.environment._get_decrypted_api_key", lambda name: None)
+    assert fal_credential.api_key() is None
+
+
 def test_agent_env_gets_no_fal_key_while_off(owner_key):
     tools = {"image_generation": True}
     assert _build_env_with_ai_tools(base_env=None, ai_tools_config=tools)["FAL_KEY"] == OWNER_KEY

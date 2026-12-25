@@ -558,10 +558,11 @@ def _collector():
     """The Node process that reads jobs. It holds no key: each read carries one."""
     global _node
     if _node is None:
+        from app.core import fal_credential
         from app.core.config import settings
         from app.mcp.node_worker import NodeWorker
 
-        _node = NodeWorker(str(settings.effective_tools_dir / "dist" / "worker.js"), env={"FAL_KEY": "", "FAL_API_KEY": ""},
+        _node = NodeWorker(str(settings.effective_tools_dir / "dist" / "worker.js"), env=dict.fromkeys(fal_credential.ENV_KEYS, ""),
                            cwd=str(settings.effective_workspace_dir))
     return _node
 
@@ -651,6 +652,7 @@ async def _look_at_peer(row: dict) -> bool:
     if state in store.OPEN:
         if result:  # links to files that worker could not save yet
             await run_sync(store.update, row["id"], only_from=("running",), result=result)
+        if result or error:  # what keeps that worker from the job, until it says it looked again
             raise _Retry(error or "that worker could not save the file yet")
         return False
     if state == "completed" and result:

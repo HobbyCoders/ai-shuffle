@@ -68,9 +68,10 @@ async def test_older_peer_is_refused_before_any_dispatch(network, version):
 async def test_a_long_fal_job_is_refused_before_a_worker_that_would_lose_it(network, monkeypatch, kind, refused):
     row, calls = network
     row["device_name"] = "worker-a"
-    row["capabilities"]["fal_estimates"] = 1
+    row["capabilities"]["fal_estimates"] = 2
     fal = replace(ENTRY, source="fal", account="fal-ai", kind=kind, model="fal-ai/x", verified=False)
-    monkeypatch.setattr(peer, "request", AsyncMock(return_value={"version": peer.WIRE_VERSION, "candidate": asdict(fal)}))
+    monkeypatch.setattr(peer, "request", AsyncMock(return_value={
+        "version": peer.WIRE_VERSION, "candidate": asdict(fal), "priced_by": "account-a"}))
     source = Sources(SimpleNamespace(), CONTEXT)
     asked = AsyncMock(return_value=None)
     monkeypatch.setattr(source, "catalog", AsyncMock(return_value=[fal]))
@@ -164,27 +165,31 @@ async def test_a_job_still_running_reads_well_on_an_older_worker(monkeypatch, de
     monkeypatch.setattr(peer, "claim", lambda command: True)
     output = (await peer.handle({
         "version": peer.WIRE_VERSION, "operation": "execute", "source": "fal", "kind": "video", "model": fal.model, "options": {},
-        "prompt": "tree", "price": PRICE, "session_id": "session", "command_id": "00000000-0000-4000-8000-000000000001",
-        **({"detach": True} if detach else {})}, "origin-worker"))["result"]
+        "prompt": "tree", "price": PRICE, "priced_by": fal.priced_by, "session_id": "session",
+        "command_id": "00000000-0000-4000-8000-000000000001", **({"detach": True} if detach else {})}, "origin-worker"))["result"]
     if detach:
         assert "error" not in output and output["job"] == job
         # Ended at once, it still names its job: the asking worker collects it by that ID.
         Sources.execute_local.return_value = {"success": True}
         ended = await peer.handle({
             "version": peer.WIRE_VERSION, "operation": "execute", "source": "fal", "kind": "video", "model": fal.model, "options": {},
-            "prompt": "tree", "price": PRICE, "session_id": "session", "command_id": "00000000-0000-4000-8000-000000000001",
-            "detach": True}, "origin-worker")
+            "prompt": "tree", "price": PRICE, "priced_by": fal.priced_by, "session_id": "session",
+            "command_id": "00000000-0000-4000-8000-000000000001", "detach": True}, "origin-worker")
         assert ended["result"]["job"] == {"job_id": "00000000-0000-4000-8000-000000000001"}
     else:
         assert all(fact in output["error"] for fact in ("req-1", "fal-ai/x", "$0.05", "still working", "Do not submit it again"))
         assert "getGeneration" not in output["error"]
 
 
-@pytest.mark.parametrize("now", ["rotated", None], ids=["rotated", "turned off"])
-async def test_a_worker_whose_key_changed_after_pricing_claims_reserves_and_sends_nothing(monkeypatch, now):
+@pytest.mark.parametrize("approved_for, now, told", [
+    ("k", "rotated", "key was changed"), ("k", None, "turned off"), ("another", "k", "key was changed after this run was approved"),
+    (None, "k", "Update AI Shuffle on the worker this chat runs on")],
+    ids=["rotated now", "turned off now", "approved for another account", "asked by an older worker"])
+async def test_a_worker_runs_a_model_only_on_the_account_that_was_approved(monkeypatch, approved_for, now, told):
     from app.core import fal_credential
     from app.mcp.node_worker import NodeWorker
     from app.network import runners
+    from app.services.fal_pricing import FalRates
     from app.services.fal_schema import ModelSchema, ParamField, schema_service
 
     keys = ["k"]
@@ -207,10 +212,13 @@ async def test_a_worker_whose_key_changed_after_pricing_claims_reserves_and_send
     monkeypatch.setattr(peer, "claim", lambda command: claimed.append(command) or True)
     monkeypatch.setattr(peer, "reserve", reserve)
     monkeypatch.setattr(NodeWorker, "submit", submit)
-    with pytest.raises(ValueError, match="key was changed" if now else "turned off"):
-        await peer.handle({"version": peer.WIRE_VERSION, "operation": "execute", "source": "fal", "kind": "image", "model": fal.model,
-                           "options": {}, "prompt": "tree", "price": PRICE, "session_id": "session",
-                           "command_id": "00000000-0000-4000-8000-000000000002"}, "origin-worker")
+    named = {"priced_by": FalRates._scope(approved_for)} if approved_for else {}
+    # An answer, not an exception: that would reach the chat as "refused" only.
+    output = (await peer.handle({
+        "version": peer.WIRE_VERSION, "operation": "execute", "source": "fal", "kind": "image", "model": fal.model, "options": {},
+        "prompt": "tree", "price": PRICE, "session_id": "session", "command_id": "00000000-0000-4000-8000-000000000002", **named},
+        "origin-worker"))["result"]
+    assert output["success"] is False and told in output["error"] and "Nothing was submitted" in output["error"]
     assert claimed == []
     reserve.assert_not_awaited()
     submit.assert_not_awaited()
@@ -361,7 +369,8 @@ async def test_a_worker_that_prices_fal_by_its_base_rate_runs_no_fal_model(netwo
     async def old_peer(worker, action, body, **kw):
         asked.append(body["operation"])
         fal, plan = asdict(GROK_VIDEO), asdict(replace(ENTRY, kind="video"))
-        return {"catalog": {"version": 2, "candidates": [fal, plan]}, "prepare": {"version": 2, "candidate": fal},
+        named = {"priced_by": "account-a"} if row["capabilities"].get("fal_estimates") else {}
+        return {"catalog": {"version": 2, "candidates": [fal, plan]}, "prepare": {"version": 2, "candidate": fal, **named},
                 "execute": {"version": 2, "result": {"success": True}}}[body["operation"]]
     monkeypatch.setattr(control, "call", old_peer)
     listed, plan = await peer.catalog("video")
@@ -378,8 +387,9 @@ async def test_a_worker_that_prices_fal_by_its_base_rate_runs_no_fal_model(netwo
     assert output["status"] == "refused" and "Update Studio to run fal.ai models there." in output["error"]
     assert "execute" not in asked and "prepare" not in asked
     # Updated, the same worker runs it.
-    row["capabilities"] |= {"fal_estimates": 1, "generation_jobs": 1}
-    assert (await peer.prepare(GROK_VIDEO, {}, "a fox", CONTEXT)).price["total"] == "0.06"
+    row["capabilities"] |= {"fal_estimates": 2, "generation_jobs": 1}
+    prepared = await peer.prepare(GROK_VIDEO, {}, "a fox", CONTEXT)
+    assert prepared.price["total"] == "0.06" and prepared.priced_by == "account-a"
     assert (await peer.execute(GROK_VIDEO, "a fox", CONTEXT))["success"]
 
 

@@ -422,6 +422,7 @@ for (const [name, other] of [['another format', 'm.obj'], ['a picture', 'view.pn
         assert.equal(output.model_url, link('m.glb'), JSON.stringify(output));
         assert.match(output.filename, /\.glb$/);
         assert.equal(output.outputs?.length ?? 1, only ? 1 : 2, 'a 3D tool hands back one model');
+        assert.deepEqual(output.model_urls, { glb: link('m.glb'), ...(other.endsWith('.obj') && { obj: link(other) }) });
       }
     }
   });

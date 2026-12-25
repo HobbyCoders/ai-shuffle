@@ -23,7 +23,7 @@ from tests.core.test_generation_resolver import FakeBackend, candidate
 
 CANDIDATE = SimpleNamespace(
     price={"currency": "USD", "total": "0.25"}, model="model-a", account="account-a",
-    worker="worker-a", options={"size": "square"},
+    worker="worker-a", options={"size": "square"}, priced_by=None,
 )
 
 
@@ -123,6 +123,49 @@ async def test_a_generation_approved_after_its_turn_ended_runs_exactly_once(
     again = await asyncio.wait_for(resolver.generate("image", args, wake_context), 5.0)
     assert again["status"] == "skipped" and _executed(backend) == 1
     assert confirm.pending_requests(home_id) == []
+
+
+@pytest.mark.parametrize("later", ["0.25", "0.30"], ids=["same price", "other price"])
+async def test_a_parked_approval_is_for_the_account_it_was_given_for(
+    home: Home, monkeypatch: pytest.MonkeyPatch, later: str,  # noqa: F811
+) -> None:
+    class Keyed(FakeBackend):
+        account = "account-of-key-a"
+
+        async def prepare(self, candidate, options, prompt):
+            prepared = await super().prepare(candidate, options, prompt)
+            prepared.priced_by = self.account
+            return prepared
+
+    home_id, _ = home
+    _steers(monkeypatch)
+    monkeypatch.setattr("app.core.generation_jobs.cut_off", AsyncMock(return_value=None))
+    costly = replace(candidate(source="fal", account="fal-ai"), price=dict(COSTLY))
+    backend = Keyed([costly])
+    resolver = Resolver(backend)
+    args = {"prompt": "a tree", "source": "fal", "model": costly.model}
+    first = asyncio.create_task(resolver.generate("image", args, _context_for(home_id, {"turn_source": "user"})))
+    [request] = await _pending(home_id)
+    await owner_says(home_id, "and also check CI")
+    assert (await asyncio.wait_for(first, 12.0))["status"] == "refused"
+
+    # The key is replaced while the prompt waits, then the owner approves.
+    backend.account, backend.entries = "account-of-key-b", [replace(costly, price={**COSTLY, "amount": later, "total": later})]
+    await decide(home_id, request, "allow")
+    [wake] = _wakes(home_id)
+    assert confirm.arm_pass(home_id, wake["payload"], wake["id"])
+    wake_context = _context_for(home_id, {
+        "turn_source": "wakeup",
+        "continues_approved_generation": continues_approved_generation(wake["payload"]),
+    })
+    refused = await asyncio.wait_for(resolver.generate("image", args, wake_context), 5.0)
+    assert refused["status"] == "refused" and refused["reason"] == "account_changed" and "key was changed" in refused["error"]
+    assert not any(call[0] in ("reserve", "execute") for call in backend.calls)
+
+    # Nothing was spent, so the approval still covers the account it names.
+    backend.account, backend.entries = "account-of-key-a", [costly]
+    assert (await asyncio.wait_for(resolver.generate("image", args, wake_context), 5.0))["status"] == "completed"
+    assert _executed(backend) == 1
 
 
 @pytest.mark.parametrize("other", [

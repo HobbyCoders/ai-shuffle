@@ -36,6 +36,8 @@ def spend_request(kind, candidate, prompt) -> dict:
     request = {"kind": kind, "prompt": prompt, "model": candidate.model, "account": candidate.account,
                "worker": candidate.worker, "options": candidate.options,
                "price": str(price.get("total") or price.get("amount") or "?")}
+    if candidate.priced_by:  # "fal-ai" names whichever account the key is for now
+        request["fal_account"] = candidate.priced_by
     rate = price.get("rate") if price.get("total") is None else None
     if isinstance(rate, dict):
         # An unpriced run (generation_resolver.INTERACTIVE_UNPRICED_APPROVAL).

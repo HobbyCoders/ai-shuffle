@@ -61,7 +61,10 @@ the owner and dropped when the key changes, even while fal cannot be reached. Re
 key or turning fal.ai off counts as such a change: reading stops, and starts again with
 the next key. A run is paid with the key that priced it, read anew for each call: if that key
 was changed or fal.ai turned off before the run is submitted, also while its approval waits, it
-is refused and nothing is sent. A job that a new key cannot see says so. Estimates
+is refused and nothing is sent. An approval or receipt covers only the fal account it was
+given for, at any price: after a key change the owner is asked again. The owner's key is the
+one stored in Settings or, while none is stored, `FAL_KEY` in the app's own environment; API
+users never get that one. A job that a new key cannot see says so. Estimates
 are read first, models on screen before all others, and rates only where fal cannot
 estimate or a run is approved by its rate. A
 price fal could not give is asked for again after five minutes. A model missing from the list is
@@ -475,7 +478,7 @@ this result instead, with no budget reserved and no provider called:
 
 Retry the same tool with the original prompt and the `retry` fields only after
 the user approves. The receipt is one-use, expires after 15 minutes and is bound
-to the session, prompt, kind, account, worker, model, options and quote. It
+to the session, prompt, kind, account (for fal, the one the key is for), worker, model, options and quote. It
 survives rebuilding the tool server on the next turn. Changing any bound value
 requires a new confirmation. A bare `confirmed: true` does not authorize spend.
 An unattended run cannot approve its own spend: above the threshold it returns
@@ -507,9 +510,11 @@ workers cannot independently spend the same generation budget. Spending by
 coordination chats and the work they start is included using the existing
 accounting rules.
 
-Worker presence advertises `generation: 2` and `fal_estimates: 1`. A worker without
-`fal_estimates` knows only fal's base rates, so it runs no fal model for another
-worker: the call is refused with "Update <worker> to run fal.ai models there." Its
+Worker presence advertises `generation: 2` and `fal_estimates: 2`. A worker without
+that `fal_estimates` knows only fal's base rates, or does not say which fal account gave a
+price, so it runs no fal model for another
+worker: the call is refused with "Update <worker> to run fal.ai models there." A worker that
+holds the account runs a fal model only for a request that names the account it was approved for. Its
 subscription accounts still work. Versioned catalog, prepare,
 reservation, overrun accounting and execution use authenticated worker controls. An old
 worker refuses with an update message; there is no fallback provider or replay
@@ -659,7 +664,8 @@ is never submitted twice.
 - A submitted job counts once toward the daily limit and the chat's API usage.
 - A 3D result has the saved file in `file_path` and `output_url`, preferring GLB,
   the finished model before a copy from before its remesh, and fal's own links,
-  which expire, in `model_url`, `model_urls` and
+  which expire, in `model_url`, `model_urls` (every 3D format in the reply; one that only a
+  rigged copy or a part has stands under that file's own name) and
   `thumbnail_url`.
 - A file over 100 MB is saved but not copied into the chat: `note` says so and
   the result points to the saved file.

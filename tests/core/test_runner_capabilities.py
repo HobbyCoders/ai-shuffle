@@ -48,7 +48,7 @@ def test_shape_has_all_keys_and_types() -> None:
     assert caps["handoff_plain_folder"] == 1
     from app.network.generation import WIRE_VERSION
     assert type(caps["generation"]) is int and caps["generation"] == WIRE_VERSION == 2
-    assert caps["fal_estimates"] == rc.FAL_ESTIMATES_VERSION == 1
+    assert caps["fal_estimates"] == rc.FAL_ESTIMATES_VERSION == 2
     assert type(caps["generation_jobs"]) is int and caps["generation_jobs"] == 1
     assert caps["terminal"] in (0, 1)
 

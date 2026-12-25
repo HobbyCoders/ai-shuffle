@@ -14,12 +14,12 @@ from dataclasses import asdict, replace
 from uuid import UUID, uuid4
 
 from app.core.generation_resolver import (
-    DAILY_CAP_MESSAGE, UNKNOWN_PRICE, Candidate, RunContext, price_total, same_price,
+    DAILY_CAP_MESSAGE, OTHER_ACCOUNT_MESSAGE, UNKNOWN_PRICE, Candidate, RunContext, price_total, same_price,
 )
 from app.db.async_database import run_sync
 from app.network import control, engine, runners
 
-from app.core.runner_capabilities import GENERATION_VERSION
+from app.core.runner_capabilities import FAL_ESTIMATES_VERSION, GENERATION_VERSION
 
 WIRE_VERSION = GENERATION_VERSION
 ACTION = "generation"
@@ -51,7 +51,7 @@ def require_version(peer):
 
 def _estimates_fal(peer) -> bool:
     version = ((peer or {}).get("capabilities") or {}).get("fal_estimates", 0)
-    return type(version) is int and version >= 1
+    return type(version) is int and version >= FAL_ESTIMATES_VERSION
 
 
 def update_notice(name: str) -> str:
@@ -216,6 +216,10 @@ async def prepare(candidate, options, prompt, context):
         raise refusal
     if prepared is None:
         raise ValueError("The account-holding worker sent no prepared generation.")
+    if prepared.source == "fal":
+        if not isinstance(response.get("priced_by"), str) or not response["priced_by"]:
+            raise ValueError(update_notice(candidate.worker))
+        prepared.priced_by = response["priced_by"][:64]
     return prepared
 
 
@@ -263,7 +267,7 @@ async def execute(candidate, prompt, context, *, job_id=None):
     job = {"detach": True} if job_id else {}
     response = await request(candidate.worker, "execute", kind=candidate.kind, source=candidate.account,
                              model=candidate.model, options=candidate.options, prompt=prompt,
-                             price=candidate.price, session_id=context.session_id, chat_mode=context.chat_mode,
+                             price=candidate.price, priced_by=candidate.priced_by, session_id=context.session_id, chat_mode=context.chat_mode,
                              command_id=job_id or str(uuid4()), **job)
     return response["result"]
 
@@ -292,7 +296,7 @@ def claim(command_id):
 
 
 async def handle(body, from_device):
-    from app.core import generation_jobs
+    from app.core import fal_credential, generation_jobs
     from app.core.config import settings
     from app.mcp.node_worker import NodeWorker
     from app.services.generation_sources import Sources
@@ -319,7 +323,7 @@ async def handle(body, from_device):
     if kind not in KINDS:
         raise ValueError("Unknown generation kind.")
     context = RunContext(session_id=body.get("session_id"), owner=True, chat_mode=body.get("chat_mode") is True)
-    worker = NodeWorker(str(settings.effective_tools_dir / "dist" / "worker.js"),
+    worker = NodeWorker(str(settings.effective_tools_dir / "dist" / "worker.js"), env=dict.fromkeys(fal_credential.ENV_KEYS, ""),
                         cwd=str(settings.effective_workspace_dir))
     backend = Sources(worker, context, local_only=True, serve_peer=True)
     limit = body.get("limit", 15)
@@ -376,10 +380,23 @@ async def handle(body, from_device):
         asked = getattr(exc, "candidate", None)
         return {"version": WIRE_VERSION, "invalid": str(exc), **({"candidate": asdict(asked)} if asked else {})}
     if operation == "prepare":
-        return {"version": WIRE_VERSION, "candidate": asdict(candidate)}
+        return {"version": WIRE_VERSION, "candidate": asdict(candidate), "priced_by": candidate.priced_by}
+    if candidate.source == "fal":
+        # Before anything is claimed or reserved, in words that reach the chat.
+        refusal = None
+        if not body.get("priced_by"):
+            refusal = "Update AI Shuffle on the worker this chat runs on to run fal.ai models here. Nothing was submitted."
+        elif body["priced_by"] != candidate.priced_by:
+            refusal = OTHER_ACCOUNT_MESSAGE
+        else:
+            try:
+                await backend.submission_key(candidate)  # the account that just priced it, still in use
+            except ValueError as exc:
+                refusal = str(exc)
+        if refusal:
+            return {"version": WIRE_VERSION, "result": {"success": False, "error": refusal}}
     if price_total(candidate.price) is None or not same_price(candidate.price, body.get("price")):
         raise ValueError("The generation price changed or is unavailable. Request a new quote before submitting.")
-    await backend.submission_key(candidate)  # the account that just priced it, still in use
     if not await run_sync(claim, body.get("command_id")):
         raise ValueError("This generation command was already submitted; its outcome may be unknown. No retry was made.")
     if not await reserve(price_total(candidate.price)):

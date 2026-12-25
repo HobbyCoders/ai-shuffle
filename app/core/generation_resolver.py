@@ -275,8 +275,10 @@ class Candidate:
     schema: dict | None = None
     available: bool = True
     reason: str | None = None
-    # No field, so it never leaves this process and any copy is unpriced again:
-    # which fal account gave ``price`` (a hash of its key; Sources.submission_key).
+    # Which fal account gave ``price``: a hash of its key (Sources.submission_key).
+    # Every approval, receipt and peer message that outlives the call carries it.
+    # No field: any copy is unpriced again, and ``asdict`` stays readable to an
+    # older worker, so a peer sends it beside the candidate.
     priced_by = None
 
     @classmethod
@@ -383,6 +385,19 @@ def same_price(a, b) -> bool:
         price = canonical_price(price)
         return {k: v for k, v in price.items() if k != "typical"} if isinstance(price, dict) else price
     return bare(a) == bare(b)
+
+
+#: An approval is for the account it was given for, at any price.
+OTHER_ACCOUNT_MESSAGE = ("The fal.ai key was changed after this run was approved, so another account would pay for it. "
+                         "Nothing was submitted or charged. It needs a new approval: tell the user, and make the call again "
+                         "when they want it on the account in use now.")
+STALE_RECEIPT_MESSAGE = ("The earlier approval does not cover this run any more: it expired or was used, or the request, its "
+                         "price or the paying account changed. Ask the user again.")
+
+
+def other_account(kind, candidate) -> dict:
+    return result("refused", price=candidate.price, reason="account_changed", kind=kind, choice=candidate.choice(),
+                  error=OTHER_ACCOUNT_MESSAGE)
 
 
 def matches(candidate: Candidate, choice: dict) -> bool:
@@ -520,6 +535,8 @@ class Resolver:
             again = await bounded(self.backend.prepare(candidate, candidate.options, prompt))
         except ValueError as exc:
             return result("refused", price=candidate.price, reason="invalid_request", error=str(exc))
+        if again.priced_by != candidate.priced_by:
+            return other_account(kind, candidate)
         if same_price(again.price, candidate.price):
             return None
         return result("refused", price=again.price, reason="price_changed", kind=kind, choice=candidate.choice(),
@@ -550,12 +567,8 @@ class Resolver:
         accepts a receipt or an agent's ``confirmed``. The cap check reserves
         one billing unit, the least fal says it costs or what a run usually
         costs, whichever is most, and refuses a day already at the cap."""
-        if context.not_the_approved_call is not None:
-            from app.core import owner_confirm
-            from app.core.generation_confirmations import SPEND_TOOL, spend_request
-
-            if not owner_confirm.is_approved_call(context.session_id, SPEND_TOOL, spend_request(kind, candidate, prompt)):
-                return await context.not_the_approved_call()
+        if (other := await self._not_the_approved(kind, candidate, prompt, context)) is not None:
+            return other
         declined = await context.spend_prompt(kind, candidate, prompt)
         if declined is not None:
             return result("refused", price=candidate.price, reason="declined", kind=kind,
@@ -576,6 +589,29 @@ class Resolver:
             return result("refused", price=candidate.price, reason="daily_cap", error=DAILY_CAP_MESSAGE)
         output = await self.backend.execute(candidate, prompt, context)
         return outcome(output, price=candidate.price, choice=candidate.choice(), unpriced_approved=True)
+
+    @staticmethod
+    async def _not_the_approved(kind, candidate, prompt, context) -> dict | None:
+        """On a wake that carries the owner's Approve: the answer to a call that
+        is not the approved one, None for that one and outside such a wake."""
+        if context.not_the_approved_call is None:
+            return None
+        from app.core import owner_confirm
+        from app.core.generation_confirmations import SPEND_TOOL, spend_request
+
+        asked = spend_request(kind, candidate, prompt)
+        if owner_confirm.is_approved_call(context.session_id, SPEND_TOOL, asked):
+            return None
+
+        def run(request):
+            return json.dumps({key: value for key, value in request.items()
+                               if key not in ("fal_account", "price", "rate", "at_least")}, sort_keys=True, default=str)
+
+        if candidate.source == "fal" and any(
+                run(approved) == run(asked) and approved.get("fal_account") != asked.get("fal_account")
+                for approved in owner_confirm.approved_inputs(context.session_id, SPEND_TOOL)):
+            return other_account(kind, candidate)
+        return await context.not_the_approved_call()
 
     async def _generate_on_approved_wake(self, kind, args, context, exclude_sources, prompt_optional) -> dict:
         """A call on a wake carrying the owner's Approve of one spend (#523).
@@ -794,15 +830,10 @@ class Resolver:
             if total is None:
                 return result("refused", price=candidate.price, reason="price_unavailable",
                               error=unpriced, choice=candidate.choice())
-            if context.not_the_approved_call is not None:
-                from app.core import owner_confirm
-                from app.core.generation_confirmations import SPEND_TOOL, spend_request
-
-                if not owner_confirm.is_approved_call(context.session_id, SPEND_TOOL,
-                                                      spend_request(kind, candidate, prompt)):
-                    return await context.not_the_approved_call()
+            if (other := await self._not_the_approved(kind, candidate, prompt, context)) is not None:
+                return other
             fingerprint = hashlib.sha256(json.dumps(
-                [kind, prompt, context.session_id, candidate.choice(), canonical_price(candidate.price)],
+                [kind, prompt, context.session_id, candidate.choice(), canonical_price(candidate.price), candidate.priced_by],
                 sort_keys=True, separators=(",", ":")).encode()).hexdigest()
             expensive = max(total, Decimal(str(candidate.price["amount"]))) > CONFIRM_ABOVE_USD
             if expensive:
@@ -837,6 +868,7 @@ class Resolver:
                     return result("needs-confirmation", price=candidate.price, kind=kind,
                                   choice=candidate.choice(), threshold_usd=str(CONFIRM_ABOVE_USD),
                                   **({"remembered": True} if from_memory and not explicit else {}),
+                                  **({"message": STALE_RECEIPT_MESSAGE} if args.get("confirmed") is True and args.get("confirmation_token") else {}),
                                   confirmation_token=token,
                                   retry={"source": candidate.account, "model": candidate.model, "worker": candidate.worker,
                                          "options": candidate.options, "confirmed": True, "confirmation_token": token})
