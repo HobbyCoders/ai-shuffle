@@ -31,4 +31,14 @@ describe('ThinkingBlock while it streams (#1627)', () => {
 		await waitFor(() => expect(view.container.querySelector('.thinking-content')!.innerHTML).toBe(streamed));
 		expect(view.container.querySelector('.thinking-content a[href^="https://example.com"]')).toBeNull();
 	});
+
+	it('shows the live pill only while it thinks, under one name', async () => {
+		const { view, text } = await stream(['Plan the', ' work now']);
+		const name = () => view.container.querySelector('.thinking-header')!.textContent!.replace(/\s+/g, ' ').trim();
+		expect(view.container.querySelector('.live-pill [data-pattern="pulse"]')).not.toBeNull();
+		expect(name()).toBe('Thinking Assistant');
+		await view.rerender({ content: text, streaming: false, initialExpanded: true });
+		expect(view.container.querySelector('.live-pill')).toBeNull();
+		expect(name()).toBe('Thinking Assistant');
+	});
 });
