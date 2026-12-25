@@ -406,6 +406,86 @@ describe('git store — owner stops answering a hydrated chat', () => {
 		expect(git.current.status?.current_branch).toBe('feat/x');
 	});
 
+	describe.each([
+		['a 503', { status: 503, detail: 'The owning worker did not answer this Git read.' }],
+		['a rejected fetch', new TypeError('Failed to fetch')],
+	])('a file list that a stage left behind, after %s', (_why, failure) => {
+		const file = (category: string) => ({ files: [{ file: 'a.ts', category }] });
+		const staged = () => status({ staged: ['a.ts'], modified: ['b.ts'] });
+		const listed = () => git.current.changedFiles?.map((f) => (f as unknown as { category: string }).category);
+		let now = 0;
+
+		/** One status poll past any backoff, with the reads it starts. */
+		async function poll() {
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(now += 120_000);
+			try {
+				await git.refreshStatus();
+				await new Promise((resolve) => setTimeout(resolve));
+			} finally {
+				clock.mockRestore();
+			}
+		}
+
+		beforeEach(async () => {
+			now = Date.now();
+			mocks.getChangedFiles.mockResolvedValue(file('modified'));
+			await git.loadRepository('p1', false, 's');
+			expect(listed()).toEqual(['modified']);
+			// From here the checkout has the file staged, and every poll says the same.
+			mocks.stageFiles.mockResolvedValue({ status: staged(), diff_stats: null });
+			mocks.pushCommits.mockResolvedValue({ status: staged(), diff_stats: null });
+			mocks.getGitStatus.mockImplementation(async () => staged());
+			mocks.getChangedFiles.mockReset().mockResolvedValue(file('staged'));
+		});
+
+		it('is read again on the next good poll, once', async () => {
+			mocks.getChangedFiles.mockRejectedValueOnce(failure);
+			await git.stageFiles(['a.ts']);
+			await git.refreshChangedFiles(); // the panel's own read: skipped by the backoff
+			expect(mocks.getChangedFiles).toHaveBeenCalledTimes(1);
+			expect(listed()).toEqual(['modified']);
+
+			// Polls that get no answer do not ask for the list.
+			mocks.getGitStatus.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+			await poll();
+			await poll();
+			expect(mocks.getChangedFiles).toHaveBeenCalledTimes(1);
+
+			await poll();
+			expect(listed()).toEqual(['staged']);
+			await poll();
+			expect(mocks.getChangedFiles).toHaveBeenCalledTimes(2);
+		});
+
+		it('is read again when the backoff skipped its only read', async () => {
+			mocks.getGitStatus.mockRejectedValueOnce(failure);
+			await git.refreshStatus();
+			await git.stageFiles(['a.ts']);
+			expect(mocks.getChangedFiles).not.toHaveBeenCalled();
+
+			await poll();
+			expect(listed()).toEqual(['staged']);
+		});
+
+		it('is asked for once per good poll while the list itself keeps failing', async () => {
+			mocks.getChangedFiles.mockReset().mockRejectedValue(failure);
+			await git.stageFiles(['a.ts']);
+			for (let polls = 1; polls <= 3; polls++) {
+				await poll();
+				expect(mocks.getChangedFiles).toHaveBeenCalledTimes(1 + polls);
+			}
+		});
+
+		it('is still read again after a push, which brings a status but no list', async () => {
+			mocks.getChangedFiles.mockRejectedValueOnce(failure);
+			await git.stageFiles(['a.ts']);
+			await git.pushCommits();
+
+			await poll();
+			expect(listed()).toEqual(['staged']);
+		});
+	});
+
 	it('keeps the error, and so the write gate, through a Retry until a read succeeds', async () => {
 		git.setRemoteSession('remote-session', true);
 		await git.loadRepository('p1', false, 'remote-session');

@@ -38,6 +38,8 @@ await runJourney({
 			await gotoApp(page, ctx.status);
 			await settleServiceWorker(page, ctx.status);
 			await openNewChat(ctx);
+			// Settling gives up quietly; only a plain-HTTP instance has no worker.
+			expect(await page.evaluate(() => !window.isSecureContext || !!navigator.serviceWorker.controller), 'the service worker controls the page');
 			await typeAndSend(page, `${fakeAiTag(variant)} ${'Please keep this in mind for the walk home tonight. '.repeat(4)}Bring the ${ctx.word}.`);
 			await waitTurnSettled(page);
 			await (await showSidebar(page)).getByRole('button', { name: 'New chat', exact: true }).click();

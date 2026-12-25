@@ -238,7 +238,8 @@ function _acceptSeq(field: string, seq: number): boolean {
 /** Mark `field` as written right now (used when state is applied from a source
  *  other than a tracked request, e.g. an inline mutation payload). */
 function _claimSeq(...fields: string[]): void {
-	if (fields.includes('status') || fields.includes('changedFiles')) _pollDetails = null;
+	// A status alone (a push, a commit) brings no list: an owed retry outlives it.
+	if (fields.includes('changedFiles') || (fields.includes('status') && _pollDetails !== 'retry')) _pollDetails = null;
 	const seq = _nextSeq();
 	for (const field of fields) _appliedSeq.set(field, seq);
 }
@@ -1875,7 +1876,9 @@ export const git = {
 		if (!_state.projectId) return;
 		if (_changedFilesInFlight) return;
 		if (_worktreeGone || _refused()) return; // Worktree deleted or checkout refused — stop polling
-		if (_isBackingOff()) return; // Server error backoff — skip this cycle
+		// A mutation may count on this read, and its status already carries the new
+		// fingerprint: the next good poll has to read the list again.
+		if (_isBackingOff()) { _pollDetails = 'retry'; return; }
 		const key = _loadedKey;
 
 		_changedFilesInFlight = true;
@@ -1898,7 +1901,12 @@ export const git = {
 		} catch (e) {
 			if (_loadedKey !== key) return;
 			if (_checkWorktreeGone(e)) return; // Worktree deleted — stop polling
-			if (_isServerError(e)) { _recordServerError(); _update((s) => ({ ...s, changedFilesLoading: false })); return; }
+			if (_isServerError(e)) {
+				_recordServerError();
+				_pollDetails = 'retry';
+				_update((s) => ({ ...s, changedFilesLoading: false }));
+				return;
+			}
 			console.debug('Failed to refresh changed files:', e);
 			_update((s) => ({ ...s, changedFilesLoading: false }));
 		} finally {
