@@ -205,14 +205,54 @@ def test_menu_navigation_waits_for_popup_and_dismissal(desktop, monkeypatch):
     loan.menu_ready()
     loan.wait_for_dismissal()
     assert loan.read_back and not list(frames)
-    loan.deadline = 0
+    loan.deadline = bg.time.perf_counter() - .01
     with pytest.raises(ActionError) as exc:
         loan.menu_ready()
     assert exc.value.payload()["navigation_sent"] is False
+    assert "remain open" in str(exc.value)
+    # A menu can also appear just as the budget runs out, before the next key.
+    with pytest.raises(ActionError, match="remain open"):
+        loan.check_deadline()
     monkeypatch.setattr(bg, "popup_handles", lambda hwnd: {202, 303})
     monkeypatch.setattr(bg.windows, "owner_pid", lambda hwnd: 88 if hwnd == 303 else loan.target[1])
     with pytest.raises(ActionError, match="target changed"):
         loan.cancel_popup()
+
+
+@pytest.mark.parametrize("stall", ["before", "after", "no baseline", "no receipt"])
+async def test_native_edit_selection_timeout(desktop, monkeypatch, stall):
+    import ctypes
+    import json
+
+    tree = await call(desktop, "ui_tree", window_id=101)
+    eid = tree["elements"][0].split()[0]
+    sent, reads = [], []
+
+    def selection(child, msg, wp, lp, flags, timeout, result):
+        assert (child, msg) == (55, 0xB0)
+        phase = "after" if sent else "before"
+        reads.append(phase)
+        unavailable = stall == ("no receipt" if sent else "no baseline")
+        if unavailable or (stall == phase and reads.count(phase) == 1):
+            return 0
+        result._obj.value = bg.packed(5, 5) if sent else bg.packed(0, 7)
+        return 1
+
+    api = ctypes, SimpleNamespace(HWND=int), SimpleNamespace(SendMessageTimeoutW=selection)
+    owner = bg.windows.owner_pid
+    monkeypatch.setattr(bg.windows, "_api", lambda: api)
+    monkeypatch.setattr(bg.windows, "owner_pid", lambda h: owner(101 if h == 55 else h))
+    monkeypatch.setattr(bg.windows, "class_name", lambda h: "Edit" if h == 55 else "Frame")
+    monkeypatch.setattr(bg, "child_at", lambda hwnd, point: 55)
+    monkeypatch.setattr(bg, "focused_child", lambda hwnd: 55)
+    monkeypatch.setattr(bg.windows, "unicode_available", lambda: True)
+    monkeypatch.setattr(bg.windows, "send_text", lambda text: sent.append(text) or 2 * len(text))
+    result = await desktop.tools["computer_batch"]({"actions": [
+        {"action": "click_element", "element_id": eid, "route": "mouse"},
+        {"action": "type", "text": "typed"}], "view": False})
+    assert not result.get("isError"), result
+    assert sent == ["typed"]
+    assert json.loads(result["content"][-1]["text"])["confirmed"] is (stall in ("before", "after"))
 
 
 @pytest.mark.parametrize("state", ["late", "lost", "unchanged"])

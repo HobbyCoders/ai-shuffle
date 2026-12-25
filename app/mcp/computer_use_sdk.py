@@ -1324,7 +1324,7 @@ def create_computer_use_server(
 
             if keyboard_action and loan.edit:
                 if (target != loan.edit.hwnd or
-                        not loan.edit.observe(loan, validate)):
+                        not loan.edit.observe(loan, validate, baseline=action == "type")):
                     raise ActionError("TARGET_CHANGED", "The clicked field did not gain focus. "
                                       "No key sent. Observe again or use set_value to replace the field.")
             inputs.before_send = real_target
