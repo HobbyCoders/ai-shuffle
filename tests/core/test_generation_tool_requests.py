@@ -39,11 +39,10 @@ def test_tool_request_matches_the_node_tool(case):
 
 
 def test_every_argument_the_node_tool_uses_is_accepted():
-    """No more, except those the tool schema offers although Node drops them."""
+    """And no other: an argument Node drops is not offered."""
     from app.services.generation_sources import EDIT_TOOLS
 
-    inert = {"imageTo3D": {"topology", "enable_pbr", "wait_for_completion"}}
-    assert {tool: set(row[4]) - inert.get(tool, set()) for tool, row in EDIT_TOOLS.items()} == {
+    assert {tool: set(row[4]) for tool, row in EDIT_TOOLS.items()} == {
         tool: set(names) for tool, names in ARGUMENTS.items()}
 
 

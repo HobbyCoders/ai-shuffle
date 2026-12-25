@@ -139,6 +139,7 @@ def test_grants_are_spelled_the_way_the_cli_calls_the_tools(tmp_path):
     assert ha._delegated_permission_grants(options) == [
         "mcp__fluid_bundled__mcp__builtins__Recall",
         "mcp__fluid_bundled__mcp__ai-tools__searchModels",
+        "mcp__fluid_bundled__mcp__ai-tools__getGeneration",
         *CODE_LANE_CLI_GRANTS,
     ]
 

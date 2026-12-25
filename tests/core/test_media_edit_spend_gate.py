@@ -26,6 +26,7 @@ from app.mcp import ai_tools_sdk as sdk
 from app.services import fal_pricing
 from app.services.fal_schema import ModelSchema, ParamField, schema_service
 from app.services.generation_sources import EDIT_TOOLS
+from tests.shared_fixtures import end_generation_jobs, own_generation_tasks, seed_session
 
 SID = "media-edit-gate"
 ALL_TOOLS = {key: True for row in sdk.TOOL_CONFIG_MAP.values() for key in row.get("config_keys", [row.get("config_key")])}
@@ -62,6 +63,7 @@ class Rig:
         self.rate = {"unit_price": "0.04", "unit": "image", "currency": "USD"}
         self.extra_fields = ()
         self.asked = AsyncMock(return_value=None)
+        self.held = None
         for *_, params in EDIT_TOOLS.values():  # the Node worker inherits the app's environment
             monkeypatch.delenv(params or "FAL_KEY", raising=False)
         for name in {name for _, names, *_ in EDIT_TOOLS.values() for name in names} | {"VIDEO_DURATION", "VIDEO_ASPECT_RATIO"}:
@@ -69,11 +71,11 @@ class Rig:
         for name in ("in.png", "two.png", "in.mp4", "in.wav"):
             (tmp_path / name).write_bytes(b"x")
 
-        async def call(name, args, timeout=300):
+        async def submit(name, args, timeout):
             self.sent.append((name, args))
-            if isinstance(self.reply, BaseException):
-                raise self.reply
-            return dict(self.reply)
+            if self.held:
+                await self.held.wait()
+            return self.reply if "submit_unknown" in self.reply else {"result": dict(self.reply)}
 
         async def rows(endpoints, key, *, fresh=False):
             assert fresh, "an admitted price is fal's current rate"
@@ -82,7 +84,7 @@ class Rig:
         async def get_schema(endpoint, key=None, force=False):
             return model_schema(endpoint, *self.extra_fields)
 
-        monkeypatch.setattr(sdk, "NodeWorker", lambda **kw: SimpleNamespace(call=call))
+        monkeypatch.setattr(sdk, "NodeWorker", lambda **kw: SimpleNamespace(submit=submit))
         monkeypatch.setattr(fal_pricing.rates, "rows", rows)
         monkeypatch.setattr(schema_service, "get_schema", get_schema)
         monkeypatch.setattr("app.core.fal_credential.is_enabled", lambda: True)
@@ -122,8 +124,10 @@ class Rig:
 
 
 @pytest.fixture
-def rig(monkeypatch, tmp_path):
+async def rig(monkeypatch, tmp_path):
+    monkeypatch.setattr("app.core.wakeup_service._arm", lambda row, delay: None)  # a job's wake starts no turn here
     yield Rig(monkeypatch, tmp_path)
+    await end_generation_jobs()
     from app.core.generation_resolver import turn_context
 
     clear_turn_context(SID, expected=turn_context(SID))
@@ -268,7 +272,7 @@ async def test_an_edit_between_turns_is_skipped(rig):
 
 # ---- Failures, routing and the ChatGPT plan ----
 
-@pytest.mark.parametrize("reply", [{"success": False, "error": "boom"}, RuntimeError("worker died")])
+@pytest.mark.parametrize("reply", [{"success": False, "error": "boom"}, {"submit_unknown": True, "error": "worker died"}])
 async def test_a_failed_edit_keeps_its_reservation_like_a_failed_generation(rig, reply):
     # The provider may have billed it, so the day keeps counting it.
     rig.reply = reply
@@ -278,12 +282,23 @@ async def test_a_failed_edit_keeps_its_reservation_like_a_failed_generation(rig,
 
 
 async def test_a_cancelled_edit_is_counted_once_and_blocks_nothing(rig):
-    rig.reply = asyncio.CancelledError()
+    seed_session(SID)  # a job whose chat is gone is dropped
+    rig.held = asyncio.Event()
+    call = asyncio.create_task(rig.call("editImage"))
+    while not rig.sent:
+        await asyncio.sleep(0.01)
+    call.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await rig.call("editImage")
+        await call
     assert spent() == Decimal("0.04")
-    rig.reply = {"success": True, "image_url": "/x"}
-    assert (await rig.call("editImage"))["status"] == "completed"
+    rig.held.set()  # the submission itself was not cancelled
+    while own := own_generation_tasks():  # until the job has ended and the chat was told
+        await asyncio.gather(*own)
+    again = await rig.call("editImage")
+    assert again["status"] == "completed" and "Nothing new was submitted" in again["message"]
+    assert len(rig.sent) == 1 and spent() == Decimal("0.04"), "the same edit is the one already paid for"
+    other = await rig.call("editImage", {"prompt": "add a scarf"})
+    assert other["status"] == "completed" and len(rig.sent) == 2 and spent() == Decimal("0.08")
 
 
 @pytest.mark.parametrize("tool,configured,runs", [
@@ -350,12 +365,29 @@ async def test_a_length_that_is_not_whole_seconds_is_refused(rig, duration):
     ("imageToVideo", {"extra_params": {"num_videos": 4}}), ("editImage", {"number_of_images": 4}),
     ("editImage", {"image_size": "4K"}), ("generateWithReference", {"number_of_images": 4}),
     ("extendVideo", {"duration": 15}), ("audioToAudio", {"extra_params": {"duration": 600}}),
-    ("imageTo3D", {"target_polycount": 300000}),
+    ("imageTo3D", {"target_polycount": 300000}), ("imageTo3D", {"topology": "quad"}), ("imageTo3D", {"enable_pbr": True}),
 ])
 async def test_an_argument_the_quote_does_not_carry_is_refused(rig, tool, extra):
     output = await rig.call(tool, extra)
     assert output["status"] == "refused" and next(iter(extra)) in output["error"]
     assert rig.sent == [] and spent() == 0
+
+
+async def test_3d_options_the_model_declares_are_approved_and_sent(rig):
+    rig.rate["unit_price"] = "0.25"
+    rig.extra_fields = (ParamField("topology", type="enum", enum=["quad", "triangle"]), ParamField("enable_pbr", type="boolean"))
+    given = {"topology": "quad", "enable_pbr": True}
+    output = await rig.call("imageTo3D", given)
+    _, candidate, _ = rig.asked.await_args.args
+    assert output["status"] == "completed"
+    assert given.items() <= candidate.options.items() and given.items() <= rig.sent[0][1].items()
+    refused = await rig.call("imageTo3D", {"topology": "hexagon"})
+    assert refused["status"] == "refused" and "quad, triangle" in refused["error"] and len(rig.sent) == 1
+
+
+async def test_waiting_for_the_result_is_the_apps_option_not_the_models(rig):
+    assert (await rig.call("imageTo3D", {"wait_for_completion": False}))["status"] == "completed"
+    assert "wait_for_completion" not in json.dumps(rig.sent)
 
 
 async def test_a_length_the_model_does_not_declare_is_refused(rig):
