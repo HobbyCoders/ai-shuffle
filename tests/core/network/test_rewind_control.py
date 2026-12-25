@@ -86,8 +86,9 @@ async def test_synced_mirror_rewinds_real_owner_and_replays_signed_event(pair):
         assert load_fluid_path(sdk) == []
         listing = await commands.get_rewind_checkpoints("s-rewind")
         assert listing.success and [c.full_message for c in listing.checkpoints if c.role == "user"] == ["first prompt", "second prompt"]
+        named = next(r for r in session_events.get_events("s-rewind") if r["payload"].get("content") == "second prompt")
         result = await commands.execute_rewind("s-rewind", commands.RewindRequestV2(
-            target_content="second prompt", target_occurrence=0, include_response=False,
+            target_event_id=named["id"], target_content="second prompt", include_response=False,
         ))
         assert result.success and result.chat_rewound
         # The normal signed sync path already delivered the cut before the UI
@@ -111,12 +112,69 @@ async def test_offline_owner_never_changes_mirror(pair, monkeypatch, operation):
             if operation == "checkpoints":
                 await commands.get_rewind_checkpoints("s-rewind")
             else:
-                await commands.execute_rewind("s-rewind", commands.RewindRequestV2(target_content="second prompt", target_occurrence=0))
+                await commands.execute_rewind("s-rewind", commands.RewindRequestV2(target_event_id="any", target_content="second prompt"))
         assert exc.value.status_code == 503
         assert "owns this session" in exc.value.detail
         assert session_events.get_events("s-rewind") == before
     with owner.active():
         assert load_fluid_path(sdk)[-1]["node_id"] == "n7"
+
+
+async def test_mirror_with_part_of_the_history_rewinds_the_message_it_named(pair):
+    """The mirror holds only the last of three "continue". Counted there it is
+    the first; the owner must cut at the one named, or at none."""
+    from app.db.base import get_db
+    from tests.core.helpers import insert_fluid_nodes
+    from tests.core.test_fluid_transcript import _assistant, _user
+
+    owner, mirror, _, served = pair
+    sdk = "ses_repeated"
+    with owner.active():
+        insert_fluid_nodes(sdk, [node for i in range(3) for node in (
+            (f"q{i}", f"r{i - 1}" if i else None, _user("continue")), (f"r{i}", f"q{i}", _assistant(f"reply {i}")))])
+        database.create_session("s-repeated", "default", title="Repeated")
+        database.update_session("s-repeated", sdk_session_id=sdk, v2_stream=True)
+        session_events.append_events("s-repeated", [event for i in range(3) for event in (
+            {"type": "message.user", "payload": {"content": "continue"}},
+            {"type": "message.assistant", "payload": {"content": f"reply {i}", "kind": "text"}})])
+        owned = [r for r in session_events.get_events("s-repeated") if r["event_type"] == "message.user"]
+        catalog.publish_owned()
+    converge([owner, mirror])
+    try:
+        with mirror.active():
+            with get_db() as conn:
+                conn.cursor().execute("DELETE FROM session_events WHERE session_id=%s AND seq < %s",
+                                      ("s-repeated", owned[2]["seq"]))
+            [shown] = [r for r in commands._load_message_events("s-repeated") if r["event_type"] == "message.user"]
+            assert shown["id"] == owned[2]["id"]
+            # A page from before the id sends the count it can see: refused.
+            counted = await commands.execute_rewind("s-repeated", commands.RewindRequestV2(
+                target_content="continue", target_occurrence=0, include_response=False))
+            assert not counted.success and "3 messages have this text" in counted.error
+        with owner.active():
+            assert [n["node_id"] for n in load_fluid_path(sdk)] == ["q0", "r0", "q1", "r1", "q2", "r2"]
+        with mirror.active():
+            named = await commands.execute_rewind("s-repeated", commands.RewindRequestV2(
+                target_event_id=shown["id"], target_content="continue", include_response=False))
+            assert named.success, named.error
+        with owner.active():
+            assert [n["node_id"] for n in load_fluid_path(sdk)] == ["q0", "r0", "q1", "r1"]
+            assert [r["payload"]["content"] for r in commands._load_message_events("s-repeated")] == [
+                "continue", "reply 0", "continue", "reply 1"]
+    finally:
+        with owner.active():
+            await wait_for_rewind_release("s-repeated")
+
+
+async def test_an_owner_from_before_the_message_id_is_named_in_the_refusal(pair, monkeypatch):
+    monkeypatch.setattr(control, "call", AsyncMock(return_value={
+        "success": False, "message": "Cannot execute rewind",
+        "error": "No rewind target: target_uuid or target_content+target_occurrence is required"}))
+    _, mirror, _, _ = pair
+    with mirror.active():
+        result = await commands.execute_rewind("s-rewind", commands.RewindRequestV2(
+            target_event_id="e", target_content="second prompt", include_response=False))
+    assert not result.success and "older version" in result.error and "Nothing was removed" in result.error
 
 
 async def test_remote_ownership_wins_over_stale_local_resume_id(pair):

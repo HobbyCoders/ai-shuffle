@@ -794,35 +794,6 @@ def test_export_entries_carry_the_delegated_steer(mock_db):
     assert steers[0]["parentUuid"] == "n3"
 
 
-# ─── rewind content guard (commands.py) ──────────────────────────────────────
-
-def test_content_guard_resolves_an_fluid_checkpoint(mock_db):
-    from app.api.commands import _resolve_checkpoint_uuid_from_content
-
-    session_id = _seed()
-    uuid_, error = _resolve_checkpoint_uuid_from_content(
-        session_id, "/workspace", "second prompt", 0
-    )
-    assert error is None and uuid_ == "n6"
-
-
-def test_content_guard_still_fails_closed_on_no_match(mock_db):
-    from app.api.commands import _resolve_checkpoint_uuid_from_content
-
-    session_id = _seed()
-    uuid_, error = _resolve_checkpoint_uuid_from_content(
-        session_id, "/workspace", "a prompt that was never sent", 0
-    )
-    assert uuid_ is None
-    assert "0 user prompt(s)" in error
-
-    # Occurrence beyond the matches also refuses.
-    uuid_, error = _resolve_checkpoint_uuid_from_content(
-        session_id, "/workspace", "second prompt", 3
-    )
-    assert uuid_ is None and "content guard" in error
-
-
 # ─── delegated-CLI re-seed (ruling R5) ───────────────────────────────────────
 #
 # After a rewind the delegated engine's ``claude`` CLI still holds the
