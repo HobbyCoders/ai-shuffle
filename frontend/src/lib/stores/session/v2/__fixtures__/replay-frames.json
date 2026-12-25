@@ -1,0 +1,1437 @@
+{
+ "rows": [
+  {
+   "id": "e1",
+   "session_id": "sess-replay-frames",
+   "seq": 1,
+   "turn_id": "t1",
+   "type": "turn.started"
+  },
+  {
+   "content": "go",
+   "id": "e2",
+   "session_id": "sess-replay-frames",
+   "seq": 2,
+   "turn_id": "t1",
+   "type": "message.user"
+  },
+  {
+   "text": "I ",
+   "id": "e3",
+   "session_id": "sess-replay-frames",
+   "seq": 3,
+   "turn_id": "t1",
+   "type": "assistant.thinking_delta"
+  },
+  {
+   "text": "should ",
+   "id": "e4",
+   "session_id": "sess-replay-frames",
+   "seq": 4,
+   "turn_id": "t1",
+   "type": "assistant.thinking_delta"
+  },
+  {
+   "text": "look",
+   "id": "e5",
+   "session_id": "sess-replay-frames",
+   "seq": 5,
+   "turn_id": "t1",
+   "type": "assistant.thinking_delta"
+  },
+  {
+   "text": "he",
+   "id": "e6",
+   "session_id": "sess-replay-frames",
+   "seq": 6,
+   "turn_id": "t1",
+   "type": "assistant.text_delta"
+  },
+  {
+   "text": "llo",
+   "id": "e7",
+   "session_id": "sess-replay-frames",
+   "seq": 7,
+   "turn_id": "t1",
+   "type": "assistant.text_delta"
+  },
+  {
+   "text": " there",
+   "id": "e8",
+   "session_id": "sess-replay-frames",
+   "seq": 8,
+   "turn_id": "t1",
+   "type": "assistant.text_delta"
+  },
+  {
+   "tool_use_id": "u1",
+   "partial_json": "{\"a\"",
+   "id": "e9",
+   "session_id": "sess-replay-frames",
+   "seq": 9,
+   "turn_id": "t1",
+   "type": "tool.input_delta"
+  },
+  {
+   "tool_use_id": "u1",
+   "partial_json": ":1}",
+   "id": "e10",
+   "session_id": "sess-replay-frames",
+   "seq": 10,
+   "turn_id": "t1",
+   "type": "tool.input_delta"
+  },
+  {
+   "tool_use_id": "u1",
+   "name": "Bash",
+   "input": {
+    "a": 1
+   },
+   "id": "e11",
+   "session_id": "sess-replay-frames",
+   "seq": 11,
+   "turn_id": "t1",
+   "type": "tool.use"
+  },
+  {
+   "tool_use_id": "u1",
+   "content_preview": "out",
+   "id": "e12",
+   "session_id": "sess-replay-frames",
+   "seq": 12,
+   "turn_id": "t1",
+   "type": "tool.result"
+  },
+  {
+   "task_id": "a1",
+   "description": "job",
+   "id": "e13",
+   "session_id": "sess-replay-frames",
+   "seq": 13,
+   "turn_id": "t1",
+   "type": "subagent.started"
+  },
+  {
+   "task_id": "a1",
+   "kind": "chunk",
+   "payload": {
+    "text": "one "
+   },
+   "id": "e14",
+   "session_id": "sess-replay-frames",
+   "seq": 14,
+   "turn_id": "t1",
+   "type": "subagent.progress"
+  },
+  {
+   "task_id": "a1",
+   "kind": "chunk",
+   "payload": {
+    "text": "two "
+   },
+   "id": "e15",
+   "session_id": "sess-replay-frames",
+   "seq": 15,
+   "turn_id": "t1",
+   "type": "subagent.progress"
+  },
+  {
+   "task_id": "a1",
+   "kind": "tool_use",
+   "payload": {
+    "name": "Read",
+    "id": "c1"
+   },
+   "id": "e16",
+   "session_id": "sess-replay-frames",
+   "seq": 16,
+   "turn_id": "t1",
+   "type": "subagent.progress"
+  },
+  {
+   "task_id": "a1",
+   "kind": "chunk",
+   "payload": {
+    "text": "three "
+   },
+   "id": "e17",
+   "session_id": "sess-replay-frames",
+   "seq": 17,
+   "turn_id": "t1",
+   "type": "subagent.progress"
+  },
+  {
+   "tool_use_id": "u3",
+   "partial_json": "{}",
+   "id": "e18",
+   "session_id": "sess-replay-frames",
+   "seq": 18,
+   "turn_id": "t1",
+   "type": "tool.input_delta"
+  },
+  {
+   "task_id": "a1",
+   "kind": "chunk",
+   "note": "four",
+   "id": "e19",
+   "session_id": "sess-replay-frames",
+   "seq": 19,
+   "turn_id": "t1",
+   "type": "subagent.progress"
+  },
+  {
+   "tool_use_id": "u3",
+   "name": "Bash",
+   "input": {},
+   "id": "e20",
+   "session_id": "sess-replay-frames",
+   "seq": 20,
+   "turn_id": "t1",
+   "type": "tool.use"
+  },
+  {
+   "task_id": "a1",
+   "status": "completed",
+   "result": "done",
+   "id": "e21",
+   "session_id": "sess-replay-frames",
+   "seq": 21,
+   "turn_id": "t1",
+   "type": "subagent.completed"
+  },
+  {
+   "tool_use_id": "u2",
+   "partial_json": "{\"b\"",
+   "id": "e22",
+   "session_id": "sess-replay-frames",
+   "seq": 22,
+   "turn_id": "t1",
+   "type": "tool.input_delta"
+  },
+  {
+   "tool_use_id": "u2",
+   "partial_json": ":2",
+   "name": "Task",
+   "id": "e23",
+   "session_id": "sess-replay-frames",
+   "seq": 23,
+   "turn_id": "t1",
+   "type": "tool.input_delta"
+  },
+  {
+   "text": "bye",
+   "id": "e24",
+   "session_id": "sess-replay-frames",
+   "seq": 24,
+   "turn_id": "t1",
+   "type": "assistant.text_delta"
+  },
+  {
+   "id": "e25",
+   "session_id": "sess-replay-frames",
+   "seq": 25,
+   "turn_id": "t1",
+   "type": "turn.completed"
+  },
+  {
+   "id": "e26",
+   "session_id": "sess-replay-frames",
+   "seq": 26,
+   "turn_id": "t2",
+   "type": "turn.started"
+  },
+  {
+   "content": "go",
+   "id": "e27",
+   "session_id": "sess-replay-frames",
+   "seq": 27,
+   "turn_id": "t2",
+   "type": "message.user"
+  },
+  {
+   "text": "last ",
+   "id": "e28",
+   "session_id": "sess-replay-frames",
+   "seq": 28,
+   "turn_id": "t2",
+   "type": "assistant.text_delta"
+  },
+  {
+   "text": "words",
+   "id": "e29",
+   "session_id": "sess-replay-frames",
+   "seq": 29,
+   "turn_id": "t2",
+   "type": "assistant.text_delta"
+  }
+ ],
+ "replays": {
+  "0": [
+   1,
+   2,
+   {
+    "text": "I should look",
+    "id": "e3",
+    "session_id": "sess-replay-frames",
+    "seq": 5,
+    "turn_id": "t1",
+    "type": "assistant.thinking_delta"
+   },
+   {
+    "text": "hello there",
+    "id": "e6",
+    "session_id": "sess-replay-frames",
+    "seq": 8,
+    "turn_id": "t1",
+    "type": "assistant.text_delta"
+   },
+   11,
+   12,
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "1": [
+   2,
+   {
+    "text": "I should look",
+    "id": "e3",
+    "session_id": "sess-replay-frames",
+    "seq": 5,
+    "turn_id": "t1",
+    "type": "assistant.thinking_delta"
+   },
+   {
+    "text": "hello there",
+    "id": "e6",
+    "session_id": "sess-replay-frames",
+    "seq": 8,
+    "turn_id": "t1",
+    "type": "assistant.text_delta"
+   },
+   11,
+   12,
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "2": [
+   {
+    "text": "I should look",
+    "id": "e3",
+    "session_id": "sess-replay-frames",
+    "seq": 5,
+    "turn_id": "t1",
+    "type": "assistant.thinking_delta"
+   },
+   {
+    "text": "hello there",
+    "id": "e6",
+    "session_id": "sess-replay-frames",
+    "seq": 8,
+    "turn_id": "t1",
+    "type": "assistant.text_delta"
+   },
+   11,
+   12,
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "3": [
+   {
+    "text": "should look",
+    "id": "e4",
+    "session_id": "sess-replay-frames",
+    "seq": 5,
+    "turn_id": "t1",
+    "type": "assistant.thinking_delta"
+   },
+   {
+    "text": "hello there",
+    "id": "e6",
+    "session_id": "sess-replay-frames",
+    "seq": 8,
+    "turn_id": "t1",
+    "type": "assistant.text_delta"
+   },
+   11,
+   12,
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "4": [
+   5,
+   {
+    "text": "hello there",
+    "id": "e6",
+    "session_id": "sess-replay-frames",
+    "seq": 8,
+    "turn_id": "t1",
+    "type": "assistant.text_delta"
+   },
+   11,
+   12,
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "5": [
+   {
+    "text": "hello there",
+    "id": "e6",
+    "session_id": "sess-replay-frames",
+    "seq": 8,
+    "turn_id": "t1",
+    "type": "assistant.text_delta"
+   },
+   11,
+   12,
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "6": [
+   {
+    "text": "llo there",
+    "id": "e7",
+    "session_id": "sess-replay-frames",
+    "seq": 8,
+    "turn_id": "t1",
+    "type": "assistant.text_delta"
+   },
+   11,
+   12,
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "7": [
+   8,
+   11,
+   12,
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "8": [
+   11,
+   12,
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "9": [
+   11,
+   12,
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "10": [
+   11,
+   12,
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "11": [
+   12,
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "12": [
+   13,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "13": [
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "one two "
+    },
+    "id": "e14",
+    "session_id": "sess-replay-frames",
+    "seq": 15,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "14": [
+   15,
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "15": [
+   16,
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "16": [
+   {
+    "task_id": "a1",
+    "kind": "chunk",
+    "payload": {
+     "content": "three four"
+    },
+    "id": "e17",
+    "session_id": "sess-replay-frames",
+    "seq": 19,
+    "turn_id": "t1",
+    "type": "subagent.progress"
+   },
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "17": [
+   19,
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "18": [
+   19,
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "19": [
+   20,
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "20": [
+   21,
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "21": [
+   {
+    "tool_use_id": "u2",
+    "partial_json": "{\"b\":2",
+    "name": "Task",
+    "id": "e22",
+    "session_id": "sess-replay-frames",
+    "seq": 23,
+    "turn_id": "t1",
+    "type": "tool.input_delta"
+   },
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "22": [
+   23,
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "23": [
+   24,
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "24": [
+   25,
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "25": [
+   26,
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "26": [
+   27,
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "27": [
+   {
+    "text": "last words",
+    "id": "e28",
+    "session_id": "sess-replay-frames",
+    "seq": 29,
+    "turn_id": "t2",
+    "type": "assistant.text_delta"
+   }
+  ],
+  "28": [
+   29
+  ]
+ }
+}

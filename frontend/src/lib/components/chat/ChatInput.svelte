@@ -37,7 +37,7 @@
 	import { attachComposerDictation, detachComposerDictation, startComposerDictation } from '$lib/services/composerDictation';
 	import { clearError as clearSttError } from '$lib/services/globalStt';
 	import { flushPendingDraft, holdPendingDraft, readDraft, releasePendingDraft, writeDraft } from '$lib/stores/session/draft-persistence';
-	import { appendToChatDraft, sentRowIdsOnScreen, takeUnfinishedRestores } from '$lib/stores/session/restored-draft';
+	import { appendToChatDraft, hasUnfinishedRestores, sentRowIdsOnScreen, takeUnfinishedRestores } from '$lib/stores/session/restored-draft';
 	import type { JSONContent } from '@tiptap/core';
 	import { rewoundWordsKeptApart } from '$lib/stores/session/rewound-words';
 	import { trackSend } from '$lib/stores/session/message-sender';
@@ -568,11 +568,21 @@
 	// no transcript. Checked once per opening: a row its own restore is removing
 	// right now is left to that restore.
 	let unfinishedRestoresCheckedFor: string | null = null;
+	let wholeChatAskedFor: string | null = null;
 	$effect(() => {
-		const { sessionId, messages, isLoadingSession, isRestoringSession, error, wsReconnectRequired, historyStall } = $activeSession;
+		const { sessionId, messages, isLoadingSession, isRestoringSession, error, wsReconnectRequired, historyStall, historyPartial } = $activeSession;
+		if (sessionId !== wholeChatAskedFor) wholeChatAskedFor = null;
 		if (sessionId === unfinishedRestoresCheckedFor) return;
 		unfinishedRestoresCheckedFor = null;
 		if (!sessionId || !editorRef || !ownsComposer() || isLoadingSession || isRestoringSession || error || wsReconnectRequired || historyStall) return;
+		// A long chat opens without its older rows, so a row missing here may still
+		// be in the chat. Only the whole history can say it is gone; if that cannot
+		// be loaded, the words stay noted for a later opening.
+		if (historyPartial && hasUnfinishedRestores(sessionId)) {
+			if (!wholeChatAskedFor) void activeSession.loadFullHistory();
+			wholeChatAskedFor = sessionId;
+			return;
+		}
 		unfinishedRestoresCheckedFor = sessionId;
 		// What the owner had in the composer before anything is recovered: a
 		// rewind's words stay apart from words typed since its confirm (#1083).
@@ -629,6 +639,20 @@
 	/** Step through earlier prompts; true when the key was used. */
 	function recallPrompt(direction: 'up' | 'down'): boolean {
 		const history = promptHistory(get(activeSession).messages);
+		// Older prompts join the end of this newest-first list, so the cursor holds.
+		const { olderHistory, sessionId } = get(activeSession);
+		if (olderHistory && direction === 'up' && recall.atOldest(history)) {
+			// Further presses would only show this prompt again: go on once, when
+			// the older ones are in, unless another key came in between.
+			const stillWanted = recall.wait();
+			if (stillWanted) void activeSession.loadFullHistory().then((loaded) => {
+				if (!stillWanted()) return;
+				recall.stopWaiting();
+				if (loaded && sessionId === get(activeSession).sessionId) recallPrompt('up');
+			});
+			return true;
+		}
+		if (olderHistory && composerIsEmpty()) void activeSession.loadFullHistory();
 		const step = recall.step(direction, history, composerIsEmpty());
 		if (!step) return false;
 		if (step.text) editorRef?.setPlainText(step.text);
@@ -1733,6 +1757,7 @@
 
 	// Handle keydown for textarea
 	function handleKeyDown(e: KeyboardEvent) {
+		if (e.key !== 'ArrowUp') recall.stopWaiting();
 		// Ctrl/Cmd+S stashes the draft. Only while the composer has focus: the
 		// browser's own Save keeps working everywhere else.
 		if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's' && !e.isComposing) {

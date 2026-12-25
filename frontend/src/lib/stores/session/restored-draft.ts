@@ -103,6 +103,17 @@ export function sentRowIdsOnScreen(messages: ReadonlyArray<{ id?: string; server
 	});
 }
 
+/** Whether an earlier page left a note for this chat, taken or not. */
+export function hasUnfinishedRestores(sessionId: string, page: string = THIS_PAGE): boolean {
+	try {
+		const prefix = noteKey(sessionId, '');
+		return Object.keys(sessionStorage).some((key) => key.startsWith(prefix)
+			&& (JSON.parse(sessionStorage.getItem(key) ?? 'null') as UnfinishedRestore | null)?.page !== page);
+	} catch {
+		return false; // See noteRestoreStarted.
+	}
+}
+
 /**
  * Notes from an earlier page whose row has gone: the server did drop it, and the
  * words were never handed back. A row still on screen keeps its note, because

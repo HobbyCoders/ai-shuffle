@@ -157,6 +157,19 @@ describe('MessageActions rewind', () => {
 		expect(rewind).toHaveBeenCalledWith('s1', '', false, 'user', 'event-1', '**Fix** the `build`');
 	});
 
+	it('rewinds a repeated prompt by its id with only part of the chat open, and loads nothing for it', async () => {
+		activeSession.newChat();
+		Object.assign(activeSession.current, { sessionId: 's1', olderHistory: 'available', historyPartial: true });
+		const load = vi.spyOn(activeSession, 'loadFullHistory');
+		rewind.mockResolvedValue({ success: true, chat_rewound: true });
+		render(MessageActions, { ...base, messageContent: 'continue', rowId: 'event-7', onRewindComplete: vi.fn() });
+		await fireEvent.click(rewindButton()!);
+		await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
+		await waitFor(() => expect(rewind).toHaveBeenCalledWith('s1', '', false, 'user', 'event-7', 'continue'));
+		expect(load).not.toHaveBeenCalled();
+		activeSession.newChat();
+	});
+
 	it('notes a sent prompt before asking, so a reload before the answer still gets it back (#1083)', async () => {
 		let answer!: (value: unknown) => void;
 		rewind.mockReturnValue(new Promise(resolve => { answer = resolve; }));
