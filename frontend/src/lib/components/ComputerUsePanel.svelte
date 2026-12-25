@@ -11,6 +11,18 @@
 	const status = $derived(desktop.sessionId === sessionId ? desktop.status : null);
 	const paused = $derived(status?.mode === 'paused');
 	const busy = $derived(!!desktop.pending || desktop.connectionLost);
+	// Start the guard when the new label renders, not when the request began.
+	// Keep one focusable button so a held key cannot land on another action.
+	let lastPaused = false;
+	let guarding = $state(false);
+	$effect(() => {
+		if (paused === lastPaused) return;
+		lastPaused = paused;
+		guarding = true;
+		const timer = setTimeout(() => guarding = false, 600);
+		return () => clearTimeout(timer);
+	});
+	const blocked = $derived(guarding || !!desktop.pending || (paused && (!status?.can_authorize || desktop.connectionLost)));
 	const pointer = $derived.by(() => {
 		if (!status?.region || !status.cursor) return null;
 		const [left, top, width, height] = status.region;
@@ -43,29 +55,30 @@
 		<strong>{status?.app || status?.display_label || 'Computer use'}</strong>
 		{@render panelActions?.()}
 	</header>
+	<div class="controls">
+		{#if status?.active}
+			{#if !status.voice_control}
+				<button class="primary" aria-disabled={blocked}
+					onkeydown={e => {
+						if ((e.key === 'Enter' || e.key === ' ') && (blocked || e.repeat)) e.preventDefault();
+					}}
+					onclick={() => { if (!blocked) void desktop.control(paused ? 'resume' : 'pause'); }}>
+					{#if paused}<Play size={15} aria-hidden="true" />Hand back
+					{:else}<Hand size={15} aria-hidden="true" />Take over{/if}
+				</button>
+			{/if}
+			<button class="stop" disabled={desktop.pending === 'stop'} onclick={() => desktop.control('stop')}>
+				<Square size={12} fill="currentColor" aria-hidden="true" />Stop
+			</button>
+		{/if}
+	</div>
 	<div class="body">
 		<p role="status">{desktop.modeText}</p>
 		{#if desktop.controlError}<p role="alert">{desktop.controlError}</p>{/if}
 		{#if status?.active}
-			<div class="controls">
-				{#if !status.voice_control}
-					{#if paused}
-						<button class="primary" disabled={busy || !status.can_authorize} onclick={() => desktop.control('resume')}>
-							<Play size={15} aria-hidden="true" />Hand back
-						</button>
-					{:else}
-						<button class="primary" disabled={desktop.pending === 'pause' || desktop.pending === 'stop'} onclick={() => desktop.control('pause')}>
-							<Hand size={15} aria-hidden="true" />Take over
-						</button>
-					{/if}
-				{/if}
-				<button class="stop" disabled={desktop.pending === 'stop'} onclick={() => desktop.control('stop')}>
-					<Square size={12} fill="currentColor" aria-hidden="true" />Stop
-				</button>
-				{#if !status.voice_control && status.mode === 'waiting' && status.can_authorize}
-					<button disabled={busy} title="Allow one use now or on the next wait within 3 seconds." onclick={() => desktop.control('borrow')}>Use the mouse now</button>
-				{/if}
-			</div>
+			{#if !status.voice_control && status.mode === 'waiting' && status.can_authorize}
+				<button disabled={busy} title="Allow one use now or on the next wait within 3 seconds." onclick={() => desktop.control('borrow')}>Use the mouse now</button>
+			{/if}
 			{#if !status.voice_control && !status.can_authorize && (paused || status.mode === 'waiting')}
 				<small>Only the owner can hand back control or allow the agent to use the mouse now.</small>
 			{/if}
@@ -113,12 +126,18 @@
 	strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.body { overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 	.body > * { flex: none; }
-	.controls, li { flex-wrap: wrap; }
+	/* Keep both action targets out of scrolling and variable-height content. */
+	header { flex: none; }
+	.controls { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 90px; grid-template-rows: 42px; padding: 16px 16px 0; }
+	.controls button { height: 100%; min-width: 0; }
+	.stop { grid-column: 2; }
+	li { flex-wrap: wrap; }
 	button { justify-content: center; min-height: 38px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; font-size: 13px; font-weight: 500; }
 	button:hover { background: var(--muted); }
 	button:disabled { opacity: .6; cursor: wait; }
 	button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 	button.primary { flex: 1; background: var(--primary); color: var(--primary-foreground); }
+	button.primary[aria-disabled="true"] { cursor: wait; filter: saturate(.5); }
 	button.primary:hover { filter: brightness(.93); }
 	.stop, [role=alert] { color: var(--destructive); }
 	figure, .empty { border-radius: var(--radius); border: 1px solid var(--border); position: relative; overflow: hidden; }

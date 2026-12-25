@@ -5,7 +5,11 @@
 	import Banner from '../src/lib/components/Banner.svelte';
 	import ComputerUseBanner from '../src/lib/components/ComputerUseBanner.svelte';
 	import StudioTopBar from '../src/lib/components/layout/StudioTopBar.svelte';
-	import { computerUse } from '../src/lib/stores/computerUse.svelte';
+	import { computerUse, localComputer } from '../src/lib/stores/computerUse.svelte';
+	import ComputerUsePanel from '../src/lib/components/ComputerUsePanel.svelte';
+	import SessionSidePanel from '../src/lib/components/layout/SessionSidePanel.svelte';
+	import { sidePanel, sessionPanelKey } from '../src/lib/stores/side-panel.svelte';
+	import { MediaQuery } from 'svelte/reactivity';
 	import { DOCK_ORDER } from '../src/lib/stores/notification-dock.svelte';
 	import { notify } from '../src/lib/stores/notifications';
 
@@ -25,18 +29,27 @@
 	let offline = $state(true);
 	let span = $state(0);
 
-	computerUse.start = () => {};
-	computerUse.stop = () => {};
-	computerUse.halt = async () => { Object.assign(computerUse, { active: false, stopReason: 'user' }); };
-	Object.assign(computerUse, {
-		active: true, stopReason: null, displayLabel: 'Display 2', action: 'left_click', busy: true,
-		secondsSince: 0, escapeAvailable: true, overlayAvailable: true, stopping: false, connectionLost: false
-	});
+	const computer = params.has('computer');
+	const small = new MediaQuery('(max-width: 700px)');
+	const key = sessionPanelKey('example');
+	if (computer) {
+		offline = false;
+		computerUse.selectSession('example');
+	} else {
+		computerUse.start = () => {};
+		computerUse.stop = () => {};
+		computerUse.halt = async () => { Object.assign(computerUse, { active: false, stopReason: 'user' }); };
+		Object.assign(computerUse, {
+			active: true, stopReason: null, displayLabel: 'Display 2', action: 'left_click', busy: true,
+			secondsSince: 0, escapeAvailable: true, overlayAvailable: true, stopping: false, connectionLost: false
+		});
+	}
 
 	const w = window as unknown as { __dock: Record<string, unknown> };
 	w.__dock = {
 		undo: 0,
 		reconnect: 0,
+		refresh: () => Promise.all([computerUse.refresh(), localComputer.refresh()]),
 		show(message = 'Archived 1 session') {
 			const id = notify.banner(message, {
 				severity: 'info', persist: false, duration_ms: 0,
@@ -49,7 +62,7 @@
 		setOffline(value: boolean) { offline = value; },
 		setComputerUse(active: boolean) { Object.assign(computerUse, { active, stopReason: active ? null : 'user' }); },
 	};
-	(w.__dock.show as () => string)();
+	if (!computer) (w.__dock.show as () => string)();
 </script>
 
 <BannerHost />
@@ -75,6 +88,12 @@
 					<footer class="composer">Message the agent…</footer>
 				</div>
 				{#if panelOpen}<aside class="side-panel">Live browser</aside>{/if}
+				{#if computer && sidePanel.forScope(key).active === 'computer'}
+					<SessionSidePanel active="computer" expanded={false} width={420} mobile={small.current}
+						onClose={() => sidePanel.close(key)} onResize={() => {}} onExpand={() => {}}>
+						{#snippet children(panelActions)}<ComputerUsePanel sessionId="example" {panelActions} />{/snippet}
+					</SessionSidePanel>
+				{/if}
 				<NotificationDock {span} />
 			</div>
 		</div>

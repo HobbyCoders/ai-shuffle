@@ -342,6 +342,10 @@ transcript access check and the worker's ownership check apply. Peer requests
 use the authenticated HTTPS control channel. Preview sessions and API keys
 cannot use the panel.
 
+The panel never saves its own copy of a frame. Screenshots and automatic
+views returned by desktop tools are saved with the chat transcript, like
+other tool images.
+
 **Take over** fences pending input, releases held keys and buttons and waits
 for any borrowed pointer and foreground to return. Desktop tools, including
 screenshots, return `USER_IN_CONTROL` without a tool error. The turn continues.
@@ -352,7 +356,8 @@ control for this chat. Physical Esc remains the host stop.
 
 A pause belongs to the user. While paused, `release_control` still releases
 input and clears observations, but leaves the pause and grants in place.
-`request_access` cannot lift it. Only the owner's **Hand back**, Stop, turn
+After a release, **Hand back** frees the desktop for other chats instead of
+resuming the agent. `request_access` cannot lift the pause. Only the owner's **Hand back**, Stop, turn
 end or restart clears it. Disabling computer use stops active sessions.
 
 The host banner keeps Stop available even in another chat. The viewer must

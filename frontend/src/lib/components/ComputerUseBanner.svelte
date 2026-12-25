@@ -19,8 +19,9 @@
 		computerUse.start();
 		return () => computerUse.stop();
 	});
+	const hasChat = $derived(!!computerUse.sessionId);
 	$effect(() => {
-		if (!computerUse.sessionId) return;
+		if (!hasChat) return;
 		untrack(() => localComputer.start());
 		return () => localComputer.stop();
 	});
@@ -34,6 +35,17 @@
 		else collapsed = false;
 	});
 	const notice = $derived(stopNotice(computerUse.stopReason));
+	let otherNotice = $state<ReturnType<typeof stopNotice>>(null);
+	let sawOther = false;
+	$effect(() => {
+		if (!hasChat || localComputer.active) {
+			sawOther = hasChat && localComputer.showControls;
+			otherNotice = null;
+		} else if (sawOther) {
+			sawOther = false;
+			otherNotice = stopNotice(localComputer.stopReason);
+		}
+	});
 	const actions: Record<string, string> = {
 		screenshot: 'Looking at screen', zoom: 'Reading detail', mouse_move: 'Moving pointer',
 		left_click: 'Clicking', right_click: 'Right-clicking', middle_click: 'Middle-clicking',
@@ -52,9 +64,9 @@
 	const hint = $derived(safety(computerUse.escapeAvailable, computerUse.overlayAvailable));
 </script>
 
-{#if computerUse.sessionId && localComputer.showControls}
+{#if hasChat && localComputer.showControls}
 	<NotificationSlot order={DOCK_ORDER.computerUse}>
-	<aside class="cu-bar" aria-label="Computer use on this host">
+	<aside class="cu-bar" aria-label="Computer use on this host" data-testid="computer-use-banner">
 		<div class="cu-copy" role="status">
 			<div class="cu-line"><strong class="cu-title">Computer use</strong>
 				<span class="cu-target">{localComputer.status?.chat_title || 'Another chat'}</span>
@@ -71,12 +83,12 @@
 {#if computerUse.showControls && !computerUse.panelOpen}
 	<NotificationSlot order={DOCK_ORDER.computerUse}>
 	<aside class="cu-bar" class:collapsed aria-label="Computer use controls" data-testid="computer-use-banner">
-		<span class="cu-dot" class:lost={computerUse.connectionLost} aria-hidden="true"></span>
 		{#if collapsed}
-			<strong class="cu-title">Computer use</strong>
+			{#if !computerUse.sessionId}<strong class="cu-title">Computer use</strong>{/if}
 		{:else}
 			<div class="cu-copy" role="status">
 				<div class="cu-line">
+					<span class="cu-dot" class:lost={computerUse.connectionLost} aria-hidden="true"></span>
 					<strong class="cu-title">Computer use</strong>
 					<span class="cu-target">{computerUse.status?.chat_title || computerUse.status?.app || computerUse.displayLabel || 'Host desktop'}</span>
 					{#if !computerUse.sessionId}
@@ -104,18 +116,25 @@
 		</button>
 	</aside>
 	</NotificationSlot>
-{:else if !computerUse.active && !computerUse.panelOpen && notice && !dismissed}
+{:else if !computerUse.active && !computerUse.panelOpen && notice && !dismissed && !otherNotice}
+	{@render stopped(notice, () => dismissed = true)}
+{/if}
+{#if otherNotice}
+	{@render stopped(otherNotice, () => otherNotice = null)}
+{/if}
+
+{#snippet stopped(message: NonNullable<ReturnType<typeof stopNotice>>, dismiss: () => void)}
 	<NotificationSlot order={DOCK_ORDER.computerUse}>
-	<aside class="cu-bar stopped" aria-label={notice.title}>
+	<aside class="cu-bar stopped" aria-label={message.title}>
 		<span class="cu-dot idle" aria-hidden="true"></span>
 		<div class="cu-copy" role="status">
-			<strong class="cu-title">{notice.title}</strong>
-			<small class="cu-hint">{notice.detail}</small>
+			<strong class="cu-title">{message.title}</strong>
+			<small class="cu-hint">{message.detail}</small>
 		</div>
-		<button class="cu-icon" aria-label="Dismiss computer use status" onclick={() => dismissed = true}><X size={15} aria-hidden="true" /></button>
+		<button class="cu-icon" aria-label="Dismiss computer use status" onclick={dismiss}><X size={15} aria-hidden="true" /></button>
 	</aside>
 	</NotificationSlot>
-{/if}
+{/snippet}
 
 {#if (computerUse.controlError && !computerUse.panelOpen) || (computerUse.sessionId && localComputer.controlError)}
 	<NotificationSlot order={DOCK_ORDER.computerUse}>
@@ -168,19 +187,31 @@
 	.cu-stop:hover { background: #6d28d9; }
 	.cu-open { gap: 6px; padding: 6px 8px; background: var(--secondary); color: var(--secondary-foreground); }
 	.cu-open:hover { background: var(--accent); }
-	.cu-bar:has(.cu-open) { flex-wrap: wrap; }
-	.cu-bar:has(.cu-open) .cu-copy { flex: 1 1 230px; }
-	.cu-bar:has(.cu-open) .cu-hint { white-space: normal; }
+	/* Keep Stop in the first cell. The dock stacks a second banner below
+	   this one, so reserve the text rows even for short labels. */
+	.cu-bar:has(.cu-stop) {
+		display: grid;
+		width: 100%;
+		grid-template-columns: 150px minmax(0, 1fr) auto auto;
+		grid-template-rows: 40px 48px;
+		gap: 4px;
+		padding: 6px 10px;
+	}
+	.cu-bar.collapsed { grid-template-rows: 40px; }
+	.cu-stop { grid-area: 1 / 1; width: 100%; min-height: 32px; }
+	.cu-open { grid-area: 1 / 2; justify-self: start; min-height: 32px; }
+	.cu-bar:has(.cu-stop) .cu-icon { grid-area: 1 / 4; }
+	.cu-bar:has(.cu-stop) .cu-copy { grid-area: 2 / 1 / 3 / -1; }
+	.cu-bar:has(.cu-stop) .cu-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.cu-stop:disabled { opacity: 0.65; cursor: wait; }
 	.collapsed .cu-stop { border-radius: 999px; }
 	.cu-icon { width: 28px; height: 28px; color: var(--muted-foreground, #a1a1aa); }
 	.cu-icon:hover { background: var(--accent, #27272a); color: var(--foreground, #f4f4f5); }
 	.collapsed .cu-icon { border-radius: 999px; }
 
-	@media (max-width: 640px) {
-		.cu-bar:not(.collapsed) { flex-wrap: wrap; row-gap: 6px; }
-		.cu-bar:not(.collapsed) .cu-copy { flex: 1 1 calc(100% - 60px); }
-		.cu-bar:not(.collapsed) .cu-line { flex-wrap: wrap; white-space: normal; }
-		.cu-bar:not(.collapsed) .cu-stop { margin-left: 18px; }
+	@media (max-width: 390px) {
+		.cu-open { font-size: 11px; padding-inline: 3px; }
+		.cu-bar:has(.cu-stop) { grid-template-columns: 135px minmax(0, 1fr) auto auto; }
+		.cu-stop { padding-inline: 4px; font-size: 11px; }
 	}
 </style>

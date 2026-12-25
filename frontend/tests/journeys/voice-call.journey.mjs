@@ -132,10 +132,18 @@ const computerControl = {
 		ctx.control = { available: true, enabled: true, active: false };
 		ctx.starts = [];
 		page.on('request', r => {
-			if (r.url().endsWith('/attach') && r.method() === 'POST') ctx.starts.push(r.postDataJSON());
+			if (r.url().endsWith('/attach') && r.method() === 'POST') {
+				ctx.starts.push(r.postDataJSON());
+				ctx.chatId = decodeURIComponent(new URL(r.url()).pathname.split('/').at(-2));
+			}
 		});
-		await page.context().route('**/api/v1/computer-use/status', route => route.fulfill({ json: ctx.control }));
-		await page.context().route('**/api/v1/computer-use/stop', route => {
+		await page.context().route(url => url.pathname === '/api/v1/computer-use/status', route => {
+			const selected = new URL(route.request().url()).searchParams.get('session_id');
+			const active = ctx.control.active && (!selected || selected === ctx.chatId);
+			return route.fulfill({ json: { ...ctx.control, active, host_session_id: !selected && active ? ctx.chatId : null } });
+		});
+		await page.context().route('**/api/v1/computer-use/control', route => {
+			ctx.command = route.request().postDataJSON();
 			ctx.control.active = false;
 			return route.fulfill({ json: { ok: true } });
 		});
@@ -174,6 +182,7 @@ const computerControl = {
 		await mark('a desktop task starts later and can stop independently');
 		Object.assign(control, { active: true, voice_control: true });
 		await banner.waitFor();
+		expect(await page.getByRole('button', { name: 'Stop computer use' }).count() === 1, 'exactly one computer use banner');
 		const sound = banner.getByRole('button', { name: 'Share PC sound with Astra' });
 		expect(!await sound.count(), 'no sound without task capability');
 		ctx.offer('current-task');
@@ -198,6 +207,7 @@ const computerControl = {
 		await sound.waitFor({ state: 'detached' });
 		await banner.getByRole('button', { name: 'Stop computer use' }).click();
 		await banner.waitFor({ state: 'detached' });
+		expect(ctx.command?.command === 'stop' && ctx.command.session_id === ctx.chatId, 'Stop targeted this chat');
 		expect(!control.active, 'Stop released the desktop');
 		await endCall(page);
 	}

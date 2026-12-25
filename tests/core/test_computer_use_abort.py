@@ -98,16 +98,19 @@ class TestEndpoints:
         abort.resume("active")
 
     def test_status_names_the_controlling_chats_granted_apps(self, api, monkeypatch):
-        from app.api import computer_use as cu_api
+        from app.api import computer_use as cu_api, sessions_helpers
         from app.mcp.computer_use import activity, access
 
         monkeypatch.setattr(activity, "_sessions", {})
         monkeypatch.setattr(cu_api, "computer_use_available", lambda: (True, "ok"))
+        monkeypatch.setattr(sessions_helpers.database, "get_session", lambda sid: {"id": sid, "title": "Invoices"})
         assert api.get("/api/v1/computer-use/status").json()["apps"] == []
         access.grant("active", ["Notepad", "FModel"])
         try:
             activity.record(1, session_id="active")
-            assert api.get("/api/v1/computer-use/status").json()["apps"] == ["FModel", "Notepad"]
+            body = api.get("/api/v1/computer-use/status").json()
+            assert body["apps"] == ["FModel", "Notepad"]
+            assert body["chat_title"] == "Invoices"
         finally:
             access.revoke("active")
 

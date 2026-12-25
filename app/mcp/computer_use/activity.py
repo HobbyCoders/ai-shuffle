@@ -74,6 +74,16 @@ def finish(session_id: str | None = None, *, reason: str | None = None) -> None:
     safety.stop_idle_watch(session_id)
 
 
+def release(session_id: str | None) -> None:
+    """The agent can relinquish its claim, never the user's pause."""
+    with _LOCK:
+        state = _sessions.get(session_id or "_global")
+        if state and state.get("_paused"):
+            state["_released"] = True
+            return
+    finish(session_id)
+
+
 def active_sessions() -> list[str]:
     with _LOCK:
         return list(_sessions)
@@ -100,11 +110,16 @@ def handover(session_id, control_id, pause):
             return True
         if not pause and (not state.get("_paused") or state["control_id"] != control_id):
             return False
-        state.update(_paused=pause, _needs_view=True, control_id=uuid4().hex,
-                     waiting_reason=None, cursor=None, mode="paused" if pause else "working")
-        state.pop("_frame", None)
-        state.pop("_borrow", None)
-        return True
+        if pause or not state.get("_released"):
+            state.update(_paused=pause, _needs_view=True, control_id=uuid4().hex,
+                         waiting_reason=None, cursor=None, mode="paused" if pause else "working")
+            state.pop("_frame", None)
+            state.pop("_borrow", None)
+            return True
+    # The agent already released control. Finish without announcing work or
+    # holding the activity lock while the idle watcher shuts down.
+    finish(session_id)
+    return True
 
 
 def allow_borrow(session_id, control_id, stamp):

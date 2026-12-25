@@ -155,17 +155,20 @@ async def get_status(request: Request, response: Response, token: str = Depends(
                      session_id: str = Query("", max_length=128), panel: bool = False,
                      known: str | None = None):
     response.headers["Cache-Control"] = "no-store"
-    if session_id:
-        if _restricted(request, token):
+    if _restricted(request, token):
+        # Preview and API clients poll on every chat. Don't resolve or route
+        # the id: their status must not reveal whether the chat even exists.
+        if panel:
             raise HTTPException(403, "Desktop access requires a signed-in viewer.")
+        return await _status()
+    if session_id:
         result = await _dispatch(request, PanelQuery(session_id=session_id, panel=panel, known=known))
         # require_auth validates owner cookies, local ingress and managed-owner
         # devices just like Live consent. Ordinary paired viewers may only stop
         # or pause input, not authorize it.
         result["can_authorize"] = getattr(request.state, "is_admin", False)
         return result
-    # Settings still needs capability and toggle state for restricted viewers.
-    return await _status(host_request=None if _restricted(request, token) else request)
+    return await _status(host_request=request)
 
 
 async def _status(query: PanelQuery | None = None, *, host_request=None) -> StatusResponse:

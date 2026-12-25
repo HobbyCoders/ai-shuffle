@@ -1647,7 +1647,7 @@ Lets agents see and control this computer's screen. Available only where AI Shuf
 
 On Windows, `mode` shows whether the agent is `working`, `waiting` for an idle moment, `borrowing` real input or using `foreground` control. `app` names the target. `route` identifies the last input method (`uia`, `message` or `borrowed`). `waiting_reason` is `user_active` while the agent waits. These fields can be `null`.
 
-Add `session_id` to read the desktop status for a chat on the worker running it. The viewer must be signed in and able to read that chat. API keys and agent previews cannot read this view or use its controls. `mode` can also be `paused`. An active chat returns a `control_id` unless a call has control.
+Add `session_id` to read the desktop status for a chat on the worker running it. The viewer must be signed in and able to read that chat. API keys and agent previews get the same inactive status for every chat. Requests for images (`panel=true`) or controls return `403` for these viewers. `mode` can also be `paused`. An active chat returns a `control_id` unless a call has control.
 
 Without `session_id`, the host reports local activity. It includes `host_session_id` and `chat_title` only for viewers who can read that chat. Other signed-in viewers still see a safety indicator and can stop local input.
 

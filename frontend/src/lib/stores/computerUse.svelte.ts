@@ -118,6 +118,7 @@ class ComputerUseStore {
 	#revision = 0;
 	#refreshAgain = false;
 	#commandId = 0;
+	#acknowledged = false;
 
 	get modeText(): string {
 		if (this.connectionLost) return 'Connection lost. Desktop status is unknown.';
@@ -169,19 +170,23 @@ class ComputerUseStore {
 		const key = safety ? null : this.status?.control_id ?? null;
 		if (!session || (!safety && !key) || this.pending === 'stop') return;
 		if (command !== 'stop' && (this.status?.voice_control || (this.pending && command !== 'pause'))) return;
+		this.#acknowledged = false;
 		this.pending = command;
 		this.controlError = '';
 		const commandId = ++this.#commandId;
 		this.#revision++;
 		try {
 			await controlComputerUse(session, key, command);
+			// Don't re-enable the old label between a successful command and
+			// the poll that shows its result. Stop can still preempt this.
+			if (commandId === this.#commandId) this.#acknowledged = command === 'pause' || command === 'resume';
 		} catch {
 			if (commandId === this.#commandId) this.controlError = command === 'stop'
 				? 'Could not confirm Stop. Press Esc on the host or use Stop in chat.'
 				: 'Could not confirm the change. Check the current desktop status.';
 		} finally {
 			if (commandId === this.#commandId) {
-				this.pending = null;
+				if (!this.#acknowledged) this.pending = null;
 				this.#changed();
 			}
 		}
@@ -189,6 +194,7 @@ class ComputerUseStore {
 
 	#timer: ReturnType<typeof setTimeout> | null = null;
 	#subscribers = 0;
+	static #hostActive = false;
 	#wasActive = false;
 	#polling = false;
 	#inFlight = false;
@@ -242,21 +248,30 @@ class ComputerUseStore {
 			this.stopReason = s.stop_reason ?? null;
 			this.escapeAvailable = s.escape_available ?? false;
 			this.overlayAvailable = s.overlay_available ?? false;
-			// Toast on the rising edge of control activity, so the user is told
-			// the moment the agent starts driving a screen (and which one).
-			if (this.showControls && !this.#wasActive && !this.panelOpen && s.mode !== 'paused') {
-				notify(`AI Shuffle is controlling ${s.display_label ?? 'your screen'}`, {
-					severity: 'info',
-					duration_ms: 4000
-				});
+			// The local host has one activity edge, regardless of which chat
+			// shows it. A peer has its own independent safety indicator.
+			if (!this.sessionId || s.remote) {
+				const remote = !!this.sessionId;
+				const active = this.hostOnly ? s.active : this.showControls;
+				const wasActive = remote ? this.#wasActive : ComputerUseStore.#hostActive;
+				if (active && !wasActive && !computerUse.panelOpen && s.mode !== 'paused') {
+					notify(`AI Shuffle is controlling ${s.display_label ?? 'your screen'}`, {
+						severity: 'info', duration_ms: 4000
+					});
+				}
+				if (remote) this.#wasActive = active;
+				else ComputerUseStore.#hostActive = active;
 			}
-			this.#wasActive = this.showControls;
 		} catch {
 			if (revision === this.#revision) {
 				this.connectionLost = true;
 				if (this.status) this.status = { ...this.status, image: null, frame_id: null };
 			}
 		} finally {
+			if (revision === this.#revision && this.#acknowledged) {
+				this.#acknowledged = false;
+				this.pending = null;
+			}
 			this.#inFlight = false;
 			if (this.#refreshAgain) {
 				this.#refreshAgain = false;
@@ -276,7 +291,7 @@ class ComputerUseStore {
 			await stopComputerUse();
 			this.#revision++;
 			this.active = false;
-			this.#wasActive = false;
+			ComputerUseStore.#hostActive = false;
 			this.stopReason = 'user';
 			this.cursor = null;
 			this.geometry = null;
@@ -285,9 +300,6 @@ class ComputerUseStore {
 			this.displayLabel = null;
 		} catch {
 			this.controlError = 'Could not stop computer use. Press Esc on the host computer or use Stop in chat.';
-			notify(this.controlError, {
-				severity: 'error', duration_ms: 8000
-			});
 		} finally {
 			this.stopping = false;
 		}
@@ -307,6 +319,7 @@ class ComputerUseStore {
 		this.#subscribers = Math.max(0, this.#subscribers - 1);
 		if (this.#subscribers > 0) return;
 		this.#polling = false;
+		if (!this.hostOnly) ComputerUseStore.#hostActive = false;
 		this.#clearTimer();
 		this.#removeVisibilityListener();
 		this.#revision++;

@@ -183,5 +183,119 @@ for (const s of scenarios) {
 	console.log('ok  reduced motion');
 }
 
+// The mouse may already be resting on Stop when the next poll arrives.
+// Check actual hit targets (not just screenshots), including both banner slots.
+for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
+	const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });
+	const status = { available: true, enabled: true, active: true, mode: 'working', app: 'Notes',
+		can_authorize: true, control_id: 'current', can_front: true };
+	let other = false;
+	const commands = [];
+	let delay = 0;
+	await page.route(url => url.pathname === '/api/v1/computer-use/status', route => {
+		const scoped = new URL(route.request().url()).searchParams.has('session_id');
+		return route.fulfill({ json: scoped ? status : { ...status, host_session_id: other ? 'other' : 'example' } });
+	});
+	await page.route('**/api/v1/computer-use/control', async route => {
+		const command = route.request().postDataJSON().command;
+		commands.push(command);
+		if (command === 'pause' || command === 'resume') {
+			await new Promise(resolve => setTimeout(resolve, delay));
+			status.mode = command === 'pause' ? 'paused' : 'working';
+		}
+		return route.fulfill({ status: command === 'front' ? 409 : 200, json: { ok: command !== 'front' } });
+	});
+	await page.goto(`${base}?sidebar=0&computer=1`);
+	const refresh = async changes => {
+		Object.assign(status, changes);
+		await page.evaluate(() => window.__dock.refresh());
+	};
+	const banner = page.getByLabel('Computer use controls', { exact: true });
+	const bannerStop = banner.getByRole('button', { name: 'Stop computer use' });
+	await bannerStop.waitFor();
+	await page.evaluate(() => document.fonts.ready);
+	const first = await bannerStop.boundingBox();
+	other = true;
+	await refresh({ app: 'A very long application name '.repeat(8), mode: 'waiting' });
+	await page.getByLabel('Computer use on this host').waitFor();
+	assert.deepEqual(await bannerStop.boundingBox(), first);
+	const localStop = page.getByLabel('Computer use on this host').getByRole('button');
+	const second = await localStop.boundingBox();
+	await refresh({ app: 'Notes', mode: 'working' });
+	assert.deepEqual(await localStop.boundingBox(), second);
+	other = false;
+	await refresh({});
+	await banner.getByText('Show desktop').click();
+	const panel = page.getByRole('region', { name: 'Computer use', exact: true });
+	const stop = panel.getByRole('button', { name: 'Stop', exact: true });
+	const primary = panel.getByRole('button', { name: /Take over|Hand back/ });
+	await stop.waitFor();
+	const target = await stop.boundingBox();
+	const takeover = await primary.boundingBox();
+	await panel.getByText('Bring window to front').click();
+	await panel.getByRole('alert').waitFor();
+	for (const mode of ['paused', 'borrowing', 'foreground', 'working', 'waiting']) {
+		await refresh({ mode, can_front: false, app: 'Very long name '.repeat(10) });
+		assert.deepEqual(await stop.boundingBox(), target, `${width} Stop moved in ${mode}`);
+		assert.deepEqual(await primary.boundingBox(), takeover, `${width} primary moved in ${mode}`);
+	}
+	await panel.getByText('Use the mouse now').waitFor();
+	const response = page.waitForResponse('**/api/v1/computer-use/control');
+	await page.mouse.click(target.x + target.width / 2, target.y + target.height / 2);
+	assert.equal((await response).request().postDataJSON().command, 'stop');
+	assert.deepEqual(commands, ['front', 'stop']);
+	if (width === 412) {
+		const press = () => page.mouse.click(takeover.x + takeover.width / 2, takeover.y + takeover.height / 2);
+		const ready = () => panel.locator('.primary[aria-disabled="false"]').waitFor({ timeout: 3000 });
+		for (delay of [0, 300, 1000]) {
+			for (const gap of [10, 90, 200, 450]) {
+				commands.length = 0;
+				await ready();
+				await press();
+				await page.waitForTimeout(gap);
+				await press();
+				await page.waitForFunction(() => document.querySelector('.primary')?.innerText.trim() === 'Hand back');
+				if (gap < delay) {
+					await page.waitForTimeout(200);
+					await press(); // fresh guard after a slow response
+				}
+				await ready();
+				assert.equal(await primary.evaluate(el => el === document.activeElement), true);
+				assert.equal(status.mode, 'paused');
+				assert.deepEqual(commands, ['pause'], `Take over: ${gap}ms gap, ${delay}ms response`);
+				await press();
+				await page.waitForTimeout(gap);
+				await press();
+				await panel.getByText('Take over').waitFor();
+				await ready();
+				assert.equal(status.mode, 'working');
+				assert.deepEqual(commands, ['pause', 'resume'], `Hand back: ${gap}ms gap, ${delay}ms response`);
+			}
+		}
+		delay = 0;
+		for (const key of ['Enter', 'Space']) {
+			commands.length = 0;
+			await primary.focus();
+			await page.keyboard.down(key);
+			if (key === 'Space') await page.keyboard.up(key);
+			await panel.getByText('Hand back').waitFor();
+			await page.keyboard.down(key);
+			await ready();
+			await page.keyboard.down(key); // auto-repeat after the guard expires
+			await page.keyboard.up(key);
+			await refresh({});
+			assert.deepEqual(commands, ['pause'], `held ${key}`);
+			assert.equal(status.mode, 'paused');
+			await primary.click();
+			await panel.getByText('Take over').waitFor();
+			await ready();
+		}
+	}
+	await refresh({ voice_control: true });
+	assert.deepEqual(await stop.boundingBox(), target);
+	await page.close();
+	console.log(`ok  computer use: fixed controls at ${width}px`);
+}
+
 await browser.close();
 console.log(`notification dock: ${passed} checks passed`);

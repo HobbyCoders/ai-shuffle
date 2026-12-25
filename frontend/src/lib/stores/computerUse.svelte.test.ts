@@ -125,10 +125,13 @@ describe('computerUse emergency stop', () => {
 
 	it('keeps control visible if Stop fails', async () => {
 		computerUse.active = true;
+		vi.mocked(notify).mockClear();
 		stopControl.mockRejectedValue(new Error('offline'));
 		await computerUse.halt();
 		expect(computerUse.active).toBe(true);
 		expect(computerUse.stopping).toBe(false);
+		expect(computerUse.controlError).toContain('Could not stop');
+		expect(notify).not.toHaveBeenCalled();
 	});
 });
 

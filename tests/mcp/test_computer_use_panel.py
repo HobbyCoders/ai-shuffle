@@ -71,6 +71,10 @@ async def test_panel_frames_and_scope(desktop, client, monkeypatch):
         assert command(client, action, opened['control_id']).status_code == 403
     for token in ('preview:test', 'api_key:restricted'):
         client.app.dependency_overrides[require_auth] = lambda: token
+        # Routine polling cannot reveal ownership, activity or even existence.
+        public = status(client, session_id=None)
+        assert status(client) == status(client, session_id='unknown') == public
+        assert not any(public[name] for name in ('active', 'app', 'chat_title', 'recent', 'image', 'control_id'))
         assert client.get('status?session_id=test&panel=true').status_code == 403
         assert command(client, 'pause', opened['control_id']).status_code == 403
         assert not status(client, session_id=None)['active']
@@ -124,6 +128,22 @@ async def test_end(desktop, client, monkeypatch, end):
         await api.set_enabled(api.SetEnabledRequest(enabled=False))
     assert not activity.paused('test') and not status(client, panel=True).get('image')
     assert command(client, 'resume', old).status_code == 409
+
+
+async def test_hand_back_finishes_a_paused_release(desktop, client):
+    from app.mcp.computer_use import access
+
+    await call(desktop, 'screenshot', window_id=101)
+    assert command(client, 'pause').is_success
+    paused = status(client)
+    assert (await call(desktop, 'release_control'))['action'] == 'release_control'
+    assert activity.active_sessions() == ['test']
+    assert command(client, 'resume', 'stale').status_code == 409
+    assert (await call(desktop, 'request_access'))['code'] == 'USER_IN_CONTROL'
+    assert command(client, 'resume', paused['control_id']).is_success
+    assert not status(client)['active'] and not activity.active_sessions()
+    assert access.is_granted('test') and not abort.is_stopped('test')
+    assert command(client, 'resume', paused['control_id']).status_code == 409
 
 
 async def test_pause_during_wait(desktop, client, monkeypatch):
@@ -356,6 +376,7 @@ async def test_preview_cookie_and_call_mode(desktop, client, monkeypatch):
     key = status(client)['control_id']
     with monkeypatch.context() as preview:
         preview.setattr(api.preview_access, 'grant', lambda request: object())
+        assert status(client) == status(client, session_id=None)
         assert client.get('status?session_id=test&panel=true').status_code == 403
         assert command(client, 'pause', key).status_code == 403
         assert client.post('stop').status_code == 403

@@ -2988,10 +2988,8 @@ def create_computer_use_server(
             try:
                 inputs.release_all()
                 nonlocal last_image
-                # Releasing the agent's resources is not user consent to resume.
                 with abort._LOCK:
-                    if not activity.paused(session_id):
-                        activity.finish(session_id)
+                    activity.release(session_id)
                 if step := current_step_view.get():
                     step.capture = None
                 last_image = None
