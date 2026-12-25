@@ -1831,7 +1831,10 @@
 		// that as the baseline before the reserve grows back under it, or the
 		// clamp's own scroll event would read as the reader moving up.
 		const metrics = shouldAutoScroll ? readScrollMetrics() : null;
-		if (metrics && metrics.scrollTop < lastKnownScrollTop && distanceFromBottom(metrics) <= 1) lastKnownScrollTop = metrics.scrollTop;
+		if (metrics && metrics.scrollTop < lastKnownScrollTop && distanceFromBottom(metrics) <= 1) {
+			lastKnownScrollTop = metrics.scrollTop;
+			lastScrollMetrics = metrics;
+		}
 		const tail = latestTurnTailNow();
 		if (tail !== null && tail !== latestTurnTailPx) latestTurnTailPx = tail;
 	}

@@ -304,8 +304,12 @@ describe('a reader scrolling up while a reply streams', () => {
 		layout.scrollTop = 984;
 		await v.grow(0);
 		expect(v.read()).toMatchObject({ scrollTop: 984, padding: 184, following: true });
+		// Both scroll baselines hold the place before the fold.
+		await v.drag(0);
+		await v.frame();
 		v.press(1);
 		await v.shrink(100);
+		await v.frame();
 		expect(v.read().following).toBe(true);
 	});
 });
