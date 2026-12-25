@@ -1107,10 +1107,11 @@ class TestLegacyRewindEndpoints:
 
 
     @pytest.mark.asyncio
-    async def test_legacy_execute_option_1_chat_and_code(
-        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings
+    @pytest.mark.parametrize("restore_option", [1, 2])
+    async def test_legacy_execute_never_rewinds_a_chat_by_position(
+        self, mock_database, mock_jsonl_rewind_service, mock_sync_engine, mock_settings, restore_option
     ):
-        """Option 1 should restore chat via V2 (code restore no longer supported)."""
+        """The index is a place in a list the page read earlier, not a message."""
         from app.api.commands import execute_rewind_legacy
         from app.core.models import RewindRequest
 
@@ -1136,13 +1137,12 @@ class TestLegacyRewindEndpoints:
             messages_removed=5
         )
 
-        request = RewindRequest(checkpoint_index=0, restore_option=1)
+        request = RewindRequest(checkpoint_index=0, restore_option=restore_option)
 
         response = await execute_rewind_legacy("session-1", request)
 
-        assert response.success is True
-        assert response.restore_option == 1
-        mock_jsonl_rewind_service.truncate_to_checkpoint.assert_called_once()
+        assert response.success is False and "Reload the page" in response.error
+        mock_jsonl_rewind_service.truncate_to_checkpoint.assert_not_called()
 
 
 # =============================================================================
@@ -1256,9 +1256,7 @@ class TestExecuteRewindLegacyRestoreCode:
     @pytest.mark.parametrize(
         "restore_option, expect_chat, expect_files",
         [
-            (1, True, True),    # code + conversation
-            (2, True, False),   # conversation only
-            (3, False, True),   # code only
+            (3, False, True),   # code only; 1 and 2 would rewind a chat by position
         ],
     )
     async def test_restore_option_maps_to_v2_flags(

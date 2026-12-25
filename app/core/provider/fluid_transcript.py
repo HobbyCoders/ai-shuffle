@@ -929,6 +929,34 @@ def get_fluid_checkpoints(sdk_session_id: str) -> List[Checkpoint]:
     return checkpoints_from_entries(fluid_transcript_entries(sdk_session_id))
 
 
+def get_all_fluid_prompts(sdk_session_id: str) -> List[Checkpoint]:
+    """Every user prompt the engine ever stored for the session, in no order.
+
+    Unlike :func:`get_fluid_checkpoints` this includes the prompts an earlier
+    rewind left off the path: whoever asks which prompt a message is must see
+    everything it could be.
+    """
+    return [cp for cp in checkpoints_from_entries(
+        [_node_to_entry(node, sdk_session_id) for node in _node_rows(sdk_session_id)]
+    ) if cp.role == "user"]
+
+
+def last_turn_provider(sdk_session_id: str) -> Optional[str]:
+    """The ``provider`` of the session's latest ``TurnStarted``, if any."""
+    from app.db.base import get_cursor, get_db
+
+    with get_db() as conn:
+        cursor = get_cursor(conn)
+        cursor.execute(
+            "SELECT event ->> 'provider' AS provider FROM fluid_session_events "
+            "WHERE session_id = %s AND event ->> '_cls' = 'TurnStarted' "
+            "ORDER BY seq DESC LIMIT 1",
+            (sdk_session_id,),
+        )
+        row = cursor.fetchone()
+    return row["provider"] if row is not None else None
+
+
 # ─── Rewind ──────────────────────────────────────────────────────────────────
 
 def _count_user_prompts(entries: List[Dict[str, Any]]) -> int:
@@ -942,6 +970,7 @@ def rewind_fluid_session(
     target_role: str = "user",
     *,
     reset_session_id: Optional[str] = None,
+    log_events: Sequence[Dict[str, Any]] = (),
     stop: Optional[threading.Event] = None,
 ) -> RewindResult:
     """Rewind a fluid session by moving its head to an earlier node.
@@ -955,6 +984,9 @@ def rewind_fluid_session(
     WHERE it cuts is decided by :func:`compute_rewind_keep_count`, the same
     function the JSONL truncation and the session-store truncation use, so a
     rewind lands on the same message under fluid as it does on the legacy path.
+
+    ``log_events`` are the chat's own record of the cut, for the event log of
+    ``reset_session_id``. They commit with the head, or neither does.
 
     ``stop`` says the request was cancelled. A claim from then on must not land:
     the chat is free again, and it would take the session from a newer engine.
@@ -991,7 +1023,8 @@ def rewind_fluid_session(
         )
 
     new_head = path[keep_count - 1]["node_id"] if keep_count > 0 else None
-    if not _set_head(sdk_session_id, new_head, generation, reset_session_id=reset_session_id):
+    if not _set_head(sdk_session_id, new_head, generation, reset_session_id=reset_session_id,
+                     log_events=log_events):
         return RewindResult(
             success=False,
             message="Fluid rewind failed",
@@ -1011,14 +1044,26 @@ def rewind_fluid_session(
 def _set_head(
     session_id: str, node_id: Optional[str], generation: Optional[int], *,
     reset_session_id: Optional[str] = None,
+    log_events: Sequence[Dict[str, Any]] = (),
 ) -> bool:
     """Move the head, unless another writer has claimed the session since.
 
     A rewind's thread outlives its request, and a connect made in between owns
     the session by then.
     """
+    from app.db.session_events import with_lock_retry
+
+    return with_lock_retry(reset_session_id or session_id, len(log_events), lambda: _set_head_once(
+        session_id, node_id, generation, reset_session_id, log_events))
+
+
+def _set_head_once(
+    session_id: str, node_id: Optional[str], generation: Optional[int],
+    reset_session_id: Optional[str], log_events: Sequence[Dict[str, Any]],
+) -> bool:
     from app.db import turns as turns_db
     from app.db.base import get_cursor, get_db
+    from app.db.session_events import append_events_in
 
     with get_db() as conn:
         cursor = get_cursor(conn)
@@ -1029,7 +1074,11 @@ def _set_head(
         )
         moved = bool(cursor.rowcount)
         if moved and reset_session_id:
-            # The move and "that failure no longer applies" land together or not at all.
+            # The move, the chat's record of it and "that failure no longer
+            # applies" land together or not at all. The log goes first: every
+            # writer takes a chat's event counter before its session row.
+            if log_events:
+                append_events_in(conn, reset_session_id, list(log_events))
             turns_db.mark_conversation_reset(reset_session_id, cursor=cursor)
         return moved
 

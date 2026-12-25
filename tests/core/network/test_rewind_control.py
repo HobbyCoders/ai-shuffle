@@ -120,7 +120,7 @@ async def test_offline_owner_never_changes_mirror(pair, monkeypatch, operation):
         assert load_fluid_path(sdk)[-1]["node_id"] == "n7"
 
 
-async def test_mirror_with_part_of_the_history_rewinds_the_message_it_named(pair):
+async def test_mirror_with_part_of_the_history_rewinds_the_message_it_named(pair, monkeypatch):
     """The mirror holds only the last of three "continue". Counted there it is
     the first; the owner must cut at the one named, or at none."""
     from app.db.base import get_db
@@ -135,7 +135,8 @@ async def test_mirror_with_part_of_the_history_rewinds_the_message_it_named(pair
         database.create_session("s-repeated", "default", title="Repeated")
         database.update_session("s-repeated", sdk_session_id=sdk, v2_stream=True)
         session_events.append_events("s-repeated", [event for i in range(3) for event in (
-            {"type": "message.user", "payload": {"content": "continue"}},
+            # insert_fluid_nodes stamps the nodes 1000, 1001, ...
+            {"type": "message.user", "payload": {"content": "continue", "owner_message_at": 1000.0 + 2 * i}},
             {"type": "message.assistant", "payload": {"content": f"reply {i}", "kind": "text"}})])
         owned = [r for r in session_events.get_events("s-repeated") if r["event_type"] == "message.user"]
         catalog.publish_owned()
@@ -147,10 +148,15 @@ async def test_mirror_with_part_of_the_history_rewinds_the_message_it_named(pair
                                       ("s-repeated", owned[2]["seq"]))
             [shown] = [r for r in commands._load_message_events("s-repeated") if r["event_type"] == "message.user"]
             assert shown["id"] == owned[2]["id"]
-            # A page from before the id sends the count it can see: refused.
-            counted = await commands.execute_rewind("s-repeated", commands.RewindRequestV2(
-                target_content="continue", target_occurrence=0, include_response=False))
-            assert not counted.success and "3 messages have this text" in counted.error
+            # A page from before the id sends the count it can see. An owner of
+            # its age would cut at the first "continue": it never gets to see it.
+            with monkeypatch.context() as old_owner:
+                asked = AsyncMock(return_value={"success": True, "message": "rewound", "chat_rewound": True})
+                old_owner.setattr(control, "call", asked)
+                counted = await commands.execute_rewind("s-repeated", commands.RewindRequestV2.model_validate(
+                    {"target_content": "continue", "target_occurrence": 0, "include_response": False}))
+            asked.assert_not_awaited()
+            assert not counted.success and counted.error == "Reload the page and try again. Nothing was removed."
         with owner.active():
             assert [n["node_id"] for n in load_fluid_path(sdk)] == ["q0", "r0", "q1", "r1", "q2", "r2"]
         with mirror.active():
@@ -301,7 +307,7 @@ async def test_publication_failure_reports_completed_owner_rewind(pair, monkeypa
 @pytest.mark.parametrize("body", [
     {"operation": "other"},
     {"operation": "execute", "params": []},
-    {"operation": "execute", "params": {"target_occurrence": "invalid"}},
+    {"operation": "execute", "params": {"include_response": "invalid"}},
 ])
 async def test_invalid_control_body_rejected_without_mutation(pair, body):
     owner, mirror, sdk, served = pair

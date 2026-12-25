@@ -12,7 +12,7 @@ Rewind uses persisted transcript/checkpoint services rather than terminal parsin
 import asyncio
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel
@@ -248,9 +248,6 @@ class RewindRequestV2(BaseModel):
     # show only part of the history, so nothing it could count is trusted.
     target_event_id: Optional[str] = None
     target_content: Optional[str] = None
-    # Sent by pages from before target_event_id. It never picks between messages
-    # with the same text: such a request is refused.
-    target_occurrence: Optional[int] = None
     target_not_sent_id: Optional[str] = None  # durable message.user event id, not a model checkpoint
 
 
@@ -483,104 +480,119 @@ def _may_have_given(row: dict, text: str) -> bool:
     return re.fullmatch(".*".join(map(re.escape, parts)), text, re.DOTALL) is not None
 
 
-#: A message's stored time and its transcript node's are the same number; the
-#: slack only absorbs ISO rounding.
-_SAME_RECEIPT_SECONDS = 0.002
-#: How far a transcript entry may seem older than the message it belongs to.
-_RECEIPT_CLOCK_SLACK_SECONDS = 5.0
+#: How far a transcript entry may seem older than the message it belongs to:
+#: the two times can come from different clocks.
+_CLOCK_SLACK = timedelta(seconds=5)
 
 
-def _receipt(row: dict) -> Optional[float]:
-    """When the app accepted this message, as its event recorded it."""
-    value = (row.get("payload") or {}).get("owner_message_at")
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-
-
-def _checkpoint_time(checkpoint: Any) -> Optional[float]:
+def _time(value: Any) -> Optional[datetime]:
+    """A stored time, seconds or ISO text, at the microsecond both keep."""
     try:
-        return datetime.fromisoformat(str(checkpoint.timestamp).replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
+        if isinstance(value, str):
+            at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return datetime.fromtimestamp(value, timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
 
 
-class _PromptPairs:
-    """Which transcript checkpoint each prompt of the event log is.
+def _receipt(row: dict) -> Optional[datetime]:
+    """When the app accepted this message, as its event recorded it."""
+    return _time((row.get("payload") or {}).get("owner_message_at"))
 
-    A pair is PROVEN by the transcript id the event carries, or by the same
-    agent text and the same receipt: the engine stamps an owner message's node
-    with the time its event recorded, so two "continue" never look alike.
 
-    A prompt without that proof (an agent's message, an older chat) is paired
-    only inside the gap between its proven neighbours, and only when that gap
-    holds equally many prompts and checkpoints of its text. Otherwise one of
-    them has no partner and the n-th need not be the n-th: there is no answer,
-    and the caller refuses.
+class _PromptProof:
+    """Which engine prompt a chat message is, when that can be proven.
+
+    ``rows`` is every ``message.user`` event the log ever got and ``prompts``
+    every prompt the engine still has, stopped, steered and rewound ones
+    included: a message that is missing on one side must never lend its place
+    to another. Proof is one of
+
+    1. the engine's own id, recorded in the event;
+    2. the same agent text and the same receipt, once on each side. The engine
+       stores the time the event recorded for an owner's message
+       (``stamped``), so two "continue" never look alike. An owner's message
+       whose time is on no prompt of its text has no match;
+    3. without a time to compare (another agent's message, an older chat): a
+       text that occurs exactly once on each side.
+
+    Anything else has no answer and the caller refuses. Nothing is counted.
     """
 
-    def __init__(self, prompts: List[dict], checkpoints: List[Any]) -> None:
-        self.prompts = prompts
-        self.checkpoints = [cp for cp in checkpoints if cp.role == "user" and cp.uuid]
-        self._texts = [(cp.full_message or "").strip() for cp in self.checkpoints]
-        self._times = [_checkpoint_time(cp) for cp in self.checkpoints]
-        by_uuid = {cp.uuid: i for i, cp in enumerate(self.checkpoints)}
-        stamped: Dict[tuple[str, int], List[int]] = {}
-        for i, (text, at) in enumerate(zip(self._texts, self._times)):
-            if at is not None:
-                stamped.setdefault((text, int(at)), []).append(i)
-        self._proven: Dict[int, int] = {}
-        claims: Dict[int, List[int]] = {}
-        for index, row in enumerate(prompts):
+    def __init__(self, rows: List[dict], prompts: List[Any], *, stamped: bool) -> None:
+        self._stamped = stamped
+        self._rows = rows
+        self._by_text: Dict[str, List[dict]] = {}
+        self._uuids: Dict[str, int] = {}
+        for row in rows:
+            self._by_text.setdefault(_agent_text(row), []).append(row)
             uuid = (row.get("payload") or {}).get("uuid")
-            at = _receipt(row)
-            if uuid in by_uuid:
-                found = [by_uuid[uuid]]
-            elif at is not None:
-                text = _agent_text(row)
-                found = [i for second in (int(at) - 1, int(at), int(at) + 1)
-                         for i in stamped.get((text, second), ())
-                         if abs(self._times[i] - at) < _SAME_RECEIPT_SECONDS]
-            else:
-                found = []
-            if len(found) == 1:
-                claims.setdefault(found[0], []).append(index)
-        for checkpoint, indexes in claims.items():
-            if len(indexes) == 1:
-                self._proven[indexes[0]] = checkpoint
+            if uuid:
+                self._uuids[uuid] = self._uuids.get(uuid, 0) + 1
+        self._prompts: Dict[str, List[Any]] = {}
+        self._text_of: Dict[str, str] = {}
+        for prompt in prompts:
+            if prompt.role == "user" and prompt.uuid:
+                text = (prompt.full_message or "").strip()
+                self._prompts.setdefault(text, []).append(prompt)
+                self._text_of[prompt.uuid] = text
 
-    def checkpoint_of(self, index: int) -> Optional[Any]:
-        """The checkpoint of the ``index``-th prompt, or None when unsure."""
-        if index in self._proven:
-            return self.checkpoints[self._proven[index]]
-        before = max((i for i in self._proven if i < index), default=None)
-        after = min((i for i in self._proven if i > index), default=None)
-        first_row = 0 if before is None else before + 1
-        last_row = len(self.prompts) if after is None else after
-        first_cp = 0 if before is None else self._proven[before] + 1
-        last_cp = len(self.checkpoints) if after is None else self._proven[after]
-        want = _agent_text(self.prompts[index])
-        rows = [i for i in range(first_row, last_row) if _agent_text(self.prompts[i]) == want]
-        taken = set(self._proven.values())
-        cps = [i for i in range(first_cp, last_cp) if self._texts[i] == want and i not in taken]
-        if not want or len(rows) != len(cps):
-            return None
-        if any(_may_have_given(self.prompts[i], want)
-               for i in range(first_row, last_row) if i not in rows):
-            return None
-        for row, cp in zip(rows, cps):
-            sent, saved = _receipt(self.prompts[row]), self._times[cp]
-            # An entry from before the message was sent belongs to another one.
-            if sent is not None and saved is not None and saved < sent - _RECEIPT_CLOCK_SLACK_SECONDS:
+    def checkpoint_of(self, row: dict) -> Optional[str]:
+        """The engine's id of this message, or None without proof."""
+        payload = row.get("payload") or {}
+        if payload.get("uuid"):
+            return payload["uuid"] if self._uuids[payload["uuid"]] == 1 else None
+        text = _agent_text(row)
+        rows, prompts = self._by_text.get(text, []), self._prompts.get(text, [])
+        sent = _receipt(row)
+        found: Optional[Any] = None
+        if self._stamped and sent is not None:
+            same = [prompt for prompt in prompts if _time(prompt.timestamp) == sent]
+            if same:
+                if len(same) != 1 or sum(_receipt(other) == sent for other in rows) != 1:
+                    return None
+                found = same[0]
+            elif payload.get("source") in (None, "user", "queue"):
                 return None
-        return self.checkpoints[cps[rows.index(index)]]
+        if found is None:
+            if not text or len(rows) != 1 or len(prompts) != 1:
+                return None
+            if any(_may_have_given(other, text) for other in self._rows if other is not row):
+                return None
+            found = prompts[0]
+            stored = _time(found.timestamp)
+            if sent is not None and stored is not None and stored < sent - _CLOCK_SLACK:
+                return None  # stored before the message was sent: another one's
+        # Another event that carries this id is that prompt.
+        return None if self._uuids.get(found.uuid) else found.uuid
 
-    def prompt_of(self, checkpoint_uuid: str) -> Optional[int]:
-        """The prompt whose checkpoint this is, or None when unsure."""
-        text = next((t for cp, t in zip(self.checkpoints, self._texts) if cp.uuid == checkpoint_uuid), None)
-        if text is None:
-            return None
-        found = [i for i, row in enumerate(self.prompts) if _agent_text(row) == text
-                 and getattr(self.checkpoint_of(i), "uuid", None) == checkpoint_uuid]
+    def message_of(self, checkpoint_uuid: str) -> Optional[str]:
+        """The id of the event this engine prompt is, or None without proof."""
+        found = [row["id"] for row in self._by_text.get(self._text_of.get(checkpoint_uuid), [])
+                 if self.checkpoint_of(row) == checkpoint_uuid]
         return found[0] if len(found) == 1 else None
+
+
+def _engine_prompts(sdk_session_id: str, working_dir: str) -> tuple[List[Any], bool]:
+    """Every prompt the engine stored, and whether it stamps an owner's message
+    with the time the chat recorded. Claude Code's own older transcripts do not:
+    they carry the time the entry was written."""
+    from app.core.provider.fluid_transcript import get_all_fluid_prompts, is_fluid_session
+
+    if is_fluid_session(sdk_session_id):
+        return get_all_fluid_prompts(sdk_session_id), True
+    return _get_checkpoints(sdk_session_id, working_dir), False
+
+
+def _prompt_proof(session_id: str, sdk_session_id: str, working_dir: str) -> _PromptProof:
+    from app.db import session_events as session_events_db
+
+    prompts, stamped = _engine_prompts(sdk_session_id, working_dir)
+    rows = session_events_db.read_events(session_id, event_types=("message.user",))
+    return _PromptProof(rows, prompts, stamped=stamped)
 
 
 def _resolve_rewind_message(
@@ -592,30 +604,18 @@ def _resolve_rewind_message(
     match, or a message the transcript cannot place exactly.
     """
     events = _load_message_events(session_id)
-    prompts = [row for row in events if _is_prompt_event(row)]
+    row = next((row for row in events if row["id"] == request.target_event_id), None)
+    if row is None:
+        return None, ("Rewind refused: this message is not saved in the conversation, or was already "
+                      "removed from it. Nothing was removed. Reload the chat and try again.")
+    if not _is_prompt_event(row):
+        return None, ("Rewind refused: this message was not sent as a prompt of its own, so the "
+                      "conversation cannot go back to it. Nothing was removed.")
     want = (request.target_content or "").strip()
-    if request.target_event_id:
-        index = next((i for i, row in enumerate(prompts) if row["id"] == request.target_event_id), None)
-        if index is None:
-            if any(row["id"] == request.target_event_id for row in events):
-                return None, ("Rewind refused: this message was not sent as a prompt of its own, so the "
-                              "conversation cannot go back to it. Nothing was removed.")
-            return None, ("Rewind refused: this message is not saved in the conversation, or was already "
-                          "removed from it. Nothing was removed. Reload the chat and try again.")
-        if not want or _shown_text(prompts[index]) != want:
-            return None, ("Rewind refused: the saved message has a different text. Nothing was removed. "
-                          "Reload the chat and try again.")
-    else:
-        showing = [i for i, row in enumerate(prompts) if _shown_text(row) == want]
-        if not want or len(showing) != 1 or request.target_occurrence != 0:
-            return None, (f"Rewind refused: {len(showing)} messages have this text and this page did not say "
-                          "which one. Nothing was removed. Reload the page and try again.")
-        index = showing[0]
-    row = prompts[index]
-    uuid = (row.get("payload") or {}).get("uuid")
-    if not uuid:
-        checkpoint = _PromptPairs(prompts, _get_checkpoints(sdk_session_id, working_dir)).checkpoint_of(index)
-        uuid = checkpoint.uuid if checkpoint is not None else None
+    if not want or _shown_text(row) != want:
+        return None, ("Rewind refused: the saved message has a different text. Nothing was removed. "
+                      "Reload the chat and try again.")
+    uuid = _prompt_proof(session_id, sdk_session_id, working_dir).checkpoint_of(row)
     if not uuid:
         return None, ("Rewind refused: the agent's history has no certain match for this message. "
                       "Nothing was removed.")
@@ -652,7 +652,7 @@ def _resolve_rewind_from_seq(
     1. ``target_event_id``, the row the caller already resolved.
     2. a message.* event whose payload uuid equals the target (backfilled, or
        stamped by the recorder).
-    3. the prompt the transcript checkpoint belongs to (``_PromptPairs``).
+    3. the message proven to be that transcript checkpoint (``_PromptProof``).
     """
     events = _load_message_events(session_id)
     if not events:
@@ -674,20 +674,20 @@ def _resolve_rewind_from_seq(
                 f"Rewind refused: assistant target {target_uuid} not found in "
                 f"the event log (assistant targets resolve by uuid only)"
             )
-        checkpoints = _get_checkpoints(sdk_session_id, working_dir)
-        if not any(cp.role == "user" and cp.uuid == target_uuid for cp in checkpoints):
+        if not any(cp.role == "user" and cp.uuid == target_uuid
+                   for cp in _get_checkpoints(sdk_session_id, working_dir)):
             return None, (
                 f"Rewind refused: target {target_uuid} not found among the "
                 f"transcript's user prompts"
             )
-        prompt_rows = [i for i, row in enumerate(events) if _is_prompt_event(row)]
-        found = _PromptPairs([events[i] for i in prompt_rows], checkpoints).prompt_of(target_uuid)
-        if found is None:
+        found = _prompt_proof(session_id, sdk_session_id, working_dir).message_of(target_uuid)
+        target_idx = next((i for i, row in enumerate(events)
+                           if row["id"] == found and _is_prompt_event(row)), None)
+        if target_idx is None:
             return None, (
                 "Rewind refused: the chat has no certain match for this checkpoint. "
                 "Nothing was removed."
             )
-        target_idx = prompt_rows[found]
 
     if target_role == "assistant" or include_response:
         # Keep the target (and its response); drop from the NEXT user prompt.
@@ -752,6 +752,10 @@ def _restore_unsent_message(session_id: str, message_id: str) -> RewindResponseV
                             restored_upload_references=recorded_upload_references(session_id, target))
 
 
+#: The answer to a rewind that gives a position instead of a message.
+_NAMELESS_REWIND = "Reload the page and try again. Nothing was removed."
+
+
 @router.post("/rewind/execute/{session_id}")
 async def execute_rewind(session_id: str, request: RewindRequestV2, http_request: Request = None):
     """
@@ -774,6 +778,11 @@ async def execute_rewind(session_id: str, request: RewindRequestV2, http_request
     # checkout. A mirrored session intentionally has no local resume pointer, and
     # this install runs nothing for it, so a forwarded rewind holds no lease here.
     session = await _load_session_for_rewind(session_id, http_request)
+    if not (request.target_event_id or request.target_uuid or request.target_not_sent_id):
+        # A page from before target_event_id counts messages. What it counted may
+        # be gone by now, and an owner of its age would act on it, so it is
+        # refused here, before it can be forwarded.
+        return RewindResponseV2(success=False, message="Rewind refused", error=_NAMELESS_REWIND)
     from app.api.rewind_owner import forward_rewind
     remote = await forward_rewind(session, "execute", request.model_dump())
     if remote is not None:
@@ -875,6 +884,23 @@ async def _execute_rewind(
                    "then retry rewind."),
         )
 
+    def _keeps_its_own_history() -> bool:
+        from app.core.provider.fluid_transcript import get_cli_session_id, last_turn_provider
+
+        return bool(get_cli_session_id(sdk_session_id)
+                    and last_turn_provider(sdk_session_id) in ("antigravity", "acp"))
+
+    # An ACP agent (Antigravity) resumes a conversation it stores itself. The
+    # app can neither shorten that nor write a shorter one the agent can open:
+    # its next turn would start without the kept messages, or not at all.
+    if request.restore_chat and fluid_session and await run_sync(_keeps_its_own_history):
+        return RewindResponseV2(
+            success=False,
+            message="Rewind refused",
+            error=("Antigravity chats cannot be rewound: the agent keeps its own copy of the "
+                   "conversation, and the app cannot shorten it. Nothing was removed."),
+        )
+
     logger.info(
         f"Rewind requested: session={session_id}, sdk_session={sdk_session_id}, "
         f"target_uuid={request.target_uuid}, target_role={request.target_role}, "
@@ -898,18 +924,7 @@ async def _execute_rewind(
         await ensure_backfilled(session_id)
 
         event_id: Optional[str] = None
-        if request.target_event_id or not request.target_uuid:
-            if not request.target_event_id and (
-                request.target_content is None or request.target_occurrence is None
-            ):
-                return RewindResponseV2(
-                    success=False,
-                    message="Cannot execute rewind",
-                    error=(
-                        "No rewind target: target_uuid or "
-                        "target_event_id+target_content is required"
-                    ),
-                )
+        if request.target_event_id:
             target, target_err = await asyncio.to_thread(
                 _resolve_rewind_message, session_id, sdk_session_id, working_dir, request,
             )
@@ -937,6 +952,18 @@ async def _execute_rewind(
             message="Cannot execute rewind",
             error="No rewind target: target_uuid is required",
         )
+
+    # The chat's own record of the cut. It commits with the cut itself, so the
+    # chat and the agent's history can never disagree about what was removed.
+    # Nothing to record for a target that is already the tail.
+    log_events: List[dict] = []
+    if rewound_from_seq is not None:
+        from app.contract import events as contract_events
+        from app.core.turn_recorder import _build_event
+
+        log_events.append(_build_event(
+            contract_events.TranscriptRewound, session_id, from_seq=rewound_from_seq,
+        ))
 
     # Track what was rewound
     chat_rewound = False
@@ -1033,6 +1060,7 @@ async def _execute_rewind(
                 request.include_response,
                 request.target_role,
                 reset_session_id=session_id,
+                log_events=log_events,
             )
         except Exception as fluid_err:
             logger.error(
@@ -1049,14 +1077,37 @@ async def _execute_rewind(
             if fluid_result.remaining_user_turns is not None:
                 turn_diff = fluid_result.remaining_user_turns - session.get("turn_count", 0)
                 if turn_diff != 0:
-                    await asyncio.to_thread(
-                        database.update_session, session_id, turn_increment=turn_diff
-                    )
+                    try:
+                        await asyncio.to_thread(
+                            database.update_session, session_id, turn_increment=turn_diff
+                        )
+                    except Exception as count_err:
+                        # The rewind is committed; only the sidebar's count is behind.
+                        logger.error(f"Rewind turn count failed for session {session_id}: {count_err}")
         else:
             errors.append(f"Chat rewind failed: {fluid_result.error}")
 
         if chat_rewound:
-            if anchor_id is not None:
+            def _nothing_left() -> bool:
+                """The chat is empty now, so a leftover legacy row would bring a
+                removed message back through the empty-transcript fallback."""
+                return fluid_result.remaining_user_turns == 0 and not (
+                    v2_session and any(map(_is_prompt_event, _load_message_events(session_id)))
+                )
+
+            purged_legacy = False
+            try:
+                if await asyncio.to_thread(_nothing_left):
+                    await asyncio.to_thread(delete_all_session_rows, session_id)
+                    purged_legacy = True
+            except Exception as purge_err:
+                logger.error(
+                    f"Fluid rewind legacy purge failed for session {session_id}: {purge_err}",
+                    exc_info=True,
+                )
+            if purged_legacy:
+                pass
+            elif anchor_id is not None:
                 try:
                     db_removed = await asyncio.to_thread(
                         apply_rewind_delete,
@@ -1148,6 +1199,7 @@ async def _execute_rewind(
                 include_response=request.include_response,
                 target_role=request.target_role,
                 reset_session_id=session_id,
+                log_events=log_events,
             )
             store_truncated = True
         except RewindTargetNotFound as store_nf:
@@ -1370,33 +1422,6 @@ async def _execute_rewind(
             )
         )
 
-    # v2 event log: fold the successful chat rewind into the append-only log
-    # (unfenced — a rewind happens between turns, with no owning run). A
-    # resolved-but-tail target (rewound_from_seq is None) appends nothing.
-    if v2_session and chat_rewound and rewound_from_seq is not None:
-        try:
-            from app.contract import events as contract_events
-            from app.core.turn_recorder import _build_event
-            from app.db import session_events as session_events_db
-            await asyncio.to_thread(
-                session_events_db.append_events_with_lock_retry,
-                session_id,
-                [_build_event(
-                    contract_events.TranscriptRewound, session_id,
-                    from_seq=rewound_from_seq,
-                )],
-            )
-        except Exception as rewound_err:
-            logger.error(
-                f"Rewind transcript.rewound append failed for session "
-                f"{session_id} (from_seq={rewound_from_seq}): {rewound_err}",
-                exc_info=True,
-            )
-            errors.append(
-                "Event-log sync failed: v2 replicas may still show the "
-                "rewound messages"
-            )
-
     # Broadcast rewind event to all connected devices for this session
     if chat_rewound and messages_removed > 0:
         spawn_detached(
@@ -1459,6 +1484,12 @@ async def execute_rewind_legacy(session_id: str, request: RewindRequest, http_re
     Maintained for backwards compatibility with older frontends.
     """
     session = await _load_session_for_rewind(session_id, http_request)
+    if request.restore_option in (1, 2):
+        # An index is a position in a list this page read earlier, not a message.
+        return RewindExecuteResponse(
+            success=False, message="Rewind refused", checkpoint_index=request.checkpoint_index,
+            restore_option=request.restore_option, error=_NAMELESS_REWIND,
+        )
 
     # Get checkpoints to find UUID for the index. The project resolution and the
     # JSONL transcript parse are contiguous and synchronous — ONE hop covers both.
