@@ -773,9 +773,9 @@ class _Bridge:
         await self.adapter._engine.on_calls_dropped()
         return True
 
-    def call(self, call, agent_id=None):
+    def call(self, call, agent_id=None, name="send_mail"):
         ctx = SimpleNamespace(extra={"tool_use_id": call, "agent_id": agent_id})
-        return asyncio.create_task(self.registry.dispatch("send_mail", {"to": "x"}, ctx))
+        return asyncio.create_task(self.registry.dispatch(name, {"to": "x"}, ctx))
 
 
 async def test_send_now_withdraws_an_app_tools_card_the_cli_no_longer_waits_on(mock_db):
@@ -837,6 +837,71 @@ async def test_a_yes_that_lands_with_the_cut_does_not_run_the_call(mock_db):
     bridge.adapter._can_use_tool = approver
     assert (await asyncio.wait_for(bridge.call("mine"), 5)).is_error and bridge.ran == []
     assert not (await asyncio.wait_for(bridge.call("other"), 5)).is_error
+
+
+@pytest.mark.parametrize("rule", ["allow", "deny"])
+async def test_a_generation_call_passes_both_checks_or_never_starts(mock_db, rule):
+    """The job lookup's saved Deny, then the cut: each stops the call alone, and a
+    call that goes ahead was put to both."""
+    from app.core.provider.delegated_saved_rules import SAVED_RULE_DENIAL
+    from app.core.provider.harness_adapter import CALL_DROPPED
+    from app.core.tool_access import JOB_LOOKUP
+
+    generate = "mcp__ai-tools__generateImage"
+    sid = f"now-generation-{rule}"
+    _seed_session(sid)
+    bridge = _Bridge(sid, fenced=False)
+    saved = bridge.adapter._saved_rule_decision = AsyncMock(return_value=rule)
+    lookup = await bridge.call("other", name=JOB_LOOKUP)
+    assert saved.await_args.args == (JOB_LOOKUP, {"to": "x"})
+    assert (lookup.text == SAVED_RULE_DENIAL) is (rule == "deny")
+    assert not (await bridge.call("other", name=generate)).is_error
+    started = [generate] if rule == "deny" else [JOB_LOOKUP, generate]
+    assert bridge.ran == started
+    assert await bridge.adapter.send_steer_now("q1") is True
+    for name in (JOB_LOOKUP, generate):
+        cut = await bridge.call("mine", name=name)
+        assert cut.is_error and cut.text in (CALL_DROPPED, SAVED_RULE_DENIAL)
+    assert cut.text == CALL_DROPPED and bridge.ran == started
+
+
+@pytest.mark.parametrize("cut", ["before the answer", "with the answer", None])
+async def test_a_spend_approved_for_a_cut_call_buys_nothing(mock_db, cut):
+    """The price is asked inside the tool, which the CLI leaves running: its call's
+    connection is what closed."""
+    from dataclasses import replace
+    from functools import partial
+
+    from app.core.generation_confirmations import ask_on_prompt
+    from app.core.generation_resolver import Resolver, RunContext
+    from app.core.permission_handler import permission_handler
+    from fluid.tools.mcp.bundled_server import _answering
+    from tests.core.test_generation_resolver import FakeBackend, candidate
+
+    sid = f"now-spend-{cut}"
+    _seed_session(sid)
+    costly = replace(candidate(source="chatgpt"), price={
+        "currency": "USD", "unit": "item", "amount": "0.25", "total": "0.25", "status": "estimated"})
+    backend, closed = FakeBackend([costly]), []
+
+    async def call():
+        with _answering(lambda: bool(closed)):
+            return await Resolver(backend).generate(
+                "image", {"prompt": "a tree", "source": costly.account, "model": costly.model},
+                RunContext(session_id=sid, unattended=False, spend_prompt=partial(ask_on_prompt, sid, None)))
+
+    calling = asyncio.create_task(call())
+    await _until(lambda: _pending(sid))
+    [card] = _pending(sid)
+    if cut:
+        closed.append(True)
+    if cut == "before the answer":
+        await asyncio.wait([calling], timeout=2)
+    await permission_handler.respond(card["payload"]["request_id"], sid, "allow")
+    await asyncio.wait([calling], timeout=5)
+    bought = [step for step, *_ in backend.calls if step in ("reserve", "execute")]
+    assert calling.cancelled() is bool(cut)
+    assert bought == ([] if cut else ["reserve", "execute"])
 
 
 @pytest.mark.parametrize("asks", ["permission", "question"])

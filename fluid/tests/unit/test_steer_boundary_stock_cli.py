@@ -28,6 +28,7 @@ from fluid.events.ops import Interrupt, Steer, UserTurn
 from fluid.hooks.bus import HookBus
 from fluid.messages.content import MID_TURN_META_KEY
 from fluid.store.base import MemoryStore
+from fluid.tools.mcp.bundled_server import client_gone, ends_with_client
 from fluid.tools.registry import ToolOutcome, ToolRegistry, ToolSpec
 from tests.unit.test_delegated_tool_markers import stock_cli as stock_cli
 from tests.unit.test_delegated_tool_markers import tool_call
@@ -423,5 +424,40 @@ async def test_stock_cli_send_now_moves_a_sync_subagent_to_the_background(tmp_pa
         registry=registry)
     assert asked == [True]
     assert "moved to the background" in _results(events)["toolu_1"].output
+    assert _sent(provider, 1).count("Do B instead") == 1 and _receipts(events) == ["q1"]
+    _one_turn(events)
+
+
+async def test_stock_cli_send_now_closes_the_connection_of_the_app_tool_it_cut(tmp_path, stock_cli) -> None:
+    """The CLI lives on, so only the call's own connection tells a paid tool that
+    nobody waits for it (``ends_with_client``): it must not submit or report then."""
+    waiting, seen = asyncio.Event(), []
+    registry = ToolRegistry()
+
+    async def generate(input, ctx):
+        try:
+            with ends_with_client():
+                waiting.set()
+                await asyncio.sleep(20)
+        except asyncio.CancelledError:
+            seen.append(client_gone())
+            raise
+        seen.append("ran on")
+        return ToolOutcome(text="ran on")
+
+    registry.register_builtin(
+        ToolSpec(name="mcp__ai-tools__generateImage", description="x",
+                 input_schema={"type": "object", "properties": {}}), generate)
+
+    async def act(loop, provider) -> None:
+        await asyncio.wait_for(waiting.wait(), 20)
+        await loop.submit(Steer(text="Do B instead", id="q1"))
+        assert await loop.send_steer_now("q1")
+        await _until(lambda: seen, 5)
+
+    events, provider, _nodes = await _run(tmp_path, stock_cli, [
+        [tool_call("toolu_1", "mcp__fluid_bundled__mcp__ai-tools__generateImage")], [say("Switched.")],
+    ], act, registry=registry)
+    assert seen == [True]
     assert _sent(provider, 1).count("Do B instead") == 1 and _receipts(events) == ["q1"]
     _one_turn(events)
