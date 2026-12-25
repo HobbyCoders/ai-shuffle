@@ -677,6 +677,7 @@ jobs:
             tests/db/test_handoff_import_postgres.py tests/db/test_session_orchestration_postgres.py
             tests/db/test_session_plan_postgres.py tests/db/test_session_question_lock_postgres.py
             tests/db/test_session_user_message_revision_postgres.py
+            tests/db/test_handoff_checkout_guard_postgres.py
             tests/integration/test_task_replay_postgres.py)
           slow=(tests/db/test_history_indexing_postgres.py tests/db/test_event_write_lock_timeout_postgres.py
             tests/db/test_handoff_bulk_postgres.py)

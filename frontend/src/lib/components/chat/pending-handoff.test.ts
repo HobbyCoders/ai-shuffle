@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from '$lib/stores/types';
-import { moveBlocked, pendingHandoff } from './pending-handoff';
+import { handoffActivitySince, moveBlocked, pendingHandoff, transcriptEnd } from './pending-handoff';
 
 const call = (result: unknown, input: Record<string, unknown> = { worker: 'DesktopWorker' }, extra: Partial<ChatMessage> = {}): ChatMessage => ({
 	id: `call-${Math.random()}`, role: 'assistant', type: 'tool_use', content: '', toolStatus: 'complete',
@@ -12,6 +12,23 @@ const note = (status: string, worker = 'DesktopWorker'): ChatMessage => ({
 });
 const said = (content: string): ChatMessage => ({ id: content, role: 'assistant', type: 'text', content });
 const queued = JSON.stringify({ queued: true, worker: 'DesktopWorker', message: 'queued' });
+
+describe('handoffActivitySince', () => {
+	it('counts only hand-off rows after that moment, also when older turns load in front', () => {
+		const shown = [said('newest'), said('working')];
+		const end = transcriptEnd(shown);
+		const older = [call(queued), note('started'), note('failed')];
+		expect(handoffActivitySince([...older, ...shown], end)).toBe(false);
+		expect(handoffActivitySince([...older, ...shown, note('queued')], end)).toBe(true);
+		expect(handoffActivitySince([note('queued')], transcriptEnd([]))).toBe(true);
+	});
+
+	it('goes by position when the last row was replaced', () => {
+		const end = transcriptEnd([said('first'), said('streaming')]);
+		expect(handoffActivitySince([said('first'), said('settled')], end)).toBe(false);
+		expect(handoffActivitySince([said('first'), said('settled'), note('queued')], end)).toBe(true);
+	});
+});
 
 describe('pendingHandoff', () => {
 	it('reads a queued hand-off from the tool result, as text or object', () => {

@@ -53,6 +53,41 @@ describe('bounded transcript range controller', () => {
 		expect(window.setItemCount(2400, { followTail: false })).toEqual({ start: 2180, end: 2300 });
 	});
 
+	it('keeps the same rows mounted when older turns arrive in front of them', () => {
+		const window = createTranscriptWindow({ cap: 30, step: 10 });
+		window.setItemCount(60);
+		window.extendOlder();
+		expect(window.visibleRange).toEqual({ start: 20, end: 50 });
+		expect(window.prepend(1000, 1060)).toEqual({ start: 1020, end: 1050 });
+		expect(window.setItemCount(1060)).toEqual({ start: 1020, end: 1050 });
+		expect(window.extendOlder()).toEqual({ start: 1010, end: 1040 });
+	});
+
+	it('mounts nothing above a follower whose chat opened with fewer rows than fit', () => {
+		const open = () => {
+			const window = createTranscriptWindow({ cap: 30, step: 10, cost: () => 1, budget: 30 });
+			window.setItemCount(12);
+			expect(window.prepend(100, 112)).toEqual({ start: 100, end: 112 });
+			return window;
+		};
+		let window = open();
+		expect(window.setItemCount(113, { followTail: true })).toEqual({ start: 100, end: 113 });
+		expect(window.setItemCount(112)).toEqual({ start: 100, end: 112 }); // a row that folds or is taken back
+		window.pauseWhenHidden(true);
+		expect(window.pauseWhenHidden(false)).toEqual({ start: 100, end: 112 });
+		expect(window.setItemCount(140)).toEqual({ start: 110, end: 140 }); // the budget still ends it
+		// Asking for older rows, or for the latest, fills the view as ever.
+		window = open();
+		expect(window.extendOlder().start).toBeLessThan(100);
+		window = open();
+		expect(window.toTail()).toEqual({ start: 82, end: 112 });
+		// So does a rewind that leaves little of what was there, and another chat.
+		window = open();
+		expect(window.setItemCount(104)).toEqual({ start: 74, end: 104 });
+		window = open();
+		expect(window.setItemCount(112, { newSession: true })).toEqual({ start: 82, end: 112 });
+	});
+
 	it('freezes hidden appends and resumes once without disturbing historical readers', () => {
 		const window = createTranscriptWindow();
 		window.setItemCount(2000);

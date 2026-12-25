@@ -133,6 +133,11 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 	 * budget (see windowAround). Automatic repricing keeps that pair for as long
 	 * as it is still the mounted range; navigating to any other range ends it. */
 	let jumpPair: TranscriptRange | null = null;
+	/** Where `prepend` left the first mounted row, and how many rows followed it.
+	 * A chat that opened on its newest turns mounts fewer rows than the budget
+	 * allows. Following its end must not fill up with rows above the reader:
+	 * they would push down everything on screen. */
+	let front: { start: number; rows: number } | null = null;
 	function commit(start: number, end: number, readingIndex?: number | null): TranscriptRange {
 		selectionLimited = false;
 		const selected = getPinnedRange?.();
@@ -198,14 +203,16 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 		return { start, end };
 	}
 	function move(start: number): TranscriptRange {
-		jumpPair = null;
+		jumpPair = front = null;
 		const next = startingRange(start);
 		return commit(next.start, next.end);
 	}
-	function endingAt(end: number): TranscriptRange {
+	function followEnd(): TranscriptRange {
 		jumpPair = null;
-		const next = endingRange(end);
-		return commit(next.start, next.end);
+		// A rewind can take most of those rows: then the tail needs older ones.
+		if (front && (count - front.start) * 2 < front.rows) front = null;
+		const next = endingRange(count);
+		return commit(Math.max(next.start, front?.start ?? 0), next.end);
 	}
 	function reprice(checkReadingKey = false): TranscriptRange {
 		// The reader asked for this prompt and its reply. Neither fits the usual
@@ -238,7 +245,7 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 		return commit(around.start, around.end, reading);
 	}
 	const shift = () => weighted ? Math.min(step, Math.max(1, Math.floor((range.end - range.start) / 4))) : step;
-	function toTail(): TranscriptRange { followsTail = true; return endingAt(count); }
+	function toTail(): TranscriptRange { followsTail = true; front = null; return followEnd(); }
 	function extendOlder({ preserveReading = false }: { preserveReading?: boolean } = {}): TranscriptRange {
 		followsTail = false;
 		if (!weighted && !preserveReading) return move(range.start - step);
@@ -260,7 +267,7 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 		// reading key. Dropping only newer rows is not paging: the next streaming
 		// reprice re-adds them, and the slice then flips every frame at the top.
 		if (preserveReading && paged.start >= previous.start) range = previous;
-		if (range !== previous) jumpPair = null;
+		if (range !== previous) jumpPair = front = null;
 		return range;
 	}
 	return {
@@ -269,16 +276,26 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 		get selectionLimited() { return selectionLimited; },
 		get followsTail() { return followsTail; },
 		get isStreaming() { return streaming; },
-		setItemCount(next: number, options: { followTail?: boolean; hidden?: boolean } = {}): TranscriptRange {
+		setItemCount(next: number, options: { followTail?: boolean; hidden?: boolean; newSession?: boolean } = {}): TranscriptRange {
 			if (!Number.isInteger(next) || next < 0) throw new RangeError('Item count must be a non-negative integer');
 			// Visibility and the current item vector form one transaction. Resuming
 			// with the PREVIOUS count can charge rows removed by a session switch.
 			const countChanged = count !== next;
 			count = next;
+			if (options.newSession) front = null;
 			hidden = options.hidden ?? hidden;
 			followsTail = options.followTail ?? followsTail;
 			if (hidden && count >= range.end) return range;
-			return followsTail ? endingAt(count) : reprice(countChanged);
+			return followsTail ? followEnd() : reprice(countChanged);
+		},
+		/** `added` items arrived in FRONT of the ones here (a long chat's older
+		 *  turns): keep exactly the same rows mounted, under their new indices. */
+		prepend(added: number, next: number): TranscriptRange {
+			count = next;
+			range = { start: range.start + added, end: range.end + added };
+			if (jumpPair) jumpPair = range;
+			front = { start: range.start, rows: next - range.start };
+			return range;
 		},
 		extendOlder,
 		loadOlder: extendOlder,
@@ -299,6 +316,7 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 		windowAround(index: number): TranscriptRange {
 			if (!Number.isInteger(index) || index < 0 || index >= count) return range;
 			followsTail = false;
+			front = null;
 			if (!weighted) return move(index - Math.floor(cap / 2));
 			let start = index, end = index + 1, used = charge(index);
 			// A jump lands on a prompt, and the reader came for what follows it.
@@ -327,7 +345,7 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 		onStreamingChange(value: boolean): TranscriptRange { streaming = value; return range; },
 		pauseWhenHidden(value: boolean): TranscriptRange {
 			hidden = value;
-			return hidden ? range : followsTail ? endingAt(count) : reprice(true);
+			return hidden ? range : followsTail ? followEnd() : reprice(true);
 		}
 	};
 }

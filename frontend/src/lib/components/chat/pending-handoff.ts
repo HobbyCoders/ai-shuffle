@@ -31,9 +31,24 @@ export interface PendingHandoff {
 	afterQueued?: boolean;
 }
 
-/** True when a hand-off row or HandOffSession call follows index `from`. */
-export function handoffActivitySince(messages: readonly ChatMessage[], from: number): boolean {
-	return messages.slice(from).some((m) => isHandoffRow(m) || isHandoffTool(m));
+/** Where a chat's transcript ended at some moment. */
+export interface TranscriptEnd {
+	count: number;
+	lastId: string | undefined;
+}
+
+export function transcriptEnd(messages: readonly ChatMessage[]): TranscriptEnd {
+	return { count: messages.length, lastId: messages.at(-1)?.id };
+}
+
+/**
+ * True when a hand-off row or HandOffSession call follows `end`. The last row's
+ * id comes first: a long chat's older turns load in FRONT of it, so its index
+ * alone would count old hand-offs as new.
+ */
+export function handoffActivitySince(messages: readonly ChatMessage[], end: TranscriptEnd): boolean {
+	const last = end.lastId === undefined ? -1 : messages.findLastIndex((m) => m.id === end.lastId);
+	return messages.slice(last >= 0 ? last + 1 : end.count).some((m) => isHandoffRow(m) || isHandoffTool(m));
 }
 
 /**

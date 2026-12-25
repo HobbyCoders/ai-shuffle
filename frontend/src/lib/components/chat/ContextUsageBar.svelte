@@ -1175,8 +1175,20 @@
 	// backend says so in `self_networked`; the ids cannot (a standalone install
 	// reports its registry id as its device id, and a member's may equal its
 	// instance id). Until a snapshot says, any device id counts as networked.
+	const lastCharge = $derived(lastPaidApiCharge($activeSession.messages ?? []));
+	// A long chat opens without its older turns, and the charge may be in one of
+	// them: read them when this popover, the only place that shows it, opens.
+	let chargeSoughtIn: string | null = null;
+	$effect(() => {
+		if (!open) chargeSoughtIn = null;
+		else if (!lastCharge && sessionId && chargeSoughtIn !== sessionId && $activeSession.historyPartial
+			&& visibleSections.some((s) => !s.subscription)) {
+			chargeSoughtIn = sessionId;
+			void activeSession.loadFullHistory();
+		}
+	});
 	const toolApiAccount = $derived.by(() => {
-		const charge = lastPaidApiCharge($activeSession.messages ?? []);
+		const charge = lastCharge;
 		if (!charge || charge.account !== FAL_USAGE_ACCOUNT) return charge?.account ?? null;
 		const self = $rateLimit.selfDeviceId;
 		const networked = $rateLimit.selfNetworked ?? Boolean(self);

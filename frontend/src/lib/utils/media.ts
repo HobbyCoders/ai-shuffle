@@ -491,11 +491,13 @@ const MEDIA_TOKEN = /!?\[[^\]]*\]\([^)\s]+\)/g;
 // A raw base64 image blob accidentally dumped into prose — collapse it instead
 // of rendering ~100k chars of literal text.
 const RAW_BASE64 = /"image_base64"\s*:\s*"[A-Za-z0-9+/=]{100,}"/g;
-const PLACEHOLDER = '<div class="media-placeholder my-4 p-4 bg-muted/30 rounded-lg border border-border text-center text-muted-foreground text-sm">';
+export const PLACEHOLDER_OPEN = '<div class="media-placeholder my-4 p-4 bg-muted/30 rounded-lg border border-border text-center text-muted-foreground text-sm">';
+/** What a raw blob in prose is drawn as. */
+export const PLACEHOLDER = `${PLACEHOLDER_OPEN}Image data omitted</div>`;
 
 /** Never dump a raw base64 image blob as literal text. */
 export function collapseRawBase64(text: string): string {
-	return text.includes('image_base64') ? text.replace(RAW_BASE64, `${PLACEHOLDER}Image data omitted</div>`) : text;
+	return text.includes('image_base64') ? text.replace(RAW_BASE64, PLACEHOLDER) : text;
 }
 
 /**

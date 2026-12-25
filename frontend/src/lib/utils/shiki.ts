@@ -132,28 +132,27 @@ export function highlightGeneration(lang?: string | null): number {
 	return _langGeneration.get(lang) ?? 0;
 }
 
-/** Fenced-code info strings in a markdown source: ```lang … */
-const FENCE_RE = /^[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*([^\s`~]+)/gm;
+/** How the chat renderer opens every code block it draws, with its language. */
+const RENDERED_LANG_RE = /<div class="codeblock" data-language="([^"]+)"/g;
 
 /**
- * Readiness generation for one markdown source: the sum of the per-language
- * generations of the fences it contains, and 0 for text with no highlightable
- * code. Folding this into a content-keyed memo invalidates a message exactly
- * once, when a grammar *it uses* becomes available — and never for a message
- * with no code blocks.
+ * Readiness generation for one piece of rendered chat markup: the sum of the
+ * per-language generations of the code blocks in it, and 0 without
+ * highlightable code. When it differs from the generation the markup was
+ * rendered at, a grammar *it uses* has become available since.
+ *
+ * Read from the markup, not from the markdown: the renderer has then already
+ * decided what is a fence (in a list, a quote, with a file name for a tag).
  */
-export function highlightGenerationForSource(markdown: string): number {
-	if (!markdown.includes('```') && !markdown.includes('~~~')) return 0;
-	let total = 0;
-	FENCE_RE.lastIndex = 0;
-	let m: RegExpExecArray | null;
-	const seen = new Set<string>();
-	while ((m = FENCE_RE.exec(markdown)) !== null) {
-		const lang = resolveShikiLang(m[1].split(':')[0]);
-		if (!lang || seen.has(lang)) continue;
-		seen.add(lang);
-		total += _langGeneration.get(lang) ?? 0;
+export function highlightGenerationFor(html: string): number {
+	if (!html.includes('data-language=')) return 0;
+	const langs = new Set<string>();
+	for (const [, tag] of html.matchAll(RENDERED_LANG_RE)) {
+		const lang = resolveShikiLang(tag);
+		if (lang) langs.add(lang);
 	}
+	let total = 0;
+	for (const lang of langs) total += _langGeneration.get(lang) ?? 0;
 	return total;
 }
 

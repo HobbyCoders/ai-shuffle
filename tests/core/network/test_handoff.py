@@ -1372,8 +1372,13 @@ async def test_dirty_default_branch_releases_holds_without_moving_owner(pair, mo
 
 
 @pytest.mark.asyncio
-async def test_push_failure_releases_reservation_without_moving_owner(pair, monkeypatch):
+@pytest.mark.parametrize("joint_release_fails", [False, True])
+async def test_push_failure_releases_reservation_without_moving_owner(pair, monkeypatch, joint_release_fails):
     a, b, source, target = pair
+    if joint_release_fails:
+        def lost(_runs):
+            raise ConnectionError("server closed the connection")
+        monkeypatch.setattr(handoff.runs, "release_runs", lost)
     import subprocess
     original_run = checkout_transfer._run
     def fail_push(cwd, *args, **kwargs):
