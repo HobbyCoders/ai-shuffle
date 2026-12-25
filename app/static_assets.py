@@ -69,6 +69,8 @@ class HashedAssetFiles(StaticFiles):
     async def get_response(self, path, scope):
         if not is_hashed_asset(path):
             return await super().get_response(path, scope)
+        if path.lower().endswith(".gz"):
+            raise HTTPException(status_code=404)  # a copy only goes out in place of its original
         response = await self._compressed(path, scope) or await super().get_response(path, scope)
         if response.status_code in (200, 304):
             response.headers.add_vary_header("Accept-Encoding")

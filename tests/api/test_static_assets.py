@@ -151,6 +151,8 @@ def test_files_without_a_copy_and_unhashed_files_stay_plain(compressed):
         response = compressed.get(url, headers={"Accept-Encoding": "gzip"})
         assert response.status_code == 200
         assert "content-encoding" not in response.headers
+    for encoding in ("gzip", "identity"):
+        assert compressed.get("/_app/immutable/chunks/big.js.gz", headers={"Accept-Encoding": encoding}).status_code == 404
     assert compressed.get("/_app/immutable/chunks/missing.js", headers={"Accept-Encoding": "gzip"}).status_code == 404
 
 
