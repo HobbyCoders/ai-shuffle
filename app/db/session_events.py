@@ -301,15 +301,29 @@ def append_events_with_lock_retry(
     loss, statement timeout and every other uncertain outcome propagate without
     replay, even for events with stable IDs.
     """
+    return with_lock_retry(session_id, len(events), lambda: append_events(
+        session_id, events, run_id=run_id, fence_token=fence_token))
+
+
+def with_lock_retry(session_id: str, count: int, write: Callable[[], Any]) -> Any:
+    """Run ``write``, one whole transaction, again after a confirmed lock timeout."""
     for delay in (*LOCK_RETRY_DELAYS_SECONDS, None):
         try:
-            return append_events(session_id, events, run_id=run_id, fence_token=fence_token)
+            return write()
         except psycopg2.errors.LockNotAvailable:
             if delay is None:
                 raise
             logger.warning("lock timeout writing %d event(s) for %s; rolled back, retrying in %.2fs",
-                           len(events), session_id, delay)
+                           count, session_id, delay)
             time.sleep(delay)
+
+
+def append_events_in(conn: Any, session_id: str, events: List[Dict[str, Any]]) -> None:
+    """Append in the caller's transaction, and tell the network once it commits."""
+    from app.db.base import after_commit
+
+    append_events(session_id, events, _conn=conn)
+    after_commit(conn, lambda: notify_session_write(session_id, "session_events"))
 
 
 def append_events(

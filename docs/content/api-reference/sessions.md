@@ -753,9 +753,8 @@ curl -X POST http://localhost:8000/api/v1/commands/rewind/execute/sess_abc123 \
 | `restore_files` | boolean | `false` | Not supported: reported in `error` while the conversation still rewinds |
 | `target_event_id` | string | | Names a user message that has no `uuid` yet by the `id` of its `message.user` event. Send `target_content` with it |
 | `target_content` | string | | The text of that message. The rewind is refused, and nothing changes, when the saved message has another text |
-| `target_occurrence` | integer | | Older form without an id: send `0`. Refused unless exactly one message has that text |
 
-Returns `success`, `message`, `chat_rewound`, `files_rewound`, `messages_removed`, `error`, `partial_success` and `warning`. When the target cannot be found, the rewind is refused with `success: false` and `error`.
+Returns `success`, `message`, `chat_rewound`, `files_rewound`, `messages_removed`, `error`, `partial_success` and `warning`. A rewind needs `target_uuid` or `target_event_id`: a request with only a text or a count is refused. It is also refused when the agent's history has no certain match for the message, and for Antigravity chats, whose agent keeps its own copy of the conversation. A refused rewind returns `success: false` and `error`, and changes nothing.
 
 ## Swarms
 

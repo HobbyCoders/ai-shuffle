@@ -128,12 +128,13 @@ def _seed(sequence, *, recorded=True):
     seed_session(SID)
     events, cps = [], []
     for i, (_, shown, agent) in enumerate(sequence):
-        payload = {"content": shown}
+        at = 1000.0 + i if recorded else None  # chats that old have no receipts either
+        payload = {"content": shown, **({"owner_message_at": at} if at else {})}
         if agent and recorded:
             payload["agent_content"] = agent
         events += [{"type": "message.user", "turn_id": f"t{i}", "payload": payload},
                    {"type": "message.assistant", "turn_id": f"t{i}", "payload": {"content": f"a{i}", "kind": "text"}}]
-        cps += [_cp(f"cp{i}", agent or shown, index=2 * i), _cp(f"cp{i}-a", f"a{i}", role="assistant", index=2 * i + 1)]
+        cps += [_cp(f"cp{i}", agent or shown, index=2 * i, at=at), _cp(f"cp{i}-a", f"a{i}", role="assistant", index=2 * i + 1)]
     session_events.append_events(SID, events)
     return cps, _prompt_rows()
 
