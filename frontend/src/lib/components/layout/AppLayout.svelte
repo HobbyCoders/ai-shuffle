@@ -3,8 +3,9 @@
 	 * AppLayout - the desktop app shell (Studio Noir)
 	 *
 	 * The worker-served web UI renders this shell in every browser, at any
-	 * window width: a 320px sidebar on the black `--sidebar` plane holds the
-	 * session navigator and the page rail; the main panel carries its own top
+	 * window width: one base plane (`--sidebar`) carries the page rail and the
+	 * chat list, and the main panel is a card lying on it (from 768px; below
+	 * that the page is full-bleed). The main panel carries its own top
 	 * bar (StudioTopBar, rendered by MainPanel so it can host the existing git
 	 * actions). The sidebar collapses from that top bar and its collapsed state
 	 * persists via the layout store. In a narrow window (≤1080px) the same
@@ -15,7 +16,7 @@
 	 * build: it is the mobile app's own layout in `mobile/src/shell`, which
 	 * wraps the same MainPanel. See docs/mobile-desktop-ui-split.md.
 	 */
-	import { onMount, onDestroy, tick } from 'svelte';
+	import { onMount, onDestroy, tick, untrack } from 'svelte';
 	import { activeView, layout, sidebarCollapsed, viewOwnsPanel, viewPanelTitles } from '$lib/stores/layout.svelte';
 	import type { ViewType } from '$lib/stores/layout.svelte';
 	import { PanelLeft } from 'lucide-svelte';
@@ -24,6 +25,8 @@
 	import { showResult } from '$lib/stores/session/unread-results';
 	import MainPanel from './MainPanel.svelte';
 	import Sidebar from './Sidebar.svelte';
+	import { cardSpot, slideCard, type CardSpot } from './shell-motion';
+	import { play, settled } from '$lib/motion/move';
 	import { broadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import CredentialStorageBanner from '../CredentialStorageBanner.svelte';
 	import ClaudeReloginBanner from '../ClaudeReloginBanner.svelte';
@@ -137,6 +140,37 @@
 		if (broadcastDialog.open && broadcastDialog.hosts === 0) layout.setSidebarCollapsed(false);
 	});
 
+	// --- opening and closing the list ------------------------------------------
+	// Docked: the card's edge slides over the list. Narrow window: the list
+	// slides out from behind the rail. The list stays painted while it leaves;
+	// nothing waits for that.
+	let listLeaving = $state(false);
+	let listWas: { collapsed: boolean; narrow: boolean; rail: boolean } | null = null;
+	let cardBefore: CardSpot | null = null;
+	let listMove = 0;
+	$effect.pre(() => {
+		const now = { collapsed: $sidebarCollapsed, narrow, rail };
+		untrack(() => {
+			const was = listWas;
+			listWas = now;
+			cardBefore = null;
+			if (!was || !was.rail || !now.rail || was.narrow !== now.narrow || was.collapsed === now.collapsed) return;
+			cardBefore = cardSpot(bodyEl);
+			listLeaving = now.collapsed;
+			void tick().then(() => moveList(now.narrow, now.collapsed));
+		});
+	});
+	async function moveList(floats: boolean, leaving: boolean) {
+		const move = ++listMove;
+		if (!bodyEl) return;
+		if (floats) {
+			const plane = bodyEl.querySelector('.sidebar-slot .panel-plane');
+			const away = { transform: 'translateX(-100%)' }, home = { transform: 'none' };
+			await settled(play(plane, leaving ? [home, away] : [away, home]));
+		} else await slideCard(bodyEl, cardBefore);
+		if (move === listMove) listLeaving = false;
+	}
+
 	function closeFloatingSidebar() {
 		if (sidebarFloating) layout.setSidebarCollapsed(true);
 	}
@@ -192,6 +226,7 @@
 				class="sidebar-slot"
 				class:floating={sidebarFloating && !rail}
 				class:rail-only={rail && $sidebarCollapsed}
+				class:leaving={listLeaving}
 				class:panel-overlay={rail && narrow}
 				style:--panel-width={`${sidebarWidth - 56}px`}
 				style:width={`${rail && ($sidebarCollapsed || narrow) ? 56 : sidebarWidth}px`}
@@ -249,6 +284,32 @@
 		overflow: hidden;
 	}
 
+	/* From 768px: one base plane fills the window and the main panel is a card
+	   on it. Banners lie on the base above and below the card. */
+	.app-shell.with-rail {
+		--card-gap: 8px;
+		--card-radius: min(14px, calc(var(--radius) * 1.7));
+		--card-edge: 0 0 0 1px color-mix(in oklab, var(--foreground) 11%, transparent), 0 1px 3px color-mix(in oklch, black 5%, transparent);
+		background: var(--sidebar);
+	}
+	.with-rail > .app-body > :global(.main-panel) {
+		height: auto;
+		margin: var(--card-gap) var(--card-gap) var(--card-gap) 0;
+		border-radius: var(--card-radius);
+		box-shadow: var(--card-edge);
+	}
+	.with-rail .sidebar-slot { --rail-seam: transparent; border-right: 0; }
+	/* The desktop app's title strip stays on the base, level with the window
+	   buttons; the card starts under it. */
+	:global(html.desktop) .with-rail > .app-body > :global(.main-panel) { margin-top: 0; border-radius: 0; background: transparent; box-shadow: none; overflow: visible; }
+	:global(html.desktop) .with-rail > .app-body > :global(.main-panel > .main-content) { border-radius: var(--card-radius); background: var(--background); box-shadow: var(--card-edge); }
+	:global(html.desktop) .with-rail > .app-body > :global(.main-panel:not(:has(> .topbar)))::before { content: ''; flex: none; height: var(--titlebar-height); -webkit-app-region: drag; }
+
+	/* While the edge slides, the skin is the card's surface and the card is
+	   clipped to it (shell-motion.ts). The rail (10) stays above both. */
+	.app-body > :global(.card-skin) { position: absolute; z-index: 1; background: var(--background); box-shadow: var(--card-edge); pointer-events: none; }
+	.app-body:global(.card-sliding) > :global(.main-panel) { position: relative; z-index: 2; overflow: visible; box-shadow: none; }
+
 	/* Off screen until it takes keyboard focus; the global focus ring marks it. */
 	.skip-link {
 		position: fixed;
@@ -301,9 +362,11 @@
 	/* The rail owns More even while the list is collapsed. Hide only columns,
 	   not the plane containing its overlays. */
 	.sidebar-slot.rail-only :global(.panel-plane) { position: absolute; left: 56px; top: 0; width: var(--panel-width); height: 100%; pointer-events: none; }
-	.sidebar-slot.rail-only :global(.panel-plane > .col) { display: none; }
+	.sidebar-slot.rail-only:not(.leaving) :global(.panel-plane > .col) { display: none; }
 	.sidebar-slot.panel-overlay { z-index: 42; }
-	.sidebar-slot.panel-overlay:not(.rail-only) :global(.panel-plane) { position: absolute; left: 56px; top: 0; width: var(--panel-width); height: 100%; background: var(--sidebar); border-right: 1px solid var(--sidebar-border); }
+	/* Rail and list together are one solid panel over the page: one surface,
+	   one edge, one shadow. */
+	.sidebar-slot.panel-overlay:is(:not(.rail-only), .leaving) :global(.panel-plane) { position: absolute; left: 56px; top: 0; width: var(--panel-width); height: 100%; background: var(--sidebar); border-radius: 0 var(--card-radius) var(--card-radius) 0; box-shadow: 1px 0 0 color-mix(in oklab, var(--foreground) 11%, transparent), 12px 0 32px -8px color-mix(in oklch, black 28%, transparent); }
 	.with-rail .sidebar-scrim { left: 56px; }
 	/* Icon where the bare toggle sat (x 71.5), then the list's name. */
 	.reopen-panel { position: absolute; top: 10px; left: 66px; z-index: 40; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px 0 5.5px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--muted-foreground); font: inherit; font-size: var(--fs-small); font-weight: 500; white-space: nowrap; cursor: pointer; }
@@ -316,16 +379,19 @@
 		inset: 0;
 		z-index: 41;
 		background: var(--modal-overlay);
+		animation: scrim-in 180ms ease-out;
 	}
+	@keyframes scrim-in { from { opacity: 0; } }
+	@media (prefers-reduced-motion: reduce) { .sidebar-scrim { animation: none; } }
 
-	/* Drag handle on the sidebar's right edge. Slightly overhangs the border so
-	   the hit target is comfortable without stealing clicks from the cards. */
+	/* Drag handle on the card's left edge, in the gap beside the list. */
 	.resize-handle {
 		position: absolute;
-		top: 0;
-		right: -3px;
+		top: 16px;
+		bottom: 16px;
+		right: -1px;
 		width: 6px;
-		height: 100%;
+		border-radius: 3px;
 		cursor: col-resize;
 		z-index: 20;
 		touch-action: none;
