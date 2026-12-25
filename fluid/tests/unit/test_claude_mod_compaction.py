@@ -289,7 +289,7 @@ def assert_mod_accepts(output, originals):
             assert (row['role'] == previous['role'] == 'assistant' and row['toolUses']
                     or row['role'] == 'user' and row.get('toolResults'))
         else:
-            assert previous is None or previous['role'] != row['role']
+            assert previous is None or not previous['role'] == row['role'] == 'user'
         if 'handle' in row:
             assert by_handle[row['handle']] == json.dumps(row)
         for result in row.get('toolResults', []):

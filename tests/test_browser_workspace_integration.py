@@ -147,6 +147,7 @@ async def _command(ws, state, op, args=None, ok=True):
     os.environ.get("RUN_BROWSER_WORKSPACE_INTEGRATION") != "1",
     reason="explicit real browser integration run",
 )
+@pytest.mark.timeout(240)  # a real browser: about 100 seconds on CI
 @pytest.mark.asyncio
 @pytest.mark.parametrize("chrome_mode", ["external", "panel-demand", "direct-page-demand"])
 async def test_real_mcp_and_two_viewers_share_tabs_control_and_viewport(

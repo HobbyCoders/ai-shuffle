@@ -331,7 +331,7 @@ class TestWorkerReportIsTheClosingStatement:
 
     def _log(self, monkeypatch, events):
         monkeypatch.setattr(
-            provider_agent, "_load_session_events", lambda sid: events
+            provider_agent, "_load_session_events", lambda sid, *_, **__: events
         )
 
     def test_between_tool_narration_is_not_the_report(self, monkeypatch):

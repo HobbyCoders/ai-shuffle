@@ -41,11 +41,12 @@ Guardrails:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,9 @@ _MIN_REPEATS = 3
 # cannot itself blow the cap.
 _LOG_TAIL_BYTES = 2_000
 
-# How often the completion watcher looks at the process (and at its deadline).
+# The completion watcher wakes when the process ends. This is how often it looks
+# anyway: for its deadline, and for an exit asyncio does not announce yet because
+# a surviving child still holds stdout (see :func:`_exit_signal`).
 _WATCH_POLL_SECONDS = 0.5
 
 # ``wait_seconds`` — the inline settle window. Without it a short command (a
@@ -105,9 +108,7 @@ _WATCH_POLL_SECONDS = 0.5
 # past two minutes the park is genuinely the cheaper shape.
 MAX_WAIT_SECONDS = 120
 
-# How often the inline wait looks at the process. Much tighter than the
-# completion watcher's poll — the whole point is to return the moment the
-# command exits.
+# The same for the inline wait. Tighter, because a turn is waiting on it.
 _INLINE_POLL_SECONDS = 0.1
 
 # After the process is gone, how long the inline wait gives the output reader
@@ -754,15 +755,44 @@ def settle_inline_monitor_task(
     return record_settled_status(session_id, task.task_id, status, output, serves=False)
 
 
-async def wait_for_inline_settle(task: Any, wait_seconds: int) -> bool:
-    """Block up to ``wait_seconds`` for ``task`` to exit. True if it did."""
+@contextlib.asynccontextmanager
+async def _exit_signal(task: Any) -> AsyncIterator[Callable[[float], Awaitable[None]]]:
+    """Yields ``exited_within(seconds)``: returns when ``task``'s process ends,
+    at the latest after ``seconds``.
+
+    Only an earlier look at ``task.is_running()``, never the verdict itself:
+    asyncio holds back ``Process.wait()`` while a surviving child keeps stdout
+    open, and the caller's own check on each return is what notices that exit.
+    """
     import asyncio
 
+    wait = getattr(getattr(task, "process", None), "wait", None)
+    ended = asyncio.ensure_future(wait()) if wait is not None else None
+
+    async def exited_within(seconds: float) -> None:
+        if ended is None or ended.done():
+            await asyncio.sleep(seconds)
+        else:
+            await asyncio.wait({ended}, timeout=seconds)
+
+    try:
+        yield exited_within
+    finally:
+        if ended is not None:
+            ended.cancel()
+            await asyncio.wait({ended})
+            if not ended.cancelled():
+                ended.exception()
+
+
+async def wait_for_inline_settle(task: Any, wait_seconds: int) -> bool:
+    """Block up to ``wait_seconds`` for ``task`` to exit. True if it did."""
     deadline = time.monotonic() + wait_seconds
-    while task.is_running():
-        if time.monotonic() >= deadline:
-            return False
-        await asyncio.sleep(_INLINE_POLL_SECONDS)
+    async with _exit_signal(task) as exited_within:
+        while task.is_running():
+            if time.monotonic() >= deadline:
+                return False
+            await exited_within(_INLINE_POLL_SECONDS)
     await drain_monitor_output(task)
     return True
 
@@ -1099,30 +1129,31 @@ def make_fluid_monitor_spawner(
                 # from its session: past this it is an orphan, not a service.
                 idle_budget = serving_idle_budget_seconds() if serves else 0
                 next_idle_check = started + (idle_budget or 0)
-                while task.is_running():
-                    now = time.monotonic()
-                    if deadline is not None and now >= deadline:
-                        # "Parked forever" becomes "woken with a timeout": stop
-                        # the process, then fall through to the normal settle,
-                        # which reads the attribution back off the registry.
-                        await _enforce_deadline(task, caller_session_id, budget)
-                        break
-                    if idle_budget and now >= next_idle_check:
-                        next_idle_check = now + _SERVING_IDLE_POLL_SECONDS
-                        idle = await asyncio.to_thread(
-                            session_idle_seconds, caller_session_id
-                        )
-                        if not task.is_running():
-                            # The process went away while the idle read
-                            # was off-thread: settle it now, not after the
-                            # next poll.
+                async with _exit_signal(task) as exited_within:
+                    while task.is_running():
+                        now = time.monotonic()
+                        if deadline is not None and now >= deadline:
+                            # "Parked forever" becomes "woken with a timeout": stop
+                            # the process, then fall through to the normal settle,
+                            # which reads the attribution back off the registry.
+                            await _enforce_deadline(task, caller_session_id, budget)
                             break
-                        if idle is not None and idle >= idle_budget:
-                            await _enforce_serving_idle_bound(
-                                task, caller_session_id, idle, idle_budget
+                        if idle_budget and now >= next_idle_check:
+                            next_idle_check = now + _SERVING_IDLE_POLL_SECONDS
+                            idle = await asyncio.to_thread(
+                                session_idle_seconds, caller_session_id
                             )
-                            break
-                    await asyncio.sleep(_WATCH_POLL_SECONDS)
+                            if not task.is_running():
+                                # The process went away while the idle read
+                                # was off-thread: settle it now, not after the
+                                # next poll.
+                                break
+                            if idle is not None and idle >= idle_budget:
+                                await _enforce_serving_idle_bound(
+                                    task, caller_session_id, idle, idle_budget
+                                )
+                                break
+                        await exited_within(_WATCH_POLL_SECONDS)
                 await drain_monitor_output(task)
                 exit_code = task.exit_code
                 status, summary = settle_monitor_task(

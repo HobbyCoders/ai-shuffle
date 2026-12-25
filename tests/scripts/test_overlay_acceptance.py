@@ -95,6 +95,7 @@ def postgres_16() -> bool:
 @pytest.mark.skipif(os.environ.get("OVERLAY_ACCEPTANCE") != "1" or sys.platform != "linux"
                     or not postgres_16() or os.geteuid() == 0,
                     reason="opt-in (OVERLAY_ACCEPTANCE=1): PostgreSQL 16, non-root Linux user")
+@pytest.mark.timeout(0)  # the harness limits each of its steps itself
 def test_harness_passes_every_path_with_this_interpreter_as_the_overlay(tmp_path: Path) -> None:
     # The interpreter binary alone, as the updater tests use it: it finds this
     # host's standard library, which is enough to exercise every path.

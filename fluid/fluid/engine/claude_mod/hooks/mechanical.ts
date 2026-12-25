@@ -100,15 +100,16 @@ export function compactedRows(body: unknown, originals: readonly Row[]): Row[] {
     if (!row || (row.role !== 'user' && row.role !== 'assistant') ||
         typeof row.text !== 'string' || !Array.isArray(row.toolUses) ||
         (row.toolResults !== undefined && !Array.isArray(row.toolResults))) throw new Error('validation')
-    // Roles alternate. An open tool group (a parallel group kept as the
-    // engine's own rows) may continue its calls over consecutive assistant
-    // rows, then its results over consecutive user rows; nothing else comes
-    // between a call and its result.
+    // No two user rows in a row; assistant rows may follow each other, as the
+    // engine lists the text and the calls of one message. An open tool group (a
+    // parallel group kept as the engine's own rows) may continue its calls over
+    // consecutive assistant rows, then its results over consecutive user rows;
+    // nothing else comes between a call and its result.
     if (pending.size) {
       const moreCalls = row.role === 'assistant' && previous === 'assistant' && row.toolUses.length > 0
       const moreResults = row.role === 'user' && (row.toolResults?.length ?? 0) > 0
       if (!moreCalls && !moreResults) throw new Error('validation')
-    } else if (row.role === previous) {
+    } else if (row.role === 'user' && previous === 'user') {
       throw new Error('validation')
     }
     previous = row.role

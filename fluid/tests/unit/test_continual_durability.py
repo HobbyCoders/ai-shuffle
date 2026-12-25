@@ -61,6 +61,7 @@ def test_meta_document_gets_the_same_quarantine(tmp_path, caplog) -> None:
     assert list(tmp_path.glob("meta.json.corrupt-*"))
 
 
+@pytest.mark.real_sqlite_flush
 def test_interrupted_save_leaves_the_previous_facts_intact(tmp_path, monkeypatch) -> None:
     import sqlite3
 
