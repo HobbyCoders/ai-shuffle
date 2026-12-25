@@ -544,9 +544,17 @@ def _note_row(
 
     ``opening`` is the row the running request (node ``request``) opened with, a
     skill body say. Its line comes first, here and in every later note while that
-    request runs, so newer rows never use up the room for its ref.
+    request runs, so newer rows never use up the room for its ref. A request has
+    one: once a note names it, the first row left now is a later addition.
     """
     mark = f" (what the running request {request} opened with)"
+
+    def marked(line: str) -> bool:
+        return line.partition(": ")[0].endswith(mark)
+
+    earlier = [line for note in reversed(notes) for line in note.split("\n")[1:] if line.startswith("- ")]
+    if any(map(marked, earlier)):
+        opening = None
     count = len(dropped)
     refs: list[str | None] = [None] * len(dropped)
     if archive is not None:
@@ -562,10 +570,10 @@ def _note_row(
     for note in reversed(notes):
         match = _NOTE_COUNT.match(note)
         count += int(match.group(1)) if match else 0
-        lines.extend(line for line in note.split("\n")[1:] if line.startswith("- "))
+    lines += earlier
     if not count:
         return None
-    lines.sort(key=lambda line: mark not in line)
+    lines.sort(key=lambda line: not marked(line))
     kept: list[str] = []
     used = 0
     for line in lines:

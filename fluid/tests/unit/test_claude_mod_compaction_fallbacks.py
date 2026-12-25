@@ -338,6 +338,11 @@ def test_recall_shows_a_message_only_the_record_holds():
     assert 'NOTICE-BODY' not in text and steer_body_offset(beside, STEER) is None
     inline = node('out' + format_steer(STEER) + format_peer_message('lead', 'Use staging.') + ' more', [SteerDelivery(text=STEER), peer])
     assert _render_node(inline) == _render_node(inline, deliveries=False)
+    # A tool quoted a message that ends in the words of the real one.
+    for quoted in ('Do not deploy.', 'Do not\ndeploy.'):
+        real = SteerDelivery(text='deploy.')
+        text, _ = expand_ref([node('log:' + format_steer(quoted) + '\nmore output', [real])], 'node_a1')
+        assert text.count(real.render().strip()) == 1
 
 
 def test_who_wrote_a_turn_decides_which_skill_stays_never_its_text():
@@ -467,6 +472,24 @@ def test_the_ref_of_a_skill_that_had_to_leave_is_never_crowded_out():
         [line] = [line for line in shown_in(chat).splitlines() if 'SKILL-BODY' in line]
         assert f'the running request {request} opened with' in line
         assert archived[line.split('HistoryExpand("')[1].split('"')[0]] == body
+
+
+def test_only_the_first_row_of_a_request_is_named_as_its_opening():
+    """Each pass that archived the first row left named it too, ahead of the
+    skill's own line, which then no longer fitted."""
+    chat, archived = Chat(), {}
+    request = says(chat, 'user', '/deploy run it')
+    rows = ['SKILL-BODY ' + 'S' * 130_000, *(f'LATER-{k} ' + 'L' * 130_000 for k in range(4))]
+    for cycle, text in enumerate(rows):
+        chat.cli.append({'role': 'user', 'toolUses': [], 'handle': f'row-{cycle}', 'text': text})
+        works(chat, f'a{cycle}', 6)
+        archive: list[dict] = []
+        chat.compact('auto', host_turns=frozenset(), archive=archive)
+        assert text in [entry['text'] for entry in archive]  # this pass had to archive it
+        archived.update({entry['node_id']: entry['text'] for entry in archive})
+        excerpts = [line for line in shown_in(chat).splitlines() if line.startswith('- ')]
+        assert [f'the running request {request} opened with' in line for line in excerpts] == [True] + [False] * cycle
+        assert archived[excerpts[0].split('HistoryExpand("')[1].split('"')[0]] == rows[0]
 
 
 @pytest.mark.parametrize('host_opened', [True, False])

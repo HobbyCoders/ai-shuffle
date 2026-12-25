@@ -200,13 +200,14 @@ def _user_text_for_recall(text: str, node_id: str) -> str:
 
 def _deliveries_not_inline(node: SessionNode) -> list[str]:
     """The messages delivered on a node's results that their text does not hold:
-    Claude Code shows them beside a result, so only the record has them. The
-    opening line is not compared, since its wording has changed."""
+    Claude Code shows them beside a result, so only the record has them. The whole
+    delivery is compared, markers included: a tool can quote one that ends in the
+    same words. One stored with an older marker is repeated, never left out."""
     return [
-        f"{node.message.role} ({node.node_id}) delivered with [{block.tool_use_id}]: {words}"
+        f"{node.message.role} ({node.node_id}) delivered with [{block.tool_use_id}]: {words.strip()}"
         for block in node.message.content if isinstance(block, ToolResultBlock)
-        for words in (s.render().strip() for s in block.delivered_steers if s.origin != "system")
-        if words.partition("\n")[2] not in "".join(b.text for b in block.content if isinstance(b, Text))
+        for words in (s.render() for s in block.delivered_steers if s.origin != "system")
+        if words not in "".join(b.text for b in block.content if isinstance(b, Text))
     ]
 
 
