@@ -263,8 +263,12 @@ export function streamingSplit(text: string, media = false): number {
  * parsed and sanitised apart, join into the full render. A piece rendered
  * earlier still stands while its start and end are both in the current list;
  * when one is gone, later text has changed the blocks there.
+ *
+ * `hiding`: the gallery hides some of the reply's media, which then renders as
+ * nothing. A piece could start with the raw HTML that follows it, so a reply
+ * where raw HTML ends the splitting is not cut at all.
  */
-export function streamingStarts(text: string, media = false): number[] {
+export function streamingStarts(text: string, media = false, hiding = false): number[] {
 	const tokens = chatMarked.lexer(text);
 	if (Object.keys(tokens.links).length > 0) return [];
 	const state: SplitState = { open: [], inRawBlock: false };
@@ -276,7 +280,7 @@ export function streamingStarts(text: string, media = false): number[] {
 		if (token.type !== 'space' && state.open.length === 0 && !state.inRawBlock) starts.push(offset);
 		if (!followTags(token, state, media)) {
 			if (starts.at(-1) === offset) starts.pop();
-			return starts;
+			return hiding ? [] : starts;
 		}
 		offset += token.raw.length;
 	}

@@ -28,9 +28,9 @@ function markup(view: View): string {
 	return copy.innerHTML.replace(/<!--.*?-->/g, '');
 }
 
-function opened(content: string): string {
+function opened(content: string, gallerySources?: ReadonlySet<string>): string {
 	finishedMessageCache.clear();
-	const view = show({ content, streaming: false });
+	const view = show({ content, streaming: false, gallerySources });
 	const html = markup(view);
 	view.unmount();
 	return html;
@@ -209,6 +209,35 @@ describe('a streamed reply', () => {
 		view.unmount();
 		expect(markup(show({ content, streaming: false }))).toBe(html);
 	}, 30_000);
+
+	// A hidden picture renders as nothing, so what follows it can end up first in
+	// its piece, and the sanitiser drops a <title> that comes first (#1627).
+	it.each([
+		['a title', '<title style="display:block">Visible caption</title>\n\nEnd.'],
+		['a template', '<template>x</template>\n\nEnd.'],
+		['a comment and a title', '<!-- c -->\n\n<title>Caption</title>\n\nEnd.'],
+		...documents
+	])('ends as the reply opened later when the gallery takes the pictures before %s', async (_name, rest) => {
+		const pictures = ['/api/generated-images/a1.png', '/api/generated-images/b1.png'];
+		const gallerySources = new Set(pictures);
+		const content = `# Heading\n\n${pictures.map((src) => `![p](${src})\n\n`).join('')}${rest}`;
+		const expected = opened(content, gallerySources);
+		for (const size of [9, 1000]) {
+			finishedMessageCache.clear();
+			// The gallery comes with the end of the reply, or some time after it.
+			for (const late of [false, true]) {
+				const view = show({ content: content.slice(0, size), streaming: true });
+				for (let n = size; n < content.length; n += size) await view.rerender({ content: content.slice(0, n + size), streaming: true });
+				if (late) await view.rerender({ content, streaming: false });
+				await view.rerender({ content, streaming: false, gallerySources });
+				expect(markup(view), `chunks of ${size}, late: ${late}`).toBe(expected);
+				view.unmount();
+			}
+			const again = show({ content, streaming: false, gallerySources });
+			expect(markup(again), 'opened again').toBe(expected);
+			again.unmount();
+		}
+	}, 60_000);
 
 	it.each([9, 60, 1000])('replaces only the block whose picture the gallery takes when the reply ends (chunks of %s)', async (size) => {
 		const image = '/api/generated-images/a.png';

@@ -465,12 +465,15 @@
 		// As the renderer will see it: a raw base64 blob can reach across blocks.
 		const text = collapseRawBase64(source);
 		const { content, wasStreaming, result } = _cache;
+		const hiding = hide.length > 0;
+		// Media the gallery takes later can leave pieces that no longer stand alone.
+		const whole = hiding && result.blocks.length > 1 && !streamingStarts(text, true, hiding).length;
 		let next: RenderedReply;
-		if (text === content && isStreaming === wasStreaming) {
+		if (text === content && isStreaming === wasStreaming && !whole) {
 			const blocks = refreshed(text, result.blocks, hide, isStreaming);
 			next = blocks === result.blocks ? result : { blocks, tail: result.tail };
 		} else if (isStreaming || wasStreaming) {
-			const starts = streamingStarts(text, true);
+			const starts = streamingStarts(text, true, hiding);
 			const kept = refreshed(text, standing(text, starts), hide, isStreaming);
 			const end = isStreaming ? starts.at(-1) ?? 0 : text.length;
 			const blocks = [...kept];

@@ -132,8 +132,8 @@ export function highlightGeneration(lang?: string | null): number {
 	return _langGeneration.get(lang) ?? 0;
 }
 
-/** The language the chat renderer writes on every code block it draws. */
-const RENDERED_LANG_RE = /data-language="([^"]+)"/g;
+/** How the chat renderer opens every code block it draws, with its language. */
+const RENDERED_LANG_RE = /<div class="codeblock" data-language="([^"]+)"/g;
 
 /**
  * Readiness generation for one piece of rendered chat markup: the sum of the
