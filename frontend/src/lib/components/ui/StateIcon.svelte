@@ -31,11 +31,13 @@
 		/** Take the text colour instead of the state's own. */
 		plain?: boolean;
 		draw?: boolean;
+		/** A record, not live work: `active` rests half full instead of turning. */
+		still?: boolean;
 		class?: string;
 		'data-testid'?: string;
 	}
 
-	let { state: current, size = 16, label, plain = false, draw = false, class: className = '', 'data-testid': testid }: Props = $props();
+	let { state: current, size = 16, label, plain = false, draw = false, still = false, class: className = '', 'data-testid': testid }: Props = $props();
 
 	let last = untrack(() => current);
 	let leaving = $state<WorkState | null>(null);
@@ -76,7 +78,7 @@
 	{/if}
 {/snippet}
 
-<span class="state-icon {className}" class:plain data-work-state={current} data-testid={testid}
+<span class="state-icon {className}" class:plain class:still data-work-state={current} data-testid={testid}
 	role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : 'true'}
 	style:width="{size}px" style:height="{size}px">
 	{#if leaving}
@@ -110,6 +112,7 @@
 	.plain .glyph { color: inherit; }
 
 	.active { animation: turn 1.8s linear infinite; }
+	.still .active { animation: none; }
 	@keyframes turn { to { transform: rotate(360deg); } }
 	/* Waiting for the person: it calls, gently, by size so it never fades out. */
 	.attention { animation: call 2.4s ease-in-out infinite; }
