@@ -118,10 +118,11 @@ async def test_escape_follows_real_input_only(desktop, monkeypatch, mode):
     event = SimpleNamespace(time=1, flags=16, vkCode=27)
     assert safety._win32_event_filter(0x100, event)  # injected, never a stop
     assert not abort.is_stopped("test")
-    assert (await api.get_status()).escape_available is armed
+    query = api.PanelQuery(session_id="test")
+    assert (await api._status(query)).escape_available is armed
     with monkeypatch.context() as hooks:
         hooks.setattr(safety, "escape_available", lambda: False)
-        assert not (await api.get_status()).escape_available
+        assert not (await api._status(query)).escape_available
     event.flags = 0
     assert safety._win32_event_filter(0x100, event)  # the app receives it too
     assert abort.is_stopped("test") is armed
@@ -422,6 +423,7 @@ def test_return_probes_only_after_refusal(monkeypatch, direct, busy):
 @pytest.mark.parametrize("destination,sequence,takeover", [
     (202, False, False), (202, True, False), (303, False, False),
     (None, False, False), (101, False, False), (101, False, True), (101, True, False),
+    (101, False, "panel"),
 ])
 def test_retry_only_after_owner_reactivation(monkeypatch, destination, sequence, takeover):
     from unittest.mock import Mock
@@ -430,6 +432,11 @@ def test_retry_only_after_owner_reactivation(monkeypatch, destination, sequence,
     elapsed = [.04 if not sequence else .39]
     limit = .5 if sequence else .15
     def request(hwnd):
+        if takeover == "panel" and api.SetForegroundWindow.call_count == 1:
+            # Take over arrives after the initial return, before the dialog owner reactivates.
+            monkeypatch.setattr(bg.activity, "_sessions", {session_id: {"action": "key"}})
+            monkeypatch.setattr(safety.abort, "_GENERATIONS", {})
+            assert safety.abort.handover(session_id, None, pause=True)
         immediate = sequence and destination == 101
         current[0] = (101 if immediate else None) if api.SetForegroundWindow.call_count == 1 else hwnd
         return True
@@ -445,7 +452,10 @@ def test_retry_only_after_owner_reactivation(monkeypatch, destination, sequence,
     monkeypatch.setattr(windows, "foreground_window", lambda: current[0])
     monkeypatch.setattr(windows, "owner_pid", {101: 1, 202: 2, 303: 3}.get)
     monkeypatch.setattr(windows, "_api", lambda: (None, None, api, Mock()))
-    loan = bg.Borrow(SimpleNamespace(borrow_stamp=None if takeover else safety._physical), None)
+    session_id = "dialog-return"
+    inputs = safety.SafeInput(session_id, None, None)
+    inputs.borrow_stamp = None if takeover is True else safety._physical
+    loan = bg.Borrow(inputs, None)
     loan.active, loan.started, loan.sequence, loan.deadline = True, 0, sequence, limit - .05
     loan.front, loan.pid, loan.target, loan.owner = 202, 2, (404, 1), 101
     retry = destination == 101 and not takeover

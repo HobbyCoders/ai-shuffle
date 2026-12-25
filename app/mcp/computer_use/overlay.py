@@ -224,6 +224,8 @@ class _OverlayManager:
 
 
 def chat_label(mode, app):
+    if mode == "paused":
+        return "Paused. You have control"
     if mode == "waiting":
         return "Waiting to use the mouse"
     if mode in ("borrowing", "foreground"):

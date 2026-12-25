@@ -175,7 +175,8 @@ def test_catalog_list_refreshes_a_stale_cache_with_the_fal_key(c, catalog):
     assert body["total"] == 3 and body["catalog_size"] == 3
     assert set(body["models"][0]) == {
         "endpoint_id", "display_name", "category", "description", "status", "thumbnail_url", "tags",
-        "group_key", "group_label", "updated_at", "tool_type", "output_type"}
+        "group_key", "group_label", "updated_at", "tool_type", "output_type",
+        "price", "unavailable"}
     assert len(catalog.calls) == 2
     assert catalog.calls[0].headers["Authorization"] == f"Key {FAL_KEY}"
     assert FAL_KEY not in c.get("/api/v1/catalog/models").text
@@ -277,6 +278,57 @@ def test_catalog_schema_found_and_missing(c, monkeypatch):
     missing = c.get("/api/v1/catalog/schema", params={"endpoint_id": "fal-ai/none"}).json()
     assert missing == {"found": False, "endpoint_id": "fal-ai/none"}
     assert c.get("/api/v1/catalog/schema").status_code == 422
+
+
+def test_the_rows_on_screen_get_their_prices_first_and_only_for_the_owner(c, api_user, catalog, monkeypatch):
+    set_encrypted_api_key("fal_api_key", FAL_KEY)
+    url, body = "/api/v1/catalog/prices", {"endpoint_ids": ["fal-ai/kling/video", "fal-ai/none"]}
+    first = []
+    monkeypatch.setattr(catalog.service, "price_soon", lambda ids, key: first.append((ids, key)))
+    row = {"price": None, "unavailable": None}
+    assert c.post(url, json=body).json() == {
+        "models": {"fal-ai/kling/video": row}, "reading": False, "missing": 3}
+    assert first == [(body["endpoint_ids"], FAL_KEY)]
+    catalog.service.get("fal-ai/kling/video").price = price = {"status": "estimated", "total": "0.5"}
+    shown = c.post(url, json=body).json()
+    assert shown["models"]["fal-ai/kling/video"]["price"] == price and shown["missing"] == 2
+    assert c.post(url, json={"endpoint_ids": ["x"] * 501}).status_code == 422
+    c.app.dependency_overrides.clear()  # from here on the request's own key decides
+    assert c.post(url, json=body, headers=api_user).json() == {"models": {}, "reading": False, "missing": 0}
+
+
+def test_catalog_reads_of_an_api_user_never_use_the_owners_key(c, api_user, catalog, monkeypatch):
+    monkeypatch.setenv("FAL_KEY", FAL_KEY)
+    database.set_user_credential_policy("media-user", "fal_api_key", "user_provided")
+    openapi = {"paths": {"/": {"post": {"requestBody": {"content": {"application/json": {
+        "schema": {"type": "object", "properties": {"prompt": {"type": "string"}}}}}}}}}}
+    answers = [{"endpoint_id": "fal-ai/flux/dev", "openapi": openapi}]
+
+    def handler(request):
+        catalog.calls.append(request)
+        return httpx.Response(200, json={"models": answers})
+
+    monkeypatch.setattr(fal_schema, "httpx", SimpleNamespace(AsyncClient=lambda *a, **kw: mock_transport_client(handler)))
+    monkeypatch.setattr(fal_catalog, "catalog_service", catalog.service)
+    monkeypatch.setattr(catalog_api, "schema_service", fal_schema.schema_service)
+    schema = "/api/v1/catalog/schema?endpoint_id=fal-ai/flux/dev"
+
+    def sent(call, url, **kw):
+        catalog.calls.clear()
+        body = call(url, **kw).json()
+        return body, {request.headers.get("Authorization") for request in catalog.calls}
+
+    assert sent(c.post, "/api/v1/catalog/refresh")[1] == {f"Key {FAL_KEY}"}
+    assert sent(c.get, schema)[1] == {f"Key {FAL_KEY}"}
+    c.app.dependency_overrides.clear()  # from here on the request's own key decides
+    body, keys = sent(c.post, "/api/v1/catalog/refresh", headers=api_user)
+    assert body["success"] and body["changes"] == {"new": 0, "changed": 0, "removed": 0} and keys == {None}
+    body, keys = sent(c.get, schema, headers=api_user)
+    assert body["found"] and keys == set(), "already known"
+    for nothing in ([], [{"endpoint_id": "fal-ai/flux/dev"}], [{"endpoint_id": "fal-ai/flux/dev", "openapi": {"error": {"code": "x"}}}]):
+        answers[:] = nothing
+        body, keys = sent(c.get, f"{schema}&refresh=true", headers=api_user)
+        assert body["found"] and keys == {None} and catalog.service.get("fal-ai/flux/dev").unavailable is None
 
 
 def test_catalog_is_open_to_api_users_but_not_anonymous(client, api_user, catalog):

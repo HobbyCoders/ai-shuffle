@@ -6,12 +6,10 @@
  */
 
 import { fal } from '@fal-ai/client';
-import { readFileSync, existsSync } from 'fs';
 import {
   Model3DProvider,
   Model3DResult,
   Unified3DInput,
-  UnifiedImage3DInput,
   ProviderCredentials,
 } from '../types.js';
 import {
@@ -21,26 +19,6 @@ import {
 } from '../shared/fal-helpers.js';
 import { runFal, type FalTarget } from '../shared/fal-queue.js';
 import { saveFalResult } from '../fal-generic.js';
-
-// ============================================================================
-// Helpers
-// ============================================================================
-
-function imageToDataUri(imagePath: string): string | null {
-  try {
-    if (!existsSync(imagePath)) return null;
-    const buffer = readFileSync(imagePath);
-    const ext = imagePath.toLowerCase().split('.').pop();
-    const mimeTypes: Record<string, string> = {
-      'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png',
-      'gif': 'image/gif', 'webp': 'image/webp',
-    };
-    const mimeType = mimeTypes[ext || ''] || 'image/jpeg';
-    return `data:${mimeType};base64,${buffer.toString('base64')}`;
-  } catch {
-    return null;
-  }
-}
 
 // ============================================================================
 // Provider Implementation
@@ -89,46 +67,8 @@ export const fal3DProvider: Model3DProvider = {
         if (input.target_polycount) falInput.target_polycount = input.target_polycount;
       }
 
-      const target: FalTarget = { type: '3d', dir: getGeneratedModelsDir(), prefix: 'fal-3d' };
+      const target: FalTarget = { type: '3d', dir: getGeneratedModelsDir(), prefix: 'fal-3d', only: true };
       return await saveFalResult(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model) as Model3DResult;
-    } catch (error) {
-      return { success: false, error: handleFalError(error) };
-    }
-  },
-
-  async imageTo3D(
-    input: UnifiedImage3DInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<Model3DResult> {
-    if (!input.image_path) {
-      return { success: false, error: 'Image path is required' };
-    }
-
-    const dataUri = imageToDataUri(input.image_path);
-    if (!dataUri) {
-      return { success: false, error: `Image file not found: ${input.image_path}` };
-    }
-
-    try {
-      fal.config({ credentials: credentials.apiKey });
-
-      // Use image-to-3d variant if available
-      const i3dModel = model.includes('text-to-3d')
-        ? model.replace('text-to-3d', 'image-to-3d')
-        : model;
-
-      const falInput: Record<string, any> = {
-        image_url: dataUri,
-      };
-
-      if (input.prompt) falInput.prompt = input.prompt.trim();
-      if (input.topology) falInput.topology = input.topology;
-      if (input.target_polycount) falInput.target_polycount = input.target_polycount;
-      if (input.enable_pbr !== undefined) falInput.enable_pbr = input.enable_pbr;
-
-      const target: FalTarget = { type: '3d', dir: getGeneratedModelsDir(), prefix: 'fal-i2-3d' };
-      return await saveFalResult(await runFal(i3dModel, applyExtraParams(falInput, input.extra_params), target), target, i3dModel) as Model3DResult;
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }

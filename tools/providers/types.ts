@@ -105,38 +105,21 @@ export interface UnifiedImageInput {
 }
 
 /**
- * Input for editing an existing image
- */
-export interface UnifiedEditInput extends UnifiedImageInput {
-  /** Path to the source image */
-  source_image: string;
-  /** Optional mask image for inpainting */
-  mask_image?: string;
-}
-
-/**
- * Input for generating with reference images
- */
-export interface UnifiedReferenceInput extends UnifiedImageInput {
-  /** Reference images for style/character consistency */
-  reference_images: Array<{
-    path: string;
-    label?: string;
-  }>;
-}
-
-/**
  * Single generated image
  */
 export interface GeneratedImage {
   /** URL to access the image (for display in chat) */
   image_url: string;
   /** Local file path where image was saved */
-  file_path: string;
+  file_path?: string;
   /** Filename of the generated image */
-  filename: string;
+  filename?: string;
   /** MIME type (e.g., 'image/png') */
   mime_type: string;
+  /** fal's own URL of the file (it stops working after a while) */
+  provider_url?: string;
+  /** Why the file is at fal's URL and not saved here */
+  note?: string;
 }
 
 /**
@@ -152,6 +135,10 @@ export interface ImageResult {
   filename?: string;
   /** MIME type of first/primary image */
   mime_type?: string;
+  /** fal's own URL of the file (it stops working after a while) */
+  provider_url?: string;
+  /** Why the file is at fal's URL and not saved here */
+  note?: string;
   /** All generated images (when number_of_images > 1) */
   images?: GeneratedImage[];
   /** Error message if failed */
@@ -176,24 +163,6 @@ export interface ImageProvider {
    */
   generate(
     input: UnifiedImageInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<ImageResult>;
-
-  /**
-   * Edit an existing image (optional capability)
-   */
-  edit?(
-    input: UnifiedEditInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<ImageResult>;
-
-  /**
-   * Generate with reference images for consistency (optional capability)
-   */
-  generateWithReference?(
-    input: UnifiedReferenceInput,
     credentials: ProviderCredentials,
     model: string
   ): Promise<ImageResult>;
@@ -235,32 +204,6 @@ export interface UnifiedVideoInput {
 }
 
 /**
- * Input for converting an image to video
- */
-export interface UnifiedI2VInput extends UnifiedVideoInput {
-  /** Path to the source image */
-  image_path: string;
-}
-
-/**
- * Input for extending an existing video
- */
-export interface UnifiedExtendInput {
-  /** Video reference (URI from previous generation or path) */
-  video_reference: string;
-  /** Optional prompt for continuation */
-  prompt?: string;
-  /** Elements to exclude */
-  negative_prompt?: string;
-  /** Seed for reproducibility */
-  seed?: number;
-  /** Control generation of people */
-  person_generation?: 'allow_all' | 'allow_adult';
-  /** Provider-specific options */
-  [key: string]: any;
-}
-
-/**
  * Input for bridging two frames into a video
  */
 export interface UnifiedBridgeInput extends UnifiedVideoInput {
@@ -283,6 +226,10 @@ export interface VideoResult {
   filename?: string;
   /** MIME type (typically 'video/mp4') */
   mime_type?: string;
+  /** fal's own URL of the file (it stops working after a while) */
+  provider_url?: string;
+  /** Why the file is at fal's URL and not saved here */
+  note?: string;
   /** Actual duration of generated video */
   duration_seconds?: number;
   /** Reference for extending this video (provider-specific URI) */
@@ -309,24 +256,6 @@ export interface VideoProvider {
    */
   generate(
     input: UnifiedVideoInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<VideoResult>;
-
-  /**
-   * Convert an image to video (optional capability)
-   */
-  imageToVideo?(
-    input: UnifiedI2VInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<VideoResult>;
-
-  /**
-   * Extend an existing video (optional capability)
-   */
-  extend?(
-    input: UnifiedExtendInput,
     credentials: ProviderCredentials,
     model: string
   ): Promise<VideoResult>;
@@ -401,6 +330,10 @@ export interface TTSResult {
   filename?: string;
   /** MIME type (e.g., 'audio/mpeg') */
   mime_type?: string;
+  /** fal's own URL of the file (it stops working after a while) */
+  provider_url?: string;
+  /** Why the file is at fal's URL and not saved here */
+  note?: string;
   /** Duration in seconds */
   duration_seconds?: number;
   /** Error message if failed */
@@ -501,26 +434,6 @@ export interface Unified3DInput {
 }
 
 /**
- * Input for generating a 3D model from an image
- */
-export interface UnifiedImage3DInput extends Unified3DInput {
-  /** Path to the source image */
-  image_path: string;
-  /** Symmetry mode for the model */
-  symmetry_mode?: 'off' | 'auto' | 'on';
-  /** Whether to remesh the model */
-  should_remesh?: boolean;
-  /** Whether to apply texturing */
-  should_texture?: boolean;
-  /** Enable PBR (Physically Based Rendering) textures */
-  enable_pbr?: boolean;
-  /** Pose mode for humanoid models */
-  pose_mode?: 'a-pose' | 't-pose' | '';
-  /** Additional prompt for texturing */
-  texture_prompt?: string;
-}
-
-/**
  * Input for retexturing a 3D model
  */
 export interface UnifiedRetextureInput {
@@ -577,19 +490,12 @@ export interface Model3DResult {
   success: boolean;
   /** Task ID for tracking async operations */
   task_id?: string;
-  /** fal's link to the saved model, a plain string */
+  /** fal's link to the model, a plain string, in whatever format it was made */
   model_url?: string;
-  /** The saved model, served by this app */
+  /** The saved model, served by this app; fal's link when it could not be saved */
   output_url?: string;
-  /** URLs to download the 3D model in various formats */
-  model_urls?: {
-    glb?: string;
-    fbx?: string;
-    obj?: string;
-    usdz?: string;
-    stl?: string;
-    blend?: string;
-  };
+  /** fal's links to the 3D model, by format ("glb", "obj", ...) */
+  model_urls?: Record<string, string>;
   /** URLs to download texture maps */
   texture_urls?: {
     base_color?: string;
@@ -601,6 +507,8 @@ export interface Model3DResult {
   file_path?: string;
   /** Filename of the saved model */
   filename?: string;
+  /** Why the model is at fal's URL and not saved here */
+  note?: string;
   /** Generation progress (0-100) */
   progress?: number;
   /** Current task status */
@@ -629,15 +537,6 @@ export interface Model3DProvider {
    */
   textTo3D(
     input: Unified3DInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<Model3DResult>;
-
-  /**
-   * Generate a 3D model from an image (optional capability)
-   */
-  imageTo3D?(
-    input: UnifiedImage3DInput,
     credentials: ProviderCredentials,
     model: string
   ): Promise<Model3DResult>;

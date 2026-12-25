@@ -2,10 +2,10 @@
 
 Every fal.ai call on this worker (the agents' AI tools, dictation and
 text-to-speech on fal models, fal voice calls, the model catalog) spends one
-key: the owner's ``fal_api_key`` or, for an API user, the key its credential
-policy picks. Settings > Providers > fal.ai can turn fal.ai off without
-removing the key. While it is off no reader gets a key, including the
-``FAL_KEY`` / ``FAL_API_KEY`` environment fallback the AI tools honour.
+key: the owner's ``fal_api_key``, or the app's own ``FAL_KEY`` /
+``FAL_API_KEY`` environment variable while none is stored. An API user gets the
+key its credential policy picks, never the environment's. Settings > Providers >
+fal.ai can turn fal.ai off without removing the key; no reader gets one then.
 
 The switch is the ``fal_enabled`` system setting. Unset means on, so an
 install that never touched it keeps working.
@@ -15,6 +15,7 @@ Synchronous (database reads): call via ``run_sync`` from async code.
 
 from __future__ import annotations
 
+import os
 from typing import Optional, Tuple
 
 from app.db import database
@@ -50,11 +51,17 @@ def key_stored() -> bool:
     return bool(database.get_system_setting(API_KEY_SETTING))
 
 
-def api_key(api_user_id: Optional[str] = None) -> Optional[str]:
-    """The stored fal.ai key a caller may spend, or None (also when off).
+def env_key() -> Optional[str]:
+    """The key in this app's environment, whatever is stored. Never log it."""
+    return next((value for name in ENV_KEYS if (value := (os.environ.get(name) or "").strip())), None)
 
-    The owner (no ``api_user_id``) spends the owner's key; an API user gets
-    what its fal.ai credential policy resolves to.
+
+def api_key(api_user_id: Optional[str] = None) -> Optional[str]:
+    """The fal.ai key a caller may spend now, or None (also when off). The one
+    answer for the catalog, prices, submissions, collecting and every tool.
+
+    The owner (no ``api_user_id``) spends the owner's stored key, else the
+    environment's; an API user gets what its credential policy resolves to.
     """
     return api_key_with_policy(api_user_id)[0]
 
@@ -70,6 +77,7 @@ def api_key_with_policy(api_user_id: Optional[str] = None) -> Tuple[Optional[str
     from app.core import environment
 
     if not api_user_id:
-        return environment._get_decrypted_api_key(API_KEY_SETTING), None
+        # A stored key that cannot be read never gives way to another account's.
+        return environment._get_decrypted_api_key(API_KEY_SETTING) if key_stored() else env_key(), None
     return environment.resolve_api_credential_with_policy(API_KEY_SETTING, api_user_id)
 

@@ -1,25 +1,18 @@
-// generateImage and generateWithReference model routing (#1796). No network:
-// fal.subscribe and fetch are stubbed.
+// generateImage model routing (#1796). No network: fal.subscribe and fetch are stubbed.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fal } from '@fal-ai/client';
 import { generateImage } from '../dist/image-generation/generateImage.js';
-import { generateWithReference } from '../dist/image-generation/generateWithReference.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'generate-image-test-'));
-const refA = join(dir, 'a.png');
-const refB = join(dir, 'b.png');
-writeFileSync(refA, Buffer.from('89504e470d0a1a0a', 'hex'));
-writeFileSync(refB, Buffer.from('89504e470d0a1a0a', 'hex'));
 
 // Input schemas as fal.ai publishes them (trimmed to the image fields).
 const SCHEMAS = {
   'openai/gpt-image-2.5/flare/edit': { GptImage25FlareEditInput: { required: ['prompt', 'image_urls'], properties: { prompt: {}, image_urls: {} } } },
   'fal-ai/imagen4/preview': { Imagen4PreviewInput: { required: ['prompt'], properties: { prompt: {} } } },
-  'fal-ai/single-ref/edit': { SingleRefEditInput: { required: ['prompt', 'image_url'], properties: { prompt: {}, image_url: {} } } },
 };
 
 let calls;
@@ -87,32 +80,4 @@ test('generateImage skips the catalog for a built-in model and names the configu
   assert.deepEqual(calls.schema, []);
   assert.equal(result.edit_with, 'editImage (configured edit model openai/gpt-image-2.5/flare/edit)');
   assert.doesNotMatch(result.edit_with, /nano-banana/);
-});
-
-test('generateWithReference sends a catalog model the references in its declared field', async () => {
-  process.env.IMAGE_EDIT_MODEL = 'openai/gpt-image-2.5/flare/edit';
-  const result = await generateWithReference({ prompt: 'same robot, jungle', reference_images: [refA, refB] });
-  assert.equal(result.success, true, result.error);
-  assert.equal(result.model_used, 'openai/gpt-image-2.5/flare/edit');
-  assert.equal(calls.subscribe.length, 1);
-  assert.equal(calls.subscribe[0].endpoint, 'openai/gpt-image-2.5/flare/edit');
-  assert.equal(calls.subscribe[0].input.image_urls.length, 2);
-  assert.equal('image_url' in calls.subscribe[0].input, false);
-});
-
-test('generateWithReference never swaps an unknown model for Kontext', async () => {
-  const result = await generateWithReference({ prompt: 'p', reference_images: [refA], model: 'gpt-image-1' });
-  assert.equal(result.success, false);
-  assert.match(result.error, /'gpt-image-1' is not a fal\.ai model/);
-  assert.equal(calls.subscribe.length, 0);
-});
-
-test('generateWithReference refuses more references than a single-image endpoint takes', async () => {
-  const one = await generateWithReference({ prompt: 'p', reference_images: [refA], model: 'fal-ai/single-ref/edit' });
-  assert.equal(one.success, true, one.error);
-  assert.equal(typeof calls.subscribe[0].input.image_url, 'string');
-  const two = await generateWithReference({ prompt: 'p', reference_images: [refA, refB], model: 'fal-ai/single-ref/edit' });
-  assert.equal(two.success, false);
-  assert.match(two.error, /takes one reference image; 2 were given/);
-  assert.equal(calls.subscribe.length, 1);
 });

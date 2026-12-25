@@ -1214,7 +1214,7 @@ def journeys(args: argparse.Namespace) -> int:
     try:
         instance = DevInstance(out, args.ttl_seconds,
                                fake_antigravity="antigravity-usage.journey.mjs" in map(entry_file, mine),
-                               fake_fal="generation-wake.journey.mjs" in map(entry_file, mine))
+                               fake_fal=any(entry_file(entry).startswith("generation-") for entry in mine))
         problem = instance.wait_ready(args.ready_timeout)
         env = {**os.environ, "DEVLOOP_STATUS": str(instance.status),
                "DEVLOOP_PYTHON": sys.executable, "JOURNEY_OUT": str(attempt_out / "journeys")}

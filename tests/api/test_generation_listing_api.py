@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.api import generation_choices as api
 from app.core import generation_operations
 from app.core.generation_resolver import INCLUDED_PRICE
-from app.services.fal_catalog import CatalogModel
+from app.services.fal_catalog import CatalogModel, catalog_service
 from app.services.fal_schema import ModelSchema, ParamField
 from tests.core.test_generation_resolver import candidate
 
@@ -39,7 +39,6 @@ def client(mock_db, monkeypatch):
     from app.db import model_providers
     from app.network import generation, runners
     from app.services import fal_pricing
-    from app.services.fal_catalog import catalog_service
     from app.services.fal_schema import schema_service
 
     monkeypatch.setattr(runners, "self_device_id", lambda: "worker-a")
@@ -73,11 +72,11 @@ def client(mock_db, monkeypatch):
 
 @pytest.mark.parametrize("kind,operation,expected", [
     ("video", None, ["fal-ai/t2v-a", "fal-ai/t2v-b", "fal-ai/t2v-c"]),
-    # Reference endpoints share fal's image-to-video category but are not single-image.
-    ("video", "image-to-video", ["fal-ai/i2v-a"]),
+    # Reference endpoints share the category: one image is a reference too.
+    ("video", "image-to-video", ["fal-ai/i2v-a", "kling/v4/reference-to-video"]),
     ("video", "reference-to-video", ["kling/v4/reference-to-video"]),
     ("video", "extend-video", ["fal-ai/pixverse/extend"]),
-    ("image", "edit-image", ["fal-ai/flux/edit"]),
+    ("image", "edit-image", ["fal-ai/flux/edit", "fal-ai/vidu/reference-to-image"]),
     ("image", "reference-to-image", ["fal-ai/flux/edit", "fal-ai/vidu/reference-to-image"]),
     # Every prompt-only audio category, as the text-to-* rule always took.
     ("audio", None, ["fal-ai/tts", "fal-ai/music"]),
@@ -134,7 +133,14 @@ def test_cached_schema_rows_carry_a_real_price(client):
                                                      description="Duration of the video in seconds.")],
                          "prompt")
     schema_service._cache["fal-ai/t2v-a"] = (time.time(), schema)
-    row = client.get("/api/v1/generation/models/video?limit=1").json()["models"][0]
+    url = "/api/v1/generation/models/video?limit=1"
+    # These prices are read with a key the catalog does not hold. Its base rate
+    # is a price only for a model fal says it cannot estimate.
+    row = client.get(url).json()["models"][0]
+    assert row["status"] == "unpriced" and row["price"]["total"] is None and row["price"]["rate"]["amount"] == "0.1"
+    model = catalog_service.get("fal-ai/t2v-a")
+    model.no_estimate_at, model.details_for = time.time(), ""
+    row = client.get(url).json()["models"][0]
     assert row["status"] == "available" and row["price"]["total"] == "0.5"
     assert row["options"] == {"duration": 5} and row["schema"]["fields"]
 
@@ -162,7 +168,7 @@ def test_providers_list_fal_and_accounts_with_unavailable_reasons(client, monkey
     monkeypatch.setattr(generation, "catalog", AsyncMock(return_value=[]))
     data = client.get("/api/v1/generation/providers/video?operation=image-to-video").json()
     assert [p["source"] for p in data["providers"]] == ["fal"]
-    assert data["providers"][0]["model_count"] == 1
+    assert data["providers"][0]["model_count"] == 2
 
 
 def test_native_account_models_and_plan_image_rule(client, monkeypatch):
@@ -180,15 +186,17 @@ def test_native_account_models_and_plan_image_rule(client, monkeypatch):
     assert client.get("/api/v1/generation/models/image").json()["models"] == []
 
 
-def _peers(monkeypatch, replies, *, keyed=False, offline=()):
+def _peers(monkeypatch, replies, *, keyed=False, offline=(), base_rate=()):
     """Peers answering ``catalog`` with ``replies[device]``; returns the request log.
-    The caller (worker-a) holds a fal key only when ``keyed``."""
+    The caller (worker-a) holds a fal key only when ``keyed``. Peers in
+    ``base_rate`` run the code that priced fal from its base rate alone."""
     from app.core import fal_credential
     from app.network import generation, runners
     if not keyed:
         monkeypatch.setattr(fal_credential, "api_key", lambda *a: None)
     monkeypatch.setattr(runners, "other_workers", lambda: [
-        {"device_id": d, "device_name": d.replace("worker", "Box"), "online": d not in offline} for d in replies])
+        {"device_id": d, "device_name": d.replace("worker", "Box"), "online": d not in offline,
+         "capabilities": {"generation": 2} if d in base_rate else {"generation": 2, "fal_estimates": 2}} for d in replies])
     monkeypatch.setattr(runners, "find", lambda d: {"device_id": d, "device_name": d.replace("worker", "Box")})
     asked = []
 
@@ -238,7 +246,7 @@ def test_every_keyed_worker_is_its_own_fal_provider(client, monkeypatch):
     assert rows["worker-a", "This device"]["available"] and rows["worker-a", "This device"]["model_count"] == 3
     assert rows["worker-b", "Box-b"]["available"] and rows["worker-b", "Box-b"]["model_count"] == 90
     legacy = rows["worker-c", "Box-c"]
-    assert legacy["available"] is False and legacy["reason"] == "Update Box-c to browse its fal.ai models here."
+    assert legacy["available"] is False and legacy["reason"] == "Update Box-c to run fal.ai models there."
     # Each row's models come from that worker only; there is no implicit winner.
     asked.clear()
     local = client.get("/api/v1/generation/models/video?worker=worker-a").json()
@@ -287,7 +295,7 @@ def test_older_peers_are_named_for_an_update_not_shown_as_a_whole_catalog(client
     for operation in ("", "&operation=image-to-video"):
         data = client.get(f"/api/v1/generation/models/video?worker=worker-b{operation}").json()
         assert data["models"] == [] and data["total"] == 0 and data["available"] is False
-        assert data["notice"] == "Update Box-b to browse its fal.ai models here."
+        assert data["notice"] == "Update Box-b to run fal.ai models there."
     fal = _fal_rows(client)
     assert len(fal) == 1 and fal[0]["available"] is False and fal[0]["reason"].startswith("Update Box-b")
     # A paged reply that echoes another operation is not used either.
@@ -295,6 +303,15 @@ def test_older_peers_are_named_for_an_update_not_shown_as_a_whole_catalog(client
     data = client.get("/api/v1/generation/models/video?worker=worker-b").json()
     assert data["models"] == [] and data["notice"].startswith("Update Box-b")
     assert _fal_rows(client)[0]["reason"].startswith("Update Box-b")
+
+
+def test_a_worker_that_knows_only_the_base_rate_shows_no_fal_prices(client, monkeypatch):
+    # A full page in the current format, priced by the older code.
+    _peers(monkeypatch, {"worker-b": _page("worker-b", ["fal-ai/t2v-a"], 3)}, base_rate=("worker-b",))
+    data = client.get("/api/v1/generation/models/video?worker=worker-b").json()
+    assert data["models"] == [] and data["notice"] == "Update Box-b to run fal.ai models there."
+    [row] = _fal_rows(client)
+    assert row["available"] is False and row["reason"] == data["notice"]
 
 
 def test_fal_availability_does_not_hang_on_one_models_schema(client):
@@ -322,13 +339,15 @@ def _edit_schema(endpoint, *fields, required=()):
      None),
     # Needs at least two images: editImage sends one.
     (_edit_schema("fal-ai/flux/edit", ParamField("image_urls", type="array", required=True, minimum=2),
-                  required=["image_urls"]), "This model's image_urls does not accept the one input editImage sends."),
+                  required=["image_urls"]), "This model needs at least 2 images (image_urls), and 1 was given. "
+     "Ask for it in a chat to run it with runFalModel."),
     # A required field editImage never fills.
     (_edit_schema("fal-ai/flux/edit", ParamField("image_url", type="string", required=True),
                   ParamField("mask_url", type="string", required=True), required=["image_url", "mask_url"]),
-     "This model needs mask_url, which editImage does not send."),
+     "This model also needs a mask image (mask_url), which editImage does not send. "
+     "Ask for it in a chat to run it with runFalModel."),
     # No image input at all.
-    (_edit_schema("fal-ai/flux/edit"), "This model does not take a source image, which editImage sends."),
+    (_edit_schema("fal-ai/flux/edit"), "This model takes no source image. Ask for it in a chat to run it with runFalModel."),
 ])
 def test_a_browsed_models_inputs_must_fit_the_tool(client, schema, problem):
     client.schema_reads.return_value = schema

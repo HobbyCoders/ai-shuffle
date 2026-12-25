@@ -849,6 +849,11 @@ def _owner_agent_handler() -> Any:
     return handle
 
 
+def _computer_panel_handler():
+    from app.api.computer_use import peer_action
+    return peer_action
+
+
 def _desktop_live_handler():
     from app.api.desktop_live import peer_action
     return peer_action
@@ -866,6 +871,7 @@ def _worker_sign_ins_handler():
 
 _LAZY_HANDLERS = {
     "desktop-live": _desktop_live_handler,
+    "computer-panel": _computer_panel_handler,
     "worker-settings": _worker_settings_handler,
     "worker-sign-ins": _worker_sign_ins_handler,
     "watches": _watches_handler,

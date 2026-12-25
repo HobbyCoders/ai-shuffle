@@ -268,20 +268,26 @@
 							class="gmb-row"
 							class:selected={isPicked(row)}
 							aria-pressed={isPicked(row)}
-							disabled={!row.available || !ready}
-							title={row.available ? (unpriced && view.detail) || row.description || row.model : row.reason || 'Unavailable'}
-							onclick={() => ready && onpick(row, listedOperation ?? operation)}
+							aria-disabled={!row.available || undefined}
+							disabled={!ready}
+							title={row.available ? (unpriced && view.detail) || row.description || row.model : undefined}
+							onclick={() => ready && row.available && onpick(row, listedOperation ?? operation)}
 						>
 							<span class="gmb-row-logo"><ProviderGlyph kind={providerGlyphKind(row.source || current.source)} /></span>
 							<span class="gmb-row-main">
 								<span class="gmb-row-title">{title}</span>
-								<span class="gmb-row-id">{sourceLabel(row.source || current.source)} · {row.available ? row.model : row.reason || 'Unavailable'}</span>
+								{#if row.available}
+									<span class="gmb-row-id">{sourceLabel(row.source || current.source)} · {row.model}</span>
+								{:else}
+									<!-- Focusable and whole: a phone has no hover to read the rest. -->
+									<span class="gmb-row-reason">{row.reason || 'Unavailable'}</span>
+								{/if}
 							</span>
 							<span class="gmb-row-price" class:unknown={!view.priced}>
 								{#if view.priced}
 									<span class="gmb-figure">{view.figure}</span>
 								{:else}
-									{#if unpriced}<span class="gmb-figure">Unknown</span>{/if}
+									{#if unpriced}<span class="gmb-figure">{view.figure}</span>{/if}
 									<span class={unpriced ? 'gmb-rate' : 'gmb-figure'}>{view.rate ?? (unpriced ? '' : 'Unpriced')}</span>
 								{/if}
 							</span>
@@ -426,16 +432,36 @@
 		text-align: left;
 		cursor: pointer;
 	}
-	.gmb-row:hover:not(:disabled) {
+	.gmb-row:hover:not(:disabled, [aria-disabled]) {
 		background: var(--muted);
+	}
+	/* Inside the row: the scrolling list would cut it off. */
+	.gmb-row:focus-visible {
+		outline: 2px solid var(--ring, var(--foreground));
+		outline-offset: -2px;
 	}
 	.gmb-row.selected {
 		border-color: var(--border-strong, var(--foreground));
 		background: var(--muted);
 	}
-	.gmb-row:disabled {
+	.gmb-row:disabled,
+	.gmb-row[aria-disabled] {
 		cursor: not-allowed;
+	}
+	.gmb-row:disabled {
 		opacity: 0.6;
+	}
+	.gmb-row[aria-disabled] .gmb-row-title {
+		color: var(--muted-foreground);
+	}
+	.gmb-row[aria-disabled] .gmb-row-logo {
+		opacity: 0.6;
+	}
+	.gmb-row-reason {
+		font-size: 0.6875rem;
+		line-height: 1.4;
+		color: var(--muted-foreground);
+		overflow-wrap: anywhere;
 	}
 	.gmb-row-logo { display: flex; flex: none; }
 	.gmb-row-main {

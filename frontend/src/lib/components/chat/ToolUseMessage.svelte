@@ -27,6 +27,7 @@
 	import { steerOutcome } from '$lib/utils/steer-outcome';
 	import { Download } from 'lucide-svelte';
 	import {
+		mediaFileLabel,
 		mediaHtml,
 		resolveMediaUrl,
 		retryImages,
@@ -130,25 +131,78 @@
 	const finished = $derived(status === 'complete' || (rawStatus as string) === 'completed');
 	const generated = $derived(finished && !streaming ? toolResultMedia(shownResult) : []);
 	const generatedLabel = $derived(toolResultMediaLabel(generated));
-	const outputs = $derived(
-		generated
-			.map((item) => ({ ...item, url: resolveMediaUrl(item.src, sessionId) }))
-			.filter((item) => !hiddenMedia?.has(item.url))
+	const outputs = $derived(generated.map((item) => ({ ...item, url: resolveMediaUrl(item.src, sessionId) })));
+
+	// A file that was not saved here may be gone from fal by now, so it is a
+	// labelled link, and gets a player only once its link has loaded.
+	let loaded = $state<ReadonlySet<string>>(new Set());
+	const unsaved = $derived(
+		outputs.filter((item) => item.note && item.kind !== 'file' && item.url).map((item) => `${item.kind} ${item.url}`).join('\n')
 	);
+	$effect(() => {
+		const probes = (unsaved ? unsaved.split('\n') : []).map((entry) => {
+			const kind = entry.slice(0, entry.indexOf(' ')), url = entry.slice(kind.length + 1);
+			const probe = document.createElement(kind === 'image' ? 'img' : (kind as 'video' | 'audio'));
+			const ready = () => (loaded = new Set([...untrack(() => loaded), url]));
+			probe.addEventListener(kind === 'image' ? 'load' : 'loadedmetadata', ready, { once: true });
+			if (probe instanceof HTMLMediaElement) probe.preload = 'metadata';
+			probe.src = url;
+			return () => {
+				probe.removeEventListener(kind === 'image' ? 'load' : 'loadedmetadata', ready);
+				probe.removeAttribute('src');
+			};
+		});
+		return () => probes.forEach((stop) => stop());
+	});
+
 	const playable = $derived(
-		outputs.filter((item) => item.kind !== 'file').map((item, i, all) => ({
-			kind: item.kind,
-			html: sanitizeHtml(mediaHtml(
-				item.kind as MediaKind,
-				item.url,
-				`Generated ${item.kind}${all.length > 1 ? ` ${i + 1}` : ''}`,
-				item.filename
-			))
-		}))
+		outputs.filter((item) => item.kind !== 'file' && item.url && !hiddenMedia?.has(item.url) && (!item.note || loaded.has(item.url)))
+			.map((item, i, all) => ({
+				kind: item.kind,
+				// Several clips look the same: say which is which.
+				caption: item.kind === 'audio' && all.length > 1 ? item.label : undefined,
+				html: sanitizeHtml(mediaHtml(
+					item.kind as MediaKind,
+					item.url,
+					item.label ?? `Generated ${item.kind}${all.length > 1 ? ` ${i + 1}` : ''}`,
+					item.filename
+				))
+			}))
 	);
 	const pictures = $derived(playable.filter((item) => item.kind !== 'audio').length);
-	const files = $derived(outputs.filter((item) => item.kind === 'file'));
+	const files = $derived(
+		outputs.filter((item) => item.url && (item.kind === 'file' ? !hiddenMedia?.has(item.url) : item.note))
+			.map((item) => ({ ...item, text: item.kind === 'file' || item.label ? mediaFileLabel(item) : `Generated ${item.kind}` }))
+			// Files of one name are told apart by their number.
+			.map((item, i, all) => (all.filter((other) => other.text === item.text).length > 1
+				? { ...item, text: `${item.text} ${all.slice(0, i + 1).filter((other) => other.text === item.text).length}` } : item))
+	);
+	const linksFirst = $derived(generated[0]?.kind === 'file' || outputs.some((item) => item.note && !item.extra));
+	const notes = $derived([...new Set(outputs.flatMap((item) => item.note ?? []))]);
 </script>
+
+{#snippet fileLinks()}
+	{#if files.length > 0}
+		<div class="tool-files">
+			{#each files as file (file.src)}
+				<a
+					class="wl-file"
+					data-testid="tool-media-file"
+					href={file.url}
+					download={file.filename ?? ''}
+					target="_blank"
+					rel="noopener noreferrer"
+				>
+					<Download size={13} strokeWidth={1.9} aria-hidden="true" />
+					<span>{file.text}</span>
+				</a>
+			{/each}
+		</div>
+	{/if}
+	{#each notes as note (note)}
+		<p class="wl-file-note" data-testid="tool-media-file-note">{note}</p>
+	{/each}
+{/snippet}
 
 <div class="wl-item">
 	<div class="wl-head">
@@ -235,7 +289,7 @@
 					{#if dismissedQuestion}
 						<pre class="is-muted" data-testid="tool-dismissed-result">{shownResult}</pre>
 					{:else if result}
-						{#if generated.length > 0}
+						{#if generated.some((item) => !item.extra)}
 							<!-- The media itself sits below the row, outside this body. -->
 							<span class="wl-media-note" data-testid="tool-media-note">{generatedLabel}</span>
 						{:else}
@@ -259,31 +313,22 @@
 	{/if}
 
 	<!-- Generated media too: the picture is the result (#784). Same shared
-	     player markup as a screenshot (expand, download, lightbox). -->
+	     player markup as a screenshot (expand, download, lightbox). The main
+	     file comes first: a 3D model above the picture of it. So does the link
+	     to one that was not saved, which a player joining it must not move. -->
+	{#if linksFirst}{@render fileLinks()}{/if}
 	{#if playable.length > 0}
 		<div class="tool-media" class:is-many={pictures > 1} data-testid="tool-media" use:retryImages>
 			{#each playable as item, i (i)}
-				{@html item.html}
+				{#if item.caption}
+					<div class="tool-clip"><span>{item.caption}</span>{@html item.html}</div>
+				{:else}
+					{@html item.html}
+				{/if}
 			{/each}
 		</div>
 	{/if}
-	{#if files.length > 0}
-		<div class="tool-files">
-			{#each files as file (file.src)}
-				<a
-					class="wl-file"
-					data-testid="tool-media-file"
-					href={file.url}
-					download={file.filename ?? ''}
-					target="_blank"
-					rel="noopener noreferrer"
-				>
-					<Download size={13} strokeWidth={1.9} aria-hidden="true" />
-					<span>{file.filename ?? 'Download file'}</span>
-				</a>
-			{/each}
-		</div>
-	{/if}
+	{#if !linksFirst}{@render fileLinks()}{/if}
 </div>
 
 <style>
@@ -516,7 +561,7 @@
 	}
 
 	/* Several outputs of one call tile on a row, smaller, so four pictures do
-	   not become a wall. A tile wraps on a phone. */
+	   not become a wall. Two stand side by side on a phone. */
 	.tool-media.is-many {
 		display: flex;
 		flex-wrap: wrap;
@@ -533,6 +578,18 @@
 	.tool-media.is-many :global(.generated-media-container > video) {
 		display: block;
 		max-height: 220px;
+	}
+
+	/* Nothing says how large a picture is before it has loaded, so its tile
+	   keeps its place, or the reply below jumps as each one arrives. */
+	.tool-media.is-many :global(.generated-media-container:has(> img)) {
+		width: min(160px, calc(50% - 4px));
+	}
+
+	.tool-media.is-many :global(.generated-media-container > img) {
+		width: 100%;
+		aspect-ratio: 1;
+		object-fit: scale-down;
 	}
 
 	/* A video needs a definite width: the player's percentage max-width
@@ -554,6 +611,24 @@
 		flex-wrap: wrap;
 		gap: 8px;
 		margin: 8px 0;
+	}
+
+	.tool-clip {
+		min-width: 0;
+		margin: 12px 0;
+		font-size: 12px;
+		color: var(--muted-foreground);
+	}
+
+	.tool-clip :global(.generated-audio) {
+		margin: 4px 0 0;
+	}
+
+	.wl-file-note {
+		margin: 0 0 8px;
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--muted-foreground);
 	}
 
 	.wl-file {

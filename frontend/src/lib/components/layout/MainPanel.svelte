@@ -6,7 +6,7 @@
 	 * Routes between ChatView, SettingsView, and other feature pages
 	 * based on the layout store's activeView state.
 	 */
-	import { untrack, type Snippet } from 'svelte';
+	import { onDestroy, untrack, type Snippet } from 'svelte';
 	import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { activeView, settingsTargetForView } from '$lib/stores/layout.svelte';
@@ -50,6 +50,10 @@
 	import { browserPanel } from '$lib/stores/browser-panel.svelte';
 	import { sidePanel, sessionPanelKey } from '$lib/stores/side-panel.svelte';
 	import SessionSidePanel from './SessionSidePanel.svelte';
+	import ComputerUsePanel from '../ComputerUsePanel.svelte';
+	import { computerUse } from '$lib/stores/computerUse.svelte';
+	import { workerInstalls } from '$lib/stores/worker-presence';
+	import { selfWorkerName, workerDisplayName } from '$lib/components/ui/worker-name';
 	import { gitActionPreferences } from '$lib/stores/gitActionPreferences.svelte';
 	import { gitOperations, gitOperationRunning, type GitOperationAction } from '$lib/stores/gitOperations.svelte';
 	import ChatView from './ChatView.svelte';
@@ -339,6 +343,14 @@
 		? activeTab.project || activeTab.projectV2Id || null
 		: activeTab?.projectV2Id || activeTab?.project || null);
 	const activeSessionId = $derived(activeTab?.sessionId ?? null);
+	$effect(() => {
+		const id = activeSessionId;
+		const owner = activeSessionRow?.device_name ?? (id === $activeSession.sessionId ? $activeSession.ownerDeviceName : null);
+		const peer = workerDisplayName(owner, 'Remote worker');
+		const host = selfWorkerName($workerInstalls);
+		untrack(() => computerUse.selectSession(id, peer, host));
+	});
+	onDestroy(() => computerUse.selectSession(null));
 	// Review line comments go only to the chat that owns the Changes panel.
 	const askAgentReason = $derived(askAgentUnavailableReason(activeSessionId, $activeSession.sessionId));
 	function sendReviewComment(prompt: string): Promise<boolean> {
@@ -1142,7 +1154,9 @@
 				onExpand={() => sidePanel.setExpanded(panelScope, !activeSidePanel.expanded)}>
 				{#snippet children(panelActions)}
 				{#key `${panelScope}:${activeSidePanel.active}`}
-					{#if activeSidePanel.active === 'browser' && activeTab?.sessionId}
+					{#if activeSidePanel.active === 'computer' && activeTab?.sessionId}
+						<ComputerUsePanel sessionId={activeTab.sessionId} {panelActions} />
+					{:else if activeSidePanel.active === 'browser' && activeTab?.sessionId}
 						<LazyPanel handle={BrowserSidePanel} props={{ sessionId: activeTab.sessionId, embedded: true, panelActions }} label="the live browser" fallbackActions={panelActions} />
 					{:else if activeSidePanel.active === 'terminal' && activeTab?.sessionId}
 						<LazyPanel handle={TerminalSidePanel} props={{ sessionId: activeTab.sessionId, panelActions, mobile: panelOverlay }} label="the terminal" fallbackActions={panelActions} />

@@ -8,8 +8,8 @@
  * number of session views share a single timer.
  *
  * Cadence is adaptive. While the capability is available the status is
- * refreshed every `POLL_AVAILABLE_MS` (2 s — the banner must react quickly when
- * the agent takes the screen). When the server says computer use is
+ * refreshed every 2 s for the local safety banner, every 500 ms in an active
+ * open panel and every 10 s on idle peers. When the server says computer use is
  * unavailable there is nothing to react to, so the poll backs off to
  * `POLL_UNAVAILABLE_MS` (60 s) until it comes back. Polling pauses entirely
  * while the page is hidden (`document.visibilityState`) and resumes — with an
@@ -17,7 +17,10 @@
  * this endpoint was hit 78 times in ten minutes from a single device while the
  * backend was already struggling, every call slow.
  */
+import type { Snippet } from 'svelte';
 import {
+	controlComputerUse,
+	type ComputerCommand,
 	getComputerUseStatus,
 	setComputerUseEnabled,
 	setComputerUseInputMode,
@@ -62,7 +65,7 @@ export function stopNotice(reason: string | null | undefined): StopNotice | null
 	if (!reason || reason === 'call_ended') return null;
 	const stopped = 'Computer use stopped';
 	const ended = 'Computer use ended';
-	if (reason === 'escape') return { title: stopped, detail: 'Esc was pressed on this computer. You have control.' };
+	if (reason === 'escape') return { title: stopped, detail: 'Stopped from the host keyboard. You have control.' };
 	if (reason === 'user') return { title: stopped, detail: 'Stopped with Stop computer use. You have control.' };
 	if (reason === 'disabled') return { title: stopped, detail: 'Computer use was turned off in Settings.' };
 	if (reason === 'completed') return { title: ended, detail: 'The turn finished. You have control.' };
@@ -82,6 +85,7 @@ function pageHidden(): boolean {
 }
 
 class ComputerUseStore {
+	constructor(private readonly hostOnly = false) {}
 	available = $state(true);
 	reason = $state('ok');
 	/** Why it is unavailable and what to do, from the server (null when available). */
@@ -91,7 +95,8 @@ class ComputerUseStore {
 	active = $state(false);
 	#handledByCall = $state(false);
 	get showControls(): boolean {
-		return this.active && (!this.#handledByCall || this.connectionLost);
+		if (this.hostOnly && (!this.status || (computerUse.status && this.status.host_session_id === computerUse.sessionId))) return false;
+		return this.active && (!!this.sessionId || this.hostOnly || !this.#handledByCall || this.connectionLost);
 	}
 	display = $state<number | null>(null);
 	displayLabel = $state<string | null>(null);
@@ -106,17 +111,142 @@ class ComputerUseStore {
 	overlayAvailable = $state(false);
 	stopping = $state(false);
 	connectionLost = $state(false);
+	sessionId = $state<string | null>(null);
+	panelOpen = $state(false);
+	status = $state.raw<ComputerUseStatus | null>(null);
+	pending = $state<ComputerCommand | null>(null);
+	controlError = $state('');
 	#revision = 0;
+	#refreshAgain = false;
+	#commandId = 0;
+	#acknowledged = false;
+
+	get escapeHint(): string {
+		return this.escapeAvailable && !this.controlError ? 'Esc on host to stop' : '';
+	}
+
+	get modeText(): string {
+		if (this.connectionLost) return 'Connection lost. Desktop status is unknown.';
+		if (!this.status) return 'Checking the desktop…';
+		if (!this.active) return this.stopReason === 'completed' ? 'The turn ended. You have control.' : 'Computer use stopped.';
+		if (!this.sessionId && !this.status.host_session_id) return 'Computer use is active on this host.';
+		if (this.status.approved_task) return 'An approved task controls this computer.';
+		if (this.status.voice_control) return 'The call controls this computer.';
+		switch (this.status.mode) {
+			case 'paused': return 'You have control. The agent is paused.';
+			case 'waiting': return 'Waiting for a quiet moment to use the mouse.';
+			case 'borrowing': case 'foreground': return 'The agent is using the mouse.';
+			default: return 'Working in the background. Your mouse and keyboard are free.';
+		}
+	}
+
+	// The floating dock can overlap a narrow or expanded panel. While open,
+	// the panel renders the same local safety switch below its own controls.
+	hostBanner = $state.raw<Snippet | null>(null);
+	peerName = $state('Remote worker');
+	hostName = $state('Local');
+	get workerName(): string {
+		if (this.status?.remote) return this.peerName;
+		return localComputer.showControls && computerUse.active ? computerUse.hostName : '';
+	}
+
+	selectSession(id: string | null, peerName = 'Remote worker', hostName = 'Local') {
+		this.peerName = peerName;
+		this.hostName = hostName;
+		if (id === this.sessionId) return;
+		this.sessionId = id;
+		this.stopGuarded = false;
+		// A stalled peer must not hold up the next chat. Its old revision
+		// owns neither the status nor the timer after the switch.
+		this.#inFlight = null;
+		this.#refreshAgain = false;
+		this.#commandId++;
+		this.status = null;
+		this.escapeAvailable = false;
+		this.active = false;
+		this.#wasActive = false;
+		this.controlError = '';
+		this.connectionLost = false;
+		this.stopReason = null;
+		this.pending = null;
+		this.#changed();
+	}
+
+	stopGuarded = $state(false);
+	#stopTimer?: ReturnType<typeof setTimeout>;
+
+	// Only switching surfaces or removing the row above Stop can arm this.
+	guardStop() {
+		if (!this.#polling || !this.showControls) return;
+		clearTimeout(this.#stopTimer);
+		this.stopGuarded = true;
+		this.#stopTimer = setTimeout(() => this.stopGuarded = false, 600);
+	}
+
+	stopKey = (e: KeyboardEvent) => {
+		if ((e.key === 'Enter' || e.key === ' ') && (e.repeat || this.stopGuarded)) e.preventDefault();
+	};
+
+	showPanel(open: boolean) {
+		if (open !== this.panelOpen) {
+			this.guardStop();
+			localComputer.guardStop();
+		}
+		this.panelOpen = open;
+		if (!open && this.status) this.status = { ...this.status, image: null, frame_id: null };
+		this.#changed();
+	}
+
+	// An old poll must never put another chat's frame back, even if that
+	// chat is reopened before the network answers. Keep one request in flight.
+	#changed() {
+		this.#revision++;
+		this.#clearTimer();
+		if (this.#inFlight !== null) this.#refreshAgain = true;
+		else if ((this.#polling || this.panelOpen) && !pageHidden()) void this.refresh();
+	}
+
+	async control(command: ComputerCommand) {
+		const session = this.sessionId;
+		const safety = command === 'stop' || command === 'pause';
+		const key = safety ? null : this.status?.control_id ?? null;
+		if (!session || (!safety && !key) || this.pending === 'stop') return;
+		if (command !== 'stop' && (this.status?.voice_control || (this.pending && command !== 'pause'))) return;
+		this.#acknowledged = false;
+		this.pending = command;
+		this.controlError = '';
+		const commandId = ++this.#commandId;
+		this.#revision++;
+		try {
+			await controlComputerUse(session, key, command);
+			// Don't re-enable the old label between a successful command and
+			// the poll that shows its result. Stop can still preempt this.
+			if (commandId === this.#commandId) this.#acknowledged = command === 'pause' || command === 'resume';
+		} catch {
+			if (commandId === this.#commandId && command === 'stop') this.escapeAvailable = false;
+			if (commandId === this.#commandId) this.controlError = command === 'stop'
+				? 'Could not confirm Stop. Use Stop in chat.'
+				: 'Could not confirm the change. Check the current desktop status.';
+		} finally {
+			if (commandId === this.#commandId) {
+				if (!this.#acknowledged) this.pending = null;
+				this.#changed();
+			}
+		}
+	}
 
 	#timer: ReturnType<typeof setTimeout> | null = null;
 	#subscribers = 0;
+	static #hostActive = false;
 	#wasActive = false;
 	#polling = false;
-	#inFlight = false;
+	#inFlight: number | null = null;
 	#visibilityHandler: (() => void) | null = null;
 
 	/** Current poll interval, derived from the last known availability. */
 	get pollIntervalMs(): number {
+		if (this.panelOpen && this.active) return 500;
+		if (this.status?.remote && !this.active && !this.panelOpen) return 10_000;
 		return this.available ? POLL_AVAILABLE_MS : POLL_UNAVAILABLE_MS;
 	}
 
@@ -128,12 +258,16 @@ class ComputerUseStore {
 	async refresh() {
 		// One request in flight at a time: a slow backend must not let the
 		// timer stack requests on top of each other.
-		if (this.#inFlight) return;
-		this.#inFlight = true;
+		if (this.#inFlight !== null) return;
 		const revision = this.#revision;
+		this.#inFlight = revision;
 		try {
-			const s = await getComputerUseStatus();
+			const previous = this.status;
+			const known = previous?.image ? previous.frame_id ?? undefined : undefined;
+			const s = await getComputerUseStatus(this.sessionId, this.panelOpen, known);
 			if (revision !== this.#revision) return;
+			this.status = { ...s, image: this.panelOpen && s.active && s.frame_id
+				? s.image ?? (known === s.frame_id ? previous?.image : null) : null };
 			this.connectionLost = false;
 			this.available = s.available;
 			this.reason = s.reason;
@@ -141,8 +275,8 @@ class ComputerUseStore {
 			this.enabled = s.enabled;
 			this.inputMode = s.input_mode === 'dedicated_desktop' ? 'dedicated_desktop' : 'shared_desktop';
 			this.active = s.active;
-			// Only this page's call dock / away bar can stand in for Stop. Other
-			// clients, old servers and normal desktop activity keep the safety UI.
+			// An active call dock can stand in for the local safety bar, never
+			// for the Stop button in the controlling chat.
 			const call = get(voiceCallState);
 			this.#handledByCall = s.voice_control === true && !!call.computerControl
 				&& isCallSurfaceActive(call, call.sessionId);
@@ -157,35 +291,53 @@ class ComputerUseStore {
 			this.stopReason = s.stop_reason ?? null;
 			this.escapeAvailable = s.escape_available ?? false;
 			this.overlayAvailable = s.overlay_available ?? false;
-			// Toast on the rising edge of control activity, so the user is told
-			// the moment the agent starts driving a screen (and which one).
-			if (this.showControls && !this.#wasActive) {
-				notify(`AI Shuffle is controlling ${s.display_label ?? 'your screen'}`, {
-					severity: 'info',
-					duration_ms: 4000
-				});
+			// The local host has one activity edge, regardless of which chat
+			// shows it. A peer has its own independent safety indicator.
+			if (!this.sessionId || s.remote) {
+				const remote = !!this.sessionId;
+				const active = this.hostOnly ? s.active : this.showControls;
+				const wasActive = remote ? this.#wasActive : ComputerUseStore.#hostActive;
+				if (active && !wasActive && !computerUse.panelOpen && s.mode !== 'paused') {
+					notify(`AI Shuffle is controlling ${s.display_label ?? 'your screen'}`, {
+						severity: 'info', duration_ms: 4000
+					});
+				}
+				if (remote) this.#wasActive = active;
+				else ComputerUseStore.#hostActive = active;
 			}
-			this.#wasActive = this.showControls;
 		} catch {
 			if (revision === this.#revision) {
 				this.connectionLost = true;
+				if (this.status) this.status = { ...this.status, image: null, frame_id: null };
 				this.escapeAvailable = false;
 			}
 		} finally {
-			this.#inFlight = false;
+			if (revision === this.#revision && this.#acknowledged) {
+				this.#acknowledged = false;
+				this.pending = null;
+			}
+			if (this.#inFlight === revision) {
+				this.#inFlight = null;
+				if (this.#refreshAgain) {
+					this.#refreshAgain = false;
+					if (!pageHidden()) await this.refresh();
+				} else this.#schedule();
+			}
 		}
 	}
 
 	/** Release host input immediately; don't wait for the next status poll. */
 	async halt() {
+		if (this.sessionId) return this.control('stop');
 		if (this.stopping) return;
 		this.stopping = true;
+		this.controlError = '';
 		this.#revision++;
 		try {
 			await stopComputerUse();
 			this.#revision++;
 			this.active = false;
-			this.#wasActive = false;
+			ComputerUseStore.#hostActive = false;
 			this.stopReason = 'user';
 			this.cursor = null;
 			this.geometry = null;
@@ -193,9 +345,7 @@ class ComputerUseStore {
 			this.display = null;
 			this.displayLabel = null;
 		} catch {
-			notify('Could not stop computer use. Use Stop in chat.', {
-				severity: 'error', duration_ms: 8000
-			});
+			this.controlError = 'Could not stop computer use. Use Stop in chat.';
 		} finally {
 			this.escapeAvailable = false;
 			this.stopping = false;
@@ -216,8 +366,14 @@ class ComputerUseStore {
 		this.#subscribers = Math.max(0, this.#subscribers - 1);
 		if (this.#subscribers > 0) return;
 		this.#polling = false;
+		clearTimeout(this.#stopTimer);
+		this.stopGuarded = false;
+		if (!this.hostOnly) ComputerUseStore.#hostActive = false;
 		this.#clearTimer();
 		this.#removeVisibilityListener();
+		this.#revision++;
+		this.#refreshAgain = false;
+		this.status = null;
 	}
 
 	/** Set the global computer-use toggle (persisted server-side). */
@@ -225,6 +381,10 @@ class ComputerUseStore {
 		const prev = this.enabled;
 		// Optimistic flip; rolled back below if the server rejects it.
 		this.enabled = on;
+		if (!on) {
+			this.#revision++;
+			this.status = null;
+		}
 		try {
 			const res = await setComputerUseEnabled(on);
 			this.enabled = res.enabled;
@@ -262,7 +422,6 @@ class ComputerUseStore {
 			return;
 		}
 		await this.refresh();
-		this.#schedule();
 	}
 
 	#schedule() {
@@ -304,3 +463,6 @@ class ComputerUseStore {
 }
 
 export const computerUse = new ComputerUseStore();
+// Local Stop must stay reachable even if the selected chat's worker is slow
+// or off line. This second subscriber never opens a panel or requests pixels.
+export const localComputer = new ComputerUseStore(true);

@@ -10,7 +10,9 @@ import {
 	clampRevealToMediaBoundary,
 	toolResultMedia,
 	filenameFromMediaUrl,
-	mediaHtml
+	mediaHtml,
+	mediaFileLabel,
+	toolResultMediaLabel
 } from './media';
 import { chatFileUrl } from './chat-files';
 import { renderChatMarkdown } from './chat-markdown';
@@ -150,6 +152,20 @@ describe('toolResultMedia', () => {
 		expect(toolResultMedia(stored)).toEqual([{ kind: 'file', src: saved, filename: 'model.glb' }]);
 	});
 
+	it('reads a cut-off list of files only as far as it is whole', () => {
+		// What code that printed a result leaves of it: `file2` lost its note.
+		const note = 'This file could not be saved here.';
+		const files = ['/api/files/by-path?path=a.png', 'https://v3b.fal.media/1.png', 'https://v3b.fal.media/2.png'];
+		const outputs = files.map((url, i) => ({ url, mime_type: 'image/png', ...(i ? { note } : {}) }));
+		const whole = JSON.stringify({ status: 'completed', success: true, result: { success: true, image_url: files[0], outputs } }, null, 2);
+		for (let end = whole.indexOf('"outputs"'); end < whole.length; end++) {
+			const read = toolResultMedia(whole.slice(0, end));
+			expect(read[0].src).toBe(files[0]);
+			for (const item of read.slice(1)) expect(item.note, whole.slice(end - 40, end)).toBe(note);
+			expect(read.length).toBe(1 + (whole.slice(0, end).match(/note.*\n\s*\}/g) ?? []).length);
+		}
+	});
+
 	it('shows nothing for a job that is still running', () => {
 		const running = { status: 'submitted', success: null, price, choice, job: { job_id: 'j', file_links: ['https://v3b.fal.media/x.glb'] } };
 		expect(toolResultMedia(JSON.stringify(running))).toEqual([]);
@@ -204,6 +220,17 @@ describe('toolResultMedia', () => {
 
 		const model = toolResultMedia(unified({ success: true, output_url: art('m'), outputs: [{ url: art('m') }] }));
 		expect(model).toEqual([{ kind: 'file', src: art('m'), filename: undefined }]);
+	});
+
+	it('links to the whole of a reply the row shows only the start of', () => {
+		const reply = { kind: 'file', src: art('r'), filename: 'reply.json', label: 'Full reply', extra: true };
+		const cut = { success: true, data: 'word word', data_url: art('r'), data_truncated: true };
+		expect(toolResultMedia(unified(cut))).toEqual([reply]);
+		expect(toolResultMediaLabel(toolResultMedia(unified(cut)))).toBe('');
+		expect(mediaFileLabel(toolResultMedia(unified(cut))[0])).toBe('Full reply (JSON)');
+		expect(toolResultMedia(unified({ ...cut, audio_url: art('t') })).map((i) => i.src)).toEqual([art('t'), art('r')]);
+		expect(toolResultMedia(unified({ ...cut, data_truncated: undefined }))).toEqual([]);
+		expect(toolResultMedia(unified({ ...cut, data_url: 'javascript:alert(1)' }))).toEqual([]);
 	});
 
 	it('shows nothing for a call that made nothing', () => {

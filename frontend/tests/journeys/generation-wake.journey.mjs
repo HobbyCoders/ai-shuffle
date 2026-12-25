@@ -47,7 +47,7 @@ const resultByWake = {
 		await approve.click();
 		await approve.waitFor({ state: 'hidden', timeout: 10_000 });
 		await waitTurnSettled(page, { text: 'It will come to this chat by itself.', messagesAtLeast: 2, hold: 0 });
-		const file = page.getByRole('log', { name: 'Conversation messages' }).getByRole('link', { name: /^fal-gen-.*\.glb/ });
+		const file = page.getByRole('log', { name: 'Conversation messages' }).getByRole('link', { name: 'Model GLB' });
 		expect((await file.count()) === 0, 'the turn ended without the file');
 
 		await mark('the result arrives');

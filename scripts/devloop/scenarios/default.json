@@ -1,7 +1,14 @@
 {
-  "description": "Short streamed reply that echoes a summary of the prompt. A finished generation's wake is answered by fetching it.",
-  "captures": {"job": "job_id \"([^\"]+)\""},
+  "description": "Short streamed reply that echoes a summary of the prompt. A finished generation's wake is answered by fetching it, and a model picked on the 3D choice card by running it.",
+  "captures": {"job": "job_id \"([^\"]+)\"", "source": "\"source\":\"([^\"]+)\"", "model": "\"model\":\"([^\"]+)\"", "worker": "\"worker\":\"([^\"]+)\""},
   "variants": [
+    {
+      "when": "Call textTo3D again with the same prompt",
+      "steps": [
+        {"text": "I'll use that one.", "tool_calls": [{"name": "textTo3D", "input": {"prompt": "a small red robot", "source": "{source}", "model": "{model}", "worker": "{worker}"}}]},
+        {"text": "The run has ended."}
+      ]
+    },
     {
       "when": "[Automatic message: a generation finished]",
       "steps": [

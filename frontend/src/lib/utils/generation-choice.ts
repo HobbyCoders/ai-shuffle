@@ -41,6 +41,10 @@ export interface GenerationPrice {
 	detail?: string;
 	/** Unknown only: fal's raw rate, when it lists one. */
 	rate?: { amount: string; unit: string };
+	/** Unknown only: what one run cost on average, in USD. Informs; never a price. */
+	typical?: string;
+	/** Unknown only: the part fal could price, so the least a run costs. */
+	at_least?: string;
 	/** Estimated: the assumptions behind the figure (e.g. "length up to 30 s"). */
 	basis?: string;
 }
@@ -82,6 +86,8 @@ export interface GenerationOption {
 	available: boolean;
 	reason?: string | null;
 	label?: string;
+	/** Inputs without a default that the call does not send: the card asks for them first. */
+	needs?: string[];
 }
 
 export interface GenerationChoice {
@@ -337,15 +343,16 @@ function money(value: string | null): number | null {
 
 export function formatUsd(n: number): string {
 	if (n === 0) return '$0';
+	if (n > 0 && n < 0.0001) return 'under $0.0001';
 	if (n < 0.01) return `$${n.toFixed(4).replace(/0+$/, '')}`;
 	if (n < 1) return `$${n.toFixed(3).replace(/0$/, '')}`;
 	return `$${n.toFixed(2)}`;
 }
 
 export interface PriceView {
-	/** Big figure: `$0.025`, `Included`, `Unknown`. */
+	/** Big figure: `$0.025`, `Included`, `usually ~$0.003`, `Unknown`. */
 	figure: string;
-	/** Small print: `per image`, `in your plan`, `3 × $0.02`. */
+	/** Small print: `per image`, `for this run`, `in your plan`, `3 × $0.02`. */
 	note: string;
 	/** Can run (a known price); unknown prices are refused by the resolver. */
 	priced: boolean;
@@ -356,6 +363,8 @@ export interface PriceView {
 	detail?: string;
 	/** Unknown price with fal's raw rate, e.g. `$0.30 per second`. */
 	rate?: string;
+	/** Unknown price: what a run usually costs, e.g. `about $0.0033 per run`. */
+	usual?: string;
 	/** Unknown quantity at a rate that applies: the owner may approve one run. */
 	approvable?: boolean;
 }
@@ -370,34 +379,44 @@ export function rateText(rate: GenerationPrice['rate']): string | undefined {
 	return `$${rate.amount} per ${/^[a-z]+s$/.test(unit) ? unit.slice(0, -1) : unit}`;
 }
 
-export function priceView(price: GenerationPrice | null | undefined, kind: GenerationKind): PriceView {
-	const noun = KIND_LABEL[kind].noun;
+/** `kind` names the priced thing (`per image`); without one it is a run. */
+export function priceView(price: GenerationPrice | null | undefined, kind?: GenerationKind): PriceView {
+	const noun = kind ? KIND_LABEL[kind].noun : 'run';
 	if (!price || price.currency !== 'USD') return { figure: 'Unknown', note: 'price unavailable', priced: false, asksFirst: false, total: null };
 	if (price.status === 'included') return { figure: 'Included', note: 'in your plan', priced: true, asksFirst: false, total: 0 };
 	const amount = money(price.amount);
 	const total = money(price.total);
 	if (amount === null || total === null || price.status === 'unknown') {
 		const rate = rateText(price.rate);
+		const typical = money(price.typical ?? null);
+		const least = money(price.at_least ?? null);
+		const known = typical ? `usually ~${formatUsd(typical)}` : least ? `at least ${formatUsd(least)}` : null;
 		return {
-			figure: 'Unknown',
-			note: rate ?? 'price unavailable',
+			figure: known ?? 'Unknown',
+			note: known ? 'per run, can be more' : (rate ?? 'price unavailable'),
 			priced: false,
 			asksFirst: false,
 			total: null,
 			...(price.detail ? { detail: price.detail } : {}),
 			...(rate ? { rate } : {}),
-			...(rate && APPROVABLE_REASONS.has(price.reason ?? '') ? { approvable: true } : {})
+			...(typical ? { usual: `about ${formatUsd(typical)} per run` } : {}),
+			// A unit we cannot read may still be approved where fal says what a run usually costs.
+			...(rate && (APPROVABLE_REASONS.has(price.reason ?? '') || (price.reason === 'unsupported_unit' && typical))
+				? { approvable: true }
+				: {})
 		};
 	}
 	const count = amount > 0 ? Math.round(total / amount) : 1;
-	const note = count > 1 ? `${count} × ${formatUsd(amount)}` : `per ${noun}${price.status === 'estimated' ? ', estimated' : ''}`;
+	// fal's own estimate is for everything the request makes, not for each item.
+	const each = price.unit === 'run' ? 'for this run' : `per ${noun}`;
+	const note = count > 1 ? `${count} × ${formatUsd(amount)}` : `${each}${price.status === 'estimated' ? ', estimated' : ''}`;
 	return {
 		figure: formatUsd(total),
 		note,
 		priced: true,
 		asksFirst: Math.max(total, amount) > CONFIRM_ABOVE_USD,
 		total,
-		...(price.basis ? { detail: `Estimate assumes ${price.basis}.` } : {})
+		...(price.basis ? { detail: `Based on ${price.basis}.` } : {})
 	};
 }
 
@@ -475,6 +494,10 @@ export function formatValue(value: unknown): string {
 	if (typeof value === 'object') return JSON.stringify(value);
 	return String(value);
 }
+
+/** One of a field's declared choices as a select's value and label; a choice wrapped in an object (`{name: "Max"}`) reads as "Max". */
+export const choiceValue = (choice: unknown): string => (choice && typeof choice === 'object' ? JSON.stringify(choice) : String(choice ?? ''));
+export const choiceLabel = (choice: unknown): string => (choice && typeof choice === 'object' ? Object.values(choice).join(' ') : String(choice));
 
 /** Up to `max` short `name value` chips for the quick settings line. */
 export function quickChips(option: Pick<GenerationOption, 'quick_settings' | 'options'>, max = 3): string[] {

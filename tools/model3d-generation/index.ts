@@ -10,19 +10,12 @@
  *
  * @example
  * ```typescript
- * import { textTo3D, imageTo3D } from './tools/model3d-generation';
+ * import { textTo3D } from './tools/model3d-generation';
  *
  * // Generate a 3D model from text
  * const model = await textTo3D({
  *   prompt: 'A medieval castle with stone walls',
  *   art_style: 'realistic'
- * });
- *
- * // Convert an image to 3D
- * const fromImage = await imageTo3D({
- *   image_path: '/path/to/character.png',
- *   prompt: 'A fantasy warrior character',
- *   enable_pbr: true
  * });
  * ```
  */

@@ -11,8 +11,8 @@ empty list. Loading must recompute tool_type/output_type from the raw category.
 from app.services.fal_catalog import CatalogModel
 
 
-def test_from_db_row_recomputes_tool_type_from_category():
-    """A row persisted under the OLD mapping must be re-derived on load."""
+def test_from_file_recomputes_tool_type_from_category():
+    """A model saved under the OLD mapping must be re-derived on load."""
     stale_row = {
         "endpoint_id": "fal-ai/lyria2",
         "display_name": "Lyria 2",
@@ -20,7 +20,6 @@ def test_from_db_row_recomputes_tool_type_from_category():
         "description": "Music generation",
         "status": "active",
         "thumbnail_url": None,
-        "tags_json": None,
         "group_key": None,
         "group_label": None,
         "updated_at": None,
@@ -29,23 +28,24 @@ def test_from_db_row_recomputes_tool_type_from_category():
         "output_type": "audio",
     }
 
-    model = CatalogModel.from_db_row(stale_row)
+    model = CatalogModel.from_file(stale_row)
 
-    # Recomputed from the (unchanged) raw category, not trusted from the column.
+    # Recomputed from the (unchanged) raw category, not trusted from the file.
     assert model.tool_type == "audio_generation"
     assert model.output_type == "audio"
 
 
-def test_from_db_row_recomputes_audio_to_audio():
+def test_from_file_recomputes_audio_to_audio():
     stale_row = {
         "endpoint_id": "fal-ai/some-remix",
         "display_name": "Remix",
         "category": "audio-to-audio",
+        "description": "",
         "tool_type": "audio",  # stale
         "output_type": "audio",
     }
 
-    model = CatalogModel.from_db_row(stale_row)
+    model = CatalogModel.from_file(stale_row)
 
     assert model.tool_type == "audio_to_audio"
     assert model.output_type == "audio"
