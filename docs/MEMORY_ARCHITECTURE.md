@@ -757,7 +757,9 @@ piece or across two, and so which words, or pairs or triples of words, have to b
 looked up. Each lookup can raise that bar for the next. Only chats whose text was
 read, that the reader may see and that are in the asked project can set the bar.
 Replies of a chat that runs on another worker are stored in fragments, so they are
-joined in the database before the words are counted.
+joined in the database before the words are counted. A word can choose such a chat only
+when one fragment holds it whole, because the index knows only fragments: a reply in
+which every word of the question is cut in two is not found.
 
 A search stops after 20 seconds and returns what it has, and the tool's answer then
 starts with a "partial" note: better matches may be missing. A question made only of
