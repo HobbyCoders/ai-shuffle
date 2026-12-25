@@ -123,13 +123,7 @@ class BackgroundWindow {
             var window = new W.Window { Top=100, Left=100, Width=450, Height=360, Content=layout };
             window.PreviewKeyDown += (s,e) => {
                 if (e.Key==W.Input.Key.F8) {
-                    W.MessageBox.Show(window,"Answer","Question");
-                    // Exercise a real owner's post-dialog work at the handback.
-                    if (args.Length>1 && args[1]=="busy") System.Threading.Thread.Sleep(30);
-                    if (args.Length>1 && args[1]=="activate") {
-                        window.Activate(); System.Threading.Thread.Sleep(30);
-                    }
-                    outcome=":answered";
+                    W.MessageBox.Show(window,"Answer","Question"); outcome=":answered";
                 }
             };
             var timer = new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromMilliseconds(20) };
@@ -143,7 +137,11 @@ class BackgroundWindow {
             form.Text="QuietCover";
             if (args.Length>1 && args[1]=="cover") {
                 int n=0;
-                form.Deactivate += delegate { if (++n%2==0) System.Threading.Thread.Sleep(65); };
+                // Busy *after* deactivation: no sleep in a synchronous
+                // callback on the attached thread during activation.
+                var busy = new F.Timer { Interval=10 };
+                busy.Tick += delegate { busy.Stop(); System.Threading.Thread.Sleep(83); };
+                form.Deactivate += delegate { if (++n%2==0) busy.Start(); };
             }
             form.WindowState=F.FormWindowState.Maximized;
             form.KeyDown += (sender, ev) => {

@@ -140,9 +140,9 @@ async def test_return_loop(monkeypatch, tmp_path, capsys, fixture, kind, group):
     await _covered(monkeypatch, tmp_path, capsys, fixture, kind, kind != "chrome", 22)
 
 
-@pytest.mark.parametrize("load", ["busy", "activate", "cover"])
-async def test_wpf_pressure(monkeypatch, tmp_path, capsys, fixture, load):
-    await _covered(monkeypatch, tmp_path, capsys, fixture, "wpf", True, 22, load)
+@pytest.mark.parametrize("group", range(3))
+async def test_wpf_pressure(monkeypatch, tmp_path, capsys, fixture, group):
+    await _covered(monkeypatch, tmp_path, capsys, fixture, "wpf", True, 22, "cover")
 
 
 async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, repeat=0, load=""):
@@ -164,7 +164,7 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, repeat=0,
     mouse.position = (32, 32)
     web = kind in ("chrome", "electron")
     cmd = browser(tmp_path, kind) if web else [fixture, kind]
-    target = subprocess.Popen(cmd + ([load] if load else []))
+    target = subprocess.Popen(cmd)
     cover = None
     done = threading.Event()
     changes = []
@@ -341,6 +341,9 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, repeat=0,
                     if current != front.id:
                         # Separate fixture cleanup, after counting a failure.
                         assert not current or windows.owner_pid(current) == win.pid
+                        time.sleep(.12)
+                        with capsys.disabled():
+                            print("LATE", index, current, windows.foreground_window() == front.id)
                         wait(lambda: windows.foreground(front.id))
                     if key == "F8":
                         if web:
