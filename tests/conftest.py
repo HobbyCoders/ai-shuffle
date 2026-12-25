@@ -9,6 +9,7 @@ This module provides:
 """
 
 import os
+import re
 import sys
 import sqlite3
 import tempfile
@@ -69,7 +70,13 @@ def requires_symlinks(tmp_path):
 # ``settings`` is rebuilt from the cleaned environment before any other app
 # module binds it. Test-control variables (ALLOW_REAL_PG, TEST_POSTGRES_DSN,
 # AI_SHUFFLE_ALLOW_REAL_CLAUDE, ...) are not settings and stay.
+#
+# So are the git settings (safe.bareRepository=explicit, say) a worker can hand
+# its shells through GIT_CONFIG_COUNT and its numbered pairs: they outrank every
+# config file, and whole runs of the git tests failed on them. A test that needs
+# such settings sets its own, after this.
 
+_GIT_SETTINGS_ENV = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 _TEST_SET_ENV = {"TESTING", "DATA_DIR", "CORS_ORIGINS"}
 _DIRECT_ENV_READS = {
     "BROWSER_MCP_ENTRY",
@@ -98,7 +105,9 @@ def _drop_host_worker_environment() -> None:
 
     dropped = settings_env_names() | _DIRECT_ENV_READS
     for name in list(os.environ):
-        if name.upper() in dropped and name.upper() not in _TEST_SET_ENV:
+        if name.upper().startswith(_GIT_SETTINGS_ENV) or (
+            name.upper() in dropped and name.upper() not in _TEST_SET_ENV
+        ):
             del os.environ[name]
     config.settings = config.Settings()
 
@@ -177,6 +186,45 @@ def _no_real_claude_on_path():
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("PATH", strip_real_claude_dirs(os.environ.get("PATH", ""), roots))
         yield
+
+
+# ─── No SQLite disk flushes in tests ────────────────────────────────────────
+# The fact store asks SQLite to flush every fact write to disk, so a power cut
+# cannot lose a saved memory. A test's store is thrown away, and on a slow disk
+# those flushes were most of a memory test's time. The switch lives here only:
+# the product has no setting that could turn its flushes off. Tests of what
+# survives a crash, of WAL and of checkpoints keep real flushes with
+# ``@pytest.mark.real_sqlite_flush``. ``os.fsync`` is left alone, and so are
+# the Python processes a test starts. Same code in fluid/tests/conftest.py.
+
+_FLUSH_PRAGMA = re.compile(r"\s*PRAGMA\s+(synchronous|journal_mode)\s*=", re.IGNORECASE)
+
+
+class _UnflushedConnection(sqlite3.Connection):
+    """A connection that never waits for the disk once it has set a journal
+    or flush mode, as every fact store connection does before it writes."""
+
+    def execute(self, sql, *args):
+        pragma = _FLUSH_PRAGMA.match(sql)
+        if pragma:
+            done = super().execute("PRAGMA synchronous=OFF")
+            if pragma[1].lower() == "synchronous":
+                return done
+        return super().execute(sql, *args)
+
+
+@pytest.fixture(autouse=True)
+def _no_sqlite_disk_flushes(request, monkeypatch):
+    if request.node.get_closest_marker("real_sqlite_flush"):
+        return
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        if len(args) < 6:  # ``factory`` is the sixth positional argument
+            kwargs.setdefault("factory", _UnflushedConnection)
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
 
 
 @pytest.fixture(autouse=True)
