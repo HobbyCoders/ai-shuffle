@@ -14,7 +14,7 @@ from psycopg2.extras import RealDictCursor
 import pytest
 
 from app.core.config import settings
-from app.db import base, checkouts, database, projects_v2, runs
+from app.db import base, checkouts, database, projects_v2, runs, turns
 from app.network import handoff
 from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401
 from tests.git_repo_helpers import hermetic_git_env, init_repo
@@ -346,3 +346,22 @@ def test_holds_that_cannot_be_released_do_not_replace_the_outcome_of_the_move(fo
         handoff._release(held)
     assert "Could not release 3 hold(s)" in caplog.text
     assert set(owners(folder)) == set(folder["others"])
+
+
+def test_the_lapsed_lease_sweep_does_not_deadlock_with_a_move(folder, monkeypatch):
+    """The sweep meets the later chat first on disk, the move takes the earlier one first."""
+    first, middle, _last = folder["others"]
+    for sid in (middle, first):
+        runs.claim_run(sid, "gone", -1)
+    reached, resume, pids = pause_claims(monkeypatch, "one", first)
+    with ThreadPoolExecutor(1, thread_name_prefix="one") as one, ThreadPoolExecutor(1) as sweeper:
+        move = one.submit(runs.claim_runs, [first, middle], handoff.HOLD + "one", 60)
+        try:
+            assert reached.wait(10)
+            sweep = sweeper.submit(turns.reap_expired)
+            wait_until_blocked_by(pids[0], sweep)
+        finally:
+            resume.set()
+        assert set(move.result(10)) == {first, middle}
+        sweep.result(10)
+    assert owners(folder) == dict.fromkeys([first, middle], handoff.HOLD + "one")

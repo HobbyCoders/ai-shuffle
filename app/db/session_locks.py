@@ -74,6 +74,8 @@ Who takes what (keep this table and the code in step):
     folder, all in one transaction (``runs.claim_runs``), each chat's expired
     run and new claim before the next chat, by session id. ``release_runs``
     gives them back in the same order. Neither takes any other lock here.
+  - expired-lease sweep (``turns.reap_expired``): every lapsed R, by session
+    id, before the turns it resolves.
   - export failure: the moving chat's lease and its holds through
     ``runs.release_runs``; if that fails, ``runs.release_run``, one run per
     transaction.
