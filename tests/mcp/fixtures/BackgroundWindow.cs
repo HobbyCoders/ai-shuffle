@@ -37,7 +37,6 @@ class BackgroundWindow {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern bool SetWindowText(IntPtr hwnd,string text);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd,int mode);
-    static int cancelDelay;
     static void ValidationDialog(IntPtr owner) {
         int count=0;
         IntPtr apply=IntPtr.Zero, label=IntPtr.Zero, custom=IntPtr.Zero;
@@ -64,9 +63,9 @@ class BackgroundWindow {
                 return (IntPtr)1;
             }
             if (wp==(IntPtr)2) {
-                if (cancelDelay>0) {
-                    ShowWindow(h,0); // Hide now, destroy after the dispatcher catches up.
-                    var close = new F.Timer { Interval=cancelDelay };
+                if (count==0) { // Cancel without Apply: simulate a slow modal teardown.
+                    ShowWindow(h,0);
+                    var close = new F.Timer { Interval=150 };
                     close.Tick += delegate { close.Dispose(); EndDialog(h,IntPtr.Zero); };
                     close.Start();
                     return (IntPtr)1;
@@ -106,7 +105,6 @@ class BackgroundWindow {
         return "QuietTest:" + (check ? "Y" : "N") + ":" + text + ":" + (scroll > 0 ? "Y" : "N") + outcome;
     }
     [STAThread] static void Main(string[] args) {
-        if (args[0]=="win32" && args.Length>1) cancelDelay=int.Parse(args[1]);
         if (args[0] == "wpf") {
             var root = new C.StackPanel();
             var check = new C.CheckBox { Content="Check", Height=40 };
