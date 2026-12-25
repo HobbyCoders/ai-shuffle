@@ -1691,6 +1691,28 @@ def _checkpoint_heads(session_id: str) -> List[Dict[str, Any]]:
     return heads
 
 
+def _host_turns(session_id: str) -> frozenset[str]:
+    """The nodes of the turns the host started, by what their first
+    ``TurnStarted`` recorded (as ``DelegatedLoop._host_turns`` reads them)."""
+    from app.db.base import get_cursor, get_db
+    from fluid.context.compaction import host_started
+
+    with get_db() as conn:
+        cursor = get_cursor(conn)
+        cursor.execute(
+            "SELECT event ->> 'node_id' AS node_id, event ->> 'source' AS source, "
+            "event ->> 'automatic' AS automatic "
+            "FROM fluid_session_events WHERE session_id = %s AND event ->> '_cls' = %s "
+            "ORDER BY seq",
+            (session_id, "TurnStarted"),
+        )
+        rows = cursor.fetchall()
+    host: Dict[str, bool] = {}
+    for row in rows:
+        host.setdefault(row["node_id"], host_started(row["source"], str(row["automatic"]).lower() in ("true", "1")))
+    return frozenset(node for node, started in host.items() if started)
+
+
 def _paired_checkpoints(
     rows: Sequence[Dict[str, Any]], checkpoints: Sequence[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
@@ -2383,8 +2405,8 @@ def _fit_window(
             rows.append(row)
         archive: List[Dict[str, str]] = []
         compacted = compact_messages(
-            rows, list(nodes), context_window=context_window, trigger="manual",
-            archive=archive,
+            rows, list(nodes), host_turns=_host_turns(sdk_session_id),
+            context_window=context_window, trigger="manual", archive=archive,
         )
         if archive:
             _append_archive(sdk_session_id, archive, generation=generation)

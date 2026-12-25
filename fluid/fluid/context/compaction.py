@@ -369,6 +369,14 @@ class CompactionConfig:
 # TurnStarted sources that are wakes rather than a person's message. Their
 # turns do not age real user turns out of keep_recent_turns.
 WAKE_TURN_SOURCES = frozenset({"unpark", "wakeup", "agent_message"})
+# Every TurnStarted source without a person's prompt behind it.
+HOST_TURN_SOURCES = WAKE_TURN_SOURCES | {"promotion", "automation"}
+
+
+def host_started(source: str | None, automatic: bool | None = False) -> bool:
+    """Whether the host, not a person, wrote a turn's prompt, by what its
+    ``TurnStarted`` recorded. A turn with no recorded source is a person's."""
+    return bool(automatic) or source in HOST_TURN_SOURCES
 
 
 # Absolute floor for a derived trigger. Below this the ladder would be
@@ -545,6 +553,17 @@ def split_spans(nodes: list[SessionNode]) -> list[list[SessionNode]]:
         else:
             spans[-1].append(node)
     return spans
+
+
+def runs_between(nodes: list[SessionNode], kept: frozenset[str]) -> list[list[SessionNode]]:
+    """The runs of ``nodes`` between the ones whose id is in ``kept``."""
+    runs: list[list[SessionNode]] = [[]]
+    for node in nodes:
+        if node.node_id in kept:
+            runs.append([])
+        else:
+            runs[-1].append(node)
+    return [run for run in runs if run]
 
 
 def completed_segments(
@@ -754,6 +773,15 @@ def is_wake_text(text: str) -> bool:
         or text.startswith(PEER_OPEN_PREFIX)
         or "<task-notification>" in text
     )
+
+
+def _host_wrote(node: SessionNode, host_turns: frozenset[str] | None) -> bool:
+    """Whether a turn start is the host's rather than a person's: by the
+    recorded source when the caller read it (``host_turns``, the nodes of the
+    turns the host started), else judged from the text."""
+    if host_turns is None:
+        return is_wake_text(_user_text(node))
+    return node.node_id in host_turns
 
 
 def _opens_session(node: SessionNode) -> bool:
@@ -1058,7 +1086,8 @@ def _matches_pinned_text(stored: str, raw: str) -> bool:
 
 
 def _intent_pin(
-    spans: list[list[SessionNode]], config: CompactionConfig
+    spans: list[list[SessionNode]], config: CompactionConfig,
+    host_turns: frozenset[str] | None = None,
 ) -> list[str]:
     """The pinned intent block of a version 2 epoch stub.
 
@@ -1078,7 +1107,7 @@ def _intent_pin(
         for node in span
         if is_turn_start(node)
         and ((v3 and node is spans[0][0] and _opens_session(node))
-             or not is_wake_text(_user_text(node)))
+             or not _host_wrote(node, host_turns))
         and (text := _user_text(node))
     ]
     if not found:
@@ -1200,7 +1229,8 @@ def _steer_config(config: CompactionConfig) -> SteerRenderConfig | None:
 
 
 def render_span_digest(
-    span: list[SessionNode], config: CompactionConfig
+    span: list[SessionNode], config: CompactionConfig,
+    host_turns: frozenset[str] | None = None,
 ) -> Message:
     """Extractive digest of one whole turn, as a single user-role Text message.
 
@@ -1277,7 +1307,7 @@ def render_span_digest(
             user_text = "" if is_harness_note(message) else _user_text(node)
             if user_text:
                 cap = config.user_text_cap
-                if steer_cfg is not None and not is_wake_text(user_text):
+                if steer_cfg is not None and not _host_wrote(node, host_turns):
                     cap = config.user_turn_text_cap
                 if v3 and _opens_session(node):
                     line = _clip_verbatim(user_text, config.brief_text_cap)
@@ -1321,7 +1351,8 @@ def render_span_digest(
 
 
 def render_epoch_stub(
-    spans: list[list[SessionNode]], config: CompactionConfig
+    spans: list[list[SessionNode]], config: CompactionConfig,
+    host_turns: frozenset[str] | None = None,
 ) -> Message:
     """Stub replacing a run of digested spans. Deterministic.
 
@@ -1366,7 +1397,7 @@ def render_epoch_stub(
     if steer_cfg is not None:
         text = "\n".join([
             text, _outrank_line(config), *_call_inventory(spans),
-            *_intent_pin(spans, config), *pinned,
+            *_intent_pin(spans, config, host_turns), *pinned,
         ])
     deliveries = [
         Text(s) for span in spans for node in span
@@ -1565,6 +1596,14 @@ class Compactor:
     # it from the TurnStarted events and fills this set; turns it does not
     # name count as real user turns, which is the legacy behaviour.
     wake_turn_starts: set = field(default_factory=set)
+    # Node ids that no digest, fold or merge may cover: each of them works
+    # around these. Set by the delegated leg (``claude_mod_compaction``) for the
+    # words of the person whose request still runs; empty everywhere else.
+    keep_whole: frozenset[str] = frozenset()
+    # The nodes of the turns the host started, by their recorded source, which
+    # decides whose request a fold quotes. None: judged from the text. Set by
+    # the delegated leg only; a native fold must keep rendering the same bytes.
+    host_turns: frozenset[str] | None = None
     # Where the token-budgeted recency tail starts (an index into the nodes
     # of the decision in progress), or None for the legacy count-based
     # guards. Set for the length of one apply or escalate call only.
@@ -1776,7 +1815,7 @@ class Compactor:
                 out.append((i, j, _carry_pins(
                     render_epoch_stub(
                         split_spans(nodes[i : j + 1]),
-                        self._config_at(node.node_id, end_id),
+                        self._config_at(node.node_id, end_id), self.host_turns,
                     ),
                     pins, i, j, as_of(node.node_id, end_id),
                 )))
@@ -1787,7 +1826,8 @@ class Compactor:
                 j = index[end_id]
                 out.append((i, j, _carry_pins(
                     render_span_digest(
-                        nodes[i : j + 1], self._config_at(node.node_id, end_id)
+                        nodes[i : j + 1], self._config_at(node.node_id, end_id),
+                        self.host_turns,
                     ),
                     pins, i, j, as_of(node.node_id, end_id),
                 )))
@@ -3817,6 +3857,27 @@ class Compactor:
         start = len(nodes) - len(split_spans(nodes)[-1])
         return estimate_tokens_of_messages(self._render(nodes[start:]))
 
+    def _around_kept(
+        self, nodes: list[SessionNode], spans: list[list[SessionNode]],
+    ) -> list[list[SessionNode]]:
+        """``spans`` with each one that holds a ``keep_whole`` node cut into the
+        runs between such nodes, less any run an older decision already covers
+        or reaches out of."""
+        index = {n.node_id: i for i, n in enumerate(nodes)}
+        live = [(index[s], index[e]) for s, e in self._digested if s in index and e in index]
+        out: list[list[SessionNode]] = []
+        for span in spans:
+            if not any(n.node_id in self.keep_whole for n in span):
+                out.append(span)
+                continue
+            for run in runs_between(span, self.keep_whole):
+                first, last = index[run[0].node_id], index[run[-1].node_id]
+                if all(end < first or start > last or (first <= start and end <= last
+                                                       and (start, end) != (first, last))
+                       for start, end in live):
+                    out.append(run)
+        return out
+
     def _digest_until(
         self,
         nodes: list[SessionNode],
@@ -3833,6 +3894,8 @@ class Compactor:
         the usual candidate list (the in-flight rung passes its own)."""
         if eligible is None:
             eligible = self._eligible_spans(nodes, keep_recent=keep_recent)
+        if self.keep_whole:
+            eligible = self._around_kept(nodes, eligible)
         if not eligible:
             return []
         current = overhead_tokens + estimate_tokens_of_messages(
@@ -3934,7 +3997,9 @@ class Compactor:
         self, nodes: list[SessionNode], *, before: int | None = None,
     ) -> tuple[str, str] | None:
         """Fold every epoch stub on the path, and everything between them,
-        into one coarser epoch stub; the merged ``(start, end)`` or None.
+        into one coarser epoch stub; the merged ``(start, end)`` or None. With
+        ``keep_whole`` nodes among them, only the oldest epochs that have no
+        such node between them (a caller asks again for the next ones).
 
         Recursive folding for a history that keeps growing: each fold is
         bounded (a call inventory and an intent pin of fixed budgets), so
@@ -3953,6 +4018,12 @@ class Compactor:
             if kind == EPOCH_STUB and start in index and end in index
             and (before is None or index[end] < before)
         )
+        if self.keep_whole:
+            walls = [index[kept] for kept in self.keep_whole if kept in index]
+            runs: dict[int, list[tuple[int, int]]] = {}
+            for epoch in epochs:
+                runs.setdefault(sum(wall < epoch[0] for wall in walls), []).append(epoch)
+            epochs = next((run for run in runs.values() if len(run) > 1), [])
         if len(epochs) < 2:
             return None
         lo, hi = epochs[0][0], max(end for _, end in epochs)

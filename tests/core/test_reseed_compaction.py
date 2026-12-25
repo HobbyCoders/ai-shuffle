@@ -220,6 +220,51 @@ def test_an_oversized_reseed_is_compacted_and_stays_recoverable(mock_db, tmp_pat
     assert seqs == list(range(1, len(seqs) + 1))
 
 
+@pytest.mark.parametrize("started", [{"source": "wakeup"}, {"source": "user", "automatic": True}])
+def test_a_reseed_keeps_the_request_a_host_turn_followed(mock_db, tmp_path, started):
+    """Moving a chat to Claude Code after an auto-resume shortened the person's
+    running request to its first 2,000 characters. (A chat's first request is put
+    back on its own, so this one is a later one.)"""
+    rules = [f"RULE-{i:03d} keep column {i} as it is." for i in range(600)]
+    nodes, parent = [], None
+
+    def add(message):
+        nonlocal parent
+        nodes.append((_node(len(nodes) + 1), parent, message))
+        parent = nodes[-1][0]
+        return parent
+
+    def work(name):
+        for i in range(8):
+            add(fluid_message("assistant", [{
+                "kind": "tooluseblock", "id": f"{name}{i}", "name": "Read",
+                "input": {"file_path": f"/{name}{i}"},
+            }]))
+            add(fluid_message("user", [{
+                "kind": "toolresultblock", "tool_use_id": f"{name}{i}",
+                "content": [{"kind": "text", "text": "x" * 6_000}],
+                "is_error": False, "delivered_steers": [], "delivery_metadata_version": 0,
+            }]))
+
+    add(_user("An earlier request."))
+    work("earlier")
+    asked = add(_user("\n".join(rules)))
+    work("before")
+    resumed = add(_user("[auto-resume] The usage limit has reset. Continue."))
+    work("after")
+    _insert("ses_resumed", nodes)
+    _insert_events("ses_resumed", [
+        _evt("TurnStarted", node_id=asked, source="user"),
+        _evt("TurnStarted", node_id=resumed, **started),
+    ])
+
+    lines = _reseed("ses_resumed", tmp_path, context_window=30_000)
+
+    text = _plain(lines)
+    assert _REF.search(text)  # it was compacted
+    assert [text.count(rule) for rule in rules] == [1] * len(rules)
+
+
 def test_a_reseed_under_the_threshold_is_written_whole(mock_db, tmp_path):
     session_id = "ses_small"
     _seed_long(session_id, turns=2, body=100)

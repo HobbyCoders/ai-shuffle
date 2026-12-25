@@ -32,8 +32,7 @@ from fluid.context.compaction import (
     Compactor,
     Promotion,
     is_turn_start,
-    is_wake_text,
-    strip_system_reminders,
+    runs_between,
 )
 from fluid.context.peer import PEER_OPEN_PREFIX
 from fluid.context.steering import NOTICE_OPEN, STEER_CLOSE, STEER_OPEN
@@ -594,11 +593,28 @@ def _group_spans(rows: list[dict[str, Any]]) -> list[tuple[int, int]]:
     return spans
 
 
+def _with_deliveries(text: str, block: ToolResultBlock) -> str:
+    """A result's text with every message delivered on it that it does not show
+    yet (a trim shows them already). Harness notices are not repeated."""
+    told = [steer.render() for steer in block.delivered_steers if steer.origin != "system"]
+    for i, words in enumerate(told, 1):
+        if text.count(words.strip()) < told[:i].count(words):
+            text += words
+    return text
+
+
 def _built(message: Message, node_id: str) -> dict[str, Any]:
     """A row Claude Code builds from text and tool blocks. Opaque blocks
     (signed thinking, images) are never rebuilt; a row left with nothing
-    says where its original is."""
+    says where its original is.
+
+    Claude Code shows a message delivered with a result beside that result's own
+    row, so a row built anew carries it in the text, as a trimmed result does."""
     row = project(message)
+    if row.get("toolResults"):
+        blocks = [b for b in message.content if isinstance(b, ToolResultBlock)]
+        for result, block in zip(row["toolResults"], blocks):
+            result["text"] = _with_deliveries(result["text"], block)
     if not row["text"] and not row["toolUses"] and not row.get("toolResults"):
         row["text"] = f'{STAND_IN_HEADER}; HistoryExpand("{node_id}") re-reads it]'
     return row
@@ -760,39 +776,78 @@ def _opaque_nodes(nodes: list[SessionNode]) -> set[int]:
     return opaque
 
 
-# Turns the host starts on the owner's behalf: they continue the request
-# before them and are not requests of their own (AI Shuffle's usage-limit
-# resume, idle and context-limit continuations, a hand-off; a bare /compact).
-HOST_TURN_PREFIXES = ("[auto-resume]", "[auto-continue]", "[hand-off]")
 _COMPACT_COMMAND = re.compile(r"/compact(?:\s|$)")
 
 
-def _is_request(node: SessionNode) -> bool:
-    """A turn a person started: not a wake, a peer's message, a task
-    notification or a turn the host started for them."""
-    if not is_turn_start(node):
-        return False
-    text = strip_system_reminders(
-        "".join(b.text for b in node.message.content if isinstance(b, Text))).strip()
-    return not (is_wake_text(text) or text.startswith(HOST_TURN_PREFIXES)
-                or _COMPACT_COMMAND.match(text))
+def _person_requests(nodes: list[SessionNode], host_turns: frozenset[str]) -> list[int]:
+    """The stored indexes of the requests a person made: every turn but the
+    ones the host started (a usage-limit resume, finished background work, a
+    wake, an automation, an Away mode answer, another agent's message) and a
+    typed ``/compact``, which is a command.
+
+    ``host_turns`` names the host's by their recorded source. This is the one
+    rule for who wrote a request; the text never decides it."""
+    return [i for i, node in enumerate(nodes)
+            if is_turn_start(node) and node.node_id not in host_turns
+            and not _COMPACT_COMMAND.match(node.message.prompt_text().strip())]
 
 
-def _pinned_requests(view: list[SessionNode], unknown: list[tuple[int, dict[str, Any]]]) -> tuple[
-        list[int], set[int]]:
-    """The view positions of the requests a person made, and those whose
-    Claude Code rows stay verbatim: the newest request, and the newest
-    earlier one that has any (a short follow-up must not push the skill or
-    command it follows out of context). Two at most, so it stays bounded."""
-    requests = [p for p, node in enumerate(view) if _is_request(node)]
+def _carries_persons_words(node: SessionNode) -> bool:
+    """Whether a tool result brought something the person typed mid-turn."""
+    return any(isinstance(block, ToolResultBlock) and (
+        _ends_with_unrecorded_steer(block)
+        or any(steer.origin == "user" and steer.sender is None and not steer.automatic
+               for steer in block.delivered_steers)) for block in node.message.content)
+
+
+def _running_words(
+    nodes: list[SessionNode], view: list[SessionNode], at: dict[int, int], request: int,
+) -> frozenset[str]:
+    """The view nodes with the words of the person whose request (stored index
+    ``request``) still runs: the request, and each tool group that brought a
+    message they sent since.
+
+    The groups are read from the view, the order a fold cuts in. Claude Code
+    lists a parallel group's calls before its results while the store has them
+    in the order they ran, so a group read from the store can end between a
+    call and its result. A group goes with the text and thinking that open its
+    message."""
+    kept = {at[request]} if request in at else set()
+    carriers = {at[k] for k in range(request + 1, len(nodes))
+                if k in at and _carries_persons_words(nodes[k])}
+    group: list[int] = []
+    pending: set[str] = set()
+    for p, node in enumerate([*view, None]):
+        if node is not None and (pending or not is_turn_start(node)):
+            group.append(p)
+            for block in node.message.content:
+                if isinstance(block, ToolUseBlock):
+                    pending.add(block.id)
+                elif isinstance(block, ToolResultBlock):
+                    pending.discard(block.tool_use_id)
+            if node.message.role != "user" or pending:
+                continue
+        if carriers.intersection(group):
+            kept.update(group)
+        group, pending = [], set()
+    return frozenset(view[p].node_id for p in kept)
+
+
+def _pinned_requests(
+    requests: list[int], unknown: list[tuple[int, dict[str, Any]]],
+) -> set[int]:
+    """Which of ``requests`` (view positions of a person's requests) keep their
+    Claude Code rows verbatim: the newest, and the newest earlier one that has
+    any (a short follow-up must not push the skill or command it follows out
+    of context). Two at most, so it stays bounded."""
     if not requests:
-        return requests, set()
+        return set()
     pinned = {requests[-1]}
     owners = {_owner(requests, position) for position, _ in unknown}
     earlier = [r for r in requests[:-1] if r in owners]
     if earlier:
         pinned.add(earlier[-1])
-    return requests, pinned
+    return pinned
 
 
 def _owner(requests: list[int], position: int) -> int | None:
@@ -914,13 +969,46 @@ def _without_replayed_results(rows: Any) -> Any:
 
 
 def compact_messages(
-    rows: Any, nodes: list[SessionNode], *, config: CompactionConfig | None = None,
+    rows: Any, nodes: list[SessionNode], *, host_turns: frozenset[str] = frozenset(),
+    archive: list[dict[str, str]] | None = None, report: dict[str, Any] | None = None,
+    **options: Any,
+) -> list[dict[str, Any]]:
+    """:func:`_compact` with the running request's words kept whole
+    (:func:`_running_words`; ``host_turns`` are the nodes of the turns the host
+    started). It runs for as long as only such turns follow it. When its words
+    are so large that this saves too little, the request folds as a finished
+    one does (its opening, and a ``HistoryExpand`` ref to the rest) before
+    anything is refused: ``report["request_folded"]``."""
+    requests = _person_requests(nodes, host_turns)
+    archived = len(archive) if archive is not None else 0
+    try:
+        return _compact(rows, nodes, requests=requests, host_turns=host_turns,
+                        archive=archive, report=report, **options)
+    except NothingToCompact:
+        if not requests or not any(is_turn_start(node) for node in nodes[requests[-1] + 1:]):
+            raise  # a request with no turn after it is never folded anyway
+    if archive is not None:
+        del archive[archived:]
+    if report is not None:
+        report.clear()
+    final = _compact(rows, nodes, requests=requests, host_turns=host_turns, keep_running=False,
+                     archive=archive, report=report, **options)
+    if report is not None:
+        report["request_folded"] = True
+    return final
+
+
+def _compact(
+    rows: Any, nodes: list[SessionNode], *, requests: list[int], host_turns: frozenset[str],
+    keep_running: bool = True, config: CompactionConfig | None = None,
     context_window: int | None = None, trigger: str = "manual",
     archive: list[dict[str, str]] | None = None,
     checkpoint: dict[str, Any] | None = None,
     report: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Claude Code's rows, compacted mechanically against the stored path.
+    ``requests`` are the stored indexes of the requests a person made;
+    ``keep_running`` keeps the words of the newest whole.
 
     Rows only Claude Code holds (skill and command text, attachments, hook
     context) stay verbatim for the newest request a person made and for the
@@ -1032,8 +1120,10 @@ def compact_messages(
                           if isinstance(b, ToolResultBlock)}
                 for result in row.get("toolResults", []):
                     block = stored.get(result["tool_use_id"])
-                    if block is None or result["text"] == "".join(
-                            c.text for c in block.content if isinstance(c, Text)):
+                    if block is None:
+                        continue
+                    text = "".join(c.text for c in block.content if isinstance(c, Text))
+                    if result["text"] in (text, _with_deliveries(text, block)):
                         continue
                     if result["text"].startswith(_PLACEHOLDER_OPENINGS) and not block.is_error:
                         trims.append((anchor.node.node_id, block.tool_use_id))  # Fluid's trim
@@ -1063,6 +1153,10 @@ def compact_messages(
                                f"stored history ({len(nodes)} messages)")
 
     compactor = Compactor(config=config)
+    compactor.host_turns = host_turns
+    keep = _running_words(nodes, view, at, requests[-1]) if keep_running and requests else frozenset()
+    # What an earlier compaction already folded stays folded.
+    compactor.keep_whole = keep - {view[p].node_id for a, b, _ in seeds for p in range(a, b + 1)}
     compactor.rehydrate(
         [Promotion(tier=1, trimmed=tuple(dict.fromkeys(trims)))]
         + [Promotion(tier=3 if kind == EPOCH_STUB else 2,
@@ -1078,8 +1172,11 @@ def compact_messages(
     # whole path for every span, which a long first compaction cannot afford).
     deep = _deep_history_end(view, min(tail, len(view)), target * 4 * DEEP_FOLD_FACTOR)
     if deep is not None:
-        compactor.rehydrate([Promotion(tier=3, spans=(
-            (view[0].node_id, view[deep].node_id, EPOCH_STUB),))])
+        # Never through a fold that is already there: its cut-off rest would show.
+        deep = max([deep] + [b for a, b, _ in seeds if a <= deep < b])
+        compactor.rehydrate([Promotion(tier=3, spans=tuple(
+            (run[0].node_id, run[-1].node_id, EPOCH_STUB)
+            for run in runs_between(view[:deep + 1], compactor.keep_whole)))])
         compactor._settle_replay(view)
     # Every guarded rung per pass, then the old folds merge into one: until
     # the target is met or a pass changes nothing.
@@ -1089,6 +1186,8 @@ def compact_messages(
             decision_reason="manual",
         )
         merged = compactor.merge_epochs(view, before=tail)
+        while merged is not None and compactor.keep_whole and compactor.merge_epochs(view, before=tail):
+            pass  # one run between kept nodes at a time
         if compactor.estimate_view_tokens(view) <= target or (not promoted and merged is None):
             break
 
@@ -1117,10 +1216,11 @@ def compact_messages(
     # Claude Code's own rows of the newest request, and of the newest earlier
     # request that has any, are the work in hand (a skill being followed, a
     # command's expansion): never dropped.
-    requests, pinned = _pinned_requests(view, unknown)
+    asked = sorted({at[k] for k in requests if k in at})
+    pinned = _pinned_requests(asked, unknown)
 
     def kept(position: int) -> bool:
-        return _owner(requests, position) in pinned
+        return _owner(asked, position) in pinned
 
     calls = {use["tool_use_id"] for row in rows for use in row["toolUses"]}
     out: list[dict[str, Any]] = []
