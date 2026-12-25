@@ -246,7 +246,7 @@ def read_estimate(item: dict, sampled: set, notes: list | None = None, *, strict
             text = f"fal.ai refuses {'.'.join(loc) or 'this request'}: {str(problem.get('msg') or 'invalid value')[:200].rstrip('.')}."
             if strict:
                 raise ValueError(text)
-            return unknown("needs_option", text)
+            return unknown("invalid_options", text)
         return unknown("depends_on_input", "fal can price this only once it has the input file.")
     if kind == "endpoint_not_found":
         return unknown("no_pricing_row", "fal no longer offers this model.")

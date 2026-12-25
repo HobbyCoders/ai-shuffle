@@ -308,6 +308,27 @@ class Backend(Protocol):
     async def execute(self, candidate: Candidate, prompt: str, context: RunContext) -> dict: ...
 
 
+def approvable_price(price: dict) -> bool:
+    """An unknown total a person may approve for one run, seeing fal's rate."""
+    return ((price.get("reason") in UNPRICED_APPROVABLE_REASONS
+             or price.get("reason") == "unsupported_unit" and typical_total(price) is not None)
+            # A $0 rate would reserve nothing, which a day at its cap allows.
+            and typical_total(price.get("rate"), "amount") is not None)
+
+
+def runs_as_offered(candidate: Candidate, operation: str | None = None) -> bool:
+    """Whether a choice card may suggest this: its tool can run it with these
+    options, and its price is known, approvable or only not read yet."""
+    from app.core import generation_operations
+
+    if not candidate.available or candidate.source != "fal":
+        return candidate.available
+    price = candidate.price or {}
+    return (generation_operations.schema_problem(generation_operations.resolve(candidate.kind, operation), candidate.schema, candidate.options) is None
+            and (price_total(price) is not None or approvable_price(price)
+                 or price.get("reason") in (None, "not_quoted", "needs_prompt", "pricing_request_failed")))
+
+
 def price_total(price: dict) -> Decimal | None:
     if not isinstance(price, dict):
         return None
@@ -504,13 +525,8 @@ class Resolver:
     def _may_ask_unpriced(self, candidate, context) -> bool:
         """INTERACTIVE_UNPRICED_APPROVAL applies: see its comment."""
         local = getattr(self.backend, "local_worker", None)
-        price = candidate.price or {}
-        reason = price.get("reason")
         return (INTERACTIVE_UNPRICED_APPROVAL and not context.unattended and context.spend_prompt is not None
-                and (reason in UNPRICED_APPROVABLE_REASONS
-                     or reason == "unsupported_unit" and typical_total(price) is not None)
-                # A $0 rate would reserve nothing, which a day at its cap allows.
-                and candidate.source == "fal" and typical_total(price.get("rate"), "amount") is not None and local is not None
+                and candidate.source == "fal" and approvable_price(candidate.price or {}) and local is not None
                 and hasattr(self.backend, "reserve_amount") and candidate.worker == local())
 
     async def _run_unpriced(self, kind, candidate, prompt, context) -> dict:
@@ -695,6 +711,8 @@ class Resolver:
                             break
                 else:
                     last = None
+                if not named:  # an older worker lists models its tools cannot run as well
+                    candidates = [c for c in candidates if not c.available or runs_as_offered(c)]
                 # Show different accounts before a second model on one account.
                 from collections import defaultdict
                 from itertools import zip_longest

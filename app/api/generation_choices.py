@@ -352,7 +352,8 @@ async def catalog(request: Request, kind: Optional[str] = None, source: Optional
     ``model`` is a detail lookup the caller quotes next (``POST /quote``): it
     reads no listing price, so it never waits on a listing rate read, and with
     ``operation`` a fal model whose declared inputs do not fit that
-    operation's tool comes back unavailable with the reason.
+    operation's tool comes back unavailable with the reason; ``needs`` names
+    the inputs the person must fill in on the card first.
     No generation is submitted. Favourites never imply consent to generate.
     """
     import asyncio
@@ -374,10 +375,11 @@ async def catalog(request: Request, kind: Optional[str] = None, source: Optional
     entries = []
     for result in catalogs:
         for entry in result.get("options", []):
-            problem = (generation_operations.schema_problem(op, entry.get("schema"))
-                       if model and op and entry.get("source") == "fal" and entry["available"] else None)
-            if problem:
-                entry = {**entry, "available": False, "reason": problem}
+            if model and op and entry.get("source") == "fal" and entry["available"]:
+                if problem := generation_operations.schema_problem(op, entry.get("schema"), on_card=True):
+                    entry = {**entry, "available": False, "reason": problem}
+                elif needs := generation_operations.card_asks(op, entry.get("schema")):
+                    entry = {**entry, "needs": needs}
             status = (
                 "unavailable" if not entry["available"] else
                 "unpriced" if price_total(entry["price"]) is None else "available"

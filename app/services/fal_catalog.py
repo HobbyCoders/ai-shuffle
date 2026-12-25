@@ -491,7 +491,8 @@ class FalCatalogService:
     def _take_listing(self, listed: list[CatalogModel], complete: bool) -> None:
         """Merge a listing: known models keep their details, which are read
         again when ``updated_at`` moved. Only a complete listing drops the
-        models it no longer has."""
+        models it no longer has. fal's own order is kept, here and in the
+        file: the models people use most come first."""
         known = {m.endpoint_id: m for m in self._cache}
         new = changed = 0
         merged = {}
@@ -510,7 +511,7 @@ class FalCatalogService:
         if not complete:
             merged.update(known)
         self.last_changes = {"new": new, "changed": changed, "removed": len(known) if complete else 0}
-        self._cache = sorted(merged.values(), key=lambda m: m.display_name)
+        self._cache = list(merged.values())
         self._unknown.clear()
 
     async def _fetch_all_models(self, api_key: Optional[str] = None) -> tuple[list[CatalogModel], bool]:

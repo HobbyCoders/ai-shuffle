@@ -208,9 +208,10 @@ class Sources:
                 if not m.unavailable and generation_operations.fits(op, m.category, m.endpoint_id)]
 
     async def fal_page(self, kind, *, operation=None, query=None, offset=0, limit=20):
-        """One page of fal models for the picker, from the catalog file: no
-        read delays it, and missing or day-old prices are read behind it. A
-        key the file's prices were not read with gets one batched rate read.
+        """One page of fal models for the picker, from the catalog file, with
+        the reason beside each one the operation's tool cannot run. No read
+        delays it, and missing or day-old prices are read behind it. A key
+        the file's prices were not read with gets one batched rate read.
         A row without a price carries fal's raw rate; the card quotes the
         picked model.
 
@@ -218,10 +219,12 @@ class Sources:
         None means this worker does not serve fal for ``kind`` (an empty page
         is ``([], 0, {})``).
         """
+        from app.core import generation_operations
         from app.services import fal_pricing
         from app.services.fal_catalog import catalog_service
         from app.services.fal_schema import schema_service
 
+        op = generation_operations.resolve(kind, operation)
         worker = self.local_worker()
         if not await self.fal_serves(kind):
             return None
@@ -246,8 +249,10 @@ class Sources:
                 price = fal_pricing.unknown("pricing_request_failed")
             else:
                 price = self._rate_price(m.endpoint_id, rows[m.endpoint_id], schema, options)
+            problem = generation_operations.input_problem(op, schema, on_card=True) if schema else None
             entries.append(Candidate("fal", "fal-ai", worker, m.endpoint_id, kind, False, options=options,
-                                     price=price, schema=schema.to_dict() if schema else None))
+                                     price=price, schema=schema.to_dict() if schema else None,
+                                     available=problem is None, reason=problem))
             details[m.endpoint_id] = {"name": m.display_name, "category": m.category,
                                       "description": (m.description or "")[:240]}
         return entries, len(models), details
@@ -273,7 +278,8 @@ class Sources:
                 models = [found] if found and found.output_type in (kind, None) else []
             else:
                 models = await self.fal_models(kind, operation=op.id, query=query) if op else []
-            models = models[:max(1, min(limit, 50))]
+            limit = max(1, min(limit, 50))
+            models = models[:limit] if model or query else await self._suggestions(op, models, limit, key)
             from app.services import fal_pricing
             rows = None
             stored = listing_prices and catalog_service.knows(key)
@@ -358,11 +364,31 @@ class Sources:
                                          available=False, reason=capability.get("reason") or "No verified media schema is available for this account."))
         return entries
 
+    async def _suggestions(self, op, models, limit, key):
+        """The first ``limit`` models, in fal's order, that ``op``'s tool can run as they are."""
+        from app.core.generation_resolver import runs_as_offered
+        from app.services.fal_catalog import catalog_service
+        from app.services.fal_schema import schema_service
+
+        found, worker = [], self.local_worker()
+        for m in models:
+            schema = await schema_service.get_schema(m.endpoint_id, key)
+            price = (m.price_view() if catalog_service.knows(key) else None) or {}
+            # A schema that cannot be read now is shown as such, not searched past.
+            if schema is None or runs_as_offered(Candidate("fal", "fal-ai", worker, m.endpoint_id, op.kind, False, options=schema.defaults(),
+                                                           price=price, schema=schema.to_dict()), op.id):
+                found.append(m)
+            if len(found) == limit:
+                break
+        return found
+
     async def _quote_row(self, entry, prompt):
+        from app.services import fal_pricing
+
         try:
             entry.price = await self.fal_price(entry.model, entry.options, prompt=prompt, fresh=True)
-        except ValueError:
-            pass  # fal wants an option the defaults lack; the row stays unpriced
+        except ValueError as exc:  # fal wants an option the defaults lack
+            entry.price = fal_pricing.unknown("invalid_options", str(exc))
 
     @staticmethod
     def _rate_price(model, row, schema, options, prompt=None):

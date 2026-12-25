@@ -116,6 +116,7 @@
 	const reply = $derived(answeredBy !== undefined ? answeredBy : variant === 'chat' ? $laterReply : null);
 
 	const firstUsable = untrack(() => Math.max(0, options.findIndex((o) => o.available)));
+	// -1 while the model picked last cannot be used: nothing else takes its place.
 	let selected = $state(firstUsable);
 	let values = $state<Record<string, unknown>[]>(untrack(() => options.map((o) => ({ ...o.options }))));
 	/**
@@ -163,7 +164,9 @@
 	const current = $derived(list[selected]);
 	const currentQuote = $derived(quoteAt(selected));
 	const currentPrice = $derived(priceView(currentQuote.price, kind));
-	const quoting = $derived(currentQuote.pending);
+	/** Inputs this model needs that are still empty; it is quoted once they are filled in. */
+	const unmet = $derived((current?.needs ?? []).filter((name) => values[selected]?.[name] === undefined));
+	const quoting = $derived(currentQuote.pending && !unmet.length);
 	const quoteError = $derived(currentQuote.error);
 	const label = $derived(KIND_LABEL[kind]);
 	const Icon = $derived(KIND_ICON[kind]);
@@ -204,6 +207,7 @@
 		step?: number;
 		fallback: unknown;
 		locked: boolean;
+		needed?: boolean;
 	}
 
 	function titleCase(name: string): string {
@@ -224,12 +228,13 @@
 			return (fields as SchemaField[])
 				.filter((f) => !f.is_primary_text)
 				.map((f) => {
+					const needed = option?.needs?.includes(f.name) ?? false;
 					const hasRange = typeof f.minimum === 'number' && typeof f.maximum === 'number';
 					const numeric = f.type === 'number' || f.type === 'integer';
 					let control: Field['control'] = 'text';
 					if (f.type === 'boolean') control = 'toggle';
 					else if (f.enum && f.enum.length) control = 'select';
-					else if (numeric) control = hasRange ? 'range' : 'number';
+					else if (numeric) control = hasRange && !needed ? 'range' : 'number'; // a slider would show a value nobody chose
 					else if (f.type === 'array' || f.type === 'object') control = 'json';
 					return {
 						name: f.name,
@@ -241,9 +246,11 @@
 						max: f.maximum ?? undefined,
 						step: stepFor(f, hasRange),
 						fallback: f.default,
-						locked: false
+						locked: false,
+						needed
 					};
-				});
+				})
+				.sort((a, b) => Number(b.needed) - Number(a.needed));
 		}
 		// Native plan routes: only the verified combination is selectable.
 		return Object.entries(fields as Record<string, NativeValue[]>)
@@ -306,7 +313,8 @@
 		if (value === undefined || value === '') delete next[field.name];
 		else next[field.name] = value;
 		values = values.map((v, i) => (i === selected ? next : v));
-		scheduleQuote();
+		if (unmet.length) cancelQuote();
+		else scheduleQuote();
 	}
 
 	function resetAdvanced() {
@@ -407,7 +415,7 @@
 	$effect(() => {
 		const option = current;
 		// Not while a browsed model loads: the user has moved on from this one.
-		if (!option?.available || collapsed || saving || browseLoading) return;
+		if (!option?.available || collapsed || saving || browseLoading || unmet.length) return;
 		const state = quoteAt(selected);
 		const key = keyOf(option, values[selected]);
 		if (state.pending && !asking[key]) untrack(() => scheduleQuote(selected));
@@ -418,13 +426,18 @@
 		// A model still loading from the browser no longer takes the selection.
 		browseSeq++;
 		browseLoading = '';
+		browseError = null;
 		// The quote still waiting for the row the user leaves is never sent.
 		if (index !== selected) cancelQuote();
 		selected = index;
 		saveError = null;
 	}
 
-	/** A browsed model becomes the extra slot, with its declared options; it is quoted for this call before it can be used. */
+	/**
+	 * A browsed model becomes the extra slot, with its declared options; it is
+	 * quoted for this call before it can be used. One that cannot be used
+	 * leaves nothing selected, so "Use this" never runs the model before it.
+	 */
 	async function pickBrowsed(row: ModelRow, listed?: string) {
 		if (settled || saving) return;
 		browseError = null;
@@ -442,7 +455,10 @@
 			// Settings has no call operation: check the model against the one it was listed for.
 			option = await generationChoices.optionFor(kind, row, operation ?? listed);
 		} catch (e) {
-			if (mine === browseSeq && !destroyed) browseError = getErrorMessage(e, 'Could not load this model.');
+			if (mine === browseSeq && !destroyed) {
+				browseError = `${row.name || modelLabel(row.model)}: ${getErrorMessage(e, 'Could not load this model.')}`;
+				selected = -1;
+			}
 			return;
 		} finally {
 			if (mine === browseSeq) browseLoading = '';
@@ -453,15 +469,6 @@
 		values = [...values.slice(0, slot), { ...option.options }];
 		select(slot);
 		advancedOpen = true;
-	}
-
-	/** Closing the browser drops a model detail still loading from it. */
-	function toggleBrowser() {
-		browsing = !browsing;
-		if (!browsing) {
-			browseSeq++;
-			browseLoading = '';
-		}
 	}
 
 	function onRadioKey(event: KeyboardEvent, index: number) {
@@ -488,7 +495,7 @@
 	// While a browsed model's detail loads, the user has moved on from the
 	// current selection, so it cannot be used either.
 	const canUse = $derived(
-		!!current?.available && (currentPrice.priced || approvable) && !quoting && !quoteError && !saving && !collapsed && !browseLoading
+		!!current?.available && (currentPrice.priced || approvable) && !quoting && !quoteError && !saving && !collapsed && !browseLoading && !unmet.length
 	);
 
 	async function use() {
@@ -630,7 +637,7 @@
 					class:selected={index === selected}
 					aria-checked={index === selected}
 					aria-disabled={!option.available || settled}
-					tabindex={index === selected ? 0 : -1}
+					tabindex={index === (selected < 0 ? firstUsable : selected) ? 0 : -1}
 					disabled={!option.available}
 					onclick={() => select(index)}
 					onkeydown={(event) => onRadioKey(event, index)}
@@ -674,7 +681,7 @@
 				aria-expanded={browsing}
 				aria-controls="{uid}-browse"
 				disabled={settled}
-				onclick={toggleBrowser}
+				onclick={() => (browsing = !browsing)}
 			>
 				<ChevronDown class="gcc-chev" aria-hidden="true" />
 				All models
@@ -688,14 +695,14 @@
 						selected={current}
 						onpick={pickBrowsed}
 					/>
-					{#if browseLoading}
-						<p class="gcc-note" role="status">Loading the options for {modelLabel(browseLoading)}…</p>
-					{:else if browseError}
-						<p class="gcc-note warn" role="alert"><TriangleAlert aria-hidden="true" />{browseError}</p>
-					{/if}
 				</div>
 			{/if}
 		</div>
+		{#if browseLoading}
+			<p class="gcc-note" role="status">Loading the options for {modelLabel(browseLoading)}…</p>
+		{:else if browseError}
+			<p class="gcc-note warn" role="alert"><TriangleAlert aria-hidden="true" />{browseError} Pick another model.</p>
+		{/if}
 
 		{#if current?.available}
 			<div class="gcc-advanced">
@@ -722,7 +729,7 @@
 							{@const inputId = `${uid}-f-${field.name}`}
 							<div class="gcc-field">
 								<label for={inputId} title={field.help || undefined}>
-									{field.title}
+									{field.title}{#if field.needed}<span class="gcc-needed">Needed</span>{/if}
 									{#if field.help}<span class="gcc-help">{field.help}</span>{/if}
 								</label>
 								<div class="gcc-control">
@@ -743,7 +750,7 @@
 											disabled={field.locked}
 											onchange={(e) => setValue(field, coerce(field, (e.currentTarget as HTMLSelectElement).value))}
 										>
-											{#if value === undefined || value === null}<option value="">Default</option>{/if}
+											{#if value === undefined || value === null}<option value="">{field.needed ? 'Choose one' : 'Default'}</option>{/if}
 											{#each field.choices as choice (choice.value)}
 												<option value={choice.value} disabled={choice.disabled}>
 													{choice.label}{choice.note ? ` (${choice.note})` : ''}
@@ -767,7 +774,7 @@
 											type="number"
 											class="card-form-input card-form-input--mono"
 											inputmode="decimal"
-											placeholder="Default"
+											placeholder={field.needed ? '' : 'Default'}
 											value={value === undefined || value === null ? '' : String(value)}
 											oninput={(e) => setValue(field, coerce(field, (e.currentTarget as HTMLInputElement).value))}
 										/>
@@ -776,8 +783,9 @@
 											id={inputId}
 											type="text"
 											class="card-form-input"
-											placeholder={field.control === 'json' ? 'JSON' : 'Default'}
+											placeholder={field.needed ? '' : field.control === 'json' ? 'JSON' : 'Default'}
 											value={value === undefined || value === null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)}
+											oninput={(e) => field.needed && setValue(field, (e.currentTarget as HTMLInputElement).value)}
 											onchange={(e) => setValue(field, coerce(field, (e.currentTarget as HTMLInputElement).value))}
 										/>
 									{/if}
@@ -792,7 +800,9 @@
 			</div>
 		{/if}
 
-		{#if quoteError}
+		{#if unmet.length}
+			<p class="gcc-note" role="status">Fill in {unmet.map((name) => fields.find((f) => f.name === name)?.title ?? titleCase(name)).join(' and ')} under Advanced to see the price and use this model.</p>
+		{:else if quoteError}
 			<p class="gcc-note warn" role="alert">
 				<TriangleAlert aria-hidden="true" />{quoteError}
 				<button type="button" class="gcc-link gcc-retry" onclick={retryQuote}>Try again</button>
@@ -856,7 +866,7 @@
 			<div class="gcc-receipt" aria-live="polite" aria-busy={quoting}>
 				<span class="gcc-receipt-label">{variant === 'settings' ? 'Price' : 'Total'}</span>
 				{#key tick}
-					<span class="gcc-total" class:busy={quoting}>{currentPrice.figure}</span>
+					<span class="gcc-total" class:busy={quoting}>{current ? currentPrice.figure : '–'}</span>
 				{/key}
 			</div>
 			<button type="button" class="gcc-use" disabled={!canUse} onclick={use}>
@@ -1156,6 +1166,12 @@
 		min-width: 0;
 		font-size: 0.75rem;
 		font-weight: 500;
+	}
+	.gcc-needed {
+		margin-left: 0.375rem;
+		font-size: 0.6875rem;
+		font-weight: 500;
+		color: var(--muted-foreground);
 	}
 	.gcc-help {
 		font-size: 0.6875rem;

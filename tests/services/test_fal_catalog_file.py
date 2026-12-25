@@ -717,3 +717,58 @@ def test_live_endpoints_are_listed_as_unavailable(catalog):
     catalog._changed = lambda: None
     catalog.store_details("vendor/live", {"openapi": {**openapi("vendor/live", {"prompt": {"type": "string"}}), "paths": {}}})
     assert model.unavailable == fal_catalog.LIVE_ONLY and model.schema is None
+
+
+# Published inputs as fal really has them, trimmed, in fal's order (not by name).
+URL, TEXT = {"type": "string", "format": "uri"}, {"type": "string"}
+LISTED = {
+    "video": [
+        ("veed/fabric-1.0/text", {"text": TEXT, "image_url": URL, "resolution": {"type": "string", "enum": ["720p", "480p"]}},
+         ("image_url", "text", "resolution"), "This model needs image_url, which generateVideo does not send."),
+        ("veed/avatars/text-to-video", {"text": TEXT, "avatar_id": {"type": "string", "enum": ["emily", "marcus"]}}, ("avatar_id", "text"), ["avatar_id"]),
+        ("vendor/zebra", {"prompt": TEXT, "duration": {"type": "string", "default": "5"}}, ("prompt",), []),
+        ("vendor/apple", {"prompt": TEXT}, ("prompt",), [])],
+    "audio": [
+        ("async/tts-pro/v1.0", {"transcript": TEXT, "voice": {"type": "object", "properties": {"name": {"type": "string", "enum": ["Max", "Cleo"]}}}},
+         ("transcript", "voice"), "This model needs voice, which generateAudio does not send."),
+        ("cassetteai/music-generator", {"prompt": TEXT, "duration": {"type": "integer", "minimum": 10, "maximum": 180}}, ("prompt", "duration"), ["duration"]),
+        ("vendor/speech", {"text": TEXT, "voice": {"type": "object", "properties": {"id": {"type": "string", "default": "a"}}}}, ("text", "voice"), [])]}
+
+
+@pytest.mark.parametrize("kind,category", [("video", "text-to-video"), ("audio", "text-to-audio")])
+async def test_only_models_the_tool_can_run_are_suggested_in_fals_order(fal, catalog, monkeypatch, kind, category):
+    """The rule that refuses a run decides what a card suggests and what the picker lets one pick."""
+    from app.core import generation_operations as ops
+    from app.core.generation_resolver import Candidate, RunContext
+    from app.services.generation_sources import Sources
+
+    cases = LISTED[kind]
+    fal.models = {e: [category, "2026-12-01", openapi(e, fields, required)] for e, fields, required, _ in cases}
+    fal.rates, fal.estimates = {}, {e: "0.01" for e in fal.models}
+    await built(catalog)
+    restart(catalog)
+    # A changed model keeps its place, and a new one gets fal's.
+    fal.models = {"vendor/newest": [category, "2026-12-24", openapi("vendor/newest", {"prompt": TEXT})], **fal.models}
+    fal.models[cases[-1][0]][1] = "2026-12-24"
+    fal.estimates["vendor/newest"] = "0.01"
+    catalog._last_refresh = 0
+    await built(catalog)
+    restart(catalog)
+
+    sources = Sources(None, RunContext(session_id="s", unattended=False, owner=True), local_only=True)
+    runs = ["vendor/newest"] + [e for e, _, _, asks in cases if asks == []]
+    assert [c.model for c in await sources.local_catalog(kind, source="fal", limit=4)] == runs
+    rows, _, _ = await sources.fal_page(kind)
+    assert [r.model for r in rows] == ["vendor/newest", *(e for e, *_ in cases)]
+    op = ops.resolve(kind, None)
+    for row, (endpoint, _, _, asks) in zip(rows[1:], cases):
+        assert (row.available, row.reason) == ((True, None) if isinstance(asks, list) else (False, asks)), endpoint
+        assert not row.available or ops.card_asks(op, row.schema) == asks
+        # What the picker offers, the run accepts, with what the card asked for.
+        given = {name: {"avatar_id": "emily", "duration": 30}[name] for name in asks} if row.available else {}
+        attempt = sources.prepare(Candidate("fal", "fal-ai", row.worker, endpoint, kind, False), {**row.options, **given}, "a small red fox")
+        if row.available:
+            assert (await attempt).price["total"] == "0.01"
+        else:
+            with pytest.raises(ValueError, match="voice|image_url"):
+                await attempt

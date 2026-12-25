@@ -197,7 +197,9 @@ models the request the tool really builds: the endpoint it calls (a base
 `image_url`, so `kontext/max/multi`, which needs `image_urls`, is refused) and
 the fields it never sends (such as `mask_url`). Every picker sends an operation: the chat card sends
 the tool call's, and Settings and the automation picker send the one the browsed
-list was for (the kind's text operation).
+list was for (the kind's text operation). When only a plain choice, number or text
+without a default is missing, the model stays available and `needs` names those
+inputs: the card asks for them before it prices or runs the model.
 
 ### Provider and model listing
 
@@ -228,7 +230,8 @@ Parameters are `source` (default `fal`, or an account), `operation`, `query`
 (1–50, default 20), and `worker` for fal (a fal provider row's `worker`; omitted
 means this worker). The response has `models`, `total`, `offset`, `limit`,
 `has_more`, `worker`, `notice` and `available`. Rows are catalog entries plus fal's `name`, `category` and
-`description`, and a `status`. A page comes from the catalog file with each
+`description`, and a `status`. fal rows keep fal's own order, most used first, and
+one the operation's tool cannot run is `unavailable` with what it needs. A page comes from the catalog file with each
 model's price at default options, and prices older than a day are read again behind
 it. A model not priced yet is `unpriced` with `price.reason: "not_quoted"` and, when
 known, the raw `price.rate`. With a key other than the owner's, a page reads fal's
@@ -438,7 +441,9 @@ priced with a stand-in. Settings,
 Default models shows and changes the remembered choice per kind.
 
 The chat choice card opens on the agent's recommended options and your saved or
-last pick, so the common case is one click. **All models** opens the same
+last pick, so the common case is one click. It suggests only models the tool can
+run as shown, checked by the rule that refuses a run. "Use this" works only for the
+model you picked last: while that one is loading or cannot be used, nothing runs. **All models** opens the same
 provider, then model, then options picker that Settings, Default models and the
 automation job picker use. Pick a provider, search or page its models for the
 operation the tool call needs, then set the model's declared options. The price

@@ -86,6 +86,8 @@ export interface GenerationOption {
 	available: boolean;
 	reason?: string | null;
 	label?: string;
+	/** Inputs without a default that the call does not send: the card asks for them first. */
+	needs?: string[];
 }
 
 export interface GenerationChoice {

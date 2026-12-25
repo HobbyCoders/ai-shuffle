@@ -152,6 +152,20 @@ describe('toolResultMedia', () => {
 		expect(toolResultMedia(stored)).toEqual([{ kind: 'file', src: saved, filename: 'model.glb' }]);
 	});
 
+	it('reads a cut-off list of files only as far as it is whole', () => {
+		// What code that printed a result leaves of it: `file2` lost its note.
+		const note = 'This file could not be saved here.';
+		const files = ['/api/files/by-path?path=a.png', 'https://v3b.fal.media/1.png', 'https://v3b.fal.media/2.png'];
+		const outputs = files.map((url, i) => ({ url, mime_type: 'image/png', ...(i ? { note } : {}) }));
+		const whole = JSON.stringify({ status: 'completed', success: true, result: { success: true, image_url: files[0], outputs } }, null, 2);
+		for (let end = whole.indexOf('"outputs"'); end < whole.length; end++) {
+			const read = toolResultMedia(whole.slice(0, end));
+			expect(read[0].src).toBe(files[0]);
+			for (const item of read.slice(1)) expect(item.note, whole.slice(end - 40, end)).toBe(note);
+			expect(read.length).toBe(1 + (whole.slice(0, end).match(/note.*\n\s*\}/g) ?? []).length);
+		}
+	});
+
 	it('shows nothing for a job that is still running', () => {
 		const running = { status: 'submitted', success: null, price, choice, job: { job_id: 'j', file_links: ['https://v3b.fal.media/x.glb'] } };
 		expect(toolResultMedia(JSON.stringify(running))).toEqual([]);

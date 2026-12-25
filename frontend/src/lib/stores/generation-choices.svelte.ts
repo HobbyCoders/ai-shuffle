@@ -226,7 +226,7 @@ class GenerationChoices {
 		return {
 			source: option.source, account: option.account, worker: option.worker, model: option.model, kind,
 			options: { ...(option.options ?? {}) }, verified: option.verified, price: row.source === 'fal' ? row.price : option.price,
-			quick_settings: option.quick_settings, schema: option.schema, available: true, reason: null
+			quick_settings: option.quick_settings, schema: option.schema, available: true, reason: null, needs: option.needs
 		};
 	}
 

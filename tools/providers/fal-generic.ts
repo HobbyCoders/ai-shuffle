@@ -343,8 +343,8 @@ function compareNumbers(a: number[], b: number[]): number {
  * unless the reply names several copies of a 3D model: the best one is not
  * always under a usual key. Otherwise every file in the reply is an output, ranked: the real product
  * first, then its companions, then masks, and previews last. `products`
- * counts the leading files that are the product itself; `others` are files
- * of the reply that are not outputs; `found` says the files were ranked, not
+ * counts the leading files that are the product itself; `others` are the
+ * reply's further files (a mask, a last frame); `found` says the files were ranked, not
  * read from a usual key. The returned type is only the fallback for files
  * whose bytes and declared type say nothing.
  */
@@ -721,18 +721,18 @@ export async function saveFalResult(result: any, target: FalTarget, endpoint: st
   }
 
   // Companions are extra: saved within limits once the products are, else linked.
-  const companions = target.only ? [] : files.slice(products);
+  const companions = target.only ? [] : [...files.slice(products), ...others];
   const wanted = again || !outputs[0].file_path ? [] : companions.slice(0, MAX_COMPANIONS);
   const limits = { maxBytes: COMPANION_BYTES, signal: AbortSignal.timeout(COMPANION_MS) };
   const items = await Promise.all(wanted.map((file, index) => saveFile(file, products + index, target, fallback, requestId, limits)));
   outputs.push(...items.filter((item): item is SavedOutput => !('error' in item)));
-  const extras = target.only ? [] : falLinks([...wanted.filter((_, index) => 'error' in items[index]), ...companions.slice(wanted.length), ...others]);
+  const extras = falLinks([...wanted.filter((_, index) => 'error' in items[index]), ...companions.slice(wanted.length)]);
 
   // The URL field follows the type, so the chat shows the right player.
   const [{ url, key: _, ...primary }] = outputs;
   return {
     success: !again,
-    ...(again && { download_failed: true, error: `fal.ai finished this job, but its file could not be saved here: ${failure}` }),
+    ...(again && { download_failed: true, error: `fal.ai finished this job, but its files could not all be saved here: ${failure}` }),
     ...(type === '3d' ? {
       output_url: url, model_url: primary.provider_url ?? url, model_urls: meshLinks(result, outputs[0]),
       thumbnail_url: outputFile(data.thumbnail_url)?.url ?? outputFile(data.thumbnail)?.url, status: 'SUCCEEDED', progress: 100,

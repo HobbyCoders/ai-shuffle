@@ -124,15 +124,15 @@ test('masks and previews come after the product, and stand alone when they are t
   assert.deepEqual(names({ speaker_embedding: file('e.safetensors') }, 'audio'), ['e.safetensors']);
 });
 
-test('a usual output key keeps its result; other files are listed by link', async () => {
+test('a usual output key keeps its result; its other files are saved after it', async () => {
   response = { data: { video: file('v.mp4'), last_frame: file('l.png'), prompt: 'https://fal.test/echo',
     grounding_metadata: [{ url: 'https://cited.test/page' }] } };
   const result = await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'video' });
-  assert.equal(readdirSync(dir).length, 1);
-  assert.equal(result.outputs, undefined);
+  assert.equal(readdirSync(dir).length, 2);
   assert.equal(result.data, undefined);
   assert.match(result.video_url, /^\/api\/generated-videos\/by-path\?path=.*\.mp4$/);
-  assert.deepEqual(result.files, [{ key: 'last_frame', url: 'https://fal.test/l.png' }]);
+  assert.equal(result.files, undefined);
+  assert.deepEqual(result.outputs.map(({ key, mime_type }) => [key, mime_type]), [[undefined, 'video/mp4'], ['last_frame', 'image/png']]);
 });
 
 test('a reply without files is the result, unless the media itself is missing', async () => {

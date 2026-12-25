@@ -824,13 +824,20 @@ def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> Param
     else:
         ptype = "string"
 
+    default = prop.get("default")
+    if ptype == "object" and required and default is None:
+        # A group of settings that all have a default has one too.
+        inner = {key: _deref(value, root).get("default") for key, value in (prop.get("properties") or {}).items()}
+        if inner and None not in inner.values():
+            default = inner
+
     return ParamField(
         name=name,
         type=ptype,
         title=prop.get("title") or name.replace("_", " ").title(),
         description=prop.get("description", "") or "",
         required=required,
-        default=prop.get("default"),
+        default=default,
         enum=list(enum) if isinstance(enum, list) else None,
         minimum=prop.get("minimum"),
         maximum=prop.get("maximum"),

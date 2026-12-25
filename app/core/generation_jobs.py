@@ -157,7 +157,7 @@ def message(row: dict) -> str:
         return (f"This {kind} job was sent to the worker holding the account, which has not confirmed it yet ({facts}). It may "
                 f"be running and paid for; this app keeps asking and tells this chat what became of it. {look} {_NEVER_AGAIN}")
     if row["status"] in store.OPEN:
-        state = (f"fal.ai finished this {kind} job ({facts}), but its file could not be saved here yet "
+        state = (f"fal.ai finished this {kind} job ({facts}), but its files could not all be saved here yet "
                  f"({row.get('error')}). The download is being retried.{links}" if links else
                  f"fal.ai accepted this {kind} job and is still working on it ({facts}).")
         return (f"{state} It is already paid for and keeps being collected, also after this turn ends or the app "
@@ -183,13 +183,24 @@ def message_without_collect(job: dict) -> str:
 
 
 _LINKS = ("output_url", "image_url", "video_url", "audio_url")
-#: What the chat shows. The transcript keeps only the start of a long result
-#: (``turn_recorder``) and the stored row keeps no order, so these go first.
+#: What the chat shows. A copy printed by code keeps only the start of a long
+#: result and the stored row keeps no order, so these go first.
 _SHOWN = ("success", *_LINKS, "filename", "mime_type", "file_path", "note")
 
 
 def _shown_first(output: dict) -> dict:
     return {**{key: output[key] for key in _SHOWN if key in output}, **{k: v for k, v in output.items() if k != "source_urls"}}
+
+
+def _saved(result: dict) -> str:
+    """Where a finished job's files are, to follow "it is done". A link that is
+    not this app's own is fal's; a reply without files has nothing to say."""
+    links = [item.get("url") for item in result.get("outputs") or ()] or [result[key] for key in _LINKS if result.get(key)][:1]
+    lost = [link for link in links if not str(link or "").startswith("/")]
+    if not lost:
+        return " and saved" if links else ""
+    return (f", but {f'{len(lost)} of its {len(links)} files ' if len(lost) < len(links) else ''}could not be saved here"
+            + (": only fal.ai's own links are left, which stop working after a while" if any(lost) else ""))
 
 
 def output_of(row: dict) -> dict:
@@ -680,7 +691,7 @@ def _wake_prompt(row: dict) -> str:
     if row["status"] == "completed":
         link = next((row["result"][key] for key in _LINKS if row["result"].get(key)), None)
         return (f"[Automatic message: a generation finished] The {kind} job you submitted earlier ({row['endpoint']}) is done"
-                f"{'' if row['result'].get('note') else ' and saved'}. Call getGeneration with job_id \"{row['id']}\" to show it here, then tell the user. That is free; "
+                f"{_saved(row['result'])}. Call getGeneration with job_id \"{row['id']}\" to show it here, then tell the user. That is free; "
                 "do not generate it again." + (f" Without that tool, show this link: {link}" if link else ""))
     return f"[Automatic message: a generation ended without a result] {message(row)} Tell the user, and look again only if they ask."
 
@@ -718,7 +729,7 @@ async def _deliver_once(job_id: str) -> None:
     if await wakeup_service._stays_stopped(sid) or await run_sync(store.stopped, sid, row["stop_seq"]):
         kind = "3D" if row["kind"] == "3d" else row["kind"]
         note = _translate_shared(wakeup_service.note_event(
-            f"The {kind} generation you stopped waiting for has finished and is saved. Ask for it to see it."
+            f"The {kind} generation you stopped waiting for is done{_saved(row['result'])}. Ask for it to see it."
             if row["status"] == "completed" else
             f"The {kind} generation you stopped waiting for ended without a result: {row.get('error')}",
             reason="generation finished after Stop", source=wakeups.GENERATION_SOURCE + job_id), sid)

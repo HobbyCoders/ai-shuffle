@@ -316,7 +316,7 @@ async def test_stop_keeps_the_file_and_leaves_the_chat_alone(fal, monkeypatch):
     fal.finish()
     row = await until(lambda: (r := store.get(output["job"]["job_id"]))["delivered"] and r)
     assert row["status"] == "completed" and wakes() == []
-    notes = [e for e in session_events.get_events(SID, 0) if "stopped waiting for has finished" in json.dumps(e["payload"])]
+    notes = [e for e in session_events.get_events(SID, 0) if "stopped waiting for is done and saved" in json.dumps(e["payload"])]
     assert len(notes) == 1 and len(tries) == 3, "a note that failed to be written does not count as delivered"
     assert (await jobs.fetch(OWNER, row["id"]))["status"] == "completed"
 
@@ -364,7 +364,7 @@ async def test_a_stop_that_drops_the_wake_leaves_one_note(fal, monkeypatch, clea
     with database.get_db() as conn:  # one Stop can drop both the wake's kept row and its turn, with the note in between
         store.wake_stopped(conn, wake["id"])
     await asyncio.sleep(0.05)
-    assert stop_notes() == ["The 3D generation you stopped waiting for has finished and is saved. Ask for it to see it."]
+    assert stop_notes() == ["The 3D generation you stopped waiting for is done and saved. Ask for it to see it."]
     assert wakes() == [] and store.get(job_id)["delivered"]
     assert (await jobs.fetch(OWNER, job_id))["status"] == "completed"
     await enter_user_stop(SID)
@@ -594,6 +594,26 @@ async def test_a_file_that_never_could_be_saved_ends_as_fals_link(fal, monkeypat
     assert row["status"] == "completed" and row["result"]["output_url"] == LINK and "error" not in row["result"]
     assert row["result"]["outputs"][0]["note"] == "Not saved: 503" and len(fal.submitted) == 1
     assert "and saved" not in (await until(wakes))[0]["prompt"]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("lost,said", [(0, "is done and saved"), (1, "is done, but 1 of its 2 files could not be saved here"),
+                                       (2, "is done, but could not be saved here")])
+async def test_what_the_chat_is_told_of_a_finished_job_says_which_files_were_saved(fal, tmp_path, monkeypatch, lost, said, stopped):
+    (tmp_path / "a.png").write_bytes(b"a")
+    files = [{"provider_url": LINK, "note": "Not saved: 503"} if index >= 2 - lost else {"file_path": str(tmp_path / "a.png"), "filename": "a.png"}
+             for index in range(2)]
+    fal.answers = [{"ok": True, "output": {"success": not lost, "outputs": files, "source_urls": [LINK],
+                                           **({"download_failed": True, "error": "503", "output_url": LINK} if lost else {})}} for _ in range(500)]
+    monkeypatch.setattr(jobs, "RESULT_GIVE_UP_SECONDS", 0.05)
+    await start(fal, raw=False)
+    if stopped:
+        from app.core.query_session_lifecycle import enter_user_stop
+
+        await enter_user_stop(SID)
+    fal.finish()
+    text = (await until(stop_notes))[0] if stopped else (await until(wakes))[0]["prompt"]
+    assert said in text and ("and saved" in text) is (not lost) and ("stop working after a while" in text) is bool(lost), text
 
 
 async def test_an_interrupted_job_deleted_while_it_is_looked_up_does_not_refuse_the_request(fal, monkeypatch):
@@ -1070,9 +1090,12 @@ async def test_a_problem_told_to_the_chat_is_never_someone_elses_words(fal, monk
 
 async def test_a_job_fal_reports_as_failed_keeps_its_reason_when_the_result_cannot_be_read(fal, monkeypatch):
     row = store.get((await start(fal))["job"]["job_id"])
-    monkeypatch.setattr(jobs, "_read", AsyncMock(side_effect=[
-        {"ok": True, "status": "COMPLETED", "error": "The mesh has no faces."},
-        {"ok": False, "http_status": 503, "error": "fal.ai did not answer about this job (HTTP 503, request req-1)"}]))
+
+    async def read(tool, *_):  # the job's own follower may look as well
+        return ({"ok": True, "status": "COMPLETED", "error": "The mesh has no faces."} if tool == "falJobStatus" else
+                {"ok": False, "http_status": 503, "error": "fal.ai did not answer about this job (HTTP 503, request req-1)"})
+
+    monkeypatch.setattr(jobs, "_read", read)
     assert await jobs._look_at_fal(row) and store.get(row["id"])["status"] == "failed"
     assert store.get(row["id"])["error"] == "The mesh has no faces."
 

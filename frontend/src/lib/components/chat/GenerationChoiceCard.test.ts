@@ -505,7 +505,7 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		card({ variant: 'settings', answeredBy: undefined, toolId: '' });
 		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
 		await fireEvent.click(await screen.findByRole('button', { name: /Recraft V3/ }));
-		expect(await screen.findByText(reason)).toBeTruthy();
+		expect(await screen.findByText(reason, { exact: false })).toBeTruthy();
 		expect(mocks.get).toHaveBeenCalledWith(expect.stringMatching(/^\/generation\/catalog\?.*operation=text-to-image/));
 		expect(screen.queryByRole('radio', { name: /Picked/ })).toBeNull();
 	});
@@ -523,7 +523,7 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 			if (url.startsWith('/generation/models/image')) return { models, total: models.length, offset: 0, limit: 20, has_more: false };
 			if (url.startsWith('/generation/catalog')) {
 				const model = new URLSearchParams(url.split('?')[1]).get('model')!;
-				return { entries: [catalog(model, url)], favourites: {}, kinds: ['image'], limit: 1 };
+				return { entries: [await catalog(model, url)], favourites: {}, kinds: ['image'], limit: 1 };
 			}
 			return listing(url);
 		});
@@ -552,6 +552,58 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		expect(useButton().disabled).toBe(true);
 	});
 
+	it('never runs the model selected before while the picked one is loading or refused', async () => {
+		const refused = { ...RECRAFT, available: false, reason: 'This model needs voice, which generateImage does not send.', status: 'unavailable' };
+		let answer: (v: unknown) => void = () => {};
+		withModels([row('fal-ai/recraft/v3', 'Recraft V3'), row('fal-ai/odd', 'Odd Model')],
+			(model) => (model === 'fal-ai/odd' ? new Promise((_, fail) => (answer = fail)) : refused));
+		card();
+		expect(useButton().disabled).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
+		// Still loading, also with the browser closed: the earlier model stays unusable.
+		void fireEvent.click(await screen.findByRole('button', { name: /Odd Model/ }));
+		await fireEvent.click(useButton());
+		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
+		expect(useButton().disabled).toBe(true);
+		// The lookup failed.
+		answer(new Error('That worker is offline.'));
+		expect(await screen.findByText(/Odd Model: That worker is offline\./)).toBeTruthy();
+		expect(useButton().disabled).toBe(true);
+		// The tool cannot run it.
+		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
+		await fireEvent.click(await screen.findByRole('button', { name: /Recraft V3/ }));
+		expect(await screen.findByText(/Recraft V3: This model needs voice/)).toBeTruthy();
+		await fireEvent.click(useButton());
+		expect(useButton().disabled).toBe(true);
+		expect(screen.queryAllByRole('radio', { checked: true }).map((r) => r.textContent).filter((t) => /flux/i.test(t ?? ''))).toEqual([]);
+		expect(mocks.put).not.toHaveBeenCalled();
+		// Choosing a suggestion again is a new pick.
+		await fireEvent.click(screen.getByRole('radio', { name: /Same as last time/ }));
+		expect(screen.queryByText(/This model needs voice/)).toBeNull();
+		expect(useButton().disabled).toBe(false);
+	});
+
+	it('asks for the inputs a model needs before it prices or runs it', async () => {
+		withModels([row('fal-ai/recraft/v3', 'Recraft V3')], () => ({
+			...RECRAFT, status: 'available', needs: ['voice', 'strength'],
+			schema: { fields: [...(RECRAFT.schema!.fields as object[]), { name: 'voice', type: 'string', title: 'Voice' },
+				{ name: 'strength', type: 'number', title: 'Strength', minimum: 0, maximum: 2 }] }
+		}));
+		card();
+		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
+		await fireEvent.click(await screen.findByRole('button', { name: /Recraft V3/ }));
+		expect(await screen.findByText(/Fill in Voice and Strength/)).toBeTruthy();
+		await fireEvent.input(screen.getByLabelText(/Voice/), { target: { value: 'Alice' } });
+		expect(screen.getByText(/Fill in Strength/)).toBeTruthy();
+		expect(useButton().disabled).toBe(true);
+		expect(mocks.post).not.toHaveBeenCalled();
+		await fireEvent.input(screen.getByLabelText(/Strength/), { target: { value: '0' } });
+		await waitFor(() => expect(useButton().disabled).toBe(false));
+		await fireEvent.click(useButton());
+		await waitFor(() => expect(mocks.put).toHaveBeenCalled());
+		expect(mocks.put.mock.calls[0][1].choice).toMatchObject({ model: 'fal-ai/recraft/v3', options: { voice: 'Alice', strength: 0 } });
+	});
+
 	it('quotes a browsed model with this prompt before it can be used, even with no options to edit', async () => {
 		const NEEDS = { ...UNKNOWN_PRICE_FIXTURE, reason: 'needs_prompt', detail: 'fal bills this per character of the prompt.', rate: { amount: '0.0001', unit: 'characters' } };
 		const TTS = { ...RECRAFT, model: 'fal-ai/tts', options: {}, quick_settings: {}, price: NEEDS, schema: { fields: [{ name: 'text', type: 'string', is_primary_text: true }] } };
@@ -577,7 +629,7 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		card();
 		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
 		await fireEvent.click(await screen.findByRole('button', { name: /Recraft V3/ }));
-		expect(await screen.findByText('The worker that listed this model no longer offers it.')).toBeTruthy();
+		expect(await screen.findByText(/The worker that listed this model no longer offers it\./)).toBeTruthy();
 		expect(mocks.get).toHaveBeenCalledWith(expect.stringMatching(/\/generation\/catalog\?.*worker=worker-a/));
 		expect(screen.queryByRole('radio', { name: /Picked/ })).toBeNull();
 	});
