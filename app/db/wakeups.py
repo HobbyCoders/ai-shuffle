@@ -20,6 +20,7 @@ import logging
 from contextlib import nullcontext
 from typing import Any, Dict, List, Optional
 
+from app.db import generation_jobs
 from app.db.base import get_db, get_cursor, rows_to_list
 
 logger = logging.getLogger(__name__)
@@ -148,6 +149,7 @@ def claim_wakeup(wakeup_id: str) -> bool:
         if row and _cancelled_by_stop(cursor, row):
             logger.info("wakeup %s (session %s) dropped: a Stop since it was armed cancelled it",
                         wakeup_id, row["session_id"])
+            generation_jobs.wake_stopped(conn, wakeup_id)
             return False
     return True
 
@@ -265,6 +267,7 @@ def pop_named_wakeups(session_id: str, wake_ids: List[str], handoff_tokens: List
                            (wakeup_id, session_id))
             if cursor.rowcount and cursor.rowcount > 0:
                 deleted.append(wakeup_id)
+                generation_jobs.wake_stopped(conn, wakeup_id)
     return deleted
 
 

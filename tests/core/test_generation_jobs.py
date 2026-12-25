@@ -20,6 +20,7 @@ from app.db import database
 from app.db import generation_jobs as store
 from app.db import turns, wakeups
 from app.services.generation_sources import Sources
+from tests.shared_fixtures import clean_task_registry  # noqa: F401
 
 SID = "chat"
 MODEL = "meshy/v7.5/image-to-3d"
@@ -76,6 +77,9 @@ async def fal(mock_db, tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "FETCH_SECONDS", 0.2)
     monkeypatch.setattr(wakeup_service, "_arm", lambda row, delay: None)  # the row is the wake; nothing fires here
     monkeypatch.setattr("app.core.artifact_store.ARTIFACTS_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(jobs, "_started", float("-inf"))
+    monkeypatch.setattr(store, "on_undelivered", None)
+    jobs._listen()
     yield fake
     for task in list(jobs._tasks):
         task.cancel()
@@ -322,6 +326,116 @@ async def test_stop_keeps_the_file_and_leaves_the_chat_alone(fal, monkeypatch):
     assert (await jobs.fetch(OWNER, row["id"]))["status"] == "completed"
 
 
+def stop_notes(sid=SID):
+    from app.db import session_events
+
+    return [e["payload"]["data"]["message"] for e in session_events.get_events(sid, 0)
+            if e["event_type"] == "system.note" and "stopped waiting for" in json.dumps(e["payload"])]
+
+
+async def _wake_turn(monkeypatch, *, started):
+    """The wake of the chat's ended job as a turn."""
+    from app.core import turn_manager
+
+    monkeypatch.setattr(turn_manager, "_kick", lambda sid: None)
+    await wakeup_service._fire((await until(wakes))[0])
+    turn = next(t for t in turns.get_queued_turns(SID) if t["source"] == "wakeup")
+    return turns.start_turn(turn["id"], run_id=None) if started else turn
+
+
+@pytest.mark.parametrize("when", ["pending", "queued", "running", "died while stopping", "stopped as it fired"])
+async def test_a_stop_that_drops_the_wake_leaves_one_note(fal, monkeypatch, clean_task_registry, when):
+    from app.core.query_session_lifecycle import enter_user_stop
+
+    job_id = (await start(fal))["job"]["job_id"]
+    fal.finish()
+    wake = (await until(wakes))[0]
+    if when in ("queued", "running", "died while stopping"):
+        turn = await _wake_turn(monkeypatch, started=when != "queued")
+    if when == "stopped as it fired":  # the Stop is recorded, its own delete has not run yet
+        with database.get_db() as conn:
+            turns._stop_receipt(conn.cursor(), SID)
+        await wakeup_service._fire(wake)
+    for _ in range(2):
+        await enter_user_stop(SID)
+        if when == "running":
+            turns.settle_turn(turn["id"], "aborted", "interrupted")
+        elif when == "died while stopping":
+            with database.get_db() as conn:
+                conn.cursor().execute("UPDATE turns SET state = 'interrupting' WHERE id = %s AND state = 'running'", (turn["id"],))
+            turns.reap_expired()
+        await until(stop_notes)
+        await asyncio.sleep(0.05)
+    with database.get_db() as conn:  # one Stop can drop both the wake's kept row and its turn, with the note in between
+        store.wake_stopped(conn, wake["id"])
+    await asyncio.sleep(0.05)
+    assert stop_notes() == ["The 3D generation you stopped waiting for has finished and is saved. Ask for it to see it."]
+    assert wakes() == [] and store.get(job_id)["delivered"]
+    assert (await jobs.fetch(OWNER, job_id))["status"] == "completed"
+    await enter_user_stop(SID)
+    await asyncio.sleep(0.05)
+    assert len(stop_notes()) == 1 and len(fal.submitted) == 1
+
+
+async def test_a_dropped_wake_is_not_announced_if_it_showed_the_job_or_no_stop_dropped_it(fal, monkeypatch, clean_task_registry):
+    from app.core.query_session_lifecycle import enter_user_stop
+
+    fal.fast = True
+    job_id = (await start(fal))["job"]["job_id"]
+    turn = await _wake_turn(monkeypatch, started=True)
+    turns.settle_turn(turn["id"], "aborted", "error")  # the provider failed: waking it again could go on for ever
+    assert store.get(job_id)["delivered"]
+    await start(fal, job_id="shown")
+    turn = await _wake_turn(monkeypatch, started=True)
+    await jobs.fetch(OWNER, "shown")
+    await enter_user_stop(SID)
+    turns.settle_turn(turn["id"], "aborted", "interrupted")
+    wakeups.create_wakeup(id="plain", session_id="other", prompt="look again", fire_at=time.time())
+    await enter_user_stop("other")
+    await asyncio.sleep(0.05)
+    assert stop_notes() == stop_notes("other") == [] and wakes() == wakes("other") == []
+
+
+async def test_a_restart_writes_the_note_a_stop_still_owed(fal, monkeypatch, clean_task_registry):
+    from app.core.query_session_lifecycle import enter_user_stop
+
+    fal.fast = True
+    await start(fal)
+    await until(wakes)
+    monkeypatch.setattr(store, "on_undelivered", None)  # the app dies right after the Stop's commit
+    await enter_user_stop(SID)
+    await asyncio.sleep(0.05)
+    assert stop_notes() == [] and wakes() == []
+    await jobs.resume()
+    assert len(await until(stop_notes)) == 1
+
+
+async def test_a_lookup_cancelled_as_its_wake_was_stopped_still_leaves_the_note(fal, monkeypatch, clean_task_registry):
+    """The turn ends while the result counts as shown, and only then that is taken back."""
+    from app.core.query_session_lifecycle import enter_user_stop
+
+    fal.fast = True
+    job_id = (await start(fal))["job"]["job_id"]
+    turn = await _wake_turn(monkeypatch, started=True)
+    marked, go, show, loop = asyncio.Event(), threading.Event(), store.show, asyncio.get_running_loop()
+
+    def slow(ident):
+        before = show(ident)
+        loop.call_soon_threadsafe(marked.set)
+        go.wait(5)
+        return before
+
+    monkeypatch.setattr(store, "show", slow)
+    call = asyncio.create_task(jobs.fetch(OWNER, job_id))
+    await marked.wait()
+    await enter_user_stop(SID)
+    call.cancel()
+    await asyncio.sleep(0)
+    turns.settle_turn(turn["id"], "aborted", "interrupted")
+    go.set()
+    assert len(await until(stop_notes)) == 1 and not store.get(job_id)["shown"]
+
+
 async def test_a_stop_the_person_has_answered_no_longer_keeps_the_chat_quiet(fal):
     await start(fal)
     with database.get_db() as conn:  # a while ago: SQLite keeps whole seconds
@@ -397,6 +511,26 @@ async def test_a_missing_key_waits_and_a_given_up_job_can_still_be_fetched(fal, 
     assert (await jobs.fetch(OWNER, job_id))["status"] == "completed" and len(fal.submitted) == 1
 
 
+async def test_the_48_hours_are_the_jobs_own_and_not_the_process(fal, monkeypatch):
+    monkeypatch.setattr(jobs, "_credential", lambda user: None)
+    job_id = (await start(fal))["job"]["job_id"]
+    await until(lambda: "key is missing" in (store.get(job_id)["error"] or ""))
+    looks = []
+    monkeypatch.setattr(jobs, "_credential", lambda user: looks.append(1))
+    store.update(job_id, submitted_at=time.time() - jobs.GIVE_UP_SECONDS - 1)
+    monkeypatch.setattr(jobs, "_started", time.monotonic())
+    await until(lambda: len(looks) > 3)
+    assert store.get(job_id)["status"] == "running", "its network may not be up yet, right after a start"
+    monkeypatch.setattr(jobs, "_started", time.monotonic() - jobs.NETWORK_SECONDS)
+    await until(lambda: store.get(job_id)["status"] == "gave_up")
+    # Asked for on purpose, it gets one more real look, which may end it again at once.
+    looks.clear()
+    assert (await jobs.fetch(OWNER, job_id))["job"]["state"] == "gave_up" and len(looks) == 1
+    monkeypatch.setattr(jobs, "_credential", lambda user: "fal-key")
+    fal.finish()
+    assert (await jobs.fetch(OWNER, job_id))["status"] == "completed" and len(fal.submitted) == 1
+
+
 async def test_a_failed_download_is_retried_without_a_second_job(fal):
     lost = {"ok": True, "output": {"success": False, "download_failed": True, "error": "download failed: 503", "source_urls": [LINK]}}
     fal.answers, fal.fast = [lost] * 3, True
@@ -437,6 +571,18 @@ async def test_a_chat_reads_only_its_own_jobs(fal):
             assert refused["status"] == "refused" and "job" not in refused
         assert not (await jobs.fetch(context)).get("jobs")
     assert [j["job_id"] for j in (await jobs.fetch(guest))["jobs"]] == [mine]
+
+
+async def test_the_list_starts_with_the_callers_jobs_that_hold_the_chat(fal):
+    guest = replace(OWNER, owner=False, api_user_id="user-a")
+    base = {"instance_id": jobs._instance(), "session_id": SID, "tool": "textTo3D", "kind": "3d", "endpoint": MODEL,
+            "spec": {}, "result": {"success": True}, "delivered": True, "told": True, "api_user_id": "user-a"}
+    for name, at, values in [("unshown", 1.0, {"status": "completed"}), ("open", 2.0, {"status": "running"}),
+                             *((f"seen-{n}", 10.0 + n, {"status": "completed", "shown": True}) for n in range(11)),
+                             *((f"else-{n}", 50.0 + n, {"status": "running", "api_user_id": "user-b"}) for n in range(11))]:
+        store.create({**base, "id": name, "created_at": at, "finished_at": at, **values})
+    listed = [j["job_id"] for j in (await jobs.fetch(guest))["jobs"]]
+    assert listed == ["open", "unshown", *(f"seen-{n}" for n in range(10, 2, -1))]
 
 
 @pytest.mark.parametrize("guest", [{"context": replace(OWNER, chat_mode=True)}, {"requested_by": "worker-b"}])

@@ -1097,7 +1097,7 @@ def busy_state(session_id: str) -> Dict[str, Any]:
             tasks = _live_tasks(conn.cursor(), session_id)
         # Not one the person has to ask for: their message would be held here
         # until the move, so that move is refused at once and says so.
-        if generation_jobs.holding(conn.cursor(), session_id) in ("running", "coming"):
+        if generation_jobs.holding(conn.cursor(), session_id)[0] in ("running", "coming"):
             tasks = [*tasks, "A media generation"]
     try:
         # One SELECT over queued/running/interrupting/draining, so a turn

@@ -43,7 +43,7 @@ async def test_an_open_or_unshown_job_holds_the_chat_until_it_is_shown(chat, val
     a, b = chat
     with a.active():
         generation_jobs.create(job(**values))
-        with database.get_db() as conn, pytest.raises(ValueError, match=refusal):
+        with database.get_db() as conn, pytest.raises(ValueError, match=rf"\(job job\).*{refusal}"):
             handoff._idle(conn.cursor(), SID)  # at once, before anything is pushed or copied
     with pytest.raises(ValueError, match=refusal):
         await move(a, b)

@@ -64,6 +64,7 @@ from app.core.tool_access import (
     intersect_tool_surfaces,
     matches_any,
     resolve_tool_access,
+    with_job_lookup,
 )
 
 # The three sidepanel surfaces. Order is the switcher's order.
@@ -1025,7 +1026,7 @@ def turn_tool_surface(allowed: Optional[List[str]], disallowed: Optional[List[st
     # ``tools:`` line asked for.
     dispatch_surface = ([str(t).strip() for t in listed if str(t).strip()]
                         if isinstance(listed, (list, tuple)) else []) or None
-    surface = intersect_tool_surfaces(allowed, dispatch_surface)
+    surface = intersect_tool_surfaces(allowed, with_job_lookup(dispatch_surface))
     if surface == []:
         # An empty intersection is a real answer ("the agent and the dispatch
         # definition have no tool in common"), but an empty list on the engine

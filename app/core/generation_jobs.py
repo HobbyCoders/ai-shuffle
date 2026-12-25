@@ -13,7 +13,8 @@ started it:
 * The end reaches the chat once (``generation_jobs.delivered``): as the result
   of a call that is still waiting, or as a wake that asks the agent to show it
   with ``getGeneration``. A chat the person stopped is not woken; it gets a
-  note, and the file is saved all the same.
+  note, and the file is saved all the same. So does a chat whose Stop cancels
+  that wake before it showed the result (``generation_jobs.wake_stopped``).
 * A job never leaves this worker, so its chat does not either while the job is
   open or its result was not shown (``generation_jobs.holding``). If another
   worker took the chat over all the same, the file stays saved here and nobody
@@ -41,7 +42,7 @@ import json
 import logging
 import re
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from itertools import count
 from typing import Optional
@@ -64,6 +65,9 @@ SUBMIT_SECONDS = 170.0
 #: worker without a usable key, and a finished job that will not come over.
 GIVE_UP_SECONDS = 48 * 3600.0
 RESULT_GIVE_UP_SECONDS = 3600.0
+#: A worker that was off for days may start before its network is up: until then
+#: an old job is not given up because it could not be looked at.
+NETWORK_SECONDS = 600.0
 #: Another worker with no record of a job by then never got it.
 NOT_THERE_SECONDS = 600.0
 #: Rows of ended jobs are kept this long, or until their chat is deleted.
@@ -81,6 +85,7 @@ _buying: set[str] = set()  # jobs whose own paid call still waits; ``_waiting`` 
 _look_now: dict[str, asyncio.Event] = {}
 _showing: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _node = None
+_started = float("-inf")
 
 
 def _spawn(coro, name: str) -> asyncio.Task:
@@ -419,6 +424,10 @@ async def _unshow(mark: asyncio.Task, job_id: str, lock: asyncio.Lock) -> None:
             await _keep(job_id, **undo)
     finally:
         lock.release()
+    if before and before["delivered"] and undo:
+        from app.db import turns
+
+        await run_sync(turns.generation_unshown, job_id)
     if before and job_id not in _waiting:
         await _deliver(job_id)
 
@@ -454,7 +463,7 @@ class _Trouble:
     """The failed looks in a row of one follower."""
 
     def __init__(self):
-        self.failures, self.since, self.started = 0, 0.0, time.time()
+        self.failures, self.since = 0, 0.0
 
 
 async def _follow(job_id: str) -> None:
@@ -487,24 +496,25 @@ async def _follow_once(job_id: str, trouble: _Trouble) -> Optional[float]:
     row = await run_sync(store.get, job_id)
     if row is None or row["status"] != "running":
         return None
-    problem = None
+    problem = limit = None
     try:
         if await (_look_at_peer(row) if row.get("run_by") else _look_at_fal(row)):
             return None
         trouble.failures = 0
-        limit, since = GIVE_UP_SECONDS, trouble.started
         if row.get("error"):
             await run_sync(store.update, job_id, only_from=("running",), error=None)
     except Exception as exc:  # noqa: BLE001 - paid for: only fal's own verdict ends it
         problem = str(exc) or type(exc).__name__
-        limit = getattr(exc, "limit", None) or GIVE_UP_SECONDS
+        limit = getattr(exc, "limit", None)
         trouble.failures += 1
         if trouble.failures == 1:
             trouble.since = time.time()
-        since = trouble.since
         logger.info("Generation job %s: %s (attempt %d)", job_id, problem, trouble.failures)
         await run_sync(store.update, job_id, only_from=("running",), error=problem)
-    if time.time() - since > limit:
+    # By the job's own age: a restart must not start the count again, or the job could hold its chat for good.
+    too_old = (time.time() - (row.get("submitted_at") or row["created_at"]) > GIVE_UP_SECONDS
+               and not (problem and time.monotonic() - _started < NETWORK_SECONDS))
+    if too_old or limit and time.time() - trouble.since > limit:
         await _settle(job_id, "gave_up", error=problem or "fal.ai has not finished it", keep_result=True)
         return None
     return _pause(row, trouble.failures)
@@ -696,12 +706,13 @@ async def _deliver_once(job_id: str) -> None:
             if row["status"] == "completed" else
             f"The {kind} generation you stopped waiting for ended without a result: {row.get('error')}",
             reason="generation finished after Stop", source=wakeups.GENERATION_SOURCE + job_id), sid)
+        note[0]["id"] = f"generation-note:{job_id}:{row['finished_at']}"  # one for each end of a job, whatever is stopped later
         if await run_sync(store.claim_delivery, job_id, None, (sid, note)):
             session_events.notify_session_write(sid, "session_events")
         return
     turn = await run_sync(turns.get_latest_started_turn, sid)
     wake = {
-        "id": turns.GENERATION_WAKE + uuid4().hex, "session_id": sid, "prompt": _wake_prompt(row), "fire_at": time.time(),
+        "id": f"{store.WAKE}{job_id}:{uuid4().hex}", "session_id": sid, "prompt": _wake_prompt(row), "fire_at": time.time(),
         "profile_id": session.get("profile_id"), "project_id": session.get("project_id"),
         "reason": "generation finished", "model": ((turn or {}).get("overrides") or {}).get("model"),
         "source": wakeups.GENERATION_SOURCE + job_id, "instance_id": _instance(),
@@ -767,8 +778,22 @@ async def collected(job_id: str, session_id: Optional[str], from_device: str) ->
     return {"state": row["status"], "request_id": row.get("request_id"), "error": row.get("error"), "result": result}
 
 
+def _listen() -> None:
+    """Bring a job to its chat again when a Stop drops its wake."""
+    loop = asyncio.get_running_loop()
+
+    def undelivered(job_id: str) -> None:
+        with suppress(RuntimeError):  # the app is closing; the next start finds the job
+            loop.call_soon_threadsafe(lambda: _spawn(_deliver(job_id), f"generation-deliver-{job_id}"))
+
+    store.on_undelivered = undelivered
+
+
 async def resume() -> None:
     """After a restart: follow this worker's open jobs again and hand over ended ones."""
+    global _started
+    _started = time.monotonic()
+    _listen()
     try:
         rows = await run_sync(store.unsettled, _instance())
         for row in rows:
@@ -819,9 +844,10 @@ async def fetch(context, ident: Optional[str] = None, limit: int = 10) -> dict:
         return row is not None and (context.owner or row.get("api_user_id") == context.api_user_id)
 
     if not ident:
-        rows = [row for row in await run_sync(store.for_session, sid, limit) if mine(row)]
+        whose = {} if context.owner else {"api_user_id": context.api_user_id}
+        rows = await run_sync(store.for_session, sid, limit, **whose)
         return {"status": "list", "success": True, "jobs": [describe(row) for row in rows],
-                "message": ("Newest first. Call again with a job_id to get one's result." if rows
+                "message": ("Jobs that still run or were not shown yet come first, then the newest. Call again with a job_id to get one's result." if rows
                             else "This chat has no fal.ai jobs.")}
     row = await run_sync(store.find, sid, ident)
     if not mine(row):

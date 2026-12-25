@@ -572,7 +572,8 @@ is never submitted twice.
   and a `job`: `job_id`, `request_id`, `model`, `price`, `submitted_at` and
   `state`. The time you take to approve the price does not count.
 - When the job ends, the chat gets a new turn that shows the result. After
-  **Stop** the file is still saved, but the chat only gets a note.
+  **Stop** the file is still saved, but the chat only gets a note. That is also
+  so if **Stop** comes after the job ended and before that turn showed it.
 - If a call is cut off before it could answer (an app restart, **Stop**) and the
   chat then makes the identical request, that call returns the job already paid
   for, without a new price approval. Asking once more after that starts another.
@@ -581,15 +582,17 @@ is never submitted twice.
 - **`getGeneration`** returns a job of this chat by `job_id` (or fal's request
   ID), in the same form as the tool that started it. `collected: true` marks a
   charge an earlier result already showed.
-  Without an ID it lists the chat's recent jobs. It is free, needs no approval and
-  never reads another chat's jobs.
+  Without an ID it lists the chat's jobs, 10 at most: first those that still run
+  or were not shown yet, then the newest. It is free, needs no approval and
+  never reads another chat's jobs. An agent whose list of allowed tools has a
+  generation tool can use it too, unless it is denied.
 - Trouble reaching fal, a missing key or a failed download is retried. If a
   finished file cannot be saved, the job stays `submitted` and `message` gives
   fal's own link to it. Only fal's own answer that the job failed makes it
   `failed`. A finished job whose result holds no file the app recognises also
   stays `submitted`, with its request ID, fal's links and the names of the
-  result's fields. After 48 hours without an end, or an hour of failed downloads, the app
-  stops looking on its own; `getGeneration` looks again.
+  result's fields. 48 hours after the job was submitted, or after an hour of failed
+  downloads, the app stops looking on its own; `getGeneration` looks again.
 - If no confirmation came back while submitting, the result says it is not known
   whether the job runs. Look at your requests on fal.ai before trying again.
 - A submitted job counts once toward the daily limit and the chat's API usage.
@@ -607,7 +610,8 @@ before, at most 5 minutes.
 
 Jobs stay on the worker they were started on. A chat therefore cannot move to
 another worker while one of its jobs runs, or while a finished one has not been
-shown in the chat: the move answers `409` and says which of the two it is. Jobs
+shown in the chat: the move answers `409`, says which of the two it is and names the
+`job_id`. Jobs
 that failed, or that the app stopped looking for, do not hold the chat. They stay
 behind, `getGeneration` on the new worker does not find them, and asking for the
 same thing there starts and charges a new job. If a chat is deleted, its open jobs
