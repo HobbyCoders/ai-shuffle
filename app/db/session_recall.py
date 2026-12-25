@@ -610,7 +610,7 @@ _KEPT = re.compile("([\u0130\u212a])")
 
 def searchable(text: str) -> str:
     """``text`` lowercased, each character by exactly one."""
-    if _KEPT.search(text) is None:
+    if "\u0130" not in text and "\u212a" not in text:
         return text.lower()
     return "".join(part if _KEPT.match(part) else part.lower() for part in _KEPT.split(text))
 
@@ -644,8 +644,8 @@ def stored_forms(cursor, terms: Iterable[str]) -> tuple[dict[str, list[str]], bo
 
 
 def term_test(term: str, forms: dict[str, list[str]], same_length: bool = True) -> tuple[str, str, bool]:
-    """``(operator, pattern, indexed)``: what a piece holding ``term`` always meets,
-    and whether the trigram index can look that up."""
+    """``(test, pattern, indexed)``: what a piece holding ``term`` always meets, as SQL
+    for the column ``{0}``, and whether the trigram index can look that up."""
     # A longer term is matched by its prefix, which always lies within one piece.
     prefix = term[: CHUNK_OVERLAP + 1]
     if not same_length:
@@ -657,9 +657,14 @@ def term_test(term: str, forms: dict[str, list[str]], same_length: bool = True) 
     if " " in fixed:
         pattern = "".join(f"(?:{'|'.join(map(re.escape, form))})" if len(form) > 1 else re.escape(form[0])
                           for form in letters)
-        return "~", pattern, re.search(r"[^\W_]{3}", fixed) is not None
+        test = "{0} ~ %s"
+        if any(not any(map(str.isascii, form)) for form in letters):
+            # Testing a pattern takes five times a LIKE. Most pieces are plain ASCII, and
+            # none of those can hold a letter that is always stored as another.
+            test = "(octet_length({0}) <> length({0}) AND {0} ~ %s)"
+        return test, pattern, re.search(r"[^\W_]{3}", fixed) is not None
     escaped = fixed.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return "LIKE", f"%{escaped}%", True
+    return "{0} LIKE %s", f"%{escaped}%", True
 
 
 # Words count as found together when they lie within about one stored piece.

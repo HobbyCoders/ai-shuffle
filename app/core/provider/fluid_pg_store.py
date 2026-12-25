@@ -1180,7 +1180,7 @@ class _SearchWords:
         self.scoring = [t for t in self.terms if t not in self.finding]
         tested = self.finding + self.scoring[:_SEARCH_SCORING_TERMS]
         self.untested = len(self.terms) - len(tested)
-        self.operators = [tests[t][0] for t in tested]
+        self.tests = [tests[t][0] for t in tested]
         self.patterns = [tests[t][1] for t in tested]
         self.lengths = sorted(map(len, self.terms))
 
@@ -1257,8 +1257,7 @@ _MARKER_TEXT = {
 
 
 def _hits_sql_bits(body: str, words: _SearchWords) -> str:
-    return " + ".join(f"(CASE WHEN {body} {operator} %s THEN {1 << i} ELSE 0 END)"
-                      for i, operator in enumerate(words.operators))
+    return " + ".join(f"(CASE WHEN {test.format(body)} THEN {1 << i} ELSE 0 END)" for i, test in enumerate(words.tests))
 
 
 def _recall_matches(source: str, where: str, where_params: List[Any], words: _SearchWords,
@@ -1275,7 +1274,7 @@ def _recall_matches(source: str, where: str, where_params: List[Any], words: _Se
     narrow, params = "", [*words.patterns, source, *where_params]
     if groups:
         narrow = " AND (" + " OR ".join(
-            "(" + " AND ".join(f"body {words.operators[i]} %s" for i in group) + ")" for group in groups) + ")"
+            "(" + " AND ".join(words.tests[i].format("body") for i in group) + ")" for group in groups) + ")"
         params += [words.patterns[i] for group in groups for i in group]
     elif since is not None:
         narrow = " AND ts >= %s"

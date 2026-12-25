@@ -418,7 +418,7 @@ def test_sql_finds_whatever_python_counts_in_any_locale(collation):
 
         # Words of plain letters, and of letters without capitals, keep the plain lookup.
         for word in ("kiosk-log_1", "東京サーバー") if collation not in ("default", "tr-x-icu") else ():
-            assert session_recall.term_test(word, *session_recall.stored_forms(cur, [word]))[::2] == ("LIKE", True)
+            assert session_recall.term_test(word, *session_recall.stored_forms(cur, [word]))[::2] == ("{0} LIKE %s", True)
 
         rng = random.Random(3)
         letters = "iIjJ\u0130\u0131\u012eÌìσςΣΑ\u212akKéÉßẞ東.%_\\|ab \u0300\u0307"
@@ -432,10 +432,11 @@ def test_sql_finds_whatever_python_counts_in_any_locale(collation):
                 texts.append(text)
                 tests.append(session_recall.term_test(term, *known))
         assert len(texts) > 1_000
-        cur.execute("SELECT c, p FROM (SELECT x.c, x.p, CASE WHEN x.o = '~' THEN lower(c) ~ x.p ELSE lower(c) LIKE x.p END AS ok "
-                    "FROM unnest(%s::text[], %s::text[], %s::text[]) x(c, o, p)) t WHERE NOT ok",
-                    (texts, [t[0] for t in tests], [t[1] for t in tests]))
-        assert not cur.fetchall()
+        for test in {test for test, _pattern, _indexed in tests}:
+            some = [(text, pattern) for text, (kind, pattern, _indexed) in zip(texts, tests) if kind == test]
+            cur.execute("SELECT c, p FROM (SELECT x.c AS raw, x.p, lower(c) AS c FROM unnest(%s::text[], %s::text[]) x(c, p) OFFSET 0) t "
+                        f"WHERE NOT {test.replace('%s', 'p').format('c')}", tuple(map(list, zip(*some))))
+            assert not cur.fetchall(), test
 
 
 # (characters of a piece and of a passage, how far pieces overlap); the last is the real one.
