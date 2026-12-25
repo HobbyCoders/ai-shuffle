@@ -172,14 +172,14 @@ async def test_content_resolution_maps_to_matching_prompt(mock_db, monkeypatch):
     # Live v2 events: no uuids stamped.
     se.append_events(SID, [
         {"type": "turn.started"},
-        _user_ev("first prompt"),
+        _user_ev("first prompt", at=1000.0),
         _asst_ev("reply one"),
         {"type": "turn.started"},
-        _user_ev("second prompt"),
+        _user_ev("second prompt", at=1001.0),
     ])
     _patch_checkpoints(monkeypatch, [
-        _cp("u-1", "first prompt", index=0),
-        _cp("u-2", "second prompt", index=1),
+        _cp("u-1", "first prompt", index=0, at=1000.0),
+        _cp("u-2", "second prompt", index=1, at=1001.0),
     ])
 
     from_seq, err = _resolve_rewind_from_seq(SID, SDK, WD, "u-2", False, "user")
@@ -194,13 +194,13 @@ async def test_command_prompts_do_not_shift_resolution(mock_db, monkeypatch):
     # A backfilled command prompt does not appear in the checkpoint list and
     # must not shift resolution.
     se.append_events(SID, [
-        _user_ev("real prompt", kind="user"),
-        _user_ev("/compact", kind="command"),
-        _user_ev("second real", kind="user"),
+        _user_ev("real prompt", kind="user", at=1000.0),
+        _user_ev("/compact", kind="command", at=1001.0),
+        _user_ev("second real", kind="user", at=1002.0),
     ])
     _patch_checkpoints(monkeypatch, [
-        _cp("u-1", "real prompt", index=0),
-        _cp("u-2", "second real", index=1),
+        _cp("u-1", "real prompt", index=0, at=1000.0),
+        _cp("u-2", "second real", index=1, at=1002.0),
     ])
 
     from_seq, err = _resolve_rewind_from_seq(SID, SDK, WD, "u-2", False, "user")
@@ -245,16 +245,16 @@ async def test_fail_closed_when_log_has_fewer_prompts(mock_db, monkeypatch):
 
 
 async def test_named_message_skips_synthetic_interrupt_lines(mock_db, monkeypatch):
-    # The SDK transcript records a synthetic user line after every interrupt.
-    # The chat never shows it, so it must not shift or refuse the match.
+    # A transcript can hold a synthetic user line after an interrupt. The chat
+    # never shows it, so it must not shift or refuse the match.
     seed_session(SID)
-    se.append_events(SID, [_user_ev("first"), _user_ev("second"), _user_ev("third")])
+    se.append_events(SID, [_user_ev("first", at=1.0), _user_ev("second", at=3.0), _user_ev("third", at=5.0)])
     _patch_checkpoints(monkeypatch, [
-        _cp("u-1", "first"),
-        _cp("u-int", "[Request interrupted by user]"),
-        _cp("u-2", "second"),
-        _cp("u-int2", "[Request interrupted by user]"),
-        _cp("u-3", "third"),
+        _cp("u-1", "first", at=1.0),
+        _cp("u-int", "[Request interrupted by user]", at=2.0),
+        _cp("u-2", "second", at=3.0),
+        _cp("u-int2", "[Request interrupted by user]", at=4.0),
+        _cp("u-3", "third", at=5.0),
     ])
     assert _checkpoint_named(2) == ("u-3", None)
 
@@ -347,7 +347,8 @@ async def test_a_text_that_was_rewound_before_is_not_unique(mock_db, monkeypatch
     assert _checkpoint_named(0)[0] is None
 
 
-async def test_any_loss_on_either_side_gives_the_right_message_or_none(mock_db):
+@pytest.mark.parametrize("stamped", [True, False])
+async def test_any_loss_on_either_side_gives_the_right_message_or_none(mock_db, stamped):
     """Known truth, then random entries go missing on both sides. Some messages
     reach the engine with another text than the chat shows (a call), and some
     have no send time in the chat (an older chat)."""
@@ -377,17 +378,30 @@ async def test_any_loss_on_either_side_gives_the_right_message_or_none(mock_db):
                 prompts.append(_cp(f"u{i}", given, at=clock if owner and dated else clock + rng.random()))
             if logged:
                 rows.append(row)
-        proof = _PromptProof(rows, prompts, stamped=True)
+        proof = _PromptProof(rows, prompts, stamped=stamped)
         for row in rows:
             got = proof.checkpoint_of(row)
             assert got is None or truth[got] == row["id"], (rows, prompts)
             if row["payload"]["source"] == "user" and "owner_message_at" in row["payload"]:
                 complete = row["id"] in truth.values()
-                assert (got is not None) == complete, "an owner's message that ran is always found"
+                assert (got is not None) == (complete and stamped), "an owner's message that ran is always found"
                 answered += complete
         for prompt in prompts:
             assert proof.message_of(prompt.uuid) in (None, truth[prompt.uuid])
     assert answered > 3000
+
+
+@pytest.mark.parametrize("lost", ["paste", "call"])
+async def test_an_older_transcript_never_matches_by_text(mock_db, monkeypatch, lost):
+    """A call's wrapped request and the owner's paste of that text: with one
+    prompt or one event gone, the only equal pair is two different messages."""
+    wrapped = _call_checkpoint_text("hello")
+    seed_session(SID)
+    se.append_events(SID, [_call_row("hello", "typed"), _user_ev(wrapped)])
+    _patch_checkpoints(monkeypatch, [_cp("call-cp" if lost == "paste" else "paste-cp", wrapped)])
+    for index in (0, 1):
+        assert _checkpoint_named(index)[0] is None
+    assert _resolve_rewind_from_seq(SID, SDK, WD, "call-cp" if lost == "paste" else "paste-cp", False, "user")[0] is None
 
 
 async def test_a_call_that_quotes_itself_is_refused(rewind_env, monkeypatch):
@@ -1255,8 +1269,8 @@ async def test_a_pasted_call_request_never_cuts_the_histories_at_different_messa
 # transcript. Without a receipt nobody can say which one it was.
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("kinds,certain", [("c", True), ("ccc", False), ("cs", False), ("sc", False), ("csc", False)])
-async def test_equal_messages_without_a_receipt_are_refused(mock_db, monkeypatch, kinds, certain):
+@pytest.mark.parametrize("kinds", ["c", "ccc", "cs", "sc", "csc"])
+async def test_messages_without_a_receipt_are_refused(mock_db, monkeypatch, kinds):
     seed_session(SID)
     events, cps = [], []
     for i, kind in enumerate(kinds):  # c: completed, s: stopped
@@ -1267,10 +1281,10 @@ async def test_equal_messages_without_a_receipt_are_refused(mock_db, monkeypatch
     se.append_events(SID, events)
     _patch_checkpoints(monkeypatch, cps)
     got = [_checkpoint_named(i)[0] for i in range(len(kinds))]
-    assert got == (["u0"] if certain else [None] * len(kinds))
+    assert got == [None] * len(kinds)
     for cp in cps:
         seq, error = _resolve_rewind_from_seq(SID, SDK, WD, cp.uuid, False, "user")
-        assert (seq, error) == (_prompts()[0]["seq"], None) if certain else (seq is None and error)
+        assert seq is None and "Nothing was removed" in error
 
 
 async def test_a_stopped_repeat_keeps_the_first_message_restorable(rewind_env, monkeypatch):
@@ -1451,6 +1465,27 @@ async def test_an_agent_that_keeps_its_own_history_is_not_rewound(rewind_env, mo
         assert "Antigravity" in resp.error and "Nothing was removed" in resp.error
         assert _on_path(sdk) == ["q0", "r0", "q1", "r1"] and se.get_events(SID) == before
         assert fluid_transcript.get_cli_session_id(sdk) == cli
+
+
+@pytest.mark.parametrize("cli", ["shared-handle", None])
+@pytest.mark.parametrize("providers,allowed", [
+    (("antigravity", "openai_responses"), False), (("openai_responses", "acp"), False),
+    (("openai_responses", "claude-cli"), True),
+])
+async def test_one_antigravity_turn_is_enough_to_refuse(rewind_env, monkeypatch, providers, allowed, cli):
+    from psycopg2.extras import Json
+
+    from app.db.base import get_db
+
+    monkeypatch.setattr("app.core.provider.fluid_transcript.reseed_delegated_cli_session", lambda *a, **k: SimpleNamespace(
+        status="skipped", entries_written=0, error=None))
+    sdk = _fluid_chat(rewind_env, ["one", "two"], cli=cli, provider=providers[0])
+    with get_db() as conn:
+        conn.cursor().execute("INSERT INTO fluid_session_events (session_id, seq, event) VALUES (%s, %s, %s)",
+                              (sdk, 2, Json({"_cls": "TurnStarted", "provider": providers[1]})))
+    resp = await execute_rewind_and_wait(SID, _message(1))
+    assert resp.success is allowed and _on_path(sdk) == (["q0", "r0"] if allowed else ["q0", "r0", "q1", "r1"])
+    assert allowed or "Antigravity" in resp.error
 
 
 async def test_an_older_transcript_is_cut_with_its_record_or_not_at_all(mock_db, monkeypatch):

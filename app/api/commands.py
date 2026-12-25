@@ -11,7 +11,6 @@ Rewind uses persisted transcript/checkpoint services rather than terminal parsin
 
 import asyncio
 import logging
-import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Depends, Request
@@ -464,24 +463,6 @@ def _shown_text(row: dict) -> str:
     return ((row.get("payload") or {}).get("content") or "").strip()
 
 
-def _may_have_given(row: dict, text: str) -> bool:
-    """True when ``row`` may have given the agent ``text`` without saying so.
-
-    A turn recorded before #1401 that shows a ``@Notes/<id>`` reference may have
-    expanded it to ``text`` (the reference replaced by a path or the note's
-    text, the rest unchanged), and the event log cannot say.
-    """
-    shown = _shown_text(row)
-    if _agent_text(row) != shown:
-        return False
-    from app.core.query_engine import NOTE_REFERENCE
-
-    parts = NOTE_REFERENCE.split(shown)[::2]  # drop the captured note ids
-    if len(parts) < 2:
-        return False
-    return re.fullmatch(".*".join(map(re.escape, parts)), text, re.DOTALL) is not None
-
-
 def _time(value: Any) -> Optional[datetime]:
     """A stored time, seconds or ISO text, at the microsecond both keep."""
     try:
@@ -511,9 +492,8 @@ class _PromptProof:
     1. the engine's own id, recorded in the event;
     2. the same agent text and the same receipt, once on each side. The engine
        stores the time the event recorded for an owner's message
-       (``stamped``), so two "continue" never look alike;
-    3. when neither side has a send time (an older Claude Code transcript): an
-       owner's typed text that occurs exactly once on each side.
+       (``stamped``), so two "continue" never look alike. An older Claude Code
+       transcript does not, so there only the id counts.
 
     Anything else has no answer and the caller refuses. Nothing is counted, and
     an equal text alone is no proof: a call wraps what the agent gets, so the
@@ -522,7 +502,6 @@ class _PromptProof:
 
     def __init__(self, rows: List[dict], prompts: List[Any], *, stamped: bool) -> None:
         self._stamped = stamped
-        self._rows = rows
         self._by_text: Dict[str, List[dict]] = {}
         self._uuids: Dict[str, int] = {}
         for row in rows:
@@ -546,14 +525,10 @@ class _PromptProof:
         text = _agent_text(row)
         rows, prompts = self._by_text.get(text, []), self._prompts.get(text, [])
         sent = _receipt(row)
-        if self._stamped != (sent is not None):
-            return None  # only one side has a send time
-        if sent is not None:
-            rows = [other for other in rows if _receipt(other) == sent]
-            prompts = [prompt for prompt in prompts if _time(prompt.timestamp) == sent]
-        elif payload.get("source") not in (None, "user", "queue") or any(
-                _may_have_given(other, text) for other in self._rows if other is not row):
+        if not self._stamped or sent is None:
             return None
+        rows = [other for other in rows if _receipt(other) == sent]
+        prompts = [prompt for prompt in prompts if _time(prompt.timestamp) == sent]
         if not text or len(rows) != 1 or len(prompts) != 1:
             return None
         # Another event that carries this id is that prompt.
@@ -875,10 +850,11 @@ async def _execute_rewind(
         )
 
     def _keeps_its_own_history() -> bool:
-        from app.core.provider.fluid_transcript import last_turn_provider
+        from app.core.provider.fluid_transcript import has_acp_turn
 
-        # Not the resume handle: a move to another worker drops that.
-        return last_turn_provider(sdk_session_id) in ("antigravity", "acp")
+        # Not the resume handle: a move to another worker drops that. Nor only the
+        # last turn: the agent still has the turns from before a model switch.
+        return has_acp_turn(sdk_session_id)
 
     # An ACP agent (Antigravity) resumes a conversation it stores itself. The
     # app can neither shorten that nor write a shorter one the agent can open:
@@ -887,7 +863,7 @@ async def _execute_rewind(
         return RewindResponseV2(
             success=False,
             message="Rewind refused",
-            error=("Antigravity chats cannot be rewound: the agent keeps its own copy of the "
+            error=("A chat that used Antigravity cannot be rewound: the agent keeps its own copy of the "
                    "conversation, and the app cannot shorten it. Nothing was removed."),
         )
 

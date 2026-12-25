@@ -59,7 +59,7 @@ import uuid as _uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
 
 from app.core.jsonl_rewind import (
     HARNESS_NOTE_ENTRY_FLAG,
@@ -941,20 +941,19 @@ def get_all_fluid_prompts(sdk_session_id: str) -> List[Checkpoint]:
     ) if cp.role == "user"]
 
 
-def last_turn_provider(sdk_session_id: str) -> Optional[str]:
-    """The ``provider`` of the session's latest ``TurnStarted``, if any."""
+def has_acp_turn(sdk_session_id: str) -> bool:
+    """Whether any turn of the session ran on an ACP agent (Antigravity)."""
     from app.db.base import get_cursor, get_db
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            "SELECT event ->> 'provider' AS provider FROM fluid_session_events "
-            "WHERE session_id = %s AND event ->> '_cls' = 'TurnStarted' "
-            "ORDER BY seq DESC LIMIT 1",
+            "SELECT 1 FROM fluid_session_events WHERE session_id = %s "
+            "AND event ->> '_cls' = 'TurnStarted' "
+            "AND event ->> 'provider' IN ('antigravity', 'acp') LIMIT 1",
             (sdk_session_id,),
         )
-        row = cursor.fetchone()
-    return row["provider"] if row is not None else None
+        return cursor.fetchone() is not None
 
 
 # ─── Rewind ──────────────────────────────────────────────────────────────────
@@ -2025,6 +2024,31 @@ def _native_view(
     return out
 
 
+def _covers_only(sdk_session_id: str, event: Dict[str, Any], kept: Collection[str]) -> bool:
+    """False for a Claude Code summary, recorded between turns (no node), that
+    may hold a message which is not among the ``kept`` nodes.
+
+    It covers whatever Claude Code had by then, so every node stored up to its
+    time must be kept. A rewind leaves the nodes it removes in the store, and a
+    move takes them along, so the answer stays the same on every later re-seed.
+    """
+    if not _is_cli_compaction(event) or event.get("node_id"):
+        return True
+    from app.db.base import get_cursor, get_db
+
+    try:
+        with get_db() as conn:
+            cursor = get_cursor(conn)
+            cursor.execute(
+                "SELECT node_id FROM fluid_session_nodes WHERE session_id = %s "
+                "AND (ts IS NULL OR ts <= %s)", (sdk_session_id, float(event.get("ts") or 0.0)),
+            )
+            return all(row["node_id"] in kept for row in cursor.fetchall())
+    except Exception:  # noqa: BLE001 — without an answer, replay the messages
+        logger.warning("could not place a compaction summary of %s", sdk_session_id, exc_info=True)
+        return False
+
+
 def _after_compaction(
     sdk_session_id: str,
     entries: List[Dict[str, Any]],
@@ -2042,7 +2066,8 @@ def _after_compaction(
     * the CLI's own summary (a ``cli_*`` ``ContextCompaction`` with its
       summary and the node it compacted after): that summary (flagged
       ``isCompactSummary``, as the CLI flags its own) and the entries after
-      that node. One recorded between turns (no node) is placed by its time;
+      that node. One recorded between turns (no node) is placed by its time,
+      and skipped when it may hold a rewound message (:func:`_covers_only`);
     * Fluid's mechanical compaction of Claude Code's rows, which persists a
       ``CompactionCheckpoint`` (#685): its rows (the first flagged like a
       summary, since the prompts before it are not in the file) and the
@@ -2126,7 +2151,7 @@ def _after_compaction(
                 at = float(event.get("ts") or 0.0)
             except (TypeError, ValueError):
                 at = 0.0
-            if at <= 0:
+            if at <= 0 or not _covers_only(sdk_session_id, event, index):
                 continue
             cut = next(
                 (
@@ -2716,9 +2741,14 @@ def fork_fluid_session(
     new_id = new_sdk_session_id or new_fluid_session_id()
     prefix_ids = {node["node_id"] for node in prefix}
     at_head = index == len(path) - 1
-    kept_events = _events_for_prefix(
-        _event_rows(source_sdk_session_id), prefix_ids, at_head=at_head
-    )
+    # The copy has only the prefix's nodes, so it could not tell any more that a
+    # summary holds a message left out of it.
+    kept_events = [
+        row for row in _events_for_prefix(
+            _event_rows(source_sdk_session_id), prefix_ids, at_head=at_head
+        ) if _as_dict(row.get("event")).get("_cls") != "ContextCompaction"
+        or _covers_only(source_sdk_session_id, _as_dict(row.get("event")), prefix_ids)
+    ]
     source_had_cli = bool(get_cli_session_id(source_sdk_session_id))
 
     from psycopg2.extras import Json
