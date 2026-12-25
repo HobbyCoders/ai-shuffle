@@ -357,6 +357,9 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             win32gui.PostMessage(launched["window"]["id"], 0x10, 0, 0)
         if kind == "forms":
             assert windows.foreground(win.id)
+            # Probe's Invoke did not give it keyboard focus. Observe what
+            # has focus now before the independent shortcut/dialog test.
+            assert (await run("ui_tree", window_id=win.id))["window_id"] == win.id
             before = await run("key", text="F8", view=False)
             assert before["dialog"] and windows.foreground_window() not in (win.id, front.id)
             await run("key", text="Return", view=False)
@@ -433,6 +436,8 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
                 assert error["code"] == "TARGET_CHANGED" and error["outcome"] == "rejected", error
                 assert ":typed:Y" in win32gui.GetWindowText(win.id)
                 restored()
+                # TARGET_CHANGED requires an observation before retargeting.
+                tree = await run("ui_tree", window_id=win.id)
                 await run("computer_batch", actions=[
                     {"action":"click_element", "element_id":control("Edit"), "route":"mouse"},
                     {"action":"key", "text":"End"}, {"action":"type", "text":"Z"}], view=False)

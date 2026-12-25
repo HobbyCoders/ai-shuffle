@@ -49,7 +49,7 @@ class BackgroundWindow {
                 apply=CreateWindowEx(0,"Button","Apply",0x50010001,10,50,80,30,h,(IntPtr)42,IntPtr.Zero,IntPtr.Zero);
                 CreateWindowEx(0,"Button","Cancel",0x50010000,110,50,80,30,h,(IntPtr)2,IntPtr.Zero,IntPtr.Zero);
                 custom=CreateWindowEx(0,"Button","Custom",0x5001000b,110,95,80,30,h,(IntPtr)43,IntPtr.Zero,IntPtr.Zero);
-                IntPtr page=CreateWindowEx(0,"Static","",0x50000000,10,95,90,40,h,(IntPtr)60,IntPtr.Zero,IntPtr.Zero);
+                IntPtr page=CreateWindowEx(0,"Static","",0x50000100,10,95,90,40,h,(IntPtr)60,IntPtr.Zero,IntPtr.Zero);
                 IntPtr nested=CreateWindowEx(0,"Button","Nested",0x50010000,0,0,80,30,page,(IntPtr)42,IntPtr.Zero,IntPtr.Zero);
                 pageCommands=new Commands(page,nested,delegate { outcome=":Nested"; });
                 return (IntPtr)1;
@@ -150,10 +150,10 @@ class BackgroundWindow {
             IntPtr c=CreateWindowEx(0,"Button","Check",0x50000003,10,10,240,40,form.Handle,(IntPtr)1,IntPtr.Zero,IntPtr.Zero);
             IntPtr e=CreateWindowEx(0,"Edit","",0x50800000,10,60,240,40,form.Handle,(IntPtr)2,IntPtr.Zero,IntPtr.Zero);
             IntPtr s=CreateWindowEx(0,"ListBox","",0x50200000,10,110,300,150,form.Handle,(IntPtr)3,IntPtr.Zero,IntPtr.Zero);
-            IntPtr probe=CreateWindowEx(0,"Button","Probe",0x50010000,300,55,90,36,form.Handle,(IntPtr)4,IntPtr.Zero,IntPtr.Zero);
+            IntPtr probe=CreateWindowEx(0,"Button","Probe",0x50000000,300,55,90,36,form.Handle,(IntPtr)4,IntPtr.Zero,IntPtr.Zero);
             var commands=new Commands(form.Handle,probe,delegate { SetWindowText(e,"probe"); });
             tick.Tick += delegate { GC.KeepAlive(commands); };
-            var block=new F.Button { Text="Block", Left=15, Top=270, Width=90, Height=36 };
+            var block=new F.Button { Text="Block", TabStop=false, Left=15, Top=270, Width=90, Height=36 };
             block.Click += delegate { System.Threading.Thread.Sleep(2000); outcome=":unblocked"; };
             form.Controls.Add(block);
             var ask=new F.Button { Text="Ask", Left=300, Top=12, Width=90, Height=36 };
