@@ -35,7 +35,7 @@
 	import { composerSuggestion, suggestionKey, hasComposerDraft } from '$lib/stores/session/composer-suggestion';
 	import { persistVoiceContext, voiceContextFor } from '$lib/services/voiceExecutionContext';
 	import { attachComposerDictation, detachComposerDictation, startComposerDictation } from '$lib/services/composerDictation';
-	import { clearError as clearSttError } from '$lib/services/globalStt';
+	import { clearError as clearSttError, globalSttAudio } from '$lib/services/globalStt';
 	import { flushPendingDraft, holdPendingDraft, readDraft, releasePendingDraft, writeDraft } from '$lib/stores/session/draft-persistence';
 	import { appendToChatDraft, hasUnfinishedRestores, sentRowIdsOnScreen, takeUnfinishedRestores } from '$lib/stores/session/restored-draft';
 	import type { JSONContent } from '@tiptap/core';
@@ -84,6 +84,8 @@
 	import TiptapEditor from './TiptapEditor.svelte';
 	import type { Editor } from '@tiptap/core';
 	import VoiceRecorder from './VoiceRecorder.svelte';
+	import VoiceAura from '$lib/components/voice/VoiceAura.svelte';
+	import { levelFromBands } from '$lib/components/voice/voice-aura';
 	import VoiceCallButton from './VoiceCallButton.svelte';
 	import StopButton from './StopButton.svelte';
 	import ControlsDock from './ControlsDock.svelte';
@@ -188,10 +190,16 @@
 		return handoffPlaceholder(pendingHandoff($activeSession.messages, row ? { deviceId: row.owner_device_id, deviceName: row.device_name } : null, $activeSession.sessionId, $activeSession.sessionId ? $handoffPending[$activeSession.sessionId] : null));
 	});
 	const agentName = $derived($profiles.find(profile => profile.id === $activeSession.profile)?.name?.trim() || null);
+	// Dictation in this composer (bound from VoiceRecorder), and its aura.
+	let isRecording = $state(false);
+	let isTranscribing = $state(false);
+	const auraMode = $derived(isRecording ? 'listening' : isTranscribing ? 'thinking' : 'off');
+
 	// The longer line does not fit a phone's field, and a cut-off hint reads as a
 	// bug. Below 480px every lane says the short one, on both phone shells.
 	// One line everywhere; only a real waiting message speaks over it.
-	const composerPlaceholder = $derived(moveWait ?? 'Ask anything');
+	// While dictating, it says what the microphone is doing.
+	const composerPlaceholder = $derived(isRecording ? 'Listening…' : isTranscribing ? 'Transcribing…' : moveWait ?? 'Ask anything');
 
 	// Voice passes local file references to its worker rather than uploading
 	// binary data to the Realtime text channel.
@@ -403,8 +411,6 @@
 	// the message it belonged with went (#1659).
 	let uploadsPending = $state(0);
 	const isUploading = $derived(uploadsPending > 0);
-	let isRecording = $state(false);
-	let isTranscribing = $state(false);
 
 	// An update never reloads the page over what this composer holds outside
 	// its draft text (app-update.ts): attachments (an Android file chooser
@@ -461,7 +467,7 @@
 	$effect(() => {
 		if (hasComposerDraft(inputValue) || uploadedFiles.length || isUploading) composerSuggestion.invalidate();
 	});
-	const ghostReply = $derived($composerSuggestion && !hasComposerDraft(inputValue) && !uploadedFiles.length &&
+	const ghostReply = $derived($composerSuggestion && auraMode === 'off' && !hasComposerDraft(inputValue) && !uploadedFiles.length &&
 		!isUploading && !$activeSession.isStreaming && $chatPreferences.suggestNextResponse ? $composerSuggestion : '');
 	function acceptSuggestion() {
 		if (!ghostReply || !editorRef) return;
@@ -2199,7 +2205,9 @@
 			     here. The phone shell keeps its own arrangement: its `wrapped`
 			     moves the circles down when the text needs a second line, layout
 			     only (CSS grid), so a dictation or a starting call carries on. -->
-			<div class="chat-island" class:wrapped={composerWrapped} bind:this={islandRef}>
+			<div class="chat-island" class:wrapped={composerWrapped} class:voice-live={auraMode !== 'off'} bind:this={islandRef}>
+				<VoiceAura mode={auraMode} level={() => levelFromBands(get(globalSttAudio).bands)}
+					origin={() => sendClusterRef?.querySelector('.voice-btn')} />
 				<!-- The editor. The whole area forwards pointer events to the Tiptap
 				     editor so the padding around the text line is clickable too — an
 				     empty composer reads as one target. The autocomplete panels
@@ -2517,6 +2525,23 @@
 		min-height: 70px;
 	}
 
+	/* Dictating: the aura takes the bottom edge, so the controls over it step
+	   back until they are reached for, and the hint comes into focus. */
+	.chat-island > :global(.controls-dock),
+	.chat-island :global(.qbar) {
+		transition: opacity 220ms ease;
+	}
+	.chat-island.voice-live > :global(.controls-dock:not(:hover):not(:focus-within)),
+	.chat-island.voice-live :global(.qbar:not(:hover):not(:focus-within)) {
+		opacity: 0.3;
+	}
+	.chat-island.voice-live :global(.ProseMirror p.is-editor-empty:first-child::before) {
+		animation: voice-hint-in 260ms ease-out;
+	}
+	@keyframes voice-hint-in {
+		from { opacity: 0; filter: blur(4px); }
+	}
+
 	/* An empty box still looks ready for a sentence or two. */
 	.desktop-composer .textarea-wrapper :global(.tiptap-editor) {
 		min-height: 2.6em;
@@ -2550,6 +2575,8 @@
 		padding: 14px 16px 2px;
 	}
 	.desktop-composer .composer-attach {
+		position: relative;
+		z-index: 20;
 		grid-row: 2;
 		grid-column: 1;
 		margin: 0 0 8px 8px;
@@ -2629,21 +2656,16 @@
 		flex-shrink: 0;
 	}
 
-	/* Dictate: a quiet circle at rest. Listening, preparing and transcribing
-	   keep VoiceRecorder's own widths and tints. */
+	/* Dictate: a quiet circle at rest, the same size in every state.
+	   Listening and transcribing keep VoiceRecorder's own fills. */
 	.input-area .send-cluster :global(.voice-btn) {
+		width: 32px;
 		height: 32px;
 	}
-	/* Every dictate state takes the composer corners, so the recording pill
-	   and its glow stay square on a square theme. The 16px cap still makes
-	   the widened states a full pill on rounder themes. The selectors out-rank
-	   VoiceRecorder's own expanded (999px) rules. */
+	/* Every dictate state takes the composer corners: square on a square theme. */
 	.chat-island .input-area .send-cluster :global(.voice-btn-wrapper),
 	.chat-island .input-area .send-cluster :global(.voice-btn-wrapper .voice-btn) {
 		border-radius: var(--composer-btn-radius);
-	}
-	.send-cluster :global(.voice-btn:not(.expanded):not(.preparing):not(.transcribing)) {
-		width: 32px;
 	}
 	.send-cluster :global(.voice-btn:not(.recording):not(.preparing):not(.transcribing)) {
 		background: transparent;
@@ -2737,10 +2759,13 @@
 
 	@media (prefers-reduced-motion: reduce) {
 		.chat-island,
+		.chat-island > :global(.controls-dock),
+		.chat-island :global(.qbar),
 		.composer-attach,
 		.send-btn {
 			transition: none;
 		}
+		.chat-island.voice-live :global(.ProseMirror p.is-editor-empty:first-child::before) { animation: none; }
 		.composer-attach-spin { animation: none; }
 	}
 </style>

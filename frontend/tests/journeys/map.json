@@ -749,6 +749,8 @@
 				"frontend/src/lib/components/layout/RunsOnPicker*",
 				"frontend/src/lib/components/GroupedSelector*",
 				"frontend/src/lib/components/ui/**",
+				"frontend/src/lib/components/chat/VoiceRecorder.svelte",
+				"frontend/src/lib/components/chat/phone/phone-composer.css",
 				"frontend/src/lib/components/chat/phone/ComposerContextLine*",
 				"frontend/src/lib/components/chat/phone/context-line*"
 			]
