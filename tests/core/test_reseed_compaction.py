@@ -309,16 +309,64 @@ def _told_session(session_id, brief, message):
 
 
 def test_a_message_delivered_on_a_tool_result_comes_back_after_a_reseed(mock_db, tmp_path):
-    """The hook lane left it in no entry, so the re-seed says it again, once,
-    and a brief the entries still show is not repeated."""
+    """The hook lane left it in no entry, so the re-seed writes it, once, on the
+    result it came with, and a brief the entries still show is not repeated."""
     sid = _told_session("ses_reseed_told", "The original brief.", "Stop using the staging key.")
     lines = _reseed(sid, tmp_path)
     text = _plain(lines)
     assert text.count("Stop using the staging key.") == 1
     assert text.count("The original brief.") == 1
-    # Behind the first row: the file must not end on a turn with no answer.
-    assert lines[-1]["type"] == "assistant"
-    assert "repeated because the compacted" in str(lines[1]["message"]["content"])
+    assert "Stop using the staging key." in str(lines[2]["message"]["content"])
+    assert "repeated because the compacted" not in text
+    assert lines[-1]["type"] == "assistant"  # never on a turn with no answer
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+@pytest.mark.parametrize("window", [30_000, 1_000_000])
+def test_a_reseed_keeps_every_message_typed_mid_turn_where_it_arrived(mock_db, tmp_path, window, checkpoint):
+    """Claude Code's file had none of them, and the note that repeated them
+    holds 15,000 characters: of three corrections it kept the newest."""
+    said = [f"CORRECTION-{k} " + " ".join(f"word{k}x{i}" for i in range(900)) for k in range(3)]
+    nodes, parent = [], None
+
+    def add(message):
+        nonlocal parent
+        nodes.append((_node(len(nodes) + 1), parent, message))
+        parent = nodes[-1][0]
+        return parent
+
+    def call(name, size, steer=None):
+        add(fluid_message("assistant", [{
+            "kind": "tooluseblock", "id": name, "name": "Read", "input": {"file_path": f"/{name}"}}]))
+        return add(fluid_message("user", [{
+            "kind": "toolresultblock", "tool_use_id": name, "is_error": False,
+            "content": [{"kind": "text", "text": f"OUT-{name} " + "x" * size}],
+            "delivered_steers": [{"text": steer, "id": name}] if steer else [],
+            "delivery_metadata_version": 1}]))
+
+    asked = add(_user("Migrate the store."))
+    for k, text in enumerate(said):
+        for i in range(4):
+            call(f"work{k}{i}", 6_000)
+        through = call(f"said{k}", 40, text)
+    ids = {f"work{k}{i}" for k in range(3) for i in range(4)} | {f"said{k}" for k in range(3)}
+    rows = [fluid_transcript._entry_row(fluid_transcript._node_to_entry(
+        {"node_id": n, "parent_id": p, "message": m, "ts": 1.0}, "ses_said"), ids) for n, p, m in nodes]
+    woken = add(_user("Scheduled check."))
+    for i in range(8):
+        call(f"later{i}", 6_000)
+    _insert("ses_said", nodes)
+    _insert_events("ses_said", [
+        _evt("TurnStarted", node_id=asked, source="user"),
+        _evt("TurnStarted", node_id=woken, source="wakeup"),
+        *([_evt("CompactionCheckpoint", through=through, rows=rows)] if checkpoint else []),
+    ])
+
+    text = _plain(_reseed("ses_said", tmp_path, context_window=window))
+
+    assert [text.count(words) for words in said] == [1, 1, 1]
+    assert all(text.index(f"OUT-said{k} ") < text.index(words) for k, words in enumerate(said))
+    assert "repeated because" not in text
 
 
 def test_a_reseed_after_a_compaction_repeats_the_brief_it_folded(mock_db, tmp_path):

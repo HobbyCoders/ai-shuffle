@@ -2708,8 +2708,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                            "on another worker starts from the stored path, compacted to "
                            "fit its window", compaction_id, checkpoint["skipped"])
         if report.get("request_folded"):
-            logger.info("claude mod compaction (%s): the running request is too large to keep "
-                        "whole; its opening stays, with a ref to the rest", trigger)
+            logger.info("claude mod compaction (%s): keeping the running request and what was "
+                        "typed since whole would save too little; they fold like finished ones", trigger)
         if report.get("input_tokens_cut"):
             logger.info("claude mod compaction (%s) cut ~%d tokens of old tool call inputs",
                         trigger, report["input_tokens_cut"])

@@ -1126,10 +1126,12 @@ def _intent_pin(
     first_cap = config.brief_text_cap if opens else cap
     first = _clip_verbatim(first_text, first_cap)
     budget -= len(first)
+    host_brief = host_turns is not None and first_id in host_turns
     lines = [
-        "Pinned intent: the user's own requests in these folded turns, "
+        "Pinned intent: " + ("the brief that opened this chat, not written by the user, and "
+                             if host_brief else "") + "the user's own requests in these folded turns, "
         "verbatim (a later user message outranks them).",
-        f"original request ({first_id}){sent(first_id)}:",
+        f"{'opening brief' if host_brief else 'original request'} ({first_id}){sent(first_id)}:",
         first,
     ]
     later = requests[1:][::-1]
@@ -1318,7 +1320,8 @@ def render_span_digest(
                 from fluid.context.time_awareness import absolute_time
 
                 sent = f" [sent {absolute_time(node.ts, 'UTC')}]" if config.render_version >= 4 else ""
-                lines.append(f"user ({node.node_id}){sent}: {line}")
+                who = "automatic, not the user" if host_turns and node.node_id in host_turns else "user"
+                lines.append(f"{who} ({node.node_id}){sent}: {line}")
         elif message.role == "assistant":
             texts = [b for b in message.content if isinstance(b, Text)]
             if texts:  # the last text block is the conclusion

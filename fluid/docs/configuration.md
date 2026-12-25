@@ -760,9 +760,9 @@ What the child CLI is given, and what it is not:
   stored path (`fluid/engine/claude_mod_compaction.py`), sized by
   `compaction_window`: no summarizer call. The newest request a person wrote,
   and what they typed since, stays whole while only host-started turns follow
-  it (`TurnStarted.source` and `.automatic`, never the text). When that alone leaves too little
-  to save, the request folds to its opening and a ref first, before the
-  compaction is refused. Fluid's own digest, epoch, note
+  it (`TurnStarted.source` and `.automatic`, never the text). When keeping it leaves
+  too little to save, the request folds to its opening and a ref, and a skill
+  body kept through host turns may leave, before the compaction is refused. Fluid's own digest, epoch, note
   and stand-in rows name the stored ranges they cover and fold again next
   time. Claude Code's own rows (skill and command text, attachments, hook
   context) stay verbatim for the newest user request and the newest earlier

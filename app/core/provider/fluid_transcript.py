@@ -2317,6 +2317,35 @@ def _shown_text(content: Any) -> List[str]:
     return []
 
 
+def _with_deliveries_in_place(
+    entries: List[Dict[str, Any]], nodes: Optional[Sequence[Any]],
+) -> List[Dict[str, Any]]:
+    """``entries``, each tool result showing the messages delivered on it.
+
+    They reached the model through Claude Code's hook lane, so no entry has them,
+    a checkpoint's rows included. Written where they arrived, none is lost to the
+    size limit of the note :func:`_with_what_it_was_told` adds."""
+    from fluid.engine.claude_mod_compaction import with_deliveries
+    from fluid.messages import ToolResultBlock
+
+    stored = {block.tool_use_id: block for node in nodes or () for block in node.message.content
+              if isinstance(block, ToolResultBlock) and block.delivered_steers}
+    for entry in entries if stored else ():
+        content = entry.get("message", {}).get("content")
+        for item in content if isinstance(content, list) else ():
+            is_result = isinstance(item, dict) and item.get("type") == "tool_result"
+            block = stored.get(item.get("tool_use_id")) if is_result else None
+            if block is None:
+                continue
+            shown = "".join(_shown_text(item.get("content")))
+            added = with_deliveries(shown, block)[len(shown):]
+            if added and isinstance(item["content"], list):
+                item["content"] = [*item["content"], {"type": "text", "text": added}]
+            elif added:
+                item["content"] = shown + added
+    return entries
+
+
 def _with_what_it_was_told(
     sdk_session_id: str,
     entries: List[Dict[str, Any]],
@@ -2510,6 +2539,8 @@ def reseed_delegated_cli_session(
             nodes = None
         entries = _after_compaction(sdk_session_id, entries, nodes)
         if entries:
+            if nodes:
+                entries = _with_deliveries_in_place(entries, nodes)
             entries = _fit_window(
                 sdk_session_id, entries, nodes,
                 context_window or delegated_window_for(sdk_session_id),

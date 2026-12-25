@@ -13,8 +13,10 @@ import json
 import random
 
 import pytest
+from fluid.context.compaction import CompactionConfig, is_turn_start, render_span_digest
 from fluid.context.peer import format_peer_message
 from fluid.context.steering import format_steer, format_system_notice
+from fluid.engine import claude_mod_compaction
 from fluid.engine.claude_mod_compaction import (
     AUTO_MAX_RETAINED,
     SPACER_TEXT,
@@ -26,7 +28,7 @@ from fluid.engine.delegated import DelegatedLoop, compaction_summary_in_transcri
 from fluid.events.model import TurnStarted
 from fluid.messages import Message, Text, Thinking, ToolResultBlock, ToolUseBlock
 from fluid.messages.content import SteerDelivery
-from fluid.store.base import MemoryStore
+from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.builtins import register_builtins
 from fluid.tools.registry import ToolRegistry
 
@@ -328,6 +330,108 @@ def test_who_wrote_a_turn_decides_which_skill_stays_never_its_text():
     assert new in out and old in out
 
 
+def test_the_running_skill_stays_when_the_store_holds_more_than_the_cli_lists():
+    """A re-seed leaves thinking-only messages out, so a request's place among
+    the rows is before its place in the store. Read as the store's, the skill
+    body right after the newest request was an earlier request's and left first."""
+    chat = Chat()
+    chat.grow(4)
+    for _ in range(3):
+        chat._add(Message('assistant', [Thinking('only thinking')]))
+    says(chat, 'user', '/deploy run it')
+    body = {'role': 'user', 'toolUses': [], 'handle': 'row-body', 'text': 'SKILL-BODY ' + 'S' * 9_000}
+    chat.cli.append(body)
+    works(chat, 'a', 2)
+    later = [{'role': 'user', 'toolUses': [], 'handle': f'row-{i}', 'text': f'LATER-{i} ' + 'L' * 40_000} for i in range(6)]
+    for i, row in enumerate(later):
+        chat.cli.append(row)
+        works(chat, f'b{i}', 2)
+    archive: list[dict] = []
+    out = chat.compact('auto', host_turns=frozenset(), archive=archive)
+    assert body in out
+    left = [entry['text'] for entry in archive]
+    assert any(text.startswith('LATER-') for text in left) and not any(text.startswith('SKILL-BODY') for text in left)
+
+
+def test_words_typed_in_a_running_turn_never_cost_it_its_compaction():
+    """A message on every group of the only turn: kept whole, they left nothing
+    to save, and the chat stopped for Claude Code's summarizer though the same
+    turn without that rule compacts."""
+    chat = Chat()
+    says(chat, 'user', ASK)
+    said = []
+    for i in range(200):
+        chat.cli.append(chat._add(Message('assistant', [Text(f'Step {i}. ' + 'prose ' * 300)])))
+        said.append(f'<note {i}> mind the {i}th column.')
+        one_call(chat, f's{i}', steered(f's{i}', said[-1], size=20))
+    posted, report = [dict(r) for r in chat.cli], {}
+    with pytest.raises(NothingToCompact):
+        claude_mod_compaction._compact(posted, chat.stored, requests=[0], host_turns=frozenset(), trigger='auto')
+    out = chat.compact('auto', host_turns=frozenset(), report=report)
+    assert report['request_folded'] and _row_tokens(out) <= _row_tokens(posted) * AUTO_MAX_RETAINED
+    assert shown_in(chat).count(ASK) == 1
+    assert not _held_or_named(chat, chat.cli)
+
+
+def test_a_skill_kept_through_host_turns_never_costs_the_chat_its_compaction():
+    """The person's skill stays while only the host starts turns, unless it is
+    most of the chat: then it leaves with a ref, as one of an older request."""
+    chat = Chat()
+
+    def adds(text: str) -> dict:
+        chat.cli.append({'role': 'user', 'toolUses': [], 'handle': f'row-{len(chat.cli)}', 'text': text})
+        return chat.cli[-1]
+
+    says(chat, 'user', '/deploy run it')
+    body = adds('SKILL-BODY ' + 'S' * 60_000)
+    works(chat, 'a', 3)
+    host = set()
+    for k in range(2):
+        host.add(says(chat, 'user', 'Check progress'))
+        adds(f'WAKE-ROW {k}')
+        works(chat, f'w{k}', 1)
+    archive: list[dict] = []
+    out = chat.compact('auto', host_turns=frozenset(host), archive=archive)
+    assert body not in out and [e['text'] for e in archive] == [body['text']]
+
+
+@pytest.mark.parametrize('host_opened', [True, False])
+def test_a_brief_the_host_wrote_is_kept_but_not_as_the_users(host_opened):
+    """A watch or an automation can open a chat. Its brief stays; a fold called
+    it the user's own request."""
+    chat = Chat()
+    brief = 'Look into the failed nightly build. ' + 'detail ' * 200 + 'END-OF-BRIEF'
+    host = {says(chat, 'user', brief)} if host_opened else set()
+    if not host_opened:
+        says(chat, 'user', brief)
+    works(chat, 'a', 40)
+    says(chat, 'user', 'Person asks.')
+    works(chat, 'b', 40)
+    host.add(says(chat, 'user', 'Scheduled wake.'))
+    works(chat, 'c', 40)
+    says(chat, 'user', 'Person asks again.')
+    works(chat, 'd', 60)
+    for _ in range(2):
+        chat.compact('auto', host_turns=frozenset(host))
+        shown = shown_in(chat)
+        assert shown.count('END-OF-BRIEF') == 1
+        works(chat, f'e{_}', 60)
+    assert ('opening brief (' in shown, 'not written by the user' in shown) == (host_opened, host_opened)
+    assert ('original request (' in shown) is not host_opened
+
+
+def test_a_digest_says_which_turns_were_automatic():
+    nodes, parent = [], None
+    for i, text in enumerate(('Person asks.', 'Scheduled wake.')):
+        nodes.append(SessionNode(node_id=f'n{i}', parent_id=parent, message=Message('user', [Text(text)])))
+        parent = f'n{i}'
+    config = CompactionConfig()
+    lines = {name: ''.join(b.text for b in render_span_digest(nodes[1:], config, host).content)
+             for name, host in (('native', None), ('person', frozenset()), ('host', frozenset({'n1'})))}
+    assert lines['native'] == lines['person'] and '\nuser (n1)' in lines['native']
+    assert 'automatic, not the user (n1)' in lines['host']
+
+
 def test_a_fold_quotes_only_the_persons_requests_as_theirs():
     chat = Chat()
     host = set()
@@ -425,9 +529,15 @@ def test_random_chains_keep_the_persons_words_and_every_pair(seed):
         for _ in range(rng.randint(1, 5)):
             turn(rng.random() < 0.25)
         report: dict = {}
+        trigger = rng.choice(['manual', 'auto'])
+        posted = [dict(r) for r in chat.cli]
         try:
-            out = chat.compact(rng.choice(['manual', 'auto']), host_turns=frozenset(host), report=report, archive=[])
+            out = chat.compact(trigger, host_turns=frozenset(host), report=report, archive=[])
         except NothingToCompact:
+            with pytest.raises(NothingToCompact):  # nor does it with nothing kept for the request
+                claude_mod_compaction._compact(
+                    posted, chat.stored, requests=[i for i, n in enumerate(chat.stored) if is_turn_start(n)],
+                    host_turns=frozenset(host), trigger=trigger, keep_running=False)
             continue
         passes += 1
         if report.get('request_folded'):  # a chat already near its floor: folded, never refused

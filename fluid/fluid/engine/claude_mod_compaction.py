@@ -593,7 +593,7 @@ def _group_spans(rows: list[dict[str, Any]]) -> list[tuple[int, int]]:
     return spans
 
 
-def _with_deliveries(text: str, block: ToolResultBlock) -> str:
+def with_deliveries(text: str, block: ToolResultBlock) -> str:
     """A result's text with every message delivered on it that it does not show
     yet (a trim shows them already). Harness notices are not repeated."""
     told = [steer.render() for steer in block.delivered_steers if steer.origin != "system"]
@@ -603,7 +603,7 @@ def _with_deliveries(text: str, block: ToolResultBlock) -> str:
     return text
 
 
-def _built(message: Message, node_id: str) -> dict[str, Any]:
+def _built(message: Message, node_id: str, deliveries: bool = True) -> dict[str, Any]:
     """A row Claude Code builds from text and tool blocks. Opaque blocks
     (signed thinking, images) are never rebuilt; a row left with nothing
     says where its original is.
@@ -611,10 +611,10 @@ def _built(message: Message, node_id: str) -> dict[str, Any]:
     Claude Code shows a message delivered with a result beside that result's own
     row, so a row built anew carries it in the text, as a trimmed result does."""
     row = project(message)
-    if row.get("toolResults"):
+    if deliveries and row.get("toolResults"):
         blocks = [b for b in message.content if isinstance(b, ToolResultBlock)]
         for result, block in zip(row["toolResults"], blocks):
-            result["text"] = _with_deliveries(result["text"], block)
+            result["text"] = with_deliveries(result["text"], block)
     if not row["text"] and not row["toolUses"] and not row.get("toolResults"):
         row["text"] = f'{STAND_IN_HEADER}; HistoryExpand("{node_id}") re-reads it]'
     return row
@@ -975,26 +975,33 @@ def compact_messages(
 ) -> list[dict[str, Any]]:
     """:func:`_compact` with the running request's words kept whole
     (:func:`_running_words`; ``host_turns`` are the nodes of the turns the host
-    started). It runs for as long as only such turns follow it. When its words
-    are so large that this saves too little, the request folds as a finished
-    one does (its opening, and a ``HistoryExpand`` ref to the rest) before
-    anything is refused: ``report["request_folded"]``."""
+    started). It runs for as long as only such turns follow it.
+
+    Keeping more never costs a chat its compaction. When that saves too little,
+    a finished request folds to its opening and a ``HistoryExpand`` ref, and what
+    was typed since is repeated beside the answer, up to a size
+    (``report["request_folded"]``). When that does too, a turn the host started
+    counts as a request of its own, so Claude Code's rows (a skill body) stay
+    for the newest turns only. Raises what the last of these raised."""
     requests = _person_requests(nodes, host_turns)
+    turns = [i for i, node in enumerate(nodes) if is_turn_start(node)]
     archived = len(archive) if archive is not None else 0
-    try:
-        return _compact(rows, nodes, requests=requests, host_turns=host_turns,
-                        archive=archive, report=report, **options)
-    except NothingToCompact:
-        if not requests or not any(is_turn_start(node) for node in nodes[requests[-1] + 1:]):
-            raise  # a request with no turn after it is never folded anyway
-    if archive is not None:
-        del archive[archived:]
+    attempts = [(requests, True), (requests, False), *([(turns, False)] if turns != requests else [])]
+    for attempt, (asked, keep_running) in enumerate(attempts, 1):
+        try:
+            final = _compact(rows, nodes, requests=asked, host_turns=host_turns, keep_running=keep_running,
+                             archive=archive, report=report, **options)
+        except NothingToCompact:
+            if attempt == len(attempts):
+                raise
+            if archive is not None:
+                del archive[archived:]
+            if report is not None:
+                report.clear()
+            continue
+        break
     if report is not None:
-        report.clear()
-    final = _compact(rows, nodes, requests=requests, host_turns=host_turns, keep_running=False,
-                     archive=archive, report=report, **options)
-    if report is not None:
-        report["request_folded"] = True
+        report["request_folded"] = bool(requests) and attempt > 1
     return final
 
 
@@ -1008,7 +1015,8 @@ def _compact(
 ) -> list[dict[str, Any]]:
     """Claude Code's rows, compacted mechanically against the stored path.
     ``requests`` are the stored indexes of the requests a person made;
-    ``keep_running`` keeps the words of the newest whole.
+    ``keep_running`` keeps the words of the newest whole, and those of every
+    message a rebuilt result brought.
 
     Rows only Claude Code holds (skill and command text, attachments, hook
     context) stay verbatim for the newest request a person made and for the
@@ -1123,7 +1131,7 @@ def _compact(
                     if block is None:
                         continue
                     text = "".join(c.text for c in block.content if isinstance(c, Text))
-                    if result["text"] in (text, _with_deliveries(text, block)):
+                    if result["text"] in (text, with_deliveries(text, block)):
                         continue
                     if result["text"].startswith(_PLACEHOLDER_OPENINGS) and not block.is_error:
                         trims.append((anchor.node.node_id, block.tool_use_id))  # Fluid's trim
@@ -1173,7 +1181,8 @@ def _compact(
     deep = _deep_history_end(view, min(tail, len(view)), target * 4 * DEEP_FOLD_FACTOR)
     if deep is not None:
         # Never through a fold that is already there: its cut-off rest would show.
-        deep = max([deep] + [b for a, b, _ in seeds if a <= deep < b])
+        if keep_running:
+            deep = max([deep] + [b for a, b, _ in seeds if a <= deep < b])
         compactor.rehydrate([Promotion(tier=3, spans=tuple(
             (run[0].node_id, run[-1].node_id, EPOCH_STUB)
             for run in runs_between(view[:deep + 1], compactor.keep_whole)))])
@@ -1275,17 +1284,17 @@ def _compact(
                     out.append(_stand_in("user", rest))
                 mark(cover, True)
             else:
-                out.append(_checked(_built(message, view[last].node_id), calls))
+                out.append(_checked(_built(message, view[last].node_id, keep_running), calls))
                 mark(cover, True)
         elif folded(first, last, message):
-            out.append(_built(message, view[last].node_id))
+            out.append(_built(message, view[last].node_id, keep_running))
             mark(cover, True)
         elif compacted(first, last, message) and first in hard:
             out.extend(rows_of.get(first) or [_stand_in(view[first].message.role,
                                                         [view[first].node_id])])
             mark(cover, True)
         elif compacted(first, last, message) or not rows_of.get(first):
-            out.append(_checked(_built(message, view[last].node_id), calls))
+            out.append(_checked(_built(message, view[last].node_id, keep_running), calls))
             mark(cover, compacted(first, last, message))
         else:
             out.extend(rows_of[first])
@@ -1317,7 +1326,7 @@ def _compact(
               if isinstance(block, ToolUseBlock)}
     whole = _with_stored_inputs(out, stored, fixed)
     archived = len(dropped)
-    _fit_pinned(whole, covers, shrunk, dropped, unknown, requests, target, None)
+    _fit_pinned(whole, covers, shrunk, dropped, unknown, asked, target, None)
     gone = {id(row) for row in dropped[archived:]}
     out[:] = [row for row in out if id(row) not in gone]
     cut_chars = _cut_old_inputs(
