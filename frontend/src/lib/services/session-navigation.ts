@@ -7,6 +7,7 @@ import { archivedChats } from '$lib/stores/archived-chats';
 import { subagentChats } from '$lib/stores/subagent-chats';
 import type { Session } from '$lib/api/client';
 import { appHistory, asFollower, baseHistoryState, leaveOverlays, type HistoryState, type OverlayEntry } from '$lib/navigation/app-history.svelte';
+import { noteHomeEntry, phoneHome, stepsToHome } from '$lib/navigation/phone-home.svelte';
 import { get } from 'svelte/store';
 
 /** A same-origin deep link whose fallback stays in the current desktop or phone UI. */
@@ -78,9 +79,11 @@ type PageType = Exclude<ViewType, 'session' | 'board' | 'settings'>;
  * What a chat link's history entry carries in `page.state`: the chat, or
  * `newChat` for the New chat a first pick was made from. The phone's pages
  * (Agents, Files, Docs) are entries too, named by `featurePage`; the web UI
- * keeps the sidebar beside a page and adds none.
+ * keeps the sidebar beside a page and adds none. `home` is the phone's chat
+ * list, under all of them (navigation/phone-home).
  */
-type ChatHistoryState = { chatSession?: string; newChat?: true; featurePage?: PageType };
+type ChatHistoryState = { chatSession?: string; newChat?: true; featurePage?: PageType; home?: true };
+const HOME: ChatHistoryState = { home: true };
 /** `historyChat` for an entry that stands for New chat; never a chat id. */
 const NEW_CHAT = '\u0000new-chat';
 /** The chat the current history entry stands for, as this module last set or followed it. */
@@ -88,13 +91,13 @@ let historyChat: string | null = null;
 
 /** A chat's entry: the state under it, naming `sessionId` and nothing else of chat history. */
 function chatEntry(base: ChatHistoryState, sessionId: string): ChatHistoryState {
-	const { newChat: _newChat, featurePage: _page, ...rest } = base;
+	const { newChat: _newChat, featurePage: _page, home: _home, ...rest } = base;
 	return { ...rest, chatSession: sessionId };
 }
 
 /** New chat's entry: the state under it, without a chat. */
 function newChatEntry(base: ChatHistoryState): ChatHistoryState {
-	const { chatSession: _chatSession, featurePage: _page, ...rest } = base;
+	const { chatSession: _chatSession, featurePage: _page, home: _home, ...rest } = base;
 	return { ...rest, newChat: true };
 }
 
@@ -109,14 +112,49 @@ function chatPlace(sessionId: string | null): ChatHistoryState {
 }
 
 const samePlace = (a: ChatHistoryState, b: ChatHistoryState) =>
-	a.featurePage === b.featurePage && (!!a.featurePage || (a.chatSession === b.chatSession && !!a.newChat === !!b.newChat));
+	!!a.home === !!b.home && a.featurePage === b.featurePage && (!!a.featurePage || (a.chatSession === b.chatSession && !!a.newChat === !!b.newChat));
 
 /** Name the current entry's place, unless it already names one. Settings' entries name none. */
 function namePlace(place: ChatHistoryState): void {
-	if (!place.featurePage) historyChat = place.chatSession ?? NEW_CHAT;
-	void appHistory.replace((current) =>
-		current.settingsOpen || current.chatSession || current.newChat || current.featurePage ? null : { ...current, ...place }
+	if (!place.featurePage && !place.home) historyChat = place.chatSession ?? NEW_CHAT;
+	void appHistory.replace(
+		(current) => (current.settingsOpen || current.chatSession || current.newChat || current.featurePage || current.home ? null : { ...current, ...place }),
+		place.home ? noteHomeEntry : undefined
 	);
+}
+
+/** Leave home for a place with an entry of its own: the entry under it is home's. */
+function leaveHome(): void {
+	phoneHome.open = false;
+	void appHistory.replace(() => ((baseHistoryState() as ChatHistoryState).home ? null : { ...HOME }), noteHomeEntry);
+}
+
+/** Show home. A page over it closes, so what is under home is always a chat. */
+function showHome(): void {
+	phoneHome.open = true;
+	if (viewOwnsPanel(layout.current.activeView?.type)) {
+		const open = get(activeSession).sessionId;
+		asFollower(() => layout.openChat(open));
+	}
+}
+
+/**
+ * Phone: go home from a chat or a page, taking every step over home away. Home
+ * shows at once; the history steps follow. An app that was opened over no home
+ * entry makes this one home.
+ */
+export function goHome(): void {
+	if (!platform.isMobile || phoneHome.open) return;
+	leaveOverlays();
+	showHome();
+	void appHistory.back(stepsToHome, () => stepsToHome() > 0);
+	void appHistory.replace(() => ((baseHistoryState() as ChatHistoryState).home ? null : { ...HOME }), noteHomeEntry);
+}
+
+/** The phone's Back button on a page: the reader's own Back step, or home when there is none. */
+export function stepBack(): void {
+	if (stepsToHome() > 0) history.back();
+	else goHome();
 }
 
 /**
@@ -127,15 +165,19 @@ function namePlace(place: ChatHistoryState): void {
 export function nameLoadedPlace(): void {
 	const view = layout.current.activeView;
 	if (view?.type === 'settings') return;
+	if (phoneHome.open) return namePlace(HOME);
 	const featurePage = phonePage(view);
-	namePlace(featurePage ? { featurePage } : chatPlace(get(activeSession).sessionId));
+	const place: ChatHistoryState = featurePage ? { featurePage } : chatPlace(get(activeSession).sessionId);
+	if (stepsToHome() > 0) return namePlace(place);
+	// Opened by a link: home goes under the chat, so Back leads to it.
+	if (!featurePage) historyChat = place.chatSession ?? NEW_CHAT;
+	void appHistory.replace(() => ({ ...HOME }), noteHomeEntry);
+	void appHistory.push(() => place);
 }
 
-/** Phone: the state naming the chat Settings opens over from an address. */
+/** Phone: the state naming home, which Settings opens over from an address. */
 export function placeUnderSettings(): HistoryState {
-	const place = chatPlace(get(activeSession).sessionId);
-	historyChat = place.chatSession ?? NEW_CHAT;
-	return place;
+	return { ...HOME };
 }
 
 /**
@@ -149,6 +191,8 @@ export function recordPlace(left: ActiveView | null, view: ActiveView | null, se
 	if (appHistory.following) return;
 	const paged = (at: ActiveView | null) => viewOwnsPanel(at?.type);
 	if (left?.type === view?.type || (!paged(left) && !paged(view))) return;
+	const fromHome = phoneHome.open;
+	phoneHome.open = false;
 	const leftPage = phonePage(left);
 	const toSettings = view?.type === 'settings';
 	const toPage = phonePage(view);
@@ -159,13 +203,13 @@ export function recordPlace(left: ActiveView | null, view: ActiveView | null, se
 	if (overSettings) settings.covered();
 	const target: ChatHistoryState = toPage ? { featurePage: toPage } : chatPlace(view?.sessionId ?? null);
 	if (left?.type !== 'settings') {
-		const from: ChatHistoryState = leftPage ? { featurePage: leftPage } : chatPlace(get(activeSession).sessionId);
-		if (!leftPage) historyChat = from.chatSession ?? NEW_CHAT;
+		const from: ChatHistoryState = fromHome ? HOME : leftPage ? { featurePage: leftPage } : chatPlace(get(activeSession).sessionId);
+		if (!leftPage && !fromHome) historyChat = from.chatSession ?? NEW_CHAT;
 		void appHistory.replace(() => {
 			const base = baseHistoryState() as ChatHistoryState;
 			// A page's entry already names it; a chat's may name the New chat it was started from.
 			return base.featurePage || samePlace(base, from) || (!toSettings && samePlace(base, target)) ? null : { ...from };
-		});
+		}, fromHome ? noteHomeEntry : undefined);
 	}
 	if (toSettings) return;
 	if (!toPage) historyChat = target.chatSession ?? NEW_CHAT;
@@ -191,9 +235,10 @@ function openNewChat(): void {
  */
 function pushChatHistory(sessionId: string): void {
 	const from = get(activeSession).sessionId;
-	if (from === sessionId) return;
+	if (from === sessionId && !phoneHome.open) return;
 	leaveOverlays();
-	if (from) {
+	if (phoneHome.open) leaveHome();
+	else if (from) {
 		void appHistory.replace(() => {
 			const base = baseHistoryState() as ChatHistoryState;
 			// A pick from a phone page: its entry stays the page's.
@@ -235,9 +280,10 @@ export function visitSession(sessionId: string): void {
  */
 export function pushNewChatHistory(): void {
 	const from = get(activeSession).sessionId;
-	if (!from) return;
+	if (!from && !phoneHome.open) return;
 	leaveOverlays();
-	void appHistory.replace(() => {
+	if (phoneHome.open || !from) leaveHome();
+	else void appHistory.replace(() => {
 		const base = baseHistoryState() as ChatHistoryState;
 		return base.chatSession === from && !base.newChat ? null : chatEntry(base, from);
 	});
@@ -256,7 +302,12 @@ export function pushNewChatHistory(): void {
  */
 export function followChatHistory(state: unknown): void {
 	if (appHistory.busy) return;
-	const entry = state as ChatHistoryState | undefined;
+	const entry = state as (ChatHistoryState & { settingsOpen?: unknown }) | undefined;
+	if (entry?.home) {
+		showHome();
+		return;
+	}
+	if (entry?.chatSession || entry?.newChat || entry?.featurePage || entry?.settingsOpen) phoneHome.open = false;
 	const shown = phonePage(layout.current.activeView);
 	const place = platform.isMobile ? entry?.featurePage : undefined;
 	if (place) {

@@ -39,6 +39,7 @@
 	import { hasComposerDraft } from '$lib/stores/session/composer-suggestion';
 	import { followChatHistory, openSession as handleOpenSession, openSessionFromList, pushNewChatHistory, visitSession } from '$lib/services/session-navigation';
 	import { followOverlays } from '$lib/navigation/app-history.svelte';
+	import { phoneHome } from '$lib/navigation/phone-home.svelte';
 	import { installOverlayHistory, openSettingsAddress } from '$lib/navigation/overlay-history.svelte';
 	import { appData, clusterCatalogIncomplete, clusterProjects, projectCatalogReady, projects, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
 
@@ -163,7 +164,7 @@
 	 */
 	function handleNotificationOpenSession(sessionId: string | null | undefined) {
 		if (!sessionId) return;
-		const alreadyOpen =
+		const alreadyOpen = !phoneHome.open &&
 			$activeView?.type === 'session' &&
 			$activeView.sessionId === sessionId &&
 			$activeSession?.sessionId === sessionId;
@@ -457,7 +458,10 @@
 				// Ctrl/Cmd+N types nothing, so it also works from the message
 				// editor, where the cursor usually is. Other fields keep it off.
 				allowInInput: isMessageEditorKey,
-				action: () => handleNewSession()
+				action: () => {
+					if (phoneHome.open) pushNewChatHistory();
+					handleNewSession();
+				}
 			}),
 			registerShortcut({
 				id: 'pick-project',

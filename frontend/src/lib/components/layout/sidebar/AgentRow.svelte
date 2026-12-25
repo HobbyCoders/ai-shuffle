@@ -6,21 +6,25 @@
 	 * actions, because the agent's conversation cannot be moved, settled,
 	 * snoozed, archived or deleted. A click opens the conversation, which
 	 * lives on the agent's home worker and opens here as a mirrored chat does
-	 * on any other worker.
+	 * on any other worker. On the phone's home it is the first row, drawn like
+	 * the chats under it.
 	 */
 	import type { AgentRowState } from './agent-row';
+	import StateLine, { type LineState } from '$lib/components/ui/StateLine.svelte';
 
 	interface Props {
 		name: string;
 		state: AgentRowState;
 		/** The conversation is the chat on screen. */
 		active?: boolean;
+		phone?: boolean;
 		onOpen: () => void;
 	}
 
-	let { name, state, active = false, onOpen }: Props = $props();
+	let { name, state, active = false, phone = false, onOpen }: Props = $props();
 
 	const initial = $derived((name.trim().charAt(0) || 'A').toUpperCase());
+	const line = $derived<LineState>(state.kind === 'working' ? 'working' : state.kind === 'needs' ? 'needs' : 'done');
 	const waitingLabel = $derived(
 		state.waiting === null ? '' : `, ${state.waiting} waiting for you`
 	);
@@ -30,6 +34,7 @@
 	type="button"
 	class="agent-row"
 	class:active
+	class:phone
 	aria-current={active ? 'page' : undefined}
 	aria-label={`${name}, ${state.label}${waitingLabel}`}
 	title={name}
@@ -38,10 +43,14 @@
 	data-ui-agent-waiting={state.waiting ?? 0}
 	onclick={onOpen}
 >
-	<span class="mark" aria-hidden="true">{initial}</span>
+	{#if phone}
+		<StateLine state={line} width={30} height={16} />
+	{:else}
+		<span class="mark" aria-hidden="true">{initial}</span>
+	{/if}
 	<span class="body">
 		<span class="nm">{name}</span>
-		<span class="st"><span class="dot {state.kind}" aria-hidden="true"></span>{state.label}</span>
+		<span class="st {state.kind}">{#if !phone}<span class="dot {state.kind}" aria-hidden="true"></span>{/if}{state.label}</span>
 	</span>
 	{#if state.waiting !== null}
 		<span class="count" aria-hidden="true" title="Waiting for you">{state.waiting}</span>
@@ -126,4 +135,12 @@
 		line-height: 20px;
 		text-align: center;
 	}
+
+	.agent-row.phone { grid-template-columns: 30px minmax(0, 1fr) auto; align-items: start; column-gap: 14px; margin: 0; padding: 11px 24px; border: 0; border-radius: 0; background: none; }
+	.agent-row.phone:active { background: var(--row-hover); }
+	.agent-row.phone > :global(.state-line) { margin-top: 4px; }
+	.agent-row.phone .nm { font-size: 17px; font-weight: 550; line-height: 24px; letter-spacing: -0.012em; }
+	.agent-row.phone .st { font-size: 15px; line-height: 22px; }
+	.agent-row.phone .st.needs { color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); }
+	.agent-row.phone .count { min-width: 0; height: 24px; padding: 0; background: none; color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); font-size: 15px; line-height: 24px; }
 </style>
