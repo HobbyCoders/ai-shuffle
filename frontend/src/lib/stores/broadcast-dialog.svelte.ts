@@ -34,9 +34,19 @@ export function hostBroadcastDialog(): () => void {
 	};
 }
 
-/** A fresh dialog every time it opens. */
+/** Set when Android Back closed the dialog over an unsent message. */
+let keepDraft = false;
+
+/** Android Back leaves an unsent message where it is; Cancel and the X discard it. */
+export function keepBroadcastDraft() {
+	const { message, sending, receipts } = broadcastDialog.draft;
+	keepDraft = !sending && !receipts && message.trim().length > 0;
+}
+
+/** A fresh dialog every time it opens, unless Back left a message in it. */
 export function openBroadcastDialog() {
-	if (!broadcastDialog.open) resetBroadcastDraft();
+	if (!broadcastDialog.open && !keepDraft) resetBroadcastDraft();
+	keepDraft = false;
 	broadcastDialog.open = true;
 }
 

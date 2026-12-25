@@ -4,7 +4,14 @@ import { get } from 'svelte/store';
 import WorkspaceFolderSelector from './WorkspaceFolderSelector.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
+import { groups } from '$lib/stores/groups.svelte';
 
+/** What Back does to the panel. */
+const back = vi.hoisted(() => ({ press: () => {} }));
+vi.mock('$lib/navigation/close-on-back.svelte', () => ({
+	closeOnBack: vi.fn(),
+	closeOnPhoneBack: (marker: string, _open: () => boolean, close: () => void) => { if (marker === 'workspaceFolders') back.press = close; }
+}));
 vi.mock('$lib/stores/active-session', async () => {
 	const { writable, get } = await import('svelte/store');
 	const state = writable({ sessionId: null, project: 'main', projectV2Id: null, workspaceProjectIds: [] });
@@ -52,4 +59,28 @@ it('retains folders and shows the error if saving fails', async () => {
 	await fireEvent.click(screen.getByRole('button', { name: 'Remove Docs from workspace' }));
 	expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Could not save folders');
 	expect(get(activeSession).workspaceProjectIds).toEqual(['docs']);
+});
+
+it('Back goes by what is on screen: the group, the list, then the panel, and after a project was added from a group', async () => {
+	groups.createGroup('projects', 'Work');
+	groups.assignToGroup('projects', 'docs', 'Work');
+	groups.assignToGroup('projects', 'api', 'Work');
+	render(WorkspaceFolderSelector, { projectName: 'Main project' });
+	await fireEvent.click(screen.getByRole('button', { name: 'Workspace folders: Main project' }));
+	const openWork = async () => {
+		await fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+		await fireEvent.click(screen.getByRole('button', { name: /^Work, / }));
+	};
+	await openWork();
+	back.press();
+	await waitFor(() => expect(screen.getByRole('button', { name: /^Work, / })).toBeTruthy());
+	back.press();
+	await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Search projects' })).toBeNull());
+	expect(get(openHeaderDropdown)).toBe('workspace-folders');
+	await openWork();
+	await fireEvent.click(screen.getByRole('button', { name: /Docs/ }));
+	await waitFor(() => expect(screen.getByRole('button', { name: 'Remove Docs from workspace' })).toBeTruthy());
+	back.press();
+	expect(get(openHeaderDropdown)).toBeNull();
+	groups.reset();
 });

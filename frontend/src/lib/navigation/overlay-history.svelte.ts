@@ -11,7 +11,7 @@ import { layout, type ActiveView } from '$lib/stores/layout.svelte';
 import { backToChats, nameLoadedPlace, placeUnderSettings, recordPlace } from '$lib/services/session-navigation';
 import { platform } from '$lib/stores/platform.svelte';
 import { decodeTarget, openSettings, settingsAddressTarget, settingsNav } from '$lib/settings/navigation.svelte';
-import { addressedHere, appHistory, leaveReloadedCovers, overlayEntry, returnVisit } from './app-history.svelte';
+import { addressedHere, appHistory, leaveReloadedCovers, loadedOnCover, overlayEntry, returnVisit } from './app-history.svelte';
 
 /** Marks Settings' own entries: the one it opened on and every step inside it. */
 export const SETTINGS_ENTRY = 'settingsOpen';
@@ -105,6 +105,12 @@ function dropDrawerEntry(): void {
  *   the address is put right.
  */
 export function openSettingsAddress(search: string, claimed = false): void {
+	// A cover's entry over Settings carries Settings' address too. Step off it
+	// first, or Settings would take the cover's entry for its own.
+	if (settingsAddressTarget(search) && loadedOnCover()) {
+		void leaveReloadedCovers().then(() => placeSettings(search, claimed));
+		return;
+	}
 	placeSettings(search, claimed);
 	// On the phone the loaded entry then names its place, once a cover the
 	// reload closed has given up its Back step.

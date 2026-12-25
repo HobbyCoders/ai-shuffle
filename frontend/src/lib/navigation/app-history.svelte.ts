@@ -186,17 +186,21 @@ function noteCover(cover: boolean): void {
 	}
 }
 
+const onCover = () => {
+	const id = currentEntryId();
+	return id !== null && readCovers().includes(id);
+};
+
+/** The phone was loaded again on the entry of a cover, which is not open now. */
+export const loadedOnCover = () => platform.isMobile && returnVisit() && onCover();
+
 /**
  * The phone reloaded with a cover open (the drawer, a sheet, a page's detail).
  * The cover is not open on the loaded page, so its entry would be a Back step
  * that changes nothing: step off it, and off the covers under it.
  */
 export async function leaveReloadedCovers(): Promise<void> {
-	if (!platform.isMobile || !returnVisit()) return;
-	const onCover = () => {
-		const id = currentEntryId();
-		return id !== null && readCovers().includes(id);
-	};
+	if (!loadedOnCover()) return;
 	while (onCover()) {
 		if (!(await appHistory.back(1, onCover))) return;
 	}

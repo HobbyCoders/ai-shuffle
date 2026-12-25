@@ -16,8 +16,8 @@ const children = createRawSnippet(() => ({ render: () => '<button type="button">
 let under: HTMLButtonElement;
 let heard: string[];
 
-const press = (pointerType: string) => {
-	const event = new MouseEvent('pointerdown', { bubbles: true, cancelable: true });
+const press = (pointerType: string, x = 100, y = 100) => {
+	const event = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y });
 	Object.defineProperty(event, 'pointerType', { value: pointerType });
 	under.dispatchEvent(event);
 };
@@ -26,9 +26,9 @@ const lift = (detail = 1) => {
 	for (const type of ['mousedown', 'click']) under.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail }));
 };
 /** Tap the page under the sheet; true when it was pressed or focused. */
-function tap(pointerType = 'touch') {
+function tap(pointerType = 'touch', x = 100, y = 100) {
 	heard = [];
-	press(pointerType);
+	press(pointerType, x, y);
 	lift();
 	return heard.includes('mousedown') || heard.includes('click');
 }
@@ -67,6 +67,7 @@ describe('tap shield', () => {
 	it('takes it when a dialog closes too, and never on the web', async () => {
 		const props = { open: true, message: 'Delete the chat?', onConfirm: vi.fn(), onCancel: vi.fn() };
 		const view = render(ConfirmDialog, { props });
+		tap();
 		await view.rerender({ ...props, open: false });
 		expect(screen.queryByRole('dialog')).toBeNull();
 		expect(tap()).toBe(false);
@@ -80,7 +81,9 @@ describe('tap shield', () => {
 	});
 
 	it('takes only a touch\'s tap: a swipe, a mouse and a click from the keyboard or a screen reader work', () => {
+		tap();
 		shieldTaps();
+		heard = [];
 		press('touch');
 		under.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }));
 		expect(heard).toEqual(['pointerdown', 'pointermove']);
@@ -89,7 +92,22 @@ describe('tap shield', () => {
 		expect(tap('mouse')).toBe(true);
 	});
 
+	it('takes only a tap where the closing one was: another control works at once', () => {
+		tap();
+		shieldTaps();
+		expect(tap('touch', 100, 180)).toBe(true);
+		expect(tap('touch', 120, 90)).toBe(false);
+	});
+
+	it('takes nothing after a close no touch made', async () => {
+		tap();
+		await vi.advanceTimersByTimeAsync(1500);
+		shieldTaps();
+		expect(tap()).toBe(true);
+	});
+
 	it('takes a tap pressed in time but lifted late, and a second close starts the moment again', async () => {
+		tap();
 		shieldTaps();
 		await vi.advanceTimersByTimeAsync(TAP_SHIELD_MS - 20);
 		press('touch');

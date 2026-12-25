@@ -225,6 +225,26 @@ describe("Back from the phone's pages", () => {
 		expect(await unwind()).toEqual(['New chat']);
 	});
 
+	it('steps off a cover the reload closed over Settings', async () => {
+		await pick('a');
+		await open('settings');
+		const settingsAt = h.index;
+		overlayEntry('testPhoneSheet', vi.fn()).opened();
+		await settled();
+		expect(h.index).toBe(settingsAt + 1);
+		loadedBy('reload');
+		h.stack[h.index] = {};
+		page.state = {} as App.PageState;
+		uninstall();
+		uninstall = installOverlayHistory();
+		openSettingsAddress('?settings=');
+		await settled();
+		await settled();
+		expect([h.index, shown()]).toEqual([settingsAt, 'settings']);
+		await step(-1);
+		expect(shown()).toBe('a');
+	});
+
 	it('closes a dialog on a page and stays on the page', async () => {
 		await pick('a');
 		await open('project');

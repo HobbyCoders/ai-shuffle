@@ -74,9 +74,17 @@
 	// Determine if editing
 	let isEditing = $derived(!!server);
 
+	/** Edits Android Back closed the form over, and the server they are for ('' when adding). */
+	let kept: { server: string; fields: string } | null = null;
+	function restore(fields: string) {
+		[name, type, command, argsText, url, description, selectedScope, envPairs, headerPairs] = JSON.parse(fields);
+	}
+
 	// Reset form when server changes
 	$effect(() => {
 		if (show) {
+			const draft = kept;
+			kept = null;
 			if (server) {
 				name = server.name;
 				type = server.type as McpServerType;
@@ -102,6 +110,7 @@
 			errors = [];
 			baseline = untrack(snapshot);
 			remoteChange = '';
+			if (draft && draft.server === (server?.name ?? '')) restore(draft.fields);
 		}
 	});
 
@@ -150,7 +159,11 @@
 		onSave(config);
 	}
 
-	closeOnPhoneBack('mcpServer', () => show, () => onClose());
+	closeOnPhoneBack('mcpServer', () => show, () => {
+		const fields = snapshot();
+		if (fields !== baseline) kept = { server: server?.name ?? '', fields };
+		onClose();
+	});
 
 	function handleKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape') {

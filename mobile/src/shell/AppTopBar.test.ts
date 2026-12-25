@@ -242,11 +242,15 @@ describe('AppTopBar drawer', () => {
 		renderBar();
 		await fireEvent.click(menuButton());
 		const x = screen.getAllByRole('button', { name: 'Close menu' }).find((el) => el.classList.contains('drawer-close'))!;
+		const touch = (el: HTMLElement) => {
+			const press = new MouseEvent('pointerdown', { bubbles: true });
+			Object.defineProperty(press, 'pointerType', { value: 'touch' });
+			el.dispatchEvent(press);
+		};
+		touch(x);
 		await fireEvent.click(x);
 		expect(drawerClosed()).toBe(true);
-		const press = new MouseEvent('pointerdown', { bubbles: true });
-		Object.defineProperty(press, 'pointerType', { value: 'touch' });
-		menuButton().dispatchEvent(press);
+		touch(menuButton());
 		menuButton().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
 		await tick();
 		expect(drawerClosed()).toBe(true);

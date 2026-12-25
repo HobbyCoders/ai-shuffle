@@ -55,9 +55,15 @@
 
 	const isLoading = $derived(dialogState === 'generating' || dialogState === 'continuing');
 
+	/** Set when Android Back closed the dialog over typed text: the next open for the same start keeps it. */
+	let keptFor: string | null = null;
+
 	// Reset state when dialog opens
 	$effect(() => {
 		if (isOpen) {
+			const kept = keptFor;
+			keptFor = null;
+			if (kept !== null && kept === untrack(() => initialDescription)) return;
 			description = untrack(() => initialDescription);
 			generationModel = '';
 			referenceMaterial = '';
@@ -166,7 +172,11 @@
 		}
 	}
 
-	closeOnPhoneBack('aiGenerate', () => isOpen, handleClose);
+	closeOnPhoneBack('aiGenerate', () => isOpen, () => {
+		if (dialogState === 'clarifying') return handleBackToDescription();
+		if (!isLoading && (description.trim() || referenceMaterial.trim())) keptFor = initialDescription;
+		handleClose();
+	});
 
 	function handleBackdropClick(e: MouseEvent) {
 		if (e.target === e.currentTarget && !isLoading) {

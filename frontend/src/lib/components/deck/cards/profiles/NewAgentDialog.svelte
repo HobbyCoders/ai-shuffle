@@ -47,9 +47,16 @@
 	let fileInput: HTMLInputElement | undefined = $state();
 	let list: HTMLDivElement | undefined = $state();
 
+	/** Set when Android Back closed the dialog over a typed description: the next open keeps it. */
+	let kept = false;
+
 	// Fresh choices every time it opens.
 	$effect(() => {
 		if (!open) return;
+		if (kept) {
+			kept = false;
+			return;
+		}
 		untrack(() => {
 			mode = 'blank';
 			text = '';
@@ -88,7 +95,11 @@
 		void pick(options[(i + step + options.length) % options.length].id);
 	}
 
-	closeOnPhoneBack('newAgent', () => open, () => { if (!busy) onClose(); });
+	closeOnPhoneBack('newAgent', () => open, () => {
+		if (busy) return;
+		kept = mode === 'describe' && !!text.trim();
+		onClose();
+	});
 
 	function onWindowKey(event: KeyboardEvent) {
 		if (open && event.key === 'Escape' && !busy) {

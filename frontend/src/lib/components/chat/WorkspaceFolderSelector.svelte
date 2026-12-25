@@ -101,7 +101,7 @@
 		error = '';
 		try {
 			await activeSession.setWorkspaceProjectIds(ids);
-			if (owner === contextKey) { adding = false; search = ''; }
+			if (owner === contextKey) { adding = false; search = ''; addGroup = null; }
 		} catch (e) {
 			if (owner === contextKey) {
 				const err = e as { detail?: string; message?: string };
@@ -131,7 +131,7 @@
 	}
 	// Android Back: out of a group, then the project list, then the panel.
 	closeOnPhoneBack('workspaceFolders', () => open, () => {
-		if (addGroup !== null) void enterGroup(null);
+		if (adding && openGroup) void enterGroup(null);
 		else if (adding) adding = false;
 		else close();
 	});

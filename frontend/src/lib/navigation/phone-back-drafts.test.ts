@@ -1,0 +1,93 @@
+/**
+ * Android Back closes a dialog without losing what was typed in it: the next
+ * open still has it. Cancel and the X discard it, as they always did.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
+
+/** What Back does to each dialog, by the marker of its Back step. */
+const back = vi.hoisted(() => new Map<string, () => void>());
+vi.mock('$lib/navigation/close-on-back.svelte', () => ({
+	closeOnBack: vi.fn(),
+	closeOnPhoneBack: (marker: string, _open: () => boolean, close: () => void) => void back.set(marker, close)
+}));
+vi.mock('$lib/api/client', () => ({ api: {}, generateProfile: vi.fn(), generateSubagent: vi.fn(), continueGeneration: vi.fn() }));
+vi.mock('$lib/constants/model-picker', () => ({ buildModelPickerCatalog: () => ({ groups: [], options: [] }) }));
+vi.mock('$lib/stores/app-data.svelte', async () => ({ projects: (await import('svelte/store')).writable([]) }));
+
+import { generateProfile } from '$lib/api/client';
+import AIGenerateDialog from '$lib/components/deck/cards/AIGenerateDialog.svelte';
+import NewAgentDialog from '$lib/components/deck/cards/profiles/NewAgentDialog.svelte';
+import McpServerForm from '$lib/components/mcp/McpServerForm.svelte';
+import { broadcastDialog, closeBroadcastDialog, keepBroadcastDraft, openBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
+
+beforeEach(() => back.clear());
+afterEach(() => {
+	cleanup();
+	document.body.innerHTML = '';
+});
+
+describe('Back keeps what was typed', () => {
+	it('in Message all active chats, but not after Cancel', () => {
+		openBroadcastDialog();
+		broadcastDialog.draft.message = 'Please pause';
+		broadcastDialog.draft.picked = { a: false };
+		keepBroadcastDraft();
+		closeBroadcastDialog();
+		openBroadcastDialog();
+		expect([broadcastDialog.draft.message, broadcastDialog.draft.picked]).toEqual(['Please pause', { a: false }]);
+		closeBroadcastDialog();
+		openBroadcastDialog();
+		expect(broadcastDialog.draft.message).toBe('');
+		closeBroadcastDialog();
+	});
+
+	it('in the agent description, and from the questions it returns to it', async () => {
+		vi.mocked(generateProfile).mockResolvedValue({ status: 'needs_clarification', questions: [{ id: 'q', question: 'Which language?', options: [] }] } as never);
+		const props = { type: 'profile' as const, isOpen: true, onClose: vi.fn(), onGenerated: vi.fn() };
+		const view = render(AIGenerateDialog, { props });
+		const field = () => screen.getByLabelText('Describe what you want') as HTMLTextAreaElement;
+		await fireEvent.input(field(), { target: { value: 'A release helper' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
+		await screen.findByText('Which language?');
+		back.get('aiGenerate')!();
+		await tick();
+		expect(props.onClose).not.toHaveBeenCalled();
+		expect(field().value).toBe('A release helper');
+		back.get('aiGenerate')!();
+		expect(props.onClose).toHaveBeenCalledOnce();
+		await view.rerender({ ...props, isOpen: false });
+		await view.rerender({ ...props, isOpen: true });
+		expect(field().value).toBe('A release helper');
+		await view.rerender({ ...props, isOpen: false });
+		await view.rerender({ ...props, isOpen: true });
+		expect(field().value).toBe('');
+	});
+
+	it('in New agent', async () => {
+		const props = { open: true, builtins: [], onClose: vi.fn(), onBlank: vi.fn(), onFromBuiltin: vi.fn(), onDescribe: vi.fn(), onImport: vi.fn() };
+		const view = render(NewAgentDialog, { props });
+		await fireEvent.click(screen.getByRole('radio', { name: /Describe it/ }));
+		await fireEvent.input(screen.getByRole('textbox'), { target: { value: 'Reviews docs' } });
+		back.get('newAgent')!();
+		await view.rerender({ ...props, open: false });
+		await view.rerender({ ...props, open: true });
+		expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Reviews docs');
+	});
+
+	it('in the MCP server form, for the same server only', async () => {
+		const props = { show: true, server: null, scope: 'local' as const, onSave: vi.fn(), onClose: vi.fn() };
+		const view = render(McpServerForm, { props });
+		const name = () => screen.getAllByRole('textbox')[0] as HTMLInputElement;
+		await fireEvent.input(name(), { target: { value: 'files' } });
+		back.get('mcpServer')!();
+		await view.rerender({ ...props, show: false });
+		await view.rerender({ ...props, show: true });
+		expect(name().value).toBe('files');
+		back.get('mcpServer')!();
+		await view.rerender({ ...props, show: false });
+		await view.rerender({ ...props, show: true, server: { name: 'other', type: 'stdio', scope: 'local' } as never });
+		expect(name().value).toBe('other');
+	});
+});
