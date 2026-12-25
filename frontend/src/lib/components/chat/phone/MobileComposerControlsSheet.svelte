@@ -578,7 +578,7 @@
 	function pushPageEntry(target: Page) {
 		if (!historyEntry || pageEntry) return;
 		pageEntry = true;
-		void appHistory.push((current) => ({ ...current, mobileControls: true, mobileControlsPage: target })).then((ok) => {
+		void appHistory.push((current) => ({ ...current, mobileControls: true, mobileControlsPage: target }), undefined, { cover: true }).then((ok) => {
 			// Router not ready (tests): Back closes the panel instead.
 			if (!ok) pageEntry = false;
 		});
@@ -612,7 +612,7 @@
 					historyEntry = true;
 					releaseHold?.();
 					releaseHold = holdEntry(leaveForNavigation);
-					void appHistory.push((current) => ({ ...current, mobileControls: true })).then((ok) => {
+					void appHistory.push((current) => ({ ...current, mobileControls: true }), undefined, { cover: true }).then((ok) => {
 						// Router not ready (tests): Back just won't close the panel.
 						if (!ok) historyEntry = false;
 					});

@@ -37,7 +37,7 @@
 	import { appMode } from '$lib/stores/sessionMode.svelte';
 	import { recoveringOpening, keepOpening, finishOpening, pendingOpening } from '$lib/stores/session/worktree-opening';
 	import { hasComposerDraft } from '$lib/stores/session/composer-suggestion';
-	import { followChatHistory, openSession as handleOpenSession, openSessionFromList, pushNewChatHistory } from '$lib/services/session-navigation';
+	import { followChatHistory, openSession as handleOpenSession, openSessionFromList, pushNewChatHistory, visitSession } from '$lib/services/session-navigation';
 	import { followOverlays } from '$lib/navigation/app-history.svelte';
 	import { installOverlayHistory, openSettingsAddress } from '$lib/navigation/overlay-history.svelte';
 	import { appData, clusterCatalogIncomplete, clusterProjects, projectCatalogReady, projects, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
@@ -168,7 +168,7 @@
 			$activeView.sessionId === sessionId &&
 			$activeSession?.sessionId === sessionId;
 		if (alreadyOpen) return;
-		handleOpenSession(sessionId);
+		visitSession(sessionId);
 	}
 
 	/**
@@ -558,8 +558,7 @@
 	function handleSpotlightSelectSession(session: { id: string }) {
 		navigationClaimed = true;
 		// The phone's Back returns to the chat search was opened over.
-		if (platform.isMobile) openSessionFromList(session.id);
-		else handleOpenSession(session.id);
+		visitSession(session.id);
 		showSpotlight = false;
 	}
 
@@ -593,7 +592,7 @@
 	async function handleImportSuccess(data: { sessionId: string; title: string; messageCount: number }) {
 		const { sessionId } = data;
 		await appData.loadSessions();
-		handleOpenSession(sessionId);
+		visitSession(sessionId);
 		showImportModal = false;
 	}
 
@@ -722,7 +721,7 @@
 		<p class="text-muted-foreground">Checking connection...</p>
 	</div>
 {:else}
-	<ActiveVoiceCallBar onReturn={handleOpenSession} />
+	<ActiveVoiceCallBar onReturn={visitSession} />
 	<!-- App shell (desktop AppLayout or the mobile app's layout) around MainPanel -->
 	{@render shell({
 		isAdmin: $isAdmin,

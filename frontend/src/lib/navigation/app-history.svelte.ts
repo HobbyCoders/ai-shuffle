@@ -25,6 +25,7 @@
  */
 import { pushState, replaceState } from '$app/navigation';
 import { page } from '$app/state';
+import { platform } from '$lib/stores/platform.svelte';
 
 export type HistoryState = Record<string, unknown>;
 /** Builds a step's state from the state of the entry it is applied to; null skips the step. */
@@ -158,6 +159,49 @@ export function addressedHere(): boolean {
 	return id !== null && readAddressed().includes(id);
 }
 
+/** This tab's record of the entries that belong to a cover (`leaveReloadedCovers`). */
+const COVERS_KEY = 'app-history.covers';
+
+function readCovers(): number[] {
+	try {
+		const ids: unknown = JSON.parse(sessionStorage.getItem(COVERS_KEY) ?? '[]');
+		return Array.isArray(ids) ? ids.filter((id): id is number => typeof id === 'number') : [];
+	} catch {
+		return [];
+	}
+}
+
+/** Phone: remember whether the entry just added belongs to a cover. Numbers are used again after Back. */
+function noteCover(cover: boolean): void {
+	const id = currentEntryId();
+	if (!platform.isMobile || id === null) return;
+	const known = readCovers();
+	const ids = known.filter((other) => other !== id);
+	if (cover) ids.push(id);
+	else if (ids.length === known.length) return;
+	try {
+		sessionStorage.setItem(COVERS_KEY, JSON.stringify(ids.slice(-ADDRESSED_LIMIT)));
+	} catch {
+		// Storage blocked: Back after a reload may need a second press.
+	}
+}
+
+/**
+ * The phone reloaded with a cover open (the drawer, a sheet, a page's detail).
+ * The cover is not open on the loaded page, so its entry would be a Back step
+ * that changes nothing: step off it, and off the covers under it.
+ */
+export async function leaveReloadedCovers(): Promise<void> {
+	if (!platform.isMobile || !returnVisit()) return;
+	const onCover = () => {
+		const id = currentEntryId();
+		return id !== null && readCovers().includes(id);
+	};
+	while (onCover()) {
+		if (!(await appHistory.back(1, onCover))) return;
+	}
+}
+
 /** The address an entry holding `state` gets; '' when it is the current one. */
 export function addressFor(state: HistoryState): string {
 	if (typeof location === 'undefined' || addressRules.length === 0) return '';
@@ -199,13 +243,14 @@ function settleAddress(): void {
 /** Told the number of the entry a write landed on, before any later step runs. */
 type OnLanded = (id: number | null) => void;
 
-async function write(kind: 'push' | 'replace', build: BuildState, onLanded?: OnLanded): Promise<boolean> {
+async function write(kind: 'push' | 'replace', build: BuildState, onLanded?: OnLanded, cover = false): Promise<boolean> {
 	const current = { ...((page.state ?? {}) as HistoryState) };
 	const next = build(kind === 'push' ? withoutClosedMarkers(current) : current);
 	if (!next) return false;
 	try {
 		await (kind === 'push' ? pushState : replaceState)(addressFor(next), next as App.PageState);
 		noteAddressed(next);
+		if (kind === 'push') noteCover(cover);
 		onLanded?.(currentEntryId());
 		return true;
 	} catch {
@@ -262,10 +307,11 @@ export const appHistory = {
 	 * Add an entry over the current one. Resolves true once it has landed.
 	 * `build` gets the current state without the markers of overlays that are
 	 * not open. `onLanded` gets the number of the entry written, read before a
-	 * step queued after this one can move the browser on.
+	 * step queued after this one can move the browser on. `cover`: the entry
+	 * belongs to something shown over the page, which a reload does not bring back.
 	 */
-	push(build: BuildState, onLanded?: OnLanded): Promise<boolean> {
-		return enqueue(() => write('push', build, onLanded));
+	push(build: BuildState, onLanded?: OnLanded, { cover = false }: { cover?: boolean } = {}): Promise<boolean> {
+		return enqueue(() => write('push', build, onLanded, cover));
 	},
 	/** Rewrite the current entry. Resolves true once it has landed; `onLanded` as for `push`. */
 	replace(build: BuildState, onLanded?: OnLanded): Promise<boolean> {
@@ -320,11 +366,31 @@ export const appHistory = {
 	get busy(): boolean {
 		return pending > 0;
 	},
+	/**
+	 * True while the app shows what Back or Forward landed on (`asFollower`): the
+	 * change on screen already has its entry, so nobody adds one for it.
+	 */
+	get following(): boolean {
+		return following;
+	},
 	/** Resolves once every step asked for so far has landed. */
 	settled(): Promise<void> {
 		return enqueue(async () => {});
 	}
 };
+
+let following = false;
+
+/** Make the app show the entry Back or Forward landed on; see `appHistory.following`. */
+export function asFollower(show: () => void): void {
+	const outer = following;
+	following = true;
+	try {
+		show();
+	} finally {
+		following = outer;
+	}
+}
 
 /** Overlays whose entry is in history (or on its way), in the order they opened. */
 const layers = new Set<OverlayEntry>();
@@ -347,7 +413,7 @@ export function leaveOverlays(except?: OverlayEntry): void {
  * `leave` pops it. Returns the release to call once the entry is gone.
  */
 export function holdEntry(leave: () => void): () => void {
-	const layer: OverlayEntry = { opened() {}, adopt() {}, dismissed: leave, follow() {}, reopen: () => false, release() {}, live: true };
+	const layer: OverlayEntry = { opened() {}, adopt() {}, dismissed: leave, covered() {}, follow() {}, reopen: () => false, release() {}, live: true };
 	layers.add(layer);
 	return () => {
 		layers.delete(layer);
@@ -382,6 +448,10 @@ export function claimOverlayEntry(marker: string): void {
  */
 export function followOverlays(state: HistoryState | null | undefined): void {
 	if (appHistory.busy) return;
+	asFollower(() => showOverlays(state));
+}
+
+function showOverlays(state: HistoryState | null | undefined): void {
 	for (const layer of [...layers].reverse()) layer.follow(state);
 	if (!state) return;
 	const shown = new Set([...layers].map((layer) => layer.marker));
@@ -404,6 +474,11 @@ export interface OverlayEntry {
 	adopt(): void;
 	/** The overlay closed in the app: pop its entries. */
 	dismissed(): void;
+	/**
+	 * Another place opened over it and its entries stay under that place's: it no
+	 * longer owns them, and Back onto them shows it again (`reopen`).
+	 */
+	covered(): void;
 	/** `page.state` changed by Back or Forward: close the overlay when its entry is gone. */
 	follow(state: HistoryState | null | undefined): void;
 	/** Back or Forward landed on its entry while it was closed: show it, adding no entry. */
@@ -462,7 +537,7 @@ export function overlayEntry(
 				adopted = !navigation && !!current[marker];
 				return adopted ? null : { ...below(current), ...carries, [marker]: true };
 			};
-			void appHistory.push(build).then((ok) => {
+			void appHistory.push(build, undefined, { cover: !navigation }).then((ok) => {
 				if (!live) return;
 				if (ok || adopted) landed = true;
 				else {
@@ -502,6 +577,11 @@ export function overlayEntry(
 			live = false;
 			landed = false;
 			void appHistory.back((current) => 1 + depth(current), (current) => !!current[marker]);
+		},
+		covered() {
+			live = false;
+			landed = false;
+			layers.delete(self);
 		},
 		follow(state) {
 			if (!live || !landed || state?.[marker]) return;
@@ -554,6 +634,7 @@ export function resetAppHistoryForTests(): void {
 	layers.clear();
 	try {
 		sessionStorage.removeItem(ADDRESSED_KEY);
+		sessionStorage.removeItem(COVERS_KEY);
 	} catch {
 		// No storage in this environment.
 	}

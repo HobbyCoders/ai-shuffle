@@ -8,9 +8,10 @@
  * after the pops of the overlays it closed.
  */
 import { layout, type ActiveView } from '$lib/stores/layout.svelte';
-import { backToChats } from '$lib/services/session-navigation';
+import { backToChats, nameLoadedPlace, placeUnderSettings, recordPlace } from '$lib/services/session-navigation';
+import { platform } from '$lib/stores/platform.svelte';
 import { decodeTarget, openSettings, settingsAddressTarget, settingsNav } from '$lib/settings/navigation.svelte';
-import { addressedHere, appHistory, overlayEntry, returnVisit } from './app-history.svelte';
+import { addressedHere, appHistory, leaveReloadedCovers, overlayEntry, returnVisit } from './app-history.svelte';
 
 /** Marks Settings' own entries: the one it opened on and every step inside it. */
 export const SETTINGS_ENTRY = 'settingsOpen';
@@ -104,6 +105,13 @@ function dropDrawerEntry(): void {
  *   the address is put right.
  */
 export function openSettingsAddress(search: string, claimed = false): void {
+	placeSettings(search, claimed);
+	// On the phone the loaded entry then names its place, once a cover the
+	// reload closed has given up its Back step.
+	if (platform.isMobile && layout.current.activeView?.type !== 'settings') void leaveReloadedCovers().then(nameLoadedPlace);
+}
+
+function placeSettings(search: string, claimed: boolean): void {
 	const target = settingsAddressTarget(search);
 	const restored = layout.current.activeView?.type === 'settings';
 	if (claimed || (!target && !restored)) {
@@ -127,7 +135,7 @@ export function openSettingsAddress(search: string, claimed = false): void {
 		if (!restored) layout.openFeaturePage('settings');
 		return;
 	}
-	void appHistory.replace(() => ({}));
+	void appHistory.replace(() => (platform.isMobile ? placeUnderSettings() : {}));
 	// The entry Settings opens with names the linked page from its first write.
 	if (target && target !== 'index') settingsNav.preset(target, { link: true });
 	// The index's own address opens the index, not the page this tab last had
@@ -163,6 +171,8 @@ export function installOverlayHistory(): () => void {
 			// closing pops the drawer's entry first itself; the drawer's own
 			// close only follows once its change has finished.
 			if (!drawer && drawerShown) queueMicrotask(dropDrawerEntry);
+			// The phone's pages have entries of their own, over or under Settings'.
+			if (platform.isMobile) recordPlace(shownView, state.activeView, settingsEntry);
 			if (!settings && settingsShown) settingsEntry.dismissed();
 			if (settings && !settingsShown) {
 				// Opened at a target (a search hit, a "set up GitHub" link): Settings'
