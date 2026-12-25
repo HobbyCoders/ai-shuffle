@@ -234,12 +234,10 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
             # Asked for again now, by this turn: if that is run again too, the job is still its own (turn_runs_again).
             await run_sync(store.update, row["id"], created_at=time.time())
             answer = await fetch(context, row["id"])
-            if answer["status"] == "refused" or row["id"] not in _submitting and (
-                    row["id"] in _unwanted or await run_sync(store.get, row["id"]) is None):
-                continue  # never sent, or deleted since it was read: it is no answer to this request, and must not refuse it
-            if row["id"] in _unwanted:  # not before the answer is here: a repeat that is cut too leaves the mark
-                ensure_wanted()
-                _unwanted.discard(row["id"])
+            # No wait from here on: the job may be paid for, and it now counts as told.
+            if answer["status"] == "refused" or row["id"] in _unwanted - _submitting:
+                continue  # deleted since it was read, or about to be: it is no answer to this request, and must not refuse it
+            _unwanted.discard(row["id"])  # not before the answer is here: a repeat that is cut too leaves the mark
             answer["message"] = " ".join(filter(None, (
                 "Nothing new was submitted: this chat already made this exact request, but that call was cut off before it "
                 "could answer. This is its job.", answer.get("message"),
@@ -312,7 +310,8 @@ async def _submit(row: dict, submission, node_to_close=None) -> Optional[dict]:
         try:
             outcome = await submission()
         except NotSent:
-            await run_sync(store.delete, job_id)
+            async with _showing.setdefault(job_id, asyncio.Lock()):  # a call being shown the job still finds it unwanted
+                await run_sync(store.delete, job_id)
             raise
         except asyncio.CancelledError:
             raise
@@ -431,6 +430,8 @@ async def _show(job_id: str) -> Optional[dict]:
     mark = _spawn(run_sync(store.show, job_id), f"generation-show-{job_id}")
     try:
         row = await asyncio.shield(mark)
+        if client_gone():
+            raise asyncio.CancelledError
     except asyncio.CancelledError:
         _spawn(_unshow(mark, job_id, lock), f"generation-unshow-{job_id}")
         raise
@@ -798,7 +799,7 @@ async def collected(job_id: str, session_id: Optional[str], from_device: str) ->
     if row is None or row.get("requested_by") != from_device or row.get("session_id") != session_id:
         return {"state": "absent"}
     if row["status"] == "gave_up" and time.time() - row["finished_at"] > 30:
-        row = await look(row, 0)  # it was asked for again
+        row = await look(row, 0) or row  # it was asked for again
     if row["status"] not in store.OPEN:
         await run_sync(store.claim_delivery, job_id)
     result = row["result"] if row["status"] == "completed" else {"source_urls": _links(row)} if _links(row) else None
@@ -842,14 +843,14 @@ async def resume() -> None:
 # ─── getGeneration ───────────────────────────────────────────────────────────
 
 
-async def look(row: dict, wait: float) -> dict:
-    """The job as it is now, asking fal (or its worker) at once if it is open.
+async def look(row: dict, wait: float) -> Optional[dict]:
+    """The job as it is now, asking fal (or its worker) at once if it is open; None if it was dropped unsent.
     It counts as shown (:func:`_show`); the marks returned are those before."""
     job_id = row["id"]
     if row["status"] == "gave_up":
         await run_sync(store.update, job_id, only_from=("gave_up",), status="running", delivered=False, finished_at=None)
     elif row["status"] != "running":
-        return await _show(job_id) or row
+        return await _show(job_id)
     with _waiter(job_id) as end:
         follow(job_id)
         _look_now[job_id].set()
@@ -875,10 +876,9 @@ async def fetch(context, ident: Optional[str] = None, limit: int = 10) -> dict:
                 "message": ("Jobs that still run or were not shown yet come first, then the newest. Call again with a job_id to get one's result." if rows
                             else "This chat has no fal.ai jobs.")}
     row = await run_sync(store.find, sid, ident)
-    if not mine(row):
+    if not mine(row) or (row := await look(row, FETCH_SECONDS)) is None:
         return result("refused", error="This chat has no generation job with that ID. Call getGeneration without an ID to list its "
                       "jobs. One from before this chat moved here is on the worker it was started on.")
-    row = await look(row, FETCH_SECONDS)
     # `collected`: an earlier result already showed this chat the charge.
     envelope = {"price": row["spec"].get("price"), "collected": row["told"], "choice": row["spec"].get("choice")}
     job = describe(row)

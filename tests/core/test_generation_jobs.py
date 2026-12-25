@@ -1383,17 +1383,86 @@ async def test_a_repeat_whose_job_is_dropped_meanwhile_is_a_new_request(fal, mon
     await until(lambda: node._process)
     calling.cancel()
     await asyncio.wait([calling], timeout=5)
-    real = jobs._show
+    real_look, real_show = jobs.look, store.show
 
-    async def show(job_id):
-        row = await real(job_id) if moment == "shown" else None
+    async def look(row, wait):
         node.now("ready")
         await until(lambda: not jobs._submitting and not jobs._unwanted)
-        return row or await real(job_id)
+        return await real_look(row, wait)
 
-    monkeypatch.setattr(jobs, "_show", show)
+    def show(job_id):  # on its thread: read, and not back in the call yet
+        row = real_show(job_id)
+        node.now("ready")
+        for _ in range(500):
+            if not jobs._submitting:
+                break
+            time.sleep(0.01)
+        time.sleep(0.1)
+        return row
+
+    if moment == "found":
+        monkeypatch.setattr(jobs, "look", look)
+    else:
+        monkeypatch.setattr(store, "show", show)
     assert await jobs.cut_off(PICK, "a robot", OWNER) is None
+    await until(lambda: not jobs._unwanted)
     assert (node.sent(), store.for_session(SID)) == ([], [])
+
+
+@pytest.mark.parametrize("engine", ["native", "Claude Code"])
+@pytest.mark.parametrize("moment", ["marking", "marked"])
+async def test_a_repeat_cut_as_its_paid_job_is_marked_shown_loses_nothing(fal, monkeypatch, node, end_call, engine, moment):
+    """The job ends while the repeat waits for it: its result is told once, and it is not bought again."""
+    shop = Shop(fal, monkeypatch, "fal", None)
+    shop.backend.node, fal.status["req-1"] = node, "IN_PROGRESS"
+    monkeypatch.setattr(jobs, "FETCH_SECONDS", 5)
+    end = await end_call(engine, shop.ask)
+    node.now("ready")
+    await until(node.sent)
+    await end()
+    node.now("answer")
+    await until(lambda: store.for_session(SID)[0]["status"] == "running" and not jobs._submitting)
+
+    loop, ending, answers = asyncio.get_running_loop(), [], []
+    real_show, real_fetch, real_get = store.show, jobs.fetch, store.get
+
+    def cut():
+        if not ending:
+            ending.append(asyncio.create_task(end()))
+
+    def show(job_id):
+        row = real_show(job_id)
+        loop.call_soon_threadsafe(cut)
+        time.sleep(0.05)
+        return row
+
+    async def fetch(*args):
+        answer = await real_fetch(*args)
+        monkeypatch.setattr(store, "get", lambda job_id: time.sleep(0.5) or real_get(job_id))
+        loop.call_soon(cut)
+        return answer
+
+    async def repeat():
+        answers.append(await shop.ask())
+
+    if moment == "marking":
+        monkeypatch.setattr(store, "show", show)
+    else:
+        monkeypatch.setattr(jobs, "fetch", fetch)
+    end = await end_call(engine, repeat)
+    await until(lambda: jobs._waiting)
+    fal.finish()
+    await until(lambda: ending)
+    await asyncio.gather(*ending, return_exceptions=True)
+    monkeypatch.setattr(store, "show", real_show)
+    monkeypatch.setattr(jobs, "fetch", real_fetch)
+    if moment == "marked":  # nothing waits any more, so the cut came too late to take the answer away
+        assert [answer["status"] for answer in answers] == ["completed"] and wakes() == []
+    else:
+        assert answers == [] and len(await until(wakes)) == 1
+        again = await shop.ask()
+        assert again["status"] == "completed" and "Nothing new was submitted" in again["message"]
+    assert (len(node.sent()), len(store.for_session(SID))) == (1, 1)
 
 
 @pytest.mark.parametrize("engine", ["native", "Claude Code"])
