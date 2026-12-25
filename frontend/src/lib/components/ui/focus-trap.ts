@@ -1,3 +1,5 @@
+import { shieldTaps } from './tap-shield';
+
 /**
  * focusTrap — Svelte action for modal dialogs.
  *
@@ -6,7 +8,8 @@
  * focusable descendant, else the node itself. While mounted, Tab / Shift+Tab
  * wrap inside the node so keyboard focus cannot wander to the page behind the
  * modal. On destroy it returns focus to the opener if it is still in the page,
- * unless `returnFocus` says the modal closed to open something else.
+ * unless `returnFocus` says the modal closed to open something else. On the
+ * phone a modal dialog's destroy also takes away the taps of the next moment (tap-shield).
  *
  * Usage: `<div role="dialog" aria-modal="true" tabindex="-1" use:focusTrap>`
  */
@@ -155,6 +158,8 @@ export function focusTrap(node: HTMLElement, options: FocusTrapOptions = {}) {
 			node.removeEventListener('focusin', onFocusIn);
 			node.removeEventListener('keydown', onKeydown);
 			if (opener?.isConnected && (returnFocus?.() ?? true)) opener.focus({ preventScroll: true });
+			// An inert one is a PhoneSheet that already did this as it started to leave.
+			if (node.getAttribute('aria-modal') === 'true' && !node.inert) shieldTaps();
 		}
 	};
 }

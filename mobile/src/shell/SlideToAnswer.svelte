@@ -162,9 +162,15 @@
 		font-weight: 600;
 		cursor: pointer;
 		transition: background-color 0.15s, color 0.15s;
+		/* Each side ends short of the resting knob; a longer label wraps instead of
+		   running under it, so what the answer covers can always be read. */
+		max-width: calc(50% - 32px);
+		line-height: 16px;
+		text-wrap: balance;
 	}
-	.rail-end.deny { left: 4px; color: var(--destructive); }
-	.rail-end.approve { right: 4px; color: var(--success, var(--primary)); }
+	.rail-end :global(svg) { flex: none; }
+	.rail-end.deny { left: 4px; padding-right: 4px; text-align: left; color: var(--destructive); }
+	.rail-end.approve { right: 4px; padding-left: 4px; text-align: right; color: var(--success, var(--primary)); }
 	.rail-end:hover:not(:disabled) { background: var(--hover-overlay); }
 	.rail-end:disabled { cursor: not-allowed; }
 	.rail.arm-approve .rail-end.approve { background: var(--success, var(--primary)); color: var(--success-foreground, var(--primary-foreground)); }

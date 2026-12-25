@@ -8,8 +8,8 @@
 	 * make the dialog disagree with the rail it describes.
 	 *
 	 * On the phone it is a full page that slides in over the panel, with a
-	 * Back button. The first few checked places have a tab (`tabSeats`) and say
-	 * so. Settings is an ordinary row there, except that it stays checked: it
+	 * Back button. The first few checked places have a tab (`tabSeats`); every row
+	 * says whether it is a tab or under More. Settings is an ordinary row there, except that it stays checked: it
 	 * can move to More but never out of reach. On desktop it is a dialog over a dimmed veil inside the
 	 * sidebar plane, so it never covers the chat.
 	 *
@@ -79,6 +79,15 @@
 	});
 
 	const tabbed = $derived(new Set(rows.filter((item) => shown.has(item.id)).slice(0, tabSeats).map((item) => item.id)));
+
+	/** What a tap on the checkbox does. On the phone a check only earns a tab while there is a seat. */
+	function toggleLabel({ id, label }: WorkspaceNavItem): string {
+		if (!phone) return shown.has(id) ? `Move ${label} to More` : `Show ${label} on the rail`;
+		if (tabbed.has(id)) return `Move ${label} to More`;
+		if (shown.has(id)) return `Keep ${label} under More and take it off the web sidebar`;
+		const before = rows.slice(0, rows.findIndex((row) => row.id === id)).filter((row) => shown.has(row.id)).length;
+		return before < tabSeats ? `Show ${label} in the tabs` : `Keep ${label} under More and show it on the web sidebar`;
+	}
 
 	let listRef = $state<HTMLDivElement | null>(null);
 
@@ -160,7 +169,7 @@
 		<b>{heading}</b>
 		<button class="done" type="button" onclick={onClose}>Done</button>
 	</div>
-	<p class="cust-hint">{phone ? `The first ${tabSeats} checked places sit next to Chats. The rest wait under More. Drag a handle to reorder.` : 'Checked items sit on the rail. The rest wait under More. Drag a handle to reorder.'}</p>
+	<p class="cust-hint">{phone ? `The first ${tabSeats} checked places are tabs next to Chats. The rest are under More. Drag a handle to reorder. Changes to places and order also apply to the web sidebar.` : 'Checked items sit on the rail. The rest wait under More. Drag a handle to reorder.'}</p>
 
 	<div class="cust-list" class:reordering={!!liftId}>
 		{#if !phone}<div class="cust-label">On the rail <span>{onRail} of {ordered.length}</span></div>{/if}
@@ -183,14 +192,14 @@
 						role="checkbox"
 						aria-checked={on}
 						disabled={locked}
-						aria-label={on ? `Move ${item.label} to More` : `Show ${item.label} ${phone ? 'in the tabs' : 'on the rail'}`}
+						aria-label={toggleLabel(item)}
 						onclick={() => sidebarWorkspace.toggle(item.id)}
 					>
 						<Check size={phone ? 14 : 11} strokeWidth={3} />
 					</button>
 					<item.icon size={phone ? 18 : 15} strokeWidth={1.85} />
 					<span class="cl">{item.label}</span>
-					{#if tabbed.has(item.id)}<span class="lock">Tab</span>{/if}
+					{#if phone}<span class="lock">{tabbed.has(item.id) ? 'Tab' : 'More'}</span>{/if}
 					<button
 						class="grip"
 						type="button"

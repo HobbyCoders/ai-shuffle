@@ -257,7 +257,7 @@
 			{#if !touch}{@render sendButton()}{/if}
 		</div>
 		{#if touch}
-			{#if questions.length > 1}<p class="touch-hint">Answer or skip each question before sending.</p>{/if}
+			{#if questions.length > 1}<p class="touch-hint">{canSubmit ? 'Ready to send.' : 'Answer or skip each question before sending.'}</p>{/if}
 			<div class="touch-actions" role="group" aria-label="Answer actions">
 				{@render skipButton()}
 				{@render sendButton()}

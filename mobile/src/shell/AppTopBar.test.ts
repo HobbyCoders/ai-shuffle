@@ -157,6 +157,23 @@ describe('AppTopBar New chat', () => {
 });
 
 describe('AppTopBar waiting chats', () => {
+	it("keeps New chat's place empty in a new chat, so the pill never slides under the thumb", async () => {
+		const { container } = renderBar();
+		const after = () => [...container.querySelector('.tb-waiting')!.parentElement!.children].at(-1)!;
+		activeView.set({ type: 'session' });
+		activeSession.set({ sessionId: 's-1', title: 'Fix login', messages: [{}], project: null });
+		needsYou.ids = ['s-8', 's-9'];
+		await tick();
+		expect(after().getAttribute('aria-label')).toBe('New chat');
+		activeSession.set({ sessionId: null, title: '', messages: [], project: null });
+		await tick();
+		expect(after().className).toContain('tb-slot');
+		expect(after().getAttribute('aria-hidden')).toBe('true');
+		needsYou.ids = [];
+		await tick();
+		expect(container.querySelector('.tb-slot')).toBeNull();
+	});
+
 	it('names what waits on the menu, and opens the one chat waiting elsewhere', async () => {
 		const { props, container } = renderBar();
 		expect(container.querySelector('.tb-badge, .tb-dot')).toBeNull();
