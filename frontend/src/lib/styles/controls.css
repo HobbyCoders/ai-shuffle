@@ -5,6 +5,11 @@
    with these recipes, and so do the few places that need a decorative copy
    inside a larger button or label. Colours come from the theme tokens.
    ============================================================ */
+
+/* Tailwind's full layer order, so this file cannot reorder the layers when it
+   loads first. See app-css-layer-order.test.ts. */
+@layer properties, theme, base, components, utilities;
+
 :root {
 	/* A quick settle with a hint of overshoot, and the plain one for colour. */
 	--ease-snap: cubic-bezier(0.3, 1.32, 0.5, 1);
