@@ -140,7 +140,13 @@ async def test_return_loop(monkeypatch, tmp_path, capsys, fixture, kind, group):
     await _covered(monkeypatch, tmp_path, capsys, fixture, kind, kind != "chrome", 22)
 
 
-async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, repeat=0):
+@pytest.mark.parametrize("load", ["busy", "activate", "cover"])
+async def test_wpf_pressure(monkeypatch, tmp_path, capsys, fixture, load):
+    await _covered(monkeypatch, tmp_path, capsys, fixture, "wpf", True, 22, load)
+
+
+async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, repeat=0, load=""):
+
     import win32gui
     from app.mcp import computer_use_sdk as sdk
     from app.mcp.computer_use import access, overlay, scaling, windows
@@ -158,7 +164,7 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, repeat=0)
     mouse.position = (32, 32)
     web = kind in ("chrome", "electron")
     cmd = browser(tmp_path, kind) if web else [fixture, kind]
-    target = subprocess.Popen(cmd)
+    target = subprocess.Popen(cmd + ([load] if load else []))
     cover = None
     done = threading.Event()
     changes = []
@@ -243,7 +249,7 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, repeat=0)
         access.grant(sid, [win.process])
         windows.foreground(win.id)
         time.sleep(.5)
-        cover = subprocess.Popen([fixture, "cover"])
+        cover = subprocess.Popen([fixture, "cover", load])
         front = wait(lambda: named("QuietCover"))
         if not full:
             win32gui.ShowWindow(front.id, 9)
@@ -327,9 +333,9 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, repeat=0)
                     if failed:
                         errors.append((index, key, code, current, ms))
                     with capsys.disabled():
-                        print("HANDOFF", kind, index, key, code, ms, current == front.id, flush=True)
-                        if failed or any(not e[3] for e in events):
-                            print("TRACE", kind, index, key, code, "cover", front.id, "owner", win.id,
+                        print("HANDOFF", load or kind, index, key, code, ms, current == front.id, flush=True)
+                        if failed or any(not e[3] for e in events) or not index:
+                            print("TRACE", load or kind, index, key, code, "cover", front.id, "owner", win.id,
                                   "end", current, "calls", events, flush=True)
                     assert mouse.position == pointer and win32gui.GetWindowText(front.id) == "QuietCover:input"
                     if current != front.id:

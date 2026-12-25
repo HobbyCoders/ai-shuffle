@@ -123,7 +123,13 @@ class BackgroundWindow {
             var window = new W.Window { Top=100, Left=100, Width=450, Height=360, Content=layout };
             window.PreviewKeyDown += (s,e) => {
                 if (e.Key==W.Input.Key.F8) {
-                    W.MessageBox.Show(window,"Answer","Question"); outcome=":answered";
+                    W.MessageBox.Show(window,"Answer","Question");
+                    // Exercise a real owner's post-dialog work at the handback.
+                    if (args.Length>1 && args[1]=="busy") System.Threading.Thread.Sleep(30);
+                    if (args.Length>1 && args[1]=="activate") {
+                        window.Activate(); System.Threading.Thread.Sleep(30);
+                    }
+                    outcome=":answered";
                 }
             };
             var timer = new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromMilliseconds(20) };
@@ -135,6 +141,10 @@ class BackgroundWindow {
         var tick = new F.Timer { Interval=20 };
         if (args[0] == "cover") {
             form.Text="QuietCover";
+            if (args.Length>1 && args[1]=="cover") {
+                int n=0;
+                form.Deactivate += delegate { if (++n%2==0) System.Threading.Thread.Sleep(65); };
+            }
             form.WindowState=F.FormWindowState.Maximized;
             form.KeyDown += (sender, ev) => {
                 if (ev.KeyCode == F.Keys.F24) form.Text = "QuietCover:input";
