@@ -59,6 +59,9 @@ const awkward: Record<string, WireEvent[]> = {
 	'a parked turn carried on after another prompt was steered in': log(
 		turn('t0'), [started('t1'), user('t1'), text('t1', 'waiting'), { type: 'turn.completed', turn_id: 't1' }, { type: 'turn.parked', turn_id: 't1' }],
 		[started('t1', { continued: true }), user('t1', 'steer', { checkpoint_backed: false }), text('t1', 'resumed'), done('t1')], turn('t2')),
+	'a message sent mid-turn, then one that "Send now" cut the reply for': log(
+		turn('t0'), [started('t1'), user('t1'), use('t1', 'u1'), result('t1', 'u1'), user('t1', 'mid-turn', { checkpoint_backed: false }), text('t1', 'cut off')],
+		[user('t1', 'send now', { checkpoint_backed: false, ends_reply: true }), text('t1', 'the answer'), done('t1')], turn('t2')),
 	'a crash retry of a turn': log(
 		turn('t0'), [started('t1'), user('t1'), text('t1', 'half')],
 		[{ type: 'system.note', turn_id: 't1', subtype: 'provider_retry', data: { cause: 'connection_dropped', settled: true, app_stopped: true } }],

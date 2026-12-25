@@ -85,6 +85,13 @@ async function expectDeliveredOnce(page, text, seen) {
 	expect((await page.locator(PENDING).count()) === 0, 'no pending bubble left behind');
 }
 
+/** The cut reply, the message, then its answer in a row of its own. */
+async function expectReplyMessageAnswer(page, text) {
+	const rows = await page.locator('.sequence-row').allTextContents();
+	const [first, mine, answer] = [SLOW_REPLY.start, text, 'Fake AI here'].map((part) => rows.findIndex((row) => row.includes(part)));
+	expect(first >= 0 && first < mine && mine < answer, `reply, message, answer in order (rows ${first}, ${mine}, ${answer})`);
+}
+
 const verifyStop = ({ recording }) =>
 	expectStopFollowsStreaming(recording, { from: markTime(recording, 'send the first') });
 
@@ -136,10 +143,11 @@ await runJourney({
 		{
 			name: 'send-now-reply',
 			async setup(ctx) {
+				ctx.state = {};
 				await openNewChat(ctx);
 				await ctx.page.waitForTimeout(800);
 			},
-			async act({ page, mark, variant, log }) {
+			async act({ page, mark, variant, log, state }) {
 				await mark('send the first');
 				await typeAndSend(page, `first tok-${uniq()} ${scriptTag(variant, 'slow', { tps: 2 })}`);
 				await page.getByText(SLOW_REPLY.start, { exact: false }).first().waitFor({ timeout: 60_000 });
@@ -154,15 +162,19 @@ await runJourney({
 				log(`delivered ${Date.now() - t0}ms after Send now`);
 				await waitTurnSettled(page, { messagesAtLeast: 4 });
 				await expectDeliveredOnce(page, text, seen);
-				// The answer is a row of its own, below the message.
-				const rows = await page.locator('.sequence-row').allTextContents();
-				const [first, mine, answer] = [SLOW_REPLY.start, text, 'Fake AI here'].map((part) => rows.findIndex((row) => row.includes(part)));
-				expect(first >= 0 && first < mine && mine < answer, `reply, message, answer in order (rows ${first}, ${mine}, ${answer})`);
+				state.text = text;
+				await expectReplyMessageAnswer(page, text);
 				// What was already written stays; the rest of it never came.
 				expect((await page.getByText(SLOW_REPLY.start, { exact: false }).count()) > 0, 'the partial reply is kept');
 				expect((await page.getByText(SLOW_REPLY.end, { exact: false }).count()) === 0, 'the old reply did not go on');
 			},
-			verify: verifyStop
+			// Not recorded: a reload replaces the page.
+			async verify({ page, recording, state }) {
+				verifyStop({ recording });
+				await page.reload();
+				await waitChat(page, { surface: 'active', streaming: 'false', messagesAtLeast: 4 });
+				await expectReplyMessageAnswer(page, state.text);
+			}
 		},
 		{
 			name: 'send-now-stop',
