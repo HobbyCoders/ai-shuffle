@@ -176,6 +176,11 @@ def block_from_dict(d: dict[str, Any]) -> ContentBlock:
     return cls(**d)
 
 
+#: ``provider_meta`` flag on a user node that holds messages sent into the
+#: running turn, in their markers: "Send now" cut a reply, so there was no tool
+#: result to carry them. The user's words, but no turn starts here.
+MID_TURN_META_KEY = "mid_turn"
+
 #: ``provider_meta`` flag on a user node the harness wrote between real turns
 #: (the stored session-plan reminder). It is context, not a request: it never
 #: opens a turn for compaction or turn counting. Serializers ignore it.
@@ -188,6 +193,14 @@ PLAN_REVISION_META_KEY = "plan_revision"
 def is_harness_note(message: Message) -> bool:
     meta = message.provider_meta
     return isinstance(meta, Mapping) and bool(meta.get(HARNESS_NOTE_META_KEY))
+
+
+def is_inside_turn(message: Message) -> bool:
+    """A user-role message no turn starts at: a harness note, or what the user
+    sent into the running turn. The model reads it; it is nobody's prompt."""
+    meta = message.provider_meta
+    return is_harness_note(message) or (
+        isinstance(meta, Mapping) and bool(meta.get(MID_TURN_META_KEY)))
 
 
 @dataclass

@@ -414,6 +414,31 @@ def _task_launch_failure_error(output: Any, is_error: bool) -> Optional[str]:
     return None
 
 
+def _skipped_task_events(
+    tool_use_id: str, name: str, task_info: Dict[str, Any], output: Any, *, app_dispatch: bool,
+) -> List[Dict[str, Any]]:
+    """What a Task the user's own message kept from starting shows, else nothing.
+
+    No worker exists, so no feed will ever announce or settle one: a spawn the
+    app dispatches is shown as the ordinary call it stayed, and the CLI's, whose
+    card is up already, settles now instead of at the end of the turn.
+    """
+    from fluid.context.steering import STEER_SKIP_TEXT
+
+    if not isinstance(output, str) or not output.startswith(STEER_SKIP_TEXT):
+        return []
+    if app_dispatch:
+        return [
+            {"type": "tool_use", "name": name, "id": tool_use_id, "input": task_info.get("input") or {}},
+            {"type": "tool_result", "name": name, "tool_use_id": tool_use_id,
+             "output": output, "is_error": False},
+        ]
+    return [{
+        "type": "subagent_done", "tool_id": tool_use_id, "agent_id": tool_use_id,
+        "agent_type": task_info.get("agent_type", "unknown"), "result": output, "is_error": False,
+    }]
+
+
 def _should_defer_subagent_done(
     session_id: Optional[str],
     tool_use_id: Optional[str],
@@ -2611,6 +2636,7 @@ async def _stream_to_websocket_turn(
                     worker's label. See ``app/core/provider_agent_approvals``."""
                     from app.core import provider_agent_approvals
 
+                    kwargs["cards"] = getattr(context, "cards", None)
                     return await provider_agent_approvals.route_permission(
                         kwargs, permission_handler.request_permission
                     )
@@ -2741,7 +2767,8 @@ async def _stream_to_websocket_turn(
                         session_id=_sid,
                         questions=questions,
                         broadcast_func=_broadcast,
-                        fanout_func=_fanout_question
+                        fanout_func=_fanout_question,
+                        cards=getattr(context, "cards", None),
                     )
 
                     # The user closed the question modal ("X") instead of
@@ -3401,6 +3428,7 @@ async def _stream_to_websocket_turn(
                     "type": "steer_delivered",
                     "session_id": session_id,
                     "steers": list(message.steers or []),
+                    **({"ends_reply": True} if message.ends_reply else {}),
                 }
                 continue
 
@@ -3720,6 +3748,10 @@ async def _stream_to_websocket_turn(
                     content_block = event.get("content_block", {})
                     block_type = content_block.get("type")
                     logger.debug(f"[WS] StreamEvent content_block_start: {block_type}")
+                    if block_type == "tool_use" and content_block.get("id"):
+                        # A call "Send now" cut while it was written gets a
+                        # result, but never the finished block that names it.
+                        tool_id_to_name.setdefault(content_block["id"], content_block.get("name") or "unknown")
                     yield {
                         "type": "stream_block_start",
                         "block_type": block_type,
@@ -3937,6 +3969,7 @@ async def _stream_to_websocket_turn(
                                 "agent_type": agent_type,
                                 "description": tool_input.get("description", ""),
                                 "prompt": tool_input.get("prompt", ""),
+                                "input": tool_input,
                                 # Backgrounded sub-agents (run_in_background) return a
                                 # launch-ACK ToolResult immediately; that ack must NOT
                                 # complete the subagent node (the real result arrives
@@ -4008,8 +4041,16 @@ async def _stream_to_websocket_turn(
                                 f"content_type={content_type}, content_repr={content_repr}"
                             )
 
+                        skipped_task = _skipped_task_events(
+                            tool_use_id, tool_name, task_tool_uses[tool_use_id], output,
+                            app_dispatch=tool_use_id in app_dispatch_tool_ids,
+                        ) if tool_use_id in task_tool_uses else []
+                        if skipped_task:
+                            for event in skipped_task:
+                                yield event
+                            del task_tool_uses[tool_use_id]
                         # Check if this is a result for a Task tool (subagent)
-                        if tool_use_id in task_tool_uses:
+                        elif tool_use_id in task_tool_uses:
                             task_info = task_tool_uses[tool_use_id]
                             # The CLI (2.1.195+) launches Agent/Task subagents
                             # ASYNC WITHOUT run_in_background in the tool input — the
@@ -4291,8 +4332,16 @@ async def _stream_to_websocket_turn(
                                 f"block.content falsy={not block.content}"
                             )
 
+                        skipped_task = _skipped_task_events(
+                            tool_use_id, tool_name, task_tool_uses[tool_use_id], output,
+                            app_dispatch=tool_use_id in app_dispatch_tool_ids,
+                        ) if tool_use_id in task_tool_uses else []
+                        if skipped_task:
+                            for event in skipped_task:
+                                yield event
+                            del task_tool_uses[tool_use_id]
                         # Check if this is a result for a Task tool (subagent)
-                        if tool_use_id in task_tool_uses:
+                        elif tool_use_id in task_tool_uses:
                             task_info = task_tool_uses[tool_use_id]
                             # UserMessage lane: the CLI (2.1.195+) launches
                             # Agent/Task subagents ASYNC without run_in_background in

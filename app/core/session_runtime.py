@@ -34,6 +34,8 @@ All turn sources use this runtime through the turn manager and scheduler.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import functools
 import json
 import logging
 import time
@@ -94,6 +96,9 @@ def _notify_run_change(session_id: str, *, force: bool = False) -> None:
 # escalates (mirrors chat_ws_handler._INTERRUPT_DRAIN_TIMEOUT_SECONDS). Tests
 # shrink it.
 ESCALATION_TIMEOUT_SECONDS = 8.0
+# How long a step cut by "Send now" may take to stop before the turn is
+# interrupted instead (``SessionRuntime._watch_send_now``).
+SEND_NOW_STUCK_SECONDS = 15.0
 # How long an interrupt stands behind each step ahead of the provider signal. A
 # step that outlasts this carries on beside the signal: Stop must reach the
 # provider whatever the event log's locks are doing (#1065).
@@ -301,6 +306,46 @@ async def try_cancel_steer(session_id: str, turn_id: str, *, withdraw: bool = Fa
         return "not_submitted"
 
 
+async def settle_steers_for_stop(session_id: str, turn_ids: List[str]) -> None:
+    """Give each waiting message of a Stop one outcome before it leaves the queue.
+
+    Only the engine knows whether the model was handed a message. One it was not
+    is taken back here, so the Stop may call it "Not sent". One it was has a
+    receipt in the engine's log, and is recorded and taken off the queue as
+    delivered before this returns, so the Stop finds nothing to call unsent.
+    Never raises.
+    """
+    runtime = _live_runtimes.get(session_id)
+    if runtime is None:
+        return
+    try:
+        await runtime.settle_steers_for_stop(turn_ids)
+    except Exception:  # noqa: BLE001 - the Stop still clears the queue
+        logger.warning("SessionRuntime: settling steers for a Stop failed for %s",
+                       session_id, exc_info=True)
+
+
+async def try_send_now(session_id: str, row_id: str, turn_id: Optional[str] = None) -> bool:
+    """Get the queued message ``row_id`` read now by the turn that is running.
+
+    True when nothing more is needed: the running step is being cut for it, or
+    there is nothing to cut (it was read already, it is gone, or the turn
+    ``turn_id`` the user was looking at is over and the queue runs it). False
+    when only ending the turn delivers it now: an agent that cannot be cut
+    mid-turn, or a message that has to run as its own turn (another model or
+    agent, a /compact).
+    """
+    runtime = _live_runtimes.get(session_id)
+    if runtime is None:
+        return False
+    try:
+        return await runtime.send_now(row_id, turn_id)
+    except Exception:  # noqa: BLE001 - the interrupt path still delivers it.
+        logger.warning("SessionRuntime: send now failed for %s turn %s",
+                       session_id, row_id, exc_info=True)
+        return False
+
+
 def get_reader_lock(session_id: str) -> asyncio.Lock:
     """Return (creating on first use) the session's reader-token lock.
 
@@ -502,6 +547,11 @@ _MODEL_OUTPUT_FRAMES = frozenset({
 # Bounded retry for the absorb that retires a delivered steer's queue row.
 _ABSORB_ATTEMPTS = 3
 _ABSORB_BACKOFF = 0.2
+
+# How long a Stop leaves the receipt of a message the model already has to the
+# turn's own stream, which records it at its exact place. Past that the Stop
+# records it itself: this decides where the message stands, never whether.
+_STEER_RECEIPT_WAIT_SECONDS = 3.0
 
 # Prepended to the prompt of a turn whose text fluid already delivered as a
 # mid-turn interjection but whose queue row could not be retired. The re-run is
@@ -840,6 +890,10 @@ class SessionRuntime:
         # no-longer-attempted row and hand it to the engine again — delivering
         # the very message the user cancelled. Never steered again this turn.
         self._steer_withdrawn: set = set()
+        # The "Send now" cut being watched, and the task that ends the turn if
+        # its step does not stop (``_watch_send_now``).
+        self._send_now_watch: Optional[asyncio.Task] = None
+        self._watched_cut: Any = None
         # Rows whose attachments are being written into the live turn's folder:
         # attempted, but not yet handed to the engine (``cancel_steer``).
         self._steer_preparing: set = set()
@@ -874,6 +928,12 @@ class SessionRuntime:
         # whether an absorbed message died unanswered inside an interrupt.
         # Per-turn by construction, like ``_steer_attempted``.
         self._steer_absorbed: Dict[str, tuple] = {}
+        # The one piece of work that records each delivered row and takes it off
+        # the queue. The stream, a Stop and the turn's end may all ask for it.
+        self._steer_receipts: Dict[str, "asyncio.Future[Optional[bool]]"] = {}
+        self._recorder: Optional[TurnRecorder] = None
+        # An older receipt belongs to an earlier turn, even one with the same id.
+        self._created_at = time.time()
         # Terminal task notifications steered into THIS turn and still awaiting
         # their delivery receipt: notification id → {"frames", "task_ids"}.
         # Unlike a user steer there is no queue row to fall back on, so an entry
@@ -898,6 +958,11 @@ class SessionRuntime:
         # construction — a SessionRuntime instance executes exactly one turn
         # row, and the next turn gets a fresh instance with a fresh guard.
         self._interrupt_driving = False
+        # Set once the engine has this turn's Interrupt, or never will: the turn
+        # is over. A Stop then settles the messages that waited in it, and says
+        # through the second event that it waits for this one.
+        self._engine_stopped = asyncio.Event()
+        self._settling_steers = asyncio.Event()
         # Set once the driven interrupt has returned. A later Stop that finds
         # this runtime still executing (its pump never unwound) must end it,
         # not be swallowed by the idempotency guard above.
@@ -1354,6 +1419,7 @@ class SessionRuntime:
             # A fence violation means another runner now owns this run: the
             # recorder goes silent and this hook stops the pump we are still
             # driving (same cancel path as interrupt escalation).
+            self._recorder = recorder
             recorder.on_superseded = self._on_recorder_superseded
             recorder.on_recording_failed = self._on_recorder_recording_failed
             dispatch.step("recorder")
@@ -1948,8 +2014,15 @@ class SessionRuntime:
                             "SessionRuntime: could not restore held peer messages "
                             "for %s", self.session_id, exc_info=True,
                         )
-                self._recorder_closing = True
-                await recorder.close()
+                try:
+                    # A stream cut short leaves receipts unread, or half handled.
+                    await self._settle_receipts(list(self._steer_attempted))
+                except Exception:  # noqa: BLE001 - the turn still has to end
+                    logger.warning("SessionRuntime: settling steers failed for %s",
+                                   self.session_id, exc_info=True)
+                finally:
+                    self._recorder_closing = True
+                    await recorder.close()
         if done_event is not None and self._abort_reason != "recording_failed":
             await self._broadcast(done_event)
 
@@ -2117,7 +2190,7 @@ class SessionRuntime:
             )
             return 0
         try:
-            rows = await asyncio.to_thread(turns_db.get_queued_turns, self.session_id)
+            rows = await asyncio.to_thread(turns_db.get_queued_turns, self.session_id, skip_stopped=True)
         except Exception:
             logger.warning(
                 "SessionRuntime: could not read the queue for %s", self.session_id,
@@ -2439,7 +2512,55 @@ class SessionRuntime:
                 folded, self.session_id, self.turn_id,
             )
 
-    async def cancel_steer(self, turn_id: str, *, withdraw: bool = False) -> str:
+    async def settle_steers_for_stop(self, turn_ids: List[str]) -> None:
+        """See the module-level :func:`settle_steers_for_stop`.
+
+        A waiting message holds the turn's next call back, so it stays with the
+        engine until the engine has the Interrupt, or the turn is over. A turn
+        this Stop does not interrupt goes on without it at once.
+        """
+        submitted = [turn_id for turn_id in turn_ids if turn_id in self._steer_attempted]
+        if submitted and await self._turn_is_dying():
+            self._settling_steers.set()
+            with contextlib.suppress(TimeoutError):  # nobody drives the interrupt
+                await asyncio.wait_for(self._engine_stopped.wait(), ESCALATION_TIMEOUT_SECONDS)
+        not_recalled = [
+            turn_id for turn_id in turn_ids
+            if await self.cancel_steer(turn_id, withdraw=True, stop=True) != "cancelled"
+            and turn_id in submitted
+        ]
+        deadline = time.monotonic() + _STEER_RECEIPT_WAIT_SECONDS
+        while (not self._steering_closed and time.monotonic() < deadline
+               and any(turn_id not in self._steer_receipts for turn_id in not_recalled)):
+            await asyncio.sleep(0.02)
+        await self._settle_receipts(not_recalled)
+
+    async def _settle_receipts(self, turn_ids: List[str]) -> None:
+        """Record and retire every one of ``turn_ids`` the model was handed.
+
+        The engine's log says which, however far the turn's stream has got: it
+        may lag behind the engine, or be cancelled with receipts still unread.
+        """
+        unread = {self._steer_ids.get(turn_id, turn_id): turn_id for turn_id in turn_ids
+                  if turn_id not in self._steer_receipts}
+        if unread and self._recorder is not None:
+            from app.core.provider.fluid_transcript import steer_receipts
+
+            logged = await asyncio.to_thread(steer_receipts, self.session_id, self._created_at)
+            for steer_id, event in logged.items():
+                if steer_id not in unread:
+                    continue
+                await self._on_steer_delivered(self._recorder, {
+                    "steers": [s for s in event["steers"] if s.get("id") == steer_id],
+                    "ends_reply": bool(event.get("node_id")),
+                })
+        writes = [self._steer_receipts[t] for t in turn_ids if t in self._steer_receipts]
+        if writes:
+            await asyncio.wait(writes)
+
+    async def cancel_steer(
+        self, turn_id: str, *, withdraw: bool = False, stop: bool = False,
+    ) -> str:
         """Try to recall the steer submitted for queued turn ``turn_id``.
 
         Returns ``"not_submitted"``, ``"cancelled"`` or ``"delivered"`` — see
@@ -2452,6 +2573,8 @@ class SessionRuntime:
         ``steer_pending`` pass of this turn. Decided here, on the event loop
         and before the caller's first await, so no pass can slip the message
         back into the engine while the row's removal is still being written.
+        ``stop`` is a Stop's: it also takes back one that "Send now" is cutting
+        the step for, which nothing else may.
         """
         if turn_id not in self._steer_attempted:
             if withdraw:
@@ -2474,7 +2597,8 @@ class SessionRuntime:
             # Barred BEFORE the engine is asked: ``adapter.cancel_steer`` may
             # suspend, and a pass running meanwhile must not re-submit it.
             self._steer_withdrawn.add(turn_id)
-        if await adapter.cancel_steer(self._steer_ids.get(turn_id, turn_id)):
+        recall = adapter.recall_steer if stop else adapter.cancel_steer
+        if await recall(self._steer_ids.get(turn_id, turn_id)):
             # Never delivered and never will be, so the row is free again — and
             # it must leave the attempted set, or a later steer_pending() pass
             # would skip a row that is genuinely still queued (a recall that
@@ -2484,6 +2608,64 @@ class SessionRuntime:
         # Delivered: the receipt owns the row now, nothing to bar.
         self._steer_withdrawn.discard(turn_id)
         return "delivered"
+
+    async def send_now(self, row_id: str, turn_id: Optional[str] = None) -> bool:
+        """Cut the running step so queued turn ``row_id`` is read now, in this
+        turn. The answer means what :func:`try_send_now` says."""
+        if turn_id and turn_id != self.turn_id:
+            return True  # that turn is over: never cut the one after it
+        # Usually submitted when it was sent; one queued while the turn was
+        # still starting is handed over here.
+        await self.steer_pending()
+        row = await asyncio.to_thread(turns_db.get_turn, row_id)
+        if row is None or row.get("session_id") != self.session_id or row.get("state") != "queued":
+            return True
+        adapter = self._live_adapter()
+        if row_id not in self._steer_attempted or adapter is None:
+            return row_id in self._steer_withdrawn
+        send = getattr(adapter, "send_steer_now", None)
+        if send is None:
+            return False
+        from app.core import task_dispatch
+
+        cut = await send(
+            self._steer_ids.get(row_id, row_id),
+            detach_tasks=functools.partial(task_dispatch.detach_sync_tasks, self.session_id),
+        )
+        logger.info("steer send-now session=%s row=%s runtime_turn=%s cut=%s at=%.6f",
+                    self.session_id, row_id, self.turn_id, cut, time.time())
+        if cut is None:
+            return False
+        step = getattr(adapter, "step_cut", None)
+        if cut and step is not None and step is not self._watched_cut:
+            self._watched_cut = step
+            self._send_now_watch = asyncio.create_task(self._watch_send_now(step))
+            self._send_now_watch.add_done_callback(lambda t: t.cancelled() or t.exception())
+        return True
+
+    async def _watch_send_now(self, step: Any) -> None:
+        """End the turn when the step a "Send now" cut will not stop: the
+        messages still go out, as the turn the queue then runs.
+
+        ``step`` is that one cut (``fluid.engine.step_cut.StepCut``), so a later
+        one is never judged by its clock. The clock starts when the step is told
+        to stop, not at the press: a compaction or a Task on its way to the
+        background is waited for first.
+        """
+        while (
+            step.stopping_since is None
+            or time.monotonic() - step.stopping_since < SEND_NOW_STUCK_SECONDS
+        ):
+            if self._steering_closed or step.ended:
+                return
+            await asyncio.sleep(0.5)
+        if self._steering_closed or step.ended:
+            return
+        from app.core import turn_manager
+
+        logger.warning("SessionRuntime: the step cut for a message on %s turn %s has not "
+                       "stopped; interrupting the turn", self.session_id, self.turn_id)
+        await turn_manager.interrupt_async(self.session_id, "send_now", turn_id=self.turn_id)
 
     async def _turn_is_dying(self) -> bool:
         """Whether this turn has stopped being a safe place to put a message.
@@ -2770,8 +2952,6 @@ class SessionRuntime:
         absorb leaves the row ``queued``, so it re-runs as an ordinary turn —
         a rare, visible duplicate rather than a silently lost message.
         """
-        from app.core.time_awareness import owner_message_receipt
-
         steers = event.get("steers") or []
         absorbed = False
         for steer in steers:
@@ -2829,6 +3009,9 @@ class SessionRuntime:
                 )
                 continue
             row_id = row["id"]
+            if row_id in self._steer_receipts:
+                await asyncio.shield(self._steer_receipts[row_id])
+                continue
             logger.info(
                 "steer delivery session=%s row=%s client_id=%s runtime_turn=%s boundary=%s at=%.6f",
                 self.session_id, row_id, row.get("command_id"), self.turn_id,
@@ -2850,58 +3033,79 @@ class SessionRuntime:
                     row_id, row.get("state"), self.session_id,
                 )
                 continue
-            talk_control.delivered(self, row_id, row=row)
-            # Attachments written into this turn's folder are named by the
-            # paths the model was given (``_prepare_steer_uploads``).
-            prepared = self._steer_prepared.get(row_id) or {}
-            content = prepared.get("prompt") or row.get("prompt") or steer.get("text") or ""
-            upload_paths = prepared.get("upload_paths", (row.get("payload") or {}).get("upload_paths"))
-            profile_id = row.get("profile_id") or self.turn.get("profile_id")
-            # A row whose words are already in the transcript (a voice handoff,
-            # whose caption was stored before submit, or a re-queued steer) adds
-            # nothing to either store, exactly as its own run would not.
-            if not (row.get("payload") or {}).get("user_message_already_recorded"):
-                recorded = await recorder.record_steered_user_message(
-                    content,
-                    profile_id=profile_id,
-                    command_id=row.get("command_id"),
-                    upload_paths=upload_paths or None,
-                    owner_receipt=owner_message_receipt(row),
-                    **({"queued_turn_id": row_id, "checkpoint_backed": False,
-                        "source": "agent_message"}
-                       if row.get("source") == "agent_message" else {}),
-                )
-                if not recorded:
-                    return
-                # A message queued by an older version answered an approval in
-                # words: its outcome follows the message (#484).
-                from app.core import owner_confirm
-
-                await owner_confirm.after_owner_message(self.session_id, row.get("payload"))
-                await self._persist_user_message(
-                    content, profile_id=profile_id, source=row.get("source") or "user",
-                    upload_paths=upload_paths,
-                )
-            if await self._absorb_delivered_row(row_id):
-                absorbed = True
-                if prepared.get("written"):
-                    # The files the model was pointed at are the message's copy
-                    # now, but a turn that dies before answering re-queues the
-                    # row, and its own run writes them again: the transferred
-                    # bytes go only once this turn has settled without that.
-                    self._steer_release[row_id] = prepared["written"]
-                # Remember WHEN this turn swallowed the row, and the row
-                # itself: if the turn then dies from an interrupt the user
-                # asked for BEFORE this moment, ``_finalize`` puts the
-                # message back on the queue rather than leaving it in the
-                # transcript with no answer under it.
-                if row.get("source") != "agent_message":
-                    # Peer consumption is delivery, not an obligation to answer.
-                    # Do not replay it after a later Stop/provider failure.
-                    self._steer_absorbed[row_id] = (time.perf_counter(), row)
+            # Its own work, so cancelling this stream cannot leave the message
+            # recorded and still waiting.
+            write = self._steer_receipts[row_id] = asyncio.ensure_future(
+                self._record_delivered_row(recorder, row, steer, bool(event.get("ends_reply"))))
+            retired = await asyncio.shield(write)
+            if retired is None:
+                return
+            absorbed = absorbed or retired
         if absorbed:
             # The rows left the queue — clear their pending bubbles everywhere.
             await _broadcast_queue_after_start(self.session_id)
+
+    async def _record_delivered_row(
+        self, recorder: TurnRecorder, row: Dict[str, Any], steer: Dict[str, Any],
+        ends_reply: bool,
+    ) -> Optional[bool]:
+        """Record one delivered row as a message of this turn, then take it off the
+        queue. True when it was, False when it had left already, None when the
+        turn can no longer record."""
+        from app.core.time_awareness import owner_message_receipt
+
+        row_id = row["id"]
+        talk_control.delivered(self, row_id, row=row)
+        # Attachments written into this turn's folder are named by the
+        # paths the model was given (``_prepare_steer_uploads``).
+        prepared = self._steer_prepared.get(row_id) or {}
+        content = prepared.get("prompt") or row.get("prompt") or steer.get("text") or ""
+        upload_paths = prepared.get("upload_paths", (row.get("payload") or {}).get("upload_paths"))
+        profile_id = row.get("profile_id") or self.turn.get("profile_id")
+        # A row whose words are already in the transcript (a voice handoff,
+        # whose caption was stored before submit, or a re-queued steer) adds
+        # nothing to either store, exactly as its own run would not.
+        if not (row.get("payload") or {}).get("user_message_already_recorded"):
+            recorded = await recorder.record_steered_user_message(
+                content,
+                profile_id=profile_id,
+                command_id=row.get("command_id"),
+                upload_paths=upload_paths or None,
+                owner_receipt=owner_message_receipt(row),
+                **({"ends_reply": True} if ends_reply else {}),
+                **({"queued_turn_id": row_id, "checkpoint_backed": False,
+                    "source": "agent_message"}
+                   if row.get("source") == "agent_message" else {}),
+            )
+            if not recorded:
+                return None
+            # A message queued by an older version answered an approval in
+            # words: its outcome follows the message (#484).
+            from app.core import owner_confirm
+
+            await owner_confirm.after_owner_message(self.session_id, row.get("payload"))
+            await self._persist_user_message(
+                content, profile_id=profile_id, source=row.get("source") or "user",
+                upload_paths=upload_paths,
+            )
+        if not await self._absorb_delivered_row(row_id):
+            return False
+        if prepared.get("written"):
+            # The files the model was pointed at are the message's copy
+            # now, but a turn that dies before answering re-queues the
+            # row, and its own run writes them again: the transferred
+            # bytes go only once this turn has settled without that.
+            self._steer_release[row_id] = prepared["written"]
+        # Remember WHEN this turn swallowed the row, and the row
+        # itself: if the turn then dies from an interrupt the user
+        # asked for BEFORE this moment, ``_finalize`` puts the
+        # message back on the queue rather than leaving it in the
+        # transcript with no answer under it.
+        if row.get("source") != "agent_message":
+            # Peer consumption is delivery, not an obligation to answer.
+            # Do not replay it after a later Stop/provider failure.
+            self._steer_absorbed[row_id] = (time.perf_counter(), row)
+        return True
 
     async def _on_task_notification_delivered(
         self, recorder: TurnRecorder, entry: Dict[str, Any]
@@ -3236,6 +3440,7 @@ class SessionRuntime:
         # engine at turn end; its row is still ``queued`` and the settle-drain
         # below runs it as an ordinary turn.
         self._steering_closed = True
+        self._engine_stopped.set()
         self._steer_attempted.clear()
         self._steer_ids.clear()
         self._steer_prepared.clear()
@@ -3565,7 +3770,8 @@ class SessionRuntime:
         absorbed BEFORE it was one the model was genuinely working on when the
         user chose to stop — re-running it would answer a question they
         withdrew. A row absorbed at-or-after it was swallowed by a turn that was
-        already dying, and re-runs.
+        already dying, and re-runs, unless the Stop named it: that withdrew
+        every message waiting at the time, so none of them runs after it.
 
         The turn died on its own — a provider error, a crash. Nobody withdrew
         anything and there is no request time to compare against, so EVERY
@@ -3605,6 +3811,11 @@ class SessionRuntime:
             ),
             key=lambda item: item[0],
         )
+        if stranded:  # another install's Stop is known only by its receipt
+            turn = await asyncio.to_thread(turns_db.get_turn, self.turn_id)
+            receipt = ((turn or {}).get("payload") or {}).get(turns_db.STOP_RECEIPT_KEY) or {}
+            withdrawn = set(receipt.get("queued") or ())
+            stranded = [item for item in stranded if item[1] not in withdrawn]
         if not stranded:
             return
 
@@ -3731,6 +3942,7 @@ class SessionRuntime:
             )
         finally:
             self._interrupt_finished = True
+            self._engine_stopped.set()
 
     async def _end_orphaned_pump(self, why: str, *, grace: float = 0.0) -> None:
         """Cancel this runtime's pump when its turn is already over.
@@ -3857,7 +4069,10 @@ class SessionRuntime:
                 })
             logger.info("SessionRuntime: background teardown for %s source=%s", sid, stop_source)
 
-        await self._run_interrupt_step(background_stop(), "background-task stop")
+        # Its settlement of waiting messages waits for the signal below in turn.
+        await self._run_interrupt_step(
+            background_stop(), "background-task stop", unless=self._settling_steers,
+        )
         if reading.done() and not reading.cancelled():
             row = reading.result() or {}
             recorded_source = (row.get("payload") or {}).get("interrupt_source")
@@ -3929,6 +4144,7 @@ class SessionRuntime:
             await interrupt_session(sid)
         except Exception:
             logger.warning("SessionRuntime: interrupt_session raised for %s", sid, exc_info=True)
+        self._engine_stopped.set()
 
         timeout = escalation_timeout if escalation_timeout is not None else ESCALATION_TIMEOUT_SECONDS
         loop = asyncio.get_event_loop()
@@ -4008,8 +4224,11 @@ class SessionRuntime:
         live = _live_runtimes.get(self.session_id)
         return live is not None and live is not self
 
-    async def _run_interrupt_step(self, step: Coroutine[Any, Any, Any], what: str) -> None:
-        """Start a step ahead of the provider signal; wait only briefly for it."""
+    async def _run_interrupt_step(
+        self, step: Coroutine[Any, Any, Any], what: str, *, unless: Optional[asyncio.Event] = None,
+    ) -> None:
+        """Start a step ahead of the provider signal; wait only briefly for it,
+        and no longer once ``unless`` says the step itself waits for the signal."""
         async def guarded() -> None:
             try:
                 await step
@@ -4017,7 +4236,10 @@ class SessionRuntime:
                 logger.warning("SessionRuntime: %s failed for %s", what, self.session_id,
                                exc_info=True)
 
-        await asyncio.wait({start_detached(guarded())}, timeout=INTERRUPT_STEP_WAIT_SECONDS)
+        held = asyncio.ensure_future((unless or asyncio.Event()).wait())
+        await asyncio.wait({start_detached(guarded()), held}, timeout=INTERRUPT_STEP_WAIT_SECONDS,
+                           return_when=asyncio.FIRST_COMPLETED)
+        held.cancel()
 
     def _on_recorder_recording_failed(self) -> None:
         """Stop generation without cancelling the task doing recorder cleanup."""

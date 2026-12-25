@@ -4,6 +4,7 @@ In the app the owner decides on the regular permission prompt (:func:`ask_on_pro
 Elsewhere the tool hands the agent a one-use receipt, which survives the next
 turn's tool-server rebuild.
 """
+import asyncio
 import json
 import re
 import secrets
@@ -13,6 +14,7 @@ from decimal import Decimal
 
 from app.db.async_database import run_sync
 from app.db.base import get_db
+from fluid.tools.mcp.bundled_server import client_gone, ends_with_client
 
 PREFIX = "network_generation_confirmation:"
 SPEND_TOOL = "ApproveGenerationSpend"
@@ -110,19 +112,22 @@ async def ask_on_prompt(session_id, profile_id, kind, candidate, prompt):
     question = (unpriced_question(kind, candidate) if tool_input["price"] == "not bounded"
                 else f"Spend about {cost} in total to generate this {kind} with {candidate.model}?")
     question = " ".join(filter(None, (question, candidate.notice)))
-    decision = await provider_agent_approvals.route_permission({
-        "request_id": f"generation-{uuid.uuid4()}",
-        "session_id": session_id,
-        "profile_id": profile_id or "",
-        "tool_name": SPEND_TOOL,
-        "tool_input": tool_input,
-        "broadcast_func": no_origin_socket,
-        "title": question,
-        "display_name": "Approve spend",
-        "description": question,
-        "skip_saved_rules": True,
-        "safety_check": True,
-    }, handler.permission_handler.request_permission)
+    with ends_with_client():
+        decision = await provider_agent_approvals.route_permission({
+            "request_id": f"generation-{uuid.uuid4()}",
+            "session_id": session_id,
+            "profile_id": profile_id or "",
+            "tool_name": SPEND_TOOL,
+            "tool_input": tool_input,
+            "broadcast_func": no_origin_socket,
+            "title": question,
+            "display_name": "Approve spend",
+            "description": question,
+            "skip_saved_rules": True,
+            "safety_check": True,
+        }, handler.permission_handler.request_permission)
+    if client_gone():  # "Send now" or Stop ended the call: a yes that came with it buys nothing
+        raise asyncio.CancelledError
     if isinstance(decision, handler.PermissionResultAllow):
         return None
     return getattr(decision, "message", "") or "The owner did not approve this spend. Nothing was generated or charged."

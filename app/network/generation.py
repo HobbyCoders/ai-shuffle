@@ -13,6 +13,7 @@ import time
 from dataclasses import asdict, replace
 from uuid import UUID, uuid4
 
+from app.core.generation_budget import ensure_wanted
 from app.core.generation_resolver import (
     DAILY_CAP_MESSAGE, OTHER_ACCOUNT_MESSAGE, UNKNOWN_PRICE, Candidate, RunContext, price_total, same_price,
 )
@@ -65,14 +66,15 @@ async def _require_fal_estimates(candidate) -> None:
             raise ValueError(update_notice(peer.get("device_name") or candidate.worker))
 
 
-async def request(worker, operation, **body):
+async def request(worker, operation, *, on_dispatch=None, **body):
     peer = await run_sync(runners.find, worker)
     if not peer or not peer.get("online"):
         raise ValueError("The account-holding worker is unavailable. No other worker was used.")
     require_version(peer)
     try:
         timeout = {"execute": 300, "catalog": CATALOG_TIMEOUT}.get(operation, 60)
-        response = await control.call(worker, ACTION, {"version": WIRE_VERSION, "operation": operation, **body}, timeout=timeout)
+        response = await control.call(worker, ACTION, {"version": WIRE_VERSION, "operation": operation, **body}, timeout=timeout,
+                                      on_dispatch=on_dispatch)
     except control.RunnerUnreachable:  # maybe-applied: "did not confirm"; never retried
         raise Unconfirmed("The account-holding worker did not confirm the outcome. Do not automatically retry a generation submission.") from None
     except control.ControlRefused:
@@ -262,15 +264,17 @@ async def record_overrun(amount):
     await run_sync(generation_budget.record_overrun, amount)
 
 
-async def execute(candidate, prompt, context, *, job_id=None):
+async def execute(candidate, prompt, context, *, job_id=None, leaving=None):
     """``job_id``: that worker answers once fal has the job, stored under this
-    ID; ``generation_jobs`` here then follows it with :func:`collect`."""
+    ID; ``generation_jobs`` here then follows it with :func:`collect`.
+    ``leaving`` is called before each attempt; if it raises, nothing is sent."""
     await _require_fal_estimates(candidate)
     job = {"detach": True} if job_id else {}
     response = await request(candidate.worker, "execute", kind=candidate.kind, source=candidate.account,
                              model=candidate.model, options=candidate.options, prompt=prompt,
                              price=candidate.price, priced_by=candidate.priced_by, session_id=context.session_id, chat_mode=context.chat_mode,
-                             command_id=job_id or str(uuid4()), **job)
+                             command_id=job_id or str(uuid4()),
+                             on_dispatch=lambda sent: (leaving or ensure_wanted)() if sent else None, **job)
     return response["result"]
 
 

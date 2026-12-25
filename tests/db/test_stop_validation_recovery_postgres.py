@@ -59,7 +59,7 @@ async def test_admission_row_timeout_preserves_retry_and_stops_process(session_i
             newer = turns.enqueue_turn(session_id, "queue", prompt="new words")
         await recovery.consume(saved, scope=scope)
         await recovery.consume(saved, scope=scope)
-        assert turns.get_turn(queued["id"])["state"] == ("queued" if takeover else "aborted")
+        assert turns.get_turn(queued["id"])["state"] == "aborted"  # the Stop named it, whoever runs now
         assert task_registry.is_user_stopped(session_id) is not takeover
         if takeover:
             assert turns.get_turn(successor["id"])["state"] == "running"
@@ -67,7 +67,7 @@ async def test_admission_row_timeout_preserves_retry_and_stops_process(session_i
         assert receipts.get(saved["id"])["consumed_at"] is not None
         unsent = [event for event in session_events.get_events(session_id)
                   if event["event_type"] == "message.user" and event["payload"].get("not_sent")]
-        assert len(unsent) == (0 if takeover else 1)
+        assert len(unsent) == 1
     finally:
         holder.rollback()
         if proc.returncode is None:

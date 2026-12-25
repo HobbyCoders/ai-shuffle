@@ -14,6 +14,7 @@ from typing import Dict, Any, List, Optional
 from weakref import WeakValueDictionary
 
 from app.core.config import settings
+from app.core.interaction_wait import Cards
 from app.db.async_database import run_sync
 
 logger = logging.getLogger(__name__)
@@ -312,7 +313,8 @@ class UserQuestionHandler:
         session_id: str,
         questions: List[Dict[str, Any]],
         broadcast_func: callable,
-        fanout_func: Optional[callable] = None
+        fanout_func: Optional[callable] = None,
+        cards: Optional[Cards] = None,
     ) -> Dict[str, Any]:
         """
         Request answers from the user for a set of questions.
@@ -331,6 +333,7 @@ class UserQuestionHandler:
                 The fanout is the recovery path; the frontend dedupes by request_id
                 so a device that got both the direct event and the fanout renders
                 the modal once.
+            cards: records the prompt, so the caller can withdraw it.
 
         Returns:
             Dict with user's answers
@@ -346,14 +349,19 @@ class UserQuestionHandler:
                     return answers
         except Exception:  # noqa: BLE001 — fall back to asking as usual
             logger.warning("Away-mode answer failed for %s", session_id, exc_info=True)
-        return await self._request_answers_v2(
-            request_id=request_id,
-            tool_use_id=tool_use_id,
-            session_id=session_id,
-            questions=questions,
-            broadcast_func=broadcast_func,
-            fanout_func=fanout_func,
-        )
+        cards = cards or Cards()
+        try:
+            return await self._request_answers_v2(
+                request_id=request_id,
+                tool_use_id=tool_use_id,
+                session_id=session_id,
+                questions=questions,
+                broadcast_func=broadcast_func,
+                fanout_func=fanout_func,
+                cards=cards,
+            )
+        finally:
+            cards.shown()
 
     # ------------------------------------------------------------------
     # pending_interactions-backed question flow
@@ -406,6 +414,7 @@ class UserQuestionHandler:
         *,
         nonblocking: bool = False,
         ttl_seconds: Optional[int] = None,
+        cards: Optional[Cards] = None,
     ) -> Dict[str, Any]:
         """Persist and publish a question, optionally waiting for its answer.
 
@@ -431,10 +440,13 @@ class UserQuestionHandler:
             create_kwargs["interaction_id"] = str(uuid.uuid5(
                 uuid.NAMESPACE_URL, f"question:{session_id}:{request_id}"
             ))
-        row = await run_sync(
+        cards = cards or Cards()
+        row = await cards.open(session_id, request_id, lambda: run_sync(
             interactions.create_interaction, session_id, QUESTION_KIND, payload, ttl,
             **create_kwargs,
-        )
+        ))
+        if row is None:
+            return {"error": "No answers received"}
         interaction_id = row["id"]
         if nonblocking and row["state"] != "pending":
             return {"status": row["state"], "request_id": request_id}
@@ -480,6 +492,7 @@ class UserQuestionHandler:
         await interaction_events.emit_interaction_requested(
             session_id, interaction_id, request_id, QUESTION_KIND, payload,
         )
+        cards.shown()
 
         # A toggle can land between the preflight check and this insert.
         # Recheck with the row visible so the global/local sweep cannot miss it.

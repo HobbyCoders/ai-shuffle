@@ -576,8 +576,10 @@ async def _begin_captured_user_stop(session_id: str, receipt: Optional[dict]) ->
             return validated
         return _UserStop(session_id, -1, False, {}, validation_failed=True)
     # Still end the captured task incarnations, but never latch or discover
-    # current input after ownership/input overtook this captured Stop.
-    return stop if stop is not None else _UserStop(session_id, -1, False, {})
+    # current input after ownership/input overtook this captured Stop. The
+    # messages it named stay its own: they are held back until it takes them.
+    return stop if stop is not None else _UserStop(
+        session_id, -1, False, {"queued": receipt.get("queued") or []})
 
 
 @dataclass(frozen=True)
@@ -725,7 +727,7 @@ async def enter_user_stop(session_id: str, *, stop: Optional[_UserStop] = None) 
 
     STOP SEMANTICS. Stop means: everything this session is doing ends
     now, and nothing restarts it until the user sends a new message. Killing the
-    background tasks (``stop_all_background_tasks``, which calls this first) is
+    background tasks (``stop_all_background_tasks``, which runs this beside them) is
     only half of that — a stopped session has four other ways to come back to
     life on its own, and all four are closed here:
 
@@ -792,6 +794,9 @@ async def enter_user_stop(session_id: str, *, stop: Optional[_UserStop] = None) 
     try:
         turn_ids = receipt.get("queued") or []
         if turn_ids:
+            from app.core.session_runtime import settle_steers_for_stop
+
+            await settle_steers_for_stop(session_id, turn_ids)
             removed = await asyncio.to_thread(turns_db.stop_queued_turns, session_id, turn_ids)
             queued_aborted = len(removed)
     except Exception:  # noqa: BLE001
@@ -937,10 +942,11 @@ async def stop_all_background_tasks(
     WORKER's session id and are children of the APP process, so killing the
     worker leaves them running. On the ``user_stop`` path they are reaped too.
 
-    On the ``user_stop`` path this also calls :func:`enter_user_stop` FIRST, so
-    the session-wide stop latch is set, armed wakeups are dropped, queued turns
-    are aborted and stale parked rows are settled before a single task is
-    touched. Every task it kills then gets a guaranteed terminal registry row, a
+    On the ``user_stop`` path the session-wide stop latch is set FIRST, before
+    a single task is touched. :func:`enter_user_stop` then drops armed wakeups,
+    settles waiting messages, aborts queued turns and settles stale parked rows
+    beside the kills: a database that is slow to take them delays the result of
+    this call, never the end of the work. Every task it kills then gets a guaranteed terminal registry row, a
     terminal chip, and an engine retirement (``retire_task_terminals``) so
     fluid's ``_background_pending`` set does not keep listing the dead task and
     park on it forever.
@@ -1059,11 +1065,16 @@ async def stop_all_background_tasks(
 
         turn_scheduler.discard_queued_task_wakes(session_id, task_ids)
 
+    quiescing: Optional[asyncio.Task] = None
     if stop is not None:
-        quiesced = await enter_user_stop(session_id, stop=stop)
-        if quiesced.get("incomplete") or quiesced.get("retryable"):
-            spared.append({"ok": False, "incomplete": True, "skipped": "stop receipt unavailable",
-                           **({"retryable": True} if quiesced.get("retryable") else {})})
+        from app.core.turn_recorder import start_detached
+
+        # Beside the kills, not ahead of them: it waits for the turn's Interrupt
+        # and for messages the engine was handed to be written, and work must
+        # not outlive a Stop for that.
+        # The latch and the suppressed wakes above already keep the session quiet.
+        await stop.bind()
+        quiescing = start_detached(enter_user_stop(session_id, stop=stop))
 
     # Checkpoints belong to the pooled engine, not the task registry. Idle
     # sessions have no turn runtime to interrupt, but Stop/archive must still
@@ -1193,6 +1204,12 @@ async def stop_all_background_tasks(
             logger.debug(
                 "Stop: engine retirement failed for %s", session_id, exc_info=True,
             )
+    if quiescing is not None:
+        # Shielded: a caller that gives up leaves it to finish what it recorded.
+        quiesced = await asyncio.shield(quiescing)
+        if quiesced.get("incomplete") or quiesced.get("retryable"):
+            results.append({"ok": False, "incomplete": True, "skipped": "stop receipt unavailable",
+                            **({"retryable": True} if quiesced.get("retryable") else {})})
     if user_stop and any(r.get("incomplete") or r.get("ok") is False for r in results):
         # A live/parked owner receipt writes its durable note when consumed.
         # Idle sessions have no owner receipt, so this is their producing path.
@@ -1207,8 +1224,27 @@ async def stop_all_background_tasks(
     return results
 
 
+async def send_message_now(
+    session_id: str, turn_id: Optional[str], message_id: Optional[str], client_message_id: Optional[str],
+) -> bool:
+    """Get one queued message read by the turn this worker runs, without ending
+    it (``session_runtime.try_send_now``). False: end the turn instead."""
+    from app.core.session_runtime import try_send_now
+    from app.db import turns
+    from app.db.async_database import run_sync
+
+    row = await run_sync(turns.get_turn, message_id) if message_id else None
+    if row is None and client_message_id:
+        row = await run_sync(turns.get_turn_by_command, session_id, client_message_id)
+    if row is None or row.get("session_id") != session_id:
+        return False
+    return await try_send_now(session_id, row["id"], turn_id)
+
+
 async def interrupt_owned_session(session_id: str, mode: str = "stop", *, stop_background: bool = False,
-                                  turn_id: Optional[str] = None, source: Optional[str] = None) -> dict:
+                                  turn_id: Optional[str] = None, source: Optional[str] = None,
+                                  message_id: Optional[str] = None,
+                                  client_message_id: Optional[str] = None) -> dict:
     """Interrupt or stop a chat this worker runs; with ``stop_background`` and
     mode ``stop``, the chat's Stop button.
 
@@ -1216,12 +1252,18 @@ async def interrupt_owned_session(session_id: str, mode: str = "stop", *, stop_b
     runs here. Answers ``interrupted``, ``finished`` (only an ENDED target, so
     the asker may say nothing was stopped; an interrupting one is still busy),
     ``turn_id``, and ``incomplete``, ``tasks`` and ``message`` when background
-    work may still run.
+    work may still run. ``steered`` instead, with nothing interrupted, when a
+    ``send_now`` named a queued message the running turn reads
+    (:func:`send_message_now`).
     """
     from app.core import turn_manager
     from app.core.scoped_remote_stop import incomplete_text
     from app.db.async_database import run_sync
 
+    if mode == "send_now" and (message_id or client_message_id) and await send_message_now(
+        session_id, turn_id, message_id, client_message_id,
+    ):
+        return {"interrupted": False, "finished": False, "turn_id": turn_id, "steered": True}
     # Before the flip's wait: once it commits, the next turn can start.
     scope = capture_stop_scope(session_id)
     row = await turn_manager.interrupt_async(session_id, mode, stop_background=stop_background,

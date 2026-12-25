@@ -19,6 +19,7 @@ import {
 	type WireEvent,
 } from './reducer';
 import type { ChatMessage, Task } from '../../types';
+import { steerOutcome } from '../../../utils/steer-outcome';
 import { buildTranscriptModel } from '../../../utils/work-log';
 
 // ─── Event builders ─────────────────────────────────────────────────────────
@@ -59,6 +60,30 @@ it('preserves not_sent metadata while keeping original user text', () => {
 it('carries a not-sent row\'s uploads for a restore that gets no server answer', () => {
 	const state = fold([ev('message.user', { content: 'see this', not_sent: true, upload_paths: ['/uploads/a.png'] })]);
 	expect(state.messages[0].metadata?.upload_paths).toEqual(['/uploads/a.png']);
+});
+
+const NOT_RUN = 'Not run: the user sent a message before this call started. Read the message first.';
+
+it('settles the card of a call "Send now" cut while its arguments were written', () => {
+	const during = [
+		ev('turn.started', { turn_id: 't' }),
+		ev('message.user', { content: 'start' }),
+		ev('tool.use', { tool_use_id: 'ran', name: 'Read', input: { file_path: 'x' } }),
+		ev('tool.result', { tool_use_id: 'ran', name: 'Read', content: 'ok', is_error: false }),
+		ev('tool.input_delta', { tool_use_id: 'half', name: 'Bash', partial_json: '{"comm' }),
+	];
+	const cards = (state: ReturnType<typeof fold>) =>
+		state.messages.filter(m => m.type === 'tool_use').map(m => [m.toolName, m.toolStatus, steerOutcome(m.toolResult)]);
+	// However the message travelled: on the whole call's result, or on its own.
+	for (const how of [{}, { ends_reply: true }]) {
+		const after = fold([
+			...during,
+			ev('tool.result', { tool_use_id: 'half', name: 'Bash', content_preview: NOT_RUN, is_error: false }),
+			ev('message.user', { content: 'do B instead', ...how }),
+		]);
+		expect(cards(after)).toEqual([['Read', 'complete', null], ['Bash', 'complete', 'Not run']]);
+		expect(after.messages.at(-1)?.content).toBe('do B instead');
+	}
 });
 
 it('keeps sent attachment paths through a server replay', () => {
@@ -116,6 +141,19 @@ describe('user rewind capability', () => {
 			['u1', undefined], [undefined, false], ['u2', true]
 		]);
 	});
+	it('puts the answer to a message that cut the reply below that message', () => {
+		const rows = (how: Record<string, unknown>) => fold([
+			ev('message.user', { content: 'story' }),
+			ev('assistant.text_delta', { text: 'Once upon' }),
+			ev('message.user', { content: 'enough', checkpoint_backed: false, ...how }),
+			ev('assistant.text_delta', { text: ' The end.' })
+		]).messages.map((m) => [m.role, m.content]);
+		expect(rows({ ends_reply: true })).toEqual([['user', 'story'], ['assistant', 'Once upon'], ['user', 'enough'], ['assistant', ' The end.']]);
+		// A "Not sent" row was never read, and Antigravity reads a message without
+		// ending its reply: the reply above goes on.
+		for (const how of [{ not_sent: true }, {}]) expect(rows(how)).toEqual([['user', 'story'], ['assistant', 'Once upon The end.'], ['user', 'enough']]);
+	});
+
 	it('replaces an optimistic steer with the durable non-checkpoint capability', () => {
 		let state = initialState();
 		state = { ...state, messages: [{ id: 'optimistic', role: 'user', content: 'steer', commandId: 'cmd' }] };

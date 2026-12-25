@@ -87,6 +87,7 @@ import re
 import ssl
 import time
 import weakref
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, List, NamedTuple, Optional, Tuple, cast
@@ -201,6 +202,11 @@ if TYPE_CHECKING:  # pragma: no cover — annotation-only; the DB import below i
     from app.db.model_providers import ModelProviderRow
 
 logger = logging.getLogger(__name__)
+
+# The claude CLI call an app tool is running for: main thread only, so nothing
+# a subagent asks ends with the main conversation's step (_call_dropped).
+_BRIDGED_CALL: ContextVar[Optional[str]] = ContextVar("bridged_call", default=None)
+CALL_DROPPED = "Not run: the user stopped this call to send a message."
 
 _ENGINE_CLOSE_GRACE_SECONDS = 5.0
 # A turn another install took over fails whether or not the stop gets through.
@@ -506,6 +512,11 @@ class HarnessAdapter:
         self._perm_requests: Dict[str, str] = {}
         # last pending fluid QuestionRequest id (AskUser).
         self._pending_question_id: Optional[str] = None
+        # The prompts being answered, by tool call: the task that waits on the
+        # app and what it put up (_close_prompt). And, with their call, those of
+        # the app tools served to the claude CLI (_withdraw_dropped).
+        self._open_prompts: Dict[str, Tuple[asyncio.Task, Any]] = {}
+        self._bridged_asks: List[Tuple[str, Any]] = []
         self._is_delegated: bool = False
         self._provider_kind: Optional[str] = None
         # "# Workspace facts" card: the session's persisted snapshot (cached
@@ -3670,6 +3681,96 @@ class HarnessAdapter:
             return False
         return bool(await cancel(id))
 
+    async def recall_steer(self, id: str) -> bool:
+        """``cancel_steer`` for a Stop, which outranks a "Send now" under way:
+        True when the model never got the message and now never will."""
+        recall = getattr(self._engine, "recall_steer", None)
+        return bool(await recall(id)) if recall is not None else await self.cancel_steer(id)
+
+    async def send_steer_now(
+        self, id: str, *, detach_tasks: Optional[Callable[[], bool]] = None,
+    ) -> Optional[bool]:
+        """End the running step so the pending ``Steer`` ``id`` is read now, in
+        this same turn.
+
+        True when the step is being cut for it. False when there was nothing to
+        cut: the model has the message already, or the turn is ending. None when
+        this engine cannot do it (an Antigravity agent takes a message only as
+        a prompt of its own): the caller interrupts the turn instead.
+        ``detach_tasks`` moves the synchronous Tasks the step waits on to the
+        background.
+        """
+        engine = self._engine
+        send_now = getattr(engine, "send_steer_now", None)
+        if send_now is None:
+            return None
+        engine.detach_tasks = detach_tasks
+        engine.on_calls_dropped = self._withdraw_dropped
+        return bool(await send_now(id))
+
+    def _call_dropped(self, call: Optional[str]) -> bool:
+        """Whether a "Send now" ended this bridged call. The claude CLI gives up
+        on it, but the app tool lives on here, at any stage: in a hook, about to
+        ask, asking, or just answered. So the call is what is marked, not its
+        card, and every stage checks. Any other wait is cancelled with its call."""
+        dropped = getattr(self._engine, "call_dropped", None)
+        return call is not None and dropped is not None and bool(dropped(call))
+
+    async def _withdraw_dropped(self) -> None:
+        for call, cards in list(self._bridged_asks):
+            if self._call_dropped(call):
+                await cards.withdraw()
+
+    @property
+    def step_cut(self) -> Any:
+        """The engine's latest "Send now" (``fluid.engine.step_cut.StepCut``)."""
+        return getattr(self._engine, "step_cut", None)
+
+    async def _ask_app(
+        self, tool_name: str, tool_input: Dict[str, Any], **context: Any,
+    ) -> Any:
+        """Put one call to the app's approver from inside that call.
+
+        A "Send now" that ends the call takes its card down with it, and no
+        answer revives it. Any other cancellation (an evicted session, a
+        shutdown) leaves the card open.
+        """
+        from types import SimpleNamespace
+
+        from app.core.agent_types import PermissionResultDeny
+        from app.core.interaction_wait import Cards
+        from fluid.engine.step_cut import live_cut
+
+        cards, call = Cards(), _BRIDGED_CALL.get()
+        asking = (call or "", cards)
+        self._bridged_asks.append(asking)
+        try:
+            result = None if self._call_dropped(call) else await cast(Any, self._can_use_tool)(
+                tool_name, tool_input,
+                SimpleNamespace(delegated=self._is_delegated, tool_use_id=None, cards=cards, **context),
+            )
+            return PermissionResultDeny(message=CALL_DROPPED) if self._call_dropped(call) else result
+        except asyncio.CancelledError:
+            if live_cut(self._engine) is not None:
+                await asyncio.shield(cards.withdraw())
+            raise
+        finally:
+            self._bridged_asks.remove(asking)
+
+    async def _close_prompt(self, event: Any) -> None:
+        """Take down the prompt of a call that a mid-turn message skipped or
+        stopped: it has its result, so an answer would reach nobody."""
+        from fluid.context.steering import STEER_CUT_TEXT, STEER_SKIP_TEXT
+
+        prompt = self._open_prompts.pop(event.tool_use_id, None)
+        if prompt is None or not str(event.output or "").startswith((STEER_CUT_TEXT, STEER_SKIP_TEXT)):
+            return
+        task, cards = prompt
+        task.cancel()
+        await asyncio.wait({task})
+        self._perm_requests.pop(event.tool_use_id, None)
+        await cards.withdraw()
+
     async def receive_events(self) -> AsyncIterator[ProviderEvent]:
         """Translate the fluid Event stream into ProviderEvents for one turn.
 
@@ -3750,6 +3851,8 @@ class HarnessAdapter:
                 except Exception:  # Retry the receipt on later output.
                     logger.warning("[HarnessAdapter] Away delivery receipt failed", exc_info=True)
 
+            if type(event).__name__ == "ToolResult":
+                await self._close_prompt(event)
             for translated in self._translate(event):
                 if isinstance(translated, PermissionRequestEvent) and _work_run(self._options):
                     # A background work run has nobody to ask, whichever leg
@@ -3769,11 +3872,18 @@ class HarnessAdapter:
                             # person. Finish before consuming a turn terminal.
                             await self._bridge_question(translated)
                             continue
-                        task = asyncio.ensure_future(self._bridge_question(translated))
+                        bridge = self._bridge_question
                     else:
-                        task = asyncio.ensure_future(self._bridge_permission(translated))
+                        bridge = self._bridge_permission
+                    from app.core.interaction_wait import Cards
+
+                    cards = Cards()
+                    task = asyncio.ensure_future(bridge(translated, cards))
                     self._perm_bridge_tasks.add(task)
                     task.add_done_callback(self._perm_bridge_tasks.discard)
+                    call = translated.tool_use_id
+                    self._open_prompts[call] = (task, cards)
+                    task.add_done_callback(lambda _, call=call: self._open_prompts.pop(call, None))
                     continue
                 if (
                     isinstance(translated, PermissionRequestEvent)
@@ -4112,7 +4222,7 @@ class HarnessAdapter:
         """
         from fluid.messages.content import Text as FluidText
         from fluid.messages.content import ToolResultBlock as FluidToolResult
-        from fluid.messages.content import is_harness_note
+        from fluid.messages.content import is_inside_turn
 
         from app.core.provider.fluid_transcript import prompt_text
 
@@ -4124,7 +4234,7 @@ class HarnessAdapter:
             if role == "assistant" and prompts:
                 has_pair = True
                 continue
-            if role != "user" or is_harness_note(message):
+            if role != "user" or is_inside_turn(message):
                 continue
             blocks = []
             for block in getattr(message, "content", None) or []:
@@ -4577,17 +4687,9 @@ class HarnessAdapter:
         a hook or a rule let the call through. True for an allow, False for
         anything else, None when no approver is attached (nobody to ask).
         """
-        from types import SimpleNamespace
-
         if self._can_use_tool is None:
             return None
-        result = await self._can_use_tool(
-            tool_name,
-            tool_input,
-            SimpleNamespace(
-                tool_use_id=None, agent_id=None, delegated=self._is_delegated,
-            ),
-        )
+        result = await self._ask_app(tool_name, tool_input, agent_id=None)
         return type(result).__name__ == "PermissionResultAllow"
 
     def _owner_needed(self, tool_name: str, tool_input: Any, spec_risk: Optional[str] = None) -> bool:
@@ -4625,17 +4727,14 @@ class HarnessAdapter:
         """Put a fenced call to the owner through the app's approver (which
         shows the fence card, past every mode and rule); None when approved.
         With no approver attached nobody can be asked, so it is denied."""
-        from types import SimpleNamespace
-
         from app.core.background_permissions import GOOGLE_FENCE_NO_OWNER, GOOGLE_FENCE_REASON
 
         if self._can_use_tool is None:
             return GOOGLE_FENCE_NO_OWNER
         try:
-            result = await self._can_use_tool(
-                self._permission_tool_name(tool_name), tool_input,
-                SimpleNamespace(tool_use_id=None, agent_id=agent_id, delegated=self._is_delegated,
-                                tool_source=source, decision_reason=GOOGLE_FENCE_REASON),
+            result = await self._ask_app(
+                self._permission_tool_name(tool_name), tool_input, agent_id=agent_id,
+                tool_source=source, decision_reason=GOOGLE_FENCE_REASON,
             )
         except asyncio.CancelledError:
             raise
@@ -4658,17 +4757,14 @@ class HarnessAdapter:
         the owner's approval on its prompt counts (``app.core.owner_confirm``).
         With no approver attached nobody can be asked, so it is denied.
         """
-        from types import SimpleNamespace
-
         from app.core.background_permissions import ASK_REASON, NO_OWNER_DENIAL
 
         if self._can_use_tool is None:
             return NO_OWNER_DENIAL
         try:
-            result = await self._can_use_tool(
-                self._permission_tool_name(tool_name), tool_input,
-                SimpleNamespace(tool_use_id=None, agent_id=agent_id, delegated=self._is_delegated,
-                                assistant_owner=True, decision_reason=ASK_REASON),
+            result = await self._ask_app(
+                self._permission_tool_name(tool_name), tool_input, agent_id=agent_id,
+                assistant_owner=True, decision_reason=ASK_REASON,
             )
         except asyncio.CancelledError:
             raise
@@ -4914,7 +5010,7 @@ class HarnessAdapter:
         spec = lookup(name) if callable(lookup) else None
         return spec.name if spec is not None else name
 
-    async def _bridge_permission(self, ev: PermissionRequestEvent) -> None:
+    async def _bridge_permission(self, ev: PermissionRequestEvent, cards: Any = None) -> None:
         """Route one fluid permission request through the app's can_use_tool
         callback and submit the decision back to the engine.
 
@@ -4941,7 +5037,7 @@ class HarnessAdapter:
                 # ``delegated`` lets the approver read the session's mode
                 # the way this leg runs it (``effective_permission_mode``).
                 SimpleNamespace(
-                    tool_use_id=ev.tool_use_id, agent_id=None,
+                    tool_use_id=ev.tool_use_id, agent_id=None, cards=cards,
                     delegated=self._is_delegated,
                     # A high-risk call in an owner's-assistant session goes to
                     # the owner whatever the mode (app.core.background_permissions).
@@ -4988,7 +5084,7 @@ class HarnessAdapter:
                 ev.tool_use_id, exc_info=True,
             )
 
-    async def _bridge_question(self, ev: PermissionRequestEvent) -> None:
+    async def _bridge_question(self, ev: PermissionRequestEvent, cards: Any = None) -> None:
         """Post AskUser to the tray; retain blocking generic elicitation."""
         from types import SimpleNamespace
 
@@ -5005,7 +5101,7 @@ class HarnessAdapter:
                 self._permission_tool_name(ev.name),
                 ev.input,
                 SimpleNamespace(
-                    tool_use_id=ev.tool_use_id, agent_id=None,
+                    tool_use_id=ev.tool_use_id, agent_id=None, cards=cards,
                     question_request_id=ev.request_id,
                     nonblocking_question=bool(ev.input.get("_nonblocking")),
                 ),
@@ -5767,6 +5863,8 @@ class HarnessAdapter:
                         dict(steer) for steer in (event.steers or [])
                         if isinstance(steer, dict)
                     ],
+                    # A node of their own: no tool result was there to carry them.
+                    ends_reply=bool(getattr(event, "node_id", None)),
                     session_id=getattr(event, "session_id", "") or "",
                     uuid=self._uuid(event),
                 )
@@ -7051,13 +7149,23 @@ class HarnessAdapter:
         async def guarded_dispatch(
             name: str, input: Dict[str, Any], ctx: Optional[ToolCtx] = None, **kwargs: Any,
         ) -> ToolOutcome:
+            agent_id = ctx.extra.get("agent_id") if ctx is not None else None
+            main = self._is_delegated and ctx is not None and agent_id is None
+            token = _BRIDGED_CALL.set(ctx.extra.get("tool_use_id") if main and ctx else None)
+            try:
+                return await gated_dispatch(name, input, ctx, agent_id, **kwargs)
+            finally:
+                _BRIDGED_CALL.reset(token)
+
+        async def gated_dispatch(
+            name: str, input: Dict[str, Any], ctx: Optional[ToolCtx], agent_id: Any, **kwargs: Any,
+        ) -> ToolOutcome:
             from app.core.background_permissions import canonical, has_own_consent
             from app.core.tool_access import JOB_LOOKUP
 
             # A generation tool brought the lookup along (tool_access.with_job_lookup),
             # so a saved Deny on it is read before anything below asks for the call.
             denial = await saved_denial(name, input) if canonical(name) == JOB_LOOKUP else None
-            agent_id = ctx.extra.get("agent_id") if ctx is not None else None
             spec = registry.get(name)
             source = getattr(spec, "source", None) if spec is not None else None
             if denial:
@@ -7071,6 +7179,8 @@ class HarnessAdapter:
                 # The tool's own card or grant is the owner's consent
                 # (background_permissions.OWN_CONSENT_TOOLS).
                 denial = await saved_denial(name, input)
+            if not denial and self._call_dropped(_BRIDGED_CALL.get()):
+                denial = CALL_DROPPED
             if denial:
                 return ToolOutcome(text=denial, is_error=True)
             return await dispatch(name, input, ctx, **kwargs)

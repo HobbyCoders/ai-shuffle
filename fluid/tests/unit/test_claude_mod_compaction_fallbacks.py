@@ -26,10 +26,10 @@ from fluid.engine.claude_mod_compaction import (
     _row_tokens,
     with_deliveries,
 )
-from fluid.engine.delegated import DelegatedLoop, compaction_summary_in_transcript
+from fluid.engine.delegated import STEER_CONTINUE_NOTE, DelegatedLoop, compaction_summary_in_transcript
 from fluid.events.model import TurnStarted
 from fluid.messages import Message, Text, Thinking, ToolResultBlock, ToolUseBlock
-from fluid.messages.content import SteerDelivery
+from fluid.messages.content import MID_TURN_META_KEY, SteerDelivery
 from fluid.store.base import MemoryStore, SessionNode
 from fluid.tools.builtins import register_builtins
 from fluid.tools.registry import ToolRegistry
@@ -263,6 +263,32 @@ def test_an_answer_away_mode_gave_is_not_the_persons_word():
     ids = {u['tool_use_id'] for r in out for u in r['toolUses']}
     assert shown_in(chat).count(big) == 1
     assert 'real' in ids and 'auto' not in ids
+
+
+@pytest.mark.parametrize('listed', ['as_stored', 'with_the_continue_note'])
+def test_a_send_now_message_is_part_of_the_running_request(listed):
+    """"Send now" cut a reply, so the message is a user message of its own inside
+    the turn. It is no request that ends the one before it, and both stay whole."""
+    said = format_steer('\n'.join(f'MID-{k:03d} use the new table.' for k in range(200))).strip()
+    big = 'Migrate the store.\n' + 'rule ' * 1_000 + 'LAST-RULE'
+    chat = Chat()
+    chat.grow(4)
+    says(chat, 'user', big)
+    works(chat, 'a', 40)
+    says(chat, 'assistant', 'I was about to')
+    row = chat._add(Message('user', [Text(said)], provider_meta={MID_TURN_META_KEY: True}))
+    if listed == 'with_the_continue_note':  # what the live CLI was sent
+        row = {**row, 'text': said + STEER_CONTINUE_NOTE, 'handle': 'cli-own'}
+    chat.cli.append(row)
+    works(chat, 'b', 40)
+    host: set[str] = set()
+    for cycle in range(3):
+        host.add(says(chat, 'user', TASK_DONE))
+        works(chat, f'c{cycle}', 110)
+        chat.compact('auto', host_turns=frozenset(host))
+        shown = shown_in(chat)
+        assert shown.count(big) == shown.count(said) == 1
+        assert shown.index(big) < shown.index(said)
 
 
 def test_a_steer_records_that_the_host_wrote_it_and_older_rows_read_as_before():

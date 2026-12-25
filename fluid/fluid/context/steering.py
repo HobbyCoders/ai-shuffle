@@ -34,6 +34,24 @@ NOTICE_OPEN = (
 NOTICE_CLOSE = "[/harness notice]"
 
 
+# The result of a tool call that never started because the user wrote first. It
+# is not an error: hosts match the opening words to show it as skipped.
+STEER_SKIP_TEXT = (
+    "Not run: the user sent a message before this call started. Read the "
+    "message first, then make this call again if it is still wanted."
+)
+# Opens the result of a call the user cut short with "Send now".
+STEER_CUT_TEXT = (
+    "Stopped before it finished: the user chose to send a message now. The "
+    "call may have partly run, so check its effects before repeating it."
+)
+
+
+def cut_tool_text(partial: str = "") -> str:
+    """The result of a call stopped by "Send now", with what it had printed."""
+    return f"{STEER_CUT_TEXT}\n{partial}" if partial.strip() else STEER_CUT_TEXT
+
+
 def format_steer(text: str) -> str:
     """Render one steer for appending to a tool result."""
     return f"\n\n{STEER_OPEN}\n{text}\n{STEER_CLOSE}"

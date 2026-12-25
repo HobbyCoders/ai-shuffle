@@ -1,7 +1,7 @@
 /**
  * Behavior tests for PendingMessages — the user bubbles for prompts that have
  * been sent but not yet handed to the model. The LAST bubble owns the "Not seen
- * yet" row with Interrupt + unsend; earlier bubbles only carry the unsend "×".
+ * yet" row with Send now + unsend; earlier bubbles only carry the unsend "×".
  */
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/svelte';
@@ -18,11 +18,11 @@ function makeMessage(over: Partial<QueuedMessage> = {}): QueuedMessage {
 	};
 }
 
-function renderPending(messages: QueuedMessage[], extra: { stale?: boolean; ownerName?: string | null } = {}) {
+function renderPending(messages: QueuedMessage[], extra: { stale?: boolean; ownerName?: string | null; runningTool?: string | null } = {}) {
 	const onRemove = vi.fn();
-	const onInterrupt = vi.fn();
-	const result = render(PendingMessages, { props: { messages, onRemove, onInterrupt, ...extra } });
-	return { ...result, onRemove, onInterrupt };
+	const onSendNow = vi.fn((_id: string) => true);
+	const result = render(PendingMessages, { props: { messages, onRemove, onSendNow, ...extra } });
+	return { ...result, onRemove, onSendNow };
 }
 
 describe('PendingMessages', () => {
@@ -32,7 +32,7 @@ describe('PendingMessages', () => {
 			? { lead: '', pairs: [{ question: 'Colour?', answer: 'Teal' }] } : null);
 		const { container } = render(PendingMessages, { props: {
 			messages: [makeMessage({ content }), makeMessage({ id: 'q-2', content: 'plain follow-up' })],
-			onRemove: vi.fn(), onInterrupt: vi.fn(), questionAnswersFor
+			onRemove: vi.fn(), onSendNow: vi.fn(() => true), questionAnswersFor
 		} });
 		const pairs = [...container.querySelectorAll('.qa-pair')].map((pair) => [
 			pair.querySelector('dt')?.textContent, pair.querySelector('dd')?.textContent
@@ -40,7 +40,7 @@ describe('PendingMessages', () => {
 		expect(pairs).toEqual([['Colour?', 'Teal']]);
 		expect(container.textContent).not.toContain('Answer to your question:');
 		expect(screen.getByText('plain follow-up')).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Interrupt' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Send now' })).toBeTruthy();
 	});
 
 	it('shows a recorded attachment as a chip, never its raw upload path (#1313)', () => {
@@ -59,24 +59,24 @@ describe('PendingMessages', () => {
 		const statusText = (col: Element) => col.querySelector('.pending-status')?.textContent;
 
 		it('shows "Cancelling…" and disables the controls when every chip is cancelling', async () => {
-			const { container, onRemove, onInterrupt } = renderPending([
+			const { container, onRemove, onSendNow } = renderPending([
 				makeMessage({ id: 'q-1', status: 'cancelling' })
 			]);
 
 			expect(statusText(container)).toBe('Cancelling…');
 			expect(screen.queryByText('Not seen yet')).toBeNull();
-			const interrupt = screen.getByRole('button', { name: 'Interrupt' }) as HTMLButtonElement;
+			const sendNow = screen.getByRole('button', { name: 'Send now' }) as HTMLButtonElement;
 			const remove = container.querySelector('.pending-remove') as HTMLButtonElement;
-			expect(interrupt.disabled).toBe(true);
+			expect(sendNow.disabled).toBe(true);
 			expect(remove.disabled).toBe(true);
 
-			await fireEvent.click(interrupt);
+			await fireEvent.click(sendNow);
 			await fireEvent.click(remove);
-			expect(onInterrupt).not.toHaveBeenCalled();
+			expect(onSendNow).not.toHaveBeenCalled();
 			expect(onRemove).not.toHaveBeenCalled();
 		});
 
-		it('shows "Already sent" with no unsend or Interrupt controls', () => {
+		it('shows "Already sent" with no unsend or Send now controls', () => {
 			const { container } = renderPending([
 				makeMessage({ id: 'q-1', content: 'first', status: 'delivered' }),
 				makeMessage({ id: 'q-2', content: 'second', status: 'delivered' })
@@ -87,35 +87,35 @@ describe('PendingMessages', () => {
 			expect(statuses.every((s) => s.classList.contains('is-delivered'))).toBe(true);
 			expect(container.querySelector('.hover-remove')).toBeNull();
 			expect(container.querySelector('.pending-remove')).toBeNull();
-			expect(screen.queryByRole('button', { name: 'Interrupt' })).toBeNull();
+			expect(screen.queryByRole('button', { name: 'Send now' })).toBeNull();
 		});
 
-		it('keeps one enabled Interrupt on the last actionable chip behind a cancelling or delivered tail', async () => {
+		it('keeps one enabled Send now on the last actionable chip behind a cancelling or delivered tail', async () => {
 			for (const status of ['cancelling', 'delivered'] as const) {
-				const { container, onInterrupt, onRemove } = renderPending([
+				const { container, onSendNow, onRemove } = renderPending([
 					makeMessage({ id: 'q-1', content: 'first' }),
 					makeMessage({ id: 'q-2', content: 'second', status })
 				]);
 				const cols = container.querySelectorAll('.usercol');
-				const interrupts = screen.getAllByRole('button', { name: 'Interrupt' }) as HTMLButtonElement[];
-				expect(interrupts).toHaveLength(1);
-				expect(interrupts[0].disabled).toBe(false);
-				expect(cols[0].contains(interrupts[0])).toBe(true);
+				const buttons = screen.getAllByRole('button', { name: 'Send now' }) as HTMLButtonElement[];
+				expect(buttons).toHaveLength(1);
+				expect(buttons[0].disabled).toBe(false);
+				expect(cols[0].contains(buttons[0])).toBe(true);
 				expect(cols[0].querySelector('.hover-remove')).toBeNull();
 				// The tail keeps only its own (disabled) hover × while cancelling; none once delivered.
 				const tailButtons = [...cols[1].querySelectorAll('button')] as HTMLButtonElement[];
 				expect(tailButtons.map((b) => [b.classList[0], b.disabled])).toEqual(
 					status === 'cancelling' ? [['hover-remove', true]] : []
 				);
-				await fireEvent.click(interrupts[0]);
 				await fireEvent.click(cols[0].querySelector('.pending-remove') as HTMLElement);
-				expect(onInterrupt).toHaveBeenCalledTimes(1);
+				await fireEvent.click(buttons[0]);
+				expect(onSendNow).toHaveBeenCalledTimes(1);
 				expect(onRemove).toHaveBeenCalledWith('q-1');
 				cleanup();
 			}
 		});
 
-		it('retires the delivered bubble without losing Interrupt on the remaining queue', async () => {
+		it('retires the delivered bubble without losing Send now on the remaining queue', async () => {
 			const SID = 'pending-messages-test';
 			pendingQueue.reset(SID, true);
 			const a = makeMessage({ id: 'turn-a', content: 'first' });
@@ -127,25 +127,78 @@ describe('PendingMessages', () => {
 			const key = pendingQueue.requestRemoval(SID, b);
 			await view.rerender({ messages: pendingQueue.reconcile(SID, rows) });
 			expect(statusText(view.container.querySelectorAll('.usercol')[1])).toBe('Cancelling…');
-			expect((screen.getByRole('button', { name: 'Interrupt' }) as HTMLButtonElement).disabled).toBe(false);
+			expect((screen.getByRole('button', { name: 'Send now' }) as HTMLButtonElement).disabled).toBe(false);
 
 			pendingQueue.applyRemovalVerdict(SID, key, 'already_delivered');
 			await view.rerender({ messages: pendingQueue.reconcile(SID, rows) });
 			expect(view.container.querySelectorAll('.usercol')).toHaveLength(1);
 			expect(screen.queryByText('second')).toBeNull();
 			expect(screen.getByText('first')).toBeTruthy();
-			const interrupt = screen.getByRole('button', { name: 'Interrupt' }) as HTMLButtonElement;
-			expect(interrupt.disabled).toBe(false);
-			await fireEvent.click(interrupt);
-			expect(view.onInterrupt).toHaveBeenCalledTimes(1);
+			const sendNow = screen.getByRole('button', { name: 'Send now' }) as HTMLButtonElement;
+			expect(sendNow.disabled).toBe(false);
+			await fireEvent.click(sendNow);
+			expect(view.onSendNow).toHaveBeenCalledTimes(1);
 			pendingQueue.reset(SID, true);
 		});
 	});
 });
 
+describe('PendingMessages — Send now', () => {
+	const row = (container: HTMLElement) => container.querySelector('.pending-actions')!.textContent;
+
+	it('names the running tool, without saying the message waits for it alone', async () => {
+		const { container, rerender } = renderPending([makeMessage()], { runningTool: 'Bash' });
+		expect(container.querySelector('.pending-hint')!.textContent).toBe('Not seen yet · Bash running');
+		await rerender({ runningTool: null });
+		expect(container.querySelector('.pending-hint')!.textContent).toBe('Not seen yet');
+	});
+
+	it('shows it is sending at once, asks once, and rests the unsend', async () => {
+		const { container, onSendNow, onRemove } = renderPending(
+			[makeMessage({ id: 'local', clientMessageId: 'client-1' })], { runningTool: 'Bash' });
+		const button = screen.getByRole('button', { name: 'Send now' }) as HTMLButtonElement;
+		await fireEvent.click(button);
+		await fireEvent.click(button);
+		await fireEvent.click(container.querySelector('.pending-remove')!);
+		expect(onSendNow).toHaveBeenCalledExactlyOnceWith('local');
+		expect(onRemove).not.toHaveBeenCalled();
+		expect(row(container)).toContain('Sending now…');
+		expect(button.disabled).toBe(true);
+	});
+
+	it('keeps sending when the server confirms the row, and not for a newer message', async () => {
+		const { container, onSendNow, rerender } = renderPending([makeMessage({ id: 'local', clientMessageId: 'client-1' })]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Send now' }));
+		await rerender({ messages: [makeMessage({ id: 'turn-1', clientMessageId: 'client-1' })] });
+		expect(row(container)).toContain('Sending now…');
+		await rerender({ messages: [
+			makeMessage({ id: 'turn-1', clientMessageId: 'client-1' }), makeMessage({ id: 'turn-2', content: 'and this' })
+		] });
+		await fireEvent.click(screen.getByRole('button', { name: 'Send now' }));
+		expect(onSendNow).toHaveBeenLastCalledWith('turn-2');
+	});
+
+	it('is never a dead button: a press that went nowhere can be repeated', async () => {
+		vi.useFakeTimers();
+		try {
+			const { onSendNow } = renderPending([makeMessage()]);
+			const button = screen.getByRole('button', { name: 'Send now' }) as HTMLButtonElement;
+			onSendNow.mockReturnValueOnce(false); // offline
+			await fireEvent.click(button);
+			expect(button.disabled).toBe(false);
+			await fireEvent.click(button);
+			expect(button.disabled).toBe(true);
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(button.disabled).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
 describe('PendingMessages — unconfirmed queue (#524)', () => {
 	it('keeps every bubble and its controls, swapping only the hint and outline', async () => {
-		const { container, onRemove, onInterrupt } = renderPending(
+		const { container, onRemove, onSendNow } = renderPending(
 			[makeMessage({ id: 'q-1', content: 'first' }), makeMessage({ id: 'q-2', content: 'second' })],
 			{ stale: true, ownerName: 'ServerWorker' }
 		);
@@ -154,11 +207,11 @@ describe('PendingMessages — unconfirmed queue (#524)', () => {
 		expect(screen.queryByText('Not seen yet')).toBeNull();
 		const hint = screen.getByText('Unconfirmed · retrying…');
 		expect(hint.getAttribute('title')).toContain("Can't reach ServerWorker");
-		await fireEvent.click(screen.getByText('Interrupt'));
-		expect(onInterrupt).toHaveBeenCalledTimes(1);
 		const remove = container.querySelector('.pending-remove') as HTMLButtonElement;
 		await fireEvent.click(remove);
 		expect(onRemove).toHaveBeenCalledWith('q-2');
+		await fireEvent.click(screen.getByText('Send now'));
+		expect(onSendNow).toHaveBeenCalledTimes(1);
 	});
 
 	it('a status verdict still wins over the stale hint', () => {

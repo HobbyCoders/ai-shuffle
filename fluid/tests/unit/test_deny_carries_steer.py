@@ -202,7 +202,7 @@ def _armed_loop(pending: list) -> tuple:
     loop._peer_admission_open = True
     loop._active_turn_id = "turn_1"
     loop.deny_carries_steers = _placeholder_only
-    mapper = SimpleNamespace(turn_id="turn_1", main_tool_use_ids={"toolu_main"})
+    mapper = SimpleNamespace(turn_id="turn_1", main_tool_message={}, main_tool_use_ids={"toolu_main"})
     return loop, mapper
 
 

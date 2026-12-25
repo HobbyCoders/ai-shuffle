@@ -24,6 +24,7 @@
 	import { isDismissedQuestion, isPostedQuestion, QUESTION_DISMISSED_LABEL } from './question-outcome';
 	import { isQuestionTool, QUESTION_STEP_NAME, QUESTION_WAITING_LABEL } from './question-answer';
 	import { stripUntrustedFence } from '$lib/utils/untrusted-fence';
+	import { steerOutcome } from '$lib/utils/steer-outcome';
 	import { Download } from 'lucide-svelte';
 	import {
 		mediaFileLabel,
@@ -109,12 +110,14 @@
 	// Posting a question returns at once; the step is not done until the answer
 	// comes back, so it reads as waiting on the reader rather than complete.
 	const waiting = $derived(awaitingAnswer && isQuestionTool(name) && status !== 'error');
+	// Skipped or stopped by the reader's own message: their choice, not a failure.
+	const steered = $derived(steerOutcome(shownResult));
 	const compactName = $derived(
 		isQuestionTool(name) ? QUESTION_STEP_NAME
 			: status === 'running' ? liveToolLabel(name, input, partialInput) : displayToolName(name)
 	);
 	const stateLabel = $derived(
-		waiting ? QUESTION_WAITING_LABEL : status === 'queued' ? 'Queued' : toolStateLabel(status, dismissedQuestion)
+		steered ?? (waiting ? QUESTION_WAITING_LABEL : status === 'queued' ? 'Queued' : toolStateLabel(status, dismissedQuestion))
 	);
 	const accessibleLabel = $derived(
 		`${compactName}${preview ? `: ${preview}` : ''}. ${stateLabel}`
@@ -226,13 +229,13 @@
 		{/if}
 
 		<span class="wright">
-			{#if status !== 'complete' || dismissedQuestion || waiting}
-				<span class="wl-state" class:is-error={status === 'error' && !dismissedQuestion}>{stateLabel}</span>
+			{#if status !== 'complete' || dismissedQuestion || waiting || steered}
+				<span class="wl-state" class:is-error={status === 'error' && !dismissedQuestion && !steered}>{stateLabel}</span>
 			{/if}
 			<svg class="wl-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 				<path d="m6 9 6 6 6-6" />
 			</svg>
-			{#if dismissedQuestion}
+			{#if dismissedQuestion || steered}
 				<svg class="wl-glyph is-muted" data-testid="tool-dismissed-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
 					<circle cx="12" cy="12" r="9" />
 					<path stroke-linecap="round" d="M8.5 12h7" />

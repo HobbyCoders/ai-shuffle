@@ -14,7 +14,7 @@ import json
 import logging
 import time
 import uuid
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -175,7 +175,8 @@ class NodeWorker:
         except WorkerLost as exc:
             return {"error": str(exc)}
 
-    async def submit(self, tool_name: str, args: dict, timeout: float = 170, *, credential: str) -> dict:
+    async def submit(self, tool_name: str, args: dict, timeout: float = 170, leaving: Optional[Callable[[], None]] = None,
+                     *, credential: str) -> dict:
         """Run a fal.ai tool only as far as fal accepting its job.
 
         Returns ``{"submitted": {endpoint, request_id, target}}``,
@@ -185,20 +186,22 @@ class NodeWorker:
 
         ``deadline`` (epoch ms, the same clock in both processes) is the one
         limit of the whole submission: Node sends nothing after it, whatever
-        came first (a slow start, a schema lookup, a retry). ``credential``: the
-        fal key that pays for this job; the process itself holds none.
+        came first (a slow start, a schema lookup, a retry). ``leaving`` is
+        called right before the request is written; if it raises, nothing is.
+        ``credential``: the fal key that pays for this job; the process itself
+        holds none.
         """
         try:
             deadline = (time.time() + timeout - ANSWER_SECONDS) * 1000
             answer = await self._request({"tool": tool_name, "args": args, "mode": "submit", "deadline": deadline,
-                                          "credential": credential}, timeout)
+                                          "credential": credential}, timeout, leaving)
         except WorkerLost as exc:
             return {"submit_unknown": True, "error": str(exc)}
         # The worker's own error means the tool raised before it submitted.
         return answer if "error" not in answer or "submit_unknown" in answer else {
             "result": {"success": False, "error": answer["error"]}}
 
-    async def _request(self, body: dict, timeout: float) -> dict:
+    async def _request(self, body: dict, timeout: float, leaving: Optional[Callable[[], None]] = None) -> dict:
         tool_name = body["tool"]
         # Ensure worker is running (lock protects startup race)
         async with self._lock:
@@ -215,6 +218,8 @@ class NodeWorker:
         request = json.dumps({"id": req_id, **body})
 
         async def exchange() -> dict:
+            if leaving is not None:
+                leaving()
             self._process.stdin.write((request + "\n").encode())
             await self._process.stdin.drain()
             return await future

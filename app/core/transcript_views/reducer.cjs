@@ -1308,6 +1308,7 @@ function reduceInternal(state, event, observe) {
       const startsAgentTurn = state.pendingAgentWake && !event.not_sent;
       if (startsAgentTurn) state = { ...state, pendingAgentWake: false };
       if (!syntheticTranscript && !event.not_sent) state = markAttemptBoundary(state, seq);
+      if (event.ends_reply === true) state = closeOpen(state);
       const content = str(event.content);
       if (content.includes("<task-notification>")) {
         const { blocks, outside } = splitTaggedBlocks(content, "task-notification");
@@ -2494,7 +2495,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "c6cdf2632892dfb2bd763b7c7c6817a7d65584df69d7bb4d788be33cde15e921";
+var REDUCER_FINGERPRINT = "d0e578dc0d0a9fbb528a9c59fec05608ffed5a74a266053ac864678dc3a62385";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

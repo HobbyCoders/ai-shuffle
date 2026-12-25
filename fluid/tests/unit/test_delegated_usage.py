@@ -253,6 +253,31 @@ def test_without_the_partial_stream_the_result_settles_the_last_call() -> None:
     )
 
 
+def test_a_continued_turn_counts_the_next_requests_tokens_from_zero() -> None:
+    """"Send now" goes on in a second CLI request on the same mapper, and that
+    result's counts are its own: what the first call produced is not in them."""
+    mapper = StreamJsonMapper(session_id="s", turn_id="t", model="opus", user_node_id="n")
+    result = {"type": "result", "subtype": "success", "num_turns": 1}
+    first = [_assistant("msg_1", {"input_tokens": 100, "output_tokens": 3}),
+             {**result, "total_cost_usd": 0.02, "usage": {"input_tokens": 100, "output_tokens": 500}}]
+    events = [e for f in first for e in mapper.feed(f).events]
+    done = next(e for e in events if isinstance(e, TurnComplete))
+    mapper.carry_attempt(dict(done.usage), done.cost_usd, done.num_model_calls)
+    second = [_assistant("msg_2", {"input_tokens": 120, "output_tokens": 2}),
+              {**result, "total_cost_usd": 0.03, "usage": {"input_tokens": 120, "output_tokens": 40}}]
+    events += [e for f in second for e in mapper.feed(f).events]
+    usages = [e for e in events if isinstance(e, Usage)]
+    assert [u.output_tokens for u in usages] == [500, 40]
+    end = [e for e in events if isinstance(e, TurnComplete)][-1]
+    assert end.usage["output_tokens"] == 540
+
+    # A second request whose frames carry no usage still gets its one record.
+    mapper.carry_attempt(dict(end.usage), end.cost_usd, end.num_model_calls)
+    bare = mapper.feed({**result, "total_cost_usd": 0.04, "usage": {"input_tokens": 9, "output_tokens": 7}})
+    assert [u.output_tokens for u in bare.events if isinstance(u, Usage)] == [7]
+
+
+
 def test_a_result_never_lowers_a_calls_own_count() -> None:
     mapper = StreamJsonMapper(session_id="s", turn_id="t", model="opus", user_node_id="n")
     frames = [

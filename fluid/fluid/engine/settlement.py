@@ -13,6 +13,7 @@ from typing import Any
 
 from fluid.events.model import ErrorEvent, Event, Interrupted, ToolResult, ToolUse
 from fluid.messages import Image, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages.content import SteerDelivery
 
 _REASON_LIMIT = 300
 
@@ -48,12 +49,19 @@ class ReplySettlement:
         self._batch_ids: list[str] = []
         self._batch_mark: ReadLedgerMark | None = None
         self._kept: list[ToolResultBlock] = []
-        # call id -> its result write, which outlives a cancelled caller
+        # call id (or node id) -> its write, which outlives a cancelled caller
         self._writes: dict[str, asyncio.Future[Any]] = {}
+        # call id -> the messages its result hands to the model
+        self._carried: dict[str, list[SteerDelivery]] = {}
 
-    def track(self, call_id: str, write: asyncio.Future[Any]) -> None:
+    def track(
+        self, call_id: str, write: asyncio.Future[Any],
+        carried: list[SteerDelivery] | None = None,
+    ) -> None:
         """Note ``call_id``'s result when its write lands, caller or not."""
         self._writes[call_id] = write
+        if carried:
+            self._carried[call_id] = carried
 
         def landed(done: asyncio.Future[Any]) -> None:
             if not done.cancelled() and done.exception() is None:
@@ -82,7 +90,11 @@ class ReplySettlement:
             return None
         content: list[Any] = [Text(event.output)]
         content += [Image(media_type=i["media_type"], data=i["data"]) for i in event.images or ()]
-        return ToolResultBlock(tool_use_id=call_id, content=content, is_error=event.is_error)
+        carried = self._carried.get(call_id, [])
+        return ToolResultBlock(
+            tool_use_id=call_id, content=content, is_error=event.is_error,
+            delivered_steers=carried, delivery_metadata_version=1 if carried else 0,
+        )
 
     def open_batch(self, node: Any, ctx: Any) -> None:
         """``node`` (an assistant node) is stored; its calls await results.
@@ -124,7 +136,7 @@ class ReplySettlement:
     def pending(self) -> bool:
         return bool(self._batch_node) or any(
             call_id not in self._answered for call_id in self._announced
-        )
+        ) or any(not write.done() for write in self._writes.values())
 
     def closing_blocks(self, text: str) -> tuple[str | None, list[ToolResultBlock]]:
         """The open batch's node id and its results: each call's real result,

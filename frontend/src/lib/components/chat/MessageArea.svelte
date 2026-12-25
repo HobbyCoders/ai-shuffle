@@ -148,6 +148,8 @@
 	import NotesList from '$lib/components/NotesList.svelte';
 	import { notesFromToolMessage } from '$lib/utils/note-tool';
 	import { UI_MOUNT } from '$lib/utils/ui-signature';
+	import { runningToolName } from '$lib/utils/tool-preview';
+	import { steerOutcome } from '$lib/utils/steer-outcome';
 	import MediaLightbox from './MediaLightbox.svelte';
 	import PendingMessages from './PendingMessages.svelte';
 	import PendingStatusAnnouncer from './PendingStatusAnnouncer.svelte';
@@ -2813,6 +2815,9 @@
 		$activeSession.messages
 	));
 	const pendingPeerMessages = $derived($activeSession.pendingPeerMessages ?? []);
+	const pendingRunningTool = $derived(
+		pendingMessages.length && $activeSession.isStreaming ? runningToolName($activeSession.messages) : null
+	);
 
 	// Give a queue handoff's held slot back. Shrinking it above a docked bubble
 	// moves the slot's top edge. In a paint that also grows the reply and
@@ -3251,7 +3256,8 @@
 							stale={!!$activeSession.queueStale}
 							ownerName={$activeSession.isRemote ? $activeSession.ownerDeviceName : null}
 							onRemove={(id) => liveActiveSession.unsendQueuedMessage(id)}
-							onInterrupt={() => liveActiveSession.interruptForQueuedMessages()}
+							onSendNow={(id) => liveActiveSession.sendQueuedMessageNow(id)}
+							runningTool={pendingRunningTool}
 							questionAnswersFor={(content) => questionAnswersFor(content, projectedMessages)}
 						/>
 					{/if}
@@ -3449,7 +3455,7 @@
 			status={message.toolStatus || 'running'}
 			streaming={message.streaming}
 		/>
-	{:else if message.type === 'tool_use' && message.toolName === 'run_python' && message.toolStatus !== 'error'}
+	{:else if message.type === 'tool_use' && message.toolName === 'run_python' && (message.toolStatus !== 'error' || steerOutcome(message.toolResult))}
 		<!-- Code mode: a run_python cell is plumbing, not work. The tool calls it
 		     makes are reported by their own cards as they fire, so the cell itself
 		     adds a wall of Python and nothing else - while it runs as much as once

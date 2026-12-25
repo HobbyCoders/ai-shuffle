@@ -617,6 +617,29 @@ async def test_pinned_harness_note_is_not_a_missing_cli_prompt(monkeypatch, tmp_
 
 
 @pytest.mark.asyncio
+async def test_a_message_sent_into_the_turn_keeps_the_reseeded_handle(mock_db, monkeypatch, tmp_path):
+    """"Send now" keeps its text as a node inside the turn. It reaches the
+    re-seeded transcript, but it is no prompt, so the next connect resumes it."""
+    from fluid.messages.content import MID_TURN_META_KEY
+
+    from app.core.provider.fluid_pg_store import PgFluidStore
+
+    options = _options(tmp_path)
+    store = PgFluidStore()
+    await _seed(store, PELICAN)
+    sent = _node("n3", "n2", "user", "Use teal instead")
+    sent.message.provider_meta[MID_TURN_META_KEY] = True
+    await store.append(SID, sent)
+    await store.append(SID, _node("n4", "n3", "assistant", "Teal it is"))
+
+    first = (await _connect(monkeypatch, store, options))["cli_session_id"]
+    transcript = _projects(tmp_path) / cli_project_dir_name(options.cwd) / f"{first}.jsonl"
+    assert "Use teal instead" in transcript.read_text(encoding="utf-8")
+    _no_reseed(monkeypatch)
+    assert (await _connect(monkeypatch, store, options))["cli_session_id"] == first
+
+
+@pytest.mark.asyncio
 async def test_a_slash_command_turn_is_not_staleness(monkeypatch, tmp_path):
     """The delegated leg hands "/cmd" to the CLI unexpanded; the CLI records
     its own command entries, never the typed text."""

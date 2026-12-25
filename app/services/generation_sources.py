@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from urllib.request import url2pathname
 
+from app.core.generation_budget import ensure_wanted
 from app.core.generation_confirmations import Confirmations
 from app.core.generation_resolver import Candidate, DO_NOT_RETRY, INCLUDED_PRICE, RunContext, UNKNOWN_PRICE, price_total
 from app.db.async_database import run_sync
@@ -706,6 +707,7 @@ class Sources:
                     tool[key] = options[key]
             items, usage = [], {}
             try:
+                ensure_wanted()
                 warning = await native_images.stream_images(client, ProviderRequest(model=text_model,
                     messages=[Message("user", [Text(prompt)])], tools=[tool], extra={"tool_choice": {"type": "image_generation"}}), items, usage)
             finally:

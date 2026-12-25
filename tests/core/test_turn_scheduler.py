@@ -2252,3 +2252,56 @@ async def test_only_a_usage_limit_429_schedules_a_resume(
         for task in list(wakeup_service._timers.values()):
             task.cancel()
         wakeup_service._timers.clear()
+
+
+# --- Queued rows a Stop named and has not finished settling (S20, S25) ---
+
+def _parked_with_background_work(session_id, *task_ids):
+    turn = turns_db.enqueue_turn(session_id, "user", prompt="work", profile_id="p1")
+    turns_db.start_turn(turn["id"], None, "runner")
+    turns_db.park_turn(turn["id"], list(task_ids))
+    for task_id in task_ids:
+        task_registry.start_task(session_id, task_id, "bash", task_id, tool_use_id=task_id)
+        task_registry.mark_background_launch(session_id, task_id)
+    return turn
+
+
+async def test_a_result_is_not_merged_into_a_wake_its_stop_will_remove(mock_db):
+    from app.core import stop_receipts
+    from app.db import database
+    from app.db import stop_receipts as receipts
+
+    database.create_session("s25", None)
+    _parked_with_background_work("s25", "old", "new")
+    with patch.object(turn_scheduler, "kick"), patch.object(turn_scheduler, "_kick_after_batch_window"):
+        await turn_scheduler.on_task_terminal("s25", {"task_id": "old", "status": "completed", "summary": "old result"})
+        [stopped] = turns_db.get_queued_turns("s25")
+        named = turns_db.capture_stop_receipt("s25", stopped["parent_turn_id"], None)
+        assert named["queued"] == [stopped["id"]]
+        # A newer message lifts the latch, and work of its own ends before that cleanup.
+        turns_db.enqueue_turn("s25", "user", prompt="do C", profile_id="p1", payload={turns_db.PERSON_INPUT_KEY: True})
+        assert await turn_scheduler._hold_in_queued_unpark("s25", "a note") is None
+        await turn_scheduler.on_task_terminal("s25", {"task_id": "new", "status": "completed", "summary": "new result"})
+        for receipt in named["cleanup_receipts"]:
+            await stop_receipts.consume(receipts.get(receipt))
+    assert turns_db.get_turn(stopped["id"])["state"] == "aborted"
+    [wake] = [t for t in turns_db.get_queued_turns("s25") if t["source"] == "unpark"]
+    assert "new result" in wake["prompt"] and "old result" not in wake["prompt"]
+
+
+def test_nothing_waits_for_a_message_its_stop_will_remove(mock_db, monkeypatch):
+    """A cut-off turn's continuation, and an automatic turn held by a usage limit."""
+    from app.core import limit_resume
+    from app.db import database
+
+    database.create_session("s20", None)
+    turns_db.enqueue_turn("s20", "user", prompt="do B", profile_id="p1")
+    monkeypatch.setattr(limit_resume, "hold_until", lambda sid: 99.0)
+    wake = {"id": "wake", "source": "wakeup", "payload": {}}
+
+    def waits():
+        return turn_scheduler._owner_turn_queued("s20", wake), turn_scheduler._held_by_usage_limit("s20", wake)
+
+    assert waits() == (True, None)
+    assert len(turns_db.capture_stop_receipt("s20", None, None)["queued"]) == 1
+    assert waits() == (False, 99.0)

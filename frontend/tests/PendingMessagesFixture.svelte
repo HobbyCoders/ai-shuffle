@@ -23,7 +23,7 @@
 	{#each groups as [label, messages] (label)}
 		<section>
 			<h2>{label}</h2>
-			<PendingMessages {messages} onRemove={noop} onInterrupt={noop} />
+			<PendingMessages {messages} onRemove={noop} onSendNow={() => true} />
 		</section>
 	{/each}
 </main>

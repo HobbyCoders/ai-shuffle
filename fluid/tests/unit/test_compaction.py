@@ -10,13 +10,14 @@ import asyncio
 
 from fluid.context.compaction import (
     EPOCH_STUB, CompactionConfig, Compactor, Promotion, completed_segments, is_turn_start,
-    measurement_scale, render_span_digest, split_spans,
+    measurement_scale, render_epoch_stub, render_span_digest, split_spans,
 )
 from fluid.context.steer_render import CURRENT_RENDER_VERSION, RENDER_VERSION_V2
 from fluid.context.trim import TrimConfig, estimate_tokens_of_messages
 from fluid.engine.native import NativeLoop, repair_dangling_tool_calls
 from fluid.events import ContextCompaction, ErrorEvent, SetModel, TurnComplete, UserTurn
 from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages.content import MID_TURN_META_KEY
 from fluid.providers.base import ProviderRequest, StreamChunk
 from fluid.store.base import SessionNode
 from fluid.store.jsonl import JsonlStore
@@ -191,7 +192,6 @@ def test_optional_rejection_rolls_back_and_window_protection_keeps_the_floor() -
 
 
 def test_long_turn_segments_preserve_pairing_steers_and_replay() -> None:
-    from fluid.context.compaction import render_epoch_stub
     from fluid.messages.content import SteerDelivery
 
     nodes = _growing_turn(50)
@@ -251,6 +251,19 @@ def test_span_split_turn_boundaries() -> None:
     assert not is_turn_start(nodes[2])
     # Real user turns are, even with a system-reminder Text appended.
     assert is_turn_start(_node("n", "user", [Text("hi"), Text("<system-reminder>x</system-reminder>")]))
+
+
+def test_a_message_sent_into_the_turn_stays_in_its_span_and_is_kept_as_a_request() -> None:
+    sent = _node("node_now", "user", [Text("use teal instead")])
+    sent.message.provider_meta[MID_TURN_META_KEY] = True
+    first = _turn(0)
+    nodes = [*first[:3], sent, first[3], *_turn(1)]
+    assert not is_turn_start(sent)
+    assert [len(span) for span in split_spans(nodes)] == [5, 4]
+    # Folding the turn still keeps the person's words, word for word.
+    stub = "\n".join(_texts([render_epoch_stub(split_spans(nodes), CompactionConfig())]))
+    assert "use teal instead" in stub
+    assert all(sent not in segment for segment in completed_segments(nodes[:5], calls_per_segment=1))
 
 
 # ─── Digest rendering ────────────────────────────────────────────────────────

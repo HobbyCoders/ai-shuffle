@@ -836,11 +836,12 @@ async def test_failed_enriched_attachment_turn_rewinds_all_stores(
     assert not any(kw.get("sdk_session_id", "unchanged") is None
                    for _, kw in rewind_env.update_calls)
 
-async def _produce_checkpoint_and_steer_turns(session_id, sdk_session_id, tmp_path):
+async def _produce_checkpoint_and_steer_turns(session_id, sdk_session_id, tmp_path, cut=False):
     """NativeLoop delivery -> runtime receipt -> TurnRecorder persistence.
 
     The next standalone prompt equals the intervening steer, guarding against
     resolving an ordinary checkpoint to a message with no boundary of its own.
+    With ``cut``, "Send now" cuts a reply, so the steer is a node of its own.
     """
     import asyncio
 
@@ -874,6 +875,12 @@ async def _produce_checkpoint_and_steer_turns(session_id, sdk_session_id, tmp_pa
         async def stream(self, request):
             self.calls += 1
             yield StreamChunk("message_start", {})
+            if self.calls == 1 and cut:
+                yield StreamChunk("block_start", {"index": 0, "block_type": "text"})
+                yield StreamChunk("text_delta", {"index": 0, "text": "Half a reply. "})
+                await loop.submit(Steer(text=steer, id=queued["id"]))
+                assert await loop.send_steer_now(queued["id"])
+                await asyncio.sleep(30)
             if self.calls == 1:
                 yield StreamChunk("block_start", {
                     "index": 0, "block_type": "tool_use", "tool_name": "mcp__test__interject",
@@ -923,10 +930,13 @@ async def _produce_checkpoint_and_steer_turns(session_id, sdk_session_id, tmp_pa
         await loop.submit(UserTurn(content=prompt, source="user", accepted_at=1000.0))
         await asyncio.wait_for(loop.wait_turn(), 10)
         events = await store.events_since(sdk_session_id, 0)
-        result = next(e for e in events if isinstance(e, ToolResult))
         receipt = next(e for e in events if isinstance(e, SteerDelivered))
-        assert receipt.seq > result.seq
-        assert steer in result.output
+        if cut:
+            assert receipt.node_id and not any(isinstance(e, ToolResult) for e in events)
+        else:
+            result = next(e for e in events if isinstance(e, ToolResult))
+            assert receipt.seq > result.seq
+            assert steer in result.output
         await record_events(events)
         await recorder.close()
         turns_db.settle_turn(live["id"], "completed")
@@ -947,12 +957,13 @@ async def _produce_checkpoint_and_steer_turns(session_id, sdk_session_id, tmp_pa
         await loop.aclose()
 
 
-async def test_native_steer_reload_has_no_checkpoint_but_normal_prompt_resolves(mock_db, tmp_path):
+@pytest.mark.parametrize("cut", [False, True])
+async def test_native_steer_reload_has_no_checkpoint_but_normal_prompt_resolves(mock_db, tmp_path, cut):
     from app.core.history_backfill import _convert_one
     from app.core.provider.fluid_transcript import fluid_live_messages, get_fluid_checkpoints
 
     sdk = "ses_checkpoint_steer"
-    prompt, steer = await _produce_checkpoint_and_steer_turns(SID, sdk, tmp_path)
+    prompt, steer = await _produce_checkpoint_and_steer_turns(SID, sdk, tmp_path, cut)
     rows = se.get_events(SID)
     users = [r for r in rows if r["event_type"] == "message.user"]
     assert [r["payload"]["content"] for r in users] == [prompt, steer, steer]
@@ -978,10 +989,11 @@ async def test_native_steer_reload_has_no_checkpoint_but_normal_prompt_resolves(
     assert [_convert_one(SID, m)[0]["payload"]["checkpoint_backed"] for m in shown] == [True, False, True]
 
 
+@pytest.mark.parametrize("cut", [False, True])
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("include_response", [None, True, False])
 async def test_native_steered_turn_rewind_keeps_native_and_replay_aligned(
-    mock_db, monkeypatch, tmp_path, legacy, include_response,
+    mock_db, monkeypatch, tmp_path, legacy, include_response, cut,
 ):
     from app.core.provider.fluid_transcript import (
         fluid_live_messages, fluid_transcript_entries, get_fluid_checkpoints, load_fluid_path,
@@ -990,7 +1002,7 @@ async def test_native_steered_turn_rewind_keeps_native_and_replay_aligned(
     from app.db.base import get_db
 
     sdk = "ses_native_steer_rewind"
-    prompt, steer = await _produce_checkpoint_and_steer_turns(SID, sdk, tmp_path)
+    prompt, steer = await _produce_checkpoint_and_steer_turns(SID, sdk, tmp_path, cut)
     if legacy:
         # A producer-built old log has no optional capability field; the real
         # turn identity, duplicate text and native checkpoints stay untouched.
@@ -1043,7 +1055,8 @@ async def test_native_steered_turn_rewind_keeps_native_and_replay_aligned(
             row["payload"]["text"] for row in kept_events
             if row["event_type"] == "assistant.text_delta"
         )
-        assert native_replies == [replay_text] == ["Finished normally"]
+        assert native_replies == (["Half a reply. ", "Finished normally"] if cut else ["Finished normally"])
+        assert replay_text == "".join(native_replies)
         # Rendering folds tool results into their tool-use card; inspect the
         # authoritative retained native node payload for the delivered steer.
         results = [
@@ -1052,7 +1065,8 @@ async def test_native_steered_turn_rewind_keeps_native_and_replay_aligned(
             for block in entry["message"].get("content", [])
             if isinstance(block, dict) and block.get("type") == "tool_result"
         ]
-        assert len(results) == 1 and steer in str(results[0]["content"])
+        assert steer in str(load_fluid_path(sdk)) if cut else (
+            len(results) == 1 and steer in str(results[0]["content"]))
         assert all(r["seq"] < expected_cut for r in replay)
 
 

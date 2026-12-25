@@ -374,7 +374,7 @@ async def test_a_cap_refusal_names_the_worker_that_keeps_the_limit(monkeypatch, 
     monkeypatch.setattr(peer.runners, "find", lambda _: {"device_id": "a", "device_name": "worker-a", "online": True,
                                                           "capabilities": {"generation": peer.WIRE_VERSION}})
 
-    async def call(worker, action, body, timeout):
+    async def call(worker, action, body, timeout, on_dispatch):
         assert (worker, action, body["operation"]) == ("a", peer.ACTION, "cap-refusal")
         if not founder_is_current:
             raise peer.control.ControlRefused("Unknown generation kind.")

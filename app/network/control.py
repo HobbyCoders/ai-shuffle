@@ -559,8 +559,14 @@ async def create_session(device_id: str, session: Dict[str, Any], turn: Optional
 
 
 async def interrupt(device_id: str, session_id: str, mode: str, *, stop_background: bool = False,
-                    turn_id: Optional[str] = None, source: Optional[str] = None) -> Dict[str, Any]:
+                    turn_id: Optional[str] = None, source: Optional[str] = None,
+                    message_id: Optional[str] = None,
+                    client_message_id: Optional[str] = None) -> Dict[str, Any]:
     body = {"session_id": session_id, "mode": mode, "stop_background": stop_background, "turn_id": turn_id}
+    # The queued message a "send_now" is for. A worker from before this field
+    # ignores it and interrupts the turn, which delivers the message too.
+    body.update({key: value for key, value in (
+        ("message_id", message_id), ("client_message_id", client_message_id)) if value})
     if source:
         # Who asked (the chat Stop, a usage limit), recorded on the owner's turn.
         body["source"] = source
@@ -1294,7 +1300,9 @@ async def _interrupt(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
     source = source[:64] if isinstance(source, str) and source else None
     return await interrupt_owned_session(session_id, str(body.get("mode") or "stop"),
                                          stop_background=bool(body.get("stop_background")),
-                                         turn_id=body.get("turn_id") or None, source=source)
+                                         turn_id=body.get("turn_id") or None, source=source,
+                                         message_id=body.get("message_id") or None,
+                                         client_message_id=body.get("client_message_id") or None)
 
 
 # Compatibility only for older peers that still poll or send terminal-task stops.

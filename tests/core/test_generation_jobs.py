@@ -37,7 +37,8 @@ class Fal:
         self.folder, self.submitted, self.status, self.answers = folder, [], {}, []
         self.on_submit, self.fast = None, False
 
-    async def submit(self, tool, args, timeout, *, credential):
+    async def submit(self, tool, args, timeout, leaving=lambda: None, *, credential):
+        leaving()
         if self.on_submit is not None:
             return self.on_submit
         request_id = f"req-{len(self.submitted) + 1}"
@@ -144,8 +145,9 @@ async def test_a_call_cancelled_while_submitting_keeps_the_request_id(fal):
     gate, real = asyncio.Event(), fal.submit
 
     async def slow(*args, **kw):
+        answer = await real(*args, **kw)  # the request has left; fal takes its time
         await gate.wait()
-        return await real(*args, **kw)
+        return answer
 
     fal.submit = slow
     call = asyncio.create_task(start(fal, wait=30))
@@ -260,7 +262,7 @@ async def test_two_calls_at_once_are_both_held_back_for_the_two_jobs_they_may_be
 async def test_a_request_another_worker_prepared_is_compared_only_if_both_record_it_alike(fal, monkeypatch, then, now, exact):
     from app.network import generation as peer
 
-    monkeypatch.setattr(peer, "execute", AsyncMock(side_effect=lambda *a, job_id: {"job": {"job_id": job_id, "request_id": "req-r"}}))
+    monkeypatch.setattr(peer, "execute", AsyncMock(side_effect=lambda *a, job_id, leaving: leaving() or {"job": {"job_id": job_id, "request_id": "req-r"}}))
     monkeypatch.setattr(peer, "collect", AsyncMock(return_value={"state": "running", "request_id": "req-r"}))
     remote = replace(PICK, worker="worker-b")
     remote.request_version = then
@@ -1031,7 +1033,7 @@ async def test_a_job_on_another_worker_is_collected_from_it(fal, monkeypatch):
 
     answers = [{"state": "running", "request_id": "req-r"}, ValueError("offline"),
                {"state": "completed", "request_id": "req-r", "result": {"success": True, "output_url": "/api/v1/artifacts/a"}}]
-    execute = AsyncMock(side_effect=lambda *a, job_id: {
+    execute = AsyncMock(side_effect=lambda *a, job_id, leaving: {
         "success": False, "status": "submitted", "job": {"job_id": job_id, "request_id": "req-r"}})
     collect = AsyncMock(side_effect=answers)
     monkeypatch.setattr(peer, "execute", execute)
@@ -1048,7 +1050,7 @@ async def test_what_keeps_the_holding_worker_from_a_job_is_told_until_it_looked_
     from app.network import generation as peer
 
     answer = {"state": "running", "request_id": "req-r", "error": "the fal.ai key was changed (/api/files/by-path?path=x)"}
-    monkeypatch.setattr(peer, "execute", AsyncMock(side_effect=lambda *a, job_id: {"job": {"job_id": job_id, "request_id": "req-r"}}))
+    monkeypatch.setattr(peer, "execute", AsyncMock(side_effect=lambda *a, job_id, leaving: leaving() or {"job": {"job_id": job_id, "request_id": "req-r"}}))
     monkeypatch.setattr(peer, "collect", AsyncMock(side_effect=lambda *a: dict(answer)))
     await jobs.run_remote(replace(PICK, worker="worker-b"), "tree", replace(OWNER, wait_for_result=False))
     job_id = store.for_session(SID)[0]["id"]
@@ -1103,7 +1105,7 @@ async def test_a_peers_immediate_answer_is_collected_like_any_other(fal, monkeyp
     from app.network import generation as peer
 
     bad = {"success": True, "file_path": str(tmp_path / "secret"), "model_url": LINK, "output_url": "/api/v1/artifacts/a"}
-    monkeypatch.setattr(peer, "execute", AsyncMock(side_effect=lambda *a, job_id: {**bad, "job": {"job_id": job_id}}))
+    monkeypatch.setattr(peer, "execute", AsyncMock(side_effect=lambda *a, job_id, leaving: {**bad, "job": {"job_id": job_id}}))
     collect = AsyncMock(return_value={"state": "completed", "request_id": "req-r", "result": bad})
     monkeypatch.setattr(peer, "collect", collect)
     output = await jobs.run_remote(replace(PICK, worker="worker-b"), "tree", OWNER)
@@ -1179,7 +1181,7 @@ async def test_what_a_peers_job_replied_arrives_whole_and_bounded(fal, tmp_path,
             "files": [{"key": "texture", "url": LINK, "file_path": str(tmp_path)}, {"key": "x", "url": route}, "no"],
             "outputs": [{"key": "model_glb", "url": LINK, "note": "Not saved", "mime_type": "model/gltf-binary", "filename": f"{tmp_path}/m.glb"}]}
     collect = AsyncMock(return_value={"state": "completed", "request_id": "req-r", "result": said})
-    monkeypatch.setattr("app.network.generation.execute", AsyncMock(side_effect=lambda *a, job_id: {
+    monkeypatch.setattr("app.network.generation.execute", AsyncMock(side_effect=lambda *a, job_id, leaving: leaving() or {
         "success": False, "status": "submitted", "job": {"job_id": job_id}}))
     monkeypatch.setattr("app.network.generation.collect", collect)
     remote = replace(PICK, worker="worker-b", kind="text")
@@ -1406,3 +1408,558 @@ def test_only_a_paid_tool_has_no_host_limit(monkeypatch):
     bridge.register_recorded_sdk_servers(SimpleNamespace(), {"ai-tools": {"type": "sdk"}})
     assert seen["imageTo3D"] is None and seen["runFalModel"] is None
     assert "searchModels" not in seen and "getGeneration" not in seen
+
+
+# ---- A call that ends before its paid request leaves (#523's "Send now", Stop) ----
+
+RATE = {"currency": "USD", "unit": "item", "amount": "0.02", "total": "0.02", "status": "estimated"}
+UNPRICED = {"currency": "USD", "unit": "second", "amount": None, "total": None, "status": "unknown",
+            "reason": "conditional", "rate": {"amount": "0.02", "unit": "second"}}
+
+
+class Shop:
+    """The real admission and submission of one $0.02 offer; ``cut`` names the step the call's client leaves in."""
+
+    def __init__(self, fal, monkeypatch, lane, cut):
+        import base64
+
+        import httpx
+
+        from app.core import generation_resolver
+        from app.core.native_generation_settings import NativeImageSettings
+        from app.core.provider import api_images, fluid_credentials, native_images
+        from app.network import control, runners
+        from app.network import generation as peer
+        from app.services import fal_schema, generation_sources
+        from app.services.fal_pricing import FalRates
+
+        self.fal, self.left, self.posts, self.checks, fal.fast = fal, [], [], 0, True
+        monkeypatch.setattr(generation_resolver, "UNPRICED_APPROVABLE_REASONS", {"conditional"})
+        image = {"size": "1k", "quality": None, "format": "jpeg"}
+        if lane.startswith("xai"):
+            self.pick = Candidate("xai", "account", "worker-b" if "worker" in lane else "local", "grok-imagine-image", "image",
+                                  True, options=image, price=RATE)
+        else:
+            self.pick = replace(PICK, price=UNPRICED if "unpriced" in lane else RATE, worker="worker-b" if "worker" in lane else "local")
+            self.pick.priced_by = FalRates._scope("fal-key")
+
+        def at(step, real):
+            def wrapped(*args, **kwargs):
+                if cut and cut == step:
+                    self.left.append(step)
+                return real(*args, **kwargs)
+            return wrapped
+
+        def post(request):
+            self.posts.append(request)
+            return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(b"jpeg").decode()}]})
+
+        async def worker(device, action, body, timeout, on_dispatch):
+            on_dispatch(True)
+            self.posts.append(body)
+            return {"version": peer.WIRE_VERSION, "result": {"success": True, "image_url": "/there"}}
+
+        monkeypatch.setattr(peer, "reserve", at("reserve", peer.reserve))
+        monkeypatch.setattr(store, "create", at("last step" if self.pick.worker == "local" else None, store.create))
+        monkeypatch.setattr(control, "call", worker)
+        # A fal job there: ``keeps_jobs`` before its row, then the version of its prices, then the request itself.
+        lookups = ["keeps jobs", "its version", "last step"] if self.pick.source == "fal" else ["last step"]
+
+        def find(device):
+            if lookups and lookups.pop(0) == cut:
+                self.left.append(cut)
+            return {"online": True, "capabilities": {"generation": peer.WIRE_VERSION, "generation_jobs": True,
+                                                     "fal_estimates": peer.FAL_ESTIMATES_VERSION}}
+
+        monkeypatch.setattr(runners, "find", find)
+        monkeypatch.setattr(database, "resolve_model_provider", at("last step", lambda *a, **kw: {
+            "id": "account", "provider_type": "xai", "enabled": True, "base_url": "https://api.x.ai/v1"}))
+        monkeypatch.setattr(fluid_credentials, "_decrypt_auth_token", lambda row: "key")
+        monkeypatch.setattr(api_images, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(post)))
+        monkeypatch.setattr(native_images, "_save_artifacts", lambda sid, items: [("digest", None)])
+        monkeypatch.setattr(generation_sources, "stored_native_group",
+                            AsyncMock(return_value=NativeImageSettings(model="grok-imagine-image", **image)))
+        monkeypatch.setattr(fal_schema.schema_service, "get_schema",
+                            AsyncMock(return_value=SimpleNamespace(validate_options=lambda options, prompt: options, files=lambda: None)))
+        shop = self
+
+        class Backend(Sources):
+            async def fal_key(self):
+                return "fal-key"
+
+            async def leave(self, step):
+                await asyncio.sleep(0.01)
+                if cut == step:
+                    shop.left.append(cut)
+
+            async def catalog(self, kind, **kwargs):
+                await self.leave("catalog")
+                return [shop.pick]
+
+            async def prepare(self, candidate, options, prompt):
+                await self.leave("prepare")
+                return candidate
+
+            async def submission_key(self, candidate):
+                shop.checks += 1  # before the reservation, and for the submission
+                await self.leave("key check" if shop.checks == 1 else "paying key")
+                return await super().submission_key(candidate)
+
+        self.backend = Backend(fal, OWNER)
+
+    @property
+    def bought(self):
+        return len(self.posts) + len(self.fal.submitted)
+
+    async def ask(self):
+        from app.core.generation_resolver import Resolver
+
+        return await Resolver(self.backend).generate(
+            self.pick.kind, {"prompt": "a robot", "source": self.pick.source, "model": self.pick.model},
+            replace(OWNER, spend_prompt=AsyncMock(return_value=None)))
+
+    async def generate(self):
+        from fluid.tools.mcp.bundled_server import _answering
+
+        with _answering(lambda: bool(self.left)):
+            return await self.ask()
+
+
+def spent():
+    from app.core import spending_limits
+
+    return spending_limits.status()["spent_today_usd"]
+
+
+@pytest.mark.parametrize("cut", ["catalog", "prepare", "key check", "reserve", "paying key", "its version", "last step", None])
+@pytest.mark.parametrize("lane", ["xai", "fal", "fal unpriced", "xai on another worker", "fal on another worker"])
+async def test_a_call_that_ended_before_its_request_left_buys_nothing(fal, monkeypatch, lane, cut):
+    """$0.02 is below what anybody is asked about, so no question stands between the cut and the purchase."""
+    shop = Shop(fal, monkeypatch, lane, cut)
+    here = 0.0 if "another worker" in lane else 0.02
+    if cut == "reserve" and not here:
+        pytest.skip("the worker with the account reserves")
+    if cut == "paying key" and lane not in ("fal", "fal unpriced") or cut == "its version" and lane != "fal on another worker":
+        pytest.skip("not a step of this run")
+    calling = asyncio.create_task(shop.generate())
+    await asyncio.wait([calling], timeout=10)
+    await asyncio.gather(*jobs._tasks)
+    if cut is None:
+        assert calling.result()["success"], calling.result()
+        assert (shop.bought, spent()) == (1, here)
+    else:
+        assert calling.cancelled()
+        # What was reserved stays charged until the day ends, as after any other call that ended early.
+        assert (shop.bought, spent(), store.for_session(SID)) == (0, here, [])
+
+
+NODE = """
+const fs = require('node:fs'), at = (name) => require('node:path').join(__dirname, name);
+const when = (name, then) => fs.existsSync(at(name)) ? then() : setTimeout(when, 10, name, then);
+when('ready', () => {
+  console.log(JSON.stringify({ready: true}));
+  require('node:readline').createInterface({input: process.stdin}).on('line', (line) => {
+    fs.appendFileSync(at('sent'), line + '\\n');
+    when('answer', () => console.log(JSON.stringify({id: JSON.parse(line).id, result: {submitted: {
+      endpoint: 'meshy/v7.5/image-to-3d', request_id: 'req-1', target: {}}}})));
+  });
+});
+"""
+
+
+@pytest.fixture
+async def node(fal, tmp_path):
+    """The app's own worker manager with a Node process that starts, and answers, when told to."""
+    from app.mcp.node_worker import NodeWorker
+
+    folder = tmp_path / "node"
+    folder.mkdir()
+    (folder / "worker.js").write_text(NODE)
+    worker = NodeWorker(str(folder / "worker.js"), cwd=str(folder))
+    worker.folder = folder
+    worker.now = lambda *names: [(folder / name).touch() for name in names]
+    worker.sent = lambda: (folder / "sent").read_text().splitlines() if (folder / "sent").exists() else []
+    fal.status["req-1"] = "COMPLETED"
+    yield worker
+    await worker.shutdown()
+
+
+@pytest.fixture
+def end_call(bridge):
+    """Begin a call as each engine does, and get what ends it: the native loop
+    cancels it, a Claude Code CLI closes its connection."""
+    async def begin(kind, call):
+        if kind == "native":
+            calling = asyncio.create_task(call())
+
+            async def end():
+                calling.cancel()
+                await asyncio.wait([calling], timeout=5)
+                assert calling.cancelled()
+        else:
+            client = await bridge.begin(call)
+
+            async def end():
+                client.close()
+                await asyncio.sleep(0.4)  # longer than the bridge waits between two looks for its client
+        return end
+
+    return begin
+
+
+@pytest.mark.parametrize("engine", ["native", "Claude Code"])
+@pytest.mark.parametrize("cut", ["starting", "sent"])
+async def test_a_call_cut_while_node_starts_buys_nothing_and_later_loses_nothing(fal, monkeypatch, node, end_call, engine, cut):
+    shop = Shop(fal, monkeypatch, "fal", None)
+    shop.backend.node = node
+    end = await end_call(engine, shop.ask)
+    if cut == "starting":
+        await until(lambda: node._process)
+        await end()
+        node.now("ready", "answer")
+        await until(lambda: not jobs._submitting)
+        assert (node.sent(), store.for_session(SID), wakes(), jobs._unwanted) == ([], [], [], set())
+    else:
+        node.now("ready")
+        await until(node.sent)
+        await end()
+        node.now("answer")
+        await until(wakes)
+        await asyncio.sleep(0.05)
+        assert (len(node.sent()), len(wakes()), store.for_session(SID)[0]["status"]) == (1, 1, "completed")
+
+
+@pytest.mark.parametrize("key", ["fal-key", "key-b"])
+@pytest.mark.parametrize("engine", ["native", "Claude Code"])
+async def test_a_repeat_after_a_key_change_buys_nothing_on_the_old_account(fal, monkeypatch, node, end_call, engine, key):
+    """Cut while Node starts, then asked for again: the unsent job is taken back
+    only by a request priced on the account that would pay for it."""
+    from app.services.fal_pricing import FalRates
+
+    shop = Shop(fal, monkeypatch, "fal", None)
+    shop.backend.node = node
+    end = await end_call(engine, shop.ask)
+    await until(lambda: node._process)
+    await end()
+    shop.pick = replace(shop.pick)
+    shop.pick.priced_by = FalRates._scope(key)
+    shop.backend.fal_key = AsyncMock(return_value=key)
+    again = asyncio.create_task(shop.ask())
+    await until(lambda: again.done() or len(jobs._submitting) == 2)
+    node.now("ready", "answer")
+    answer = await asyncio.wait_for(again, 10)
+    await until(lambda: not jobs._submitting)
+    assert [json.loads(line)["credential"] for line in node.sent()] == [key]
+    assert ("Nothing new was submitted" in (answer.get("message") or "")) == (key == "fal-key"), answer
+    assert len(store.for_session(SID)) == 1 and jobs._unwanted == set()
+
+
+@pytest.mark.parametrize("left", [False, True])
+@pytest.mark.parametrize("account", ["account-a", "account-b"])
+async def test_a_job_for_another_workers_account_is_taken_back_for_that_account_only(fal, monkeypatch, account, left):
+    reached, go = asyncio.Event(), asyncio.Event()
+
+    async def execute(*args, job_id, leaving):
+        if left:
+            leaving()
+        reached.set()
+        await go.wait()
+        if not left:
+            leaving()
+        return {"success": False, "status": "submitted", "job": {"job_id": job_id}}
+
+    monkeypatch.setattr("app.network.generation.execute", execute)
+    monkeypatch.setattr("app.network.generation.collect", AsyncMock(return_value={"state": "running"}))
+    first, second = replace(PICK, worker="worker-b"), replace(PICK, worker="worker-b")
+    first.request_version = second.request_version = jobs.REQUEST_VERSION
+    first.priced_by, second.priced_by = "account-a", account
+    calling = asyncio.create_task(jobs.run_remote(first, "a robot", OWNER))
+    await reached.wait()
+    calling.cancel()
+    await asyncio.wait([calling], timeout=5)
+    found = await jobs.cut_off(second, "a robot", OWNER)
+    kept = left or account == "account-a"  # one that left is paid for all the same
+    assert bool(found) is kept
+    go.set()
+    await until(lambda: not jobs._submitting)
+    assert [row["status"] for row in store.for_session(SID)] == ["running"] * kept
+
+
+async def test_the_same_request_made_again_takes_the_unsent_job_or_is_a_new_one(fal, monkeypatch, node):
+    async def cut_call():
+        calling = asyncio.create_task(start(node, wait=5))
+        await until(lambda: jobs._submitting and node._process)
+        calling.cancel()
+        await asyncio.wait([calling], timeout=5)
+
+    now = replace(PICK)
+    now.priced_by = jobs._account("fal-key")
+    await cut_call()
+    again = await jobs.cut_off(now, "a robot", OWNER)
+    assert again["status"] == "submitted" and "Nothing new was submitted" in again["message"]
+    node.now("ready", "answer")
+    await until(wakes)
+    assert len(node.sent()) == 1, "asked for again before it left, so it is sent after all, once"
+
+    await jobs.fetch(OWNER, again["job"]["job_id"])
+    deleting, go, real = threading.Event(), threading.Event(), store.delete
+    monkeypatch.setattr(store, "delete", lambda job_id: (deleting.set(), go.wait(5), real(job_id)))
+    await node.shutdown()
+    (node.folder / "ready").unlink()
+    await cut_call()
+    node.now("ready")
+    await until(deleting.is_set)
+    assert await jobs.cut_off(now, "a robot", OWNER) is None, "a job that is dropped answers nobody"
+    go.set()
+    await until(lambda: not jobs._submitting and len(store.for_session(SID)) == 1)
+    assert len(node.sent()) == 1
+
+
+@pytest.mark.parametrize("engine", ["native", "Claude Code"])
+@pytest.mark.parametrize("cut", ["pricing", "looking up", "answering", "none", "one of two"])
+async def test_a_repeat_that_is_cut_too_leaves_the_job_unwanted(fal, monkeypatch, node, bridge, end_call, engine, cut):
+    """Every call is cut before Node starts, so nothing is bought; a repeat that lives still gets its one job."""
+    shop = Shop(fal, monkeypatch, "fal", None)
+    shop.backend.node = node
+    end = await end_call(engine, shop.ask)
+    await until(lambda: node._process)
+    await end()
+    job_id, answers = store.for_session(SID)[0]["id"], []
+    assert jobs._unwanted == {job_id}
+
+    reached, go = asyncio.Event(), asyncio.Event()
+    where = {"pricing": (shop.backend, "prepare"), "looking up": (jobs, "fetch")}.get(cut, (jobs, "_show"))
+    real = getattr(*where)
+
+    async def held(*args):
+        if not reached.is_set():
+            reached.set()
+            await go.wait()
+        return await real(*args)
+
+    async def repeat():
+        answers.append(await shop.ask())
+
+    monkeypatch.setattr(*where, held)
+    end = await end_call(engine, repeat)
+    await reached.wait()
+    if cut == "one of two":
+        answers.append(await shop.ask())
+    if cut != "none":
+        await end()
+    go.set()
+    await until(lambda: answers or cut != "none")
+    if engine == "Claude Code":
+        await until(lambda: len(bridge.ended) == 2)
+    assert jobs._unwanted == (set() if answers else {job_id})
+    node.now("ready", "answer")
+    if answers:
+        assert [answer["job"]["job_id"] for answer in answers] == [job_id]
+        await until(wakes)
+        assert (len(node.sent()), len(store.for_session(SID))) == (1, 1)
+    else:
+        await until(lambda: not jobs._submitting)
+        assert (node.sent(), store.for_session(SID), wakes()) == ([], [], [])
+    await asyncio.gather(*(task for task in jobs._tasks if "submit" in task.get_name()), return_exceptions=True)
+    assert jobs._unwanted == set()
+
+
+@pytest.mark.parametrize("moment", ["found", "shown"])
+async def test_a_repeat_whose_job_is_dropped_meanwhile_is_a_new_request(fal, monkeypatch, node, moment):
+    calling = asyncio.create_task(start(node, wait=5))
+    await until(lambda: node._process)
+    calling.cancel()
+    await asyncio.wait([calling], timeout=5)
+    real_look, real_show = jobs.look, store.show
+
+    async def look(row, wait):
+        node.now("ready")
+        await until(lambda: not jobs._submitting and not jobs._unwanted)
+        return await real_look(row, wait)
+
+    def show(job_id):  # on its thread: read, and not back in the call yet
+        row = real_show(job_id)
+        node.now("ready")
+        for _ in range(500):
+            if not jobs._submitting:
+                break
+            time.sleep(0.01)
+        time.sleep(0.1)
+        return row
+
+    if moment == "found":
+        monkeypatch.setattr(jobs, "look", look)
+    else:
+        monkeypatch.setattr(store, "show", show)
+    assert await jobs.cut_off(PICK, "a robot", OWNER) is None
+    await until(lambda: not jobs._unwanted)
+    assert (node.sent(), store.for_session(SID)) == ([], [])
+
+
+@pytest.mark.parametrize("engine", ["native", "Claude Code"])
+@pytest.mark.parametrize("moment", ["marking", "marked"])
+async def test_a_repeat_cut_as_its_paid_job_is_marked_shown_loses_nothing(fal, monkeypatch, node, end_call, engine, moment):
+    """The job ends while the repeat waits for it: its result is told once, and it is not bought again."""
+    shop = Shop(fal, monkeypatch, "fal", None)
+    shop.backend.node, fal.status["req-1"] = node, "IN_PROGRESS"
+    monkeypatch.setattr(jobs, "FETCH_SECONDS", 5)
+    end = await end_call(engine, shop.ask)
+    node.now("ready")
+    await until(node.sent)
+    await end()
+    node.now("answer")
+    await until(lambda: store.for_session(SID)[0]["status"] == "running" and not jobs._submitting)
+
+    loop, ending, answers = asyncio.get_running_loop(), [], []
+    real_show, real_fetch, real_get = store.show, jobs.fetch, store.get
+
+    def cut():
+        if not ending:
+            ending.append(asyncio.create_task(end()))
+
+    def show(job_id):
+        row = real_show(job_id)
+        loop.call_soon_threadsafe(cut)
+        time.sleep(0.05)
+        return row
+
+    async def fetch(*args):
+        answer = await real_fetch(*args)
+        monkeypatch.setattr(store, "get", lambda job_id: time.sleep(0.5) or real_get(job_id))
+        loop.call_soon(cut)
+        return answer
+
+    async def repeat():
+        answers.append(await shop.ask())
+
+    if moment == "marking":
+        monkeypatch.setattr(store, "show", show)
+    else:
+        monkeypatch.setattr(jobs, "fetch", fetch)
+    end = await end_call(engine, repeat)
+    await until(lambda: jobs._waiting)
+    fal.finish()
+    await until(lambda: ending)
+    await asyncio.gather(*ending, return_exceptions=True)
+    monkeypatch.setattr(store, "show", real_show)
+    monkeypatch.setattr(jobs, "fetch", real_fetch)
+    if moment == "marked":  # nothing waits any more, so the cut came too late to take the answer away
+        assert [answer["status"] for answer in answers] == ["completed"] and wakes() == []
+    else:
+        assert answers == [] and len(await until(wakes)) == 1
+        again = await shop.ask()
+        assert again["status"] == "completed" and "Nothing new was submitted" in again["message"]
+    assert (len(node.sent()), len(store.for_session(SID))) == (1, 1)
+
+
+@pytest.mark.parametrize("engine", ["native", "Claude Code"])
+@pytest.mark.parametrize("lane", ["fal on another worker", "xai on another worker"])
+@pytest.mark.parametrize("cut", ["signing in", "next address", "sent", None])
+async def test_a_call_cut_on_the_way_to_another_worker_buys_nothing(fal, monkeypatch, end_call, bridge, engine, lane, cut):
+    """The real peer request runs; only the sign-in's exchange and the other worker are played."""
+    import httpx
+
+    from app.network import control, engine as network, transport
+
+    real_call = control.call
+    shop = Shop(fal, monkeypatch, lane, None)
+    monkeypatch.setattr(control, "call", real_call)
+    monkeypatch.setattr(network, "require_context", lambda: SimpleNamespace(device_id="me", member=lambda device: None))
+    link = transport.PeerLink("worker-b", ["http://one.local:8000", "http://two.local:8000"])
+    monkeypatch.setitem(transport._links, "worker-b", link)
+    reached, go, executed = asyncio.Event(), asyncio.Event(), []
+
+    async def wait_here():
+        reached.set()
+        await go.wait()
+
+    async def sign_in(client, ctx, address):
+        if cut == "signing in" or cut == "next address" and "two" in address:
+            await wait_here()
+        return "token", time.time() + 3600
+
+    async def answer(request):
+        body = json.loads(request.content)
+        if body["operation"] == "collect":
+            return httpx.Response(200, json={"version": 2, "job": {
+                "state": "completed", "request_id": "req-1", "result": {"model_url": LINK, "output_url": LINK}}})
+        if cut == "next address" and "one" in request.url.host:
+            raise httpx.ConnectError("refused")
+        executed.append(body)
+        if cut == "sent":
+            await wait_here()
+        return httpx.Response(200, json={"version": 2, "result": {"success": True, "image_url": "/there"} if lane.startswith("xai")
+                                         else {"status": "submitted", "job": {"job_id": body["command_id"], "request_id": "req-1"}}})
+
+    link._issue_token = sign_in
+    client = httpx.AsyncClient
+    monkeypatch.setattr(control.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(answer)))
+    end = await end_call(engine, shop.ask)
+    if cut is None:
+        await until(lambda: executed and not jobs._buying and (lane.startswith("xai") or store.for_session(SID)[0]["told"]))
+        assert len(executed) == 1 and wakes() == []
+        return
+    await reached.wait()
+    await end()
+    go.set()
+    await until(lambda: not jobs._submitting and (bridge.ended or engine == "native"))
+    if cut == "sent" and lane.startswith("fal"):
+        await until(wakes)
+        assert store.for_session(SID)[0]["status"] == "completed"
+    else:
+        assert (store.for_session(SID), wakes()) == ([], [])
+    assert (len(executed), len(wakes())) == (int(cut == "sent"), int(cut == "sent" and lane.startswith("fal")))
+
+
+@pytest.mark.parametrize("engine", ["native", "Claude Code"])
+async def test_a_call_cut_as_it_is_told_to_look_first_still_leaves_the_next_one_told(fal, monkeypatch, node, bridge, end_call, engine):
+    """The chat heard nothing, so it does not use up one of the times the request is held back."""
+    await recorded_before(fal)
+    shop = Shop(fal, monkeypatch, "fal", None)
+    shop.backend.node, real, answers = node, store.update, []
+
+    async def ask():
+        answers.append(await shop.ask())
+
+    for number in range(jobs.HOLD_BACK):
+        reached, go = asyncio.Event(), threading.Event()
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(store, "update", lambda *a, **kw: (loop.call_soon_threadsafe(reached.set), go.wait(5), real(*a, **kw)))
+        end = await end_call(engine, ask)
+        await reached.wait()
+        ending = asyncio.create_task(end())
+        await asyncio.sleep(0.4 if engine == "Claude Code" else 0)
+        go.set()
+        await ending
+        if engine == "Claude Code":
+            await until(lambda: len(bridge.ended) == number + 1)
+    monkeypatch.setattr(store, "update", real)
+    assert answers == [] and jobs._held_back.total() == 0
+    node.now("ready", "answer")
+    assert (await shop.ask())["reason"] == "interrupted_job" and node.sent() == []
+
+
+async def test_a_job_that_will_not_be_sent_is_not_shown_to_another_request_first(fal, monkeypatch, node):
+    """Its call was cut before Node started, so nothing was bought: there is nothing to look at."""
+    async def cut_call():
+        calling = asyncio.create_task(start(node, wait=5))
+        await until(lambda: jobs._submitting and node._process)
+        calling.cancel()
+        await asyncio.wait([calling], timeout=5)
+
+    other = replace(PICK, worker="worker-b")  # that worker records requests its own way
+    await cut_call()
+    assert await jobs.cut_off(other, "a robot", OWNER) is None
+    node.now("ready", "answer")
+    await until(lambda: not jobs._submitting)
+    assert (node.sent(), store.for_session(SID), jobs._unwanted) == ([], [], set())
+
+    # Once it has left it may be paid for, also while fal still answers.
+    (node.folder / "answer").unlink()
+    calling = asyncio.create_task(start(node, wait=5))
+    await until(node.sent)
+    calling.cancel()
+    await asyncio.wait([calling], timeout=5)
+    assert (await jobs.cut_off(other, "a robot", OWNER))["reason"] == "interrupted_job"
+    node.now("answer")
+    await until(wakes)

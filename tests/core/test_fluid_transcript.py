@@ -616,6 +616,34 @@ def _assert_after_tool_before_reply(session_id, text, reply="finished STEERED"):
     assert tool[0] < position[0] < answer[0]
 
 
+def test_a_message_that_continued_a_cut_turn_shows_once(mock_db):
+    """"Send now" on the Claude Code engine: the message is a user node of its
+    own, and the receipt names it, so it is not spliced in a second time."""
+    from fluid.context.steering import STEER_CLOSE, STEER_OPEN
+    from fluid.messages.content import MID_TURN_META_KEY
+
+    marked = _user(f"{STEER_OPEN}\ndo B instead\n{STEER_CLOSE}")
+    marked["provider_meta"] = {MID_TURN_META_KEY: True}
+    session_id = "ses_cut"
+    _insert(session_id, [
+        ("n1", None, _user("first prompt")),
+        ("n2", "n1", _assistant("half a rep")),
+        ("n3", "n2", marked),
+        ("n4", "n3", _assistant("on it")),
+    ])
+    _insert_events(session_id, [
+        _evt("TurnStarted", node_id="n1"),
+        _steer_receipt([{"id": "q1", "text": "do B instead"}], node_id="n3"),
+        _evt("TurnComplete", node_id="n4"),
+    ])
+    messages, _usage = fluid_live_messages(session_id, "/workspace")
+    assert [m["content"] for m in messages] == [
+        "first prompt", "half a rep", "do B instead", "on it"]
+    # Inside the turn: no rewind target, and entries keep their node positions.
+    assert [cp.uuid for cp in get_fluid_checkpoints(session_id) if cp.role == "user"] == ["n1"]
+    assert len(fluid_transcript_entries(session_id)) == len(load_fluid_path(session_id))
+
+
 def test_delegated_steer_named_by_its_receipt_is_read_back(mock_db):
     """The hook lane's receipt names the tool result the steer rode on."""
     session_id = _seed_delegated()

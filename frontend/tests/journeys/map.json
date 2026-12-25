@@ -643,6 +643,23 @@
 			"globs": ["frontend/tests/journeys/composer-no-empty-seat.journey.mjs", "frontend/src/lib/components/chat/composer-wrap*", "frontend/src/lib/components/chat/phone/phone-composer.css", "frontend/src/lib/components/chat/ChatInput.svelte", "frontend/src/lib/components/chat/VoiceCallButton.svelte", "frontend/src/lib/components/chat/VoiceRecorder.svelte"]
 		},
 		{
+			"why": "a message sent mid-turn: read before the agent starts its next step, or at once with Send now, in the same turn; skipped and stopped calls never read as failures",
+			"journeys": ["send-now"],
+			"globs": [
+				"frontend/tests/journeys/send-now.journey.mjs",
+				"frontend/src/lib/components/chat/PendingMessages.svelte",
+				"frontend/src/lib/components/chat/ToolUseMessage.svelte",
+				"frontend/src/lib/stores/session/message-sender.ts",
+				"frontend/src/lib/utils/steer-outcome.ts",
+				"frontend/src/lib/utils/tool-preview.ts",
+				"app/api/chat_ws_handler.py",
+				"app/core/query_session_lifecycle.py",
+				"app/core/session_runtime.py",
+				"fluid/fluid/context/steering.py",
+				"fluid/fluid/engine/native.py"
+			]
+		},
+		{
 			"why": "queued (pending) messages",
 			"journeys": ["queue-while-busy", "stop-with-queued-messages"],
 			"globs": ["frontend/src/lib/components/chat/Pending*", "frontend/src/lib/components/chat/pending-*", "frontend/src/lib/utils/not-sent-hold*"]

@@ -76,7 +76,7 @@ class Rig:
         self.rate = {"unit_price": "0.04", "unit": "image", "currency": "USD"}
         self.extra_fields = ()
         self.asked = AsyncMock(return_value=None)
-        self.held = None
+        self.held = self.before_send = None
         for *_, params in EDIT_TOOLS.values():  # the Node worker inherits the app's environment
             monkeypatch.delenv(params or "FAL_KEY", raising=False)
         for name in {name for _, names, *_ in EDIT_TOOLS.values() for name in names} | {"VIDEO_DURATION", "VIDEO_ASPECT_RATIO"}:
@@ -84,7 +84,10 @@ class Rig:
         for name in ("in.png", "two.png", "in.mp4", "in.wav"):
             (tmp_path / name).write_bytes(b"x")
 
-        async def submit(name, args, timeout, *, credential):
+        async def submit(name, args, timeout, leaving, *, credential):
+            if self.before_send:
+                await self.before_send()
+            leaving()
             self.sent.append((name, args))
             self.paid_with.append(credential)
             if self.held:
@@ -206,6 +209,74 @@ async def test_a_paid_edit_is_found_though_fal_refuses_its_price_now(rig, monkey
     again = await rig.call(tool)
     assert again["status"] == "completed" and "Nothing new was submitted" in again["message"], again
     assert len(rig.sent) == 1 and spent() == paid
+
+
+# ---- A call cut before its paid request left ("Send now", Stop) ----
+
+GENERATED = {  # the other tools that buy at fal: a prompt alone, a text answer, a model that takes no prompt
+    "generateVideo": {"prompt": "a robot", "source": "fal", "model": "vendor/text-to-video"},
+    "runFalModel text": {"endpoint_id": "vendor/captions", "output_type": "text", "input": {"prompt": "what is it?", "image_url": "https://x.test/a.png"}},
+    "runFalModel no prompt": {"endpoint_id": "vendor/upscale", "output_type": "image", "input": {"image_url": "https://x.test/a.png"}},
+}
+
+
+@pytest.mark.parametrize("engine", ["native", "claude"])
+@pytest.mark.parametrize("cut", ["pricing", "sending", None])
+@pytest.mark.parametrize("tool", [*EDITS, *GENERATED])
+async def test_a_paid_tool_cut_before_it_sends_buys_nothing(rig, monkeypatch, tool, cut, engine):
+    from app.db import generation_jobs as store
+    from app.services.fal_catalog import CatalogModel, catalog_service
+    from fluid.tools.mcp.bundled_server import _answer, _answering
+    from fluid.tools.registry import ToolCtx
+
+    async def get_schema(endpoint, key=None, force=False):
+        if endpoint == "vendor/upscale":
+            return ModelSchema(endpoint, [ParamField("image_url", type="file", is_file=True)], None)
+        return model_schema(endpoint)
+
+    async def find(model, key=None):
+        kind = {"vendor/captions": "text", "vendor/upscale": "image"}.get(model, "video")
+        return CatalogModel(model, model, "any", "", output_type=kind)
+
+    monkeypatch.setattr(schema_service, "get_schema", get_schema)
+    monkeypatch.setattr(catalog_service, "find", find)
+    seed_session(SID)
+    given, setting, model, _ = EDITS.get(tool) or (GENERATED[tool], "UNUSED", "", None)
+    context = rig.context()
+    registry = rig.registry(context, {setting: model})
+    bind_turn_context(SimpleNamespace(aih_generation_context=context), session_id=SID)
+    name, ctx, left = f"mcp__ai-tools__{tool.split()[0]}", ToolCtx(cwd=str(rig.cwd)), []
+
+    async def ask():
+        if engine == "native":
+            return (await registry.dispatch(name, given, ctx)).text
+        with _answering(lambda: bool(left)):  # what the bridge knows of a Claude Code CLI that closed its connection
+            return (await _answer(registry, ctx, {"op": "call", "name": name, "arguments": given}))["text"]
+
+    calling = asyncio.create_task(ask())
+
+    def end():
+        left.append(True)
+        if engine == "native":
+            calling.cancel()
+
+    async def before_send():
+        end()
+        await asyncio.sleep(0.02)  # Node starts
+
+    if cut == "pricing":
+        rig.after_price = end
+    elif cut == "sending":
+        rig.before_send = before_send
+    done = (await asyncio.gather(calling, return_exceptions=True))[0]
+    while own := own_generation_tasks():
+        await asyncio.gather(*own, return_exceptions=True)
+        await asyncio.sleep(0)
+    if cut:
+        assert left and isinstance(done, asyncio.CancelledError), done
+        assert (rig.sent, store.for_session(SID)) == ([], [])
+    else:
+        assert len(rig.sent) == 1 and rig.paid_with == ["fake"], done
 
 
 # Jobs as the version before this one stored them: no version, and its own way

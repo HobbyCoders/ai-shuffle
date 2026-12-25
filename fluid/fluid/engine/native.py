@@ -63,7 +63,7 @@ import re
 import time
 import uuid
 import zlib
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -98,6 +98,7 @@ from fluid.context.compaction import (
     Compactor,
     Promotion,
     describe_promotions,
+    is_turn_start,
     measurement_scale,
     newest_pinned_block,
 )
@@ -139,6 +140,7 @@ from fluid.engine.guardrail import (
 )
 from fluid.engine.recorder import EventNotSaved, Outcome, SessionRecorder
 from fluid.engine.settlement import ReadLedgerMark, ReplySettlement, unfinished_text
+from fluid.engine.step_cut import StepCut, live_cut
 from fluid.events.bus import EventBus
 from fluid.events.model import (
     AssistantTextSanitized,
@@ -204,6 +206,7 @@ from fluid.hooks.bus import (
     hook_reminder,
     place_attachments,
 )
+from fluid.context.steering import STEER_SKIP_TEXT, cut_tool_text
 from fluid.messages import (
     Audio,
     Image,
@@ -216,9 +219,11 @@ from fluid.messages import (
 )
 from fluid.messages.content import (
     HARNESS_NOTE_META_KEY,
+    MID_TURN_META_KEY,
     PLAN_REVISION_META_KEY,
     SteerDelivery,
     is_harness_note,
+    is_inside_turn,
 )
 from fluid.permissions.engine import (
     PROMPT_DENIAL,
@@ -376,6 +381,16 @@ _CONTINUE_NUDGE = (
 MAX_STOP_HOOK_CONTINUATIONS = 3
 
 
+# How long a sync Task being cut by "Send now" gets to hand its worker over to
+# the background (the host answers at once when it can).
+_DETACH_GRACE_S = 5.0
+
+
+def _is_user_steer(op: Any) -> bool:
+    """A message the user sent mid-turn, not a peer's or a harness notice."""
+    return isinstance(op, str) or (isinstance(op, Steer) and op.origin == "user")
+
+
 def _steer_parts(
     pending: Steer | AgentMessage | str,
 ) -> tuple[str | None, str, str | None, str]:
@@ -504,6 +519,8 @@ class _CallResult:
     usage: dict[str, Any] = field(default_factory=dict)  # tokens (int) + optional cost_usd (float)
     stop_reason: str = "end_turn"
     interrupted: bool = False
+    # "Send now" ended this stream early: what it produced is kept, the turn goes on.
+    cut: bool = False
     # Set when ToolArgStreamGuard aborted the stream: why, and the tool call it
     # abandoned (registered as a failed call only once the retry is spent).
     arg_stream_error: str | None = None
@@ -906,7 +923,7 @@ def _is_empty_completion(result: _CallResult) -> bool:
     before the terminal chunk — never a genuine provider error, which carries
     its own message and keeps the existing error path.
     """
-    if result.interrupted or result.tool_uses or result.arg_stream_error:
+    if result.interrupted or result.cut or result.tool_uses or result.arg_stream_error:
         return False
     if result.stop_reason == "refusal":
         return False  # a safety check's verdict, asked about, never re-sent blind
@@ -1277,8 +1294,13 @@ def _covers(
 
 @dataclass
 class _NativeStep(StepView):
-    # One result and its ordered steer receipts, never multiple calls.
-    pending: list[Event] = field(default_factory=list)
+    # One result and the messages it carries, never multiple calls.
+    pending: tuple[ToolResult, list[SteerDelivery]] | None = None
+    last_run: int = -1  # the block of the last call that ran, which gets the screen
+    shot: asyncio.Future[Any] | None = None  # the settled screen being taken
+
+    def holds(self, steer_id: str) -> bool:
+        return self.pending is not None and any(d.id == steer_id for d in self.pending[1])
 
 
 class NativeLoop(BackgroundLifecycleMixin):
@@ -1529,6 +1551,19 @@ class NativeLoop(BackgroundLifecycleMixin):
         # Mid-turn user steers and peer messages awaiting the next tool
         # result (see the Steer and AgentMessage ops).
         self._pending_steers: list[Steer | AgentMessage | str] = []
+        # "Send now" (send_steer_now): end the running step, not the turn. It
+        # is live only while a user steer waits; whatever delivers that ends it
+        # (_end_cut), so it can never reach a later step. ``_cut`` is what the
+        # running step waits on, set exactly while ``step_cut`` is live.
+        self.step_cut: StepCut | None = None
+        self._cut = asyncio.Event()
+        self._step: _NativeStep | None = None  # the batch that is running
+        # A user steer was delivered on this batch's results: the calls of the
+        # batch that have not started must not run before the model reads it.
+        self._batch_steered = False
+        # Host hook: move the sync subagents this loop waits on to the
+        # background instead of losing them to a cut. True when any was asked.
+        self.detach_tasks: Callable[[], bool] | None = None
         # An append can raise after advancing the store's cached head, or
         # after actually committing. A retry must keep the exact same node
         # and parent rather than build a duplicate under that uncertain head.
@@ -2038,6 +2073,7 @@ class NativeLoop(BackgroundLifecycleMixin):
             if self._turn_task and not self._turn_task.done():
                 raise RuntimeError("a turn is already running; Interrupt it first")
             self._interrupted.clear()
+            self._end_cut()
             self._checkpoint_latched = False
             self._peer_delivery_sealed = False
             self._turn_task = asyncio.create_task(self._run_turn(op))
@@ -2246,14 +2282,25 @@ class NativeLoop(BackgroundLifecycleMixin):
         self._turn_progress_at = time.monotonic()
         if isinstance(event, _TURN_ENDINGS) and self._settlement.pending():
             event = await self._settle_reply(event)
-        if not isinstance(event, ToolResult):
-            recorded = await self._recorder.record(event)
-        else:  # a cut caller's result write may still land: settlement joins it
-            write = asyncio.ensure_future(self._recorder.record(event))
-            self._settlement.track(event.tool_use_id, write)
-            recorded = await asyncio.shield(write)
+        if isinstance(event, ToolResult):
+            return await self._emit_result(event, [])
+        recorded = await self._recorder.record(event)
         self._settlement.observe(recorded)
         return recorded
+
+    async def _emit_result(self, event: ToolResult, carried: list[SteerDelivery]) -> Event:
+        """Save and announce a tool result and the receipt of the messages it
+        carries, as one piece of work no cancellation can split: a result that
+        landed without its receipt would have the host send the message again.
+        A cut caller leaves it running; settlement joins it."""
+        async def write() -> Event:
+            recorded = await self._recorder.record(event)
+            self._settlement.observe(recorded)
+            if carried:
+                await self._receipt_steers(event.session_id, event.turn_id, carried)
+            return recorded
+
+        return await self._write_whole(event.tool_use_id, write(), carried)
 
     async def _settle_reply(self, ending: Event | None) -> Any:
         """Answer every call this reply left open, ahead of ``ending`` (None
@@ -2351,16 +2398,186 @@ class NativeLoop(BackgroundLifecycleMixin):
         half of each.
 
         Bare-string entries in the queue carry no id and so never match.
+
+        After "Send now" took it (:meth:`send_steer_now`) the step is already
+        being cut for this message, so it is no longer recallable either.
         """
-        pending = self._pending_steers
-        keep = [
-            op for op in pending
-            if not (isinstance(op, Steer) and op.id == steer_id)
-        ]
-        if len(keep) == len(pending):
+        return live_cut(self) is None and self._take_back(steer_id)
+
+    async def recall_steer(self, steer_id: str) -> bool:
+        """Take a waiting message back for a Stop, "Send now" or not.
+
+        True: it was not handed to the model and now never will be. False:
+        the log has its ``SteerDelivered``, or it never will (an unknown id, a
+        write that failed). Every delivery takes what it carries before its
+        first wait, and one under way is waited for, so the log is the answer.
+        """
+        if self._take_back(steer_id):
+            return True
+        if self._step is not None and self._step.holds(steer_id):
+            # Handed over with a result that still waits for the screen.
+            await self._flush_step_result(self._step)
+        await self._settlement.join()
+        return False
+
+    def _take_back(self, steer_id: str) -> bool:
+        write = getattr(self, "_pending_peer_write", None)
+        being_written = write[1] if write else ()
+        for index, op in enumerate(self._pending_steers):
+            if steer_id and _steer_parts(op)[0] == steer_id and all(op is not w for w in being_written):
+                del self._pending_steers[index]
+                if not self._user_steer_waiting():
+                    self._end_cut()  # nothing is left to cut the step for
+                return True
+        return False
+
+    async def send_steer_now(self, steer_id: str) -> bool:
+        """End the running step so the pending user steer is read now.
+
+        The running tool is stopped, or the reply being streamed is cut where
+        it is, and the SAME turn goes on with every waiting message, in order.
+        True when the message was still waiting: it is delivered by this turn.
+        False when there is nothing to do here: an unknown or already delivered
+        steer (one waits only in the turn it was sent into), or a turn that is
+        being stopped.
+
+        Atomic against delivery like :meth:`cancel_steer`: the flag is set only
+        while the steer waits, and the delivery that takes the steer clears it,
+        so a press that lands as the step ends cuts nothing else. A result that
+        already took the steer goes out without waiting for the screen.
+        """
+        step = self._step
+        if step is not None and step.holds(steer_id):
+            step.capture = None
+            if step.shot is not None:
+                step.shot.cancel()
+        if (
+            not self.turn_running or self._interrupted.is_set() or self._background_closed
+            or not any(
+                isinstance(op, Steer) and _is_user_steer(op) and op.id == steer_id
+                for op in self._pending_steers
+            )
+        ):
             return False
-        pending[:] = keep  # in place: _finish_tool may hold this exact list
+        if live_cut(self) is None:
+            self.step_cut = StepCut()
+        self._cut.set()
         return True
+
+    def _end_cut(self) -> None:
+        self._cut.clear()
+        if self.step_cut is not None:
+            self.step_cut.ended = True
+
+    def _user_steer_waiting(self) -> bool:
+        return any(_is_user_steer(op) for op in self._pending_steers)
+
+    def _steer_holds_batch(self) -> bool:
+        """Whether the user wrote during this batch, so no further call starts."""
+        return not self._interrupted.is_set() and (
+            self._batch_steered or self._user_steer_waiting()
+        )
+
+    async def _wait_backoff(self, delay: float) -> None:
+        """Sleep ``delay`` seconds; a Stop or a "Send now" ends it early."""
+        waits = [asyncio.create_task(flag.wait()) for flag in (self._interrupted, self._cut)]
+        try:
+            await asyncio.wait(waits, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for wait in waits:
+                wait.cancel()
+            await asyncio.gather(*waits, return_exceptions=True)
+
+    async def _deliver_steers_as_message(
+        self, sid: str, turn_id: str, parent: SessionNode,
+    ) -> SessionNode:
+        """Hand the waiting messages over between two model calls.
+
+        No tool result is left that could carry them ("Send now" cut a reply or
+        a wait, or they came after the step's last result), so they become a user
+        message of their own, in the same markers and the same order.
+        """
+        taken = list(self._pending_steers)
+        node = SessionNode(
+            node_id=new_id("node"), parent_id=parent.node_id,
+            message=Message(role="user", content=[Text("".join(
+                _render_interjection(text, sender, origin)
+                for _, text, sender, origin in map(_steer_parts, taken)
+            ).strip())], provider_meta={MID_TURN_META_KEY: True}),
+        )
+        # Taken before the first wait, so from here on none can be recalled, and
+        # written with their receipt as one piece of work (see _emit_result).
+        self._pending_steers.clear()
+        self._end_cut()
+
+        async def write() -> Event:
+            try:
+                await self._append_node(sid, node)
+            except BaseException:
+                self._pending_steers[:0] = taken  # not delivered: still waiting
+                raise
+            self._note_steer_authority(taken)
+            return await self._emit(SteerDelivered(
+                session_id=sid, node_id=node.node_id, turn_id=turn_id,
+                steers=[_steer_receipt(*_steer_parts(op)) for op in taken],
+            ))
+
+        await self._write_whole(node.node_id, write())
+        return node
+
+    async def _write_whole(
+        self, key: str, write: Coroutine[Any, Any, Event],
+        carried: list[SteerDelivery] | None = None,
+    ) -> Event:
+        """Run ``write`` to its end even if this caller is cancelled; the turn's
+        ending waits for it (settlement)."""
+        task = asyncio.ensure_future(write)
+        self._settlement.track(key, task, carried)
+        return await asyncio.shield(task)
+
+    def _note_steer_authority(self, taken: Sequence[Steer | AgentMessage | str]) -> None:
+        # Only delivered user intent may exempt a later command. A queued
+        # steer can still be recalled; peers/notices carry no user authority.
+        for op in taken:
+            if _is_user_steer(op):
+                self.ctx.extra["bash_file_guard_user_text"] = _steer_parts(op)[1]
+
+    def _take_steers(self) -> tuple[str, list[SteerDelivery]]:
+        """Every waiting interjection, for the tool result about to be
+        published: the marked text to append, and what it delivers. Synchronous,
+        so nothing can be recalled or added half way."""
+        taken = list(self._pending_steers)
+        self._pending_steers.clear()
+        self._end_cut()
+        if any(_is_user_steer(op) for op in taken):
+            self._batch_steered = True
+        self._note_steer_authority(taken)
+        deliveries = [
+            SteerDelivery(
+                id=steer_id, text=text, sender=sender, origin=origin,
+                accepted_at=op.accepted_at if isinstance(op, Steer) else None,
+                automatic=isinstance(op, Steer) and op.automatic,
+            )
+            for op in taken for steer_id, text, sender, origin in (_steer_parts(op),)
+        ]
+        return "".join(delivery.render() for delivery in deliveries), deliveries
+
+    async def _receipt_steers(
+        self, sid: str, turn_id: str, deliveries: list[SteerDelivery],
+    ) -> None:
+        """Receipt, ordered after the result that carries the markers: the
+        steers are now part of immutable history, so a host can retire its
+        durable copy of every id listed here."""
+        await self._emit(SteerDelivered(
+            session_id=sid, turn_id=turn_id,
+            # ``from`` appears only on a peer's message, ``origin`` only on
+            # a harness notice; the record for a user steer keeps the shape
+            # hosts already parse, and the absence of both is what says
+            # "this one was the user".
+            steers=[
+                _steer_receipt(d.id, d.text, d.sender, d.origin) for d in deliveries
+            ],
+        ))
 
     async def aclose(self) -> None:
         close_task = getattr(self, "_close_task", None)
@@ -2956,6 +3173,7 @@ class NativeLoop(BackgroundLifecycleMixin):
             # must never leave queued peers or a failed write to a later turn.
             self._peer_delivery_sealed = True
             self._pending_steers.clear()
+            self._end_cut()
             self._pending_peer_write = None
             self._active_turn_id = None
             restore, self._guardrail_restore = self._guardrail_restore, None
@@ -3131,9 +3349,8 @@ class NativeLoop(BackgroundLifecycleMixin):
             # An older transcript may end in a harness-only repair. Inference
             # keeps that head; hooks and provenance belong to the resumed input.
             prompt = head
-            if head is not None and is_harness_note(head.message):
-                prompt = next((n for n in reversed(path)
-                               if n.message.role == "user" and not is_harness_note(n.message)), None)
+            if head is not None and is_inside_turn(head.message):
+                prompt = next((n for n in reversed(path) if is_turn_start(n)), None)
             if head is None or head.message.role != "user" or prompt is None:
                 await self._emit(TurnStarted(
                     session_id=sid, node_id=head.node_id if head else "",
@@ -4413,6 +4630,14 @@ class NativeLoop(BackgroundLifecycleMixin):
                 # still sends the Standard request that follows it.
                 final_stop = "max_calls"
                 break
+            # The user can still write after the last result took its messages,
+            # while the settled screen is added to it or it is stored.
+            late = self._user_steer_waiting() and any(
+                isinstance(block, ToolResultBlock) for block in parent.message.content)
+            if (late or self._cut.is_set()) and not self._interrupted.is_set():
+                # Or "Send now" ended the last step with no tool result to carry
+                # the message. The next model call reads it as its own.
+                parent = await self._deliver_steers_as_message(sid, turn_id, parent)
             nodes = await self._context_path(sid, parent.node_id)
             if num_calls == 0:
                 await self._note_wake_turn_starts(sid, nodes)
@@ -4560,6 +4785,8 @@ class NativeLoop(BackgroundLifecycleMixin):
                     usage=partial, cost_usd=partial_cost, num_model_calls=num_calls,
                 ))
                 return
+            if self._cut.is_set():
+                continue  # pressed while the prompt was being prepared
             if plan_node is not None:
                 # Stored only for a call that is really made; a retry of this
                 # call re-renders it from the path instead of writing again.
@@ -4694,10 +4921,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                     ),
                     delay_seconds=delay, model=self.model,
                 ))
-                try:
-                    await asyncio.wait_for(self._interrupted.wait(), timeout=delay)
-                except TimeoutError:
-                    pass  # normal case: the backoff elapsed uninterrupted
+                await self._wait_backoff(delay)
                 if self._interrupted.is_set():
                     # Stop pressed during the backoff — end the turn the same
                     # way an interrupt between model calls does.
@@ -4912,10 +5136,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                             tool_use_id=tu["tool_use_id"], name=tu["name"],
                             output=_DROPPED_CALL_TOOL_TEXT, is_error=True,
                         ))
-                    try:
-                        await asyncio.wait_for(self._interrupted.wait(), timeout=delay)
-                    except TimeoutError:
-                        pass  # normal case: the backoff elapsed uninterrupted
+                    await self._wait_backoff(delay)
                     if self._interrupted.is_set():
                         partial, partial_cost = self._partial_usage(total_usage)
                         await self._emit_terminal_with_park(Interrupted(
@@ -5171,6 +5392,10 @@ class NativeLoop(BackgroundLifecycleMixin):
             # ToolUse with no ToolResult in the transcript, which the next
             # turn can only repair as "its result was lost".
             dispatchable = self.registry is not None and bool(result.tool_uses)
+            if not dispatchable and self._cut.is_set():
+                # Cut mid-reply, or pressed as the reply finished: the same
+                # turn goes on with the message (delivered at the loop's top).
+                continue
             if (
                 not dispatchable
                 and result.stop_reason == "max_tokens"
@@ -5253,9 +5478,16 @@ class NativeLoop(BackgroundLifecycleMixin):
                         "model calls for this turn was reached.",
                     ))
             else:
-                view = _NativeStep(permitted=self._tool_wired, interrupted=self._interrupted.is_set)
+                self._batch_steered = False
+                view = self._step = _NativeStep(
+                    permitted=self._tool_wired, interrupted=self._interrupted.is_set,
+                )
                 try:
                     for tu in result.tool_uses:
+                        if self._steer_holds_batch():
+                            # Nothing else will run, so the screen is as the
+                            # last call left it: it goes on that call's result.
+                            await self._show_step(view, blocks)
                         # A cell's result closes its inner calls in the replay
                         # log. Never dispatch another tool before publishing it.
                         await self._flush_step_result(view)
@@ -5267,6 +5499,13 @@ class NativeLoop(BackgroundLifecycleMixin):
                                 sid, turn_id, tu, HOOK_STOP_SKIP,
                             ))
                             continue
+                        if self._steer_holds_batch():
+                            # The user wrote while this batch ran (or streamed):
+                            # nothing else starts before the model has read it.
+                            blocks.append(await self._skip_tool(
+                                sid, turn_id, tu, STEER_SKIP_TEXT, is_error=False, steers=True,
+                            ))
+                            continue
                         if tu.get("arg_error"):
                             tu["arg_error"] = _explain_truncation(
                                 tu["arg_error"], result.stop_reason
@@ -5276,24 +5515,10 @@ class NativeLoop(BackgroundLifecycleMixin):
                             blocks.append(await self._dispatch_tool_interruptible(sid, turn_id, tu))
                         finally:
                             current_step_view.reset(token)
-                    if (view.pending and view.capture and not self._interrupted.is_set()
-                            and self._hook_stop_reason is None):
-                        outcome = await view.capture()
-                        images = []
-                        for img in outcome.images:
-                            media, data = await asyncio.to_thread(condition_image, img.media_type, img.data)
-                            images.append(Image(media_type=media, data=data))
-                        if not self._interrupted.is_set():
-                            # Only the last call is still unpublished. Deliver
-                            # the same view to the model, live log and replay.
-                            block, event = blocks[-1], view.pending[0]
-                            blocks[-1] = replace(block, content=[*block.content, Text(outcome.text), *images])
-                            view.pending[0] = replace(
-                                event, output=event.output + "\n" + outcome.text,
-                                images=event.images + [{"media_type": img.media_type, "data": img.data}
-                                                       for img in images],
-                            )
+                        view.last_run = len(blocks) - 1
+                    await self._show_step(view, blocks)
                 finally:
+                    self._step = None
                     await self._flush_step_result(view)
             answers = await self.pending_question_answers()
             if answers and blocks and not self._interrupted.is_set():
@@ -5413,6 +5638,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         else:
             node, peers = self._pending_peer_write
             delivered = [_steer_parts(op) for op in peers]
+
         await self._append_node(sid, node)
         self._pending_peer_write = None
         # Remove only the persisted batch, after its write succeeds. A peer
@@ -6211,6 +6437,8 @@ class NativeLoop(BackgroundLifecycleMixin):
         # or an exception would otherwise leave the generator (and the
         # provider's HTTP stream) open until garbage collection, while the
         # caller may retry at once.
+        self._stream_cut = False
+        closed: set[int] = set()
         chunks = self._live_chunks = self._provider_chunks_interruptible(request)
         async for chunk in chunks:
             if self._interrupted.is_set():
@@ -6329,6 +6557,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 blocks[payload["index"]]["signature"] += payload["signature"]
             elif chunk.kind == "block_stop":
                 index = payload["index"]
+                closed.add(index)
                 await self._emit(BlockStop(session_id=sid, turn_id=turn_id, index=index))
                 block = blocks.get(index)
                 if block is not None and payload.get("block"):
@@ -6470,6 +6699,19 @@ class NativeLoop(BackgroundLifecycleMixin):
 
         if self._interrupted.is_set():
             interrupted = True
+        cut = self._stream_cut and not interrupted
+        if cut:
+            # The turn goes on with another reply: close what this one had open.
+            for index in sorted(set(blocks) - closed):
+                await self._emit(BlockStop(session_id=sid, turn_id=turn_id, index=index))
+                block = blocks[index]
+                if block["type"] == "tool_use" and block["tool_use_id"]:
+                    # Live hosts already show the call being written. It is not
+                    # stored, so this result is only theirs to end it with.
+                    await self._emit(ToolResult(
+                        session_id=sid, turn_id=turn_id, tool_use_id=block["tool_use_id"],
+                        name=block["tool_name"] or "", output=STEER_SKIP_TEXT,
+                    ))
 
         arg_stream_error: str | None = None
         arg_stream_tool: dict[str, Any] | None = None
@@ -6499,8 +6741,9 @@ class NativeLoop(BackgroundLifecycleMixin):
                 block["tool_name"], cause,
             )
 
-        if interrupted or arg_stream_error is not None:
-            usage_totals["partial_usage_reason"] = "stop" if interrupted else "argument_guard"
+        if interrupted or cut or arg_stream_error is not None:
+            usage_totals["partial_usage_reason"] = (
+                "argument_guard" if arg_stream_error is not None else "stop")
             self._estimate_partial_usage(
                 usage_totals, blocks, request, output_reported=output_reported)
         elif not any(key in usage_totals for key in _USAGE_TOKEN_KEYS) and any(
@@ -6526,7 +6769,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         # thinking content to a synthetic text block (streamed as a TextDelta
         # so live clients see it too). A call the argument guard abandoned was a
         # tool call, whose thinking is no answer.
-        if not interrupted and not tool_uses and arg_stream_error is None:
+        if not interrupted and not cut and not tool_uses and arg_stream_error is None:
             has_text = any(
                 b["type"] == "text" and b["text"] for b in blocks.values()
             )
@@ -6548,13 +6791,20 @@ class NativeLoop(BackgroundLifecycleMixin):
                     "signature": "", "tool_name": None, "tool_use_id": None,
                 }
 
-        if arg_stream_error is not None:
+        if arg_stream_error is not None or cut:
             # A call still streaming beside the abandoned one never ran and
             # gets no result, so it must not be stored as a call that did.
             blocks = {
                 i: b for i, b in blocks.items()
                 if b["type"] != "tool_use" or "input" in b
             }
+        if cut:
+            # The message goes on after this reply, so what is stored must be a
+            # reply a provider takes back: reasoning whose answer was cut off
+            # may be refused, on this request and on every later one.
+            last = max((i for i, b in blocks.items() if b["type"] == "tool_use"
+                        or (b["type"] == "text" and b["text"].strip())), default=-1)
+            blocks = {i: b for i, b in blocks.items() if i <= last}
         message = self._assemble_message(blocks, request.model, served_model or reply_model)
         cleaned = sanitize_assistant_history([message])[0]
         if cleaned is not message and not self._turn_sanitized_noticed:
@@ -6570,6 +6820,7 @@ class NativeLoop(BackgroundLifecycleMixin):
             usage=usage_totals,
             stop_reason=stop_reason,
             interrupted=interrupted,
+            cut=cut,
             native_stop_reason=native_stop_reason,
             arg_stream_error=arg_stream_error,
             arg_stream_tool=arg_stream_tool,
@@ -6754,11 +7005,15 @@ class NativeLoop(BackgroundLifecycleMixin):
             while not self._interrupted.is_set():
                 next_chunk = asyncio.create_task(iterator.__anext__())
                 interrupted = asyncio.create_task(self._interrupted.wait())
+                cut = asyncio.create_task(self._cut.wait())
                 try:
                     done, _ = await asyncio.wait(
-                        {next_chunk, interrupted}, return_when=asyncio.FIRST_COMPLETED
+                        {next_chunk, interrupted, cut}, return_when=asyncio.FIRST_COMPLETED
                     )
-                    if interrupted in done:
+                    if interrupted in done or cut in done:
+                        self._stream_cut = interrupted not in done
+                        if self._stream_cut and self.step_cut is not None:
+                            self.step_cut.stopping()
                         next_chunk.cancel()
                         with suppress(asyncio.CancelledError, StopAsyncIteration):
                             await next_chunk
@@ -6773,10 +7028,12 @@ class NativeLoop(BackgroundLifecycleMixin):
                     # the Interrupt race. Settle __anext__ before aclose.
                     next_chunk.cancel()
                     interrupted.cancel()
+                    cut.cancel()
                     with suppress(asyncio.CancelledError, StopAsyncIteration):
                         await next_chunk
-                    with suppress(asyncio.CancelledError):
-                        await interrupted
+                    for wait in (interrupted, cut):
+                        with suppress(asyncio.CancelledError):
+                            await wait
         finally:
             close = getattr(iterator, "aclose", None)
             if close is not None:
@@ -6786,37 +7043,88 @@ class NativeLoop(BackgroundLifecycleMixin):
     # ─── Tool dispatch ───────────────────────────────────────────────────
 
     async def _flush_step_result(self, view: _NativeStep) -> None:
-        # Take ownership before awaiting: _emit tracks in-flight writes and
-        # settlement joins them if the caller is cancelled.
-        pending, view.pending = view.pending, []
-        for event in pending:
-            await self._emit(event)
+        # Taken, and its write tracked, before the first wait: a cancelled
+        # caller can neither lose it nor write it twice (see _emit_result).
+        pending, view.pending = view.pending, None
+        if pending is not None:
+            await self._emit_result(*pending)
+
+    async def _show_step(self, view: _NativeStep, blocks: list[Any]) -> None:
+        """Add the settled screen to the last call that ran, once per step.
+
+        A Stop or a "Send now" does not wait for it: the result goes out as it is.
+        """
+        capture, view.capture = view.capture, None
+        if capture is None or self._interrupted.is_set() or self._hook_stop_reason is not None:
+            return
+        view.shot = shot = asyncio.ensure_future(self._settled_screen(capture))
+        waits = [asyncio.create_task(flag.wait()) for flag in (self._interrupted, self._cut)]
+        try:
+            await asyncio.wait({shot, *waits}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (shot, *waits):
+                task.cancel()
+            await asyncio.gather(shot, *waits, return_exceptions=True)
+        if shot.cancelled() or self._interrupted.is_set():
+            return
+        text, images = shot.result()
+        # Deliver the same view to the model, live log and replay.
+        block = blocks[view.last_run]
+        blocks[view.last_run] = replace(block, content=[*block.content, Text(text), *images])
+        if view.pending is not None:
+            event, carried = view.pending
+            view.pending = replace(
+                event, output=event.output + "\n" + text,
+                images=event.images + [{"media_type": img.media_type, "data": img.data} for img in images],
+            ), carried
+
+    @staticmethod
+    async def _settled_screen(
+        capture: Callable[[], Awaitable[ToolOutcome]],
+    ) -> tuple[str, list[Image]]:
+        outcome = await capture()
+        images = []
+        for img in outcome.images:
+            media, data = await asyncio.to_thread(condition_image, img.media_type, img.data)
+            images.append(Image(media_type=media, data=data))
+        return outcome.text, images
 
     async def _skip_tool(
         self, sid: str, turn_id: str, tu: dict[str, Any], text: str,
+        *, is_error: bool = True, steers: bool = False,
     ) -> ToolResultBlock:
         """Answer a published ToolUse that will not run with an error result,
         so the transcript keeps its one-result-per-use invariant (a result
-        already written, or still being written, is kept instead)."""
+        already written, or still being written, is kept instead). With
+        ``steers`` it also carries the waiting messages."""
         view = current_step_view.get()
         if isinstance(view, _NativeStep):
+            view.capture = None  # this call was cut or stopped: nobody waits for a screen
             await self._flush_step_result(view)
         await self._settlement.join(tu["tool_use_id"])
         published = self._settlement.published_block(tu["tool_use_id"])
         if published is not None:
             return published
-        await self._emit(ToolResult(
+        delivered: list[SteerDelivery] = []
+        if steers and self._pending_steers:
+            carried, delivered = self._take_steers()
+            text += carried
+        await self._emit_result(ToolResult(
             session_id=sid, turn_id=turn_id, tool_use_id=tu["tool_use_id"],
-            name=tu["name"], output=text, is_error=True,
-        ))
+            name=tu["name"], output=text, is_error=is_error,
+        ), delivered)
         return ToolResultBlock(
-            tool_use_id=tu["tool_use_id"], content=[Text(text)], is_error=True,
+            tool_use_id=tu["tool_use_id"], content=[Text(text)], is_error=is_error,
+            delivered_steers=delivered, delivery_metadata_version=1 if steers else 0,
         )
 
     async def _dispatch_tool_interruptible(
         self, sid: str, turn_id: str, tu: dict[str, Any]
     ) -> ToolResultBlock:
         """Dispatch one tool call, racing it against the interrupt flag.
+
+        "Send now" (``_cut``) ends the call the same way, but the turn goes on:
+        the result says it was stopped and carries the user's message.
 
         An interrupt cancels the in-flight dispatch, so a long-running tool (a
         sync Task worker, a slow shell command) cannot pin the turn. The cancelled call still surfaces as an
@@ -6827,10 +7135,18 @@ class NativeLoop(BackgroundLifecycleMixin):
         if not self._interrupted.is_set():
             dispatch = asyncio.create_task(self._dispatch_tool(sid, turn_id, tu))
             interrupt_wait = asyncio.create_task(self._interrupted.wait())
+            cut_wait = asyncio.create_task(self._cut.wait())
             try:
                 done, _ = await asyncio.wait(
-                    {dispatch, interrupt_wait}, return_when=asyncio.FIRST_COMPLETED
+                    {dispatch, interrupt_wait, cut_wait}, return_when=asyncio.FIRST_COMPLETED
                 )
+                if dispatch not in done and interrupt_wait not in done and self._detaches():
+                    # A sync subagent: its worker moves to the background and
+                    # this call returns that receipt, message included.
+                    done, _ = await asyncio.wait(
+                        {dispatch, interrupt_wait}, timeout=_DETACH_GRACE_S,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
             except asyncio.CancelledError:
                 # The turn itself is being cancelled: reply settlement answers
                 # this call ahead of the turn's ending.
@@ -6839,45 +7155,71 @@ class NativeLoop(BackgroundLifecycleMixin):
                     await dispatch
                 raise
             finally:
-                interrupt_wait.cancel()
-                with suppress(asyncio.CancelledError):
-                    await interrupt_wait
+                for wait in (interrupt_wait, cut_wait):
+                    wait.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await wait
             # Prefer the finished dispatch even when the interrupt landed in the
             # same tick — a real result beats a synthesized cancellation.
             if dispatch in done:
                 return dispatch.result()
+            partial: list[str] = []
+            if interrupt_wait not in done and self.step_cut is not None:
+                # Cut, not stopped: the model reads on, so a tool that can
+                # leaves what it had printed here (Bash does).
+                self.ctx.extra["partial_output"] = partial
+                self.step_cut.stopping()
             detached_spawn = (
                 tu.get("name") == "Task"
                 and isinstance(tu.get("input"), dict)
                 and tu["input"].get("mode", "sync") == "background"
             )
-            if detached_spawn:
-                # Give the short spawn handshake a bounded chance to cross its
-                # atomic detach boundary. The handler's inner spawn task is
-                # shielded and lifecycle-tracked, so timing out this tool call
-                # does not cancel a worker the host may already have created.
-                try:
-                    return await asyncio.wait_for(
-                        asyncio.shield(dispatch),
-                        timeout=_BACKGROUND_SPAWN_INTERRUPT_GRACE,
-                    )
-                except TimeoutError:
+            try:
+                if detached_spawn:
+                    # Give the short spawn handshake a bounded chance to cross its
+                    # atomic detach boundary. The handler's inner spawn task is
+                    # shielded and lifecycle-tracked, so timing out this tool call
+                    # does not cancel a worker the host may already have created.
+                    try:
+                        return await asyncio.wait_for(
+                            asyncio.shield(dispatch),
+                            timeout=_BACKGROUND_SPAWN_INTERRUPT_GRACE,
+                        )
+                    except TimeoutError:
+                        dispatch.cancel()
+                        try:
+                            await dispatch
+                        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                            pass
+                    except Exception:  # noqa: BLE001
+                        pass
+                else:
                     dispatch.cancel()
                     try:
-                        await dispatch
+                        return await dispatch  # it finished as it was stopped
                     except (asyncio.CancelledError, Exception):  # noqa: BLE001
                         pass
-                except Exception:  # noqa: BLE001
-                    pass
-            else:
-                dispatch.cancel()
-                try:
-                    await dispatch
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                    pass
+            finally:
+                self.ctx.extra.pop("partial_output", None)
+            if not self._interrupted.is_set():
+                return await self._skip_tool(
+                    sid, turn_id, tu, cut_tool_text(defang_harness_markers("".join(partial))),
+                    steers=True,
+                )
         return await self._skip_tool(
             sid, turn_id, tu, "Tool execution cancelled: the turn was interrupted.",
         )
+
+    def _detaches(self) -> bool:
+        """Ask the host to move the sync subagents the running call waits on
+        (itself a Task, or a cell that made one) to the background."""
+        if self.detach_tasks is None:
+            return False
+        try:
+            return bool(self.detach_tasks())
+        except Exception:  # noqa: BLE001 - the cut goes ahead without it
+            log.warning("could not move a Task to the background", exc_info=True)
+            return False
 
     async def _dispatch_tool(
         self, sid: str, turn_id: str, tu: dict[str, Any]
@@ -6900,10 +7242,10 @@ class NativeLoop(BackgroundLifecycleMixin):
             # Arguments that never parsed: fail this call, not the turn. The
             # model reissues the call; the transcript keeps its
             # one-result-per-use invariant either way.
-            await self._publish_tool_result([ToolResult(
+            await self._publish_tool_result(ToolResult(
                 session_id=sid, turn_id=turn_id, tool_use_id=tool_use_id,
                 name=tu["name"], output=arg_error, is_error=True,
-            )])
+            ), [])
             return ToolResultBlock(
                 tool_use_id=tool_use_id, content=[Text(arg_error)], is_error=True,
             )
@@ -7746,26 +8088,10 @@ class NativeLoop(BackgroundLifecycleMixin):
             self._journal.record_tool(
                 name, input or {}, outcome.text, outcome.is_error
             )
-        delivered: list[tuple[str | None, str, str | None, str]] = []
+        delivered: list[SteerDelivery] = []
         if self._pending_steers:
-            accepted = {pending.id: (pending.accepted_at, pending.automatic)
-                        for pending in self._pending_steers if isinstance(pending, Steer)}
-            delivered = [_steer_parts(pending) for pending in self._pending_steers]
-            self._pending_steers.clear()
-            # Only delivered user intent may exempt a later command. A queued
-            # steer can still be recalled; peers/notices carry no user authority.
-            for _, text, sender, origin in delivered:
-                if origin == "user" and sender is None:
-                    self.ctx.extra["bash_file_guard_user_text"] = text
-            self._tool_deliveries.extend(
-                SteerDelivery(id=steer_id, text=text, sender=sender, origin=origin, accepted_at=at, automatic=auto)
-                for steer_id, text, sender, origin in delivered
-                for at, auto in (accepted.get(steer_id, (None, False)),)
-            )
-            steers = "".join(
-                _render_interjection(text, sender, origin)
-                for _, text, sender, origin in delivered
-            )
+            steers, delivered = self._take_steers()
+            self._tool_deliveries.extend(delivered)
             # The steer is new information appended to the payload, so the
             # tool's content_id no longer describes this text. Dropping it
             # keeps code mode from collapsing this result into a pointer at an
@@ -7773,36 +8099,19 @@ class NativeLoop(BackgroundLifecycleMixin):
             outcome = replace(
                 outcome, text=outcome.text + steers, content_id=None, window_of=None
             )
-        results: list[Event] = [ToolResult(
+        await self._publish_tool_result(ToolResult(
             session_id=sid, turn_id=turn_id, tool_use_id=tool_use_id, name=name,
             output=outcome.text, is_error=outcome.is_error, ui=outcome.ui,
             images=[{"media_type": image.media_type, "data": image.data} for image in outcome.images],
-        )]
-        if delivered:
-            # Receipt, ordered after the result that carries the markers: the
-            # steers are now part of immutable history, so a host can retire
-            # its durable copy of every id listed here.
-            results.append(SteerDelivered(
-                session_id=sid, turn_id=turn_id,
-                # ``from`` appears only on a peer's message, ``origin`` only on
-                # a harness notice; the record for a user steer keeps the shape
-                # hosts already parse, and the absence of both is what says
-                # "this one was the user".
-                steers=[
-                    _steer_receipt(steer_id, text, sender, origin)
-                    for steer_id, text, sender, origin in delivered
-                ],
-            ))
-        await self._publish_tool_result(results)
+        ), delivered)
         return outcome
 
-    async def _publish_tool_result(self, results: list[Event]) -> None:
+    async def _publish_tool_result(self, event: ToolResult, carried: list[SteerDelivery]) -> None:
         view = current_step_view.get()
         if isinstance(view, _NativeStep) and view.capture:
-            view.pending = results
+            view.pending = event, carried
         else:
-            for event in results:
-                await self._emit(event)
+            await self._emit_result(event, carried)
 
     @staticmethod
     def _merge_usage(

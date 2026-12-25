@@ -1,7 +1,9 @@
 """Desktop handover through the same SDK and routes the chat uses. No native input."""
 import asyncio
 import json
+import threading
 import time
+from contextlib import suppress
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,7 +13,8 @@ from fastapi.testclient import TestClient
 
 from app.api import computer_use as api, sessions_helpers
 from app.api.auth import require_auth
-from app.mcp.computer_use import abort, activity, background, safety
+from app.mcp.computer_use import abort, activity, background, safety, uia
+from app.mcp.sdk_compat import patch_sdk_server
 from tests.mcp.test_computer_use_background import call, desktop as desktop
 
 
@@ -435,3 +438,216 @@ async def test_preview_cookie_and_call_mode(desktop, client, monkeypatch):
     current = status(client, panel=True)
     assert current['voice_control'] and not current['control_id'] and not current['image']
     assert command(client, 'pause', key).status_code == 409
+
+
+@pytest.fixture
+async def cut_call(desktop, monkeypatch):
+    """Begin a call as each engine does and get what cuts it: the native engine
+    cancels it, Claude Code closes its connection ("Send now", Stop)."""
+    from app.core.provider.fluid_tool_bridge import register_recorded_sdk_servers
+    from app.mcp import computer_use_sdk as sdk
+    from fluid.tools.mcp.bundled_server import serve_registry_socket
+    from fluid.tools.registry import ToolCtx, ToolRegistry
+
+    monkeypatch.setattr('app.mcp.sdk_compat.patch_sdk_server', patch_sdk_server)
+    registry, servers, cancel, cancelled = ToolRegistry(), [], abort.cancel_inflight, asyncio.Event()
+    register_recorded_sdk_servers(registry, {'computer-use': sdk.create_computer_use_server(enabled=True, session_id='test')})
+
+    def invalidate(*args, **kwargs):
+        begin.go_on.set()  # the held input has the short input fence, which the cut waits for on this loop
+        cancel(*args, **kwargs)
+        cancelled.set()
+
+    async def act(name, **args):
+        return json.JSONDecoder().raw_decode((await registry.dispatch(f'mcp__computer-use__{name}', args)).text)[0]
+
+    async def begin(lane, name, args):
+        name = f'mcp__computer-use__{name}'
+        if lane == 'native':
+            cut = asyncio.create_task(registry.dispatch(name, args)).cancel
+        else:
+            servers.append(await serve_registry_socket(registry, 'tcp:127.0.0.1:0', ToolCtx(), token='tok'))
+            _, writer = await asyncio.open_connection(*servers[-1].sockets[0].getsockname()[:2])
+            writer.write(json.dumps({'op': 'call', 'name': name, 'arguments': args, 'token': 'tok'}).encode() + b'\n')
+            cut = writer.close
+
+        async def end():
+            cut()
+            await asyncio.wait_for(cancelled.wait(), 5)
+        return end
+
+    begin.act, begin.go_on = act, threading.Event()
+    monkeypatch.setattr(abort, 'cancel_inflight', invalidate)
+    yield begin
+    for server in servers:
+        server.close()
+
+
+async def lock_free():
+    async with asyncio.timeout(5):
+        while not safety.DESKTOP_LOCK.acquire(blocking=False):
+            await asyncio.sleep(.01)
+        safety.DESKTOP_LOCK.release()
+
+
+@pytest.mark.parametrize('lane', ['native', 'claude-code'])
+@pytest.mark.parametrize('panel', ['pause', 'stop'])
+@pytest.mark.parametrize('first', ['panel', 'cut'])
+async def test_send_now_and_the_panel_end_one_action_together(desktop, client, cut_call, lane, panel, first):
+    """The user takes over, or stops, in the panel as "Send now" cuts the click
+    in progress. Nothing more is sent, the mouse and the focus go back, and what
+    the panel said stays so."""
+    act, pressed = cut_call.act, threading.Event()
+    desktop.mouse.press.side_effect = lambda *args: (pressed.set(), cut_call.go_on.wait(5))
+    click = {'action': 'left_click', 'coordinate': [30, 15]}
+    shot = await act('screenshot', window_id=101)
+    end = await cut_call(lane, 'computer_batch', {'actions': [click, click], 'view': False})
+    assert await asyncio.to_thread(pressed.wait, 5)
+
+    async def press_panel():
+        return await asyncio.to_thread(client.post, 'control', json={'session_id': 'test', 'command': panel})
+
+    both = [press_panel, end] if first == 'panel' else [end, press_panel]
+    running = asyncio.create_task(both[0]())
+    await asyncio.sleep(.02)
+    await asyncio.gather(running, both[1]())
+    await lock_free()
+    assert desktop.mouse.press.call_count == 1 and desktop.mouse.position == (20, 20)
+    assert desktop.native.focused[-1] == 202
+    desktop.mouse.press.side_effect = None
+    if panel == 'stop':
+        assert abort.is_stopped('test') and abort.stop_reason('test') == 'user' and not status(client)['active']
+        return
+    paused = status(client)
+    assert activity.paused('test') and not abort.is_stopped('test') and paused['mode'] == 'paused'
+    assert (await act('left_click', coordinate=[30, 15]))['code'] == 'USER_IN_CONTROL'
+    assert command(client, 'resume', paused['control_id']).is_success
+    old = await act('left_click', coordinate=[30, 15], screenshot_id=shot['screenshot_id'])
+    assert old['code'] == 'STALE_OBSERVATION'
+    await act('screenshot', window_id=101)
+    assert (await act('left_click', coordinate=[30, 15], view=False))['success']
+
+
+@pytest.mark.parametrize('lane', ['native', 'claude-code'])
+async def test_send_now_after_hand_back_still_asks_for_a_new_look(desktop, client, cut_call, monkeypatch, lane):
+    """The first look after a hand back is cut: control stays with the agent, which looks again first."""
+    act = cut_call.act
+    await act('screenshot', window_id=101)
+    assert command(client, 'pause').is_success and command(client, 'resume').is_success
+    looking, guard = threading.Event(), safety.SafeInput.check
+
+    def check(self):
+        looking.set()
+        cut_call.go_on.wait(5)
+        guard(self)
+
+    with monkeypatch.context() as held:
+        held.setattr(safety.SafeInput, 'check', check)
+        end = await cut_call(lane, 'screenshot', {'window_id': 101})
+        assert await asyncio.to_thread(looking.wait, 5)
+        await end()
+        await lock_free()
+    assert not activity.paused('test') and not abort.is_stopped('test') and activity.needs_view('test')
+    assert (await act('key', text='a', view=False))['code'] == 'STALE_OBSERVATION'
+    await act('screenshot', window_id=101)
+    assert (await act('key', text='a', view=False))['success']
+
+
+async def test_the_chats_stop_ends_a_take_over(desktop, client):
+    """Stop in the chat while the user has control: no pause and no late hand back outlive the turn."""
+    from app.mcp.computer_use import access
+
+    await call(desktop, 'screenshot', window_id=101)
+    assert command(client, 'pause').is_success
+    key = status(client)['control_id']
+    abort.request_stop('test', reason=abort.interrupt_reason('user_stop'))
+    abort.complete_turn('test', None)
+    assert not activity.paused('test') and not activity.active_sessions()
+    assert command(client, 'resume', key).status_code == 409
+    assert command(client, 'stop').is_success and abort.stop_reason('test') == 'interrupt:user_stop'
+    abort.resume('test')  # the next turn, which asks for the app again
+    access.grant('test', ['Notepad'])
+    assert not activity.paused('test')
+    assert (await call(desktop, 'screenshot', window_id=101))['success']
+
+
+@pytest.mark.parametrize('end', ['pause', 'stop'])
+async def test_no_settled_screen_is_taken_once_the_panel_ended_the_action(desktop, client, end):
+    """The step's screen is taken after its last action: not while the user has control or after a stop."""
+    from fluid.tools.registry import StepView, current_step_view
+
+    await call(desktop, 'screenshot', window_id=101)
+    step = StepView()
+    token = current_step_view.set(step)
+    try:
+        assert (await call(desktop, 'left_click', coordinate=[30, 15]))['success'] and step.capture
+    finally:
+        current_step_view.reset(token)
+    assert command(client, end).is_success
+    settled = await asyncio.wait_for(step.capture(), 5)
+    assert not settled.images and json.loads(settled.text)['view_missing']
+    assert activity.paused('test') == (end == 'pause')
+
+
+@pytest.mark.parametrize('leaves', [True, False])
+@pytest.mark.parametrize('what', ['batch', 'drag', 'element'])
+async def test_a_call_sends_nothing_after_its_client_left(desktop, cut_call, monkeypatch, what, leaves):
+    """Claude Code only closes the connection of a call that was cut. The call
+    looks for itself before each input: the loop's own look comes too late here."""
+    monkeypatch.setattr('fluid.tools.mcp.bundled_server._GONE_POLL_SECONDS', 60)
+    started, points = asyncio.Event(), []
+    loop, sample = asyncio.get_running_loop(), safety.SafeInput.move
+
+    def begun(*_):
+        loop.call_soon_threadsafe(started.set)
+
+    def move(inputs, point):
+        points.append(tuple(point))
+        sample(inputs, point)
+
+    monkeypatch.setattr(safety.SafeInput, 'move', move)
+    await cut_call.act('screenshot', window_id=101)
+    if what == 'batch':
+        sleep = safety.SafeInput.sleep
+
+        def wait(inputs, seconds):
+            if seconds == .3:
+                begun()
+            sleep(inputs, seconds)
+
+        monkeypatch.setattr(safety.SafeInput, 'sleep', wait)
+        name, args = 'computer_batch', {'actions': [{'action': 'wait', 'duration': .3}, {'action': 'key', 'text': 'a'}]}
+    elif what == 'drag':
+        desktop.mouse.press.side_effect = begun
+        name, args = 'left_click_drag', {'start_coordinate': [5, 5], 'coordinate': [30, 15], 'duration': .4}
+    else:
+        tree = await cut_call.act('ui_tree', window_id=101)
+
+        def find():
+            begun()
+            time.sleep(.3)
+
+        desktop.uia.on_find = find
+        monkeypatch.setattr(uia, '_POLL_S', 5)  # only UI Automation's own thread looks
+        name, args = 'click_element', {'element_id': tree['elements'][2].split()[0]}
+    end = await cut_call('claude-code', name, {**args, 'view': False})
+    await asyncio.wait_for(started.wait(), 5)
+    if leaves:
+        with suppress(TimeoutError):
+            await end()
+    await asyncio.sleep(.6)
+    await lock_free()
+
+    keys = [c.args[0] for c in desktop.keyboard.press.call_args_list]
+    if what == 'batch':
+        assert keys == ([] if leaves else ['a'])
+    elif what == 'drag':
+        # Cancelled in the app (Escape) before the button is let go, not dropped half way.
+        assert desktop.mouse.press.call_count == 1 and desktop.mouse.release.called
+        assert (keys, len(points) > 20) == ((['esc'], False) if leaves else ([], True))
+    else:
+        assert len(desktop.uia.performed) == (0 if leaves else 1)
+    assert desktop.mouse.position == (20, 20) and not abort.is_stopped('test')
+    desktop.mouse.press.side_effect = desktop.uia.on_find = None
+    await cut_call.act('screenshot', window_id=101)
+    assert (await cut_call.act('key', text='b', view=False))['success']

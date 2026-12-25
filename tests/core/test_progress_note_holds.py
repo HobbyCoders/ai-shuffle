@@ -280,3 +280,34 @@ def test_kind_validation():
     assert message_kind("result") == "result"
     with pytest.raises(ValueError):
         message_kind("fyi")
+
+
+@pytest.mark.parametrize("stopped", ["before the queue is read", "before the note is moved"])
+async def test_a_stopped_note_is_not_held_for_a_newer_message(mock_db, monkeypatch, _quiet, stopped):
+    """Its Stop still has to take it off the queue; in the held store the next message would carry it."""
+    from app.core import stop_receipts
+    from app.db import stop_receipts as receipts
+
+    _seed("p20")
+    note = turns_db.enqueue_turn("p20", "agent_message", prompt="tests 40/80", profile_id="profile",
+                                 payload={turn_scheduler.AGENT_MESSAGE_KIND_KEY: turn_scheduler.PROGRESS_KIND})
+    named = []
+
+    def stop():
+        named.append(turns_db.capture_stop_receipt("p20", None, None))
+
+    if stopped == "before the queue is read":
+        stop()
+    else:
+        real = turns_db.get_live_turn
+        monkeypatch.setattr(turns_db, "get_live_turn", lambda sid: stop() if not named else real(sid))
+    newer = turns_db.enqueue_turn("p20", "user", prompt="do C", profile_id="profile",
+                                  payload={turns_db.PERSON_INPUT_KEY: True})
+    assert await turn_scheduler.hold_queued_progress("p20") == []
+    assert named[0]["queued"][0] == note["id"] and _held("p20") == []
+    assert turns_db.get_turn(note["id"])["state"] == "queued"
+    if stopped == "before the queue is read":
+        assert turns_db.pop_ready("p20")["id"] == newer["id"]
+        assert "40/80" not in await _run_turn(newer)
+    await stop_receipts.consume(receipts.get(named[0]["cleanup_receipts"][0]))
+    assert turns_db.get_turn(note["id"])["state"] == "aborted" and _held("p20") == []

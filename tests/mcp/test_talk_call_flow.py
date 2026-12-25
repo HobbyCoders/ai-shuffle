@@ -49,7 +49,7 @@ async def test_spoken_edit_interrupts_then_corrects_in_place(desktop, monkeypatc
     monkeypatch.setattr(turn_manager, "submit_async", submit)
     monkeypatch.setattr(session_runtime.turns_db, "get_turn", rows.get)
     monkeypatch.setattr(session_runtime.turns_db, "get_queued_turns",
-                        lambda _: [r for r in rows.values() if r["state"] == "queued"])
+                        lambda _, **_kw: [r for r in rows.values() if r["state"] == "queued"])
     monkeypatch.setattr(session_runtime, "_broadcast_queue_after_start", AsyncMock())
     call = voice_stream.VoiceStream(
         SimpleNamespace(send_json=AsyncMock()), session,

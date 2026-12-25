@@ -4,12 +4,25 @@ Reservations survive process crashes and unknown provider outcomes. They remain
 charged until the day rolls over; generation errors must not authorize retries
 that could spend the same budget twice. Networked callers reserve on the founder.
 """
+import asyncio
 from decimal import Decimal
 import json
 
 from app.db.base import get_db
+from fluid.tools.mcp.bundled_server import client_gone
 
 PREFIX = "network_generation_spend:"
+
+
+class NotSent(asyncio.CancelledError):
+    """The call ended before its paid request left: nothing was bought."""
+
+
+def ensure_wanted():
+    """The last look before a paid request leaves. Every step before it can take
+    long enough for "Send now" or Stop to end the call that wanted it."""
+    if client_gone():
+        raise NotSent
 
 
 def reserved(cursor, day):
