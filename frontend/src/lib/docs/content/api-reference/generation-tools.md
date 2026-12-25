@@ -199,8 +199,8 @@ fill is `available: false` with the reason, so it cannot be picked. The check is
 the one that builds the request: the source file goes in the input the model
 declares for it, under its own name (`image_url`, `image_urls`,
 `start_image_url`, `input_image_url` and so on), read from the schema: the one
-required input of that kind, else the usual name, else the only one there is,
-else the start image. A list input gets a list. A file for another purpose (a
+required input of that kind, else the one for a reference, else the usual name,
+else the only one there is, else the start image. A list input gets a list. A file for another purpose (a
 mask, a last frame, a garment, a voice sample, a style image) is never taken for
 the source: a model that requires one says so, and `runFalModel` runs it. Every
 picker sends an operation: the chat card sends the tool call's, and Settings and the automation picker send the one the browsed

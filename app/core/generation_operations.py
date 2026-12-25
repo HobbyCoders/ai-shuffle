@@ -110,7 +110,7 @@ _OTHER_FILE = {
     **dict.fromkeys(("back", "left", "right", "top", "bottom"), "other views of the object"),
     "voice": "a voice sample", "map": "a map image", "marked": "a marked image", "dissolve": "a second image",
 }
-_STYLE_ONLY = re.compile(r"\bstyle references?\b", re.I)
+_STYLE_ONLY = re.compile(r"(?<!/)\bstyle references?\b", re.I)  # not "subject/style reference images"
 # Which of several plain inputs is the one to start from.
 _FIRST = {"start", "first", "front", "input", "source"}
 _NOUN = {"image": "an image", "video": "a video", "audio": "an audio file"}
@@ -175,7 +175,8 @@ def tool_request(op: Operation, schema, sources: int = 1) -> ToolRequest | str:
     files, or why it cannot tell where they go.
 
     Decided from the declared inputs alone, never from the model's ID: the one
-    input of the source's kind the model requires; else the usual field; else
+    input of the source's kind the model requires; else the one for a reference
+    (a first frame beside it is an extra); else the usual field; else
     the only one there is; else the one named as the start. An input for
     another file (a mask, a last frame, a style) is never taken for it. The
     Node tools put the files where this says and decide nothing
@@ -190,7 +191,9 @@ def tool_request(op: Operation, schema, sources: int = 1) -> ToolRequest | str:
         return f"This model takes one source {media}; {sources} were given."
     choice = [f for f in required or plain if sources == 1 or f.type == "array"]
     names = {f.name: f for f in choice}
-    found = (next((names[n] for n in usual if n in names), None)
+    references = [f for f in choice if not required and "reference" in _words(f.name)]
+    found = ((references[0] if len(references) == 1 else None)
+             or next((names[n] for n in usual if n in names), None)
              or (choice[0] if len(choice) == 1 else None)
              or (first[0] if len(first := [f for f in choice if _words(f.name) & _FIRST]) == 1 else None))
     if found is None:
