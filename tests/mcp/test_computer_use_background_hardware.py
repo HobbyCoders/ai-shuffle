@@ -436,7 +436,10 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
                 assert error["code"] == "TARGET_CHANGED" and error["outcome"] == "rejected", error
                 assert ":typed:Y" in win32gui.GetWindowText(win.id)
                 restored()
-                # TARGET_CHANGED requires an observation before retargeting.
+                # These are two independent single clicks on the same pixel.
+                # Keep them outside the OS double-click window, not inside
+                # either loan. Observe the target again after TARGET_CHANGED.
+                time.sleep(ctypes.windll.user32.GetDoubleClickTime()/1000)
                 tree = await run("ui_tree", window_id=win.id)
                 await run("computer_batch", actions=[
                     {"action":"click_element", "element_id":control("Edit"), "route":"mouse"},
@@ -448,6 +451,8 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             # With an actual focused Edit, prove WM_CHAR delivery and verify
             # it does not move focus. Bare native children lose focus on
             # deactivation, so reacquire it explicitly for this case.
+            if kind == "win32":
+                time.sleep(ctypes.windll.user32.GetDoubleClickTime()/1000)
             assert windows.foreground(win.id)
             await run("click_element", element_id=control("Edit"), route="mouse", view=False)
             await run("key", text="End", view=False)
