@@ -297,9 +297,44 @@ def test_return_probes_only_after_refusal(monkeypatch, direct, busy):
     api.SendMessageTimeoutW.return_value = not busy
     monkeypatch.setattr(bg.windows, "foreground_window", lambda: current[0])
     monkeypatch.setattr(bg.windows, "_api", lambda: (None, None, api, Mock()))
-    assert bg.windows.foreground(202, returning=True) == (direct or not busy)
+    assert bg.windows.foreground(202, return_by=bg.time.perf_counter() + .05, expected=101) == (direct or not busy)
     assert api.SendMessageTimeoutW.called == (not direct)
     assert api.AttachThreadInput.called == (not direct and not busy)
+
+
+@pytest.mark.parametrize("destination,sequence", [(202, False), (202, True), (303, False), (None, False)])
+def test_pending_handback_never_reactivates(monkeypatch, destination, sequence):
+    from unittest.mock import Mock
+    windows = bg.windows
+    current = [101]  # Owner reactivated when the dialog was destroyed.
+    elapsed = [.04 if not sequence else .39]
+    limit = .5 if sequence else .15
+    def request(hwnd):
+        current[0] = None  # Windows accepted, but hasn't processed activation.
+        return True
+    def sleep(seconds):
+        elapsed[0] += seconds
+        if elapsed[0] >= limit - .02:
+            current[0] = destination
+    api = Mock()
+    api.SetForegroundWindow.side_effect = request
+    clock = SimpleNamespace(perf_counter=lambda: elapsed[0], sleep=sleep)
+    monkeypatch.setattr(bg, "time", clock)
+    monkeypatch.setattr(windows, "time", clock)
+    monkeypatch.setattr(windows, "foreground_window", lambda: current[0])
+    monkeypatch.setattr(windows, "owner_pid", {101: 1, 202: 2, 303: 3}.get)
+    monkeypatch.setattr(windows, "_api", lambda: (None, None, api, Mock()))
+    loan = bg.Borrow(None, None)
+    loan.active, loan.started, loan.sequence, loan.deadline = True, 0, sequence, limit - .05
+    loan.front, loan.pid, loan.target, loan.owner = 202, 2, (404, 1), 101
+    if destination == 202:
+        loan.restore_focus()
+    else:
+        with pytest.raises(ActionError, match="could not return focus"):
+            loan.restore_focus()
+    assert elapsed[0] <= limit and current[0] == destination
+    api.SetForegroundWindow.assert_called_once_with(202)
+    api.AttachThreadInput.assert_not_called()
 
 
 async def test_delivered_click_before_takeover_keeps_completion(desktop, monkeypatch):
@@ -632,7 +667,7 @@ def test_message_checks_again_before_every_character(desktop, monkeypatch):
 async def test_borrow_is_shared_for_gesture(desktop, monkeypatch):
     from app.mcp.computer_use import windows
     d = desktop
-    def activate(wid, *, returning=False):
+    def activate(wid, *, return_by=None, expected=None):
         d.native.focused.append(wid)
         for window in d.windows:
             window.foreground = window.id == wid

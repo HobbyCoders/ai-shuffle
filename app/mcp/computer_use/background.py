@@ -402,11 +402,17 @@ class Borrow:
         hwnd, pid = self.target
         if self.pid == pid:
             return  # Already working in this app. Follow its own dialog changes.
-        if windows.owner_pid(current) != pid or (
-                current not in (hwnd, self.owner) and not windows.owned_by(hwnd, current)):
+        if current and (windows.owner_pid(current) != pid or (
+                current not in (hwnd, self.owner) and not windows.owned_by(hwnd, current))):
             return  # user chose another window
+        # Verify an asynchronous activation inside the original loan. A
+        # launch or long gesture has its own 50 ms cleanup interval.
+        now = time.perf_counter()
+        deadline = self.started + (.5 if self.sequence else .15)
+        if not self.active or (not self.deadline and now >= deadline):
+            deadline = now + .05
         if (not self.pid or windows.owner_pid(self.front) != self.pid
-                or not windows.foreground(self.front, returning=True)):
+                or not windows.foreground(self.front, return_by=deadline, expected=current)):
             raise ActionError("FOCUS_BLOCKED", "Input ended but Windows could not return focus. "
                               "Tell the user and do not retry the action.", outcome="partial")
 
