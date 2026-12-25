@@ -20,7 +20,8 @@ The transcript is a fluid session's node tree, else the JSONL when present,
 else the Postgres session store (see :func:`_load_transcript_entries`).
 
 Entry points: :func:`resolve_rewind_anchor` then :func:`apply_rewind_delete`;
-:func:`delete_all_session_rows` for a full reset.
+:func:`delete_all_session_rows` for a full reset; :func:`rows_without_an_event`
+for one that leaves messages the agent never got.
 """
 
 from __future__ import annotations
@@ -501,3 +502,57 @@ def delete_all_session_rows(session_id: str) -> int:
         session_id, removed,
     )
     return removed
+
+
+#: ``session_messages`` roles by the event that records the same message.
+_EVENT_ROLES = {"user": "message.user", "command": "message.user", "assistant": "message.assistant"}
+
+
+def rows_without_an_event(
+    rows: List[Dict[str, Any]], *, kept: List[Dict[str, Any]], ever: List[Dict[str, Any]],
+) -> Optional[List[int]]:
+    """Ids of the ``session_messages`` rows that match none of the ``kept`` events.
+
+    ``kept`` are the message events a rewind leaves, ``ever`` all the log ever
+    had, both in order. Only the text links a row to its event, which is enough:
+    of equal rows the first ones stay, as many as there are kept events. A row
+    without a message event of its own (a status chip) goes with the first
+    message that goes. None when a message is kept and some row's text is in no
+    event at all: nothing says whether that row is the kept one.
+    """
+    def key(event: Dict[str, Any]) -> Tuple[str, str]:
+        return event["event_type"], _normalize((event.get("payload") or {}).get("content"))
+
+    left, known = Counter(map(key, kept)), set(map(key, ever))
+    doomed: List[int] = []
+    others: List[int] = []
+    for row in sorted(rows, key=lambda r: r["id"]):
+        kind = _EVENT_ROLES.get(row.get("role") or "")
+        if kind is None:
+            others.append(row["id"])
+            continue
+        own = (kind, _normalize(row.get("content")))
+        if left[own] > 0:
+            left[own] -= 1
+        elif kept and own not in known:
+            return None
+        else:
+            doomed.append(row["id"])
+    if not kept:
+        return doomed + others
+    return doomed + [row_id for row_id in others if doomed and row_id > doomed[0]]
+
+
+def delete_session_rows(session_id: str, row_ids: List[int]) -> int:
+    """Delete exactly these ``session_messages`` rows of the session."""
+    from app.db.base import get_db, get_cursor
+
+    if not row_ids:
+        return 0
+    with get_db() as conn:
+        cursor = get_cursor(conn)
+        cursor.executemany(
+            "DELETE FROM session_messages WHERE session_id = %s AND id = %s",
+            [(session_id, row_id) for row_id in row_ids],
+        )
+    return len(row_ids)

@@ -242,6 +242,7 @@ _FLUID_TURN_SOURCES = {
     "promotion": "promotion",
     "automation": "automation",
     "automation_step": "automation",
+    "watch": "automation",
 }
 
 
@@ -391,6 +392,8 @@ class HarnessAdapter:
         # Whether a person entered that turn in the app (the row's own
         # admission; set_turn_person_entered). Same lifetimes as the sources.
         self._next_turn_person_entered: bool = False
+        # Whether that turn is an Away mode answer (set_turn_answered_automatically).
+        self._next_turn_automatic: bool = False
         self._connect_turn_person_entered: bool = False
         # Whose saved rules apply: a reused client can change agent per turn.
         self._rules_profile: Optional[str] = None
@@ -2114,6 +2117,7 @@ class HarnessAdapter:
         # memory. Rendered fresh on every send, so nothing the model reads is
         # older than this turn. The memory snapshot rides only when the model
         # does not already hold it (see _memory_turn_note).
+        automatic, self._next_turn_automatic = getattr(self, "_next_turn_automatic", False), False
         source = self._take_turn_source()
         source = _source or source
         self._time_source = source
@@ -2174,7 +2178,7 @@ class HarnessAdapter:
         # so the cast bridges the vendor annotation without touching the value.
         try:
             await self._submit_turn(UserTurn(
-                content=cast(Any, content), source=source,
+                content=cast(Any, content), source=source, automatic=automatic,
                 submitted_prompt=submitted_prompt if content != submitted_prompt else None,
                 context_pin=self._memory_context_pin(content),
                 host_time_note=bool(note) and self._host_time_note_rendered,
@@ -2401,6 +2405,7 @@ class HarnessAdapter:
         self._next_app_turn_source = app_source
         # A new source never inherits an older turn's provenance.
         self._next_turn_person_entered = False
+        self._next_turn_automatic = False
 
     def steering_guard_row(self) -> Optional[str]:
         """The Antigravity provider row this live agent runs on, or None.
@@ -2423,6 +2428,12 @@ class HarnessAdapter:
         the source."""
         from app.db.turns import entry_state
         self._next_turn_person_entered = entry_state(entered)
+
+    def set_turn_answered_automatically(self) -> None:
+        """The next turn is an answer Away mode gave (call after
+        ``set_turn_source``). The engine records that beside the source, which
+        scheduling and permissions read and which stays as it is."""
+        self._next_turn_automatic = True
 
     def set_rules_profile(self, profile_id: Optional[str]) -> None:
         self._rules_profile = profile_id
@@ -3589,7 +3600,8 @@ class HarnessAdapter:
         self._turn_limit_rejected = False
 
     async def steer(
-        self, text: str, *, id: Optional[str] = None, origin: str = "user", accepted_at: float | None = None
+        self, text: str, *, id: Optional[str] = None, origin: str = "user", accepted_at: float | None = None,
+        automatic: bool = False,
     ) -> None:
         """Hand ``text`` to the RUNNING turn as a fluid ``Steer``.
 
@@ -3599,6 +3611,8 @@ class HarnessAdapter:
         firing — in the harness-notice marker, which says it is not the user
         and asks for nothing. Task-notification summaries are text a sub-agent
         wrote, so they must never arrive in the user's marker.
+        ``automatic`` records that the host wrote it in the owner's place (an
+        Away mode answer); it is delivered like any other answer.
 
         Both legs accept it and both receipt it with ``SteerDelivered`` (mirrored
         to :class:`SteerDeliveredEvent`), but they deliver differently: the
@@ -3617,7 +3631,8 @@ class HarnessAdapter:
         """
         if self._engine is None:
             raise RuntimeError("Adapter not connected")
-        await self._engine.submit(Steer(text=text, id=id, origin=origin, accepted_at=accepted_at))
+        await self._engine.submit(Steer(text=text, id=id, origin=origin, accepted_at=accepted_at,
+                                        automatic=automatic))
 
     async def steer_peer(self, text: str, *, sender: str, id: Optional[str] = None,
                          provenance: str = "peer") -> None:

@@ -1203,6 +1203,12 @@ def turn_provenance(turn: Dict[str, Any]) -> tuple[Optional[str], Any]:
     return origin.get("source"), turns_db.entry_provenance(origin)
 
 
+def turn_answered_automatically(turn: Dict[str, Any]) -> bool:
+    """Whether the row that began ``turn``'s retry chain is an answer Away mode
+    gave. Blocking DB reads, like :func:`turn_provenance`."""
+    return turns_db.automatic_answer(_retry_chain_origin(turn))
+
+
 def _retry_chain_origin(turn: Dict[str, Any]) -> Dict[str, Any]:
     """The row a failover retry chain started from (``turn`` itself otherwise)."""
     row = turn

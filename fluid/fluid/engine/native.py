@@ -3247,7 +3247,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         node_id = new_id("node")
         await self._emit(TurnStarted(
             session_id=sid, node_id=node_id, turn_id=turn_id,
-            model=self.model, provider=self.provider.name, source=op.source,
+            model=self.model, provider=self.provider.name, source=op.source, automatic=op.automatic,
             thinking=self._session_thinking.get(sid),
         ))
         await self._emit_profile_resolved(sid, turn_id)
@@ -7707,8 +7707,8 @@ class NativeLoop(BackgroundLifecycleMixin):
             )
         delivered: list[tuple[str | None, str, str | None, str]] = []
         if self._pending_steers:
-            accepted = {pending.id: pending.accepted_at for pending in self._pending_steers
-                        if isinstance(pending, Steer)}
+            accepted = {pending.id: (pending.accepted_at, pending.automatic)
+                        for pending in self._pending_steers if isinstance(pending, Steer)}
             delivered = [_steer_parts(pending) for pending in self._pending_steers]
             self._pending_steers.clear()
             # Only delivered user intent may exempt a later command. A queued
@@ -7717,8 +7717,9 @@ class NativeLoop(BackgroundLifecycleMixin):
                 if origin == "user" and sender is None:
                     self.ctx.extra["bash_file_guard_user_text"] = text
             self._tool_deliveries.extend(
-                SteerDelivery(id=steer_id, text=text, sender=sender, origin=origin, accepted_at=accepted.get(steer_id))
+                SteerDelivery(id=steer_id, text=text, sender=sender, origin=origin, accepted_at=at, automatic=auto)
                 for steer_id, text, sender, origin in delivered
+                for at, auto in (accepted.get(steer_id, (None, False)),)
             )
             steers = "".join(
                 _render_interjection(text, sender, origin)

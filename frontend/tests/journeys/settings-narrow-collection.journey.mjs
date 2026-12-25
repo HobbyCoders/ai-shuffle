@@ -90,6 +90,9 @@ await runJourney({ name: 'settings-narrow-collection', browser: async () => ({ c
    expect(listTop > 100, `the list scrolls (${listTop})`);
    await hookRow(page).click();
    await hookTitle(page).waitFor();
+   // The item and the list can paint a frame before their address lands; each
+   // step ends on the address, or two moves count as one.
+   await waitAddress(page, '?settings=hooks&item=hk12');
    let s = await waitScroll(page, { page: 0 });
    const titleTop = await hookTitle(page).evaluate(el => el.getBoundingClientRect().top);
    const barBottom = await page.getByRole('banner').filter({ visible: true }).first().evaluate(el => el.getBoundingClientRect().bottom);
@@ -102,7 +105,6 @@ await runJourney({ name: 'settings-narrow-collection', browser: async () => ({ c
    expect(read.page > 0 || read.pane > 0, `the detail scrolls (${JSON.stringify(read)})`);
    await button(page, 'Back to Hooks').click();
    await hookRow(page).waitFor();
-   // The list can paint a frame before Back's address lands; the step ends on the address.
    await waitAddress(page, '?settings=hooks');
    s = await waitScroll(page, { page: listTop });
    expect(Math.abs(s.page - listTop) <= 1, `Back returns to the list at ${listTop} (${s.page})`);
@@ -110,6 +112,7 @@ await runJourney({ name: 'settings-narrow-collection', browser: async () => ({ c
    await mark('reopen the same hook: page and pane start at the top');
    await hookRow(page).click();
    await hookTitle(page).waitFor();
+   await waitAddress(page, '?settings=hooks&item=hk12');
    s = await waitScroll(page, { page: 0, pane: 0 });
    expect(s.page === 0 && s.pane === 0, `the same hook reopens at its top (${JSON.stringify(s)})`);
    await mark('Back returns to the list where it was again');
