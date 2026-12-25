@@ -380,10 +380,12 @@ async def test_human_input_preempts_and_requires_a_new_view(pc, direct, call, mo
     import asyncio
 
     permit = call.lease
-    assert not (await direct({"app": "Notepad", "actions": []})).get("isError")
+    initial = await direct({"app": "Notepad", "actions": []})
+    assert not initial.get("isError")
+    before = last_result(initial)
     held = await direct({"actions": [{"action": "key_down", "text": "shift"}]})
     assert not held.get("isError")
-    before = last_result(held)
+    assert "screenshot_id" not in last_result(held)
     pc.keyboard.press.assert_called_once_with("shift")
     watcher = sdk.safety.Takeover(permit.call, asyncio.get_running_loop())
     monkeypatch.setattr(sdk.safety, "_watch", watcher)
@@ -575,6 +577,41 @@ async def test_direct_app_changes_must_use_batch_target(pc, direct, call, step):
     pc.keyboard.press.assert_not_called()
 
 
+@pytest.mark.parametrize("delay, type_next", [(0, True), (4, True), (None, True), (None, False)])
+async def test_direct_app_launch_focus_and_type(pc, direct, monkeypatch, delay, type_next):
+    notepad = pc.windows.pop(0)
+
+    elapsed = 0
+    def launch(name, dispatch):
+        dispatch(lambda: pc.windows.append(notepad) if delay == 0 else None)
+        return True
+
+    def sleep(inputs, seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        if delay and elapsed >= delay and not pc.native.focused:
+            pc.windows.append(notepad)
+        inputs.check()
+
+    monkeypatch.setattr(sdk, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(sdk.safety.SafeInput, "sleep", sleep)
+    monkeypatch.setattr(windows, "launch_app", launch)
+    actions = [{"action": "type", "text": "hi"}] if type_next else []
+    result = await direct({"app": "Notepad", "actions": actions})
+    if delay is None:
+        if type_next:
+            assert result["isError"] and last_result(result)["code"] == "TARGET_CHANGED"
+            assert last_result(result)["not_run"] == [0]
+        else:
+            assert not result.get("isError") and payload(result)["still_opening"]
+        assert 7.99 <= elapsed <= 8.01 and not pc.keyboard.type.called
+        return
+    assert not result.get("isError"), result
+    assert pc.native.focused == [101] and windows.foreground_window() == 101
+    assert last_result(result)["window_id"] == 101
+    assert "".join(c.args[0] for c in pc.keyboard.type.call_args_list) == "hi"
+
+
 async def test_direct_never_types_into_another_granted_app_after_launch(pc, direct, call):
     call.lease.grant(["Edge"])
     result = await direct({"app": "Paint", "actions": [{"action": "type", "text": "no"}]})
@@ -621,7 +658,10 @@ async def test_direct_requires_observed_pointer_target(pc, direct):
     pc.uia.window_hit = 101
     result = await direct({"actions": [click]})
     assert not result.get("isError") and last_result(result)["window_id"] == 101
-    assert last_result(result)["screenshot_id"] != shot["screenshot_id"]
+    assert last_result(result)["screenshot_id"] == shot["screenshot_id"]
+    assert last_result(result)["unchanged"] and not any(i["type"] == "image" for i in result["content"])
+    assert not (await direct({"actions": [click]})).get("isError")
+    await direct({"actions": [{"action": "screenshot", "window_id": 101}]})
     stale = await direct({"actions": [click]})
     assert stale["isError"] and payload(stale)["code"] == "STALE_OBSERVATION"
 

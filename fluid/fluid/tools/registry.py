@@ -349,6 +349,17 @@ class ToolOutcome:
 
 
 @dataclass
+class StepView:
+    """Only the native message host runs this callback, never the sandbox."""
+    capture: Callable[[], Awaitable[ToolOutcome]] | None = None
+    permitted: Callable[[str], bool] | None = None
+    interrupted: Callable[[], bool] | None = None
+
+
+current_step_view: ContextVar[StepView | None] = ContextVar("step_view", default=None)
+
+
+@dataclass
 class _Entry:
     spec: ToolSpec
     handler: Handler | None = None  # None for MCP tools (routed to the manager)
@@ -697,6 +708,11 @@ class ToolRegistry:
         if not isinstance(tool_use_id, str) or not tool_use_id:
             tool_use_id = None
         token = current_tool_use_id.set(tool_use_id)
+        # Only in-process handlers can contribute a view. In particular Task
+        # must not pass a mutable parent step to a child via create_task().
+        spec = self.get(name)
+        view_token = current_step_view.set(
+            current_step_view.get() if spec and spec.source == "inproc" and name.rsplit("__", 1)[-1] != "Task" else None)
         cell_token = current_call_in_cell.set(raw_shell_output)
         left_token = current_call_time_left.set(
             current_call_time_left.get() if raw_shell_output else None)
@@ -708,6 +724,7 @@ class ToolRegistry:
         finally:
             current_call_time_left.reset(left_token)
             current_call_in_cell.reset(cell_token)
+            current_step_view.reset(view_token)
             current_tool_use_id.reset(token)
 
     async def _dispatch(

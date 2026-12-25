@@ -142,6 +142,7 @@ def desktop(monkeypatch):
                 {"left": 0, "top": 0, "width": 200, "height": 100},
                 {"left": -300, "top": -100, "width": 300, "height": 200}]
     captures = []
+    screen = SimpleNamespace(color=(40, 90, 150))
     class Capture:
         def __enter__(self):
             return self
@@ -152,10 +153,14 @@ def desktop(monkeypatch):
             return monitors
         def grab(self, region):
             captures.append(region)
-            img = Image.new("RGB", (region["width"], region["height"]), (40, 90, 150))
+            img = Image.new("RGB", (region["width"], region["height"]), screen.color)
             return SimpleNamespace(width=img.width, height=img.height, rgb=img.tobytes())
     monkeypatch.setitem(sys.modules, "mss", SimpleNamespace(mss=Capture))
-    monkeypatch.setattr("app.mcp.sdk_compat.patch_sdk_server", lambda cfg, tools: {t.name: t.handler for t in tools})
+    catalog = {}
+    def register(cfg, tools):
+        catalog.update({t.name: t for t in tools})
+        return {t.name: t.handler for t in tools}
+    monkeypatch.setattr("app.mcp.sdk_compat.patch_sdk_server", register)
     read, write = MagicMock(return_value="clipboard text"), MagicMock()
     monkeypatch.setattr(sdk, "_clipboard_read", read)
     monkeypatch.setattr(sdk, "_clipboard_write", write)
@@ -202,13 +207,18 @@ def desktop(monkeypatch):
     fake_uia.trees[101] = notepad_elements()
     uia_backend = uia.Backend(lambda: fake_uia, budget=0.5)
     monkeypatch.setattr(sdk, "_uia_backend", lambda: uia_backend)
+    # No test using this fixture may inject native input or launch a real app.
+    monkeypatch.setattr(windows, "unicode_available", lambda: False)
+    monkeypatch.setattr(windows, "launch_app", lambda name, dispatch: False)
+    monkeypatch.setattr(scaling.DisplayManager, "reference", lambda *args: ({}, b""))
+    monkeypatch.setattr(scaling, "settle", lambda *args, **kwargs: (True, True))
     tools = sdk.create_computer_use_server(enabled=True, permission_mode="bypassPermissions",
                                            session_id="test", virtual_size=(150, 100))
     # The session's first request was approved: these tests drive the actions.
     access.grant("test")
-    yield SimpleNamespace(tools=tools, mouse=mouse, keyboard=keyboard, captures=captures,
+    yield SimpleNamespace(tools=tools, catalog=catalog, mouse=mouse, keyboard=keyboard, captures=captures,
                           monitors=monitors, read=read, write=write, windows=open_windows,
-                          native=native, uia=fake_uia, uia_backend=uia_backend)
+                          native=native, uia=fake_uia, uia_backend=uia_backend, screen=screen)
     abort.request_stop("test")
     fake_uia.release.set()  # let any "hung" fake call finish
     uia_backend.shutdown()
@@ -290,9 +300,10 @@ async def test_clipboard_grants_and_open_application(desktop, monkeypatch):
     assert payload(await desktop.tools["read_clipboard"]({}))["text"] == "clipboard text"
     await desktop.tools["write_clipboard"]({"text": "text"})
     desktop.write.assert_called_with("text")
-    assert payload(await desktop.tools["type"]({"text": "x" * 50}))["method"] == "clipboard"
-    monkeypatch.setattr(safety.SafeInput, "sleep", lambda self, seconds: self.check())
     monkeypatch.setattr(sdk.sys, "platform", "win32")
+    assert payload(await desktop.tools["type"]({"text": "x" * 50}))["method"] == "paced"
+    desktop.write.assert_called_once_with("text")
+    monkeypatch.setattr(safety.SafeInput, "sleep", lambda self, seconds: self.check())
     # Notepad is open and granted: focus it instead of launching another.
     result = payload(await desktop.tools["open_application"]({"app": "Notepad"}))
     assert result["method"] == "focused_existing_window"
@@ -583,7 +594,8 @@ async def test_batch_supports_window_actions_and_zoom(desktop):
     ]})
     assert not result.get("isError")
     assert [c["type"] for c in result["content"]] == ["text", "text", "text", "image",
-                                                      "text", "image", "text", "image", "text"]
+                                                      "text", "image", "text", "image", "text", "text", "image"]
+    assert json.loads(result["content"][-2]["text"])["settled"]
     assert desktop.native.focused == [101] and desktop.native.states == [(101, "maximize")]
     result = await desktop.tools["computer_batch"]({"actions": [
         {"action": "focus_window", "window_id": 202}, {"action": "type", "text": "no"}]})

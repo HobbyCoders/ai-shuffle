@@ -29,6 +29,9 @@ logger = logging.getLogger(__name__)
 
 _manager = None
 _lock = threading.Lock()
+# Sticky failure: once a frame could be visible in captures, never use its
+# animation as evidence that an application responded to an input.
+capture_unreliable = False
 
 # Magic colour treated as fully transparent + click-through on Windows.
 _TRANSPARENT_KEY = "#010102"
@@ -311,6 +314,8 @@ def _protect(window, *, require_exclusion: bool = False) -> int:
         logger.warning("Computer-use overlay could not be excluded from screenshots")
     if require_exclusion:
         raise RuntimeError("Could not exclude the call from capture")
+    global capture_unreliable
+    capture_unreliable = True
     return hwnd
 
 
