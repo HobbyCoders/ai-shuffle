@@ -866,11 +866,16 @@ def _hold_checkout(session, project, path, branch, holder, held):
             fresh = [sid for sid in _checkout_users(session, project, path, branch) if sid not in held]
             if not fresh:
                 break
-            for sid in fresh:
-                run = runs.claim_run(sid, holder, TTL)
-                if not run:
-                    raise ValueError(BUSY_CHECKOUT)
-                held[sid] = run
+            try:
+                claimed = runs.claim_runs(fresh, holder, TTL)  # All of them, or none.
+            except Exception:
+                # The commit's answer can be lost after the claims were saved.
+                # The caller does not know those runs: end them by holder.
+                _release_unconfirmed(holder)
+                raise
+            if claimed is None:
+                raise ValueError(BUSY_CHECKOUT)
+            held.update(claimed)
         else:
             raise ValueError(UNVERIFIED_CHECKOUT)
         with get_db() as conn:
@@ -890,9 +895,18 @@ def _hold_checkout(session, project, path, branch, holder, held):
 
 
 def _release(held):
-    for run in held.values():
-        runs.release_run(run["id"], run["fence_token"])
+    runs.release_runs(held.values())
     held.clear()
+
+
+def _release_unconfirmed(holder):
+    try:
+        with get_db() as conn:
+            cur = conn.cursor()
+            lock_handoff_holds(cur, [holder.removeprefix(HOLD)])
+            _release_holds(cur, holder)
+    except Exception:  # Unreachable database: the holds end with their lease.
+        logger.warning("Could not release the unconfirmed holds of a hand-off", exc_info=True)
 
 
 def _release_holds(cursor, holder):
