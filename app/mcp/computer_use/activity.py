@@ -6,6 +6,7 @@ The agent marker retains its last input position when the human moves the mouse.
 from __future__ import annotations
 
 import time
+from uuid import uuid4
 import threading
 
 _LOCK = threading.RLock()
@@ -30,7 +31,15 @@ def record(display: int | None, *, session_id: str | None = None,
         previous = _sessions.get(key, {})
         same_display = previous.get("display") == display
         same_target = (previous.get("window") or {}).get("id") == (window or {}).get("id")
+        # A frame belongs to a specific target. Never expose it through the
+        # overlay snapshot or carry it over to a different window.
+        if not same_display or not same_target:
+            previous.pop('_frame', None)
+        if mode != 'waiting':
+            previous.pop('_borrow', None)
         _sessions[key] = {
+            **previous,
+            "control_id": (previous.get("control_id") if same_target else None) or uuid4().hex,
             "session_id": key, "display": display, "action": action,
             "busy": True,
             "mode": mode, "route": route, "waiting_reason": waiting_reason,
@@ -49,6 +58,9 @@ def idle(session_id: str | None) -> None:
         state = _sessions.get(session_id or "_global")
         if state:
             state["busy"] = False
+            state.pop('_borrow', None)
+            if state['mode'] in ('waiting', 'borrowing'):
+                state.update(mode='working', waiting_reason=None)
 
 
 def finish(session_id: str | None = None, *, reason: str | None = None) -> None:
@@ -66,13 +78,90 @@ def active_sessions() -> list[str]:
         return list(_sessions)
 
 
-def snapshot() -> dict:
+def paused(session_id):
     with _LOCK:
-        latest = max(_sessions.values(), key=lambda s: s["at"], default=None)
+        return bool(_sessions.get(session_id or "_global", {}).get("_paused"))
+
+
+def needs_view(session_id):
+    with _LOCK:
+        return bool(_sessions.get(session_id or "_global", {}).get("_needs_view"))
+
+
+def handover(session_id, control_id, pause):
+    """Called under the abort fence. Rotate the id so a late resume cannot
+    hand back a second pause, even in the same turn."""
+    with _LOCK:
+        state = _sessions.get(session_id)
+        if not state or state["control_id"] != control_id or paused(session_id) == pause:
+            return False
+        state.update(_paused=pause, _needs_view=True, control_id=uuid4().hex,
+                     waiting_reason=None, cursor=None, mode="paused" if pause else "working")
+        state.pop("_frame", None)
+        state.pop("_borrow", None)
+        return True
+
+
+def allow_borrow(session_id, control_id, stamp):
+    with _LOCK:
+        state = _sessions.get(session_id)
+        if not state or state["control_id"] != control_id or state["mode"] != "waiting":
+            return False
+        state["_borrow"] = (stamp, time.monotonic() + 3)
+        return True
+
+
+def consume_borrow(session_id, stamp):
+    with _LOCK:
+        grant = _sessions.get(session_id, {}).pop("_borrow", None)
+        return bool(grant and grant[0] == stamp and grant[1] >= time.monotonic())
+
+
+def observed(session_id, info, image, digest):
+    """Reuse the already encoded response. Keep one granted window, never
+    a whole display, clipboard, UI tree, window title or action parameters."""
+    with _LOCK:
+        state = _sessions.get(session_id)
+        if not state or state.get("_paused"):
+            return
+        state.pop("_needs_view", None)
+        old = state.pop("_frame", None)
+        if not info.get("window_id") or info["window_id"] != (state["window"] or {}).get("id"):
+            return
+        same = old and old["digest"] == digest
+        state["_frame"] = dict(id=old["id"] if same else uuid4().hex, digest=digest,
+                               image=image, region=info["region"], at=time.monotonic(),
+                               stale=bool(info.get("possibly_stale") or info.get("occluded_by")))
+
+
+def completed(session_id, action, duration_ms, route):
+    with _LOCK:
+        state = _sessions.get(session_id)
+        if state and not state.get("_paused"):
+            entry = dict(action=action, duration_ms=duration_ms, route=route)
+            state["_recent"] = [*state.get("_recent", [])[-4:], entry]
+
+
+def inactive(stop_reason=None):
+    return {"active": False, "display": None, "seconds_since": None, "busy": False,
+            "session_id": None, "action": None, "geometry": None,
+            "cursor": None, "window": None, "stop_reason": stop_reason}
+
+
+def snapshot(session_id=None, *, panel=False, known=None) -> dict:
+    with _LOCK:
+        latest = (_sessions.get(session_id) if session_id else
+                  max(_sessions.values(), key=lambda s: s["at"], default=None))
         if latest is None:
-            return {"active": False, "display": None, "seconds_since": None,
-                    "busy": False,
-                    "session_id": None, "action": None, "geometry": None,
-                    "cursor": None, "window": None, "stop_reason": _last_stop}
-        return {**latest, "active": True, "stop_reason": None,
-                "seconds_since": round(time.monotonic() - latest["at"], 1)}
+            return inactive(None if session_id else _last_stop)
+        public = {k: v for k, v in latest.items() if not k.startswith("_")}
+        now = time.monotonic()
+        if panel:
+            public["recent"] = latest.get("_recent", [])
+            if frame := latest.get("_frame"):
+                public.update(frame_id=frame["id"], possibly_stale=frame["stale"],
+                              frame_age=round(now - frame["at"]), region=frame["region"])
+                if frame["id"] != known:
+                    public["image"] = frame["image"]
+        return {**public, "active": True, "stop_reason": None,
+                "seconds_since": round(now - latest["at"], 1)}

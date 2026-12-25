@@ -54,7 +54,8 @@ def generation(session_id: str | None) -> int:
 def input_guard(session_id: str | None, token: int):
     """Check + issue one short input atomically with the stop switch."""
     with _LOCK:
-        if is_stopped(session_id) or generation(session_id) != token:
+        from app.mcp.computer_use import activity
+        if is_stopped(session_id) or generation(session_id) != token or activity.paused(session_id):
             raise Aborted()
         yield
 
@@ -164,6 +165,27 @@ def request_stop(session_id: str | None = None, *, reason: str = "stopped",
     if not already and reason != "completed":
         logger.warning("computer-use halted for session %s: reason=%s (%s)%s", key, reason,
                        describe(reason), f"; evidence: {detail}" if detail else "")
+
+
+def handover(session_id: str, control_id: str, *, pause: bool) -> bool:
+    """Invalidate queued and held input, without stopping or rearming the turn."""
+    from app.core import talk_control
+    from app.mcp.computer_use import activity, safety
+
+    with _LOCK:
+        if (is_stopped(session_id) or talk_control.current(session_id) is not None
+                or talk_control.voice_activity(session_id)):
+            return False
+        if not activity.handover(session_id, control_id, pause):
+            return False
+        _GENERATIONS[session_id] = generation(session_id) + 1
+        _release_controllers(session_id, cancel_drag=True)
+    # Borrow cleanup (including return of focus and pointer) runs in the
+    # worker's finally. Never wait for that worker under the abort fence.
+    if pause:
+        with safety.DESKTOP_LOCK:
+            return activity.paused(session_id)
+    return True
 
 
 def complete_turn(session_id: str, permit) -> None:

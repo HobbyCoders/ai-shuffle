@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from app.mcp.computer_use import safety, uia, windows
+from app.mcp.computer_use import activity, safety, uia, windows
 from app.mcp.computer_use.errors import ActionError
 
 # A pause longer than the slow gestures in the runner probe, but stop waiting
@@ -365,8 +365,9 @@ class Borrow:
             stamp = safety._physical
             if not safety.hooks_ready():
                 raise ActionError("USER_BUSY", "Input hooks stopped. No real input sent.")
-            if (time.monotonic() - stamp >= QUIET and not safety.physical_held()
-                    and not safety.presentation_busy()):
+            if (not safety.physical_held() and not safety.presentation_busy()
+                    and (time.monotonic() - stamp >= QUIET
+                         or activity.consume_borrow(inputs.session_id, stamp))):
                 if not safety.hooks_current(QUIET):
                     raise ActionError("USER_BUSY", "Recent input outside the hooks. No real input sent.")
                 break
