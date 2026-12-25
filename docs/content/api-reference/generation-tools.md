@@ -603,7 +603,8 @@ Default models. A remembered or last-used generation pick never changes it.
   not take, or a length the model does not declare, is refused rather than
   dropped. A prompt for a model without a text input (an upscaler) is not sent,
   and the result says so. `imageToVideo` takes whole seconds and runs the next
-  length the model offers; the price is for that length. `imageToVideo` and `extendVideo` also take
+  length the model offers, or its longest; the price is for that length.
+  `imageToVideo` and `extendVideo` also take
   `negative_prompt`, which replaces a saved one.
 - Approval covers the contents of local source files. If one changes before the
   run starts, the run is refused and must be priced again. For a web address,
