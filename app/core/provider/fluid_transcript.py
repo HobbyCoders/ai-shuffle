@@ -1691,6 +1691,28 @@ def _checkpoint_heads(session_id: str) -> List[Dict[str, Any]]:
     return heads
 
 
+def _host_turns(session_id: str) -> frozenset[str]:
+    """The nodes of the turns the host started, by what their first
+    ``TurnStarted`` recorded (as ``DelegatedLoop._host_turns`` reads them)."""
+    from app.db.base import get_cursor, get_db
+    from fluid.context.compaction import host_started
+
+    with get_db() as conn:
+        cursor = get_cursor(conn)
+        cursor.execute(
+            "SELECT event ->> 'node_id' AS node_id, event ->> 'source' AS source, "
+            "event ->> 'automatic' AS automatic "
+            "FROM fluid_session_events WHERE session_id = %s AND event ->> '_cls' = %s "
+            "ORDER BY seq",
+            (session_id, "TurnStarted"),
+        )
+        rows = cursor.fetchall()
+    host: Dict[str, bool] = {}
+    for row in rows:
+        host.setdefault(row["node_id"], host_started(row["source"], str(row["automatic"]).lower() in ("true", "1")))
+    return frozenset(node for node, started in host.items() if started)
+
+
 def _paired_checkpoints(
     rows: Sequence[Dict[str, Any]], checkpoints: Sequence[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
@@ -2295,6 +2317,41 @@ def _shown_text(content: Any) -> List[str]:
     return []
 
 
+def _results_with_deliveries(nodes: Optional[Sequence[Any]]) -> Dict[str, Any]:
+    """The stored result blocks a message was delivered on, by tool id."""
+    from fluid.messages import ToolResultBlock
+
+    return {block.tool_use_id: block for node in nodes or () for block in node.message.content
+            if isinstance(block, ToolResultBlock) and block.delivered_steers}
+
+
+def _with_deliveries_in_place(
+    entries: List[Dict[str, Any]], nodes: Optional[Sequence[Any]],
+) -> List[Dict[str, Any]]:
+    """``entries``, each tool result showing the messages delivered on it.
+
+    They reached the model through Claude Code's hook lane, so no entry has them,
+    a checkpoint's rows included. Written where they arrived, none is lost to the
+    size limit of the note :func:`_with_what_it_was_told` adds."""
+    from fluid.engine.claude_mod_compaction import with_deliveries
+
+    stored = _results_with_deliveries(nodes)
+    for entry in entries if stored else ():
+        content = entry.get("message", {}).get("content")
+        for item in content if isinstance(content, list) else ():
+            is_result = isinstance(item, dict) and item.get("type") == "tool_result"
+            block = stored.get(item.get("tool_use_id")) if is_result else None
+            if block is None:
+                continue
+            shown = "".join(_shown_text(item.get("content")))
+            added = with_deliveries(shown, block)[len(shown):]
+            if added and isinstance(item["content"], list):
+                item["content"] = [*item["content"], {"type": "text", "text": added}]
+            elif added:
+                item["content"] = shown + added
+    return entries
+
+
 def _with_what_it_was_told(
     sdk_session_id: str,
     entries: List[Dict[str, Any]],
@@ -2303,24 +2360,38 @@ def _with_what_it_was_told(
     """``entries``, with a row repeating the brief and delivered messages they no
     longer show (#996).
 
-    A message delivered on a tool result reached the model through Claude Code's
-    hook lane, so it is in no entry, and a compaction can have folded away the
-    brief. Added after :func:`_fit_window`, which would archive a row the path
-    does not hold. Bounded (``render_told``), and never raises.
+    A compaction can have folded away the brief, or the result a message was
+    delivered on, and a result with no call is not written at all. A message its
+    own result still ends with (:func:`_with_deliveries_in_place`) is not
+    repeated: this row goes ahead of it. Added after :func:`_fit_window`, which
+    would archive a row the path does not hold. Bounded (``render_told``), and
+    never raises.
     """
     if not nodes or not entries:
         return entries
     try:
         from fluid.context.compaction import flat_text, render_told, still_missing, told_on_path
 
-        shown = flat_text(" ".join(
-            text for entry in entries
-            for text in _shown_text(entry.get("message", {}).get("content"))
-        ))
+        from fluid.engine.claude_mod_compaction import shows_deliveries
+
+        stored, paired = _results_with_deliveries(nodes), _paired_tool_ids(entries)
+        texts: List[str] = []
+        in_place = set()
+        for entry in entries:
+            content = entry.get("message", {}).get("content")
+            for item in content if isinstance(content, list) else [content]:
+                if not isinstance(item, dict) or item.get("type") != "tool_result":
+                    texts += _shown_text(item)
+                    continue
+                block = stored.get(item.get("tool_use_id"))
+                if block and block.tool_use_id in paired and shows_deliveries(
+                        "".join(_shown_text(item.get("content"))), block):
+                    in_place.add(block.tool_use_id)
+        shown = flat_text(" ".join(texts))
         brief, told = told_on_path(list(nodes))
         note = render_told(
             brief if brief and flat_text(brief) not in shown else "",
-            still_missing(told, shown),
+            still_missing(told, shown, in_place, onwards=False),
         )
     except Exception as exc:  # noqa: BLE001 — the re-seed still works without it
         logger.warning("could not repeat instructions in the re-seed of %s: %s", sdk_session_id, exc)
@@ -2383,8 +2454,8 @@ def _fit_window(
             rows.append(row)
         archive: List[Dict[str, str]] = []
         compacted = compact_messages(
-            rows, list(nodes), context_window=context_window, trigger="manual",
-            archive=archive,
+            rows, list(nodes), host_turns=_host_turns(sdk_session_id),
+            context_window=context_window, trigger="manual", archive=archive,
         )
         if archive:
             _append_archive(sdk_session_id, archive, generation=generation)
@@ -2488,6 +2559,8 @@ def reseed_delegated_cli_session(
             nodes = None
         entries = _after_compaction(sdk_session_id, entries, nodes)
         if entries:
+            if nodes:
+                entries = _with_deliveries_in_place(entries, nodes)
             entries = _fit_window(
                 sdk_session_id, entries, nodes,
                 context_window or delegated_window_for(sdk_session_id),

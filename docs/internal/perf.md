@@ -16,13 +16,15 @@ desktop viewport:
 ```sh
 (cd frontend && npm run build)
 python -m app.preview stamp
-python -m scripts.devloop up --no-vite --seed long
+python -m scripts.devloop up --no-vite --durable-db --seed long
 ```
 
 Run the last command under a managed Monitor. For a remote browser use the
 host/browser-host options in [dev-loop.md](dev-loop.md). One owned instance per
 agent, unique ports, never the live worker. `--seed long` also works with Vite;
-use `--no-vite` for measurements. The normal `default` seed is unchanged.
+use `--no-vite` for measurements. `--durable-db` keeps PostgreSQL's disk flushes,
+which a dev instance otherwise turns off; without it, writes look faster than on a
+real worker. The normal `default` seed is unchanged.
 
 The opt-in seed writes through the real contract/event-log producer: **1,480
 turns, 104,630 events**, plus three-/two-turn switch targets. Every answer has

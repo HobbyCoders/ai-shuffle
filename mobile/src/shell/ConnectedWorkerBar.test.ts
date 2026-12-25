@@ -15,7 +15,9 @@ vi.mock('$lib/stores/active-session', async () => {
 });
 vi.mock('$lib/stores/notifications', () => ({ notify: vi.fn() }));
 
+import { get } from 'svelte/store';
 import { listInstalls } from '$lib/api/installs';
+import { refreshWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 import { openSettings } from '$lib/settings/navigation.svelte';
 import ConnectedWorkerBar from './ConnectedWorkerBar.svelte';
 
@@ -122,6 +124,14 @@ describe('ConnectedWorkerBar status', () => {
 		await fireEvent(window, new Event('online'));
 		await chip();
 		expect(listInstalls).toHaveBeenCalledTimes(2);
+	});
+
+	it('asks for the worker list once together with the composer', async () => {
+		render(ConnectedWorkerBar);
+		void refreshWorkerPresence();
+		await chip();
+		expect(listInstalls).toHaveBeenCalledTimes(1);
+		expect(get(workerInstalls)).toHaveLength(reply().installs.length);
 	});
 
 	it('cancels a pending status request when the chip unmounts', async () => {

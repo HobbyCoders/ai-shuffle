@@ -758,7 +758,11 @@ What the child CLI is given, and what it is not:
   hook posts the main conversation's rows and the trigger to
   `POST /claude-mod/compact`, and Fluid compacts them mechanically against the
   stored path (`fluid/engine/claude_mod_compaction.py`), sized by
-  `compaction_window`: no summarizer call. Fluid's own digest, epoch, note
+  `compaction_window`: no summarizer call. The newest request a person wrote,
+  and what they typed since, stays whole while only host-started turns follow
+  it (`TurnStarted.source` and `.automatic`, never the text). When keeping it leaves
+  too little to save, the request folds to its opening and a ref, and a skill
+  body kept through host turns may leave, before the compaction is refused. Fluid's own digest, epoch, note
   and stand-in rows name the stored ranges they cover and fold again next
   time. Claude Code's own rows (skill and command text, attachments, hook
   context) stay verbatim for the newest user request and the newest earlier
@@ -772,7 +776,9 @@ What the child CLI is given, and what it is not:
   rebuild (images, `ToolSearch` results) are kept or left out whole, never
   rebuilt. When nothing more can be reclaimed the route answers a skip: a
   manual compaction is then left as it is (as on any bridge error), and only
-  an automatic one falls back to the CLI's summarizer. Each answer with rows
+  an automatic one falls back to the CLI's summarizer. Each run of that
+  summarizer logs why: Fluid's own refusal text, which holds counts and never
+  content, or the type of any other error. Each answer with rows
   carries a transaction id (`compaction_id`, `cmp_…`). The CLI's boundary
   names the last message before the compaction (`logical_parent_uuid`, CLI
   2.1.312), and the posted rows carry those message uuids as handles, so the

@@ -200,7 +200,7 @@ def test_owner_no_project_coding_worker_runs_in_the_no_project_folder(
     monkeypatch.setattr(provider_agent, "final_turn_outcome", lambda sid: {
         "terminal_found": True, "error": None, "interrupted": False, "usage": {},
     })
-    monkeypatch.setattr(provider_agent, "final_assistant_text", lambda sid: "completed")
+    monkeypatch.setattr(provider_agent, "final_report_blocks", lambda sid: ["completed"])
     database.create_session("coordinator", "coder", mode="chat", is_active=True)
     outcome = dispatch(parent="coordinator", worker="no-project-worker")
     assert outcome.ok, outcome.error
@@ -395,7 +395,7 @@ def worker_runtime(monkeypatch):
     monkeypatch.setattr(provider_agent, "final_turn_outcome", lambda sid: {
         "terminal_found": True, "error": None, "interrupted": False, "usage": {},
     })
-    monkeypatch.setattr(provider_agent, "final_assistant_text", lambda sid: "completed")
+    monkeypatch.setattr(provider_agent, "final_report_blocks", lambda sid: ["completed"])
     submitted.work = work
     return submitted
 

@@ -457,7 +457,8 @@ async def _serve_http(
         else:
             await handler(body)
     except ValueError as exc:
-        logger.debug("bridge refused a %s body: %s", target, exc)
+        # By type: the text of a ValueError from a store or a parser can quote data.
+        logger.debug("bridge refused a %s body: %s", target, type(exc).__name__)
         await _respond_http(writer, 400)
         return
     except Exception:  # noqa: BLE001 — a host failure is the host's, not the caller's

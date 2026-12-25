@@ -51,6 +51,7 @@ testpaths = ["tests"]
 # Make the shared scratch helper importable from Fluid's separate pytest root.
 pythonpath = [".."]
 markers = [
+    "real_sqlite_flush: keep SQLite's disk flushes, which conftest.py turns off for every other test (crash, WAL and checkpoint tests)",
     "memory_reflection: runs with the default Memory v3 session-reflection learner (others pin the continuous learner)",
 ]
 

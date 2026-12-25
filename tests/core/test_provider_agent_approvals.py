@@ -843,7 +843,7 @@ class TestDispatchWiring:
                 "terminal_found": True,
             },
         )
-        monkeypatch.setattr(pa, "final_assistant_text", lambda sid: "done")
+        monkeypatch.setattr(pa, "final_report_blocks", lambda sid: ["done"])
 
         outcome = asyncio.run(pa.dispatch_worker(
             parent_session_id=PARENT,

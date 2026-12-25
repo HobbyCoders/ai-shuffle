@@ -519,7 +519,7 @@ async def conversation(
                 detail="Conversation timed out; the turn may still be running.",
             )
 
-        outcome = turn_outcome.final_turn_outcome(session_id)
+        outcome = await asyncio.to_thread(turn_outcome.final_turn_outcome, session_id)
         if outcome["error"]:
             logger.error(
                 "Conversation turn failed for session %s: %s",
@@ -533,7 +533,7 @@ async def conversation(
                 detail="Conversation failed"
             )
 
-        response_text = turn_outcome.extract_final_assistant_text(session_id)
+        response_text = await asyncio.to_thread(turn_outcome.extract_final_assistant_text, session_id)
 
         usage = outcome["usage"] or {}
         cost = usage.get("total_cost_usd")

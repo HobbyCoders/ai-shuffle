@@ -2358,7 +2358,8 @@ def _turn_report(session_id, turn_id, outcome, origin_id, *, bound=True, reporte
     from app.core import provider_agent
     from app.core.away_mode import DECISION_SUBTYPE
     from app.core.task_registry import task_registry
-    events = provider_agent._load_session_events(session_id)
+    events = provider_agent._load_session_events(
+        session_id, turn_id, reported=reported, since_turn=origin_id)
     turn_events = [event for event in events if event.get("turn_id") == turn_id]
     blocks, _ = provider_agent.closing_text(events, turn_id, reported=reported)
     text = "\n\n".join(blocks)

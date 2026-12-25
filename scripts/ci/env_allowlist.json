@@ -291,6 +291,11 @@
     "reason": "Existing internal build/test protocol or source identifier (not a deployment option); conservative literal scan baseline.",
     "base_settings": false
   },
+  "AI_SHUFFLE_TEST_ONLY_READY_PROBE_SECONDS": {
+    "kind": "internal",
+    "reason": "Test only: CI's updater lane probes the application more often than every 30 s, with the same time limits; never set on an install",
+    "base_settings": false
+  },
   "AI_SHUFFLE_TRANSCRIPT_PRODUCER": {
     "kind": "internal",
     "reason": "Default-off opt-in for installation-local shadow transcript production; enables background work only, never enables derived reads",
