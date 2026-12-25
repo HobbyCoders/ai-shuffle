@@ -7,7 +7,8 @@
 //   pick-approve-files  [script:generation-files]: the choice card shows a price;
 //                       the pick is approved once and its files show, also after a reload
 //   estimated-images    the approval asks for fal's estimate of the run, not the
-//                       model's lower base rate, and all four images show
+//                       model's lower base rate, and all four images show, in a
+//                       row that does not grow as they load
 //   text                a model without a prompt answers with a long text, shown to its
 //                       end, also after a reload; one too long for the row has a link
 
@@ -65,6 +66,17 @@ async function approve(page, amount) {
 	await button.waitFor({ state: 'hidden', timeout: 10_000 });
 }
 
+/** The next row of pictures: its height as it appears, and once they have all loaded. */
+const rowHeights = (page) => page.evaluate(() => new Promise((done) => {
+	new MutationObserver((_, observer) => {
+		const row = document.querySelector('[data-testid="tool-media"]');
+		if (!row) return;
+		observer.disconnect();
+		const empty = row.offsetHeight;
+		Promise.all([...row.querySelectorAll('img')].map((img) => img.decode())).then(() => done([empty, row.offsetHeight]));
+	}).observe(document.body, { childList: true, subtree: true });
+}));
+
 const pickApproveFiles = {
 	name: 'pick-approve-files',
 	throttles: ['fast'],
@@ -114,7 +126,10 @@ const estimatedImages = {
 		const before = submissions(status);
 		await mark('ask for four pictures');
 		await typeAndSend(page, `make four pictures ${fakeAiTag(variant, 'generation-files')}`);
-		await approve(page, '$0.60');
+		const [[empty, loaded]] = await Promise.all([
+			rowHeights(page), approve(page, '$0.60'), page.getByTestId('tool-media').waitFor({ timeout: 60_000 })
+		]);
+		expect(empty === loaded, `the row of pictures has its height before they load (${empty}px, then ${loaded}px)`);
 		await waitTurnSettled(page, { text: 'The run has ended.' });
 		await transcript(page).getByText('4 images').waitFor({ timeout: 10_000 });
 		expect(submissions(status) === before + 1, 'fal.ai was asked once');

@@ -558,7 +558,7 @@
 	}
 
 	/* Several outputs of one call tile on a row, smaller, so four pictures do
-	   not become a wall. A tile wraps on a phone. */
+	   not become a wall. Two stand side by side on a phone. */
 	.tool-media.is-many {
 		display: flex;
 		flex-wrap: wrap;
@@ -575,6 +575,18 @@
 	.tool-media.is-many :global(.generated-media-container > video) {
 		display: block;
 		max-height: 220px;
+	}
+
+	/* Nothing says how large a picture is before it has loaded, so its tile
+	   keeps its place, or the reply below jumps as each one arrives. */
+	.tool-media.is-many :global(.generated-media-container:has(> img)) {
+		width: min(160px, calc(50% - 4px));
+	}
+
+	.tool-media.is-many :global(.generated-media-container > img) {
+		width: 100%;
+		aspect-ratio: 1;
+		object-fit: scale-down;
 	}
 
 	/* A video needs a definite width: the player's percentage max-width
