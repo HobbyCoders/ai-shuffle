@@ -59,6 +59,8 @@ logger = logging.getLogger(__name__)
 WAIT_SECONDS = 240.0
 #: How long ``getGeneration`` waits for a job that may be about to end.
 FETCH_SECONDS = 20.0
+#: How long another worker's question waits for a new look at a job in trouble.
+LOOK_AGAIN_SECONDS = 3.0
 #: Longer than the Node side's own submit limit (tools/providers/shared/fal-queue.ts).
 SUBMIT_SECONDS = 170.0
 #: Following stops, and the job stays fetchable: a job that never ends or a
@@ -854,6 +856,17 @@ def portable_answer(answer):
         name: _text(answer[name]) for name in ("error", "message", "note") if isinstance(answer.get(name), str)}}
 
 
+async def _look_again(row: dict) -> dict:
+    """What kept this worker from the job may be over, and its next look minutes away."""
+    follow(row["id"])
+    _look_now[row["id"]].set()
+    until = time.monotonic() + LOOK_AGAIN_SECONDS
+    while row["status"] == "running" and row.get("error") and time.monotonic() < until:
+        await asyncio.sleep(0.1)
+        row = await run_sync(store.get, row["id"]) or row
+    return row
+
+
 async def collected(job_id: str, session_id: Optional[str], from_device: str) -> dict:
     """What the worker a job was run for may know about it (operation ``collect``)."""
     row = await run_sync(store.get, job_id)
@@ -861,6 +874,8 @@ async def collected(job_id: str, session_id: Optional[str], from_device: str) ->
         return {"state": "absent"}
     if row["status"] == "gave_up" and time.time() - row["finished_at"] > 30:
         row = await look(row, 0)  # it was asked for again
+    elif row["status"] == "running" and row.get("error"):
+        row = await _look_again(row)
     if row["status"] not in store.OPEN:
         await run_sync(store.claim_delivery, job_id)
     result = row["result"] if row["status"] == "completed" else {"source_urls": _links(row)} if _links(row) else None

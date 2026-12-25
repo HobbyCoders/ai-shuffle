@@ -1007,6 +1007,20 @@ async def test_what_keeps_the_holding_worker_from_a_job_is_told_until_it_looked_
     assert "key was changed" not in shown and "still working on it" in shown and store.get(job_id)["status"] == "running", shown
 
 
+async def test_a_worker_asked_about_a_job_in_trouble_looks_again_before_it_answers(fal, monkeypatch):
+    row = await jobs._new_row("imageTo3D", PICK, "a robot", OWNER, raw=True, requested_by="worker-a")
+    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1, credential="fal-key"))
+    fal.status["req-1"] = {"ok": False, "http_status": 401, "error": "bad key"}
+    monkeypatch.setattr(jobs, "_pause", lambda row, failures: 300.0)  # its own next look is far away
+    monkeypatch.setattr(jobs, "LOOK_AGAIN_SECONDS", 0.3)
+    jobs.follow(row["id"])
+    await until(lambda: store.get(row["id"])["error"])
+    assert (await jobs.collected(row["id"], SID, "worker-a"))["error"]  # still so
+    fal.status["req-1"] = "IN_PROGRESS"
+    answer = await jobs.collected(row["id"], SID, "worker-a")
+    assert (answer["state"], answer["error"]) == ("running", None)
+
+
 async def test_an_unanswered_peer_is_asked_by_job_id_not_sent_the_job_again(fal, monkeypatch):
     from app.network import generation as peer
 
