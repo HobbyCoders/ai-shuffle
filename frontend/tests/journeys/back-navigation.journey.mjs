@@ -252,6 +252,43 @@ const phoneCases = !mobileShell ? [] : [{
 		await backToChat(page, origin, log, 'chat B', chatA);
 	}
 }, {
+	name: 'phone-workspace-folders-back-one-step',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		const chatA = await pick(page, SEEDED.no_project);
+		const chatB = await pick(page, SEEDED.worktree);
+		const setup = page.getByRole('dialog', { name: 'Setup', exact: true });
+		const folders = page.getByRole('dialog', { name: 'Workspace folders', exact: true });
+		const openFolders = async () => {
+			await page.getByRole('button', { name: /^Setup: / }).click();
+			await visible(setup.getByRole('button', { name: /^Workspace folders/ })).click();
+			await folders.waitFor({ timeout: 5000 });
+			await page.waitForTimeout(500);
+		};
+		await mark('open Workspace folders in Setup over chat B');
+		await openFolders();
+		await mark('Back closes the list and keeps Setup');
+		await back(page, origin, log, 'Workspace folders');
+		expect(!(await folders.isVisible()), 'Back closes Workspace folders');
+		expect(await setup.isVisible(), 'Back keeps Setup open');
+		await mark('the next Back closes Setup');
+		await back(page, origin, log, 'Setup');
+		await setup.waitFor({ state: 'hidden', timeout: 5000 });
+		await waitChat(page, { session: chatB, loading: 'false' }, { timeout: 10_000 });
+		await mark('a tap outside closes both and leaves no Back step');
+		await openFolders();
+		await page.touchscreen.tap(195, 70);
+		await setup.waitFor({ state: 'hidden', timeout: 5000 });
+		await page.waitForTimeout(500);
+		await back(page, origin, log, 'chat B');
+		await waitChat(page, { session: chatA, loading: 'false' }, { timeout: 10_000 });
+	}
+}, {
 	name: 'phone-title-sheet-back-one-step',
 	viewports: ['phone'],
 	throttles: ['fast'],

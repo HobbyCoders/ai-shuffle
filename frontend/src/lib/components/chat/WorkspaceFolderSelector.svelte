@@ -6,6 +6,7 @@
 	import { groups, organizeByGroups } from '$lib/stores/groups.svelte';
 	import { openHeaderDropdown, openDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
 	import AddProjectModal from '$lib/components/AddProjectModal.svelte';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import { floatingMenu } from '$lib/components/ui/floating-menu';
 	// Straight from its file: the layout/view barrel would pull the whole
 	// Settings view grammar and its stylesheet into the chat bundle.
@@ -128,6 +129,12 @@
 	function keydown(event: KeyboardEvent) {
 		if (event.key === 'Escape' && open) { event.preventDefault(); close(); }
 	}
+	// Android Back: out of a group, then the project list, then the panel.
+	closeOnPhoneBack('workspaceFolders', () => open, () => {
+		if (addGroup !== null) void enterGroup(null);
+		else if (adding) adding = false;
+		else close();
+	});
 	onDestroy(() => closeDropdown(dropdownId));
 </script>
 

@@ -559,6 +559,17 @@
 	let releaseHold: (() => void) | null = null;
 
 	/**
+	 * Pop the panel's entry and what stands on it: its page, or the Workspace
+	 * folders list, which a tap outside closes together with the panel.
+	 */
+	function popPanelEntries(hadPage: boolean) {
+		void appHistory.back(
+			() => 1 + (hadPage && page.state?.mobileControlsPage ? 1 : 0) + (page.state?.workspaceFolders ? 1 : 0),
+			(current) => !!current.mobileControls
+		);
+	}
+
+	/**
 	 * A navigation from inside the panel (the Runs on menu's "Start your agent"
 	 * opens the agent's chat): the panel's entries are popped first, queued
 	 * ahead of the chat's own, then it closes.
@@ -567,11 +578,7 @@
 		releaseHold = null;
 		if (historyEntry) {
 			historyEntry = false;
-			const hadPage = pageEntry;
-			void appHistory.back(
-				() => (hadPage && page.state?.mobileControlsPage ? 2 : 1),
-				(current) => !!current.mobileControls
-			);
+			popPanelEntries(pageEntry);
 		}
 		pageEntry = false;
 		closePanel();
@@ -650,11 +657,7 @@
 				if (historyEntry) {
 					historyEntry = false;
 					// Pop the page's entry too, so no dead Back press is left behind.
-					const hadPage = pageEntry;
-					void appHistory.back(
-						() => (hadPage && page.state?.mobileControlsPage ? 2 : 1),
-						(current) => !!current.mobileControls
-					);
+					popPanelEntries(pageEntry);
 				}
 				pageEntry = false;
 			}

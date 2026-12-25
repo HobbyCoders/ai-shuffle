@@ -15,6 +15,8 @@ declare global {
 			mobileControls?: boolean;
 			/** The Setup page (Agent, Runs on…) whose own Back entry is on the stack. */
 			mobileControlsPage?: string;
+			/** Set on an entry of the Workspace folders list (phone app). */
+			workspaceFolders?: boolean;
 		}
 		// interface Platform {}
 	}
