@@ -111,3 +111,23 @@ describe('the title sheet’s Delete question and Back', () => {
 		expect(mocks.deleteSession).not.toHaveBeenCalled();
 	});
 });
+
+describe('the title sheet’s rename field and Back', () => {
+	it('Back leaves the field and keeps the sheet, then closes the sheet', async () => {
+		render(SessionTitleMenu, { props: { title: 'Chat B', sessionId: 'chat-b', variant: 'sheet' } });
+		await fireEvent.click(screen.getByRole('button', { name: /^Chat actions: / }));
+		await settled();
+		await fireEvent.click(screen.getByRole('button', { name: /^Rename/ }));
+		await waitFor(() => expect(screen.queryByRole('textbox')).not.toBeNull());
+		await settled();
+		browserBack();
+		await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+		await settled();
+		expect(screen.queryByRole('button', { name: /^Rename/ })).not.toBeNull();
+		expect(mocks.renameSession).not.toHaveBeenCalled();
+		browserBack();
+		await waitFor(() => expect(screen.queryByRole('button', { name: /^Rename/ })).toBeNull());
+		await settled();
+		expect(h.stack[h.index]).toEqual({ chatSession: 'chat-b' });
+	});
+});

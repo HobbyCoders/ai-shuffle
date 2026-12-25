@@ -416,7 +416,7 @@
 			subtitle={sheetPage ? title : (projectLabel ?? undefined)}
 			marker="chatActionsSheet"
 			initialFocus=".phone-sheet-row"
-			onBack={sheetPage ? () => void showPage(null) : undefined}
+			onBack={renaming ? cancelRename : sheetPage ? () => void showPage(null) : undefined}
 			onClose={closeSheet}
 		>
 			<div bind:this={sheetBody}>
