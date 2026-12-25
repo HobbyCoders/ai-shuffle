@@ -321,9 +321,19 @@ class SessionSearchHit:
     text_times: list[float] = field(default_factory=list)  # send times, aligned with texts
 
 
-class PartialSessionSearchHits(list[SessionSearchHit]):
-    """What ``SessionStore.search`` had found when it ran out of time. The hits
-    are real, but better matches may be missing; SessionSearch says so."""
+class SessionSearchHits(list[SessionSearchHit]):
+    """What a ``SessionStore.search`` that does not read everything returns: the
+    hits in their final order, and what the search left out. SessionSearch keeps
+    the order and tells the model the rest."""
+
+    # Time ran out: the hits are real, but better matches may be missing.
+    partial: bool = False
+    # Only the newest history was searched, the query having no word to look up.
+    newest_only: bool = False
+    # Chats of other projects that matched and were left out (``project`` given),
+    # and whether only the newest history of those projects was searched.
+    elsewhere: int = 0
+    elsewhere_newest_only: bool = False
 
 
 @dataclass
@@ -481,6 +491,7 @@ class SessionStore(Protocol):
     #         *,
     #         limit: int = 5,
     #         exclude_session_id: str | None = None,
+    #         project: str | None = None,  # optional, see below
     #     ) -> list[SessionSearchHit]: ...
     #
     #     async def recent_sessions(
@@ -513,7 +524,10 @@ class SessionStore(Protocol):
     # ``exclude_session_id`` is the caller's own session — its history belongs
     # to HistorySearch, so skip it. ``limit`` is a hint, not a promise:
     # over-returning is fine, because the tool sorts and trims. A backend that
-    # runs out of time returns ``PartialSessionSearchHits``.
+    # stops before it has read everything returns ``SessionSearchHits``, already
+    # in order. It must then know which chats the tool will show, so it takes
+    # ``project``: that root's chats come first, those without a root next, and
+    # those of other projects not at all. None means every project alike.
     #
     # ``recent_sessions`` contract: newest first by last activity, own session
     # excluded, ``limit`` a hint like above.

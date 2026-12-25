@@ -65,6 +65,7 @@ stays the real match. They cannot raise on any JSON shape.
 
 from __future__ import annotations
 
+import bisect
 import collections
 import itertools
 import json
@@ -597,34 +598,54 @@ PASSAGE_CHARS = CHUNK_CHARS
 _PASSAGE_PLACES = 5_000
 
 
-def best_passage(text: str, terms: Iterable[str]) -> tuple[int, int]:
-    """``(terms, chars)`` of a lowercased text's best passage: the most distinct
-    terms any ``PASSAGE_CHARS`` characters hold, and the fewest characters that
-    hold that many. A paragraph about the question beats a long tool output
-    with the same words strewn through it."""
+def best_passage(text: str, terms: Iterable[str], finding: Iterable[str] | None = None,
+                 joins: Iterable[int] = ()) -> tuple[int, int, int]:
+    """``(terms, chars, start)`` of a lowercased text's best passage: the most
+    distinct terms any ``PASSAGE_CHARS`` characters hold, the fewest characters
+    that hold that many, and where the last such passage starts. A paragraph
+    about the question beats a long tool output with the same words strewn
+    through it.
+
+    With ``finding`` only a passage that holds one of those terms counts, and
+    not one that runs across a character in ``joins``.
+    """
+    choosing = None if finding is None else set(finding)
+    joins = sorted(joins)
+
     def places(term: str) -> Iterator[int]:
         at = text.find(term)
         while at >= 0:
             yield at
             at = text.find(term, at + 1)
 
-    found = sorted((at, at + len(term), i) for i, term in enumerate(dict.fromkeys(terms)) if term
+    def finds(term: str, at: int) -> bool:
+        if choosing is None:
+            return True
+        return term in choosing and bisect.bisect_right(joins, at) == bisect.bisect_left(joins, at + len(term))
+
+    found = sorted((at, at + len(term), i, finds(term, at)) for i, term in enumerate(dict.fromkeys(terms)) if term
                    for at in itertools.islice(places(term), _PASSAGE_PLACES))
     held: collections.Counter = collections.Counter()
-    best, chars, together, first, end = 0, 0, 0, 0, 0
-    for index, (_start, stop, i) in enumerate(found):
+    best, chars, begin = 0, 0, 0
+    together, chosen, first, end = 0, 0, 0, 0
+    for index, (_start, stop, i, chooses) in enumerate(found):
         held[i] += 1
         together += held[i] == 1
+        chosen += chooses
         end = max(end, stop)
         # Leave out what is too far back, and a word that comes again later.
-        while first < index and (end - found[first][0] > PASSAGE_CHARS or held[found[first][2]] > 1):
-            held[found[first][2]] -= 1
-            together -= held[found[first][2]] == 0
+        while first < index:
+            at, _stop, word, chose = found[first]
+            if end - at <= PASSAGE_CHARS and (held[word] == 1 or (chose and chosen == 1)):
+                break
+            held[word] -= 1
+            together -= held[word] == 0
+            chosen -= chose
             first += 1
         span = end - found[first][0]
-        if together > best or (together == best and span < chars):
-            best, chars = together, span
-    return best, chars
+        if chosen and (together > best or (together == best and span <= chars)):
+            best, chars, begin = together, span, found[first][0]
+    return best, chars, begin
 
 
 # The newest part of the projection, which a search reads whole.

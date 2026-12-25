@@ -422,7 +422,8 @@ def test_indexed_search_ranks_exactly_like_the_legacy_query(recall, terms):
     legacy = [asdict(h) for h in recall._search_sync(terms, 5, f"{PREFIX}r0")]
     _backfill_all()
     indexed = [asdict(h) for h in recall._search_sync(terms, 5, f"{PREFIX}r0")]
-    assert indexed == legacy
+    # The order is certain for the best ten; the rest are whatever else turned up.
+    assert indexed[:10] == legacy[:10] and len(indexed) == len(legacy)
     if terms != ["absentneedle"]:
         assert indexed
 
@@ -442,19 +443,23 @@ def test_common_term_reads_newest_rows_but_keeps_rare_matches(recall, monkeypatc
         rows = [(f"{PREFIX}old", "0", 1.0, _node("user", [{"kind": "text", "text": "commonword rareword"}]))]
         rows += [(f"{PREFIX}new{i}", str(j), 100.0 + i * 10 + j,
                   _node("user", [{"kind": "text", "text": "commonword"}]))
-                 for i in range(10) for j in range(3)]
+                 for i in range(20) for j in range(3)]
         execute_values(cur, "INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES %s", rows)
         cur.execute("ANALYZE session_recall_text")
     _backfill_all()
     _newest_since(monkeypatch, 190.0)
-    monkeypatch.setattr(recall, "_SEARCH_ARM_ROWS", 4)
-    # Only the 4 newest of the 31 rows holding the common term are read...
+    looked_up = []
+    matches = recall._recall_matches
+    monkeypatch.setattr(recall, "_recall_matches", lambda *args, groups=None, **kwargs: (
+        looked_up.append(groups) or matches(*args, groups=groups, **kwargs)))
+    # Eleven newer chats hold the one word, as any older chat would: none is read...
     common = recall._search_sync(["commonword"], 5, None)
-    assert {h.session_id for h in common} == {f"{PREFIX}new9", f"{PREFIX}new8"}
-    # ...but a rarer term is still looked up through the whole history, so an
-    # old session matching both terms ranks first.
+    assert [h.session_id for h in common] == [f"{PREFIX}new{i}" for i in range(19, 8, -1)]
+    assert not any(looked_up)
+    # ...but with a second word an old chat can still hold both, and ranks first.
     both = recall._search_sync(["commonword", "rareword"], 5, None)
     assert both[0].session_id == f"{PREFIX}old" and both[0].best == 2
+    assert any(looked_up) and not both.partial
 
 
 def test_terms_across_piece_boundaries_and_longer_than_the_overlap(recall):
@@ -480,27 +485,14 @@ def test_terms_across_piece_boundaries_and_longer_than_the_overlap(recall):
         assert [(h.session_id, h.best) for h in hits] == [(sid, len(terms))]
 
 
-def test_sql_session_cut_keeps_the_python_top_sessions(recall, monkeypatch):
-    """Only the arm's best sessions by the scorer's own keys are fetched."""
-    terms = ["recallneedle", "quokkaneedle", "capybaraneedle"]
-    _corpus()
-    legacy = [asdict(h) for h in recall._search_sync(terms, 5, None)]
-    _backfill_all()
-    monkeypatch.setattr(recall, "_SEARCH_FETCH_SESSIONS", 4)
-    indexed = [asdict(h) for h in recall._search_sync(terms, 5, None)]
-    # Each arm contributes its top 4; the merged ranking's head is unchanged.
-    assert indexed[:4] == legacy[:4]
-    assert len({h["session_id"] for h in indexed if h["session_id"].startswith(PREFIX + "ses-n")}) == 4
-
-
-def test_scoped_reader_keeps_its_older_sessions_under_the_common_term_cap(recall, monkeypatch):
-    """The newest-first cap applies to what the reader may see, not to the
-    owner's newer sessions it would drop afterwards."""
+def test_scoped_reader_keeps_its_older_sessions_behind_newer_ones(recall, monkeypatch):
+    """The chats to beat are ones the reader may see, not the owner's newer
+    sessions, which it would drop afterwards."""
     from app.db import base
 
     with base.get_db() as conn:
         cur = conn.cursor()
-        sessions = [(f"{PREFIX}own{i}", f"{PREFIX}ownses{i}", None, None, None) for i in range(10)]
+        sessions = [(f"{PREFIX}own{i}", f"{PREFIX}ownses{i}", None, None, None) for i in range(20)]
         sessions += [(f"{PREFIX}key{i}", f"{PREFIX}keyses{i}", "rp-user", None, None) for i in range(2)]
         sessions += [(f"{PREFIX}keychat", f"{PREFIX}keychatses", "rp-user", None, None),
                      (f"{PREFIX}keywork", f"{PREFIX}keyworkses", None, True, f"{PREFIX}key0")]
@@ -508,18 +500,17 @@ def test_scoped_reader_keeps_its_older_sessions_under_the_common_term_cap(recall
         execute_values(cur, "INSERT INTO sessions(id,sdk_session_id,api_user_id,is_worker,parent_session_id) "
                        "VALUES %s", sessions)
         rows = [(f"{PREFIX}ownses{i}", str(j), 100.0 + i * 10 + j, _node("user", [{"kind": "text", "text": "commonword"}]))
-                for i in range(10) for j in range(3)]
+                for i in range(20) for j in range(3)]
         rows += [(f"{PREFIX}keyses{i}", "0", 1.0 + i, _node("user", [{"kind": "text", "text": "commonword"}]))
                  for i in range(2)]
         rows.append((f"{PREFIX}keyworkses", "0", 5.0, _node("user", [{"kind": "text", "text": "commonword"}])))
         execute_values(cur, "INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES %s", rows)
     _backfill_all()
     _newest_since(monkeypatch, 190.0)
-    monkeypatch.setattr(recall, "_SEARCH_ARM_ROWS", 4)
     scoped = recall._search_sync(["commonword"], 5, f"{PREFIX}keychat")
     assert {h.session_id for h in scoped} == {f"{PREFIX}keyses0", f"{PREFIX}keyses1", f"{PREFIX}keyworkses"}
     owner = recall._search_sync(["commonword"], 5, None)
-    assert {h.session_id for h in owner} == {f"{PREFIX}ownses9", f"{PREFIX}ownses8"}
+    assert {h.session_id for h in owner} == {f"{PREFIX}ownses{i}" for i in range(9, 20)}
 
 
 def _vacuum(*tables):
@@ -544,8 +535,8 @@ def _buffers(cur, sql, params):
 
 def test_common_term_over_long_transcripts_reads_bounded_buffers(recall, monkeypatch):
     """The #2084 shape: a common word in many long tool outputs. Legacy recall
-    detoasted every matching transcript; the projection reads the newest
-    pieces only."""
+    detoasted every matching transcript; the projection reads the matching
+    pieces and the ones next to them."""
     from hashlib import md5
 
     from app.db import base
@@ -568,9 +559,9 @@ def test_common_term_over_long_transcripts_reads_bounded_buffers(recall, monkeyp
             cur, "SELECT session_id FROM fluid_session_nodes WHERE session_id LIKE %s AND message::text ILIKE %s",
             [PREFIX + "big%", "%commonword%"])
         sql, params = recall._recall_matches("n", "session_id LIKE %s", [PREFIX + "big%"],
-                                             [recall._like_pattern("commonword")], groups=[(0,)], limit=50)
+                                             recall._SearchWords(["commonword"]), groups=[(0,)])
         indexed, indexed_rows = _buffers(cur, f"SELECT * FROM ({sql}) m", params)
-    assert legacy_rows == 400 and indexed_rows == 50
+    assert legacy_rows == indexed_rows == 400
     assert indexed * 5 < legacy, (indexed, legacy)
     hits = recall._search_sync(["commonword"], 5, None)
     assert hits and all(h.session_id.startswith(PREFIX + "big") for h in hits)
@@ -628,27 +619,20 @@ def test_a_reply_cut_short_is_not_joined_to_its_retry_on_either_search_path(reca
         assert recall._event_preview_sync(cur, sid) == ("short gluedneedle", 3)
 
 
-@pytest.mark.parametrize("together", [0.0, 10.0])
-@pytest.mark.parametrize("rising", [False, True])
-def test_word_groups_cover_every_piece_that_could_beat_the_best_chats(recall, monkeypatch, together, rising):
-    monkeypatch.setattr(recall, "_SEARCH_ARM_ROWS", 10 ** 9)
-    monkeypatch.setattr(recall, "_SEARCH_LOOKUP_ROWS", 5_000)
+def test_word_groups_find_every_passage_that_could_beat_the_bar(recall):
+    """Every pair of neighbouring pieces is tried, against any two thresholds."""
     rng = random.Random(3)
-    for words in (1, 4, 7):
-        for beat in range(1, words + 1):
-            arm = recall._SearchArm("n", "t", "TRUE", [], together=together)
-            arm.newest.update(sum((rng.random() < 0.7 / (w + 1)) << w for w in range(words)) for _ in range(500))
-            arm.share = 0.02
-            # The bar rises to ``beat`` while the lookups run.
-            now, read = 1 if rising else beat, []
-            while groups := arm.next_lookup(words, now):
-                read += [(group, now) for group in groups]
-                now = min(beat, now + 1)
-            assert len(read) == len({group for group, _ in read})
-            missed = [hits for hits in range(1 << words) if hits.bit_count() >= beat and not any(
-                hits.bit_count() >= at_least and all(hits >> i & 1 for i in group) for group, at_least in read)]
-            # The bar only rises when there was a lookup to raise it.
-            assert read and (now < beat or not missed), (words, beat, read)
+    for words in (1, 2, 4, 5):
+        for whole in range(1, words + 2):
+            for split in (whole, whole + 1):
+                common = [rng.random() for _ in range(words)]
+                groups = recall._word_groups(list(range(words)), whole, split,
+                                             lambda g: 1e6 * min(common[i] for i in g) ** rng.choice((1, 4)))
+                found = [any(all(hits >> i & 1 for i in g) for g in groups) for hits in range(1 << words)]
+                for one in range(1 << words):
+                    assert found[one] or one.bit_count() < whole, (words, whole, groups, one)
+                    for two in range(1 << words):
+                        assert found[one] or found[two] or (one | two).bit_count() < split, (words, split, groups, one, two)
 
 
 def test_common_and_short_words_score_a_chat_but_never_choose_one(recall, monkeypatch):
@@ -664,8 +648,11 @@ def test_common_and_short_words_score_a_chat_but_never_choose_one(recall, monkey
     _newest_since(monkeypatch, 200.0)
     hits = recall._search_sync(["why", "the", "quokkaneedle"], 5, None)
     assert [(h.session_id, h.best) for h in hits] == [(PREFIX + "chat-both", 3), (PREFIX + "chat-one", 1)]
-    # Nothing but common words: the newest rows only.
-    assert [h.session_id for h in recall._search_sync(["why", "the"], 5, None)] == [PREFIX + "chat-new"]
+    assert not hits.newest_only
+    # Nothing but common words: the newest rows only, and the answer says so, found or not.
+    hits = recall._search_sync(["why", "the"], 5, None)
+    assert [h.session_id for h in hits] == [PREFIX + "chat-new"] and hits.newest_only
+    assert recall._search_sync(["c++"], 5, None).newest_only
 
 
 def test_newest_slice_comes_from_statistics_and_only_on_a_large_table(recall, monkeypatch):
@@ -698,41 +685,110 @@ def test_a_search_out_of_time_returns_what_it_found(recall, monkeypatch, found):
 
     def slow_lookup(*args, groups=None, **kwargs):
         if groups:
-            return "SELECT 's', 'k', 0.0, 0 FROM pg_sleep(30)", []
+            return "SELECT 's', 'k', 0.0, 0, 0, 0 FROM pg_sleep(30)", []
         return matches(*args, **kwargs)
 
     monkeypatch.setattr(recall, "_recall_matches", slow_lookup)
     if found:
         hits = recall._search_sync(["quokkaneedle"], 5, None)
-        assert isinstance(hits, recall.PartialSessionSearchHits)
+        assert hits.partial
         assert [h.session_id for h in hits] == [PREFIX + "new"]
     else:
         with pytest.raises(recall.SessionSearchTimedOut, match="took too long.*fewer or rarer words"):
             recall._search_sync(["quokkaneedle"], 5, None)
 
 
-def test_a_remote_reply_is_joined_around_its_match_without_the_rest_of_the_chat(recall, monkeypatch):
+def test_a_search_ends_its_transactions_without_its_own_time_limit(recall, monkeypatch):
+    """COMMIT cut off by it would hand the pool a connection in an aborted transaction."""
+    from contextlib import contextmanager
+
+    from app.db import base
+
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SHOW statement_timeout")
+        usual = cur.fetchone()["statement_timeout"]
+        execute_values(cur, "INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES %s",
+                       [(PREFIX + "ses", "0", 1.0, _node("user", [{"kind": "text", "text": "quokkaneedle"}]))])
+    _backfill_all()
+    get_db, limits = recall.get_db, []
+
+    @contextmanager
+    def watched():
+        with get_db() as conn:
+            yield conn
+            cur = conn.cursor()
+            cur.execute("SHOW statement_timeout")
+            limits.append(cur.fetchone()["statement_timeout"])
+
+    monkeypatch.setattr(recall, "get_db", watched)
+    assert recall._search_sync(["quokkaneedle"], 5, None)
+    assert len(limits) > 5 and set(limits) == {usual}
+
+
+@pytest.mark.parametrize("stopped", ["time", "caller"])
+def test_scoring_stops_between_messages_and_holds_no_connection(recall, monkeypatch, stopped):
+    from contextlib import contextmanager
+
+    from app.db import base, session_recall
+
+    with base.get_db() as conn:
+        execute_values(conn.cursor(), "INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES %s", [
+            (f"{PREFIX}slow{i}", "0", float(i), _node("user", [{"kind": "text", "text": "quokkaneedle eats"}]))
+            for i in range(200)])
+    _backfill_all()
+    held, scored = [], []
+    get_db, best_passage = recall.get_db, session_recall.best_passage
+
+    @contextmanager
+    def counted():
+        with get_db() as conn:
+            held.append(conn)
+            yield conn
+        held.pop()
+
+    def slow(*args):
+        assert not held
+        scored.append(args)
+        if stopped == "time":
+            time.sleep(0.1)
+        return best_passage(*args)
+
+    monkeypatch.setattr(recall, "get_db", counted)
+    monkeypatch.setattr(session_recall, "best_passage", slow)
+    monkeypatch.setattr(recall, "_SEARCH_SCORE_ROWS", 4)
+    monkeypatch.setattr(recall, "_SEARCH_PROVEN", 25)
+    if stopped == "time":
+        monkeypatch.setattr(recall, "_SEARCH_FIND_SECONDS", 1.0)
+        monkeypatch.setattr(recall, "_SEARCH_SECONDS", 1.5)
+    else:
+        monkeypatch.setattr(recall, "sync_cancelled", lambda: len(scored) >= 8)
+    hits = recall._search_sync(["quokkaneedle", "eats"], 5, None)
+    assert hits and hits.partial and len(scored) < 25
+
+
+def test_a_remote_reply_is_joined_without_the_rest_of_the_chat(recall, monkeypatch):
     from app.db import base
 
     sid = PREFIX + "streamed"
     reply = "the capybaraneedle eats quokkaneedle leaves"
     parts = [reply[i:i + 6] for i in range(0, len(reply), 6)]
-    texts = [f"filler {i} " for i in range(400)] + parts + [f" more {i}" for i in range(400)]
+    filler = [("assistant.text_delta", {"text": f"filler {i}"}) if i % 20 else ("turn.started", {}) for i in range(401)]
     with base.get_db() as conn:
         cur = conn.cursor()
         cur.execute("INSERT INTO sessions(id,sdk_session_id,title,owner_device_id) VALUES (%s,%s,%s,%s)",
                     (sid, None, "t", "test-remote"))
         rows = [("turn.started", {}), ("message.user", {"content": "eats leaves"})]
-        rows += [("assistant.text_delta", {"text": text}) for text in texts]
+        rows += [*filler, *(("assistant.text_delta", {"text": text}) for text in parts), *filler]
         execute_values(cur, "INSERT INTO session_events(id,session_id,seq,event_type,payload) VALUES %s",
                        [(f"{PREFIX}s{seq}", sid, seq, kind, Json(payload)) for seq, (kind, payload) in enumerate(rows)])
     _backfill_all()
     folded = []
     fold = recall._fold_events
-    monkeypatch.setattr(recall, "_fold_events", lambda rows: folded.append(len(rows)) or fold(rows))
+    monkeypatch.setattr(recall, "_fold_events", lambda rows, *parts: folded.append(len(rows)) or fold(rows, *parts))
     hit, = recall._search_sync(["eats", "leaves", "quokkaneedle"], 5, None)
-    assert hit.best == 3 and any(reply in text for _role, text in hit.texts)
-    assert sum(folded) < 200
+    assert hit.best == 3 and hit.texts[0] == ("assistant", reply)
+    assert sum(folded) == len(parts) + 1
 
 
 def test_raw_transcript_search_out_of_time_keeps_the_finished_part(recall, monkeypatch):
@@ -751,32 +807,43 @@ def test_raw_transcript_search_out_of_time_keeps_the_finished_part(recall, monke
 
     monkeypatch.setattr(recall, "_top_rows", slow_second_arm)
     hits = recall._search_sync(["quokkaneedle"], 5, None)
-    assert isinstance(hits, recall.PartialSessionSearchHits)
+    assert hits.partial
     assert [h.session_id for h in hits] == [PREFIX + "raw"]
     with pytest.raises(recall.SessionSearchTimedOut, match="index is still being built"):
         recall._search_sync(["absentneedle"], 5, None)
+
+
+def _best_run(text, terms, finding=None, joins=(), longest=1000):
+    """``best_passage`` by its definition: every run of characters is looked at."""
+    places = [(at, at + len(t), t) for t in set(terms) for at in range(len(text)) if text.startswith(t, at)]
+    choose = [p for p in places if finding is None or (p[2] in finding and not any(p[0] < j < p[1] for j in joins))]
+    runs = [(0, 0, 0)]
+    for a in {p[0] for p in places}:
+        for b in {p[1] for p in places if a < p[1] <= a + longest}:
+            if any(a <= p[0] and p[1] <= b for p in choose):
+                runs.append((len({p[2] for p in places if a <= p[0] and p[1] <= b}), a - b, a))
+    words, chars, start = max(runs)
+    return words, -chars, start
 
 
 def test_best_passage_counts_words_close_together():
     from app.db.session_recall import PASSAGE_CHARS, best_passage
 
     far = " " * PASSAGE_CHARS
-    assert best_passage("nothing here", ["quokka"]) == (0, 0)
-    assert best_passage("a quokka eats", ["quokka", "eats", "quokka", ""]) == (2, len("quokka eats"))
+    assert best_passage("nothing here", ["quokka"]) == (0, 0, 0)
+    assert best_passage("a quokka eats", ["quokka", "eats", "quokka", ""]) == (2, len("quokka eats"), 2)
     assert best_passage("quokka" + far + "eats", ["quokka", "eats"])[0] == 1
     # The tightest place wins, wherever the words also turn up.
     assert best_passage("quokka leaf " + far + "eats quokka quokka leaf" + far + "eats",
-                        ["quokka", "eats", "leaf"]) == (3, len("eats quokka quokka leaf"))
+                        ["quokka", "eats", "leaf"]) [:2] == (3, len("eats quokka quokka leaf"))
 
-    # Against the definition: the best run between any two word places.
+    # Against the definition: the best run between any two places in the text.
     rng = random.Random(5)
-    for _ in range(200):
+    for _ in range(300):
         terms = rng.sample(["ab", "bc", "abc", "d", "ca"], 3)
         text = "".join(rng.choice("abcd ") for _ in range(40))
-        spans = [(sum(t in text[a:b] for t in terms), a - b) for a in range(40) for b in range(a + 1, 41)]
-        want, chars = max(spans)
-        assert best_passage(text, terms)[0] == want
-        assert not want or best_passage(text, terms)[1] >= -chars
+        finding, joins = rng.choice([(None, []), (terms[:1], []), (terms[:2], sorted(rng.sample(range(1, 40), 9)))])
+        assert best_passage(text, terms, finding, joins) == _best_run(text, terms, finding, joins), (text, terms)
 
 
 def test_a_paragraph_beats_a_long_output_with_the_words_strewn_through_it(recall):

@@ -29,7 +29,7 @@ from fluid.context.time_awareness import absolute_time
 from fluid.tools.time_context import history_zone
 from typing import Any
 
-from fluid.store.base import PartialSessionSearchHits, project_root_for, same_project
+from fluid.store.base import SessionSearchHits, project_root_for, same_project
 from fluid.tools.builtins._util import repeat_search_pointer, result_digest
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolSpec
 from fluid.tools.spill import cut
@@ -184,9 +184,10 @@ def _scoped(rows: list[Any], here: str | None, scope: str) -> tuple[list[Any], i
     return [row for _, row in kept], len(ranked) - len(kept)
 
 
-def _elsewhere_note(hidden: int) -> str:
+def _elsewhere_note(hidden: int, newest_only: bool = False) -> str:
     if not hidden:
-        return ""
+        return (" [other projects' older sessions were not searched — "
+                'pass scope="all" to include them]') if newest_only else ""
     plural = "" if hidden == 1 else "s"
     return (
         f" [{hidden} session{plural} in other projects hidden — "
@@ -198,6 +199,12 @@ def _elsewhere_note(hidden: int) -> str:
 _PARTIAL_NOTE = (
     " [partial: the search ran out of time, so better matches, mostly in older "
     "sessions, may be missing. Search again with fewer or rarer words to cover them.]"
+)
+# A query of common or very short words cannot be looked up in the whole history.
+_NEWEST_ONLY_NOTE = (
+    " [only recent history was searched: every word of this query is too common or too "
+    "short to look up. Add a rarer word, such as a file name or an error text, to search "
+    "older sessions.]"
 )
 
 
@@ -288,26 +295,38 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     limit = max(1, int(input.get("limit") or 5))
     scope = _scope_of(input)
 
-    hits = await asyncio.to_thread(search, terms, limit=limit, exclude_session_id=ctx.session_id)
+    here = project_root_for(ctx.cwd)
+    options: dict[str, Any] = {"limit": limit, "exclude_session_id": ctx.session_id}
+    if scope != "all" and "project" in inspect.signature(search).parameters:
+        options["project"] = here
+    hits = await asyncio.to_thread(search, terms, **options)
     if inspect.isawaitable(hits):
         hits = await hits
 
-    partial = _PARTIAL_NOTE if isinstance(hits, PartialSessionSearchHits) else ""
+    answer = hits if isinstance(hits, SessionSearchHits) else None
+    limits = ""
+    if answer is not None:
+        limits = (_NEWEST_ONLY_NOTE if answer.newest_only else "") + (_PARTIAL_NOTE if answer.partial else "")
     hits = [h for h in hits if h.score > 0]
-    # The backend is asked to rank; re-sorting here keeps the contract cheap
-    # for hosts that only filter. Project scope is applied on top and is a
-    # stable sort, so score order survives inside each bucket.
-    hits = sorted(
-        hits, key=lambda h: (-getattr(h, "best", 0), getattr(h, "spread", 0), -h.score, -h.last_ts)
-    )
-    hits, hidden = _scoped(hits, project_root_for(ctx.cwd), scope)
+    if answer is None:
+        # The backend is asked to rank; re-sorting here keeps the contract cheap
+        # for hosts that only filter.
+        hits = sorted(
+            hits, key=lambda h: (-getattr(h, "best", 0), getattr(h, "spread", 0), -h.score, -h.last_ts)
+        )
+    # Project scope is applied on top and is a stable sort, so the order
+    # survives inside each bucket.
+    hits, hidden = _scoped(hits, here, scope)
+    elsewhere = _elsewhere_note(hidden)
+    if answer is not None and scope != "all":
+        elsewhere = _elsewhere_note(hidden + answer.elsewhere, answer.elsewhere_newest_only)
     if not hits:
         # A one-line "nothing matched" is already shorter than any pointer at
         # it, so the repeat case just says so and returns the same line.
         text = (
-            f"no stored session matched {query!r} — try fewer or different terms."
-            + _elsewhere_note(hidden) + partial
-        )
+            f"no recent session matched {query!r}." if answer is not None and answer.newest_only
+            else f"no stored session matched {query!r} — try fewer or different terms."
+        ) + elsewhere + limits
         if _is_repeat(terms, limit, scope, text, ctx):
             text += "\n[note: identical search already run this session]"
         return ToolOutcome(text=text)
@@ -322,7 +341,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
         if len(hits) > len(shown)
         else f"{len(hits)} session(s) matched; best first:"
     )
-    lines: list[str] = [header + _elsewhere_note(hidden) + partial]
+    lines: list[str] = [header + elsewhere + limits]
     zone = await asyncio.to_thread(history_zone, ctx.extra)
     for hit in shown:
         lines.append(

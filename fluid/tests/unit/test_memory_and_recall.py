@@ -17,12 +17,13 @@ from fluid.context.compiler import PromptInputs, compile_prompt
 from fluid.messages import Message
 from fluid.messages.content import Text, ToolResultBlock, ToolUseBlock
 from fluid.store.base import (
-    PartialSessionSearchHits,
     RecallMessage,
     SessionNode,
     SessionSearchHit,
+    SessionSearchHits,
     SessionSlice,
     SessionSummary,
+    project_root_for,
 )
 from fluid.store.jsonl import JsonlStore
 from fluid.tools.builtins import register_builtins
@@ -270,25 +271,55 @@ async def test_session_search_prefers_terms_closer_together() -> None:
     assert outcome.text.index("ses_phrase") < outcome.text.index("ses_strewn")
 
 
-@pytest.mark.parametrize("found", [True, False])
-async def test_session_search_says_when_the_backend_ran_out_of_time(found) -> None:
-    hits = [SessionSearchHit(session_id="ses_a", score=2, best=2, last_ts=1.0, texts=[("user", "tibo reset")])]
+def _limited(hits, **limits) -> SessionSearchHits:
+    answer = SessionSearchHits(hits)
+    for name, value in limits.items():
+        setattr(answer, name, value)
+    return answer
 
-    def cut_short(terms, *, limit=5, exclude_session_id=None):
-        return PartialSessionSearchHits(hits if found else [])
+
+@pytest.mark.parametrize("found", [True, False])
+async def test_session_search_says_what_the_backend_did_not_search(found) -> None:
+    hits = [SessionSearchHit(session_id="ses_a", score=2, best=2, last_ts=1.0, texts=[("user", "tibo reset")])]
+    registry = ToolRegistry()
+    register_builtins(registry)
+
+    async def first_line(answer, **query) -> str:
+        outcome = await registry.dispatch(
+            "SessionSearch", {"query": "tibo reset", **query}, ToolCtx(extra={"session_search": lambda *a, **k: answer}))
+        assert not outcome.is_error
+        assert ("session ses_a" in outcome.text) is found
+        return outcome.text.splitlines()[0]
+
+    kept = hits if found else []
+    partial = await first_line(_limited(kept, partial=True))
+    assert "[partial: the search ran out of time" in partial and "fewer or rarer words" in partial
+    # Not finding a common word in recent history says nothing about older sessions.
+    recent = await first_line(_limited(kept, newest_only=True))
+    assert "[only recent history was searched" in recent and "no stored session matched" not in recent
+    others = await first_line(_limited(kept, elsewhere=3, elsewhere_newest_only=True))
+    assert "[3 sessions in other projects hidden" in others
+    unsearched = await first_line(_limited(kept, elsewhere_newest_only=True))
+    assert "other projects' older sessions were not searched" in unsearched
+    for complete in (_limited(kept), list(kept)):
+        assert "[" not in await first_line(complete)
+
+
+async def test_session_search_tells_the_backend_its_project_and_keeps_its_order(tmp_path) -> None:
+    asked = []
+
+    def search(terms, *, limit=5, exclude_session_id=None, project=None):
+        asked.append(project)
+        return SessionSearchHits(SessionSearchHit(session_id=sid, score=score, best=1, texts=[("user", "tibo")])
+                                 for sid, score in (("ses_first", 1), ("ses_second", 9)))
 
     registry = ToolRegistry()
     register_builtins(registry)
-    outcome = await registry.dispatch(
-        "SessionSearch", {"query": "tibo reset"}, ToolCtx(extra={"session_search": cut_short}))
-    assert not outcome.is_error
-    first = outcome.text.splitlines()[0]
-    assert "[partial: the search ran out of time" in first and "fewer or rarer words" in first
-    assert ("session ses_a" in outcome.text) is found
-
-    complete = await registry.dispatch(
-        "SessionSearch", {"query": "tibo reset"}, ToolCtx(extra={"session_search": lambda *a, **k: list(hits)}))
-    assert "partial" not in complete.text
+    ctx = ToolCtx(cwd=str(tmp_path), extra={"session_search": search})
+    for scope in ("project", "all"):
+        outcome = await registry.dispatch("SessionSearch", {"query": "tibo", "scope": scope}, ctx)
+        assert outcome.text.index("ses_first") < outcome.text.index("ses_second")
+    assert asked == [project_root_for(tmp_path), None]
 
 
 def _long_slice(total: int, text_len: int = 600, *, dated: bool = False):

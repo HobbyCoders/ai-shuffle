@@ -740,24 +740,28 @@ functions goes missing, the triggers skip it rather than fail the transcript
 write, search falls back to the raw-JSON queries, and the next background pass
 rebuilds and refills it.
 
-Chats are ranked by the most query words found together in one passage of about
-1,000 characters, then by how close together those words are, then by the total
-number of matches. A paragraph about the question so beats a long tool output
-that happens to contain the same words.
+Chats are ranked by the most query words found together in one passage of up to
+1,000 characters, then by how close together those words are, then by how recent
+the passage is. A paragraph about the question so beats a long tool output that
+happens to contain the same words. In the default project scope, this project's
+chats come first and those with no recorded project next. Everyday words ("the",
+"why") and words without three letters or digits in a row count in a passage's
+score but never choose a chat: a passage counts only when it holds another word.
 
 Reading every piece that holds a common word would take most of a search's time,
-so a search works in steps. It reads the newest 2 % of the table whole, which
-ranks the recent chats and shows how common each word of the question is. Then it
-looks up, through the word index, only the older pieces that could still beat the
-tenth best chat found so far: any such piece holds one of the question's rarest
-words, or a pair or triple of them. Each lookup can raise that bar for the next.
-A word's oldest matches are skipped only when reading them would take more than
-about 80,000 pieces per transcript source. Everyday words ("the", "why") and words
-without three letters or digits in a row count in a chat's score but never choose a
-chat; a question made only of them searches the newest pieces. For a chat that runs
-on another worker, only the events around its best matches are read. A search stops
-after 12 seconds and returns what it has, and the tool's answer then starts with a
-"partial" note.
+so a search skips older pieces, but only those that provably cannot change the best
+ten chats. It reads the newest 2 % of the table whole, scores the most promising
+chats, and takes the tenth best as the one to beat. From its number of words follows
+how many of the question's words an unread passage needs, whether it lies in one
+piece or across two, and so which words, or pairs or triples of words, have to be
+looked up. Each lookup can raise that bar for the next. Only chats whose text was
+read, that the reader may see and that are in the asked project can set the bar.
+Replies of a chat that runs on another worker are stored in fragments, so they are
+joined in the database before the words are counted.
+
+A search stops after 20 seconds and returns what it has, and the tool's answer then
+starts with a "partial" note: better matches may be missing. A question made only of
+everyday or very short words searches the newest pieces only, and the answer says so.
 
 Deferred history indexing, which keeps GIN merging out of hand-off imports, is
 experimental and off by default pending latency acceptance.
