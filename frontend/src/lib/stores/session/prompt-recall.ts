@@ -32,11 +32,28 @@ export type RecallStep = { text: string } | null;
  */
 export function createPromptRecall() {
 	let index = -1;
+	/** The step that waits for older prompts. Moving or leaving the cursor ends it. */
+	let waiting: object | null = null;
 	return {
 		get active() {
 			return index >= 0;
 		},
+		/** Whether the prompt shown is the oldest one held. */
+		atOldest(history: readonly string[]) {
+			return index >= 0 && index >= history.length - 1;
+		},
+		/** Wait at the oldest prompt: a check that this step is still wanted, or
+		 *  null when one waits already. */
+		wait(): (() => boolean) | null {
+			if (waiting) return null;
+			const mine = (waiting = {});
+			return () => waiting === mine;
+		},
+		stopWaiting() {
+			waiting = null;
+		},
 		step(direction: 'up' | 'down', history: readonly string[], composerEmpty: boolean): RecallStep {
+			waiting = null;
 			if (index < 0) {
 				if (direction !== 'up' || !composerEmpty || history.length === 0) return null;
 				index = 0;
@@ -53,6 +70,7 @@ export function createPromptRecall() {
 		/** The user typed, pasted, sent or switched sessions. */
 		reset() {
 			index = -1;
+			waiting = null;
 		}
 	};
 }

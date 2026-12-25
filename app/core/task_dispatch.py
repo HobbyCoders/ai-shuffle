@@ -85,8 +85,21 @@ logger = logging.getLogger(__name__)
 #: Hard ceiling on parent-chain walks — above max depth anyway.
 _CHAIN_LIMIT = 12
 
-#: Background dispatch tasks, kept referenced so asyncio never GCs them.
-_BACKGROUND_TASKS: set = set()
+#: Background dispatch tasks, kept referenced so asyncio never GCs them, each
+#: with the session that waits for it and the id of its first worker.
+_BACKGROUND_TASKS: Dict[asyncio.Task, Tuple[str, str]] = {}
+
+
+def dispatch_without_a_row(session_id: str) -> bool:
+    """Whether a background dispatch of ``session_id`` is under way that its task
+    rows do not show as running: its receipt is out but its worker is not
+    registered yet, or it waits to be re-dispatched."""
+    from app.core.provider_agent import _PENDING_RETRIES
+    from app.core.task_registry import task_registry
+
+    return bool(_PENDING_RETRIES.get(session_id)) or any(
+        waiting == session_id and not task.done() and task_registry.get_task(session_id, worker_id) is None
+        for task, (waiting, worker_id) in _BACKGROUND_TASKS.items())
 
 
 def _retrieve_result(task: asyncio.Task) -> None:
@@ -2275,9 +2288,9 @@ async def _dispatch_task_tool(
         )
         from app.core.swarm import register_job
         register_job(worker_id, task, caller_session_id)
-        _BACKGROUND_TASKS.add(task)
+        _BACKGROUND_TASKS[task] = (caller_session_id, worker_id)
         task_registry.supervise_until_stop(root_session_id, task)
-        task.add_done_callback(_BACKGROUND_TASKS.discard)
+        task.add_done_callback(lambda done: _BACKGROUND_TASKS.pop(done, None))
         # The reservation stops counting once the worker is pooled (or ages
         # out); this also frees it the moment a dispatch dies before it ever
         # got that far. (The retry wrapper releases each attempt's own
@@ -2377,8 +2390,8 @@ async def _dispatch_task_tool(
         from app.core.swarm import register_job
 
         register_job(moved_worker_id, job, caller_session_id)
-        _BACKGROUND_TASKS.add(job)
-        job.add_done_callback(_BACKGROUND_TASKS.discard)
+        _BACKGROUND_TASKS[job] = (caller_session_id, moved_worker_id)
+        job.add_done_callback(lambda done: _BACKGROUND_TASKS.pop(done, None))
         job.add_done_callback(_retrieve_result)
         task_registry.supervise_until_stop(root_session_id, job)
 

@@ -11,6 +11,8 @@ the task stayed "running" and the parent was never woken.
 Real turns, registry, runtime, recorder and settlement hook; only the provider
 pump (and the parent's kick) are doubles.
 """
+import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -24,6 +26,7 @@ from tests.core.helpers import make_pump
 from tests.core.test_session_runtime import _runtime_env, _clean_module_state  # noqa: F401
 
 REAL_TERMINAL = ts.on_task_terminal
+REAL_BATCH_WINDOW = ts._kick_after_batch_window
 REAL_RECORDER = sr.TurnRecorder.create_for_run
 PARENT, WORKER = "coord", "worker"
 FINAL = "Pushed the fix; draft PR is up."
@@ -92,6 +95,62 @@ async def _parked_continuation(env):
     reg.mark_monitor_shell_task(WORKER, "monitor")
     await _run(reg, continuation, _text("Watching CI."), expect="parked")
     return continuation
+
+
+async def test_a_failed_continuation_wakes_its_parent_once(env, monkeypatch):
+    """Its failure is reported twice: by the continuation under its own turn, and
+    by the chat layer, once its transcript write is done, under the task. The
+    worker first ran in the foreground, so neither knows of an earlier wake."""
+    from app.api import chat_ws_handler
+
+    started = []
+
+    def kick(session_id):
+        for wake in turns.get_queued_turns(session_id):
+            if wake["source"] == "unpark":
+                started.append(wake)
+                turns.settle_turn(wake["id"], "completed")
+
+    monkeypatch.setattr(ts, "kick", kick)
+    monkeypatch.setattr(ts, "_kick_after_batch_window", REAL_BATCH_WINDOW)
+    monkeypatch.setattr(ts, "TERMINAL_BATCH_WINDOW_SECONDS", 2.0)
+    monkeypatch.setattr(ts, "_restart_notices_due", False)
+    writing, write = threading.Event(), threading.Event()
+    add_message = database.add_session_message
+
+    def held_write(*args, **kwargs):
+        if (kwargs.get("metadata") or {}).get("subtype") == "task_updated":
+            writing.set()
+            write.wait(10)
+        return add_message(*args, **kwargs)
+
+    monkeypatch.setattr(database, "add_session_message", held_write)
+    env.reg.set_terminal_notification_callback(chat_ws_handler._on_task_terminal)
+    parent_turn = turns.enqueue_turn(PARENT, "user", prompt="dispatch the fix", profile_id="default")
+    turns.start_turn(parent_turn["id"], None, "runner")
+    turns.settle_turn(parent_turn["id"], "completed")
+    env.reg.start_task(PARENT, WORKER, "agent", "Fix the updater", tool_use_id=WORKER)
+    env.reg.complete_task(PARENT, WORKER, "completed", summary="Round one done.")
+    turn_id = await ts.on_agent_message(WORKER, PARENT, "Now push it", reply_to=PARENT)
+    turns.start_turn(turn_id, None, "runner")
+    turns.settle_turn(turn_id, "aborted", stop_reason="error", error="boom")
+    try:
+        await agent_messaging.finish_message_resume(WORKER, turns.get_turn(turn_id), "aborted")
+        assert await asyncio.to_thread(writing.wait, 5)
+        await asyncio.sleep(0.6)
+        write.set()
+        for _ in range(500):
+            if started:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.3)
+    finally:
+        write.set()
+
+    # A second wake would still be queued, waiting out a window of its own.
+    assert [t["source"] for t in turns.get_queued_turns(PARENT)] == []
+    assert len(started) == 1
+    assert {f.get("agent_message_turn_id") for f in started[0]["payload"]["pending_frames"]} == {turn_id, None}
 
 
 async def _finish_monitor(env):
