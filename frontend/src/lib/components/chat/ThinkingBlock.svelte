@@ -11,7 +11,7 @@
 	import { streamingSplit } from '$lib/utils/chat-markdown';
 	import { retryImages } from '$lib/utils/media';
 	import { Typewriter } from '$lib/utils/typewriter';
-	import StreamingIndicator from './StreamingIndicator.svelte';
+	import LivePill from './LivePill.svelte';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 
 	// Configure marked for markdown rendering
@@ -41,6 +41,15 @@
 		profileName = 'Assistant',
 		subtype = null
 	}: Props = $props();
+
+	/** Five dots a side with the corners off, and one in the middle. */
+	const RING = [
+		[3, 0], [6, 0], [9, 0],
+		[0, 3], [0, 6], [0, 9],
+		[12, 3], [12, 6], [12, 9],
+		[3, 12], [6, 12], [9, 12],
+		[6, 6]
+	];
 
 	const isSummary = $derived(subtype === 'reasoning_summary');
 	const label = $derived(isSummary ? 'Reasoning summary' : 'Thinking');
@@ -179,20 +188,15 @@
 		class="thinking-header"
 		aria-expanded={isExpanded}
 	>
-		<!-- Brain/thinking icon -->
-		<svg class="thinking-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-			<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/>
-			<path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/>
-			<path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/>
-			<path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/>
-			<path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/>
-			<path d="M3.477 10.896a4 4 0 0 1 .585-.396"/>
-			<path d="M19.938 10.5a4 4 0 0 1 .585.396"/>
-			<path d="M6 18a4 4 0 0 1-1.967-.516"/>
-			<path d="M19.967 17.484A4 4 0 0 1 18 18"/>
-		</svg>
-
-		<span class="thinking-label" title={labelTitle}>{label}</span>
+		{#if streaming}
+			<LivePill {label} pattern="pulse" title={labelTitle} />
+		{:else}
+			<!-- The live pill's ring, at rest -->
+			<svg class="thinking-icon" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+				{#each RING as [x, y] (`${x},${y}`)}<rect {x} {y} width="2" height="2" rx="0.6" />{/each}
+			</svg>
+			<span class="thinking-label" title={labelTitle}>{label}</span>
+		{/if}
 		<span class="thinking-who" title={profileName}>{profileName}</span>
 
 		<span class="thinking-right">
@@ -209,10 +213,6 @@
 			>
 				<path d="m6 9 6 6 6-6" />
 			</svg>
-
-			{#if streaming}
-				<StreamingIndicator />
-			{/if}
 		</span>
 	</button>
 
@@ -239,7 +239,11 @@
 		min-width: 0;
 	}
 
-	/* .thinking-block.streaming — reserved for future pulse effect */
+	/* The pill stands where the settled row's icon and label will be, at the
+	   same row height, so finishing a thought moves nothing. */
+	.thinking-block.streaming .thinking-header {
+		padding-left: 0;
+	}
 
 	/* Same flat-row idiom as the work log: subtle icon, bold short name, muted
 	   detail, right cluster. Thinking is a step, not a card. */
@@ -249,8 +253,9 @@
 		gap: 9px;
 		font-style: normal;
 		width: 100%;
+		min-height: 31px;
 		text-align: left;
-		padding: 6px 8px;
+		padding: 0 8px;
 		border: none;
 		background: transparent;
 		border-radius: 8px;

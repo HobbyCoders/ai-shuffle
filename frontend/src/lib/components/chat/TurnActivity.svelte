@@ -1,5 +1,4 @@
 <script lang="ts" module>
-	import StateIcon from '$lib/components/ui/StateIcon.svelte';
 	import type { LiveCompaction } from '$lib/stores/session/v2/reducer';
 
 	/** How long a thinking estimate counts as live: past this it says Working again. */
@@ -33,6 +32,9 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { formatDuration } from '$lib/utils/work-log';
 	import { formatTokenCount } from './context-usage';
+	import type { MatrixPattern } from './dot-matrix';
+	import LivePill from './LivePill.svelte';
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
 
 	interface Props {
 		startedAt?: string | null;
@@ -44,11 +46,9 @@
 		queued?: boolean;
 		/** The model's latest live thinking estimate and when it arrived. */
 		thinking?: { tokens: number; at: number } | null;
-		/** Draw the line under it. Off where a rule already follows (the tasks list). */
-		ruled?: boolean;
 	}
 
-	let { startedAt = null, compaction = null, working = true, queued = false, thinking = null, ruled = true }: Props = $props();
+	let { startedAt = null, compaction = null, working = true, queued = false, thinking = null }: Props = $props();
 	let now = $state(Date.now());
 	let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -69,35 +69,41 @@
 
 	const elapsed = $derived(since(startedAt));
 	const shownCompaction = $derived(compactionVisible(compaction, now) ? compaction : null);
-	const label = $derived.by(() => {
+	/** The pill: what is happening, then the quiet rest of the line. */
+	const pill = $derived.by((): { label: string; detail?: string; pattern: MatrixPattern } => {
 		const c = shownCompaction;
-		if (!c && queued) return 'Queued (database busy)';
-		if (!c && thinking && now - thinking.at < THINKING_FRESH_MS) {
+		if (c) {
+			const reason = compactionReason(c);
+			const detail = [reason && `(${reason})`, since(c.at)].filter(Boolean).join(' ');
+			return { label: 'Compacting context…', detail, pattern: 'converge' };
+		}
+		if (queued) return { label: 'Queued', detail: '(database busy)', pattern: 'idle' };
+		if (thinking && now - thinking.at < THINKING_FRESH_MS) {
 			const tokens = `${formatTokenCount(thinking.tokens)} tokens`;
-			return elapsed ? `Thinking for ${elapsed} · ${tokens}` : `Thinking… ${tokens}`;
+			return elapsed
+				? { label: 'Thinking', detail: `for ${elapsed} · ${tokens}`, pattern: 'pulse' }
+				: { label: 'Thinking…', detail: tokens, pattern: 'pulse' };
 		}
-		if (!c) return elapsed ? `Working for ${elapsed}` : 'Working…';
-		const reason = compactionReason(c);
-		if (c.phase === 'failed') {
-			return `Compaction failed${c.error ? `: ${c.error}` : ''}`;
-		}
-		const took = since(c.at);
-		return `Compacting context…${reason ? ` (${reason})` : ''}${took ? ` ${took}` : ''}`;
+		return elapsed
+			? { label: 'Working', detail: `for ${elapsed}`, pattern: 'converge' }
+			: { label: 'Working…', pattern: 'converge' };
 	});
 </script>
 
 {#if shownCompaction || working}
 <div
 	class="turn-activity"
-	class:ruled
-	class:compacting={shownCompaction?.phase === 'running'}
-	class:compaction-failed={shownCompaction?.phase === 'failed'}
 	role="status"
 	aria-label={shownCompaction ? 'Context compaction' : queued ? 'Waiting for the database' : 'Assistant is working'}
 	data-testid="turn-activity"
 >
-	<StateIcon state={shownCompaction?.phase === 'failed' ? 'failed' : queued ? 'idle' : 'active'} size={14} />
-	<span>{label}</span>
+	{#if shownCompaction?.phase === 'failed'}
+		<!-- A notice, not activity: no pill, and a long reason may wrap. -->
+		<span class="failed-mark"><StateIcon state="failed" size={14} /></span>
+		<span>Compaction failed{shownCompaction.error ? `: ${shownCompaction.error}` : ''}</span>
+	{:else}
+		<LivePill {...pill} />
+	{/if}
 </div>
 {/if}
 
@@ -106,19 +112,18 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
+		min-width: 0;
 		min-height: 30px;
-		padding: 3px 8px 7px;
-		/* Always 1px, so the line is the same height with or without its rule. */
-		border-bottom: 1px solid transparent;
 		font-size: 12.5px;
 		line-height: 1.5;
-		font-variant-numeric: tabular-nums;
 		color: var(--muted-foreground);
 		animation: activity-enter 180ms ease-out both;
 	}
 
-	.turn-activity.ruled {
-		border-bottom-color: color-mix(in oklch, var(--border) 72%, transparent);
+	.failed-mark {
+		flex: none;
+		display: inline-flex;
+		margin-left: 8px;
 	}
 
 	@keyframes activity-enter {
