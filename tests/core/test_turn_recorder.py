@@ -424,6 +424,11 @@ async def test_record_task_terminal_settles_a_shell_frame(mock_db):
     ("completed", "completed"),
     ("failed", "failed"),
     ("cancelled", "cancelled"),
+    # What the registry itself records: stopped or failed work is never logged
+    # as completed.
+    ("killed", "killed"),
+    ("error", "error"),
+    ("stopped", "killed"),
     # Unknown / missing status still settles the card rather than leaving it
     # running forever.
     ("weird", "completed"),

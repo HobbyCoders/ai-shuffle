@@ -27,6 +27,7 @@ The delivery and tracking loops must not run migrations on every poll.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from app.db.base import column_exists, get_db, parse_jsonb, utc_now_iso
@@ -230,6 +231,18 @@ def note_contact(target_states: Dict[str, Optional[str]]) -> None:
                 "unconfirmed_start_at=CASE WHEN %s THEN NULL ELSE unconfirmed_start_at END "
                 "WHERE worker_session_id=%s AND completion_id IS NULL",
                 (now, state, state in (RUNNING, OWED, DELIVERED, REFUSED), worker_session_id))
+
+
+def running_contact_within(worker_session_id: str, window_seconds: int) -> bool:
+    """Whether the target said within the window that this child still runs."""
+    row = get_dispatch(worker_session_id)
+    if (row is None or row.get("completion_id") or row.get("unreachable_since")
+            or row.get("target_state") != RUNNING or not row.get("last_contact_at")):
+        return False
+    contact = datetime.fromisoformat(str(row["last_contact_at"]).replace("Z", "+00:00"))
+    if contact.tzinfo is None:
+        contact = contact.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - contact).total_seconds() <= window_seconds
 
 
 def note_unreachable(worker_session_ids: List[str]) -> Dict[str, str]:

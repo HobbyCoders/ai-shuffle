@@ -50,6 +50,7 @@ import asyncio
 import logging
 import os
 import traceback
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from app.core.config import settings
@@ -533,6 +534,9 @@ _park_warned: set = set()
 # Sessions whose force was deferred because every task they are parked on is
 # a worker that is still progressing; logged once per session, like the warn.
 _park_deferred: set = set()
+# (session id, task id) of commands whose chat was already told they are still
+# running: one check-in per command, however long it goes on.
+_park_checked_in: set = set()
 
 
 async def sweep_stalled_parks(
@@ -563,7 +567,12 @@ async def sweep_stalled_parks(
       park is a long wait, not a lost wake, so it is left to wait and is
       re-checked every tick; the worker's own completion wakes it. Only the
       tasks with no such evidence are settled, and a park whose tasks are all
-      progressing workers is not touched at all.
+      progressing workers is not touched at all. A Swarm counts as
+      progressing while any of its members is, or while it moves between them.
+
+      A command whose process is still alive is never marked stopped: its
+      result still counts and its own watcher delivers it. The chat gets one
+      check-in instead, so a command that hangs is noticed.
 
     Runs on the resource monitor's 5-minute tick beside
     :func:`settle_stale_background_task_rows`. Returns the number of sessions
@@ -653,23 +662,138 @@ async def sweep_stalled_parks(
     return forced
 
 
-def _live_worker_evidence(row: Any, window_seconds: int) -> Optional[str]:
-    """Progress evidence for one parked-on task row, or None. Sync (DB).
+def _agent_evidence(
+    worker_id: Any, window_seconds: int, *, remote: bool = False,
+) -> Optional[str]:
+    """Progress evidence for one Task worker, here or on another device."""
+    if not worker_id:
+        return None
+    if remote:
+        from app.db.remote_tasks import running_contact_within
 
-    Only a LOCAL Task worker (``kind='agent'``, task id = worker session id)
-    has a session here to read; a shell, an SDK-native subagent or a worker on
-    another device has none, so it keeps the watchdog's original treatment.
-    """
+        return "running_on_another_device" if running_contact_within(
+            str(worker_id), window_seconds) else None
     from app.db.background_tasks import worker_progress_evidence
 
-    if (_row_value(row, "kind", 5) or "") != "agent":
+    return worker_progress_evidence(str(worker_id), window_seconds)
+
+
+def _swarm_evidence(
+    session_id: str, swarm_id: str, window_seconds: int,
+) -> Optional[str]:
+    """Progress evidence for a Swarm, or None. Sync (DB).
+
+    A Swarm's task id names the workflow, not a session: its members are the
+    sessions doing the work. The published snapshot is durable, so this holds
+    whichever process coordinates it. A recent publication counts by itself:
+    a member just started or finished, or the next one waits for admission.
+    """
+    from app.core.swarm import TERMINAL_STATUSES
+    from app.db.session_events import get_latest_swarm_snapshots
+
+    snapshot = next(
+        (s for s in get_latest_swarm_snapshots(session_id) if s.get("id") == swarm_id),
+        None,
+    )
+    if snapshot is None or snapshot.get("status") in TERMINAL_STATUSES:
         return None
-    if _row_value(row, "remote_device_id", 6):
+    if _within(snapshot.get("updated_at"), window_seconds):
+        return "swarm_recent_activity"
+    for member in snapshot.get("tasks") or []:
+        if member.get("status") != "running":
+            continue
+        evidence = _agent_evidence(
+            member.get("worker_session_id") or member.get("task_id"),
+            window_seconds, remote=bool(member.get("worker")),
+        )
+        if evidence:
+            return f"swarm_member_{evidence}"
+    return None
+
+
+def _within(stamp: Any, window_seconds: int) -> bool:
+    """Whether an ISO timestamp is at most ``window_seconds`` old."""
+    try:
+        parsed = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - parsed).total_seconds() <= window_seconds
+
+
+def _live_worker_evidence(
+    row: Any, window_seconds: int, session_id: str = "",
+) -> Optional[str]:
+    """Progress evidence for one parked-on agent row, or None. Sync (DB).
+
+    A Task worker's task id is its session id; a Swarm's is resolved through
+    its members (:func:`_swarm_evidence`). A shell has no session to read
+    (:func:`_live_command`), and an SDK-native subagent has none either, so
+    both keep the watchdog's original treatment here.
+    """
+    if (_row_value(row, "kind", 5) or "") != "agent" or window_seconds <= 0:
         return None
     task_id = _row_value(row, "task_id", 0)
-    if not task_id or window_seconds <= 0:
+    if not task_id:
         return None
-    return worker_progress_evidence(task_id, window_seconds)
+    if str(task_id).startswith("swarm_"):
+        return _swarm_evidence(session_id, str(task_id), window_seconds)
+    return _agent_evidence(
+        task_id, window_seconds, remote=bool(_row_value(row, "remote_device_id", 6)))
+
+
+def _live_command(row: Any) -> bool:
+    """Whether this row is a background command whose process still runs here."""
+    if (_row_value(row, "kind", 5) or "shell") != "shell":
+        return False
+    from app.mcp.builtin_tools import is_background_shell_running
+
+    return is_background_shell_running(str(_row_value(row, "task_id", 0) or ""))
+
+
+async def _check_in_on_commands(
+    session_id: str, rows: list, parked_seconds: int,
+) -> bool:
+    """Tell a chat, once per command, that what it waits on is still running.
+
+    Nothing is settled: the command keeps running, stays listed, and its own
+    exit still wakes the chat. Returns True when a turn was queued.
+    """
+    from app.core import turn_scheduler
+    from fluid.tools.hardening import defang_harness_markers
+
+    due = [r for r in rows
+           if (session_id, _row_value(r, "task_id", 0)) not in _park_checked_in]
+    if not due:
+        return False
+    minutes = max(1, parked_seconds // 60)
+    listed = "\n".join(
+        f"- {_row_value(r, 'task_id', 0)}: "
+        + defang_harness_markers(" ".join(str(_row_value(r, "title", 3) or "command").split())[:200])
+        for r in due
+    )
+    prompt = (
+        "<system-reminder>\n"
+        f"This chat has waited {minutes} minutes for background commands that are "
+        f"STILL RUNNING:\n{listed}\n"
+        "Nothing was stopped, and you are still woken when they end. Look at "
+        "their output once with TaskOutput. If one is stuck, for example waiting "
+        "for something that already happened, stop it with TaskStop and carry on. "
+        "If they are working, end your turn and keep waiting. This is the only "
+        "check-in for these commands.\n"
+        "</system-reminder>"
+    )
+    turn = await turn_scheduler._enqueue_context_wake(session_id, "wakeup", [], [], prompt)
+    if not turn.get("id"):
+        return False
+    _park_checked_in.update((session_id, _row_value(r, "task_id", 0)) for r in due)
+    turn_scheduler.kick(session_id)
+    logger.info(
+        "Park watchdog: session %s parked %ss on %d command(s) still running; "
+        "queued check-in turn %s", session_id, parked_seconds, len(due), turn["id"],
+    )
+    return True
 
 
 async def _force_stalled_park(
@@ -678,9 +802,10 @@ async def _force_stalled_park(
 ) -> bool:
     """Break one stalled park: settle its tasks, fire their frames, unstick it.
 
-    Tasks that are Task workers still progressing within ``progress_window``
-    seconds are skipped (#417). When every task is such a worker nothing is
-    touched and False is returned: the park is a long wait, not a lost wake.
+    Agents and Swarms still progressing within ``progress_window`` seconds are
+    skipped (#417), and so are commands whose process still runs. When nothing
+    else is left no task is touched and False is returned: the park is a long
+    wait, not a lost wake. A park on running commands alone gets a check-in.
     Returns True when the park was forced.
     """
     from app.core import turn_scheduler
@@ -703,10 +828,10 @@ async def _force_stalled_park(
     # A Task worker's report is still delivered if it finishes after all
     # (``rearm_wake`` below), so its frame must not promise otherwise.
     agent_summary = (
-        f"Stopped waiting: this worker showed no progress for the last "
+        f"Stopped waiting: this work showed no progress for the last "
         f"{progress_window}s after the session had been parked on it for "
         f"{parked_seconds}s. The app settled its task so the session could "
-        "move on — it was not a failure. If the worker still finishes, its "
+        "move on — it was not a failure. If it still finishes, its "
         "report is delivered then."
     )
     try:
@@ -720,11 +845,15 @@ async def _force_stalled_park(
         rows = []
 
     live: Dict[str, str] = {}
+    commands: list = []
     stalled: list = []
     for row in rows:
+        if _live_command(row):
+            commands.append(row)
+            continue
         try:
             evidence = await asyncio.to_thread(
-                _live_worker_evidence, row, progress_window
+                _live_worker_evidence, row, progress_window, session_id
             )
         except Exception:  # noqa: BLE001 — no evidence: original treatment
             logger.debug("Park watchdog: progress check failed", exc_info=True)
@@ -733,6 +862,9 @@ async def _force_stalled_park(
             live[_row_value(row, "task_id", 0)] = evidence
         else:
             stalled.append(row)
+    if commands and not live and not stalled:
+        await _check_in_on_commands(session_id, commands, parked_seconds)
+        return False
     if live and not stalled:
         # Every task this park waits on is a worker that is still working:
         # keep waiting. Its own completion wakes the session; the next tick
