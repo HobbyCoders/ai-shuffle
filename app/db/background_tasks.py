@@ -537,7 +537,9 @@ def worker_progress_evidence(
                    AND NOT EXISTS (
                          SELECT 1 FROM turns t2
                           WHERE t2.session_id = t.session_id
-                            AND t2.created_at > t.ended_at)
+                            AND t2.created_at > t.ended_at
+                            AND NOT (t2.state = 'aborted'
+                                     AND COALESCE(t2.stop_reason, '') = 'held_progress'))
                    AND EXISTS (
                          SELECT 1 FROM background_tasks b
                           WHERE b.session_id = t.session_id
