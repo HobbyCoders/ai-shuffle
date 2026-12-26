@@ -353,7 +353,9 @@ switch refused) rests just above the page's bottom bar or composer, whose place
 it reads from `[data-thumb-bar]` and `.input-slot`, and above a headline standing
 right over those. It is announced once and leaves after about five seconds or on
 a tap; "Saving file…" stays until the save ends. Keep those two hooks when the
-page's bottom changes: without them the app leaves room for the usual bar.
+page's bottom changes: without them the app leaves room for the usual bar. What
+waits on the person above the composer is a box of its own (`.prompt-stack`) and
+carries `data-thumb-bar` too.
 
 If the last-used worker does not answer promptly, or its session bootstrap or
 main-frame load fails, the app checks the others in parallel, opens the most

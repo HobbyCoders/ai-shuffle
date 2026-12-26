@@ -30,13 +30,15 @@
 	 * so this component owns the fold and nothing else; MessageArea keeps the one
 	 * dispatch table that decides which component a message becomes.
 	 */
-	import { untrack, type Snippet } from 'svelte';
+	import { tick, untrack, type Snippet } from 'svelte';
 	import type { Action } from 'svelte/action';
 	import { isNavigableUserTurn, turnAnchorId } from '$lib/utils/transcript-navigation';
 	import type { ChatMessage } from '$lib/stores/types';
 	import MediaGallery from './MediaGallery.svelte';
 	import BoundedTranscriptRows from './BoundedTranscriptRows.svelte';
 	import { trackRunHeader } from './run-header-placement';
+	import { play, settled } from '$lib/motion/move';
+	import { reducedMotion } from '$lib/motion/spring';
 	import type { GalleryMedia } from '$lib/utils/media-gallery';
 	import type { WorkLogEntry, WorkLogRun, WorkLogSequenceEntry } from '$lib/utils/work-log';
 	import { foldState, type FoldState } from '$lib/stores/session/fold-state';
@@ -371,6 +373,34 @@
 		}
 	});
 
+	// A finished call or a passage folds away in one step, and what stood under it
+	// is suddenly higher. It glides there from where it was, and a row that comes
+	// in under it rides along. An open run's header sticks and places itself, so it
+	// stays out. Started right after the commit: from a resize observer the rows
+	// would be painted at their new place for one frame first.
+	const foldedRows = $derived(mode === 'live' ? sequence.filter((entry) => entry.foldsInRun).length : 0);
+	let gliding: (Animation | null)[] = [];
+	/** Places each open run's header again; it reads where the run's last row is drawn. */
+	const headerPlacers = new Set<() => void>();
+	$effect.pre(() => {
+		const el = contentEl;
+		if (!foldedRows || !el || reducedMotion()) return;
+		const rows = () => [...el.querySelectorAll('.sequence-row:not([hidden]), [data-run-fold], [data-run-end], .action-slot')];
+		const was = new Map(rows().map((row) => [row, row.getBoundingClientRect().top]));
+		void tick().then(() => {
+			for (const glide of gliding) glide?.cancel();
+			const moves: [Element, number][] = [];
+			let by = 0;
+			for (const row of rows()) {
+				const before = was.get(row);
+				if (before !== undefined) by = before - row.getBoundingClientRect().top;
+				if (Math.abs(by) > 1) moves.push([row, by]);
+			}
+			gliding = moves.map(([row, from]) => play(row, [{ transform: `translateY(${from}px)` }, { transform: 'none' }]));
+			if (headerPlacers.size) void Promise.all(gliding.map(settled)).then(() => { for (const place of headerPlacers) place(); });
+		});
+	});
+
 	// Without a fold key the group keeps its folds locally: at settle the turn
 	// fold opens exactly when the reader had a run open. With one, the store
 	// carries the same rule across a reload (`promoteRuns`, spec §6).
@@ -491,7 +521,8 @@
 	 * The placement depends on geometry as well as scroll position, so it is
 	 * recalculated on scroll, when the header or the work log's content
 	 * resizes (a breakpoint changes the header height, a row expands or folds
-	 * inside the run), after any click in the group, and on window resize.
+	 * inside the run), after any click in the group, when a glide ends, and on
+	 * window resize.
 	 * All open headers share one frame that measures every header before
 	 * writing any, and skips headers far off-screen (run-header-placement.ts).
 	 */
@@ -504,6 +535,7 @@
 		});
 		const group = sectionEl;
 		group?.addEventListener('click', tracked.place);
+		headerPlacers.add(tracked.place);
 		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(tracked.place);
 		observer?.observe(node);
 		if (contentEl) observer?.observe(contentEl);
@@ -511,6 +543,7 @@
 			update(next: number) { current = next; tracked.place(); },
 			destroy() {
 				group?.removeEventListener('click', tracked.place);
+				headerPlacers.delete(tracked.place);
 				observer?.disconnect();
 				tracked.release();
 			}

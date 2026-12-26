@@ -120,6 +120,18 @@ describe('TurnNavigator', () => {
 			expect(nav.style.top).toBe('250px');
 		});
 
+		it('holds still when a prompt above the composer takes room from the transcript', async () => {
+			const { nav, resizeTo, container } = await mount(400, 100, 120);
+			expect(nav.style.top).toBe('150px');
+			const slot = container.querySelector('.input-slot')!;
+			const prompts = container.insertBefore(document.createElement('div'), slot);
+			prompts.className = 'prompt-stack';
+			Object.defineProperty(prompts, 'offsetTop', { value: 270 });
+			Object.defineProperty(slot, 'offsetTop', { value: 400 });
+			await resizeTo(270);
+			expect(nav.style.top).toBe('150px');
+		});
+
 		it('holds still while a draft grows and is sent, however far the transcript changes', async () => {
 			const { nav, resizeTo, setComposer } = await mount(400, 100, 120);
 			expect(nav.style.top).toBe('150px');

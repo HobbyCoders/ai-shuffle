@@ -437,6 +437,7 @@
 	// An approval or a question opens out of the composer and goes back into it.
 	// Only in the chat on screen: switching chats shows its prompt at once.
 	let viewEl = $state<HTMLDivElement>();
+	const approvalShown = $derived(!PromptDock && !showEmptyHero && showPermissionModal);
 	const promptShown = $derived(showEmptyHero || PromptDock ? '' : showPermissionModal ? `approval:${dialogPermissions[0]?.request_id}`
 		: openQuestions.length ? 'question' : '');
 	let promptWas: { shown: string; session: string | null | undefined } | null = null;
@@ -634,14 +635,12 @@
 		</div>
 	{/if}
 
-	<!-- Persistent input slot. Rendered ONCE across empty/active states so the
-	     ChatInput subtree (draft, context-usage popover, VoiceRecorder, dropdowns)
-	     is never torn down at the isEmptyState boundary (#665). Only the `compact`
-	     prop and the surrounding layout classes change between states; the
-	     conditional strips below are siblings of ChatInput, not ancestors, so they
-	     never remount it. All three lanes keep this same editor. -->
+	<!-- What waits on the person stands in a box of its own above the composer's.
+	     The transcript gives up the room, so the composer's box stays where it is
+	     when a prompt comes or goes. The phone app keeps its notices clear of
+	     `data-thumb-bar`. -->
 	{#if showComposer}
-		<div class="input-slot" inert={!!recovery?.adopt} class:checking-opening={!!recovery?.adopt} bind:this={inputSlot} bind:clientHeight={composerHeight} class:composer-overflow={surfaceHeight > 0 && composerHeight > surfaceHeight} class:input-wrapper={!showEmptyHero} class:empty-input-layout={showEmptyHero} class:answering={!PromptDock && !showEmptyHero && showPermissionModal}>
+		<div class="prompt-stack" data-thumb-bar="prompt" inert={!!recovery?.adopt} class:checking-opening={!!recovery?.adopt} class:empty-input-layout={showEmptyHero} style:margin-bottom={approvalShown ? `-${composerHeight}px` : undefined}>
 			{#if voiceCallActive && $activeSession.sessionId}
 				<div class="call-dock-slot" bind:clientHeight={callDockHeight}><VoiceCallPanel sessionId={$activeSession.sessionId} compact working={$activeSession.isStreaming} /></div>
 			{/if}
@@ -671,11 +670,12 @@
 					{/if}
 					<!-- What the owner's agent is waiting on (#2261), in its conversation only. -->
 					{#if ownerAgent.isConversation($activeSession.sessionId)}<WaitingStrip />{/if}
-					<!-- An approval stands where the composer is until it is answered. The
-					     composer stays mounted under it with its draft (and takes the focus
-					     back), and the transcript stays readable. A shell prompt dock
-					     answers approvals itself. -->
-					{#if !PromptDock && !showEmptyHero && showPermissionModal}
+					<!-- An approval stands where the composer is until it is answered: it
+					     reaches down over it by the composer's height. The composer stays
+					     mounted under it with its draft (and takes the focus back), and the
+					     transcript stays readable. A shell prompt dock answers approvals
+					     itself. -->
+					{#if approvalShown}
 						<div class="approval-dock">
 							<StateLine state="needs" width="100%" height={10} gap={2.5} />
 							<div class="approval-card">
@@ -683,6 +683,18 @@
 							</div>
 						</div>
 					{/if}
+				{/key}
+		</div>
+	{/if}
+
+	<!-- Persistent input slot. Rendered ONCE across empty/active states so the
+	     ChatInput subtree (draft, context-usage popover, VoiceRecorder, dropdowns)
+	     is never torn down at the isEmptyState boundary (#665). Only the `compact`
+	     prop and the surrounding layout classes change between states. All three
+	     lanes keep this same editor. -->
+	{#if showComposer}
+		<div class="input-slot" inert={!!recovery?.adopt} class:checking-opening={!!recovery?.adopt} bind:this={inputSlot} bind:clientHeight={composerHeight} class:composer-overflow={surfaceHeight > 0 && composerHeight > surfaceHeight} class:input-wrapper={!showEmptyHero} class:empty-input-layout={showEmptyHero} class:answering={approvalShown}>
+				{#key $sessionOwnerBoundary}
 					<ChatInput compact={!showEmptyHero} newSession={showNewSessionHero} {onBrowserToggle} {onBrowserPreload} {browserOpen} {terminal} />
 				{/key}
 		</div>
@@ -760,7 +772,7 @@
 	/* The input slot is always rendered (see #665). It never shrinks in either
 	   state; the empty-state layout (centering / width cap) is applied via
 	   .empty-input-layout below, the active-state via .input-wrapper. */
-	.input-slot {
+	.input-slot, .prompt-stack {
 		flex-shrink: 0;
 	}
 
@@ -780,7 +792,7 @@
 			--call-dock-reserve: var(--call-dock-room, 0px);
 			--call-dock-lift: var(--call-dock-height, 0px);
 		}
-		.input-wrapper:has(> .call-dock-slot) {
+		.prompt-stack:has(> .call-dock-slot) {
 			position: relative;
 		}
 		.call-dock-slot {
@@ -888,6 +900,7 @@
 		max-width: calc(var(--column-width) + 3rem);
 		margin-top: 0.75rem;
 	}
+	.prompt-stack.empty-input-layout { align-self: center; width: 100%; max-width: calc(var(--column-width) + 3rem); }
 
 	/* Cleared/empty existing-session hero. Reuses WorkspaceSelector's tokens
 	   (font-display heading, muted-foreground secondary text) so it reads as the
@@ -987,9 +1000,8 @@
 	/* ========================================
 	   An approval in the composer's place
 	   ======================================== */
-	.input-slot.answering { position: relative; }
 	/* Under the card, not hidden: focus must be able to return to it. */
-	.input-slot.answering > :global(.chat-input-wrapper) { position: absolute; inset: auto 0 0; opacity: 0; pointer-events: none; }
+	.input-slot.answering { opacity: 0; pointer-events: none; }
 	.approval-dock { position: relative; z-index: 1; display: flex; flex-direction: column; padding: 0 1.5rem 1.25rem; }
 	.approval-dock > :global(*) { width: 100%; max-width: var(--column-width); margin-inline: auto; }
 	.approval-dock > :global(.state-line) { max-width: calc(var(--column-width) - 2 * var(--radius-composer)); margin-bottom: 6px; }

@@ -324,6 +324,7 @@
 				"frontend/src/lib/components/chat/MessageArea.svelte",
 				"frontend/src/lib/components/chat/MessageActions.svelte",
 				"frontend/src/lib/components/chat/TurnNavigator.svelte",
+				"frontend/src/lib/components/chat/dock-height.ts",
 				"frontend/tests/journeys/long-chat.journey.mjs",
 				"app/api/events.py",
 				"app/db/session_events.py"
@@ -556,6 +557,7 @@
 			"globs": [
 				"frontend/src/lib/components/UserQuestion.svelte",
 				"frontend/src/lib/components/chat/QuestionTray.svelte",
+				"frontend/src/lib/components/chat/dock-height.ts",
 				"mobile/src/shell/MobilePromptDock.svelte",
 				"app/core/user_question_handler.py",
 				"frontend/tests/journeys/question-tray.journey.mjs"
@@ -935,7 +937,18 @@
 				"app/services/generation_sources.py",
 				"tools/providers/**",
 				"scripts/devloop/fake_fal*",
-				"scripts/devloop/scenarios/generation-files.json"
+				"scripts/devloop/scenarios/generation-files.json",
+				"frontend/src/lib/components/PermissionQueue.svelte",
+				"frontend/src/lib/components/PermissionRequest.svelte",
+				"frontend/src/lib/components/chat/ChatInput.svelte",
+				"frontend/src/lib/components/chat/GenerationChoiceCard.svelte",
+				"frontend/src/lib/components/chat/MediaGallery.svelte",
+				"frontend/src/lib/components/chat/MessageArea.svelte",
+				"frontend/src/lib/components/chat/ToolUseMessage.svelte",
+				"frontend/src/lib/components/chat/WorkLogGroup.svelte",
+				"frontend/src/lib/components/layout/ChatView.svelte",
+				"frontend/src/lib/utils/media.ts",
+				"frontend/tests/journeys/generation-files.journey.mjs"
 			]
 		},
 		{
