@@ -1338,8 +1338,8 @@ export const activeSession = {
 	},
 
 	/** The chat's sessions changed and the open one still has no row (#1725):
-	 *  read its stored project again, which a handoff may have changed, and its
-	 *  agent, which a send from another worker may have. */
+	 *  read its stored project again, which a handoff may have changed, its
+	 *  agent, which a send from another worker may have, and its name. */
 	revalidateStoredProject(sessionsList: { id: string }[]): void {
 		const sessionId = _state.sessionId;
 		if (!sessionId || _state.liveStoredProject?.sessionId !== sessionId) return;

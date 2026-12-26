@@ -1653,22 +1653,21 @@ async def update_session(
     """Update session title or status. API users can only modify their accessible sessions."""
     existing = await require_session(request, session_id)
 
-    if session_status == "archived":
-        from app.network.session_active import update_membership
-        try:
-            await update_membership(existing, False)
-        except PermissionError as exc:  # the agent's conversation (#2261)
-            raise HTTPException(409, str(exc)) from exc
-        session_status = "active"
-    if title is not None:
-        from app.network import control
-        from app.network.session_title import rename_on_owner
-        try:
+    from app.network import control, session_active
+    from app.network.session_title import rename_on_owner
+    # Whatever can refuse the request comes before its first write.
+    try:
+        if session_status == "archived":
+            await run_sync(session_active.refuse_agent_settle, session_id, False)
+        if title is not None:
             await rename_on_owner(existing, title)
-        except control.RunnerUnreachable as exc:  # maybe-applied: renaming it again is harmless
-            raise HTTPException(503, str(exc)) from exc
-        except control.ControlRefused as exc:
-            raise HTTPException(409, str(exc)) from exc
+        if session_status == "archived":
+            await session_active.update_membership(existing, False)
+            session_status = "active"
+    except control.RunnerUnreachable as exc:  # maybe-applied: the message says so; renaming it again is harmless
+        raise HTTPException(503, str(exc)) from exc
+    except (control.ControlRefused, PermissionError) as exc:  # PermissionError: the agent's conversation (#2261)
+        raise HTTPException(409, str(exc)) from exc
     return client_view(await write_title_and_status(existing, title, session_status))
 
 

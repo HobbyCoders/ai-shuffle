@@ -540,6 +540,21 @@ describe('the open chat renamed on another worker', () => {
 		activeSession.adoptSavedTitle([{ id: 'renamed-chat', title: 'New name' }]);
 		expect(activeSession.current.title).toBe('New name');
 	});
+
+	it('reads the name of a chat with no sidebar row from /live, keeping one set meanwhile', async () => {
+		const get = vi.spyOn(api, 'get').mockResolvedValue({ session_meta: { project_id: null, title: 'New name' } } as never);
+		Object.assign(activeSession.current, {
+			sessionId: 'unlisted', title: 'Old name', liveStoredProject: { sessionId: 'unlisted', projectV2Id: null, projectId: null },
+		});
+		activeSession.revalidateStoredProject([]);
+		await vi.waitFor(() => expect(activeSession.current.title).toBe('New name'));
+		activeSession.revalidateStoredProject([]);
+		activeSession.setTitle('unlisted', 'Renamed here');
+		await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+		await new Promise(r => setTimeout(r, 0));
+		expect(activeSession.current.title).toBe('Renamed here');
+		get.mockRestore();
+	});
 });
 
 // #1659. Who runs the open chat can change while the page stays open (a

@@ -494,7 +494,7 @@ Update session metadata.
 
 `title` and `status` are query parameters, not a JSON body.
 
-A chat that another paired worker runs is renamed on that worker first. If it is unreachable, the request returns `503`; if it refuses or needs an update first, `409`. The title then stays as it was. A copy left by a worker that was removed from the network can still be renamed here.
+A chat that another paired worker runs is renamed on that worker first. If it is unreachable, the request returns `503`; if it refuses or needs an update first, `409`. The title then stays as it was, unless the `503` says the rename was not confirmed: it may still have been saved, and then shows once synchronization catches up. A copy left by a worker that was removed from the network can still be renamed here.
 
 ```bash
 curl -X PATCH "http://localhost:8000/api/v1/sessions/sess_abc123?title=New%20Title" \

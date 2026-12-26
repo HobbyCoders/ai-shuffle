@@ -14,9 +14,9 @@ from tests.core.network.test_control import _new_session
 from tests.core.network.test_session_active_control import connect_owner
 
 
-async def rename(session_id, title):
+async def rename(session_id, title, status=None):
     return await api.update_session(
-        Request({"type": "http", "headers": []}), session_id, title=title, session_status=None, token="admin")
+        Request({"type": "http", "headers": []}), session_id, title=title, session_status=status, token="admin")
 
 
 def title_on(worker, session_id):
@@ -52,6 +52,7 @@ async def test_rename_from_another_worker_survives_the_owners_next_update(pair, 
 
 @pytest.mark.parametrize("failure, status, says", [
     (control.RunnerUnreachable("Couldn't reach A"), 503, "A, the worker that runs this session, can't be reached"),
+    (control.MaybeApplied("A did not answer in time"), 503, "A did not confirm the new name. It may still have been saved"),
     (control.ControlRefused("This worker does not own the session"), 409, "does not own the session"),
 ])
 async def test_failed_rename_keeps_the_old_name_and_says_why(pair, monkeypatch, failure, status, says):
@@ -59,7 +60,8 @@ async def test_failed_rename_keeps_the_old_name_and_says_why(pair, monkeypatch, 
     monkeypatch.setattr(control, "call", AsyncMock(side_effect=failure))
     with b.active():
         with pytest.raises(HTTPException) as error:
-            await rename("chat", "New name")
+            await rename("chat", "New name", status="archived")
+        assert database.get_session("chat")["is_active"]  # the refused request did not settle it either
     assert error.value.status_code == status
     assert says in error.value.detail
     assert title_on(b, "chat") == "Old name"

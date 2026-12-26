@@ -961,7 +961,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		return { sessionId, projectV2Id: meta.project_v2_id ?? null, projectId: meta.project_id ?? null };
 	}
 
-	/** The open row-less chat's stored project, read again after its sessions
+	/** The open row-less chat's name and stored project, read again after its sessions
 	 *  changed (#1725): a move to another worker can keep the shared project
 	 *  under another stored id. Unconfirmed (no answer, or none naming it),
 	 *  the record stops counting (no agents beat another checkout's agents)
@@ -970,7 +970,8 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		if (getState().sessionId !== sessionId || getState().liveStoredProject?.sessionId !== sessionId) return;
 		const generation = _switchGeneration;
 		const read = ++_storedProjectReads;
-		let meta: { project_id?: string | null; project_v2_id?: string | null; profile_id?: string | null } | undefined;
+		const initialTitle = getState().title;
+		let meta: { project_id?: string | null; project_v2_id?: string | null; profile_id?: string | null; title?: string | null } | undefined;
 		try {
 			const snap = await api.get<LiveSnapshot>(
 				`/sessions/${encodeURIComponent(sessionId)}/live?since_update_id=0&include_messages=false&owner_fields=true`
@@ -984,7 +985,10 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		_storedProjectApplied = read;
 		const liveStoredProject = meta?.project_id !== undefined ? storedProjectOf(sessionId, meta)
 			: { sessionId, projectV2Id: null, projectId: null, unconfirmed: true };
-		update(s => s.sessionId === sessionId ? { ...s, liveStoredProject } : s);
+		// Renamed on another worker: no row says so here. Not over a title set meanwhile.
+		const title = getState().title === initialTitle ? meta?.title : null;
+		update(s => s.sessionId === sessionId ? { ...s, liveStoredProject, ...(title ? { title } : {}) } : s);
+		if (title && title !== initialTitle) persistSession();
 		return meta?.profile_id;
 	}
 
