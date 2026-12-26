@@ -458,6 +458,81 @@ def test_worker_checkout_with_work_is_retained_for_review(repo, worker_runtime, 
     assert project_resolver.resolve_existing_cwd(worker) == worker["worktree_path"]
 
 
+def _leave_ignored(path, kept):
+    """Ignored files only, so ``git status`` stays empty: dependencies and tool
+    caches, plus (``kept``) results that exist nowhere else."""
+    names = ["node_modules/pkg/index.js", "app/__pycache__/mod.pyc"]
+    names += [".env", "app/static/report.txt"] if kept else []
+    for name in names:
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text("ignored")
+    assert git(path, "status", "--porcelain", "--untracked-files=all") == ""
+
+
+def _assert_ignored_outcome(parent, path, branch, kept, caplog):
+    logged = [r.getMessage() for r in caplog.records if "worker_checkout: kept" in r.getMessage()]
+    assert path.exists() is kept
+    assert bool(git(parent, "branch", "--list", branch)) is kept
+    if kept:
+        assert (path / ".env").read_text() == (path / "app/static/report.txt").read_text() == "ignored"
+        assert logged and str(path) in logged[0]
+        assert "holds ignored files: .env, app/static/ (1 file)" in logged[0]
+    else:
+        assert not logged
+
+
+@pytest.mark.parametrize("kept", [True, False])
+@pytest.mark.parametrize("head", ["own-branch", "pushed-review"])
+def test_finished_worker_with_only_ignored_files(repo, worker_runtime, caplog, head, kept):
+    # #2397: neither git status nor an unforced worktree remove sees ignored files.
+    row, parent, base, _ = repo
+    git(base, "config", "core.excludesFile", str(base.parent / "ignore"))
+    (base.parent / "ignore").write_text("__pycache__/\n")
+    published = git(base, "rev-parse", "refs/remotes/origin/parent-branch")
+
+    def work(path):
+        if head == "pushed-review":
+            git(path, "checkout", "--detach", published)
+        _leave_ignored(path, kept)
+
+    worker_runtime.work["ignored"] = work
+    with caplog.at_level("INFO", logger=worker_checkout.logger.name):
+        outcome = dispatch(worker="ignored")
+    assert outcome.ok, outcome.error
+    path = Path(database.get_session("ignored")["worktree_path"])
+    _assert_ignored_outcome(parent, path, "chore/task-ignored", kept, caplog)
+
+
+@pytest.mark.parametrize("kept", [True, False])
+@pytest.mark.parametrize("stage", ["provisioning", "session"])
+def test_failed_launch_with_only_ignored_files(repo, worker_runtime, monkeypatch, caplog, stage, kept):
+    # A repository's own post-checkout hook can fill a checkout before launch.
+    row, parent, base, _ = repo
+    git(base, "config", "core.excludesFile", str(base.parent / "ignore"))
+    (base.parent / "ignore").write_text("__pycache__/\n")
+    paths = []
+    ensure = checkout_manager.ensure_checkout
+
+    def filled(*args, **kwargs):
+        paths.append(Path(ensure(*args, **kwargs)))
+        _leave_ignored(paths[0], kept)
+        if stage == "provisioning":
+            monkeypatch.setattr(checkout_manager, "_require_branch_binding", fail)
+        return str(paths[0])
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("launch failed")
+
+    monkeypatch.setattr(checkout_manager, "ensure_checkout", filled)
+    if stage == "session":
+        monkeypatch.setattr(database, "create_session", fail)
+    with caplog.at_level("INFO", logger=worker_checkout.logger.name):
+        outcome = dispatch(worker="unlaunched")
+    assert not outcome.ok and not worker_runtime
+    assert len(paths) == 1
+    _assert_ignored_outcome(parent, paths[0], "chore/task-unlaunched", kept, caplog)
+
+
 def test_reclaimed_checkout_is_restored_for_a_resumed_worker(repo, worker_runtime, monkeypatch):
     row, parent, _, tip = repo
     outcome = dispatch(worker="resumable")

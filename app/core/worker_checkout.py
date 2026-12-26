@@ -289,8 +289,9 @@ def _reclaim(main_dir: str, project_id: str, path: Optional[str], branch: str, b
     """Remove a worker checkout and branch only while they hold no work.
 
     Every step is conservative: ``git worktree remove`` without ``--force``
-    refuses a dirty or untracked tree, and the ref delete is a compare-and-
-    delete against ``base_commit``, so a commit made meanwhile survives.
+    refuses a dirty or untracked tree (not one with ignored files, which
+    :func:`_clean_at` checks), and the ref delete is a compare-and-delete
+    against ``base_commit``, so a commit made meanwhile survives.
     ``head_commit`` is the checkout's expected HEAD when a reviewer moved it
     onto a pushed commit (default: ``base_commit``).
     """
@@ -322,13 +323,21 @@ def _reclaim(main_dir: str, project_id: str, path: Optional[str], branch: str, b
 
 
 def _clean_at(path: str, expected_head: str) -> bool:
-    """The checkout is at ``expected_head`` with no changes or untracked files."""
+    """The checkout is at ``expected_head`` with no changes or untracked files,
+    and any ignored files are disposable (dependencies, caches, build output)."""
+    from app.core import worktree_reclaim
     from app.core.git_service import git_service
 
     head = git_service._run_git(path, ["rev-parse", "HEAD"], timeout=5)
     status = git_service._run_git(path, ["status", "--porcelain"], timeout=10)
-    return not (head.returncode or head.stdout.strip() != expected_head
-                or status.returncode or status.stdout.strip())
+    if (head.returncode or head.stdout.strip() != expected_head
+            or status.returncode or status.stdout.strip()):
+        return False
+    # Neither git status nor an unforced worktree remove sees ignored files (#2397).
+    ignored = worktree_reclaim._ignored_reason(path)
+    if ignored:
+        logger.info("worker_checkout: kept %s: %s", path, ignored)
+    return ignored is None
 
 
 async def reclaim_finished_worker_checkout(worker_session_id: str, checkout: Optional[WorkerCheckout] = None) -> bool:
@@ -383,8 +392,8 @@ def reclaim_untouched_worker_checkout(
 
     Uses ``checkout`` when the caller provisioned it, else the worker's own
     session binding. Only a ``chore/task-<worker id>`` branch is eligible; anything
-    with commits past its recorded base or uncommitted changes is retained for
-    review. Returns True when it was removed.
+    with commits past its recorded base, uncommitted changes or ignored files
+    that are not disposable is retained for review. Returns True when it was removed.
     """
     plan = _untouched_reclaim_plan(worker_session_id, checkout)
     return plan is not None and _reclaim(*plan)
@@ -463,10 +472,10 @@ def _stranded_review_head(main_dir: str, path: str, branch: str, base_commit: st
 
     The own branch must still point at ``base_commit`` (the caller proved its
     reflog has only its creation), the checkout must not be on that branch,
-    the tree must be clean with only disposable ignored files, HEAD must be
-    reachable from a remote-tracking ref, and so must every other commit the
-    checkout's HEAD visited (a commit made detached before checking out the
-    PR commit survives only in that reflog).
+    the tree must be clean, HEAD must be reachable from a remote-tracking ref,
+    and so must every other commit the checkout's HEAD visited (a commit made
+    detached before checking out the PR commit survives only in that reflog).
+    Ignored files are left to :func:`_clean_at`, like every other checkout's.
     """
     from app.core import worktree_reclaim
     from app.core.git_service import git_service
@@ -478,8 +487,6 @@ def _stranded_review_head(main_dir: str, path: str, branch: str, base_commit: st
         return False
     status = git_service._run_git(path, ["status", "--porcelain", "--untracked-files=all"], timeout=10)
     if status.returncode or status.stdout.strip():
-        return False
-    if worktree_reclaim._ignored_reason(path) is not None:
         return False
     if not worktree_reclaim._on_remote(main_dir, head_commit):
         return False
