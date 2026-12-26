@@ -528,6 +528,36 @@ the final after run also passed the merged benchmark's built-in accounting.
 An initial before-run listener collision was a setup failure, not a sample,
 and its lease also shut down. Timing is observational, not a CI threshold.
 
+### Catch-up batching and dropped connections (December 2026)
+
+Same lab, original code against the change, run alternately three times each on
+one host. The convergence check polled every 50 ms for this comparison; the
+checked-in benchmark polls catch-up every 500 ms, too coarse for 1,000 events.
+
+| Catch-up after a 10 s pause | before p50 / p75 / max ms | after p50 / p75 / max ms | n |
+| --- | ---: | ---: | ---: |
+| 1,000 events | 991 / 1013 / 1110 | 596 / 621 / 805 | 9 |
+| 10,000 events | 9438 / 10004 / 15175 | 4290 / 4584 / 5151 | 9 |
+| Six chats streamed meanwhile (`--streamed-catchup 6`) | 631 / 847 / 18422 | 324 / 427 / 451 | 9 |
+
+- **One delivery.** Both the peer's pull and our push carried the same backlog.
+  Our push now skips what the peer just pulled and stands down while it drains
+  (`PEER_PULL_SECONDS`).
+- **Fewer, shorter commits.** Signatures and envelopes are checked before the
+  state lock, on up to four threads, and neighbouring runs share a transaction.
+  On 2,048 bulk events the lock was held 17.5-22 ms per transaction before and
+  24-28 ms after (p50 of three runs), but 9 times instead of 33: about 0.2 s in
+  all instead of 0.6 s.
+- **No false outage.** A resuming peer closes the idle connection a request is
+  waiting on. That counted as an outage, and nothing woke the loop when the
+  backoff ended, so the retry waited for an idle pass: 2 of 27 samples before
+  took 10.7 s and 18.4 s, none after. Such a request is now sent once more, and
+  the loop wakes when a backoff ends.
+
+Single edits did not change: they wait for publication, not for apply. The
+pause is a stopped process on one host. A sleeping PC, a real network and
+Windows were not measured, nor was the launch scan overlap in `startup_sync.py`.
+
 ### Ranked follow-up candidates (baseline estimates; project item now implemented)
 
 Gains below are **estimates**, not demonstrated optimizations. Preserve full

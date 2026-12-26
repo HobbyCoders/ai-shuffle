@@ -1,6 +1,7 @@
 # ruff: noqa: F811
 """Launch sync uses the real producer, signed peer API and database apply path."""
 import asyncio
+import threading
 
 import httpx
 import pytest
@@ -234,3 +235,81 @@ def test_startup_barrier_requires_owner_access(monkeypatch):
     app.include_router(network.router)
     with TestClient(app) as client:
         assert client.post("/api/v1/network/startup-sync").status_code == 403
+
+
+async def test_launch_asks_peers_during_the_local_scan_but_applies_nothing_before_it_ends(workers, monkeypatch):
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    set_owner_pref(a, "theme", "remote")
+    served = connect(monkeypatch, a, b)
+    order, answered = [], threading.Event()
+    scan_all, apply_batch, handler = engine.scan_all, engine.apply_batch, served.handler
+
+    def scan(*args, **kwargs):
+        # The peer's own strict scan runs through here too, inside its answer.
+        local = kwargs.get("strict") and engine.context().device_id == b.device_id
+        if local:
+            assert answered.wait(10), "the peer was not asked while the local scan ran"
+        result = scan_all(*args, **kwargs)
+        if local:
+            order.append("scanned")
+        return result
+
+    def apply(*args, **kwargs):
+        order.append("applied")
+        return apply_batch(*args, **kwargs)
+
+    def answer(request):
+        response = handler(request)
+        if str(request.url).endswith("/peer/exchange"):
+            answered.set()
+        return response
+
+    monkeypatch.setattr(engine, "scan_all", scan)
+    monkeypatch.setattr(engine, "apply_batch", apply)
+    monkeypatch.setattr(served, "handler", answer)
+    with b.active():
+        assert (await startup_sync.synchronize())["status"] == "synced"
+        assert owner_pref(b, "theme") == "remote"
+    assert order[0] == "scanned" and "applied" in order
+
+
+async def test_a_failed_local_scan_never_reports_a_synced_launch(workers, monkeypatch):
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    connect(monkeypatch, a, b)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(startup_sync, "_scan_local", lambda: _raise(broken))
+    with b.active():
+        assert (await startup_sync.synchronize())["status"] == "partial"
+
+
+async def _raise(action):
+    action()
+
+
+async def test_a_slow_local_scan_does_not_use_up_the_peers_time_limit(workers, monkeypatch):
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    set_owner_pref(a, "theme", "remote")
+    connect(monkeypatch, a, b)
+    scan_local = startup_sync._scan_local
+
+    async def slow():
+        await asyncio.sleep(3)
+        await scan_local()
+
+    monkeypatch.setattr(startup_sync, "_scan_local", slow)
+    monkeypatch.setattr(startup_sync, "PEER_TIMEOUT", 2)
+    with b.active():
+        assert (await startup_sync.synchronize())["status"] == "synced"
+        assert owner_pref(b, "theme") == "remote"

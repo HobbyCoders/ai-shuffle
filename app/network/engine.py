@@ -35,11 +35,12 @@ import secrets
 import threading
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import groupby
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 from uuid import uuid4
 
 from app.core import encryption, gemini_provider, native_providers
@@ -2463,6 +2464,12 @@ def _ensure_safe_write_key(ctx: NetworkContext) -> NetworkContext:
 # Lamport clock on the network_state row, and a local write (``record``)
 # needs that row lock too.
 APPLY_CHUNK = 64
+# Transcript events that append in bulk are checked and opened before the
+# transaction (``_prepare_events``), so four times as many hold the state lock
+# only about 1.4 times as long (25 ms, not 18) and a backlog about a third as
+# long in all. Every chunk ends in one durable commit, which a long catch-up
+# otherwise mostly waits for.
+EVENT_APPLY_CHUNK = 4 * APPLY_CHUNK
 
 # Set while a chunk applies: the highest clock seen, observed once at the end
 # of the chunk instead of one network_state update per envelope.
@@ -3140,14 +3147,14 @@ def _merge_result(into: ApplyResult, part: ApplyResult) -> None:
     into._pending_drains.update(part._pending_drains)
 
 
-def _append_pending(cursor, chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext) -> Optional[ApplyResult]:
+def _append_run(cursor, chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, **kwargs) -> Optional[ApplyResult]:
     """Use the existing validated append path, or retry under per-op savepoints."""
     part = ApplyResult()
     _savepoint(cursor, "SAVEPOINT pending_append")
     try:
-        appended = _apply_event_append(cursor, chunk, ctx, part, _from_pending=True)
+        appended = _apply_event_append(cursor, chunk, ctx, part, **kwargs)
     except Exception as exc:  # noqa: BLE001 - a failed batch must not poison good predecessors
-        logger.debug("Buffered bulk append failed; falling back to per-op apply", exc_info=True)
+        logger.debug("Bulk append failed; falling back to per-op apply", exc_info=True)
         if not type(cursor).__module__.startswith("psycopg2"):
             # The shim has no savepoints: roll back the whole attempt first.
             raise _ChunkAbandoned() from exc
@@ -3156,6 +3163,10 @@ def _append_pending(cursor, chunk: Sequence[Mapping[str, Any]], ctx: NetworkCont
         return None
     _savepoint(cursor, "RELEASE SAVEPOINT pending_append")
     return part if appended else None
+
+
+def _append_pending(cursor, chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext) -> Optional[ApplyResult]:
+    return _append_run(cursor, chunk, ctx, _from_pending=True)
 
 
 PENDING_RETRY_BASE = 30.0
@@ -3288,6 +3299,14 @@ class _ChunkAbandoned(Exception):
     """Roll back a batch attempt before retrying through the general per-op path."""
 
 
+class _ChunkTooCoarse(Exception):
+    """Events that cannot append in bulk: apply this chunk in ``APPLY_CHUNK`` pieces.
+
+    The per-op path holds the state lock much longer for each envelope, so a
+    chunk sized for bulk appends must not go through it in one transaction.
+    """
+
+
 def _apply_one(data: Mapping[str, Any], ctx: NetworkContext, result: ApplyResult) -> None:
     """One envelope in its own transaction (the fallback for a chunk that failed)."""
     try:
@@ -3416,9 +3435,71 @@ def _buffer_pending_chunk(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Netwo
     return True
 
 
+def _is_event_upsert(data: Any) -> bool:
+    return (isinstance(data, Mapping) and data.get("collection") == "session_events"
+            and data.get("op") == OP_UPSERT)
+
+
+class _PreparedEvent(NamedTuple):
+    """An event envelope checked and opened before the state lock was taken."""
+
+    env: Envelope
+    signer: bytes  # the key its signature verified under
+    row: Any
+    digest: str
+
+
+# Ed25519 verification runs outside the interpreter lock, so a few threads
+# really check a batch side by side. Threads start on first use.
+_VERIFY_THREADS = min(4, os.cpu_count() or 1)
+_VERIFY_SLICE = 32
+_verify_pool = ThreadPoolExecutor(max_workers=_VERIFY_THREADS, thread_name_prefix="sync-verify")
+
+
+def _signatures_valid(envs: Sequence[Envelope], signer: bytes) -> bool:
+    def valid(part: Sequence[Envelope]) -> bool:
+        return all(env.verify_signature(signer) for env in part)
+
+    if len(envs) <= _VERIFY_SLICE or _VERIFY_THREADS == 1:
+        return valid(envs)
+    return all(_verify_pool.map(valid, [envs[start:start + _VERIFY_SLICE]
+                                        for start in range(0, len(envs), _VERIFY_SLICE)]))
+
+
+def _prepare_events(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext) -> Optional[List[_PreparedEvent]]:
+    """Do the work of ``_apply_event_append`` that needs no database, unlocked.
+
+    Only what cannot change is settled here: the signature under one key, the
+    opened row and its hash. Whether that key, stream and sequence are still
+    acceptable is decided under the lock. None (anything unusual) leaves the
+    whole chunk to the ordinary checks there.
+    """
+    from app.network.keyring import open_envelope
+    coll = policy.collection("session_events")
+    try:
+        envs = [Envelope.from_dict(data) for data in chunk]
+        member = ctx.member(envs[0].origin_device_id)
+        if member is None or any(env.origin_device_id != envs[0].origin_device_id
+                                 or env.key_version not in ctx.keyring for env in envs):
+            return None
+        signer = member.signing_public
+        if not _signatures_valid(envs, signer):
+            return None
+        prepared = []
+        for env in envs:
+            row, _key = open_envelope(ctx, env)
+            if not isinstance(row, dict) or set(row) != set(coll.fields):
+                return None
+            prepared.append(_PreparedEvent(env, signer, row, content_hash(coll, row)))
+        return prepared
+    except (ValueError, TypeError, KeyError, crypto.CryptoError):
+        return None
+
+
 def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext,
                         result: ApplyResult, *, _from_pending: bool = False,
-                        _stream: Optional[_WireStream] = None) -> bool:
+                        _stream: Optional[_WireStream] = None,
+                        _prepared: Optional[Sequence[_PreparedEvent]] = None) -> bool:
     """Batch only fresh, contiguous events from a known remote session owner.
 
     Rewrites, holes, revocations, conflicts and malformed input use the normal
@@ -3433,7 +3514,7 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
     from app.network import catalog
     coll = policy.collection("session_events")
     try:
-        envs = [Envelope.from_dict(data) for data in chunk]
+        envs = [item.env for item in _prepared] if _prepared else [Envelope.from_dict(data) for data in chunk]
         first = envs[0]
         origin, incarnation = first.origin_device_id, first.origin_incarnation
         member = ctx.member(origin)
@@ -3449,18 +3530,25 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
             highest, watermark, pending = _stream.highest, _stream.watermark, _stream.pending
         if incarnation < highest or (not _from_pending and pending):
             return False
-        rows = []
+        rows, digests = [], []
         for index, env in enumerate(envs):
             if (env.network_id != ctx.network_id or env.origin_device_id != origin
                     or env.origin_incarnation != incarnation or env.origin_seq != watermark + index + 1
-                    or env.key_version not in ctx.keyring or not env.verify_signature(member.signing_public)):
+                    or env.key_version not in ctx.keyring):
                 return False
-            row, _key = open_envelope(ctx, env)
+            if _prepared and _prepared[index].signer == member.signing_public:
+                row, digest = _prepared[index].row, _prepared[index].digest
+            else:
+                if not env.verify_signature(member.signing_public):
+                    return False
+                row, _key = open_envelope(ctx, env)
+                digest = None
             if (not isinstance(row, dict) or set(row) != set(coll.fields)
                     or type(row.get("seq")) is not int or row["seq"] < 1
                     or coll.record_id(row) != env.record_id or not _incoming_row_is_shared(coll, env.record_id, row)):
                 return False
             rows.append(row)
+            digests.append(digest or content_hash(coll, row))
     except (ValueError, TypeError, KeyError, crypto.CryptoError):
         return False
     ids = [env.record_id for env in envs]
@@ -3479,9 +3567,12 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
     # run merged after that judgement.
     deleted = _lock_mirror_event_counters(cursor, ids, existed=owners)
     # A journal row without a sync record is a local/legacy write, not a fresh append.
-    clauses = " OR ".join(["(session_id = %s AND seq = %s)"] * len(rows))
+    # One seq list per chat, not one OR branch (an index probe each) per row.
+    seqs = {sid: [row["seq"] for row in rows if row["session_id"] == sid] for sid in sessions}
+    clauses = " OR ".join("(session_id = %s AND seq IN (" + ", ".join(["%s"] * len(held)) + "))"
+                          for held in seqs.values())
     cursor.execute(f"SELECT 1 FROM session_events WHERE {clauses} LIMIT 1",
-                   tuple(value for row in rows for value in (row["session_id"], row["seq"])))
+                   tuple(value for sid, held in seqs.items() for value in (sid, *held)))
     if cursor.fetchone() is not None:
         return False
     from app.db.session_events import delta_rows_need_fitting
@@ -3492,11 +3583,10 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
         # Chats deleted while we waited: consume their ops, store nothing.
         kept = [index for index, row in enumerate(rows) if row["session_id"] not in deleted]
         result.duplicate += len(envs) - len(kept)
-        envs, rows = [envs[index] for index in kept], [rows[index] for index in kept]
+        envs, rows, digests = ([values[index] for index in kept] for values in (envs, rows, digests))
         sessions = [sid for sid in sessions if sid not in deleted]
     if rows:
-        store.insert_event_batch(cursor, coll, rows, [env.to_dict() for env in envs],
-                                 [content_hash(coll, row) for row in rows])
+        store.insert_event_batch(cursor, coll, rows, [env.to_dict() for env in envs], digests)
     for sid in sessions:
         catalog.after_event_mirrored(cursor, max((row for row in rows if row["session_id"] == sid),
                                                 key=lambda row: int(row["seq"])))
@@ -3508,6 +3598,69 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
     return True
 
 
+def _event_runs(items: Sequence[Mapping[str, Any]]) -> List[Tuple[bool, List[Mapping[str, Any]]]]:
+    """``items`` in order, split where transcript events and other records meet."""
+    return [(events, list(run)) for events, run in groupby(items, key=_is_event_upsert)]
+
+
+def _apply_chunks(items: Sequence[Mapping[str, Any]]) -> Iterator[List[Mapping[str, Any]]]:
+    """Split a batch, in wire order, into what one transaction applies.
+
+    A chat that ran interleaves its events with chat and turn records. Runs
+    share a transaction, up to ``EVENT_APPLY_CHUNK`` events or ``APPLY_CHUNK``
+    other records (or a mix of the same weight).
+    """
+    weight = max(1, EVENT_APPLY_CHUNK // APPLY_CHUNK)
+    chunk: List[Mapping[str, Any]] = []
+    used = 0
+    for data in items:
+        cost = 1 if _is_event_upsert(data) else weight
+        if chunk and used + cost > EVENT_APPLY_CHUNK:
+            yield chunk
+            chunk, used = [], 0
+        chunk.append(data)
+        used += cost
+    if chunk:
+        yield chunk
+
+
+def _reserve_chunk(cursor, chunk: Sequence[Mapping[str, Any]]) -> None:
+    """Take the locks the per-op path needs, for every envelope of ``chunk`` at once."""
+    _lock_deleted_session_handoffs(cursor, chunk)
+    _lock_deleted_connectors(cursor, chunk)
+    _lock_mirror_event_counters(cursor, (data.get("record_id") for data in chunk
+                                        if isinstance(data, Mapping)
+                                        and data.get("collection") == "session_events"))
+
+
+def _apply_singly(cursor, chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, part: ApplyResult, *,
+                  savepoints: bool) -> None:
+    """Apply envelopes one by one inside the caller's transaction, each under its own savepoint."""
+    for data in chunk:
+        if savepoints:
+            _savepoint(cursor, "SAVEPOINT apply_envelope")
+        try:
+            outcome = apply_envelope(cursor, data, ctx=ctx, result=part)
+        except Exception as exc:  # noqa: BLE001 - classified below
+            if not savepoints:
+                raise _ChunkAbandoned() from exc
+            _savepoint(cursor, "ROLLBACK TO SAVEPOINT apply_envelope")
+            _savepoint(cursor, "RELEASE SAVEPOINT apply_envelope")
+            if isinstance(exc, TransientApplyError):
+                part.retry_operation(data, str(exc))
+            elif isinstance(exc, ApplyError):
+                part.rejected += 1
+                part.reasons.append(str(exc))
+            else:
+                logger.warning("Applying an operation failed: %s", exc, exc_info=True)
+                part.retry_operation(data, "apply failed")
+            continue
+        if savepoints:
+            # A "rejected" outcome may have moved the watermark: keep it.
+            _savepoint(cursor, "RELEASE SAVEPOINT apply_envelope")
+        _count_outcome(part, outcome)
+
+
 def _apply_chunk(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result: ApplyResult, *, _ignored=()) -> bool:
     """Bulk-apply fresh appends or buffer gaps; otherwise use per-op savepoints.
 
@@ -3515,8 +3668,15 @@ def _apply_chunk(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result
     goes on, as if each had its own transaction. Without savepoints (the
     SQLite test shim, see ``_savepoint``) any refusal abandons the chunk.
     Returns False when nothing was committed: the caller then applies the
-    chunk one envelope per transaction.
+    chunk one envelope per transaction. Raises ``_ChunkTooCoarse``, also with
+    nothing committed, when it must be applied in smaller pieces instead.
     """
+    prepared: Dict[int, _PreparedEvent] = {}
+    position = 0
+    for events, run in _event_runs(chunk):
+        ready = _prepare_events(run, ctx) if events and len(run) > 1 else None
+        prepared.update(enumerate(ready or (), position))
+        position += len(run)
     part = ApplyResult()
     box = [0]
     _deferred_clock.box = box
@@ -3535,7 +3695,6 @@ def _apply_chunk(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result
             savepoints = type(cursor).__module__.startswith("psycopg2")
             # Before the chunk's clock: see _sign_unscanned (#1605).
             clears = _BatchClears(_ignored)
-            original_chunk = chunk
             locked = _sign_unscanned(cursor, ctx, chunk, locked=False, clears=clears)
             observed = 0
             if not locked:
@@ -3548,57 +3707,50 @@ def _apply_chunk(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result
                     store.lock_state(cursor)
             bulk_pending = os.environ.get("AI_SHUFFLE_PERF_BULK_PENDING", "").strip().lower() not in (
                 "0", "false", "off", "no")
-            stream = _wire_stream(cursor, chunk, ctx) if bulk_pending else None
-            skipped = _duplicate_prefix(chunk, ctx, stream) if stream is not None else 0
-            if skipped:
-                part.duplicate += skipped
-                # Duplicates must still request the normal post-commit pending
-                # readiness check, even when this locked snapshot has no buffer.
-                part._pending_drains.add((stream.origin, stream.incarnation))
-                chunk = chunk[skipped:]
-                stream = _WireStream(stream.origin, stream.incarnation,
-                                     stream.first_seq + skipped, stream.highest,
-                                     stream.watermark, stream.pending)
-            appended = not chunk or (stream is not None and _buffer_pending_chunk(cursor, chunk, ctx, part, stream))
-            if not appended:
-                # Fast append reserves the whole chunk itself. Pure gap
-                # buffering needs no C; only the per-op fallback reserves here.
-                appended = _apply_event_append(cursor, chunk, ctx, part, _stream=stream)
-                if not appended:
-                    _lock_deleted_session_handoffs(cursor, chunk)
-                    _lock_deleted_connectors(cursor, chunk)
-                    _lock_mirror_event_counters(cursor, (data.get("record_id") for data in chunk
-                                                        if isinstance(data, Mapping)
-                                                        and data.get("collection") == "session_events"))
-            for data in (() if appended else chunk):
-                if savepoints:
-                    _savepoint(cursor, "SAVEPOINT apply_envelope")
-                try:
-                    outcome = apply_envelope(cursor, data, ctx=ctx, result=part)
-                except Exception as exc:  # noqa: BLE001 - classified below
-                    if not savepoints:
-                        raise _ChunkAbandoned() from exc
-                    _savepoint(cursor, "ROLLBACK TO SAVEPOINT apply_envelope")
-                    _savepoint(cursor, "RELEASE SAVEPOINT apply_envelope")
-                    if isinstance(exc, TransientApplyError):
-                        part.retry_operation(data, str(exc))
-                    elif isinstance(exc, ApplyError):
-                        part.rejected += 1
-                        part.reasons.append(str(exc))
-                    else:
-                        logger.warning("Applying an operation failed: %s", exc, exc_info=True)
-                        part.retry_operation(data, "apply failed")
+            runs = _event_runs(chunk)
+            reserved = len(runs) > 1
+            if reserved:
+                # Several runs: reserve for the whole transaction before any
+                # of them writes, as the buffered drain does.
+                _reserve_chunk(cursor, chunk)
+            position = 0
+            for events, run in runs:
+                ready = [prepared.get(index) for index in range(position, position + len(run))]
+                position += len(run)
+                stream = _wire_stream(cursor, run, ctx) if bulk_pending else None
+                skipped = _duplicate_prefix(run, ctx, stream) if stream is not None else 0
+                if skipped:
+                    part.duplicate += skipped
+                    # Duplicates must still request the normal post-commit pending
+                    # readiness check, even when this locked snapshot has no buffer.
+                    part._pending_drains.add((stream.origin, stream.incarnation))
+                    run, ready = run[skipped:], ready[skipped:]
+                    stream = _WireStream(stream.origin, stream.incarnation,
+                                         stream.first_seq + skipped, stream.highest,
+                                         stream.watermark, stream.pending)
+                if not run or (stream is not None and _buffer_pending_chunk(cursor, run, ctx, part, stream)):
                     continue
-                if savepoints:
-                    # A "rejected" outcome may have moved the watermark: keep it.
-                    _savepoint(cursor, "RELEASE SAVEPOINT apply_envelope")
-                _count_outcome(part, outcome)
+                if events and len(run) > 1:
+                    # Fast append reserves its run itself. Pure gap buffering
+                    # needs no C; only the per-op fallback reserves here.
+                    appended = _append_run(cursor, run, ctx, _stream=stream,
+                                           _prepared=ready if all(ready) else None)
+                    if appended is not None:
+                        _merge_result(part, appended)
+                        continue
+                    if len(run) > APPLY_CHUNK:
+                        raise _ChunkTooCoarse()
+                if not reserved:
+                    _reserve_chunk(cursor, run)
+                _apply_singly(cursor, run, ctx, part, savepoints=savepoints)
             _deferred_clock.box = None
             clears.verify(part)
             if max(seen, box[0]) > observed:
                 store.observe_clock(cursor, max(seen, box[0]))
     except _UnappliedProjection as missing:
-        return _apply_chunk(original_chunk, ctx, result, _ignored=missing.args[0])
+        return _apply_chunk(chunk, ctx, result, _ignored=missing.args[0])
+    except _ChunkTooCoarse:
+        raise
     except _ChunkAbandoned:
         return False
     except Exception:  # noqa: BLE001 - e.g. the commit failed; nothing of the chunk landed
@@ -3678,11 +3830,18 @@ def resume_pending() -> ApplyResult:
     return result
 
 
+def _apply_chunk_or_each(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result: ApplyResult) -> None:
+    if len(chunk) > 1 and _apply_chunk(chunk, ctx, result):
+        return
+    for data in chunk:
+        _apply_one(data, ctx, result)
+
+
 def _apply_batch(envelopes: Iterable[Mapping[str, Any]], *,
                  ctx: NetworkContext | None = None,
                  _pending_streams: Sequence[Tuple[str, int]] = (),
                  _pending_chunk_limit: int = INBOUND_PENDING_CHUNKS) -> ApplyResult:
-    """Apply a batch in chunks of ``APPLY_CHUNK`` envelopes per transaction.
+    """Apply a batch, a chunk (``_apply_chunks``) per transaction.
 
     One bad op cannot poison the rest: each envelope applies under its own
     savepoint, and a chunk that cannot commit is applied again one
@@ -3697,17 +3856,14 @@ def _apply_batch(envelopes: Iterable[Mapping[str, Any]], *,
     }
     _own_ahead_batch.found = _own_ahead_proof(items, ctx)
     try:
-        # Keep wire order, but do not let a session header force the event
-        # tail behind it onto the per-envelope path.
-        for _events, group in groupby(items, key=lambda data: isinstance(data, Mapping)
-                                     and data.get("collection") == "session_events" and data.get("op") == OP_UPSERT):
-            run = list(group)
-            for start in range(0, len(run), APPLY_CHUNK):
-                chunk = run[start:start + APPLY_CHUNK]
-                if len(chunk) > 1 and _apply_chunk(chunk, ctx, result):
-                    continue
-                for data in chunk:
-                    _apply_one(data, ctx, result)
+        # Keep wire order. Within a chunk a session header does not force the
+        # event tail behind it onto the per-envelope path (``_event_runs``).
+        for chunk in _apply_chunks(items):
+            try:
+                _apply_chunk_or_each(chunk, ctx, result)
+            except _ChunkTooCoarse:
+                for start in range(0, len(chunk), APPLY_CHUNK):
+                    _apply_chunk_or_each(chunk[start:start + APPLY_CHUNK], ctx, result)
         chunks = 0
         # Budget only request-side continuation, not the incoming wire batch.
         # Finish any started transaction; never cancel it while holding the lock.

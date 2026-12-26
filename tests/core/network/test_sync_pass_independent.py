@@ -504,3 +504,152 @@ async def test_a_push_cut_short_continues_past_what_it_sent_not_from_the_peers_w
             # view again, as every pass did before the budget existed.
             await link.sync_once(client, engine.context())
             assert frozen.pushed[3] == frozen.pushed[0]
+
+
+def _pull(server, receiver, *, limit):
+    """``receiver`` pulls one batch from ``server`` as its own exchange does; nothing is applied yet."""
+    with receiver.active():
+        marks = store.local_watermarks()
+    with server.active():
+        ops, _, _ = store.exchange_batch(marks, limit=limit, exclude_origin=receiver.device_id)
+        transport.note_served(receiver.device_id, ops, limit=limit)
+    return ops
+
+
+async def test_a_push_stands_down_while_the_peer_pulls_the_same_backlog(workers, monkeypatch):
+    a, b = _network(workers, "a", "b")
+    net = Network(monkeypatch, b=b)
+    pushes = lambda: net.requests("b").count(("POST", "/api/v1/network/peer/ops"))  # noqa: E731
+    for i in range(7):
+        set_owner_pref(a, f"k{i}", i)
+    monkeypatch.setattr(transport, "BATCH_LIMIT", 3)
+    async with httpx.AsyncClient() as client:
+        with a.active():
+            store.touch_member(b.device_id, endpoints=[net.url("b")])
+            link = transport.PeerLink(b.device_id, [net.url("b")])
+        first = _pull(a, b, limit=3)
+        assert len(first) == 3
+        with a.active():
+            result = await link.sync_once(client, engine.context())
+        # Nothing is sent twice, and another pass is owed in case the pull breaks off.
+        assert result["sent"] == 0 and result["unsettled"] is True and pushes() == 0
+        # The peer never came back for the rest: the push takes over.
+        monkeypatch.setattr(transport, "PEER_PULL_SECONDS", 0.0)
+        with a.active():
+            assert (await link.sync_once(client, engine.context()))["sent"] == 7
+    for i in range(7):
+        assert owner_pref(b, f"k{i}") == i
+
+
+async def test_a_push_skips_only_what_the_peers_last_pull_already_took(workers, monkeypatch):
+    a, b = _network(workers, "a", "b")
+    net = Network(monkeypatch, b=b)
+    set_owner_pref(a, "pulled", 1)
+    pulled = _pull(a, b, limit=transport.BATCH_LIMIT)
+    assert pulled
+    set_owner_pref(a, "later", 2)  # written after the pull: still this worker's to deliver
+    with b.active():
+        engine.apply_batch(pulled[:0])  # the pulled batch is on its way, not applied
+    sent = []
+    handler = net.served["b"].handler
+
+    def record(request):
+        if str(request.url).endswith("/peer/ops"):
+            sent.extend(op["origin_seq"] for op in json.loads(request.content)["ops"])
+        return handler(request)
+
+    monkeypatch.setattr(net.served["b"], "handler", record)
+    async with httpx.AsyncClient() as client:
+        with a.active():
+            store.touch_member(b.device_id, endpoints=[net.url("b")])
+            link = transport.PeerLink(b.device_id, [net.url("b")])
+            result = await link.sync_once(client, engine.context())
+    assert sent and min(sent) > max(op["origin_seq"] for op in pulled)
+    assert result["unsettled"] is True
+    with b.active():
+        engine.apply_batch(pulled)
+    assert owner_pref(b, "pulled") == 1 and owner_pref(b, "later") == 2
+
+
+async def test_a_launch_pass_delivers_even_while_the_peer_pulls(workers, monkeypatch):
+    a, b = _network(workers, "a", "b")
+    net = Network(monkeypatch, b=b)
+    for i in range(4):
+        set_owner_pref(a, f"k{i}", i)
+    monkeypatch.setattr(transport, "BATCH_LIMIT", 3)
+    _pull(a, b, limit=3)
+    async with httpx.AsyncClient() as client:
+        with a.active():
+            store.touch_member(b.device_id, endpoints=[net.url("b")])
+            link = transport.PeerLink(b.device_id, [net.url("b")])
+            assert (await link.sync_once(client, engine.context(), catch_up=True))["sent"] == 4
+
+
+def test_a_head_probe_is_not_mistaken_for_a_pull():
+    op = {"origin_device_id": "dev_a", "origin_incarnation": 1, "origin_seq": 9}
+    transport.note_served("dev_b", [op], limit=1)  # ``fetch_heads`` ignores the op it gets
+    assert transport._recently_served("dev_b") is None
+    transport.note_served("dev_b", [op], limit=transport.BATCH_LIMIT)
+    assert transport._recently_served("dev_b").frontier == {"dev_a": {"1": 9}}
+    transport.note_served("dev_b", [], limit=transport.BATCH_LIMIT)  # it holds everything
+    assert transport._recently_served("dev_b") is None
+
+
+def _drop(net, name, error, *, times):
+    """The peer handles nothing: its next ``times`` exchanges end with ``error``."""
+    handler, dropped = net.served[name].handler, []
+
+    def handle(request):
+        if str(request.url).endswith("/peer/exchange") and len(dropped) < times:
+            dropped.append(error)
+            raise error("", request=request)
+        return handler(request)
+
+    net.served[name].handler = handle
+    return dropped
+
+
+@pytest.mark.parametrize("error, times, delivered", [
+    (httpx.ReadError, 1, True),  # what a peer waking from sleep does to the connection it held
+    (httpx.RemoteProtocolError, 1, True),
+    (httpx.ReadError, 2, False),  # dropped again: it is in trouble
+    (httpx.ReadTimeout, 1, False),  # no answer at all is an outage at once
+])
+async def test_a_dropped_connection_is_tried_once_more_and_an_outage_is_not(
+        workers, monkeypatch, error, times, delivered):
+    a, b = _network(workers, "a", "b")
+    net = Network(monkeypatch, b=b)
+    set_owner_pref(a, "theme", "dark")
+    dropped = _drop(net, "b", error, times=times)
+    async with httpx.AsyncClient() as client:
+        with a.active():
+            store.touch_member(b.device_id, endpoints=[net.url("b")])
+            await transport.sync_pass(client)
+            link = transport._links[b.device_id]
+    assert len(dropped) == times
+    assert (link.failures == 0) is delivered
+    assert (owner_pref(b, "theme") == "dark") is delivered
+
+
+async def test_a_failed_peer_is_retried_when_its_backoff_ends_not_at_the_next_idle_pass(trio, monkeypatch):
+    a, b, c = trio
+    calls = []
+
+    async def sync_once(self, client, ctx, catch_up=False):
+        calls.append(self.device_id)
+        if self.device_id == b.device_id and calls.count(b.device_id) == 1:
+            await asyncio.sleep(0.2)  # it fails late: the loop is waiting by then
+            raise httpx.ReadTimeout("")
+        return dict(QUIET)
+
+    monkeypatch.setattr(transport.PeerLink, "sync_once", sync_once)
+    monkeypatch.setattr(transport, "SYNC_PASS_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(transport, "peer_backoff_seconds", lambda failures: 0.3)
+    monkeypatch.setattr(transport, "_loop", asyncio.get_running_loop())
+    with a.active():
+        loop = asyncio.create_task(transport.sync_loop())
+        try:
+            # The idle wait is 10 s; the retry must not take that long.
+            await _until(lambda: calls.count(b.device_id) >= 2, timeout=3.0)
+        finally:
+            await _stop(loop)

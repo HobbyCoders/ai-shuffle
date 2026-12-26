@@ -46,3 +46,12 @@ def test_child_cannot_attach_to_unowned_app(monkeypatch):
     monkeypatch.delenv("SYNC_BENCH_TOKEN", raising=False)
     with pytest.raises(RuntimeError, match="private devloop"):
         child()
+
+
+def test_stage_totals_count_only_this_window():
+    from scripts.perf.sync_bench import stage_totals
+    event = {"kind": "stage", "stage": "apply", "seconds": 0.5, "ops": 100}
+    events = [{**event, "t": 1.0}, {**event, "t": 2.0}, {**event, "t": 3.0},
+              {"kind": "exchange", "t": 2.5, "seconds": 9}, {**event, "t": 4.0}]
+    totals = stage_totals({"now": 2.0}, {"now": 4.0, "events": events})
+    assert totals == {"apply": {"ms": 1000.0, "calls": 2, "ops": 200}}

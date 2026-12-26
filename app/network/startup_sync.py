@@ -128,17 +128,31 @@ async def _sync() -> dict:
         linked = await run_sync(hub._binding)
         return {"status": "partial" if linked else "not_enrolled",
                 "reason": "Waiting for network enrollment." if linked else None}
-    scan_started = time.monotonic()
-    links_started = None
+    # Each peer scans its own records too before it answers (``flush``). Ask
+    # while the scan here runs, but apply nothing until it is done: an older
+    # local edit it still has to sign must not get a clock past a newer remote
+    # one (``PeerLink.sync_once``, ``before_apply``).
+    scan = asyncio.create_task(_scan_local(), name="desktop-startup-scan")
+    try:
+        await transport._refresh_links(ctx)
+        result = await _catch_up_peers(ctx, scan, account_incomplete)
+        await scan
+        return result
+    finally:
+        if not scan.done():
+            scan.cancel()
+        await asyncio.gather(scan, return_exceptions=True)
+
+
+async def _scan_local() -> None:
+    started = time.monotonic()
     try:
         await run_sync(engine.scan_all, strict=True)
-        links_started = time.monotonic()
-        await transport._refresh_links(ctx)
     finally:
-        ended = time.monotonic()
-        logger.info("Startup sync: local phase took %.1fs (database scan %.1fs, link refresh %s)",
-                    ended - scan_started, (links_started or ended) - scan_started,
-                    "not reached" if links_started is None else f"{ended - links_started:.1f}s")
+        logger.info("Startup sync: local scan took %.1fs", time.monotonic() - started)
+
+
+async def _catch_up_peers(ctx: engine.NetworkContext, scan: asyncio.Task, account_incomplete: bool) -> dict:
     links = list(transport._links.values())
     if not links:
         return {"status": "partial" if account_incomplete else "synced", "peers": 0}
@@ -154,8 +168,15 @@ async def _sync() -> dict:
                     # backing off: do not hold the launch for it again.
                     outcome = "skipped (backing off)"
                     return UNREACHED
-                async with asyncio.timeout(PEER_TIMEOUT):
-                    await link.sync_once(client, ctx, catch_up=True)
+                async with asyncio.timeout(PEER_TIMEOUT) as limit:
+                    async def scanned() -> None:
+                        # The limit is the peer's, not this worker's own scan:
+                        # stop it for the wait, then start it afresh.
+                        limit.reschedule(None)
+                        await asyncio.shield(scan)
+                        limit.reschedule(asyncio.get_running_loop().time() + PEER_TIMEOUT)
+
+                    await link.sync_once(client, ctx, catch_up=True, before_apply=scanned)
                     transport.note_contact(link.device_id)
                     await run_sync(store.upsert_peer, link.device_id, base_url=link.active_url, contacted=True, error=None)
                 outcome = "synced"
