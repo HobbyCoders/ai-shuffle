@@ -985,7 +985,7 @@
 		{/if}
 		{#if isSwarm && confirmingSwarm === row.key && row.state === 'running'}
 			<div class="confirm in-row" role="alertdialog" aria-label="Stop swarm {row.name}">
-				<span>Stop this swarm and its {plural(row.members.filter((m) => m.status === 'running' || m.status === 'queued' || m.status === 'blocked').length, 'unfinished task')}?</span>
+				<span>Stop this swarm and its {plural(row.members.filter((m) => m.status === 'running' || m.status === 'queued').length, 'unfinished task')}?</span>
 				<button type="button" class="btn ghost" onclick={() => (confirmingSwarm = null)}>Keep</button>
 				<button type="button" class="btn danger" onclick={() => confirmSwarmStop(row)}>Stop swarm</button>
 			</div>

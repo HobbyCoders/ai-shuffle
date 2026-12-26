@@ -502,6 +502,10 @@ describe('RunningTasksList swarms', () => {
 	});
 
 	it('stops the whole swarm after a confirm', async () => {
+		// A blocked member has ended: its dependency failed.
+		setSwarms([{ ...swarm, tasks: [...swarm.tasks,
+			{ id: 'late', title: 'Publish', agent: 'Writer', depends_on: ['gone'], status: 'blocked', finished_at: new Date().toISOString() }
+		] } as SwarmSnapshot]);
 		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
 		await fireEvent.click(screen.getByRole('button', { name: 'Stop swarm: Release review' }));
 		const confirm = screen.getByRole('alertdialog', { name: 'Stop swarm Release review' });
