@@ -463,7 +463,7 @@ Delete a branch. Add `?force=true` to delete a branch that is not fully merged. 
 | `POST` | `/git/push` | Body: `{"remote": "origin", "branch": null, "set_upstream": false, "force": false}` | `branch` defaults to the current branch and must be a plain branch name: a refspec (`:main`, `+main`, `a:b`) or a name starting with `-` returns `400`. `remote` is letters, digits, `.`, `_` and `-`, and must not start with `-` |
 | `POST` | `/git/stage` | Body: `{"files": ["src/app.py"]}` | |
 | `POST` | `/git/unstage` | Body: `{"files": ["src/app.py"]}` | Keeps the changes in the working tree |
-| `POST` | `/git/discard` | Body: `{"files": ["src/app.py"]}` | Reverts the files; untracked files are deleted. Optional `file_statuses` maps a file to `modified`, `staged` or `untracked`; otherwise it is read from git status |
+| `POST` | `/git/discard` | Body: `{"files": ["src/app.py"]}` | Reverts the files; untracked files are deleted, except files of another checkout inside this folder. Optional `file_statuses` maps a file to `modified`, `staged` or `untracked`; otherwise it is read from git status |
 | `GET` | `/git/diff-stats` | Query: `include_unstaged` (default `true`) | Returns `additions`, `deletions`, `files_changed` |
 | `GET` | `/git/changed-files` | Query: `scope=working` (default) or `scope=base` | Returns `files` (each with `file`, `status`, `category`, `additions`, `deletions`, `is_binary`), `total_additions`, `total_deletions` |
 | `POST` | `/git/file-diff` | Body: `{"file_path": "src/app.py", "staged": false, "scope": "working"}` | Returns `file`, `diff` (unified diff), `is_binary`, `truncated` |
@@ -579,7 +579,7 @@ curl -X POST http://localhost:8000/api/v1/projects/proj_abc123/git/ship \
 | `merge_method` | string | `squash` | `merge`, `squash` or `rebase` |
 | `base_branch` | string | repository default | Base of the pull request |
 | `draft` | boolean | `false` | Open the pull request as a draft |
-| `cleanup` | boolean | `false` | Remove the worktree, or delete the local branch, after the merge. Sessions still running in a worktree are stopped first; in the project folder, cleanup is skipped while another session is busy |
+| `cleanup` | boolean | `false` | Remove the worktree, or delete the local branch, after the merge. Sessions still running in a worktree are stopped first. A worktree with another checkout inside it is kept. In the project folder, cleanup is skipped while another session is busy |
 | `worktree_id` | string | | Act on this worktree instead of the project folder |
 | `session_id` | string | | Act on this session's checkout |
 

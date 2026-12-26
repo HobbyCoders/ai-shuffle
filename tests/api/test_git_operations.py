@@ -87,6 +87,7 @@ def mock_git_service():
     m.stage_files.return_value = True
     m.checkout.return_value = True
     m.delete_branch.return_value = True
+    m.nested_worktrees.return_value = []
     return m
 
 

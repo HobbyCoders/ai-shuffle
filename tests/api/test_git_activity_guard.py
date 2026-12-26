@@ -329,3 +329,188 @@ def test_worktree_cleanup_ignores_an_unrelated_detached_checkout(left, monkeypat
     assert git_operations._checkout_busy_session_ids(left.project, str(left.task)) is None
     left.task.rename(left.task.with_name('moved'))
     assert git_operations._checkout_busy_session_ids(left.project, str(left.mine)) is None
+
+
+def _nested(left, branch='child'):
+    """An app-created checkout inside ``mine``, holding the worker's unfinished file."""
+    from app.db import checkouts, database
+
+    folder = left.mine / '.fluid' / 'worktrees' / branch
+    _git(left.mine, 'worktree', 'add', str(folder), '-b', branch)
+    checkouts.upsert_checkout(left.project, 'here', str(folder), branch=branch)
+    database.set_session_branch('worker', branch, left.project)
+    (folder / 'unfinished').write_text('work')
+    return folder
+
+
+@pytest.fixture
+def monitor_only(monkeypatch):
+    """The worker's turn is over; only its Monitor shell still runs."""
+    from app.core import task_registry as module
+
+    registry = module.TaskRegistry()
+    registry.start_task('worker', 'server', 'shell', 'Serving')
+    registry.mark_monitor_shell_task('worker', 'server')
+    assert not registry.has_active_background_work('worker')
+    monkeypatch.setattr(module, 'task_registry', registry)
+    return registry
+
+
+def test_worktree_cleanup_counts_a_session_with_only_a_monitor(left, monitor_only):
+    assert git_operations._checkout_busy_session_ids(left.project, str(left.task)) == ['worker']
+    assert git_operations._checkout_busy_session_ids(left.project, str(left.mine)) == []
+    monitor_only.complete_task('worker', 'server', 'completed', notify=False)
+    assert git_operations._checkout_busy_session_ids(left.project, str(left.task)) == []
+
+
+@pytest.mark.parametrize('detached', [True, False])
+def test_worktree_cleanup_keeps_a_checkout_that_holds_a_busy_one(left, monitor_only, detached):
+    from app.db import checkouts, database
+
+    child = _nested(left)
+    if detached:
+        _git(child, 'checkout', '--detach')
+    assert git_operations._checkout_busy_session_ids(left.project, str(left.mine)) is None
+    # The other way round nothing of the session is removed: it works in the parent.
+    checkouts.archive_checkout_by_path(left.project, str(child))
+    database.set_session_branch('worker', 'mine', left.project)
+    if detached:
+        _git(left.mine, 'checkout', '--detach')
+    assert git_operations._checkout_busy_session_ids(left.project, str(child)) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('worktree_id', [None, 'legacy'])
+async def test_cleanup_never_removes_a_checkout_nested_in_the_merged_one(left, monkeypatch, worktree_id):
+    """Git deletes a nested checkout with its parent, unasked, busy or not."""
+    child = _nested(left)
+    _git(child, 'checkout', '--detach')
+    monkeypatch.setattr(git_operations, '_session_is_busy', lambda sid: False)
+    monkeypatch.setattr(git_operations, '_release_checkout_sessions', AsyncMock(return_value=True))
+    legacy = AsyncMock(return_value=True)
+    monkeypatch.setattr(git_operations.worktree_manager, 'cleanup_worktree', legacy)
+    op = git_operations.Operation(project_id=left.project, kind='finish', steps=[git_operations._step('cleanup', 'Clean up')])
+    await git_operations._do_cleanup(op, str(left.mine), worktree_id, 'mine', 'main', None)
+    assert (child / 'unfinished').read_text() == 'work'
+    assert op.steps[0]['status'] == git_operations.STEP_WARNING
+    assert 'another checkout is inside' in op.steps[0]['detail']
+    legacy.assert_not_awaited()
+    # Once the nested checkout is gone, the merged one goes too.
+    _git(left.base, 'worktree', 'remove', '--force', str(child))
+    await git_operations._do_cleanup(op, str(left.mine), None, 'mine', 'main', None)
+    assert op.steps[0]['status'] == git_operations.STEP_DONE
+    assert not left.mine.exists()
+
+
+def test_discard_never_deletes_another_checkout(left):
+    child = _nested(left)
+    (left.mine / 'junk').mkdir()
+    (left.mine / 'junk' / 'file').write_text('x')
+    inside = '.fluid/worktrees/child/unfinished'
+    files = ['.fluid', '.fluid/worktrees/child', inside, 'junk']
+    ok, failed = activity.git_service.discard_changes(str(left.mine), files, dict.fromkeys(files, 'untracked'))
+    assert not ok and failed == files[:3]
+    assert (child / 'unfinished').read_text() == 'work'
+    assert not (left.mine / 'junk').exists()
+
+
+@pytest.fixture
+def from_base(left, monkeypatch):
+    """Call a Git endpoint for the project's base checkout, guard included."""
+    from app.api import git
+    from starlette.requests import Request
+
+    monkeypatch.setattr(git, 'check_project_access', lambda *a: None)
+    monkeypatch.setattr(git, 'get_project_path', lambda _: str(left.base))
+    monkeypatch.setattr(git, 'get_working_dir_async', AsyncMock(return_value=str(left.base)))
+    request = Request({'type': 'http', 'method': 'POST', 'path': '/', 'headers': [], 'query_string': b''})
+    return lambda name, **values: getattr(git, name)(
+        request=request, project_id=left.project, token='t', **values)
+
+
+@pytest.mark.asyncio
+async def test_commit_on_new_branch_cannot_take_the_bound_branch(left, from_base):
+    from app.api.schemas.git import CommitRequest
+
+    # The agent detached after its merge and deleted its local branch.
+    _git(left.task, 'checkout', '--detach')
+    _git(left.base, 'branch', '-D', 'task')
+    (left.base / 'file').write_text('three')
+    with pytest.raises(HTTPException) as error:
+        await from_base('create_commit', body=CommitRequest(message='m', new_branch='task'))
+    assert error.value.status_code == 409
+    assert _git(left.base, 'branch', '--show-current') == 'main'
+    assert _git(left.base, 'branch', '--list', 'task') == ''
+    assert (await from_base('create_commit', body=CommitRequest(message='m', new_branch='free'))).success
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action', ['checkout_branch', 'delete_branch'])
+async def test_branch_shorthand_cannot_reach_the_bound_branch(left, from_base, action):
+    from app.api.schemas.git import CheckoutRequest
+
+    # Git reads @{-1} as "the branch before this one", here the bound branch.
+    _git(left.task, 'checkout', '--detach')
+    _git(left.base, 'switch', 'task')
+    _git(left.base, 'switch', 'main')
+    call = {'body': CheckoutRequest(ref='@{-1}')} if action == 'checkout_branch' else {'branch_name': '@{-1}', 'force': True}
+    with pytest.raises(HTTPException) as error:
+        await from_base(action, **call)
+    assert error.value.status_code == 400
+    assert _git(left.base, 'branch', '--show-current') == 'main'
+    assert _git(left.base, 'branch', '--list', 'task')
+
+
+def test_guard_sees_every_field_that_can_name_a_branch():
+    """A new text field of a mutating action must be guarded or listed as harmless."""
+    from app.api import git, git_operations as ops  # noqa: F401  (registers the actions)
+
+    harmless = {
+        'session_id', 'worktree_id', 'message', 'title', 'body', 'draft', 'remote', 'strategy',
+        'merge_method', 'generation_model', 'files', 'file_statuses', 'clone_url', 'github_repo_name',
+        'start_point',     # read, never moved
+        'base',            # the PR's target: opening a PR leaves it alone, the merge checks it
+        'default_branch',  # init only runs where there is no repository yet
+    }
+    for name in git_owner._MUTATING_ACTIONS:
+        _, signature, hints = git_owner._actions[name]
+        fields = {key for key in signature.parameters if 'str' in str(hints.get(key))} - {'project_id', 'token'}
+        model = hints.get('body')
+        fields |= {key for key, field in getattr(model, 'model_fields', {}).items() if 'str' in str(field.annotation)}
+        assert fields - harmless - {'branch_name', *git_owner._BRANCH_FIELDS} == set(), name
+
+
+# --- The same for a session of a legacy worktree row ----------------------------
+
+
+@pytest.fixture
+def legacy(left, monkeypatch):
+    from app.db import database
+
+    row = {'id': 'wt', 'worktree_path': str(left.task), 'branch_name': 'task'}
+    session = {**database.get_session('worker'), 'worktree_id': 'wt'}
+    monkeypatch.setattr(activity.database, 'get_worktree', lambda _: row)
+    monkeypatch.setattr(activity, 'list_sessions_for_cleanup', lambda *a, **k: [session])
+    return left
+
+
+def test_legacy_worktree_protects_the_branch_of_a_paused_rebase(legacy):
+    _git(legacy.task, 'switch', '-c', 'elsewhere', 'HEAD~1')
+    (legacy.task / 'file').write_text('conflict')
+    _git(legacy.task, 'commit', '-am', 'conflict')
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(legacy.task, 'rebase', 'main')
+    assert activity.busy_git_target_sessions(legacy.project, None, ['elsewhere']) == ['worker']
+    assert activity.busy_git_target_sessions(legacy.project, None, ['task']) == ['worker']
+    assert activity.busy_git_target_sessions(legacy.project, str(legacy.task)) == ['worker']
+    assert activity.busy_git_target_sessions(legacy.project, str(legacy.mine)) == []
+
+
+@pytest.mark.parametrize('lost', ['folder gone', 'not its own checkout'])
+def test_legacy_worktree_that_cannot_be_located_blocks(legacy, lost):
+    if lost == 'folder gone':
+        legacy.task.rename(legacy.task.with_name('moved'))
+    else:
+        (legacy.task / '.git').unlink()
+    with pytest.raises(activity.GitActivityUnavailable, match='session worker'):
+        activity.busy_git_target_sessions(legacy.project, str(legacy.mine), ['mine'])

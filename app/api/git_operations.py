@@ -257,7 +257,7 @@ def _gh_unavailable_error(branch: str, exc: Exception) -> HTTPException:
 def _session_is_busy(session_id: Optional[str]) -> bool:
     """True if *session_id* is mid-turn OR has live background work.
 
-    A parked session with a running sub-agent or backgrounded shell still counts
+    A parked session with a running sub-agent, backgrounded shell or Monitor counts
     as busy — the cleanup step must not yank its worktree/branch out from under
     that work, even though the session itself is not actively streaming.
 
@@ -276,7 +276,8 @@ def _session_is_busy(session_id: Optional[str]) -> bool:
     except Exception:
         logger.exception("liveness: has_active_run failed for %s", session_id)
     try:
-        if task_registry.has_active_background_work(session_id):
+        if (task_registry.has_active_background_work(session_id)
+                or task_registry.has_running_monitor_shell(session_id)):
             return True
     except Exception:
         logger.exception("liveness: has_active_background_work failed for %s", session_id)
@@ -329,9 +330,9 @@ def _checkout_busy_session_ids(project_id: str, working_dir: str) -> Optional[Li
 
     Resolve each busy session using the same cwd authority as git actions, so
     unrelated branches of the project are left alone. ``None`` when the lookup
-    fails or a busy session's cwd is unknown: that is not evidence that
-    deletion is safe, and the session may be unrelated work that must not be
-    stopped.
+    fails, a busy session's cwd is unknown, or it works in another checkout
+    inside this one: that is not evidence that deletion is safe, and the
+    session may be unrelated work that must not be stopped.
     """
     from app.core.project_resolver import refused_checkout_path, resolve_existing_cwd
     from app.db.checkouts import get_checkouts_by_path
@@ -358,15 +359,19 @@ def _checkout_busy_session_ids(project_id: str, working_dir: str) -> Optional[Li
             else:
                 cwd = resolve_existing_cwd(session)
                 if not cwd:
-                    # Off its branch in another known folder: unrelated (#2409).
-                    # In this one, keep the checkout rather than stop its work.
+                    # Off its branch in a known folder outside this one:
+                    # unrelated (#2409). Otherwise keep the checkout rather
+                    # than stop its work.
                     refused = refused_checkout_path(session)
-                    if refused and Path(refused).resolve() != target:
+                    if refused and not Path(refused).resolve().is_relative_to(target):
                         continue
             if not cwd:
                 return None
-            if Path(cwd).resolve() == target:
+            folder = Path(cwd).resolve()
+            if folder == target:
                 busy.append(sid)
+            elif folder.is_relative_to(target):
+                return None
     except Exception:
         logger.exception("Failed to check active sessions for checkout %s", working_dir)
         return None
@@ -696,6 +701,21 @@ async def _do_cleanup(
     stopped = 0
     if worktree_id or linked_worktree:
         where = "worktree" if worktree_id else "checkout"
+        try:
+            nested = await run_git(git_service.nested_worktrees, working_dir)
+        except Exception:
+            logger.exception("Failed to look for checkouts inside %s", working_dir)
+            nested = None
+        if nested or nested is None:
+            op.set_step(
+                "cleanup",
+                STEP_WARNING,
+                detail=(
+                    f"Skipped: another checkout is inside this {where}" if nested
+                    else f"Skipped: could not tell whether another checkout is inside this {where}"
+                ),
+            )
+            return
         if worktree_id:
             busy = await asyncio.to_thread(_worktree_busy_session_ids, worktree_id)
         else:
