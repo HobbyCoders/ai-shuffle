@@ -265,8 +265,9 @@
 		// Its words are in no draft until it is sent or put back (a refused send does that before
 		// the next check). The waits before a send are bounded; a request under way may have arrived.
 		if (pendingSendReason()) return wait(worker, SEND_CHECK_MS, leave);
-		wait(worker, HANGUP_WAIT_MS + ANSWER_MS);
 		if (!leaveCall(`Connecting to ${worker.name} ends the current voice call. Continue?`, go)) stopConnecting();
+		// Counted from the answer: the question can stay open for as long as it likes.
+		else if (picked) wait(worker, HANGUP_WAIT_MS + ANSWER_MS);
 	}
 
 	/** The app closes this page for the next worker's, unless a voice call keeps it. */
@@ -278,6 +279,8 @@
 	/** With the pick as it is now: a hangup takes a moment, and the person may have stayed. */
 	function go() {
 		if (!picked) return;
+		// A message sent while the call ended is waited for as well.
+		if (pendingSendReason()) return leave();
 		const { worker, route } = picked;
 		picked = null;
 		leaving = true;

@@ -390,6 +390,31 @@ describe('switching in the app', () => {
 		expect(posted().filter((m) => m.type === 'connect').map((m) => m.worker)).toEqual(asked);
 	});
 
+	it('waits for a message sent while an earlier pick\'s call was still ending', async () => {
+		inApp(['worker-list']);
+		const { said } = show(true);
+		await connected(said);
+		await appList();
+		vi.useFakeTimers();
+		vi.spyOn(window, 'confirm').mockReturnValue(true);
+		call.active = true;
+		let ended!: () => void;
+		vi.mocked(hangup).mockReturnValueOnce(new Promise<void>((resolve) => { ended = resolve; }) as never);
+		await fireEvent.click(row('ServerWorker'));
+		await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+		let settle!: (sent: boolean) => void;
+		void trackSend(() => new Promise<boolean>((resolve) => (settle = resolve)));
+		await fireEvent.click(row('Laptop'));
+		const asked = () => posted().filter((m) => m.type === 'connect').map((m) => m.worker);
+		call.active = false;
+		ended();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(asked()).toEqual([]);
+		settle(true);
+		await vi.advanceTimersByTimeAsync(200);
+		expect(asked()).toEqual(['w3']);
+	});
+
 	it('asks about a call that began while a message was on its way out', async () => {
 		inApp(['worker-list']);
 		const { said } = show(true);
