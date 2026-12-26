@@ -234,9 +234,13 @@ def note_contact(target_states: Dict[str, Optional[str]]) -> None:
 
 
 def running_contact_within(worker_session_id: str, window_seconds: int) -> bool:
-    """Whether the target said within the window that this child still runs."""
+    """Whether the target said within the window that this child still runs.
+
+    A missed poll since then (``unreachable_since``) does not undo it: the
+    window running out does.
+    """
     row = get_dispatch(worker_session_id)
-    if (row is None or row.get("completion_id") or row.get("unreachable_since")
+    if (row is None or row.get("completion_id")
             or row.get("target_state") != RUNNING or not row.get("last_contact_at")):
         return False
     contact = datetime.fromisoformat(str(row["last_contact_at"]).replace("Z", "+00:00"))

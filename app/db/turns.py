@@ -2423,7 +2423,8 @@ def list_stalled_parked_turns(min_parked_seconds: int) -> List[Dict[str, Any]]:
     healthy long wait or a lost wake — indistinguishable from outside, so a
     lost wake can sit unnoticed. The "no turn since" predicate is what makes it a
     STALL and not merely an old row: any wake, user message or queued turn
-    after the park excludes the session.
+    after the park excludes the session. A held progress note does not: it
+    never ran and wakes nobody.
 
     Returns dicts with ``session_id``, ``turn_id`` and ``parked_seconds``,
     oldest park first.
@@ -2441,7 +2442,9 @@ def list_stalled_parked_turns(min_parked_seconds: int) -> List[Dict[str, Any]]:
             "   AND NOT EXISTS ("
             "         SELECT 1 FROM turns t2 "
             "          WHERE t2.session_id = t.session_id "
-            "            AND t2.created_at > t.ended_at) "
+            "            AND t2.created_at > t.ended_at "
+            "            AND NOT (t2.state='aborted' "
+            "                     AND COALESCE(t2.stop_reason, '')='held_progress')) "
             " ORDER BY t.ended_at ASC",
             (settings.effective_instance_id, min_parked_seconds),
         )

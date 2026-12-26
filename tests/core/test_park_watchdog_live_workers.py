@@ -400,13 +400,23 @@ def _swarm(session_id, members, *, updated_at=_OLD_TS, status="running"):
     database.create_session(session_id=session_id, profile_id=None, title="coordinator")
     task_registry.start_task(session_id, swarm_id, "agent", "batch", tool_use_id=swarm_id)
     task_registry.mark_background_launch(session_id, swarm_id)
+    # Real dispatch lists every member as a task of the chat as well.
     for member in members:
+        worker_id = member["worker_session_id"]
         if not member.get("worker"):
             database.create_session(
-                session_id=member["worker_session_id"], profile_id=None, title="member",
-                parent_session_id=session_id)
+                session_id=worker_id, profile_id=None, title="member", parent_session_id=session_id)
+        task_registry.start_task(session_id, worker_id, "agent", "member", tool_use_id=worker_id)
+        upsert_background_task({
+            "task_id": worker_id, "session_id": session_id, "kind": "agent",
+            "tool_use_id": worker_id, "title": "member",
+            "status": "completed" if member["status"] == "completed" else "running",
+            "remote_device_id": "dev-b" if member.get("worker") else None,
+            "started_at": _OLD_TS, "updated_at": _OLD_TS,
+        })
     upsert_background_task({
-        "task_id": swarm_id, "session_id": session_id, "kind": "agent",
+        # The chat's start event restamps a launched Swarm as a shell.
+        "task_id": swarm_id, "session_id": session_id, "kind": "shell",
         "tool_use_id": swarm_id, "title": "batch", "status": "running",
         "started_at": _OLD_TS, "updated_at": _OLD_TS,
     })
@@ -435,6 +445,26 @@ async def test_swarm_with_one_working_member_is_not_forced(mock_db):
     assert _turn_state(parked["id"]) == "parked"
 
 
+async def test_a_hung_member_waits_for_its_swarm_then_both_are_settled(mock_db):
+    """Settling the hung member alone would wake nobody and end the park, so the
+    Swarm would never be checked again once its last working member went quiet."""
+    swarm_id, parked = _swarm("sw-mixed", [_member("mx-hung"), _member("mx-busy")])
+    _worker_writes("mx-hung", old=True)
+    _worker_writes("mx-busy")
+    engine = _Engine()
+
+    with patch.object(session_runtime, "execute", new=engine), _read_no_output_file():
+        assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 0
+        assert get_background_task("mx-hung", "sw-mixed")["status"] == "running"
+        assert _turn_state(parked["id"]) == "parked"
+
+        _worker_writes("mx-busy", old=True)  # now nobody works
+        assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 1
+        started = await _wait_for_starts(engine, 1)
+    assert get_background_task(swarm_id, "sw-mixed")["status"] == "killed"
+    assert any(swarm_id in turn["prompt"] for turn in started)
+
+
 async def test_swarm_moving_between_members_is_not_forced(mock_db):
     from fluid.swarm import now
 
@@ -457,7 +487,7 @@ async def test_quiet_or_finished_swarm_is_still_forced(mock_db, status):
     assert get_background_task(swarm_id, "sw-quiet")["status"] == "killed"
 
 
-@pytest.mark.parametrize("contact,alive", [("recent", True), ("old", False), ("lost", False)])
+@pytest.mark.parametrize("contact,alive", [("recent", True), ("old", False), ("missed", True), ("lost", False)])
 async def test_member_on_another_device_counts_while_its_device_reports_it(mock_db, contact, alive):
     from app.db import remote_tasks
 
@@ -465,11 +495,11 @@ async def test_member_on_another_device_counts_while_its_device_reports_it(mock_
         worker_session_id="sw-far", target_device_id="dev-b", owner_session_id="sw-remote",
         root_session_id="sw-remote", tool_use_id="tu", mode="background", label="far", agent="a")
     remote_tasks.note_contact({"sw-far": remote_tasks.RUNNING})
-    if contact == "old":
+    if contact in ("missed", "lost"):
+        remote_tasks.note_unreachable(["sw-far"])
+    if contact in ("old", "lost"):
         with get_db() as conn:
             conn.cursor().execute("UPDATE remote_tasks SET last_contact_at=%s", (_OLD_TS,))
-    elif contact == "lost":
-        remote_tasks.note_unreachable(["sw-far"])
     _swarm("sw-remote", [_member("sw-far", worker={"name": "other"})])
 
     with patch("app.core.turn_scheduler.on_task_terminal"):
@@ -480,6 +510,60 @@ async def test_member_on_another_device_counts_while_its_device_reports_it(mock_
 # =============================================================================
 # A command whose process still runs is kept, with one check-in
 # =============================================================================
+
+def _command(session_id, task_id):
+    task_registry.start_task(session_id, task_id, "shell", "long job")
+    task_registry.mark_monitor_shell_task(session_id, task_id)
+    upsert_background_task({
+        "task_id": task_id, "session_id": session_id, "kind": "shell",
+        "title": "long job", "status": "running",
+        "started_at": _OLD_TS, "updated_at": _OLD_TS,
+    })
+
+
+@pytest.mark.parametrize("worker_works", [True, False])
+async def test_a_command_beside_a_worker_is_checked_in_on(mock_db, worker_works):
+    _coordinator("cw-coord", [("cw-worker", "tu-cw")])
+    _worker_writes("cw-worker", old=not worker_works)
+    _command("cw-coord", "cw-cmd")
+
+    with patch("app.mcp.builtin_tools.is_background_shell_running", side_effect=lambda t: t == "cw-cmd"), \
+            patch("app.core.turn_scheduler.kick"), patch("app.core.turn_scheduler.on_task_terminal"):
+        await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120)
+
+    wakes = [t for t in turns_db.get_queued_turns("cw-coord") if t["source"] == "wakeup"]
+    assert len(wakes) == 1 and "cw-cmd" in wakes[0]["prompt"]
+    assert get_background_task("cw-cmd", "cw-coord")["status"] == "running"
+
+
+async def test_a_serving_process_gets_no_check_in(mock_db):
+    _coordinator("sv-coord", [("sv-worker", "tu-sv")])
+    _worker_writes("sv-worker")
+    _command("sv-coord", "sv-server")
+    task_registry.mark_monitor_shell_task("sv-coord", "sv-server", serves=True)
+
+    with patch("app.mcp.builtin_tools.is_background_shell_running", return_value=True), \
+            patch("app.core.turn_scheduler.kick"):
+        assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 0
+    assert turns_db.get_queued_turns("sv-coord") == []
+    assert get_background_task("sv-server", "sv-coord")["status"] == "running"
+
+
+async def test_a_held_progress_note_does_not_hide_a_park(mock_db):
+    _coordinator("hp-coord", [("hp-worker", "tu-hp")])
+    _worker_writes("hp-worker", old=True)
+    _park("hp-worker", ["hp-cmd"])
+    _command("hp-worker", "hp-cmd")
+    for session_id in ("hp-coord", "hp-worker"):
+        note = turns_db.enqueue_turn(session_id, "agent_message", prompt="note")
+        with get_db() as conn:
+            conn.cursor().execute(
+                "UPDATE turns SET state='aborted', stop_reason='held_progress' WHERE id=%s", (note["id"],))
+
+    assert {"hp-coord", "hp-worker"} <= {r["session_id"] for r in turns_db.list_stalled_parked_turns(60)}
+    assert sr._live_worker_evidence(
+        {"task_id": "hp-worker", "kind": "agent", "remote_device_id": None}, 60) == "parked_on_own_work"
+
 
 async def test_running_command_is_kept_and_checked_in_on_once(mock_db):
     database.create_session(session_id="cmd-coord", profile_id=None, title="c")

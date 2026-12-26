@@ -569,6 +569,8 @@ async def sweep_stalled_parks(
       tasks with no such evidence are settled, and a park whose tasks are all
       progressing workers is not touched at all. A Swarm counts as
       progressing while any of its members is, or while it moves between them.
+      Its members are listed as tasks of the chat too, but the Swarm alone
+      owns the chat's wake: while it progresses, a quiet member is left to it.
 
       A command whose process is still alive is never marked stopped: its
       result still counts and its own watcher delivers it. The chat gets one
@@ -678,24 +680,33 @@ def _agent_evidence(
     return worker_progress_evidence(str(worker_id), window_seconds)
 
 
-def _swarm_evidence(
-    session_id: str, swarm_id: str, window_seconds: int,
-) -> Optional[str]:
-    """Progress evidence for a Swarm, or None. Sync (DB).
-
-    A Swarm's task id names the workflow, not a session: its members are the
-    sessions doing the work. The published snapshot is durable, so this holds
-    whichever process coordinates it. A recent publication counts by itself:
-    a member just started or finished, or the next one waits for admission.
-    """
+def _active_swarms(session_id: str) -> Dict[str, dict]:
+    """The chat's unfinished Swarms by id, from their durable snapshots. Sync."""
     from app.core.swarm import TERMINAL_STATUSES
     from app.db.session_events import get_latest_swarm_snapshots
 
-    snapshot = next(
-        (s for s in get_latest_swarm_snapshots(session_id) if s.get("id") == swarm_id),
-        None,
-    )
-    if snapshot is None or snapshot.get("status") in TERMINAL_STATUSES:
+    return {
+        str(s["id"]): s for s in get_latest_swarm_snapshots(session_id)
+        if s.get("id") and s.get("status") not in TERMINAL_STATUSES
+    }
+
+
+def _member_ids(snapshot: dict) -> set:
+    """Every task id a Swarm's members run under (a retry rebinds the worker)."""
+    return {
+        str(member[key]) for member in snapshot.get("tasks") or []
+        for key in ("task_id", "worker_session_id") if member.get(key)
+    }
+
+
+def _swarm_evidence(snapshot: Optional[dict], window_seconds: int) -> Optional[str]:
+    """Progress evidence for a Swarm, or None. Sync (DB).
+
+    A Swarm's task id names the workflow, not a session: its members are the
+    sessions doing the work. A recent publication counts by itself: a member
+    just started or finished, or the next one waits for admission.
+    """
+    if snapshot is None:
         return None
     if _within(snapshot.get("updated_at"), window_seconds):
         return "swarm_recent_activity"
@@ -722,8 +733,14 @@ def _within(stamp: Any, window_seconds: int) -> bool:
     return (datetime.now(timezone.utc) - parsed).total_seconds() <= window_seconds
 
 
+def _is_swarm(row: Any) -> bool:
+    """Whether this row is a Swarm. The id says so, not ``kind``: the launch
+    records an agent, then the chat's own start event restamps it a shell."""
+    return str(_row_value(row, "task_id", 0) or "").startswith("swarm_")
+
+
 def _live_worker_evidence(
-    row: Any, window_seconds: int, session_id: str = "",
+    row: Any, window_seconds: int, swarms: Optional[Dict[str, dict]] = None,
 ) -> Optional[str]:
     """Progress evidence for one parked-on agent row, or None. Sync (DB).
 
@@ -732,13 +749,13 @@ def _live_worker_evidence(
     (:func:`_live_command`), and an SDK-native subagent has none either, so
     both keep the watchdog's original treatment here.
     """
-    if (_row_value(row, "kind", 5) or "") != "agent" or window_seconds <= 0:
+    if window_seconds <= 0:
         return None
     task_id = _row_value(row, "task_id", 0)
-    if not task_id:
+    if _is_swarm(row):
+        return _swarm_evidence((swarms or {}).get(str(task_id)), window_seconds)
+    if not task_id or (_row_value(row, "kind", 5) or "") != "agent":
         return None
-    if str(task_id).startswith("swarm_"):
-        return _swarm_evidence(session_id, str(task_id), window_seconds)
     return _agent_evidence(
         task_id, window_seconds, remote=bool(_row_value(row, "remote_device_id", 6)))
 
@@ -805,7 +822,7 @@ async def _force_stalled_park(
     Agents and Swarms still progressing within ``progress_window`` seconds are
     skipped (#417), and so are commands whose process still runs. When nothing
     else is left no task is touched and False is returned: the park is a long
-    wait, not a lost wake. A park on running commands alone gets a check-in.
+    wait, not a lost wake. Running commands get their check-in either way.
     Returns True when the park was forced.
     """
     from app.core import turn_scheduler
@@ -844,16 +861,26 @@ async def _force_stalled_park(
         )
         rows = []
 
+    swarms: Dict[str, dict] = {}
+    if any(_is_swarm(row) for row in rows):
+        try:
+            swarms = await asyncio.to_thread(_active_swarms, session_id)
+        except Exception:  # noqa: BLE001 — unknown is not stopped: next tick decides
+            logger.warning(
+                "Park watchdog: swarms of %s unreadable", session_id, exc_info=True)
+            return False
     live: Dict[str, str] = {}
     commands: list = []
     stalled: list = []
     for row in rows:
         if _live_command(row):
-            commands.append(row)
+            # A serving process is meant to stay up: nothing waits for its end.
+            if not task_registry.is_serving_monitor(session_id, _row_value(row, "task_id", 0)):
+                commands.append(row)
             continue
         try:
             evidence = await asyncio.to_thread(
-                _live_worker_evidence, row, progress_window, session_id
+                _live_worker_evidence, row, progress_window, swarms
             )
         except Exception:  # noqa: BLE001 — no evidence: original treatment
             logger.debug("Park watchdog: progress check failed", exc_info=True)
@@ -862,9 +889,14 @@ async def _force_stalled_park(
             live[_row_value(row, "task_id", 0)] = evidence
         else:
             stalled.append(row)
-    if commands and not live and not stalled:
+    # Settling a member of a Swarm that goes on would wake nobody and still end
+    # the park, so nothing would check the Swarm again.
+    owned = set().union(*(_member_ids(swarms[key]) for key in live if key in swarms))
+    stalled = [row for row in stalled if str(_row_value(row, "task_id", 0)) not in owned]
+    if commands:
         await _check_in_on_commands(session_id, commands, parked_seconds)
-        return False
+        if not live and not stalled:
+            return False
     if live and not stalled:
         # Every task this park waits on is a worker that is still working:
         # keep waiting. Its own completion wakes the session; the next tick
@@ -891,7 +923,7 @@ async def _force_stalled_park(
         tool_use_id = _row_value(row, "tool_use_id", 2)
         if not task_id:
             continue
-        kind = _row_value(row, "kind", 5) or "shell"
+        kind = "agent" if _is_swarm(row) else _row_value(row, "kind", 5) or "shell"
         row_summary = agent_summary if kind == "agent" else summary
         try:
             await asyncio.to_thread(mark_background_task_killed, task_id, session_id)
