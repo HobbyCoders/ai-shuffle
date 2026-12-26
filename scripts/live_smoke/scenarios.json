@@ -1574,6 +1574,15 @@
           "past_bug": "Source updates rebuilt unchanged tools/browser/desktop packages and a build-script-only manifest edit invalidated npm reuse; web Update commands could wait for the next 30-second control poll. On Windows, hashing a fresh desktop install through Electron's asar-aware fs kept default_app.asar open, so the install could be neither published nor removed and the update hung on 'Downloading the desktop runtime from Electron…'."
         },
         {
+          "id": "harness-basics.source-update-jq-shim",
+          "check": "Plugin hooks run the shipped jq after a Docker source update",
+          "kind": "owner",
+          "needs": ["install"],
+          "how": "Use a disposable container of an image from v1.3.10 or older, whose updater drops executable bits, with synthetic data, no system jq and an ephemeral signed-source acceptance feed; a dev instance has no container updater. Take the candidate as an in-app update. In the active version's folder read the mode of source/app/core/jq_shim/bin/jq. Enable a disposable plugin whose PreToolUse Bash hook writes command -v jq, jq -c '{tool: .tool_name}' and its exit code to a file, run one Bash call in a project chat and read the mode again. Repeat in a second container with AGENT_ISOLATION=on. Then restart the first container so the updated supervisor takes over, take one more source update and read the mode before any hook runs. Never touch an installed worker or its data volume.",
+          "pass_when": "The hook finds jq in the active version's folder, writes {\"tool\":\"Bash\"} and exit code 0 (never 126 or Permission denied), and the file is 0755 afterwards, with and without isolation. The version unpacked by the updated supervisor has it at 0755 before any hook. Every version still passes source verification at the next start.",
+          "past_bug": "#2249: the updater unpacked every file as 0644, so plugin hooks calling jq failed after the first source update."
+        },
+        {
           "id": "harness-basics.source-update-prebuilt-ui",
           "check": "Signed desktop and phone UI bundles skip local compilation and fail safely",
           "kind": "owner",
