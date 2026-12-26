@@ -304,7 +304,7 @@
 	   buttons; the card starts under it. */
 	:global(html.desktop) .with-rail > .app-body > :global(.main-panel) { margin-top: 0; border-radius: 0; background: transparent; box-shadow: none; overflow: visible; }
 	:global(html.desktop) .with-rail > .app-body > :global(.main-panel > .main-content) { border-radius: var(--card-radius); background: var(--background); box-shadow: var(--card-edge); }
-	:global(html.desktop) .with-rail > .app-body > :global(.main-panel:not(:has(> .topbar)))::before { content: ''; flex: none; height: var(--titlebar-height); -webkit-app-region: drag; }
+	:global(html.desktop) .with-rail > .app-body > :global(.main-panel.no-bar)::before { content: ''; flex: none; height: var(--titlebar-height); -webkit-app-region: drag; }
 
 	/* While the edge slides, the skin is the card's surface and the card is
 	   clipped to it (shell-motion.ts). The rail (10) stays above both. */

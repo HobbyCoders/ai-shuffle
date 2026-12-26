@@ -1066,7 +1066,7 @@
 	{/if}
 {/snippet}
 
-<div class="main-panel">
+<div class="main-panel" class:no-bar={!header && hideTopBar}>
 	{#if header}
 		<!-- The mobile shell owns its header: one bar with these actions on its right. -->
 		{@render header({

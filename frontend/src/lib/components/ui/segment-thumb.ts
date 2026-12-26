@@ -22,6 +22,9 @@ export function segmentThumb(node: HTMLElement) {
 
 	function place() {
 		const chosen = chosenIn(node);
+		// Marked here, not matched with `:has()` in the stylesheet: that rule had the
+		// browser restyle the whole page whenever a chat row was added.
+		for (const child of node.children) child.toggleAttribute('data-seg-on', child === chosen);
 		// Hidden (a closed sheet, a background tab) measures as nothing: let the
 		// segment paint itself, and start without a slide when it comes back.
 		if (!chosen || !chosen.offsetWidth) {

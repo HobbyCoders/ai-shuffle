@@ -195,7 +195,7 @@
 	transition: transform var(--ctl-dur) var(--ease-snap), width var(--ctl-dur) var(--ease-snap), height var(--ctl-dur) ease, background-color 160ms ease;
 }
 [data-seg-thumb] > * { position: relative; }
-[data-seg-thumb] > :is([aria-pressed='true'], [aria-checked='true'], .selected, .on, :has(> input:checked)) {
+[data-seg-thumb] > :is([aria-pressed='true'], [aria-checked='true'], .selected, .on, [data-seg-on]) {
 	background: transparent !important;
 	border-color: transparent !important;
 	box-shadow: none !important;

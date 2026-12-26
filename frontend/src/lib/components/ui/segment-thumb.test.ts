@@ -32,6 +32,7 @@ describe('segmentThumb', () => {
 		second.checked = true;
 		second.dispatchEvent(new Event('change', { bubbles: true }));
 		expect(x(row)).toBe('52px');
+		expect([...row.children].map((child) => child.hasAttribute('data-seg-on'))).toEqual([false, true]);
 	});
 
 	it('follows a choice made in code, which fires no event, by its class', async () => {
