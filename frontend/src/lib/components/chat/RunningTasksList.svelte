@@ -84,6 +84,7 @@
 	import { refreshWorkerPresence, watchWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 	import { usageTargetDeviceName } from '$lib/stores/usage-target';
 	import { stopSession, stopSessionTask } from '$lib/api/sessions';
+	import { backgroundActivity } from '$lib/api/background-activity';
 	import { cancelLimitResume } from '$lib/api/limit-resume';
 	import { pausedLabel, pausedWorkers } from './limit-resume';
 	import { notify } from '$lib/stores/notifications';
@@ -106,12 +107,15 @@
 	} from './watch-placement';
 	import { portal } from '$lib/components/ui/portal';
 	import {
+		activityNote,
 		buildRows,
 		buildWatchRows,
 		chatExistsFrom,
 		chatsToConfirm,
 		countRows,
 		countSummary,
+		endedMembers,
+		formatAgo,
 		formatElapsed,
 		formatFired,
 		formatWatchCost,
@@ -131,7 +135,8 @@
 		type StoppedRecord,
 		type SwarmMemberRow,
 		type SwarmRow,
-		type WatchListRow
+		type WatchListRow,
+		type ActivityReading
 	} from './running-tasks';
 	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
@@ -384,6 +389,28 @@
 	// A collapsed head still names the chosen worker: one read is enough.
 	$effect(() => {
 		if (prefOnly && installs === null) untrack(() => void refreshWorkerPresence().catch(() => {}));
+	});
+
+	// When each running agent last did something, read once a minute while the
+	// list is on screen, so a long wait never looks like a lost one.
+	let activity = $state.raw<ActivityReading>({ times: {}, readAt: 0 });
+	const readActivity = $derived(
+		onScreen && rows.some((r) => r.kind === 'agent' && r.type !== 'chat' && r.state === 'running')
+	);
+	$effect(() => {
+		const id = sessionId;
+		if (!id || !readActivity) return;
+		let current = true;
+		const read = () => backgroundActivity(id).then(
+			(times) => { if (current) activity = { times, readAt: Date.now() }; },
+			() => { /* keep the last reading; it never turns into a warning */ }
+		);
+		void read();
+		const poll = setInterval(read, 60_000);
+		return () => {
+			current = false;
+			clearInterval(poll);
+		};
 	});
 
 	function elapsedOf(row: { startedAt: number | null; endedAt: number | null }): string {
@@ -856,6 +883,7 @@
 	{@const swiping = swipe?.key === row.key ? swipe : null}
 	{@const isSwarm = row.type === 'swarm'}
 	{@const open = isSwarm && !!expanded[row.key]}
+	{@const note = activityNote(row, activity, now)}
 	<li
 		class="row size-{size}"
 		class:is-stopped={row.state === 'stopped'}
@@ -941,9 +969,30 @@
 		{#if !isSwarm && row.state === 'running' && paused.has(row.id)}
 			<div class="paused-note in-row" role="status">{pausedLabel(paused.get(row.id) ?? 0)}</div>
 		{/if}
+		{#if note}
+			<div class="activity-note in-row" class:quiet={note.quiet}>{note.text}</div>
+		{/if}
+		{#if row.type === 'swarm' && !open}
+			{@const ended = endedMembers(row)}
+			{@const latest = ended.shown[0]}
+			<!-- Mounted before the first one ends, and without the age, which ticks. -->
+			<span class="sr-only" role="status">{latest ? `${latest.title}: ${memberStateLabel(latest.status)}` : ''}</span>
+			{#if ended.shown.length}
+				<ul class="ended in-row" aria-label="Ended in {row.name}">
+					{#each ended.shown as member (member.key)}
+						<li>
+							<StateIcon state={workState(member.status)} size={12} />
+							<span class="name-text" title={member.title}>{member.title}</span>
+							<span class="ended-when">{memberStateLabel(member.status)} {formatAgo(member.endedAt ?? now, now)}</span>
+						</li>
+					{/each}
+					{#if ended.more}<li class="ended-more">and {ended.more} more</li>{/if}
+				</ul>
+			{/if}
+		{/if}
 		{#if isSwarm && confirmingSwarm === row.key && row.state === 'running'}
 			<div class="confirm in-row" role="alertdialog" aria-label="Stop swarm {row.name}">
-				<span>Stop this swarm and its {plural(row.members.filter((m) => m.status === 'running' || m.status === 'queued' || m.status === 'blocked').length, 'unfinished task')}?</span>
+				<span>Stop this swarm and its {plural(row.members.filter((m) => m.status === 'running' || m.status === 'queued').length, 'unfinished task')}?</span>
 				<button type="button" class="btn ghost" onclick={() => (confirmingSwarm = null)}>Keep</button>
 				<button type="button" class="btn danger" onclick={() => confirmSwarmStop(row)}>Stop swarm</button>
 			</div>
@@ -1525,6 +1574,13 @@
 		color: var(--muted-foreground);
 	}
 	.size-roomy .paused-note { margin-left: 44px; font-size: 0.8125rem; }
+	/* What a wait is doing: last activity, and a swarm's members as they end. */
+	.activity-note, .ended { margin: 0 8px 4px 28px; font-size: 0.6875rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+	.activity-note.quiet { color: color-mix(in oklab, var(--warning) 72%, var(--foreground)); }
+	.ended { list-style: none; padding: 0; }
+	.ended li { display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 1.6; }
+	.ended-when { flex: none; }
+	.size-roomy .activity-note, .size-roomy .ended { margin: 0 12px 8px 44px; font-size: 0.8125rem; }
 	.meta-worker { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.is-stopped .meta-time { color: var(--muted-foreground); font-weight: 500; }
 	.is-stopped .row-name, .is-stopped .row-icon { opacity: 0.6; }

@@ -419,6 +419,13 @@ async def _surface_terminal_notification(session_id: str, task: Dict[str, Any]) 
             session_id, task_id, exc_info=True,
         )
 
+    # The park watchdog delivers its own stand-in frame, then rearms the wake for
+    # the task's genuine report. A second copy from here would spend that wake.
+    from app.core.startup_reconcile import PARK_WATCHDOG_REASON
+
+    if reason == PARK_WATCHDOG_REASON:
+        return
+
     # A reap may have no reader left to report its terminal. Use the same
     # idempotent scheduler seam as the reader; explicit Stop stays suppressed.
     from app.core import turn_scheduler

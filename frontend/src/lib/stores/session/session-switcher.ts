@@ -444,10 +444,10 @@ async function loadSelectionFromBackend(): Promise<{ selectedProfile: string; se
  * snapshot may only fill groups the feed does not own yet.
  *
  *   - usage/context totals: owned the moment the feed folds any `turn.usage`.
- *   - title: owned by any source that already replaced the placeholder — the
- *     sessions row, a WS `session_updated`, an inline rename. The snapshot
- *     may only fill in a title that is still the 'New Chat' placeholder
- *     (which is exactly the deep-link / notification-open case it exists for).
+ *   - title: the snapshot is newer than what the chat opened with (a reload
+ *     restores this tab's saved copy, which a rename made elsewhere leaves
+ *     behind), but older than a title set while it was on its way: an inline
+ *     rename, a WS `session_updated`, a refreshed row.
  *   - worktree/cloud fields: the feed never carries them, so the snapshot is
  *     authoritative and they always apply.
  *   - activeTasks: the feed owns the strip as soon as it has painted anything
@@ -462,7 +462,7 @@ async function loadSelectionFromBackend(): Promise<{ selectedProfile: string; se
  */
 export function gateSnapshotPatch(
 	patch: Partial<ActiveSessionState>,
-	context: { feedOwnsUsage: boolean; feedIsWindowed?: boolean; currentTitle: string; currentTaskCount?: number }
+	context: { feedOwnsUsage: boolean; feedIsWindowed?: boolean; titleSetSinceAsked: boolean; currentTaskCount?: number }
 ): Partial<ActiveSessionState> {
 	const gated: Partial<ActiveSessionState> = { ...patch };
 	if (context.feedOwnsUsage) {
@@ -473,7 +473,7 @@ export function gateSnapshotPatch(
 		delete gated.totalCacheReadTokens;
 		delete gated.contextUsed;
 	}
-	if (context.currentTitle && context.currentTitle !== 'New Chat') {
+	if (context.titleSetSinceAsked) {
 		delete gated.title;
 	}
 	if ((context.currentTaskCount ?? 0) > 0) {
@@ -961,7 +961,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		return { sessionId, projectV2Id: meta.project_v2_id ?? null, projectId: meta.project_id ?? null };
 	}
 
-	/** The open row-less chat's stored project, read again after its sessions
+	/** The open row-less chat's name and stored project, read again after its sessions
 	 *  changed (#1725): a move to another worker can keep the shared project
 	 *  under another stored id. Unconfirmed (no answer, or none naming it),
 	 *  the record stops counting (no agents beat another checkout's agents)
@@ -970,7 +970,8 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		if (getState().sessionId !== sessionId || getState().liveStoredProject?.sessionId !== sessionId) return;
 		const generation = _switchGeneration;
 		const read = ++_storedProjectReads;
-		let meta: { project_id?: string | null; project_v2_id?: string | null; profile_id?: string | null } | undefined;
+		const initialTitle = getState().title;
+		let meta: { project_id?: string | null; project_v2_id?: string | null; profile_id?: string | null; title?: string | null } | undefined;
 		try {
 			const snap = await api.get<LiveSnapshot>(
 				`/sessions/${encodeURIComponent(sessionId)}/live?since_update_id=0&include_messages=false&owner_fields=true`
@@ -984,11 +985,15 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		_storedProjectApplied = read;
 		const liveStoredProject = meta?.project_id !== undefined ? storedProjectOf(sessionId, meta)
 			: { sessionId, projectV2Id: null, projectId: null, unconfirmed: true };
-		update(s => s.sessionId === sessionId ? { ...s, liveStoredProject } : s);
+		// Renamed on another worker: no row says so here. Not over a title set meanwhile.
+		const title = getState().title === initialTitle ? meta?.title : null;
+		update(s => s.sessionId === sessionId ? { ...s, liveStoredProject, ...(title ? { title } : {}) } : s);
+		if (title && title !== initialTitle) persistSession();
 		return meta?.profile_id;
 	}
 
 	async function applyMetadataSnapshot(sessionId: string, generation: number, revisionClaim: number | null = null) {
+		const initialTitle = getState().title;
 		const initialProject = getState().project;
 		const initialProjectV2Id = getState().projectV2Id;
 		const initialFolders = getState().workspaceProjectIds;
@@ -1190,7 +1195,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			const gated = gateSnapshotPatch(patch, {
 				feedOwnsUsage: feedController.hasAppliedUsage(sessionId),
 				feedIsWindowed: feedController.isWindowed?.(sessionId),
-				currentTitle: s.title,
+				titleSetSinceAsked: s.title !== initialTitle,
 				currentTaskCount: (s.activeTasks ?? []).length,
 			});
 			return Object.keys(gated).length > 0 ? { ...s, ...gated } : s;

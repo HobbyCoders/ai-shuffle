@@ -16,6 +16,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - **Send now** on a waiting message replaces **Interrupt**. It stops the current step and the agent carries on with your message in the same turn. Background work keeps running.
 - Scrolling up with the scrollbar, the keyboard or a middle click while a reply streams keeps your place. The chat no longer pulls you back to the bottom.
 - While an agent thinks or works, the chat shows a small pill with an animated dot grid in your theme's colours. Thinking pulses outwards; working draws sparks inwards.
+- The running tasks list names each swarm agent as it finishes, without opening the swarm. An agent or swarm that has run for ten minutes shows its last activity, and a warning after 30 quiet minutes.
 - Tool calls, agents, plans, swarms, git steps and chats share one set of state icons, and each draws itself in when its state changes.
 - The effort picker is one filled bar with the level's name over the thumb, in a shorter card. **Auto** is gone: the picker shows the level that runs, which is the model's default until you pick one.
 - Switches, checkboxes, choices, sliders and number fields have one new look and snap into place.
@@ -29,10 +30,13 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - On the phone, every other menu opens with one large choice and at most three more. **More** shows the rest in place, and Back closes it. Model, effort, permission, agent, project and usage are all in **Setup**.
 - On the phone, **Bypass** asks once more before it turns on.
 - Approvals wait while a chat is disconnected: the buttons are off and say **Reconnect to answer**, so an answer that never arrived is not shown as approved.
+- A renamed chat keeps its new name. Renaming a chat that another worker runs now renames it on that worker, or says why it could not (both workers need this update), and an open or reopened chat no longer shows the old name at the top.
 
 ### Agents and providers
 
 - Your always-on agent says **Needs you**, and alerts your phone, only when it cannot go on without you: a question or permission card, an action to decide, or a duty that is stuck until you answer. Reports, the morning brief, finished tasks and questions it merely types no longer do. Deciding the last action clears it without a reply.
+- A chat that waits over an hour on a swarm or a long command no longer marks it as stopped while it still works. A running command stays listed, its result still arrives, and the chat gets one reminder to check that it is not stuck.
+- An agent or command that failed or was stopped between turns no longer shows as completed.
 - An agent can have one model of its own as a subagent, whichever provider calls it: open its **Models** tab and pick **Use one model for this agent**. Other agents keep the subagent default.
 - Editing, animating, extending and transforming media now asks before a run above USD 0.10 and counts toward the daily spending limit, like generating it.
 - A media run refused at the daily spending limit, or because its price is not known, now says why and which setting changes it.

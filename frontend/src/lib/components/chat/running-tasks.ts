@@ -318,7 +318,7 @@ export function formatElapsed(startedAt: number | null, end: number): string {
 
 const MEMBER_STATE: Record<SwarmTask['status'], string> = {
 	queued: 'Queued',
-	blocked: 'Waiting',
+	blocked: 'Blocked',
 	running: 'Running',
 	completed: 'Done',
 	failed: 'Failed',
@@ -328,6 +328,52 @@ const MEMBER_STATE: Record<SwarmTask['status'], string> = {
 
 export function memberStateLabel(status: SwarmTask['status']): string {
 	return MEMBER_STATE[status] ?? status;
+}
+
+/** "just now", "5m ago", "1h ago". */
+export function formatAgo(at: number, now: number): string {
+	const mins = Math.floor(Math.max(0, now - at) / 60_000);
+	if (mins < 1) return 'just now';
+	return mins < 60 ? `${mins}m ago` : `${Math.floor(mins / 60)}h ago`;
+}
+
+/** How long a row runs before its last activity is worth a line. */
+export const ACTIVITY_AFTER_MS = 10 * 60_000;
+/** Silence this long reads as a warning (the app's own first check, too). */
+export const QUIET_AFTER_MS = 30 * 60_000;
+
+/** Each running agent's last activity, and when that was read. */
+export interface ActivityReading {
+	times: Readonly<Record<string, number>>;
+	readAt: number;
+}
+
+/**
+ * The line that tells a long wait from a lost one, or null while it says
+ * nothing useful: a young row, a command, or no reading for it. Silence is
+ * measured up to the reading: while reads fail, nobody knows if it goes on.
+ */
+export function activityNote(
+	row: RunRow,
+	{ times, readAt }: ActivityReading,
+	now: number
+): { text: string; quiet: boolean } | null {
+	const at = times[row.id];
+	if (row.state !== 'running' || row.type === 'chat' || at === undefined) return null;
+	if (row.startedAt === null || now - row.startedAt < ACTIVITY_AFTER_MS) return null;
+	const quiet = readAt - at >= QUIET_AFTER_MS;
+	return { text: quiet ? `No activity for ${formatElapsed(at, readAt)}` : `Last activity ${formatAgo(at, now)}`, quiet };
+}
+
+/** Members listed under a closed swarm row; the rest are counted. */
+const ENDED_SHOWN = 3;
+
+/** A swarm's ended members, newest first: what a closed row lists as they end. */
+export function endedMembers(row: SwarmRow): { shown: SwarmMemberRow[]; more: number } {
+	const ended = row.members
+		.filter((m) => m.endedAt !== null && m.status !== 'running' && m.status !== 'queued')
+		.sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
+	return { shown: ended.slice(0, ENDED_SHOWN), more: Math.max(0, ended.length - ENDED_SHOWN) };
 }
 
 // ── Watches (#371 step 3) ────────────────────────────────────────────────────

@@ -352,7 +352,7 @@ def _build_event(
 # Terminal statuses a claimed completion frame may carry. Anything else (an
 # unknown string, or no status at all) settles the card as "completed" — a
 # finished task must never be left running on the strip.
-_TERMINAL_FRAME_STATES = ("completed", "failed", "cancelled")
+_TERMINAL_FRAME_STATES = ("completed", "failed", "cancelled", "error", "killed")
 
 
 def _registry_kind(session_id: str, task_id: Any) -> Dict[str, Any]:
@@ -1041,6 +1041,8 @@ class TurnRecorder:
                 ):
                     continue
                 status = frame.get("status")
+                if status == "stopped":
+                    status = "killed"
                 state = (
                     str(status) if status in _TERMINAL_FRAME_STATES else "completed"
                 )

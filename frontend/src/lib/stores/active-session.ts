@@ -1338,8 +1338,8 @@ export const activeSession = {
 	},
 
 	/** The chat's sessions changed and the open one still has no row (#1725):
-	 *  read its stored project again, which a handoff may have changed, and its
-	 *  agent, which a send from another worker may have. */
+	 *  read its stored project again, which a handoff may have changed, its
+	 *  agent, which a send from another worker may have, and its name. */
 	revalidateStoredProject(sessionsList: { id: string }[]): void {
 		const sessionId = _state.sessionId;
 		if (!sessionId || _state.liveStoredProject?.sessionId !== sessionId) return;
@@ -1609,6 +1609,17 @@ export const activeSession = {
 		if (_state.sessionId !== sessionId) return;
 		_update(s => ({ ...s, title }));
 		persistSession();
+	},
+
+	/**
+	 * The open chat was renamed on another worker. Only that worker's own
+	 * clients get the push; here the refreshed row is what tells. The row
+	 * already carries a rename made in this tab, saved or still on its way.
+	 */
+	adoptSavedTitle(sessionsList: { id: string; title?: string | null }[]): void {
+		const sessionId = _state.sessionId;
+		const title = sessionId ? sessionsList.find(s => s.id === sessionId)?.title : null;
+		if (sessionId && title && title !== _state.title) activeSession.setTitle(sessionId, title);
 	},
 
 	// ── Session Run Binding ─────────────────────────────────────────

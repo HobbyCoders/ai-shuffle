@@ -97,7 +97,8 @@ def test_buffer_phase_failed_bulk_insert_rolls_back_before_per_row_fallback(
     monkeypatch.setattr(store, "stash_pending_batch", failed_stash)
     with b.active():
         result = engine.apply_batch(ops[1:])
-        assert attempts == [engine.APPLY_CHUNK] * 3
+        # The whole run first, then the pieces the per-op path may take.
+        assert attempts == [len(ops) - 1] + [engine.APPLY_CHUNK] * 3
         assert result.pending == len(ops) - 1 and result.retry == result.rejected == 0
         with store.get_db() as conn:
             cur = conn.cursor()

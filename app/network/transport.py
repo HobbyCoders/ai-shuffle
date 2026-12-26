@@ -28,7 +28,7 @@ import random
 import threading
 import time
 from contextlib import nullcontext
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence
 
 import httpx
 
@@ -83,6 +83,13 @@ SYNC_PUSH_SECONDS = 5.0
 # started. One that takes longer carries on in the background while the loop
 # serves the other peers; it wakes the loop when it has something to follow up.
 SYNC_PASS_WAIT_SECONDS = 1.0
+# A batch this worker handed a peer on that peer's own pull counts as on its
+# way for this long. Our push skips it, and stands down while the peer is
+# still draining a backlog: a returning peer otherwise got, and applied, all
+# of it twice. A peer that does not pull again in this time is pushed to.
+PEER_PULL_SECONDS = 5.0
+# A connection that ended before the answer, unlike a refused or slow one.
+DROPPED_ERRORS = (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError)
 # A link's last sync pass (``PeerLink.last_pass``) and how long each outcome
 # keeps counting for ``caught_up_since_start``: a connected peer is passed at
 # least every SYNC_IDLE_MAX_SECONDS, an offline one retried within
@@ -243,6 +250,43 @@ def note_watermarks(device_id: str, watermarks: dict, *, catalog_backlog: bool =
     _peer_catalog_backlog[device_id] = catalog_backlog
     if binding is not None:
         _peer_watermark_binding[device_id] = binding
+
+
+class _Served(NamedTuple):
+    """What a peer's latest pull took from this worker (``note_served``)."""
+
+    at: float  # monotonic
+    draining: bool
+    frontier: Dict[str, Dict[str, int]]
+
+
+_served: Dict[str, _Served] = {}
+
+
+def note_served(device_id: str, ops: Sequence[Mapping[str, Any]], *, limit: int) -> None:
+    """A peer pulled ``ops``. A full batch means it is draining a backlog.
+
+    Short requests (``fetch_heads`` asks for one op and ignores it) say
+    nothing about what the peer will apply.
+    """
+    if limit < BATCH_LIMIT:
+        return
+    if not ops:
+        _served.pop(device_id, None)
+        return
+    frontier: Dict[str, Dict[str, int]] = {}
+    for env in ops:
+        bucket = frontier.setdefault(env["origin_device_id"], {})
+        key = str(env["origin_incarnation"])
+        bucket[key] = max(bucket.get(key, 0), int(env["origin_seq"]))
+    _served[device_id] = _Served(time.monotonic(), len(ops) >= limit, frontier)
+
+
+def _recently_served(device_id: str) -> Optional[_Served]:
+    served = _served.get(device_id)
+    if served is None or time.monotonic() - served.at > PEER_PULL_SECONDS:
+        return None
+    return served
 
 
 def state_copy_status() -> Optional[dict]:
@@ -653,6 +697,7 @@ class PeerLink:
         self.backoff_until = time.monotonic() + peer_backoff_seconds(self.failures)
         self._push_resume = None  # the next push starts from the peer's own view
         self._leave_copy_queue()  # backing off: no peer yields a state copy to this one
+        _retry_after_backoff(self)
         if self.failures == 1:
             try:
                 from app.network import hub
@@ -815,7 +860,15 @@ class PeerLink:
                 status, _type, raw = answer
                 return _decode_answer(status, raw)
         await self.authenticate(client, ctx)
-        return await self._request(client, method, path, json_body=json_body, params=params, timeout=timeout)
+        try:
+            return await self._request(client, method, path, json_body=json_body, params=params, timeout=timeout)
+        except DROPPED_ERRORS:
+            # The connection ended without an answer. A peer that wakes from
+            # sleep closes the idle connections it held, also one we are
+            # waiting on, so this says nothing about its health. Everything
+            # sent this way is safe to repeat (``_lan_exchange``): ask once
+            # more, on a new connection, before calling the peer unreachable.
+            return await self._request(client, method, path, json_body=json_body, params=params, timeout=timeout)
 
     async def fetch_bytes(self, client: httpx.AsyncClient, ctx: engine.NetworkContext, path: str, *,
                           limit: int, timeout: float = 60.0) -> tuple[int, bytes]:
@@ -964,7 +1017,9 @@ class PeerLink:
             raise PeerError("endpoint answered for another device")
         return result["token"], float(result.get("expires_at") or (time.time() + tokens.TOKEN_TTL_SECONDS))
 
-    async def sync_once(self, client: httpx.AsyncClient, ctx: engine.NetworkContext, *, catch_up: bool = False) -> dict:
+    async def sync_once(self, client: httpx.AsyncClient, ctx: engine.NetworkContext, *, catch_up: bool = False,
+                        before_apply: Optional[Callable[[], Awaitable[None]]] = None) -> dict:
+        """One pass. ``before_apply`` is awaited once the peer's first answer is in and before any of it is used."""
         async with self._sync_lock:
             self.syncing = catch_up
             # Outcomes are dated from the pass's start, so a pass that spans a
@@ -972,7 +1027,7 @@ class PeerLink:
             self._pass_started = time.time()
             prior = self.last_pass
             try:
-                return await self._sync_once(client, ctx, catch_up=catch_up)
+                return await self._sync_once(client, ctx, catch_up=catch_up, before_apply=before_apply)
             except Exception as exc:
                 # Once the peer answered an exchange this pass recorded an
                 # outcome (``_sync_once``); a later failure keeps it. Before
@@ -1025,7 +1080,8 @@ class PeerLink:
             "platform": identity_mod.platform_name(),
         }
 
-    async def _sync_once(self, client: httpx.AsyncClient, ctx: engine.NetworkContext, *, catch_up: bool) -> dict:
+    async def _sync_once(self, client: httpx.AsyncClient, ctx: engine.NetworkContext, *, catch_up: bool,
+                         before_apply: Optional[Callable[[], Awaitable[None]]] = None) -> dict:
         """Full exchange with this peer. Returns a small summary."""
         global _receiving_state
         await self.open(client, ctx)
@@ -1053,6 +1109,8 @@ class PeerLink:
             if catch_up and target is None and not exchange.get("flushed"):
                 raise PeerError("Update this worker to support startup sync")
             if target is None:
+                if before_apply is not None:
+                    await before_apply()
                 # Catch up to a fixed frontier, not a continuously moving writer.
                 target = {origin: dict(streams) for origin, streams in theirs.items() if origin != ctx.device_id}
             deferred = False
@@ -1161,6 +1219,17 @@ class PeerLink:
                 bucket[key] = max(int(bucket.get(key, 0)), seq)
         push_deadline = time.monotonic() + SYNC_PUSH_SECONDS
         while True:
+            # The peer may be pulling this same backlog. A launch's own pass
+            # (``catch_up``) is not repeated, so it always delivers.
+            served = None if catch_up else _recently_served(self.device_id)
+            if served is not None:
+                if _advance(theirs, served.frontier):
+                    # Not acknowledged yet: compare again soon, so a pull that
+                    # broke off costs the peer a short delay, never an op.
+                    summary["unsettled"] = True
+                if served.draining:
+                    summary["unsettled"] = True
+                    break
             outbound, _, snapshot = await asyncio.to_thread(
                 store.exchange_batch, theirs, limit=BATCH_LIMIT, exclude_origin=self.device_id)
             if snapshot:
@@ -1533,6 +1602,21 @@ def peer_backoff_seconds(failures: int) -> float:
     return step / 2 + random.random() * step / 2
 
 
+def _retry_after_backoff(link: PeerLink) -> None:
+    """Wake the sync loop when ``link``'s backoff ends (on its event loop).
+
+    Its idle wait can be much longer than an early backoff, and a pass that
+    fails late does so while the loop already waits.
+    """
+    def due() -> None:
+        if (_wake is not None and _links.get(link.device_id) is link and link.failures
+                and link.backoff_until <= time.monotonic()):
+            _wake.set()
+
+    if _wake is not None and _loop is not None and not _loop.is_closed():
+        _loop.call_later(max(0.0, link.backoff_until - time.monotonic()), due)
+
+
 async def _refresh_links(ctx: engine.NetworkContext) -> None:
     def _read():
         return engine.all_presence(), store.list_members(include_revoked=False)
@@ -1788,6 +1872,18 @@ def _untried_peer(ctx: engine.NetworkContext, peer_device_id: str) -> bool:
         if dial_endpoints(peer_endpoints(row, presence.get(device_id))):
             return True
     return False
+
+
+def _advance(view: Dict[str, Dict[str, int]], frontier: Mapping[str, Mapping[str, int]]) -> bool:
+    """Raise ``view`` to ``frontier``. Returns whether any stream moved."""
+    moved = False
+    for origin, streams in frontier.items():
+        bucket = view.setdefault(origin, {})
+        for key, seq in streams.items():
+            if int(bucket.get(key, 0)) < seq:
+                bucket[key] = seq
+                moved = True
+    return moved
 
 
 def _reached(current: Dict[str, Dict[str, int]], target: Dict[str, Dict[str, int]]) -> bool:
@@ -2413,6 +2509,7 @@ def forget_peers() -> None:
     _peer_watermark_binding.clear()
     _snapshot_peers.clear()
     _peer_catalog_backlog.clear()
+    _served.clear()
     with _session_watermark_lock:
         _session_interests.clear()
         _session_watermarks.clear()

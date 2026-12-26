@@ -346,6 +346,34 @@ def child():
                 emit("pull_received", op=op_key(env))
         return result
     transport.PeerLink._request = exchange_request
+
+    # Catch-up attribution. Stages overlap when requests are read ahead, so
+    # they are reported as separate totals and never summed into the latency.
+    def timed(owner, name, stage, count):
+        original = getattr(owner, name)
+        @functools.wraps(original)
+        def call(*args, **kwargs):
+            start = time.monotonic()
+            result = original(*args, **kwargs)
+            emit("stage", stage=stage, seconds=time.monotonic()-start, ops=count(args, result))
+            return result
+        setattr(owner, name, call)
+    from app.db import network as network_store
+    timed(engine, "_apply_batch", "apply", lambda args, result: result.applied)
+    timed(engine, "_apply_chunk", "chunk", lambda args, result: len(args[0]))
+    timed(engine, "_notify", "notify", lambda args, result: len(args[0]))
+    timed(network_store, "exchange_batch", "serve", lambda args, result: len(result[0]))
+    timed(network_store, "local_watermarks", "watermarks", lambda args, result: 0)
+    original_call = transport.PeerLink.call
+    @functools.wraps(original_call)
+    async def peer_call(self, client, ctx, method, path, **kwargs):
+        start = time.monotonic()
+        result = await original_call(self, client, ctx, method, path, **kwargs)
+        if path == "/api/v1/network/peer/exchange":
+            emit("stage", stage="request", seconds=time.monotonic()-start, ops=len(result.get("ops") or []))
+        return result
+    transport.PeerLink.call = peer_call
+
     original_loop = transport.sync_loop
     async def sync_loop():
         nonlocal loop
@@ -614,6 +642,18 @@ def stages(start, visible, source, peer, collection, record_id=None):
     return result
 
 
+def stage_totals(before, after):
+    """Seconds, calls and operations per catch-up stage between two /metrics reads."""
+    totals = {}
+    for event in after["events"]:
+        if event["kind"] == "stage" and before["now"] <= event["t"] < after["now"]:
+            cell = totals.setdefault(event["stage"], dict(ms=0.0, calls=0, ops=0))
+            cell["ms"] += event["seconds"]*1000
+            cell["calls"] += 1
+            cell["ops"] += event["ops"]
+    return totals
+
+
 def run(args):
     output = Path(args.output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -787,6 +827,7 @@ def run(args):
                         sid = str(uuid.uuid4())
                         a.action("new_chat", sid=sid)
                         wait_for(lambda: any(r["id"] == sid for r in b.api("sessions")))
+                        before = [w.probe("/metrics") for w in (a, b)]
                         os.kill(b.receipt["pid"], signal.SIGSTOP)
                         try:
                             wrote = a.action("append", sid=sid, count=count)
@@ -798,10 +839,49 @@ def run(args):
                             os.kill(b.receipt["pid"], signal.SIGCONT)
                         _, end = wait_for(lambda: b.action("count", sid=sid)["result"] == expected,
                                           timeout=1200, interval=.5)
+                        after = [w.probe("/metrics") for w in (a, b)]
                         samples.append(dict(journey=f"catchup_{count}", total_ms=(end-start)*1000,
-                                            events=expected, offline_seconds=args.offline_seconds))
+                                            events=expected, offline_seconds=args.offline_seconds,
+                                            stages={label: stage_totals(first, last) for label, first, last
+                                                    in zip(("A", "B"), before, after)}))
                         save()
                         print(f"catchup_{count}", round((end-start)*1000), "ms", flush=True)
+
+            # A peer that was away while chats really ran: their operation mix
+            # (rewrites, chat and turn records between events), not bulk inserts.
+            for i in range(args.runs if args.streamed_catchup and not (
+                    args.stream_only or args.projects_only or args.memory_only) else 0):
+                with attempt(samples, save, "catchup_streamed"):
+                    sids = [str(uuid.uuid4()) for _ in range(args.streamed_catchup)]
+                    for sid in sids:
+                        a.action("new_chat", sid=sid)
+                    wait_for(lambda: set(sids) <= {r["id"] for r in b.api("sessions?limit=100")})
+                    before = [w.probe("/metrics") for w in (a, b)]
+                    os.kill(b.receipt["pid"], signal.SIGSTOP)
+                    try:
+                        readers = [EventReader(a, sid) for sid in sids]
+                        for reader in readers:
+                            reader.start()
+                        for sid in sids:
+                            a.action("stream", sid=sid, prompt="[script:long tps=400]")
+                        for reader in readers:
+                            reader.finish()
+                        time.sleep(args.offline_seconds)
+                        expected = {sid: a.action("count", sid=sid)["result"] for sid in sids}
+                    finally:
+                        start = time.monotonic()
+                        os.kill(b.receipt["pid"], signal.SIGCONT)
+                    _, end = wait_for(lambda: all(b.action("count", sid=sid)["result"] == n
+                                                  for sid, n in expected.items()), timeout=1200, interval=.1)
+                    after = [w.probe("/metrics") for w in (a, b)]
+                    mix = Counter(e["collection"] for e in after[0]["events"]
+                                  if e["kind"] == "published" and e["t"] >= before[0]["now"])
+                    samples.append(dict(journey="catchup_streamed", total_ms=(end-start)*1000,
+                                        events=sum(expected.values()), published=dict(mix),
+                                        stages={label: stage_totals(first, last) for label, first, last
+                                                in zip(("A", "B"), before, after)}))
+                    save()
+                    print("catchup_streamed", round((end-start)*1000), "ms", flush=True)
 
             if args.long_seed and not args.stream_only and not args.projects_only:
                 with attempt(samples, save, "long_seed_setup"):
@@ -872,6 +952,8 @@ def main():
     p.add_argument("--output", required=True)
     p.add_argument("--runs", type=int, default=10)
     p.add_argument("--catchup", type=int, nargs="*", default=[1000, 10000])
+    p.add_argument("--streamed-catchup", type=int, default=0, metavar="CHATS",
+                   help="also measure catch-up on CHATS chats streamed while the peer was paused")
     p.add_argument("--offline-seconds", type=float, default=10)
     p.add_argument("--idle-seconds", type=float, default=180)
     p.add_argument("--long-seed", action="store_true")

@@ -119,6 +119,7 @@ TRANSCRIPT_ROUTES = [
     ("GET", "/api/v1/commands/rewind/checkpoints/{sid}/legacy"),
     ("POST", "/api/v1/network/sessions/{sid}/fork-here"),
     ("GET", "/api/sessions/{sid}/swarms"),
+    ("GET", "/api/sessions/{sid}/background-activity"),
 ]
 
 #: Who reads which chat: the image rule's answers.
