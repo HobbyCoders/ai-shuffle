@@ -210,6 +210,7 @@ class WorkerAccessSmokeTest {
         assertTrue("the call goes on", call(activity).active)
         assertEquals("a second session would end the first one", sessionsBefore, sessions.get())
     }
+    private fun recent() = ServerStore.get(context).run { orderedByRecentUse(getAll()) }.map { it.id }
     private inline fun <reified A : android.app.Activity> front(): A =
         ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<A>().single()
     private fun tapRow(activity: android.app.Activity, words: String) = instrumentation.runOnMainSync {
@@ -232,8 +233,10 @@ class WorkerAccessSmokeTest {
         val activity = onCall()
         instrumentation.runOnMainSync { activity.startActivity(chat().putExtra(ChatActivity.EXTRA_SERVER_ID, laptop.id)) }
         waitFor("The other worker's chat did not open") { activity.lifecycle.currentState == Lifecycle.State.CREATED && resumed(ChatActivity::class.java) && sessions.get() == 2 }
+        waitFor("The other worker's page did not load") { recent().first() == laptop.id }
         val tap = VoiceCallService.notification(context, VoiceCallService.Call(studio.id, "Studio")).contentIntent
         tap.send(); returned(activity, 2)
+        assertEquals("the next launch opens the worker they came back to", listOf(studio.id, laptop.id), recent())
         tap.send(); returned(activity, 2)
     }
 
@@ -278,6 +281,19 @@ class WorkerAccessSmokeTest {
             page = PAGE
             instrumentation.runOnMainSync { find(activity.window.decorView) { (it as? android.widget.TextView)?.text?.toString() == "Try again" }!!.performClick() }
             shown(activity)
+        }
+    }
+
+    @Test fun aPageThatDrawsAfterAllIsCheckedAgainWhenItReloads() {
+        page = EMPTY
+        ActivityScenario.launch<ChatActivity>(chat()).use { scenario ->
+            val activity = scenario.activity()
+            waitFor("An empty page was shown as chat") { text(activity, "Studio didn’t open") }
+            evaluate(activity, "document.body.innerHTML = '<h1>Late</h1>'")
+            instrumentation.runOnMainSync { activity.handleShellMessage(MobileUi.ShellMessage.UiReady) }
+            shown(activity)
+            evaluate(activity, "location.reload()")
+            waitFor("The empty page was left on screen") { covered(activity) && text(activity, "Studio didn’t open") }
         }
     }
 

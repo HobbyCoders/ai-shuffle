@@ -97,7 +97,10 @@ class ChatActivity : NativeScreen() {
     private val opening = ChatOpening(::later)
     private val reveal = PageReveal(::later, look = { seen -> web.evaluateJavascript(MobileUi.HAS_CONTENT) { seen(it == "true") } },
         blank = { cannotOpen("The worker answered, but its page stayed empty. Try again in a moment."); updateBar() },
-        silent = { pageFailed(web, "Chat could not reach ${server.name}.", unreachable = true) }) { surface.lift(); updateBar() }
+        silent = { pageFailed(web, "Chat could not reach ${server.name}.", unreachable = true) }) {
+        reloadOnSession = false // it drew after all: this page stays, and its next reload is checked again
+        surface.lift(); updateBar()
+    }
     private fun later(delay: Long, run: () -> Unit) { web.postDelayed({ if (!isDestroyed) run() }, delay) }
     /** Opened by the owner's own choice (a pick, a tapped notification) and not shown yet: never move on from it. */
     private var picked = false
@@ -907,6 +910,8 @@ class ChatActivity : NativeScreen() {
          */
         internal fun returnToCall(from: Activity, worker: String, chat: String? = null, post: String? = null): Boolean {
             val call = open.lastOrNull { it.voiceCall.active }?.takeIf { it !== from && it.server.id == worker && it.validDocument() } ?: return false
+            // Nothing loads here, so this is where the worker becomes the one the next launch opens.
+            ServerStore.get(from).markUsed(worker)
             // Android picks the topmost chat, so none may be left above the call.
             if (from is ChatActivity) from.finish()
             call.closeOlderChats()
