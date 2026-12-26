@@ -332,7 +332,7 @@ export function memberStateLabel(status: SwarmTask['status']): string {
 
 /** "just now", "5m ago", "1h ago". */
 export function formatAgo(at: number, now: number): string {
-	const mins = Math.round(Math.max(0, now - at) / 60_000);
+	const mins = Math.floor(Math.max(0, now - at) / 60_000);
 	if (mins < 1) return 'just now';
 	return mins < 60 ? `${mins}m ago` : `${Math.floor(mins / 60)}h ago`;
 }

@@ -439,7 +439,7 @@ describe('RunningTasksList swarms', () => {
 	});
 
 	it('names members as they end while the swarm row is closed', async () => {
-		const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+		const ago = (min: number) => new Date(Date.now() - min * 60_000 - 5_000).toISOString();
 		const ended = (id: string, status: string, min: number) =>
 			({ id, title: `Part ${id}`, agent: 'Writer', depends_on: [], status, finished_at: ago(min) });
 		render(RunningTasksList, { props: { sessionId: 's1' } });
@@ -467,7 +467,7 @@ describe('RunningTasksList swarms', () => {
 			task('young', { subject: 'Young one' })
 		]);
 		mocks.backgroundActivity.mockResolvedValue({
-			swarm_1: Date.now() - 2 * min, quiet: Date.now() - 34 * min, young: Date.now()
+			swarm_1: Date.now() - 2 * min - 5_000, quiet: Date.now() - 34 * min - 5_000, young: Date.now()
 		});
 		render(RunningTasksList, { props: { sessionId: 's1' } });
 		await waitFor(() => expect(rowOf('Release review').textContent).toContain('Last activity 2m ago'));
