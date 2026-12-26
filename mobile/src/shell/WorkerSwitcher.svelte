@@ -71,8 +71,8 @@
 	let asked: ConnectionWorker | null = null;
 	/** Another worker's page was asked for: this one closes unless that fails. */
 	let leaving = false;
-	/** The pick waits for a message on its way out. Until it goes, it can be replaced. */
-	let holding = $state(false);
+	/** The pick that has not gone yet: it waits for a message on its way out, then for a call to end. */
+	let picked = $state.raw<{ worker: ConnectionWorker; route: Exclude<SwitchRoute, { kind: 'current' | 'unavailable' }> } | null>(null);
 	let mounted = false;
 	let connectTimer: ReturnType<typeof setTimeout> | undefined;
 	let statusTimer: ReturnType<typeof setTimeout> | undefined;
@@ -132,6 +132,7 @@
 		document.addEventListener('visibilitychange', visibility);
 		return () => {
 			mounted = false;
+			picked = null;
 			clearInterval(timer);
 			clearTimeout(connectTimer);
 			clearTimeout(statusTimer);
@@ -218,7 +219,7 @@
 	function closeSheet() {
 		open = false;
 		refused = null;
-		if (holding) stopConnecting();
+		if (picked) stopConnecting();
 	}
 
 	// --- switching ---------------------------------------------------------------
@@ -233,7 +234,7 @@
 		connecting = null;
 		asked = null;
 		leaving = false;
-		holding = false;
+		picked = null;
 		dropHandedDrafts();
 	}
 	/** Back to the list, with the reason on the row that was tapped. */
@@ -244,8 +245,9 @@
 	}
 
 	function connect(worker: ConnectionWorker) {
-		if (connecting && !holding) return;
-		holding = false;
+		if (connecting && !picked) return;
+		// Until it has gone, a pick is replaced by the next one, or by staying here.
+		stopConnecting();
 		const route = switchRoute(worker, {
 			inApp: isBundledMobile(),
 			canSwitch: nativeCapability(WORKER_SWITCH_CAPABILITY),
@@ -253,8 +255,18 @@
 		});
 		if (route.kind === 'current') return closeSheet();
 		if (route.kind === 'unavailable') return refuse(worker, route.reason);
+		picked = { worker, route };
+		leave();
+	}
+
+	function leave() {
+		if (!picked) return;
+		const { worker } = picked;
+		// Its words are in no draft until it is sent or put back (a refused send does that before
+		// the next check). The waits before a send are bounded; a request under way may have arrived.
+		if (pendingSendReason()) return wait(worker, SEND_CHECK_MS, leave);
 		wait(worker, HANGUP_WAIT_MS + ANSWER_MS);
-		if (!leaveCall(`Connecting to ${worker.name} ends the current voice call. Continue?`, () => go(worker, route))) stopConnecting();
+		if (!leaveCall(`Connecting to ${worker.name} ends the current voice call. Continue?`, go)) stopConnecting();
 	}
 
 	/** The app closes this page for the next worker's, unless a voice call keeps it. */
@@ -263,15 +275,11 @@
 		else handOverDrafts($activeSession);
 	}
 
-	function go(worker: ConnectionWorker, route: Exclude<SwitchRoute, { kind: 'current' | 'unavailable' }>) {
-		// Its words are in no draft until it is sent or put back (a refused send does that before
-		// the next check). The waits before a send are bounded; a request under way may have arrived.
-		holding = !!pendingSendReason();
-		if (holding) {
-			clearTimeout(connectTimer);
-			connectTimer = setTimeout(() => go(worker, route), SEND_CHECK_MS);
-			return;
-		}
+	/** With the pick as it is now: a hangup takes a moment, and the person may have stayed. */
+	function go() {
+		if (!picked) return;
+		const { worker, route } = picked;
+		picked = null;
 		leaving = true;
 		handOver();
 		if (route.kind === 'native') {
@@ -314,7 +322,7 @@
 					{@const state = going ? { line: 'working' as const, text: 'Connecting' } : workerState(worker)}
 					{@const reason = refused?.key === workerKey(worker) ? refused.reason : null}
 					<button type="button" class="phone-sheet-row wk" class:going class:off={worker.online === false && !going} data-worker={worker.id}
-						role="radio" aria-checked={worker.current} aria-disabled={!!connecting && !holding} onclick={() => connect(worker)}>
+						role="radio" aria-checked={worker.current} aria-disabled={!!connecting && !picked} onclick={() => connect(worker)}>
 						<span class="wk-line">{#if state.line}<StateLine state={state.line} width={28} height={16} />{/if}</span>
 						<span class="wk-text">
 							<span class="wk-who"><span class="wk-name">{worker.name}</span>{#if worker.current}<Check size={18} strokeWidth={2.2} aria-hidden="true" />{/if}</span>

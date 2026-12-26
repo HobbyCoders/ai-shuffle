@@ -20,6 +20,7 @@ vi.mock('$lib/services/voiceCall', async () => {
 
 import { get } from 'svelte/store';
 import { listInstalls } from '$lib/api/installs';
+import { hangup } from '$lib/services/voiceCall';
 import { refreshWorkerPresence, resetWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 import { createMessageSender, trackSend } from '$lib/stores/session/message-sender';
 import WorkerSwitcher from './WorkerSwitcher.svelte';
@@ -332,6 +333,16 @@ describe('switching in the app', () => {
 			expect(asked()).toEqual(['w3']);
 		});
 
+		it('go nowhere when the person taps the worker they are on', async () => {
+			await ready();
+			const settle = sending();
+			await fireEvent.click(row('ServerWorker'));
+			await fireEvent.click(row('DesktopWorker'));
+			settle(false);
+			await vi.advanceTimersByTimeAsync(300);
+			expect([asked(), handed()]).toEqual([[], null]);
+		});
+
 		it('stay with the page a voice call keeps', async () => {
 			await ready();
 			vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -357,6 +368,45 @@ describe('switching in the app', () => {
 		await fireEvent.click(row('ServerWorker'));
 		await waitFor(() => expect(posted().at(-1)).toEqual({ type: 'connect', worker: 'w2' }));
 		expect(confirm).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([['closed', []], ['unmounted', []], ['given another pick', ['w3']]])('goes by the last word when the sheet is %s while a call hangs up', async (what, asked) => {
+		inApp(['worker-list']);
+		const { said, unmount } = show(true);
+		await connected(said);
+		await appList();
+		vi.useFakeTimers();
+		vi.spyOn(window, 'confirm').mockReturnValue(true);
+		call.active = true;
+		let ended!: () => void;
+		vi.mocked(hangup).mockReturnValueOnce(new Promise<void>((resolve) => { ended = resolve; }) as never);
+		await fireEvent.click(row('ServerWorker'));
+		if (what === 'closed') await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+		else if (what === 'unmounted') unmount();
+		else await fireEvent.click(row('Laptop'));
+		call.active = false;
+		ended();
+		await vi.advanceTimersByTimeAsync(500);
+		expect(posted().filter((m) => m.type === 'connect').map((m) => m.worker)).toEqual(asked);
+	});
+
+	it('asks about a call that began while a message was on its way out', async () => {
+		inApp(['worker-list']);
+		const { said } = show(true);
+		await connected(said);
+		await appList();
+		vi.useFakeTimers();
+		const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+		let settle!: (sent: boolean) => void;
+		void trackSend(() => new Promise<boolean>((resolve) => (settle = resolve)));
+		await fireEvent.click(row('ServerWorker'));
+		expect(confirm).not.toHaveBeenCalled();
+		call.active = true;
+		settle(true);
+		await vi.advanceTimersByTimeAsync(300);
+		expect(confirm).toHaveBeenCalledTimes(1);
+		expect(posted().some((m) => m.type === 'connect')).toBe(false);
+		expect(said.trouble).toBeNull();
 	});
 
 	it('adds a worker from the last row, also when this one is out of reach', async () => {
