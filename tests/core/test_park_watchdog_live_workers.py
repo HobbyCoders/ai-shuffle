@@ -400,6 +400,8 @@ def _swarm(session_id, members, *, updated_at=_OLD_TS, status="running"):
     database.create_session(session_id=session_id, profile_id=None, title="coordinator")
     task_registry.start_task(session_id, swarm_id, "agent", "batch", tool_use_id=swarm_id)
     task_registry.mark_background_launch(session_id, swarm_id)
+    # The chat's own start event then restamps it a shell.
+    task_registry.start_task(session_id, swarm_id, "shell", None)
     # Real dispatch lists every member as a task of the chat as well.
     for member in members:
         worker_id = member["worker_session_id"]
@@ -415,7 +417,6 @@ def _swarm(session_id, members, *, updated_at=_OLD_TS, status="running"):
             "started_at": _OLD_TS, "updated_at": _OLD_TS,
         })
     upsert_background_task({
-        # The chat's start event restamps a launched Swarm as a shell.
         "task_id": swarm_id, "session_id": session_id, "kind": "shell",
         "tool_use_id": swarm_id, "title": "batch", "status": "running",
         "started_at": _OLD_TS, "updated_at": _OLD_TS,
