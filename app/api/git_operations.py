@@ -333,7 +333,7 @@ def _checkout_busy_session_ids(project_id: str, working_dir: str) -> Optional[Li
     deletion is safe, and the session may be unrelated work that must not be
     stopped.
     """
-    from app.core.project_resolver import resolve_existing_cwd
+    from app.core.project_resolver import refused_checkout_path, resolve_existing_cwd
     from app.db.checkouts import get_checkouts_by_path
     from app.db.sessions import list_sessions_for_cleanup
     from app.db import database
@@ -357,6 +357,12 @@ def _checkout_busy_session_ids(project_id: str, working_dir: str) -> Optional[Li
                 cwd = get_worktree_working_dir(worktree) if worktree else None
             else:
                 cwd = resolve_existing_cwd(session)
+                if not cwd:
+                    # Off its branch in another known folder: unrelated (#2409).
+                    # In this one, keep the checkout rather than stop its work.
+                    refused = refused_checkout_path(session)
+                    if refused and Path(refused).resolve() != target:
+                        continue
             if not cwd:
                 return None
             if Path(cwd).resolve() == target:

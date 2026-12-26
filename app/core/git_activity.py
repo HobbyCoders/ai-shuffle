@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from app.core.git_service import git_service
-from app.core.project_resolver import resolve_existing_cwd, resolve_project_v2
+from app.core.project_resolver import refused_checkout_path, resolve_existing_cwd, resolve_project_v2
 from app.core.task_registry import task_registry
 from app.db import database
 from app.db.base import get_db
@@ -109,6 +109,13 @@ def busy_git_target_sessions(project_id, working_dir, branches=(), exclude=(), *
                 cwd = get_worktree_working_dir(row) if row else None
             else:
                 cwd = resolve_existing_cwd(session)
+                if not cwd:
+                    # Detached or switched, but at a known folder: it uses that
+                    # folder and the branches held there, nothing else (#2409).
+                    cwd = refused_checkout_path(session)
+                    if cwd and wanted & git_service.get_held_branches(cwd):
+                        busy.append(session['id'])
+                        continue
             if not cwd:
                 raise GitActivityUnavailable(
                     f"Unknown cwd of an active session (session {session['id']})",
