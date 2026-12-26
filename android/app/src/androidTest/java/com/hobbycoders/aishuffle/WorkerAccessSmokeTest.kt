@@ -305,6 +305,19 @@ class WorkerAccessSmokeTest {
         }
     }
 
+    @Test fun theBlankPageOfAFailedLoadStartingLateDoesNotStopTheNextTry() {
+        ActivityScenario.launch<ChatActivity>(chat()).use { scenario ->
+            val activity = scenario.activity(); shown(activity)
+            evaluate(activity, "window.before = true")
+            instrumentation.runOnMainSync {
+                val page = web(activity.window.decorView)!!
+                ChatActivity::class.java.getDeclaredMethod("loadUi").apply { isAccessible = true }.invoke(activity)
+                page.webViewClient.onPageStarted(page, "about:blank", null)
+            }
+            waitFor("The new try was stopped") { evaluate(activity, "!window.before && !!document.querySelector('h1')") == "true" }
+        }
+    }
+
     @Test fun nobodyAnsweringLeavesTheStuckWorkerForTheChoiceInTime() {
         ServerStore.get(context).add(laptop); hold = true
         ActivityScenario.launch<ChatActivity>(chat()).use {

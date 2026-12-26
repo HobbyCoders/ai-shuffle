@@ -335,7 +335,8 @@ class ChatActivity : NativeScreen() {
                 downloads.navigating()
                 cancelPagePermissions()
                 listWanted = false; presence.stop()
-                if (!workerDocumentAllowed) { view.stopLoading(); return }
+                // The blank page after a failed load may start late: stopping then would stop the next try.
+                if (!workerDocumentAllowed) { if (url != "about:blank") view.stopLoading(); return }
                 if (pageFailure != null) workerDocumentAllowed = false
                 // The page loaded itself again (its worker was updated): what the last document said is void.
                 else if (!reloadOnSession && reveal.document()) newDocument()
