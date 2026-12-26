@@ -7,7 +7,8 @@ export async function backgroundActivity(sessionId: string): Promise<Record<stri
 		withAuth({ headers: { Accept: 'application/json' } })
 	);
 	// A worker that has not updated yet has no such endpoint: show no line.
-	if (!response.ok) return {};
+	if (response.status === 404) return {};
+	if (!response.ok) throw new Error(`Background activity: HTTP ${response.status}`);
 	const body: unknown = await response.json();
 	const activity = body && typeof body === 'object' && 'activity' in body ? body.activity : null;
 	const times: Record<string, number> = {};

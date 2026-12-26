@@ -135,7 +135,8 @@
 		type StoppedRecord,
 		type SwarmMemberRow,
 		type SwarmRow,
-		type WatchListRow
+		type WatchListRow,
+		type ActivityReading
 	} from './running-tasks';
 
 	interface Props {
@@ -391,15 +392,17 @@
 
 	// When each running agent last did something, read once a minute while the
 	// list is on screen, so a long wait never looks like a lost one.
-	let activity = $state<Record<string, number>>({});
-	const readActivity = $derived(onScreen && rows.some((r) => r.kind === 'agent' && r.state === 'running'));
+	let activity = $state.raw<ActivityReading>({ times: {}, readAt: 0 });
+	const readActivity = $derived(
+		onScreen && rows.some((r) => r.kind === 'agent' && r.type !== 'chat' && r.state === 'running')
+	);
 	$effect(() => {
 		const id = sessionId;
 		if (!id || !readActivity) return;
 		let current = true;
 		const read = () => backgroundActivity(id).then(
-			(times) => { if (current) activity = times; },
-			() => { /* keep the last reading; its age keeps growing on screen */ }
+			(times) => { if (current) activity = { times, readAt: Date.now() }; },
+			() => { /* keep the last reading; it never turns into a warning */ }
 		);
 		void read();
 		const poll = setInterval(read, 60_000);
@@ -964,14 +967,16 @@
 		{/if}
 		{#if row.type === 'swarm' && !open}
 			{@const ended = endedMembers(row)}
+			{@const latest = ended.shown[0]}
+			<!-- Mounted before the first one ends, and without the age, which ticks. -->
+			<span class="sr-only" role="status">{latest ? `${latest.title}: ${memberStateLabel(latest.status)}` : ''}</span>
 			{#if ended.shown.length}
-				<ul class="ended in-row" aria-label="Ended in {row.name}" aria-live="polite">
+				<ul class="ended in-row" aria-label="Ended in {row.name}">
 					{#each ended.shown as member (member.key)}
 						<li>
 							<StateIcon state={workState(member.status)} size={12} />
 							<span class="name-text" title={member.title}>{member.title}</span>
-							<span class="ended-when" aria-hidden="true">{memberStateLabel(member.status)} {formatAgo(member.endedAt ?? now, now)}</span>
-							<span class="sr-only">{memberStateLabel(member.status)}</span>
+							<span class="ended-when">{memberStateLabel(member.status)} {formatAgo(member.endedAt ?? now, now)}</span>
 						</li>
 					{/each}
 					{#if ended.more}<li class="ended-more">and {ended.more} more</li>{/if}

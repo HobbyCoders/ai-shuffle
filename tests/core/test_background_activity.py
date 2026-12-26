@@ -75,3 +75,26 @@ def test_the_endpoint_answers_for_the_chat_and_refuses_strangers(mock_db, monkey
 
     monkeypatch.setattr(swarms, "get_api_user_from_request", lambda _request: {"id": "someone"})
     assert client.get("/api/sessions/chat/background-activity").status_code == 403
+
+
+def test_a_mirrored_chats_agents_are_found_without_a_registry(mock_db):
+    _chat()
+    session_events.append_events("chat", [
+        {"type": "task.updated", "payload": {"task_id": task, "state": state, "kind": kind}}
+        for task, state, kind in (
+            ("solo", "running", "agent"), ("cmd", "running", "shell"), ("done", "completed", "agent"))])
+    task_registry.reset_all()
+
+    assert set(last_activity("chat")) == {"solo", "busy", "swarm_1"}
+
+
+@pytest.mark.parametrize("unseen", ["elsewhere", None])
+def test_a_swarm_with_a_member_it_cannot_see_reports_nothing(mock_db, unseen):
+    """Its own old publication would read as silence while that member works."""
+    _chat()
+    session_events.append_events("chat", [{"type": "swarm.updated", "payload": {"swarm": {
+        "id": "swarm_1", "status": "running", "updated_at": OLD, "tasks": [
+            {"id": "m", "worker_session_id": "busy", "status": "running"},
+            {"id": "far", "worker_session_id": unseen, "status": "running"}]}}}])
+
+    assert "swarm_1" not in last_activity("chat")
