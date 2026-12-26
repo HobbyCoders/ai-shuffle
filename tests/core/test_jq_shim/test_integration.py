@@ -97,14 +97,23 @@ class TestShimWithoutExecutableBit:
         assert installed.stat().st_mode & 0o7777 == 0o755
         assert installed.read_bytes() == content  # signed trees are verified by content
 
-    def test_a_tree_it_may_not_change_still_gets_an_environment(self, installed, monkeypatch, caplog):
-        def refuse(*_args, **_kwargs):
+    def test_a_failing_repair_warns_once_and_is_retried_until_it_succeeds(self, installed, monkeypatch, caplog):
+        attempts = []
+
+        def refuse(path, _mode):
+            attempts.append(path)
             raise PermissionError("read-only")
 
-        monkeypatch.setattr(Path, "chmod", refuse)
-        env = _get_jq_shim_env({"PATH": "/usr/bin"})
-        assert env["PATH"] == f"{installed.parent}{os.pathsep}/usr/bin"
-        assert "jq shim" in caplog.text
+        with monkeypatch.context() as locked:
+            locked.setattr(Path, "chmod", refuse)
+            for _ in range(3):
+                env = _get_jq_shim_env({"PATH": "/usr/bin"})
+                assert env["PATH"] == f"{installed.parent}{os.pathsep}/usr/bin"
+        assert attempts == [installed] * 3
+        assert [r.levelname for r in caplog.records if "jq shim" in r.getMessage()] == ["WARNING"]
+
+        _get_jq_shim_env({"PATH": "/usr/bin"})
+        assert os.access(installed, os.X_OK)
 
 
 class TestHookServiceIntegration:

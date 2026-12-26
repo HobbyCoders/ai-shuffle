@@ -136,6 +136,10 @@ def _fix_python_command_for_windows(command: str) -> str:
     return command
 
 
+# jq shims this process has already warned it could not make executable.
+_unrepaired_jq_shims: set[Path] = set()
+
+
 def _get_jq_shim_env(env: dict) -> dict:
     """
     Add the self-contained Python jq shim to PATH.
@@ -167,7 +171,10 @@ def _get_jq_shim_env(env: dict) -> dict:
             with service_files():
                 shim.chmod(0o755)
         except OSError as e:
-            logger.warning("Could not make the jq shim executable: %s", e)
+            # Every plugin command comes through here: retry each time, warn once.
+            if shim not in _unrepaired_jq_shims:
+                _unrepaired_jq_shims.add(shim)
+                logger.warning("Could not make the jq shim executable: %s", e)
 
     # Prepend to PATH (so our shim takes precedence over any system jq)
     current_path = env.get("PATH", "")
