@@ -1706,6 +1706,55 @@ def test_published_tree_digest_matches_what_the_updater_extracts(tmp_path):
     assert not (tmp_path / "source/docs/reviews").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no executable bit")
+def test_published_jq_shim_stays_executable_after_an_update_extract(tmp_path):
+    """The real publisher and the real shim: hooks run jq from the update tree (#2249)."""
+    from scripts import source_archive
+    shim = "app/core/jq_shim/bin/jq"
+    repo = tmp_path / "repo"
+    for name in (shim, "fluid/fluid/__init__.py", "frontend/package.json", "requirements.lock",
+                 "requirements-native.lock"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / name, repo / name)
+
+    def run(*args):
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+    run("init", "-q")
+    run("add", ".")
+    run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x")
+    revision = run("rev-parse", "HEAD")
+    result = source_archive.build(revision, tmp_path / "source.zip", repo)
+    source = tmp_path / "source"
+    files = extract_source(tmp_path / "source.zip", source, revision)
+    assert hashlib.sha256(tree_lines(files)).hexdigest() == result["tree"]
+    assert {name for name, _ in files if (source / name).stat().st_mode & 0o111} == {shim}
+    assert stat.S_IMODE((source / shim).stat().st_mode) == 0o755
+    ran = subprocess.run(["/bin/sh", "-c", "echo '{\"a\": 1}' | jq -c .a"], capture_output=True, text=True,
+                         env={**os.environ, "PATH": f"{(source / shim).parent}{os.pathsep}/usr/bin:/bin",
+                              "JQ_SHIM_PYTHON": sys.executable})
+    assert (ran.returncode, ran.stdout.strip()) == (0, "1"), ran.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no executable bit")
+def test_extract_takes_only_the_executable_bit_from_archive_modes(tmp_path):
+    archive = tmp_path / "source.zip"
+    modes = {"setuid": 0o6755, "sticky-open": 0o1777, "owner-only": 0o700, "open-data": 0o666, "setuid-data": 0o6644,
+             "unset": 0}
+    with zipfile.ZipFile(archive, "w") as zipped:
+        for name, mode in modes.items():
+            info = zipfile.ZipInfo(f"ai-shuffle-{B}/{name}")
+            info.external_attr = (stat.S_IFREG | mode) << 16 if mode else 0
+            zipped.writestr(info, name)
+    before = os.umask(0o022)
+    try:
+        extract_source(archive, tmp_path / "source", B)
+    finally:
+        os.umask(before)
+    assert {name: stat.S_IMODE((tmp_path / "source" / name).stat().st_mode) for name in modes} == {
+        "setuid": 0o755, "sticky-open": 0o755, "owner-only": 0o755, "open-data": 0o644, "setuid-data": 0o644,
+        "unset": 0o644}
+
+
 # --- The image/source contract (#1821) ---------------------------------------
 
 from docker import update_contract as contract  # noqa: E402
