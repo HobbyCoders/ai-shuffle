@@ -457,13 +457,14 @@ def shell_command(tool_name: str, tool_input: Any) -> Optional[str]:
 
 
 def pending_changes(tool_name: str, tool_input: Any, cwd: Optional[str]) -> List[BranchChange]:
-    """Cheap pre-check (no I/O): the candidate changes this call would make."""
+    """Cheap pre-check (no Git, no database): the candidate changes this call would make."""
     command = shell_command(tool_name, tool_input)
     if not command:
         return []
     from fluid.tools.shell import shell_cwd
 
-    return branch_changes(command, shell_cwd(tool_input.get("cwd"), cwd) or os.getcwd())
+    # Links followed: ``git -C ..`` climbs from the folder the shell is really in.
+    return branch_changes(command, os.path.realpath(shell_cwd(tool_input.get("cwd"), cwd) or os.getcwd()))
 
 
 def tool_denial(session_id: Optional[str], tool_name: str, tool_input: Any,

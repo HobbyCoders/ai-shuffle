@@ -547,13 +547,16 @@ async def test_a_real_shell_starts_in_the_sessions_folder_not_the_servers(two_tr
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("session_cwd", ["checkout", None])
-async def test_a_relative_cwd_that_names_no_folder_starts_nothing(two_trees, spawner_harness, session_cwd):
+@pytest.mark.parametrize("session_cwd, cwd", [
+    ("checkout", "only-in-install"), (None, "only-in-install"), ("checkout", "missing/.."), ("checkout", "notes.txt/.."),
+])
+async def test_a_relative_cwd_that_names_no_folder_starts_nothing(two_trees, spawner_harness, session_cwd, cwd):
     checkout, install = two_trees
     (install / "only-in-install").mkdir()
+    (checkout / "notes.txt").touch()
     task, _frames = spawner_harness
     outcome = await ms.make_fluid_monitor_spawner("s-spawn")(
-        {"command": "npm ci", "cwd": "only-in-install"},
+        {"command": "npm ci", "cwd": cwd},
         _Ctx(cwd=str(checkout) if session_cwd else None))
 
     assert outcome.is_error and outcome.background_task is None

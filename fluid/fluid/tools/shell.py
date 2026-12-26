@@ -128,9 +128,10 @@ def shell_cwd(requested: Any, session_cwd: str | None) -> str | None:
     expanded, as in the file tools. ``..`` is resolved here, with links
     followed, so that a check reads the folder the kernel would open.
 
-    None when the text names no folder by itself: a relative path in a
-    session without a folder, or a Windows path relative to a drive
-    (``C:sub``), which only this process's own state could complete.
+    None when the text names no folder: a relative path in a session without
+    one, a Windows path relative to a drive (``C:sub``), which only this
+    process's own state could complete, or a ``..`` past something that is
+    not a folder (``missing/..``), which resolving would quietly drop.
     """
     if not requested:
         return session_cwd
@@ -146,6 +147,11 @@ def shell_cwd(requested: Any, session_cwd: str | None) -> str | None:
     joined = os.path.join(session_cwd, str(path))
     if ".." not in path.parts:
         return joined
+    folder = session_cwd
+    for part in path.parts:
+        folder = os.path.join(folder, part)
+        if not os.path.isdir(folder):
+            return None
     try:
         return os.path.realpath(joined)
     except (OSError, ValueError):
@@ -160,8 +166,9 @@ def cwd_problem(requested: Any, cwd: str | None) -> str | None:
         return None
     if cwd is None:
         return (
-            f"Nothing was run: cwd {str(requested)!r} cannot be resolved against "
-            "this session's folder. Pass an absolute path."
+            f"Nothing was run: cwd {str(requested)!r} cannot be followed from this "
+            "session's folder; every part of it must be an existing directory. "
+            "Pass an absolute path."
         )
     if cwd != str(requested) and not os.path.isdir(cwd):
         return (

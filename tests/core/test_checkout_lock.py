@@ -258,6 +258,28 @@ def test_a_relative_call_cwd_is_checked_where_the_command_runs(project, tmp_path
     assert "Refused" in denial("link/..", base)
 
 
+def test_a_linked_start_folder_is_checked_where_git_climbs_from(project, requires_symlinks):
+    """``git -C ..`` climbs from the folder the link leads to, not from the link."""
+    pv2, base, parent = project
+    chat("other", pv2)
+    inside = parent / "inside"
+    inside.mkdir()
+    link = base / "link"
+    link.symlink_to(inside, target_is_directory=True)
+    command = "git -C .. switch main"
+
+    def denial(session_cwd, command=command, **call):
+        return checkout_lock.tool_denial("other", "Bash", {"command": command, **call}, str(session_cwd))
+
+    assert "Refused" in denial(base, cwd="link")
+    assert "Refused" in denial(base, cwd=str(link))
+    assert "Refused" in denial(link)
+    assert "Refused" in denial(base, "git switch main", cwd=f"{link}/..")
+    # The same shape inside the caller's own checkout stays free.
+    (base / "own").mkdir()
+    assert denial(base, cwd="own") is None
+
+
 def test_delegated_policy_refuses_with_the_cli_shell_directory(project):
     """The claude CLI's own Bash is checked by the PreToolUse policy, using the
     directory the CLI reports (its shell keeps a ``cd``)."""

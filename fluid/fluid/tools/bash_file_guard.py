@@ -199,7 +199,8 @@ def guard_input(name, arguments, registry, ctx, tool_filter=None, permissions=No
         start = shell_cwd(arguments.get("cwd"), ctx.cwd)
         if start is None:
             return None
-        path = os.path.normpath(os.path.join(start, found.cwd, found.path))
+        # As joined: the rules follow links before ``..``, as the command does.
+        path = os.path.join(start, found.cwd, found.path)
         key = "file_path" if found.tool in ("Read", "Write", "Edit") else "path"
         if permissions.decide(spec, {key: path}, cwd=ctx.cwd).decision == "deny":
             return None

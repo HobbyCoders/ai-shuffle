@@ -24,6 +24,10 @@ Three things make the field match more than a bare ``fnmatch``:
   only sees the normalized spellings: a raw ``src/../.env`` must not slip
   through ``src/**``. The real path of the value exactly as the tool opens
   it is checked too: on Linux ``settings `` is not ``settings``.
+- A shell call's ``cwd`` is matched as written, and a deny or ask rule also
+  sees the spellings of a path field, so ``restricted`` and ``link/..`` reach
+  the rule written for ``/project/restricted``. An allow rule covers only what
+  was written.
 """
 
 from __future__ import annotations
@@ -257,6 +261,9 @@ class Rule:
                 ok = _path_matches(value, pat, self.decision, cwd)
             elif key == "command" and runs_shell_command(name):
                 ok = _command_matches(value, pat, self.decision)
+            elif key == "cwd" and runs_shell_command(name):
+                ok = pattern_matches(value, pat) or (
+                    self.decision != "allow" and _path_matches(value, pat, self.decision, cwd))
             else:
                 ok = pattern_matches(value, pat)
             if not ok:

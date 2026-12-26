@@ -149,8 +149,8 @@ model *reads* framing tokens even when they can't structurally escape.
   `..` after a named folder asks, in an operand or in an absolute `cwd`,
   because that folder can be a link. A relative `cwd` starts from the
   session's working folder, for this check and for the command alike, with
-  links followed when it contains `..`; the command is refused when that
-  folder does not exist. The same holds for the process environment, which carries the
+  links followed when it contains `..`; the command is refused when any
+  part of it is not an existing folder. The same holds for the process environment, which carries the
   provider keys and `GH_TOKEN` on purpose: bare `env` and `printenv`,
   `printenv GH_TOKEN`, `/proc/<pid>/environ` (by any spelling or `cwd`, and
   any glob that can select a process folder), awk's `ENVIRON` and jq's `env`

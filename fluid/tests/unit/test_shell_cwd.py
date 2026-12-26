@@ -88,6 +88,35 @@ async def test_a_relative_folder_that_is_missing_runs_nothing(folders, run, cwd)
 
 
 @TOOLS
+@pytest.mark.parametrize("cwd", [
+    "missing/..", "missing/../frontend", "notes.txt/..", "notes.txt", "frontend/../missing/../frontend",
+    "file-link/..", "dangling/..", "closed/..",
+])
+async def test_every_part_of_a_relative_cwd_must_be_a_folder(folders, run, requires_symlinks, cwd) -> None:
+    """``..`` must not make up for a part that no shell could enter."""
+    root = folders.checkout
+    (root / "notes.txt").touch()
+    (root / "file-link").symlink_to(root / "notes.txt")
+    (root / "dangling").symlink_to(root / "nowhere", target_is_directory=True)
+    if cwd.startswith("closed"):
+        if os.name == "nt" or os.geteuid() == 0:
+            pytest.skip("needs a folder this user cannot enter")
+        (root / "closed").mkdir(mode=0)
+    out = await run("echo ran > proof.txt", root, cwd)
+    assert out.is_error and "Nothing was run" in out.text
+    assert not (root / "proof.txt").exists() and not (root / "frontend" / "proof.txt").exists()
+
+
+@TOOLS
+async def test_parents_stop_at_the_root(folders, run) -> None:
+    root = Path(folders.checkout.anchor)
+    out = await run(PRINT_CWD, folders.checkout, "/".join([".."] * 40))
+    assert Path(out.text.strip()) == root
+    out = await run(PRINT_CWD, root, os.path.relpath(folders.checkout, root))
+    assert os.path.realpath(out.text.strip()) == os.path.realpath(folders.checkout)
+
+
+@TOOLS
 async def test_a_relative_cwd_without_a_session_folder_is_refused(folders, run) -> None:
     out = await run(PRINT_CWD, "", "frontend")
     assert out.is_error and "Pass an absolute path" in out.text
@@ -108,6 +137,7 @@ def test_windows_paths_never_lean_on_the_process(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(shell_mod, "PurePath", PureWindowsPath)
     monkeypatch.setattr(shell_mod, "os", SimpleNamespace(
         path=ntpath, fspath=os.fspath, PathLike=os.PathLike))
+    monkeypatch.setattr(ntpath, "isdir", lambda path: "missing" not in path)
     session = "D:\\work\\repo"
     assert shell_cwd("frontend/src", session) == "D:\\work\\repo\\frontend\\src"
     assert shell_cwd("..\\other", session) == "D:\\work\\other"
@@ -118,6 +148,8 @@ def test_windows_paths_never_lean_on_the_process(monkeypatch: pytest.MonkeyPatch
     # Relative to a drive's current folder, which is process state.
     assert shell_cwd("C:sub", session) is None
     assert shell_cwd("D:sub", session) is None
+    # Windows collapses ``missing\\..`` before it looks, so the parts are checked.
+    assert shell_cwd("missing\\..", session) is None
 
 
 # ── The permission check reads the same folder ──
@@ -166,3 +198,72 @@ def test_the_file_guard_asks_the_rules_about_the_file_the_command_opens(folders)
 
     assert guard("frontend") is None
     assert "Use Read" in guard(".")
+
+
+def test_the_file_guard_follows_a_linked_folder_before_its_parent(folders, requires_symlinks) -> None:
+    """``cat ../private.txt`` in a linked folder opens the target's neighbour."""
+    target = folders.install / "sub"
+    target.mkdir()
+    (folders.checkout / "link").symlink_to(target, target_is_directory=True)
+    registry = ToolRegistry()
+    registry.register_builtin(read.SPEC, read.handler)
+    ctx = ToolCtx(cwd=str(folders.checkout))
+
+    def guard(denied: Path, cwd: str) -> str | None:
+        permissions = PermissionEngine("on_write", rules=[
+            Rule(tool="Read", decision="deny", input_globs={"file_path": str(denied)})])
+        return bash_file_guard.guard_input(
+            "Bash", {"command": "cat ../private.txt", "cwd": cwd}, registry, ctx, permissions=permissions)
+
+    opened = Path(os.path.realpath(folders.install)) / "private.txt"
+    for cwd in ("link", str(folders.checkout / "link")):
+        assert guard(opened, cwd) is None
+        assert "Use Read" in guard(folders.install / "other.txt", cwd)
+
+
+@pytest.mark.parametrize("tool", ["Bash", "Monitor", "mcp__builtins__Monitor"])
+@pytest.mark.parametrize("decision", ["deny", "ask"])
+def test_a_rule_on_cwd_reaches_every_spelling_of_the_folder(folders, requires_symlinks, tool, decision) -> None:
+    session = folders.checkout / "frontend"
+    restricted = folders.checkout / "restricted"
+    for folder in (restricted / "deep", session / "sub"):
+        folder.mkdir(parents=True)
+    (session / "link").symlink_to(restricted, target_is_directory=True)
+
+    def matches(pattern: str, cwd: str | None, tool_glob: str = tool) -> bool:
+        call = {"command": "ls"} | ({} if cwd is None else {"cwd": cwd})
+        return Rule(tool=tool_glob, decision=decision, input_globs={"cwd": pattern}).matches(
+            tool, call, cwd=str(session))
+
+    for cwd in (str(restricted), "../restricted", "./../restricted/", "link", "sub/../../restricted",
+                "link/deep/..", str(session / "link")):
+        assert matches(str(restricted), cwd), cwd
+    for cwd in ("sub", "..", ".", str(session), None):
+        assert not matches(str(restricted), cwd), cwd
+    # The relative spelling reaches the absolute call, and what matched still does.
+    assert matches("sub", str(session / "sub"))
+    assert matches("sub", "sub") and matches("s*", "sub") and matches("*", None) and matches("", None)
+    assert matches("C:*", "C") and not matches("sub", "frontend/sub")
+
+
+def test_an_allow_rule_on_cwd_covers_no_more_than_before(folders, requires_symlinks) -> None:
+    (folders.checkout / "frontend" / "link").symlink_to(folders.install, target_is_directory=True)
+
+    def allows(pattern: str, cwd: str) -> bool:
+        return Rule(tool="Bash", decision="allow", input_globs={"cwd": pattern}).matches(
+            "Bash", {"command": "ls", "cwd": cwd}, cwd=str(folders.checkout))
+
+    frontend = str(folders.checkout / "frontend")
+    assert allows(frontend, frontend) and allows("frontend", "frontend")
+    assert not allows(frontend, "frontend")
+    assert not allows("frontend", frontend)
+    assert not allows(str(folders.install), "frontend/link")
+
+
+def test_a_denied_cwd_is_denied_by_its_relative_spelling(folders) -> None:
+    """The reported case: a read-only command, which no policy would stop."""
+    engine = PermissionEngine("on_write", rules=[Rule(
+        tool="Bash", decision="deny", input_globs={"cwd": str(folders.checkout / "frontend")})])
+    for cwd, expected in ((str(folders.checkout / "frontend"), "deny"), ("frontend", "deny"), (".", "allow")):
+        assert engine.decide(BASH_SPEC, {"command": "ls", "cwd": cwd},
+                             cwd=str(folders.checkout)).decision == expected
