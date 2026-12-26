@@ -675,10 +675,14 @@ def _agent_evidence(
     if not worker_id:
         return None
     if remote:
+        from app.core.background_activity import remote_idle_beyond
         from app.db.remote_tasks import running_contact_within
 
-        return "running_on_another_device" if running_contact_within(
-            str(worker_id), window_seconds) else None
+        # Its device answering says that it exists, not that it gets anywhere.
+        if (not running_contact_within(str(worker_id), window_seconds)
+                or remote_idle_beyond(str(worker_id), window_seconds)):
+            return None
+        return "running_on_another_device"
     from app.db.background_tasks import worker_progress_evidence
 
     return worker_progress_evidence(str(worker_id), window_seconds)
@@ -850,15 +854,22 @@ async def _check_in(
     """Tell a chat what the work it waits on is doing.
 
     Nothing is settled: all of it keeps running, stays listed, and its own end
-    still wakes the chat. Returns True when a turn was queued.
+    still wakes the chat. A command or an agent at work is listed once, a quiet
+    agent every time. Returns True when a turn was queued.
+
+    It is an ``unpark`` wake: it asks for nothing, so what a waiting agent
+    already wrote stays part of its report (``provider_agent.closing_text``).
+    A result that arrives while it is queued takes its place.
     """
     from app.core import turn_scheduler
     from fluid.tools.hardening import defang_harness_markers
 
+    def untold(group: list) -> list:
+        return [r for r in group if (session_id, _row_value(r, "task_id", 0)) not in _park_checked_in]
+
+    commands, working = untold(commands), untold(working)
     rows = commands + working + quiet
-    if not quiet and all(
-        (session_id, _row_value(r, "task_id", 0)) in _park_checked_in for r in rows
-    ):
+    if not rows:
         return False
     try:
         steps = await asyncio.to_thread(_describe_rows, session_id, working + quiet)
@@ -899,7 +910,8 @@ async def _check_in(
         f"{body}\n"
         "</system-reminder>"
     )
-    turn = await turn_scheduler._enqueue_context_wake(session_id, "wakeup", [], [], prompt)
+    async with turn_scheduler._terminal_delivery_lock(session_id):
+        turn = await turn_scheduler._enqueue_context_wake(session_id, "unpark", [], [], prompt)
     if not turn.get("id"):
         return False
     _park_checked_in.update((session_id, _row_value(r, "task_id", 0)) for r in rows)
@@ -1008,9 +1020,9 @@ async def _force_stalled_park(
     own = [row for row in stalled if not _in_another_chats_swarm(row, session_id)]
     if own or live:
         stalled = own
-    if commands or working or quiet:
+    if not stalled and (commands or working or quiet):
         await _check_in(session_id, commands, working, quiet, parked_seconds)
-        if not live and not stalled:
+        if not live:
             return False
     if live and not stalled:
         # Every task this park waits on still exists: keep waiting. Its own
@@ -1104,6 +1116,13 @@ async def _force_stalled_park(
         logger.debug(
             "Park watchdog: parked-marker clear failed", exc_info=True
         )
+
+    if commands or working or quiet:
+        # Only now: a result settled above would have replaced it in the queue.
+        try:
+            await _check_in(session_id, commands, working, quiet, parked_seconds)
+        except Exception:  # noqa: BLE001 — the settle above stands
+            logger.warning("Park watchdog: check-in for %s failed", session_id, exc_info=True)
 
     logger.warning(
         "Park watchdog: forced %d task frame(s) for session %s parked %ss "

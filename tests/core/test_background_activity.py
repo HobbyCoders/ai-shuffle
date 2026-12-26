@@ -132,3 +132,33 @@ def test_a_swarm_with_a_member_it_cannot_see_reports_nothing(mock_db, unseen):
             {"id": "far", "worker_session_id": unseen, "status": "running"}]}}}])
 
     assert "swarm_1" not in last_activity("chat")
+
+
+def test_a_live_turns_text_is_the_latest_step(mock_db):
+    """It is recorded only as deltas; reasoning after it is not shown."""
+    from app.core.background_activity import agent_activity
+
+    _chat()
+    session_events.append_events("solo", [
+        {"type": "tool.use", "payload": {"tool_use_id": "t", "name": "Bash", "input": {"command": "npm test"}}},
+        {"type": "assistant.text_delta", "payload": {"text": "Tests pass. "}},
+        {"type": "assistant.text_delta", "payload": {"text": "Waiting for CI."}},
+        {"type": "assistant.thinking_delta", "payload": {"text": "hmm"}}])
+    assert agent_activity(["solo"])["solo"]["doing"] == "Tests pass. Waiting for CI."
+
+    session_events.append_events("solo", [
+        {"type": "assistant.text_delta", "payload": {"text": "x" * 500 + " Now the docs."}}])
+    doing = agent_activity(["solo"])["solo"]["doing"]
+    assert len(doing) == 160 and doing.startswith("…") and doing.endswith("Now the docs.")
+
+
+def test_the_newer_of_the_copied_transcript_and_the_answer_counts(mock_db, monkeypatch):
+    from app.core import background_activity
+
+    _chat()  # "solo" wrote on 2026-01-02 as far as this worker knows
+    for answered, expected in (("2026-02-01", "2026-02-01"), ("2026-01-01", "2026-01-02")):
+        monkeypatch.setattr(background_activity, "_remote", {
+            "solo": {"last_active": f"{answered}T00:00:00+00:00", "doing": "Read: a.py"}})
+        entry = background_activity.agent_activity(["solo"])["solo"]
+        assert _day(entry["last_active"]) == _day(last_activity("chat")["solo"]) == expected
+        assert ("doing" in entry) == (answered == expected)

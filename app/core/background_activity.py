@@ -25,16 +25,34 @@ def _doing(event_type: str, payload: dict[str, Any]) -> str:
         detail = next((given[k] for k in _TELLING_INPUTS if isinstance(given.get(k), str) and given[k].strip()), "")
         text = f"{payload.get('name') or 'tool'}: {detail}" if detail else str(payload.get("name") or "tool")
     else:
-        text = str(payload.get("content") or "")
+        # What an agent writes last says best what it does next.
+        text = " ".join(str(payload.get("content") or "").split())
+        return text if len(text) <= _DOING_CHARS else "…" + text[1 - _DOING_CHARS:]
     text = " ".join(text.split())
     return text if len(text) <= _DOING_CHARS else text[:_DOING_CHARS - 1] + "…"
+
+
+def _newer(local: str | None, remote: str | None) -> bool:
+    """Whether the remote answer is the newer of the two: the local copy of an
+    agent running on another worker may lag behind, or be all there is."""
+    return remote is not None and (local is None or _instant(remote) > _instant(local))
+
+
+def remote_idle_beyond(worker_id: str, seconds: float) -> bool:
+    """Whether the worker running this agent said it did nothing for that long.
+
+    False while nothing was said: an earlier release sends no activity.
+    """
+    entry = _remote.get(worker_id)
+    return entry is not None and datetime.now(timezone.utc).timestamp() - _instant(entry["last_active"]) > seconds
 
 
 def agent_activity(worker_ids: Iterable[str]) -> dict[str, dict[str, str]]:
     """``{worker session id: {"last_active": ISO time, "doing": last step}}``.
 
     An agent running on another worker is described by that worker's last
-    answer. One nothing is known about is absent. Blocking DB reads.
+    answer or by its copied transcript, whichever is newer. One nothing is
+    known about is absent. Blocking DB reads.
     """
     from app.db.background_tasks import latest_worker_steps
     from app.db.session_events import newest_event_times
@@ -43,13 +61,14 @@ def agent_activity(worker_ids: Iterable[str]) -> dict[str, dict[str, str]]:
     times, steps = newest_event_times(ids), latest_worker_steps(ids)
     found: dict[str, dict[str, str]] = {}
     for worker_id in ids:
-        if worker_id in times:
+        answer = _remote.get(worker_id)
+        if answer and _newer(times.get(worker_id), answer["last_active"]):
+            found[worker_id] = dict(answer)
+        elif worker_id in times:
             found[worker_id] = {"last_active": times[worker_id]}
             doing = _doing(*steps[worker_id]) if worker_id in steps else ""
             if doing:
                 found[worker_id]["doing"] = doing
-        elif worker_id in _remote:
-            found[worker_id] = dict(_remote[worker_id])
     return found
 
 
@@ -164,8 +183,11 @@ def last_activity(session_id: str) -> dict[str, str]:
         ]
     members = {worker for workers in swarms.values() for worker in workers if worker}
     wanted = (agents | members) - set(swarms)
-    newest = {i: _remote[i]["last_active"] for i in wanted if i in _remote}
-    newest.update(newest_event_times(sorted(wanted)))
+    newest = newest_event_times(sorted(wanted))
+    newest.update({
+        i: _remote[i]["last_active"] for i in wanted
+        if i in _remote and _newer(newest.get(i), _remote[i]["last_active"])
+    })
     result = dict(newest)
     for key, workers in swarms.items():
         if any(worker not in newest for worker in workers):

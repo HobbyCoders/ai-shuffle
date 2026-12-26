@@ -234,7 +234,7 @@ async def test_progressing_worker_is_not_forced_and_its_report_wakes_once(mock_d
         assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 0
         # The chat is told what it is doing, once; nothing is settled.
         started = await _wait_for_starts(engine, 1)
-        assert [t["source"] for t in started] == ["wakeup"]
+        assert [t["source"] for t in started] == ["unpark"]
         assert "Agents at work:\n- lw-worker: fix (last active under a minute ago" in started[0]["prompt"]
         # Past the ceiling on the next tick too: still waiting, not forced.
         assert not await sr._force_stalled_park("lw-coord", parked["id"], 999, progress_window=60)
@@ -533,7 +533,7 @@ async def test_a_command_beside_a_worker_is_checked_in_on(mock_db, worker_works)
             patch("app.core.turn_scheduler.kick"), patch("app.core.turn_scheduler.on_task_terminal"):
         await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120)
 
-    wakes = [t for t in turns_db.get_queued_turns("cw-coord") if t["source"] == "wakeup"]
+    wakes = [t for t in turns_db.get_queued_turns("cw-coord") if "STILL RUNNING" in t["prompt"]]
     assert len(wakes) == 1 and "cw-cmd" in wakes[0]["prompt"]
     assert get_background_task("cw-cmd", "cw-coord")["status"] == "running"
 
@@ -656,6 +656,8 @@ def _live_elsewhere(worker_id, monkeypatch):
     remote_tasks.record_dispatch(
         worker_session_id=worker_id, target_device_id="dev-b", owner_session_id="nl-chat",
         root_session_id="nl-chat", tool_use_id="tu", mode="background", label="far", agent="a")
+    # Its device answers every minute; the agent itself has long been quiet.
+    remote_tasks.note_contact({worker_id: remote_tasks.RUNNING})
     upsert_background_task({
         "task_id": worker_id, "session_id": "nl-chat", "kind": "agent", "remote_device_id": "dev-b",
         "tool_use_id": "tu", "title": "far", "status": "running",
@@ -688,11 +690,62 @@ async def test_a_quiet_agent_that_still_exists_is_kept_and_reported_every_time(
 
     wake.assert_not_called()
     assert get_background_task(task_id, "nl-chat")["status"] == "running"
-    prompts = [t["prompt"] for t in turns_db.get_queued_turns("nl-chat") if t["source"] == "wakeup"]
+    prompts = [t["prompt"] for t in turns_db.get_queued_turns("nl-chat") if "STILL RUNNING" in t["prompt"]]
     assert len(prompts) == 2
     for prompt in prompts:
         assert "Agents with no recent activity" in prompt and task_id in prompt
         assert "latest step: Bash: npm test" in prompt
+
+
+async def test_a_later_check_in_leaves_out_work_it_already_told_of(mock_db, monkeypatch):
+    """Only the quiet agent is news every time."""
+    _live_agent("nl-quiet", monkeypatch)
+    _worker_writes("nl-quiet", old=True)
+    _dispatch_worker("nl-chat", "nl-busy", "nl-busy")
+    _worker_writes("nl-busy")
+    _command("nl-chat", "nl-cmd")
+
+    with patch("app.mcp.builtin_tools.is_background_shell_running", side_effect=lambda t: t == "nl-cmd"), \
+            patch("app.core.turn_scheduler.kick"):
+        for _ in range(2):
+            await sr._force_stalled_park("nl-chat", "t", 7200, progress_window=60)
+
+    first, second = [t["prompt"] for t in turns_db.get_queued_turns("nl-chat")]
+    assert all(task in first for task in ("nl-quiet", "nl-busy", "nl-cmd"))
+    assert "nl-quiet" in second and "nl-busy" not in second and "nl-cmd" not in second
+
+
+async def test_a_check_in_keeps_what_a_waiting_agent_already_found(mock_db):
+    """An agent that reports, waits on its own agents and is checked in on
+    still sends the whole report."""
+    from app.core.provider.harness_adapter import fluid_turn_source
+
+    _coordinator("rp-agent", [("rp-child", "rp-child")])
+    _worker_writes("rp-child")
+    with patch("app.core.turn_scheduler.kick"):
+        await sr._force_stalled_park("rp-agent", "t", 7200, progress_window=60)
+    [check_in] = turns_db.get_queued_turns("rp-agent")
+
+    def turn(turn_id, source, text):
+        return [{"turn_id": turn_id, "event_type": kind, "payload": payload} for kind, payload in (
+            ("turn.started", {"source": source}), ("message.user", {"source": source, "content": "p"}),
+            ("assistant.text_delta", {"text": text}), ("turn.completed", {}))]
+
+    events = (turn("t1", "user", "Found two bugs.") + turn("t2", fluid_turn_source(check_in["source"]), "Waiting.")
+              + turn("t3", "unpark", "All done."))
+    assert provider_agent.closing_text(events, "t3")[0] == ["Found two bugs.", "Waiting.", "All done."]
+
+
+async def test_a_settled_result_and_a_check_in_both_reach_the_chat(mock_db):
+    _coordinator("bt-chat", [("bt-gone", "tu-gone"), ("bt-busy", "tu-busy")])
+    _worker_writes("bt-gone", old=True)
+    _worker_writes("bt-busy")
+
+    with patch("app.core.turn_scheduler.kick"), patch.object(turn_scheduler, "_kick_after_batch_window"):
+        assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 1
+    settled, check_in = [t["prompt"] for t in turns_db.get_queued_turns("bt-chat")]
+    assert "<task-id>bt-gone</task-id>" in settled
+    assert "Agents at work:\n- bt-busy" in check_in
 
 
 async def test_an_agent_that_is_gone_is_reported_with_its_last_step(mock_db):
