@@ -41,16 +41,19 @@
 	interface Props {
 		request: PermissionRequestData;
 		queueCount?: number;
+		/** False while the chat has no connection: an answer could not reach the worker. */
+		connected?: boolean;
+		/** `false` when the answer was not sent; the buttons come back at once. */
 		onRespond?: (detail: {
 			request_id: string;
 			decision: 'allow' | 'deny';
 			remember?: 'none' | 'session' | 'profile';
 			pattern?: string;
 			shown_scope?: string;
-		}) => void;
+		}) => boolean | void;
 	}
 
-	let { request, queueCount = 1, onRespond }: Props = $props();
+	let { request, queueCount = 1, connected = true, onRespond }: Props = $props();
 
 	let showDetails = $state(false);
 	/**
@@ -176,7 +179,7 @@
 	});
 
 	function answer(decision: 'allow' | 'deny', e?: MouseEvent) {
-		if (answered) return;
+		if (answered || !connected) return;
 		if (e) {
 			if (!pointerArmed) return;
 			// A click with no pointer behind it (detail 0) that an unarmed Enter
@@ -184,13 +187,14 @@
 			if (e.detail === 0 && keyClickBlocked) return;
 		}
 		answered = true;
-		onRespond?.({
+		const sent = onRespond?.({
 			request_id: request.request_id,
 			decision,
 			remember: rememberFor(scope, request),
 			// This card showed a watch's whole scope as its headline.
 			shown_scope: shownScope(request)
 		});
+		if (sent === false) answered = false;
 	}
 
 	function handleAllow(e?: MouseEvent) {
@@ -243,7 +247,7 @@
 		if (target && isTextEntry(target)) return;
 		const inPanel = !!target && !!panelEl?.contains(target);
 
-		const fresh = !answered && isFreshPress(e);
+		const fresh = connected && !answered && isFreshPress(e);
 		if (isSpace) {
 			// Space is not a shortcut; it only activates a focused button, and on
 			// this prompt's buttons it is armed exactly like Enter.
@@ -479,6 +483,7 @@
 	{#if request.answer_error && !answered}
 		<p class="answer-error" role="alert">{request.answer_error}</p>
 	{/if}
+	{#if !connected}<p class="ask-note" role="status">Reconnect to answer</p>{/if}
 	<div class="ask-foot">
 	{#if !guardrail && scopes.length > 1}
 		<fieldset class="scope-picker" data-scope={effectiveScope}>
@@ -510,7 +515,7 @@
 			<button
 				type="button"
 				onclick={handleDeny}
-				disabled={answered}
+				disabled={answered || !connected}
 				class="deny-btn"
 				data-testid={guardrail ? 'guardrail-stop' : undefined}
 			>
@@ -521,7 +526,7 @@
 			<button
 				type="button"
 				onclick={handleAllow}
-				disabled={answered}
+				disabled={answered || !connected}
 				class="allow-btn"
 				class:always={effectiveScope === 'profile'}
 				data-testid={guardrail ? 'guardrail-continue' : undefined}
@@ -532,7 +537,7 @@
 
 		<!-- Tells screen-reader users when the shortcuts start to count. -->
 		<p class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-			{shortcutsArmed && !answered ? `Press Enter to ${labels.allow.toLowerCase()}, Escape to ${labels.deny.toLowerCase()}` : ''}
+			{shortcutsArmed && connected && !answered ? `Press Enter to ${labels.allow.toLowerCase()}, Escape to ${labels.deny.toLowerCase()}` : ''}
 		</p>
 
 	</div>

@@ -278,7 +278,8 @@ const phoneCases = !mobileShell ? [] : [{
 		await waitChat(page, { session: chatB, loading: 'false' }, { timeout: 10_000 });
 		await mark('a tap outside closes both and leaves no Back step');
 		await openFolders();
-		await page.touchscreen.tap(195, 70);
+		// Setup with More open reaches almost to the top: tap the strip above it.
+		await page.touchscreen.tap(195, Math.round((await setup.boundingBox()).y / 2));
 		await setup.waitFor({ state: 'hidden', timeout: 5000 });
 		await page.waitForTimeout(500);
 		await backTo(page, origin, log, 'chat B', 'home');

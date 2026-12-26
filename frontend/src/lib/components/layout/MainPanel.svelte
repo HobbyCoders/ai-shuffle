@@ -1169,7 +1169,7 @@
 			<!-- On the phone the panel is a Back step of the chat it covers: one per chat. -->
 			{#key platform.isMobile ? panelScope : null}
 			<SessionSidePanel active={shownPanel} expanded={activeSidePanel.expanded}
-				width={browserPanel.current.width} mobile={panelOverlay}
+				width={browserPanel.current.width} mobile={panelOverlay} covered={platform.isMobile && navigationOverlayOpen}
 				onClose={closeSidePanel}
 				onResize={(width) => browserPanel.setWidth(width)}
 				onExpand={() => sidePanel.setExpanded(panelScope, !activeSidePanel.expanded)}>

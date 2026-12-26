@@ -23,6 +23,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - One line beside each chat says how it stands: it weaves while the agent works, opens when it needs you, breaks when it failed and lies flat when done. A chat that moves in the list glides to its new place.
 - On the phone, every menu opens with one large choice and at most three more. **More** shows the rest in place, and Back closes it. Model, effort, permission, agent, project and usage are all in **Setup**.
 - On the phone, **Bypass** asks once more before it turns on.
+- Approvals wait while a chat is disconnected: the buttons are off and say **Reconnect to answer**, so an answer that never arrived is not shown as approved.
 
 ### Agents and providers
 

@@ -235,15 +235,21 @@
 	}
 
 	function answerPermission(request: PermissionRequestData, decision: 'allow' | 'deny') {
-		if (answered) return;
+		if (answered || !connected) return;
 		answered = true;
-		onPermission({
+		const sent = onPermission({
 			request_id: request.request_id,
 			decision,
 			remember: rememberFor(scope, request),
 			// The dock showed a watch's whole scope as its headline.
 			shown_scope: shownScope(request)
 		});
+		// Never say Approved for an answer the worker did not get.
+		if (sent === false) {
+			answered = false;
+			notify.error('Could not send your answer. Try again when the chat is connected.');
+			return;
+		}
 		const guardrail = guardrailView(request);
 		showResult(
 			decision === 'allow',
@@ -377,8 +383,9 @@
 					<p class="p-note">{guardrail.hint}{#if guardrail.partialDiscarded} The partial reply was discarded.{/if}</p>
 					<!-- One slider per request: a slide begun on one never answers the next. -->
 					<div class="p-slide">
+						{#if !connected}<p class="p-tool" role="status">Reconnect to answer</p>{/if}
 						{#key currentId}
-							<SlideToAnswer bind:travelled approveLabel={guardrail.continueLabel} denyLabel="Stop" disabled={answered} {armed}
+							<SlideToAnswer bind:travelled approveLabel={guardrail.continueLabel} denyLabel="Stop" disabled={answered || !connected} {armed}
 								onApprove={() => answerPermission(request, 'allow')}
 								onDeny={() => answerPermission(request, 'deny')} />
 						{/key}
@@ -453,8 +460,9 @@
 					{/if}
 					{#if kept !== 'none'}<p class="scope-hint" class:warn={kept === 'profile'}>{scopeHint(kept, request.tool_name)}</p>{/if}
 				{/if}
+				{#if !connected}<p class="p-tool" role="status">Reconnect to answer</p>{/if}
 				{#key currentId}
-					<SlideToAnswer bind:travelled approveLabel={labels.allow} denyLabel={labels.deny} disabled={answered} {armed}
+					<SlideToAnswer bind:travelled approveLabel={labels.allow} denyLabel={labels.deny} disabled={answered || !connected} {armed}
 						onApprove={() => answerPermission(request, 'allow')}
 						onDeny={() => answerPermission(request, 'deny')} />
 				{/key}

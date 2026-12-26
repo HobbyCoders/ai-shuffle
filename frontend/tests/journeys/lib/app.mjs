@@ -354,6 +354,26 @@ export async function withoutSavedAgentPick(page) {
 	}, 'composer.profile');
 }
 
+/** The mode in use reads `mode`; `reselect` picks it once more. On a phone it is in Setup. */
+export async function expectAccess(page, mode, { reselect = false } = {}) {
+	const name = new RegExp(`^${mode}\\b`);
+	const opened = await openChatSetup(page);
+	if (opened) {
+		const radio = setupSheet(page).getByRole('radiogroup', { name: 'Permission' }).getByRole('radio', { name, checked: true });
+		await radio.waitFor({ timeout: 10_000 });
+		if (reselect) await radio.click();
+		await closeChatSetup(page, opened);
+		return;
+	}
+	const access = page.getByRole('button', { name: new RegExp(`^Permission mode: ${mode}`) }).first();
+	await access.waitFor({ timeout: 10_000 });
+	if (!reselect) return;
+	await access.click();
+	const checked = page.getByRole('menuitemradio', { name, checked: true });
+	await checked.click({ timeout: 10_000 });
+	await checked.waitFor({ state: 'hidden', timeout: 5000 });
+}
+
 /**
  * Set the composer's tool access (Ask, Accept Edits, Bypass). A journey that
  * is not about approvals sets Bypass explicitly: Ask and Accept Edits prompt

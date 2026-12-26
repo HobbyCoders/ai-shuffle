@@ -32,7 +32,7 @@
 // entry (Runs on menu) and a real agent are checked by hand on a dev instance.
 import { runJourney } from './runner.mjs';
 import {
-	AGENT, PROJECT, chatIdByToken, pick, composer, expect, gotoApp, openNewChat, pickAccess, scriptTag, seededChatId, showSidebar, typeAndSend, uniq,
+	AGENT, PROJECT, chatIdByToken, pick, composer, expect, expectAccess, gotoApp, openNewChat, pickAccess, scriptTag, seededChatId, showSidebar, typeAndSend, uniq,
 	waitChat, waitTurnSettled
 } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
@@ -99,8 +99,8 @@ const typedQuestion = {
 	expectShift: [{
 		step: ASKS,
 		moved: /^(div\.input-slot in ChatView|span\.\S+ in MessageArea)$/,
-		maxValue: 0.3,
-		reason: 'the agent asks its question, not input on this page: the question tray opens above the composer'
+		maxValue: 0.35,
+		reason: 'the agent asks its question, not input on this page: the question tray opens above the composer, whose text now has a row of its own'
 	}],
 	async setup(ctx) {
 		const { page, status, variant } = ctx;
@@ -238,13 +238,7 @@ await runJourney({
 				await waitChat(page, { messagesAtMost: 0 });
 
 				// The agent has no saved mode. Show the default for the owner's next request.
-				const access = page.getByRole('button', { name: /^Permission mode: Bypass/ }).first();
-				await access.waitFor({ timeout: 10_000 });
-				await access.click();
-				const checked = page.getByRole('menuitemradio', { name: /^Bypass/, checked: true })
-					.or(page.getByRole('radio', { name: /^Bypass/, checked: true }));
-				await checked.click({ timeout: 10_000 });
-				await checked.waitFor({ state: 'hidden', timeout: 5000 });
+				await expectAccess(page, 'Bypass', { reselect: true });
 				expect(!await page.evaluate(() => window.__agentPermissionWrite), 'reselecting the default never saves Bypass on the chat');
 
 				await mark('the open conversation offers no move, rename or delete');
@@ -281,7 +275,7 @@ await runJourney({
 				await row.waitFor({ state: 'detached', timeout: 15_000 });
 
 				await mark('the conversation is now an ordinary chat');
-				await page.getByRole('button', { name: /^Permission mode: Ask first/ }).first().waitFor({ timeout: 10_000 });
+				await expectAccess(page, 'Ask first');
 				await page.locator('button.title-trigger[aria-haspopup="menu"]').first().click();
 				await actions.getByRole('menuitem', { name: 'Delete' }).waitFor({ timeout: 10_000 });
 				expect((await actions.getByRole('menuitem', { name: 'Retire agent…' }).count()) === 0,

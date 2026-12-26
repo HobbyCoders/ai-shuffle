@@ -78,7 +78,8 @@
 
 <style>
 	/* The composer's column and gutters (ChatInput's .chat-input-wrapper). */
-	.waiting-dock { padding: 0 0.75rem; }
+	/* The phone composer card's own side gutter (phone-composer.css). */
+	.waiting-dock { padding: 0 10px; }
 	.waiting-dock.desktop { padding: 0 1.5rem; }
 	.waiting-strip {
 		display: flex;

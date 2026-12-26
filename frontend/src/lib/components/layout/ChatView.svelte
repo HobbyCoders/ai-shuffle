@@ -396,14 +396,15 @@
 		remember?: 'none' | 'session' | 'profile';
 		pattern?: string;
 		shown_scope?: string;
-	}) {
+	}): boolean {
 		const { request_id, decision, remember, pattern, shown_scope } = detail;
 		const sessionId =
 			$activeSession.pendingPermissions.find(req => req.request_id === request_id)?.session_id ??
 			$activeSession.sessionId ??
 			undefined;
-		approved = decision === 'allow';
-		activeSession.sendPermissionResponse(request_id, decision, remember, pattern, sessionId, shown_scope);
+		const sent = activeSession.sendPermissionResponse(request_id, decision, remember, pattern, sessionId, shown_scope);
+		if (sent) approved = decision === 'allow';
+		return sent;
 	}
 
 	// Handle question response
@@ -678,7 +679,7 @@
 						<div class="approval-dock">
 							<StateLine state="needs" width="100%" height={10} gap={2.5} />
 							<div class="approval-card">
-								<PermissionQueue requests={dialogPermissions} onRespond={handlePermissionResponse} />
+								<PermissionQueue requests={dialogPermissions} connected={$activeWsConnected} onRespond={handlePermissionResponse} />
 							</div>
 						</div>
 					{/if}

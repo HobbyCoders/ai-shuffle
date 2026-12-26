@@ -7,16 +7,18 @@
 
 	interface Props {
 		requests: PermissionRequestData[];
+		/** False while the chat has no connection: nothing can be answered. */
+		connected?: boolean;
 		onRespond?: (detail: {
 			request_id: string;
 			decision: 'allow' | 'deny';
 			remember?: 'none' | 'session' | 'profile';
 			pattern?: string;
 			shown_scope?: string;
-		}) => void;
+		}) => boolean | void;
 	}
 
-	let { requests, onRespond }: Props = $props();
+	let { requests, connected = true, onRespond }: Props = $props();
 	// Allow All never approves a watch or a usage reset: only its own card,
 	// which shows its whole scope, does. It stays pending and comes up next.
 	const ownCardQueued = $derived(requests.some(needsOwnCard));
@@ -75,9 +77,9 @@
 		remember?: 'none' | 'session' | 'profile';
 		pattern?: string;
 		shown_scope?: string;
-	}) {
+	}): boolean | void {
 		parkFocusBeforeAnswer();
-		onRespond?.(detail);
+		return onRespond?.(detail);
 	}
 
 	// Bulk-action arming, the same rules the prompt's own buttons follow
@@ -149,7 +151,7 @@
 	}
 
 	function answerAll(decision: 'allow' | 'deny', e: MouseEvent) {
-		if (!bulkActionAllowed(e)) return;
+		if (!connected || !bulkActionAllowed(e)) return;
 		armBulkAfter(BULK_RETRY_MS);
 		parkFocusBeforeAnswer();
 		for (const req of requests) {
@@ -245,8 +247,8 @@
 						{showPendingList ? 'Hide Queue' : 'View Queue'}
 					</button>
 					<span class="queue-grow"></span>
-					<button type="button" class="queue-act" onclick={handleDenyAll} onkeydown={handleBulkKeydown} onkeyup={handleBulkKeyup}>Deny All</button>
-					<button type="button" class="queue-act" onclick={handleAllowAll} onkeydown={handleBulkKeydown} onkeyup={handleBulkKeyup}>Allow All</button>
+					<button type="button" class="queue-act" disabled={!connected} onclick={handleDenyAll} onkeydown={handleBulkKeydown} onkeyup={handleBulkKeyup}>Deny All</button>
+					<button type="button" class="queue-act" disabled={!connected} onclick={handleAllowAll} onkeydown={handleBulkKeydown} onkeyup={handleBulkKeyup}>Allow All</button>
 				</div>
 				{#if ownCardQueued}
 					<p class="queue-watch-note">Allow All skips watches and usage resets: approve each on its own card</p>
@@ -286,6 +288,7 @@
 				<PermissionRequest
 					request={requests[0]}
 					queueCount={requests.length}
+					{connected}
 					onRespond={handleRespond}
 				/>
 			{/key}

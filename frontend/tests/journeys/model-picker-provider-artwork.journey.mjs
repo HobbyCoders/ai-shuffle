@@ -1,6 +1,6 @@
 // Real picker DOM with a controlled registry; no provider credentials or calls.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openPopup, showSidebar, startPhoneChat } from './lib/app.mjs';
+import { expect, gotoApp, openChatSetup, openPopup, showSidebar, startPhoneChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const opusProviders = [['Antigravity', 'antigravity'], ['Claude', 'claude'], ['Private Gateway', 'custom']];
@@ -49,8 +49,8 @@ async function checkRows(page, providers = opusProviders) {
 		const art = row.locator(`[data-provider-logo="${glyph}"]`);
 		// A phone's rows are one name each: the heading above says whose model it is.
 		if (page.viewportSize().width < 768 && !(await art.isVisible())) {
-			const heading = picker(page).getByRole('group').filter({ has: row }).locator('[data-provider-heading]');
-			expect(new RegExp(provider, 'i').test(await heading.innerText()), `the heading above Opus names ${provider}`);
+			const heading = await row.evaluate((el) => el.closest('[role="group"]')?.querySelector('[data-provider-heading]')?.textContent ?? '');
+			expect(new RegExp(provider, 'i').test(heading), `the heading above Opus names ${provider}`);
 			continue;
 		}
 		expect(await art.isVisible(), `${provider} row renders ${glyph} artwork`);
@@ -70,8 +70,9 @@ function composerCase(native = false) {
 		setup: (ctx) => load(ctx, native),
 		async act({ page, mark, log }) {
 			await mark('open the composer model picker');
-			// A popover at desktop width; a phone lists the models in its Model sheet.
+			// A popover at desktop width; a phone lists the models behind Setup's model name.
 			if (!(await picker(page).isVisible())) {
+				await openChatSetup(page);
 				await openPopup(page.getByRole('button', { name: /^Model: / }).filter({ visible: true }).first(), picker(page));
 			}
 			await checkRows(page);

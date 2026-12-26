@@ -5,9 +5,11 @@
 	import { whenEscapeUnclaimed } from '$lib/utils/escape-layers';
 	import { UI_MOUNT } from '$lib/utils/ui-signature';
 	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
-	let { active, expanded, width, mobile = false,
+	let { active, expanded, width, mobile = false, covered = false,
 		onClose, onResize, onExpand, children }: {
 		active: SidePanelView; expanded: boolean; width: number; mobile?: boolean;
+		/** Another screen (the phone's home) lies over the chat and this panel. */
+		covered?: boolean;
 		onClose: () => void;
 		onResize: (width: number) => void; onExpand: () => void; children: Snippet<[Snippet]>;
 	} = $props();
@@ -16,8 +18,9 @@
 	let cleanupResize = () => {};
 	let cancelEscape = () => {};
 	onDestroy(() => { cleanupResize(); cancelEscape(); });
-	// The browser, files and terminal cover the chat on the phone.
-	closeOnPhoneBack('sidePanel', () => true, () => onClose());
+	// The browser, files and terminal cover the chat on the phone. A panel an
+	// agent opens in a chat under home takes no Back step until that chat shows.
+	closeOnPhoneBack('sidePanel', () => !covered, () => onClose());
 	function startResize(event: PointerEvent) {
 		if (event.button !== 0) return;
 		event.preventDefault();

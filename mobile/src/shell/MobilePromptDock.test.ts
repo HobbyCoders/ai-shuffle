@@ -53,6 +53,29 @@ async function slide(dx: number) {
 }
 
 describe('permission prompt', () => {
+	it('approves nothing while disconnected and says why', async () => {
+		const { onPermission } = renderDock({ connected: false });
+		await armed();
+		await slide(300);
+		const deny = screen.getByRole<HTMLButtonElement>('button', { name: 'Deny' });
+		expect(deny.disabled).toBe(true);
+		await fireEvent.click(deny);
+		expect(onPermission).not.toHaveBeenCalled();
+		expect(screen.getByText('Reconnect to answer')).toBeTruthy();
+		expect(screen.queryByText('Approved')).toBeNull();
+	});
+
+	it('never says Approved for an answer that was not sent, and takes it again', async () => {
+		const onPermission = vi.fn((): boolean => false);
+		renderDock({ onPermission });
+		await armed();
+		await slide(300);
+		expect(onPermission).toHaveBeenCalledOnce();
+		expect(screen.queryByText('Approved')).toBeNull();
+		await slide(300);
+		expect(onPermission).toHaveBeenCalledTimes(2);
+	});
+
 	it('shows what runs above the composer, and the lasting answers behind one word', async () => {
 		renderDock();
 		const dock = screen.getByRole('region', { name: 'Waiting on you' });

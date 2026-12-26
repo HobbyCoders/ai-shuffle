@@ -212,7 +212,8 @@ export interface PromptDockProps {
 	questions: UserQuestionData[];
 	working?: boolean;
 	connected?: boolean;
-	onPermission: (detail: PermissionAnswer) => void;
+	/** `false` when the answer could not be sent: the request is still waiting. */
+	onPermission: (detail: PermissionAnswer) => boolean | void;
 	onQuestion: (detail: QuestionResponse) => void;
 }
 

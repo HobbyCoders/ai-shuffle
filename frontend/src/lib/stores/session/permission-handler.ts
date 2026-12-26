@@ -28,22 +28,22 @@ export function createPermissionHandler(deps: PermissionHandlerDeps) {
 			sessionId?: string,
 			/** What a watch confirmation's own prompt showed (permission-summary shownScope). */
 			shownScope?: string
-		) {
+		): boolean {
+			// The transport's own answer: false means the request is still waiting.
 			// Slice B: when deferring, omit remember/pattern entirely — the backend
 			// ignores them for defer decisions, but keeping them out of the payload
 			// avoids accidental policy writes if a future backend treats them as
 			// fall-through inputs.
 			if (decision === 'defer') {
-				wsSend({
+				return wsSend({
 					type: 'permission_response',
 					request_id: requestId,
 					session_id: sessionId,
 					decision: 'defer',
 				});
-				return;
 			}
 
-			wsSend({
+			return wsSend({
 				type: 'permission_response',
 				request_id: requestId,
 				session_id: sessionId,
