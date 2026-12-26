@@ -149,14 +149,15 @@ describe('WorkLogGroup', () => {
 		});
 
 		/** Each row on screen is 100px tall (jsdom has no layout), and animations are recorded. */
-		const withGlides = async (check: (animate: ReturnType<typeof vi.fn>) => Promise<void>) => {
+		const withGlides = async (check: (animate: ReturnType<typeof vi.fn>, drawn: { bottom: number }) => Promise<void>) => {
+			const drawn = { bottom: 0 };
 			const top = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-				return { top: 100 * [...document.querySelectorAll('.wlrow, .sequence-row:not([hidden])')].indexOf(this), height: 0 } as DOMRect;
+				return { top: 100 * [...document.querySelectorAll('.wlrow, .sequence-row:not([hidden])')].indexOf(this), height: 0, bottom: drawn.bottom } as DOMRect;
 			});
 			const animate = vi.fn(function (this: Element, _frames: Keyframe[]) { return { cancel() {}, finished: Promise.resolve() }; });
 			Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate });
 			try {
-				await check(animate);
+				await check(animate, drawn);
 			} finally {
 				top.mockRestore();
 				delete (Element.prototype as { animate?: unknown }).animate;
@@ -180,19 +181,21 @@ describe('WorkLogGroup', () => {
 			});
 		});
 
+		/** A card with a finished run above and below it. Prose after it folds `note` into the first run. */
+		const todos = { ...turn[1], id: 'todos', toolName: 'TodoWrite', content: 'Todos', toolInput: { todos: [
+			{ content: 'One', status: 'completed' }, { content: 'Two', status: 'in_progress' }
+		] } } as ChatMessage;
+		const laterRun: ChatMessage[] = [
+			turn[0], turn[1],
+			{ id: 'note', role: 'assistant', type: 'text', content: 'Looking further.' },
+			todos,
+			{ ...turn[1], id: 'read-c', content: 'Read C' }, { ...turn[1], id: 'read-d', content: 'Read D' }
+		];
+		const nextProse = { id: 'next', role: 'assistant', type: 'text', content: 'Next.', streaming: true } as ChatMessage;
+
 		it('glides the fold label of a later run together with the card above it', async () => {
-			const [prompt, read] = turn;
-			const todos = { ...read, id: 'todos', toolName: 'TodoWrite', content: 'Todos', toolInput: { todos: [
-				{ content: 'One', status: 'completed' }, { content: 'Two', status: 'in_progress' }
-			] } } as ChatMessage;
-			const messages: ChatMessage[] = [
-				prompt, read,
-				{ id: 'note', role: 'assistant', type: 'text', content: 'Looking further.' },
-				todos,
-				{ ...read, id: 'read-c', content: 'Read C' }, { ...read, id: 'read-d', content: 'Read D' }
-			];
 			await withGlides(async (animate) => {
-				const view = render(WorkLogGroup, { ...logOf(true, messages), folds: createFoldState(memoryStorage()) });
+				const view = render(WorkLogGroup, { ...logOf(true, laterRun), folds: createFoldState(memoryStorage()) });
 				const labels = () => [...document.querySelectorAll<HTMLElement>('[data-run-fold]')];
 				const label = labels().at(-1)!;
 				const card = rowEl('todos')!.closest('.sequence-row')!;
@@ -200,13 +203,42 @@ describe('WorkLogGroup', () => {
 				expect(card.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 				const from = [card, label].map((el) => el.getBoundingClientRect().top);
 				animate.mockClear();
-				await view.rerender(logOf(true, [...messages, { id: 'next', role: 'assistant', type: 'text', content: 'Next.', streaming: true } as ChatMessage]));
+				await view.rerender(logOf(true, [...laterRun, nextProse]));
 				expect(shown('note')).toBe(false);
 				[card, label].forEach((el, i) => {
 					const moved = from[i] - el.getBoundingClientRect().top;
 					expect(moved).toBe(100);
 					expect(animate.mock.calls[animate.mock.contexts.indexOf(el)]?.[0]).toEqual([{ transform: `translateY(${moved}px)` }, { transform: 'none' }]);
 				});
+			});
+		});
+
+		it('places an open run header again once the glide has carried its last row past the line', async () => {
+			await withGlides(async (animate, drawn) => {
+				const scroller = document.body.appendChild(document.createElement('div'));
+				scroller.style.overflowY = 'auto';
+				const frame = () => new Promise((done) => requestAnimationFrame(done));
+				const view = render(WorkLogGroup, { props: { ...logOf(true, laterRun), folds: createFoldState(memoryStorage()) }, target: scroller });
+				await fireEvent.click([...document.querySelectorAll('[data-run-fold]')].at(-1)!);
+				const header = document.querySelector('[data-run-header]')!;
+				drawn.bottom = 500;
+				let finish = () => {};
+				const finished = new Promise<void>((done) => { finish = done; });
+				animate.mockImplementation(() => ({ cancel() {}, finished }));
+				animate.mockClear();
+				await view.rerender(logOf(true, [...laterRun, nextProse]));
+				await frame();
+				expect(animate).toHaveBeenCalled();
+				expect(header.hasAttribute('data-run-header-off')).toBe(false);
+				drawn.bottom = -200;
+				await frame();
+				expect(header.hasAttribute('data-run-header-off')).toBe(false);
+				finish();
+				await new Promise((done) => setTimeout(done));
+				await frame();
+				expect(header.hasAttribute('data-run-header-off')).toBe(true);
+				view.unmount();
+				scroller.remove();
 			});
 		});
 

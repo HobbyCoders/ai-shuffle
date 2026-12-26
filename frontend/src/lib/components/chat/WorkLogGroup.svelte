@@ -37,7 +37,7 @@
 	import MediaGallery from './MediaGallery.svelte';
 	import BoundedTranscriptRows from './BoundedTranscriptRows.svelte';
 	import { trackRunHeader } from './run-header-placement';
-	import { play } from '$lib/motion/move';
+	import { play, settled } from '$lib/motion/move';
 	import { reducedMotion } from '$lib/motion/spring';
 	import type { GalleryMedia } from '$lib/utils/media-gallery';
 	import type { WorkLogEntry, WorkLogRun, WorkLogSequenceEntry } from '$lib/utils/work-log';
@@ -380,6 +380,8 @@
 	// would be painted at their new place for one frame first.
 	const foldedRows = $derived(mode === 'live' ? sequence.filter((entry) => entry.foldsInRun).length : 0);
 	let gliding: (Animation | null)[] = [];
+	/** Places each open run's header again; it reads where the run's last row is drawn. */
+	const headerPlacers = new Set<() => void>();
 	$effect.pre(() => {
 		const el = contentEl;
 		if (!foldedRows || !el || reducedMotion()) return;
@@ -395,6 +397,7 @@
 				if (Math.abs(by) > 1) moves.push([row, by]);
 			}
 			gliding = moves.map(([row, from]) => play(row, [{ transform: `translateY(${from}px)` }, { transform: 'none' }]));
+			if (headerPlacers.size) void Promise.all(gliding.map(settled)).then(() => { for (const place of headerPlacers) place(); });
 		});
 	});
 
@@ -518,7 +521,8 @@
 	 * The placement depends on geometry as well as scroll position, so it is
 	 * recalculated on scroll, when the header or the work log's content
 	 * resizes (a breakpoint changes the header height, a row expands or folds
-	 * inside the run), after any click in the group, and on window resize.
+	 * inside the run), after any click in the group, when a glide ends, and on
+	 * window resize.
 	 * All open headers share one frame that measures every header before
 	 * writing any, and skips headers far off-screen (run-header-placement.ts).
 	 */
@@ -531,6 +535,7 @@
 		});
 		const group = sectionEl;
 		group?.addEventListener('click', tracked.place);
+		headerPlacers.add(tracked.place);
 		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(tracked.place);
 		observer?.observe(node);
 		if (contentEl) observer?.observe(contentEl);
@@ -538,6 +543,7 @@
 			update(next: number) { current = next; tracked.place(); },
 			destroy() {
 				group?.removeEventListener('click', tracked.place);
+				headerPlacers.delete(tracked.place);
 				observer?.disconnect();
 				tracked.release();
 			}
