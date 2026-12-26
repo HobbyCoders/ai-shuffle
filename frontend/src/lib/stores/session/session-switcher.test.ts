@@ -417,6 +417,18 @@ describe('session-switcher · authoritative lane hydration', () => {
 		switcher.destroy();
 	});
 
+	it('a reload takes the saved name over this tab\'s own copy, unless it was renamed meanwhile', async () => {
+		vi.mocked(api.get).mockResolvedValue({ session_meta: { title: 'Renamed elsewhere' } });
+		const { switcher, getState, deps } = makeSwitcher(fullState({ title: 'Old name' }));
+		await switcher.refreshSessionMetadata('session-A');
+		expect(getState().title).toBe('Renamed elsewhere');
+		const late = switcher.refreshSessionMetadata('session-A');
+		deps.update((s) => ({ ...s, title: 'Renamed here' }));
+		await late;
+		expect(getState().title).toBe('Renamed here');
+		switcher.destroy();
+	});
+
 	it('does not let a late snapshot change the newly selected session or lane', async () => {
 		let resolve!: (value: unknown) => void;
 		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolve = done));
@@ -1139,7 +1151,7 @@ describe('gateSnapshotPatch (W7)', () => {
 	it('drops usage fields once the feed has published its own', () => {
 		const gated = gateSnapshotPatch({ ...usagePatch }, {
 			feedOwnsUsage: true,
-			currentTitle: 'New Chat',
+			titleSetSinceAsked: false,
 		});
 		expect(gated.totalTokensIn).toBeUndefined();
 		expect(gated.contextUsed).toBeUndefined();
@@ -1151,7 +1163,7 @@ describe('gateSnapshotPatch (W7)', () => {
 	it('applies usage when the feed has published none yet', () => {
 		const gated = gateSnapshotPatch({ ...usagePatch }, {
 			feedOwnsUsage: false,
-			currentTitle: 'New Chat',
+			titleSetSinceAsked: false,
 		});
 		expect(gated.contextUsed).toBe(80);
 		expect(gated.totalTokensOut).toBe(20);
@@ -1176,7 +1188,7 @@ describe('gateSnapshotPatch (W7)', () => {
 		];
 		const gated = gateSnapshotPatch({ activeTasks: tasks } as never, {
 			feedOwnsUsage: false,
-			currentTitle: 'New Chat',
+			titleSetSinceAsked: false,
 			currentTaskCount: 0,
 		});
 		expect(gated.activeTasks).toHaveLength(1);

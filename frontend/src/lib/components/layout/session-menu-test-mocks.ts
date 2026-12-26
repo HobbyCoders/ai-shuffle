@@ -36,6 +36,7 @@ export const mocks = (() => {
 		forkSession: vi.fn(),
 		newChat: vi.fn(),
 		setTitle: vi.fn(),
+		adoptSavedTitle: vi.fn(),
 		toastPush: vi.fn(),
 		auth: store({ status: { is_admin: true } as { is_admin: boolean } | null }),
 		sessions: store([] as Array<Record<string, unknown>>),
@@ -58,6 +59,7 @@ vi.mock('$lib/stores/active-session', () => ({
 	activeSession: Object.assign(mocks.activeSession, {
 		newChat: mocks.newChat,
 		setTitle: mocks.setTitle,
+		adoptSavedTitle: mocks.adoptSavedTitle,
 	}),
 }));
 

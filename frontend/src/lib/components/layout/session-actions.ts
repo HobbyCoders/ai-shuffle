@@ -66,8 +66,11 @@ export async function renameSessionTo(sessionId: string, next: string, current: 
 	try {
 		await appData.renameSession(sessionId, title);
 		activeSession.setTitle(sessionId, title);
-	} catch {
-		notify('Failed to rename session', { severity: 'error' });
+	} catch (e) {
+		// The row has its old name back; so has the header if it took the new one meanwhile.
+		activeSession.adoptSavedTitle(appData.current.sessions);
+		// The server says why (another worker runs the chat and is offline, or needs an update).
+		notify(getErrorMessage(e, 'Failed to rename session'), { severity: 'error' });
 	}
 }
 

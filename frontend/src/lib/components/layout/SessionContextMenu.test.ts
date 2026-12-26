@@ -4,6 +4,7 @@ import { mocks } from './session-menu-test-mocks';
 
 vi.mock('$lib/stores/app-data.svelte', () => ({
 	appData: {
+		current: { sessions: [] },
 		deleteSession: mocks.deleteSession,
 		renameSession: mocks.renameSession,
 		loadSessions: mocks.loadSessions,
@@ -12,7 +13,7 @@ vi.mock('$lib/stores/app-data.svelte', () => ({
 
 vi.mock('$lib/api/client', () => ({
 	forkSession: mocks.forkSession,
-	getErrorMessage: (_e: unknown, fallback: string) => fallback,
+	getErrorMessage: (e: unknown, fallback: string) => (e instanceof Error && e.message) || fallback,
 }));
 
 import { tick } from 'svelte';
@@ -73,6 +74,18 @@ describe('SessionContextMenu', () => {
 		expect(onClose).toHaveBeenCalled();
 		expect(mocks.renameSession).toHaveBeenCalledExactlyOnceWith('session-b', 'Renamed from the list');
 		await vi.waitFor(() => expect(mocks.setTitle).toHaveBeenCalledWith('session-b', 'Renamed from the list'));
+	});
+
+	it('a refused rename says why and leaves the title alone', async () => {
+		mocks.renameSession.mockRejectedValueOnce(new Error('Workstation is offline'));
+		renderMenu();
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename chat' }));
+		const input = screen.getByLabelText('Rename chat');
+		await fireEvent.input(input, { target: { value: 'Not saved' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+
+		await vi.waitFor(() => expect(mocks.toastPush).toHaveBeenCalledWith('Workstation is offline', { severity: 'error' }));
+		expect(mocks.setTitle).not.toHaveBeenCalled();
 	});
 
 	it('Escape in the title field drops the rename', async () => {
