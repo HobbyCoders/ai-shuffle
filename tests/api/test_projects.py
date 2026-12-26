@@ -12,6 +12,9 @@ Tests cover:
 - Error handling and edge cases
 """
 
+import os
+import subprocess
+
 import pytest
 from io import BytesIO
 from pathlib import Path
@@ -935,6 +938,37 @@ class TestProjectFileRoutesStayInProject:
         assert response.json()["path"] == str(renamed.relative_to(alias))
         assert (alias / "real" / "keep.txt").read_text() == "keep"
         assert not (alias / "real" / new_name).exists()
+
+    def test_rename_does_not_replace_a_dangling_symlink(self, client, alias):
+        (alias / "real" / "taken.txt").symlink_to(alias / "gone")
+
+        response = client.put(
+            "/api/v1/projects/test-project/files/rename",
+            params={"path": "real/keep.txt"}, json={"new_name": "taken.txt"},
+        )
+
+        assert response.status_code == 409
+        assert (alias / "real" / "taken.txt").is_symlink()
+        assert (alias / "real" / "keep.txt").read_text() == "keep"
+
+    @pytest.mark.skipif(os.name != "nt", reason="junctions are a Windows link")
+    def test_junction_is_renamed_and_deleted_as_a_link(self, client, layout):
+        project_dir, _ = layout
+        real = project_dir / "real"
+        real.mkdir()
+        (real / "keep.txt").write_text("keep")
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(project_dir / "alias"), str(real)],
+                       check=True, capture_output=True)
+
+        response = client.put(
+            "/api/v1/projects/test-project/files/rename", params={"path": "alias"}, json={"new_name": "renamed"}
+        )
+        assert response.status_code == 200
+        assert (real / "keep.txt").read_text() == "keep"
+        response = client.delete("/api/v1/projects/test-project/files", params={"path": "renamed"})
+        assert response.status_code == 200
+        assert not os.path.lexists(project_dir / "renamed")
+        assert (real / "keep.txt").read_text() == "keep"
 
     def test_delete_through_a_symlinked_directory_stays_confined(self, client, layout, temp_dir, requires_symlinks):
         project_dir, other = layout

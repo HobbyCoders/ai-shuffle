@@ -3,6 +3,7 @@ Project management API routes
 """
 
 import logging
+import os
 import shutil
 import uuid
 from datetime import datetime
@@ -14,6 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Depends, status, 
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
+from app.core.claude_cli_home import is_link
 from app.core.models import Project, ProjectCreate, ProjectUpdate
 from app.core.config import settings
 from app.core.project_utils import enclosing_repo_root, get_project_working_dir, get_project_working_dir_as_path, get_worktree_working_dir, is_absolute_project_path
@@ -739,13 +741,14 @@ def _resolve_leaf_in_project(project: dict, rel: str) -> tuple[Path, Path]:
     """``_resolve_in_project`` for delete and rename: a symlink is never followed.
 
     The path must still resolve inside the project, but when its last component
-    is a symlink the returned path is the link itself (in its resolved parent
-    directory), so deleting or renaming ``alias -> real`` acts on ``alias``.
+    is a symlink or a Windows junction the returned path is the link itself (in
+    its resolved parent directory), so deleting or renaming ``alias -> real``
+    acts on ``alias``.
     """
     full_path, base_path = _resolve_in_project(project, rel)
     rel = rel.lstrip("/\\")
     lexical = base_path / rel
-    if not rel or lexical.name in ("", ".", "..") or not lexical.is_symlink():
+    if not rel or lexical.name in ("", ".", "..") or not is_link(lexical):
         return full_path, base_path
     parent = lexical.parent.resolve()
     if not is_path_safe(parent, base_path):
@@ -1217,7 +1220,7 @@ async def rename_file_or_folder(
             )
 
         current_path, base_path = _resolve_leaf_in_project(project, path)
-        if not current_path.exists() and not current_path.is_symlink():
+        if not os.path.lexists(current_path):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="File or folder not found"
@@ -1240,7 +1243,7 @@ async def rename_file_or_folder(
             current_path.relative_to(base_path).as_posix(),
             new_path.relative_to(base_path).as_posix(),
         )
-        if new_path.exists():
+        if os.path.lexists(new_path):  # a dangling link holds its name too
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="A file or folder with that name already exists"
@@ -1287,7 +1290,7 @@ async def delete_file_or_folder(
             )
 
         target_path, base_path = _resolve_leaf_in_project(project, path)
-        if not target_path.exists() and not target_path.is_symlink():
+        if not os.path.lexists(target_path):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="File or folder not found"
@@ -1310,7 +1313,7 @@ async def delete_file_or_folder(
     target_path = await run_sync(_resolve)
 
     def _remove():
-        if target_path.is_symlink():  # the link itself, never its target
+        if is_link(target_path):  # the link itself, never its target
             target_path.unlink()
         elif target_path.is_dir():
             shutil.rmtree(target_path)

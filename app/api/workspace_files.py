@@ -18,6 +18,7 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from app.core.claude_cli_home import is_link
 from app.core.config import settings
 from app.db.async_database import run_sync
 from app.api.auth import require_auth
@@ -96,6 +97,21 @@ def validate_workspace_path(path: str) -> Path:
     return full_path
 
 
+def validate_workspace_entry(path: str) -> Path:
+    """``validate_workspace_path`` for delete and rename: a link is never followed.
+
+    The path must still resolve inside the workspace, but when its last
+    component is a symlink or a Windows junction the returned path is the link
+    itself, in its resolved parent directory, which must be inside as well.
+    """
+    full_path = validate_workspace_path(path)
+    lexical = settings.effective_workspace_dir.resolve() / path
+    if (lexical.name in ("", "..") or _is_windows_reserved_name(lexical.name)
+            or not is_link(lexical)):
+        return full_path
+    return validate_workspace_path(str(lexical.parent)) / lexical.name
+
+
 async def authorize_workspace_path(request: Request, full_path: Path) -> None:
     """Keep a project-scoped API key inside its own project directories.
 
@@ -103,7 +119,11 @@ async def authorize_workspace_path(request: Request, full_path: Path) -> None:
     scoped to one project must not reach the sibling projects that live under
     the same workspace root. Unscoped callers keep whole-workspace access.
     """
-    await run_sync(require_file_access, full_path, settings.effective_workspace_dir.resolve(), request)
+    workspace = settings.effective_workspace_dir.resolve()
+    await run_sync(require_file_access, full_path, workspace, request)
+    if is_link(full_path):
+        # The check above follows the link; the folder holding it counts too.
+        await run_sync(require_file_access, full_path.parent, workspace, request)
 
 
 @router.get("/files")
@@ -314,16 +334,16 @@ async def rename_file_or_folder(
             detail="Invalid name"
         )
 
-    current_path = validate_workspace_path(path)
+    current_path = validate_workspace_entry(path)
     await authorize_workspace_path(request, current_path)
-    if not current_path.exists():
+    if not os.path.lexists(current_path):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="File or folder not found"
         )
 
     new_path = current_path.parent / new_name
-    if new_path.exists():
+    if os.path.lexists(new_path):  # a dangling link holds its name too
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="A file or folder with that name already exists"
@@ -353,7 +373,7 @@ async def delete_file_or_folder(
     """Delete a file or folder within the workspace."""
     workspace = settings.effective_workspace_dir.resolve()
 
-    target_path = validate_workspace_path(path)
+    target_path = validate_workspace_entry(path)
     await authorize_workspace_path(request, target_path)
     is_reserved = _is_windows_reserved_name(target_path.name)
 
@@ -367,13 +387,13 @@ async def delete_file_or_folder(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="File or folder not found"
             )
-    elif not target_path.exists():
+    elif not os.path.lexists(target_path):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="File or folder not found"
         )
 
-    if not is_reserved and target_path.resolve() == workspace:
+    if target_path == workspace:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot delete workspace root directory"
@@ -382,6 +402,8 @@ async def delete_file_or_folder(
     def _delete() -> None:
         if is_reserved:
             os.remove(extended)
+        elif is_link(target_path):  # the link itself, never its target
+            target_path.unlink()
         elif target_path.is_dir():
             shutil.rmtree(target_path)
         else:
