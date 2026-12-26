@@ -7,7 +7,7 @@
 import type { AuthStatus } from '$lib/api/client';
 import { getAuthStatus, logout as apiLogout } from '$lib/api/auth';
 import { createSubscribers } from './store-utils';
-import { discardParkedDrafts } from './session/parked-drafts';
+import { discardHandedDrafts } from './session/handed-drafts';
 
 // ============================================
 // Types
@@ -75,7 +75,7 @@ export const auth = {
 		const epoch = ++requestEpoch;
 		// Retire authenticated sync work before dispatching the logout request.
 		_update(s => ({ ...s, status: s.status ? { ...s.status, authenticated: false } : null, loading: false, error: null }));
-		discardParkedDrafts();
+		discardHandedDrafts();
 		const request = apiLogout();
 		pendingLogout = request;
 		try {

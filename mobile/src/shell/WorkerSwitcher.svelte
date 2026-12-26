@@ -23,9 +23,10 @@
 	import { refreshWorkerPresence } from '$lib/stores/worker-presence';
 	import { isBundledMobile, nativeCapability } from '$lib/api/runtime';
 	import { sessions } from '$lib/stores/app-data.svelte';
-	import { streamingSessions } from '$lib/stores/active-session';
+	import { activeSession, streamingSessions } from '$lib/stores/active-session';
 	import { needsYou } from '$lib/stores/needs-you.svelte';
-	import { parkDrafts } from '$lib/stores/session/parked-drafts';
+	import { dropHandedDrafts, handOverDrafts } from '$lib/stores/session/handed-drafts';
+	import { isCallActiveFor, voiceCallState } from '$lib/services/voiceCall';
 	import { addNativeWorker, announceWorkerBar, connectNativeWorker, HANGUP_WAIT_MS, hasShellBridge, leaveCall, watchNativeConnect, watchNativeWorkers, type NativeWorker } from '$lib/api/native-shell';
 	import { connectionWorkers, mergeWorkers, switchRoute, workerKey, workerState, WORKER_SWITCH_CAPABILITY, type ConnectionWorker, type SwitchRoute } from './worker-connection';
 
@@ -66,6 +67,8 @@
 	let refused = $state.raw<{ key: string; reason: string } | null>(null);
 	/** What the app was asked and has not settled. Any other answer is a late one. */
 	let asked: ConnectionWorker | null = null;
+	/** Another worker's page was asked for: this one closes unless that fails. */
+	let leaving = false;
 	let mounted = false;
 	let connectTimer: ReturnType<typeof setTimeout> | undefined;
 	let statusTimer: ReturnType<typeof setTimeout> | undefined;
@@ -104,6 +107,12 @@
 		};
 		const online = () => { browserOnline = true; refresh(); };
 		const offline = () => { browserOnline = false; statusRequest?.abort(); };
+		// Hidden on its way out: the copy is what is unsent now. Shown again: it stayed.
+		const visibility = () => {
+			if (document.visibilityState === 'visible') dropHandedDrafts();
+			else if (leaving) handOver();
+			refresh();
+		};
 		// Back from the other worker's page: this one is connected again.
 		const shown = (event: PageTransitionEvent) => { if (event.persisted) stopConnecting(); };
 		const timer = setInterval(refresh, STATUS_REFRESH_MS);
@@ -116,7 +125,7 @@
 		window.addEventListener('online', online);
 		window.addEventListener('offline', offline);
 		window.addEventListener('pageshow', shown);
-		document.addEventListener('visibilitychange', refresh);
+		document.addEventListener('visibilitychange', visibility);
 		return () => {
 			mounted = false;
 			clearInterval(timer);
@@ -128,7 +137,7 @@
 			window.removeEventListener('online', online);
 			window.removeEventListener('offline', offline);
 			window.removeEventListener('pageshow', shown);
-			document.removeEventListener('visibilitychange', refresh);
+			document.removeEventListener('visibilitychange', visibility);
 		};
 	});
 
@@ -218,6 +227,8 @@
 		clearTimeout(connectTimer);
 		connecting = null;
 		asked = null;
+		leaving = false;
+		dropHandedDrafts();
 	}
 	/** Back to the list, with the reason on the row that was tapped. */
 	function refuse(worker: ConnectionWorker, reason: string) {
@@ -239,9 +250,15 @@
 		if (!leaveCall(`Connecting to ${worker.name} ends the current voice call. Continue?`, () => go(worker, route))) stopConnecting();
 	}
 
+	/** The app closes this page for the next worker's, unless a voice call keeps it. */
+	function handOver() {
+		if (isCallActiveFor($voiceCallState.sessionId)) dropHandedDrafts();
+		else handOverDrafts($activeSession);
+	}
+
 	function go(worker: ConnectionWorker, route: Exclude<SwitchRoute, { kind: 'current' | 'unavailable' }>) {
-		// The next page is another worker's: what is typed here waits on this phone.
-		parkDrafts();
+		leaving = true;
+		handOver();
 		if (route.kind === 'native') {
 			// The app answers at once. Another worker's page takes as long as it takes.
 			wait(worker, ANSWER_MS);

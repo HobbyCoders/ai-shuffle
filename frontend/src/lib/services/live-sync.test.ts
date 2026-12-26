@@ -114,6 +114,14 @@ describe('root authenticated live-sync lifecycle',()=>{
   expect(activeSession.resetForAccountChange).toHaveBeenCalledOnce();
   expect(readDraft(null)).toBeNull();
  });
+ it('takes the drafts the phone app\'s last page left, once the account is known',()=>{
+  vi.stubGlobal('__SHUFFLE_MOBILE__',{apiOrigin:'https://pc.test',token:'shc_test'});
+  localStorage.setItem('ai-shuffle:parked-drafts',JSON.stringify({owner:'admin:alice',chats:{__aihub_draft_s1:'an answer'},newChat:null}));
+  stop=startLiveSync();account(null);
+  expect(readDraft('s1')).toBeNull();
+  account('alice');
+  expect(readDraft('s1')).toBe('an answer');
+ });
  it('opens a cookie-auth global socket outside chat and refetches on every sync_ready',()=>{
   stop=startLiveSync();account('alice');const socket=Socket.all[0];
   expect(socket.url).toContain('/api/v1/ws/global?device_id=');expect(socket.url).not.toContain('token=');

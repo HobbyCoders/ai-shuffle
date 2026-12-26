@@ -36,8 +36,6 @@
 	import { installGlobalErrorHandlers } from '$lib/services/error-reporter';
 	import { bindVisualViewport } from '$lib/utils/visual-viewport';
 	import { startLiveSync } from '$lib/services/live-sync';
-	import { activeSession } from '$lib/stores/active-session';
-	import { takeParkedDrafts } from '$lib/stores/session/parked-drafts';
 	import { appData } from '$lib/stores/app-data.svelte';
 	import { initDesktop } from '$lib/services/desktop';
 	import { installFileLinkGuard } from '$lib/utils/file-link-guard';
@@ -68,12 +66,10 @@
 	function prepareSignedIn(): Promise<void> {
 		let deadline: ReturnType<typeof setTimeout> | undefined;
 		void Promise.resolve(notify.loadHistory()).catch(() => {});
-		const registry = Promise.race([
+		return Promise.race([
 			ensureModelRegistryHydrated().catch(() => {}),
 			new Promise((done) => { deadline = setTimeout(done, PREPARATION_DEADLINE_MS); })
-		]);
-		// A composer reads its draft when it mounts, so the drafts come first.
-		return Promise.all([registry, takeParkedDrafts().then((back) => { if (back) activeSession.expectTabRestore(); })]).then(() => { clearTimeout(deadline); prepared = true; });
+		]).then(() => { clearTimeout(deadline); prepared = true; });
 	}
 	// Notifications loaded after a reload get their buttons back
 	// ("Send report to support" on an error).

@@ -40,6 +40,7 @@ import { sessionRuntimeReset } from './session/session-reset';
 // Extracted sub-modules
 import type { SendReservation } from './session/send-order';
 import type { Creation } from './session/message-sender';
+import type { HandedNewChat } from './session/handed-drafts';
 import { resolveSessionProject } from './session/session-project';
 import { createSessionInit, setSkipRestore, bumpInitGeneration, getInitGeneration, tabWillRestoreChat, noteBootProjectPick } from './session/session-init';
 import { holdsDispatchedOpening } from './session/worktree-opening';
@@ -1181,9 +1182,10 @@ export const activeSession = {
 
 	init: async (options?: { deepLinkSessionId?: string | null }) => { await sessionInitModule.init(options); activeSession.applyComposerDefaults(); },
 	destroy: sessionInitModule.destroy,
-	/** This page's saved chat was put back after the store was made (parked-drafts.ts): wait for it as after a reload. */
-	expectTabRestore() {
-		if (!_state.sessionId && tabWillRestoreChat()) _update(s => ({ ...s, isRestoringSession: true }));
+	/** The new chat handed over by this worker's last page (handed-drafts.ts), while a link opens another chat. */
+	keepNewChat({ draft, ...place }: HandedNewChat) {
+		sessionEphemeralCache.save('__new_chat__', { ..._state, ...place, draft,
+			worktreeIntent: getPersistedWorktreeIntent(place.project, place.projectV2Id) });
 	},
 
 	resetForAccountChange() {

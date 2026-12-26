@@ -16,14 +16,13 @@
  * never break the composer — all helpers degrade to silent no-ops.
  */
 
-/** Every draft and unsent message this page keeps starts with it. */
-export const DRAFT_PREFIX = '__aihub_draft_';
+const PREFIX = '__aihub_draft_';
 /** Slot used before a real session id exists (the "new chat" composer). */
 const NEW_KEY = '__aihub_draft_new';
 
 /** sessionStorage key for a session's draft, or the "new chat" slot when null. */
 export function draftKey(sessionId: string | null): string {
-	return sessionId ? `${DRAFT_PREFIX}${sessionId}` : NEW_KEY;
+	return sessionId ? `${PREFIX}${sessionId}` : NEW_KEY;
 }
 
 /** Read a persisted draft. Returns null when absent or on any storage error. */
@@ -59,19 +58,6 @@ export function writeDraft(sessionId: string | null, text: string, options: { pr
 	} catch {
 		// Storage unavailable / quota exceeded — silent no-op.
 	}
-	draftsChanged();
-}
-
-let changed: (() => void) | null = null;
-
-/** Hear every change to a stored draft or unsent message (parked-drafts.ts). */
-export function onDraftsChanged(heard: () => void): void {
-	changed = heard;
-}
-
-/** A draft key was written or removed. */
-export function draftsChanged(): void {
-	changed?.();
 }
 
 /**
