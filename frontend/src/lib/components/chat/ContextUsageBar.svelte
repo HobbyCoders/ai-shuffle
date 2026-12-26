@@ -1645,6 +1645,7 @@
 
 <style>
 	.usage-context-wrapper {
+		--usage-hover: color-mix(in oklch, var(--foreground) 8%, transparent);
 		position: relative;
 		display: inline-flex;
 	}
@@ -1783,8 +1784,20 @@
 	.inline :is(.row-pct, .sec-credits, .breakdown-value) { font-family: inherit; font-size: 15px; font-weight: 400; }
 	.inline .cat-pct { margin-left: 6px; font-weight: 400; }
 	.inline :is(.row-bar, .ctx-segbar) { height: 4px; }
-	.inline .popover-row { gap: 8px; padding-bottom: 6px; }
-	.inline .usage-meta { height: 44px; line-height: 44px; }
+	.inline .popover-row { gap: 8px; padding-bottom: 10px; }
+	/* At this size name, reset and percent do not fit one line: the reset time
+	   takes its own, so a name wraps only when it is longer than the sheet. */
+	.inline .popover-row .row-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 16px; }
+	.inline .popover-row .row-value { display: contents; }
+	.inline .row-reset-inline { grid-area: 2 / 1 / auto / -1; white-space: normal; }
+	.inline .row-reset-inline::first-letter { text-transform: uppercase; }
+	/* The account's name leads its limits, and its hide icon ends on their edge. */
+	.inline .section-device { font-weight: 600; }
+	.inline .provider-hide { margin-right: -15px; }
+	/* No tooltip on a phone: the whole text shows, on a second line if it must. */
+	.inline .usage-meta { height: auto; min-height: 44px; line-height: 20px; }
+	.inline .usage-meta-text { white-space: normal; }
+	.inline .provider-dashboard-link { min-height: 44px; }
 	.inline .ctx-chevron { width: 16px; height: 16px; }
 
 	/* ===== Context section ===== */
@@ -2059,9 +2072,11 @@
 		border-radius: 6px;
 		transition: background-color 160ms ease, box-shadow 160ms ease;
 	}
-	.provider-header:focus-within {
-		background: var(--accent);
-		box-shadow: 0 0 0 4px var(--accent);
+	/* Keyboard focus only, and neutral: a tap also focuses the row, and some
+	   themes' accent is a solid colour that reads as a usage level. */
+	.provider-header:has(:focus-visible) {
+		background: var(--usage-hover);
+		box-shadow: 0 0 0 4px var(--usage-hover);
 	}
 	.provider-header .sec-header {
 		flex: 1;
@@ -2091,8 +2106,8 @@
 		.provider-header:hover .provider-hide,
 		.provider-header:focus-within .provider-hide { opacity: 1; }
 		.provider-header:hover {
-			background: var(--accent);
-			box-shadow: 0 0 0 4px var(--accent);
+			background: var(--usage-hover);
+			box-shadow: 0 0 0 4px var(--usage-hover);
 		}
 		.provider-header:hover .section-device { transform: translateX(2px); }
 	}
@@ -2116,7 +2131,7 @@
 	.sec-credits.danger,
 	.usage-credits.danger { color: var(--destructive); }
 	.provider-hide:hover, .provider-restore:hover {
-		background: var(--accent);
+		background: var(--usage-hover);
 		color: var(--foreground);
 	}
 	.provider-hide:focus-visible, .provider-restore:focus-visible, .hidden-providers summary:focus-visible {
@@ -2266,8 +2281,8 @@
 	}
 	@media (min-width: 769px) and (hover: hover) and (pointer: fine) {
 		.group-header:hover {
-			background: var(--accent);
-			box-shadow: 0 0 0 4px var(--accent);
+			background: var(--usage-hover);
+			box-shadow: 0 0 0 4px var(--usage-hover);
 		}
 	}
 	@media (max-width: 768px), (hover: none), (pointer: coarse) {

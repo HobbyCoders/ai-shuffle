@@ -941,6 +941,40 @@ describe('work folds from wire events', () => {
 		expect(log.folded.map((entry) => entry.message)).toContain(wake);
 	});
 
+	// A long chat opens on its newest turns: the prompt its wakes belong to can
+	// be older than the first loaded row, and every tool then stood on its own.
+	it('folds the work after a wake whose own prompt is not loaded', () => {
+		const wake = () => msg({ role: 'system', type: 'system', systemSubtype: 'task_notification',
+			systemData: { status: 'completed' }, metadata: { task_wake: true } });
+		const first = text('The build passed.');
+		const last = text('It is published.');
+		const rows = [wake(), tool(), tool(), first, wake(), tool(), last];
+		const settled = buildDisplayItems(rows, SETTLED);
+		expect(settled.map((item) => item.kind)).toEqual(['work_log']);
+		expect(collapsedVisibleMessages(settled)).toEqual([first, last]);
+		expect(collapsedVisibleMessages(buildDisplayItems(rows, LIVE))).toEqual([first, last]);
+		// The reader's next message still opens its own turn below it.
+		const prompt = user('Thanks', undefined, 't2');
+		expect(buildDisplayItems([...rows, prompt], SETTLED).map((item) => item.kind)).toEqual(['work_log', 'message']);
+	});
+
+	it('keeps only the newest plan on screen, live and settled', () => {
+		const plan = (revision: number) => msg({ role: 'system', type: 'system', systemSubtype: 'session_plan', systemData: { plan: { revision } } });
+		const [one, two, three] = [plan(1), plan(2), plan(3)];
+		const prompt = user('Ship it');
+		const answer = text('Shipped.');
+		const settled = buildDisplayItems([prompt, tool(), one, tool(), two, tool(), three, answer], SETTLED);
+		expect(collapsedVisibleMessages(settled)).toEqual([prompt, three, answer]);
+		const running = tool();
+		const live = buildDisplayItems([prompt, tool(), one, tool(), two, running], LIVE);
+		expect(collapsedVisibleMessages(live)).toEqual([prompt, two, running]);
+		// The plan does not cut the work around it into separate folds.
+		expect(liveLog(live)!.runs).toHaveLength(1);
+		// A later turn's plan does not reach back into an earlier turn.
+		const next = buildDisplayItems([prompt, tool(), one, answer, user('Next'), plan(2)], SETTLED);
+		expect(collapsedVisibleMessages(next)).toContain(one);
+	});
+
 	it('still folds a task notice that is not a wake, and the prose before it', () => {
 		const prompt = user('Run the build', undefined, 't1');
 		const note = text('Waiting for the build.');

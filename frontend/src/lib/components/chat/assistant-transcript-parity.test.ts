@@ -101,6 +101,26 @@ describe('assistant home transcript parity', () => {
 	});
 });
 
+describe('a long chat that opened at a background task\'s wake', () => {
+	const row = (id: string, patch: Partial<ChatMessage>): ChatMessage => ({ id, role: 'assistant', type: 'text', content: '', ...patch });
+	const read = (id: string) => row(id, { type: 'tool_use', toolName: 'Read', toolId: id, toolStatus: 'complete', content: id });
+	const wake = (id: string) => row(id, { role: 'system', type: 'system', systemSubtype: 'task_notification', metadata: { task_wake: true } });
+	const loaded = [wake('w1'), read('r2'), row('a1', { content: 'Built.' }), wake('w2'), read('r3'), row('a2', { content: 'Published.' })];
+	const earlier = [row('p', { role: 'user', content: 'Ship it', turnId: 't1' }), read('r1'), row('a0', { content: 'Building.' })];
+
+	it.each([['settled', false], ['live', true]] as const)('keeps the work the reader opened open when the earlier messages load (%s)', async (_mode, live) => {
+		const folds = createFoldState(memoryStorage());
+		const view = render(TranscriptItems, { items: model(loaded, live).items, folds });
+		expect(visibleRows(view.container)).not.toContain('r2');
+		await fireEvent.click(screen.getAllByRole('button', { expanded: false })[0]);
+		expect(visibleRows(view.container)).toContain('r2');
+
+		await view.rerender({ items: model([...earlier, ...loaded], live).items, folds });
+		expect(visibleRows(view.container)).toContain('r2');
+		expect(Object.keys(folds.current).every((key) => key.startsWith('p:'))).toBe(true);
+	});
+});
+
 describe('assistant home approval outcomes', () => {
 	// Carried over from the retired assistant-transcript.test.ts: an approval
 	// outcome the reader gave in words stays in line in a folded turn, and a

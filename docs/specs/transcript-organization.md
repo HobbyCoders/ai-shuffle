@@ -44,6 +44,7 @@ So a 40-step turn reads as: `[+9 steps] finding · [+12 steps] worker card · [+
 | `SubagentMessage` card, any status | always visible (today completed/error cards fold) |
 | Stopped subagent, special tools (Task, swarm, TodoWrite, AskUser*) | unchanged: visible |
 | Failed routine tool | unchanged: folds with the run (counted as failed in the fold summary) |
+| Plan card (`session_plan`) | the turn's newest stays visible; the snapshots it replaced fold |
 | Compaction card trailing the answer, usage-limit, errors | unchanged: visible |
 | Completed routine tools, thinking, hooks, task_* notices, retries, agent deliveries, tool_result | fold |
 

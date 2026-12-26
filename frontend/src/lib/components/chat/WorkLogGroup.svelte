@@ -40,7 +40,7 @@
 	import { play, settled } from '$lib/motion/move';
 	import { reducedMotion } from '$lib/motion/spring';
 	import type { GalleryMedia } from '$lib/utils/media-gallery';
-	import type { WorkLogEntry, WorkLogRun, WorkLogSequenceEntry } from '$lib/utils/work-log';
+	import { isTaskWake, type WorkLogEntry, type WorkLogRun, type WorkLogSequenceEntry } from '$lib/utils/work-log';
 	import { foldState, type FoldState } from '$lib/stores/session/fold-state';
 	import { openRunKeys, parseRange, rangeId, rangesOver, reconcileRanges, type RunSpan } from './run-fold-ranges';
 
@@ -139,6 +139,16 @@
 	// server id is known, folds recorded under the optimistic id move onto it.
 	$effect.pre(() => {
 		if (foldKey && foldAlias && foldAlias !== foldKey) folds.remap(foldAlias, foldKey);
+	});
+	// A long chat can open at a background task's wake, whose turn is then keyed
+	// by the wake. Loading the earlier messages brings the prompt that turn began
+	// with, and what the reader opened under the wake moves onto it. One string,
+	// so a streaming reply does not run this again.
+	const wakeKeys = $derived(sequence.filter((entry) => isTaskWake(entry.message))
+		.map((entry) => entry.message.serverId ?? entry.message.id).join('\0'));
+	$effect.pre(() => {
+		if (!foldKey || !wakeKeys) return;
+		for (const wake of wakeKeys.split('\0')) folds.remap(wake, foldKey);
 	});
 
 	let localOpen = $state(false);

@@ -308,6 +308,19 @@ function midTurnCompactions<T extends { message: ChatMessage }>(response: readon
 	return new Set(response.filter((entry, i) => i < lastWork && isCompactionCard(entry.message)));
 }
 
+/** A `plan.updated` snapshot: the whole plan as it stood at that moment. */
+function isPlanCard(msg: ChatMessage): boolean {
+	return msg.type === 'system' && msg.systemSubtype === 'session_plan';
+}
+
+/**
+ * Plan snapshots a later one in the turn replaced. Each repeats the whole plan,
+ * so only the newest keeps its row; the earlier ones fold with the work.
+ */
+function supersededPlans<T extends { message: ChatMessage }>(response: readonly T[]): Set<T> {
+	return new Set(response.filter((entry) => isPlanCard(entry.message)).slice(0, -1));
+}
+
 /** Dedicated/decision-bearing tools retain their own presentation. */
 function isSpecialTool(msg: ChatMessage): boolean {
 	return (
@@ -1060,8 +1073,19 @@ const isPromptRow = (entry: Positioned) => entry.message.role === 'user' && !age
  * nothing above the reply folds away when the wake ends. The row itself folds
  * into the turn's work like any other task notice.
  */
-function isTaskWake(message: ChatMessage): boolean {
+export function isTaskWake(message: ChatMessage): boolean {
 	return isTaskResult(message) && message.metadata?.task_wake === true;
+}
+
+/**
+ * A turn with no prompt that something other than the reader started: an
+ * agent's message, or a background task's wake whose own turn is not loaded (a
+ * long chat opens on its newest turns, and the first of those can be a wake).
+ * It is work like any other turn and folds; other promptless rows are history
+ * and stay flat.
+ */
+function startsWithoutPrompt(turn: Positioned[]): boolean {
+	return turn.some((entry) => !!agentDelivery(entry.message) || isTaskWake(entry.message));
 }
 
 /**
@@ -1185,7 +1209,7 @@ function emitLiveTurn(turn: Positioned[], items: DisplayItem[], sessionId?: stri
 
 	// Same opening-row rule as the settled turn, so both pick the same anchor.
 	const userIndex = turn.findIndex(isPromptRow);
-	if (userIndex < 0 && !turn.some((entry) => agentDelivery(entry.message))) {
+	if (userIndex < 0 && !startsWithoutPrompt(turn)) {
 		const start = items.length;
 		for (const entry of shown) items.push({ kind: 'message', message: entry.message, index: entry.index });
 		leaveMediaToProse(shown, items, start, sessionId);
@@ -1221,8 +1245,11 @@ function emitLiveTurn(turn: Positioned[], items: DisplayItem[], sessionId?: stri
 	// with that run. Until then it stays on screen as the newest thing that
 	// happened.
 	const compactedMidTurn = midTurnCompactions(response);
+	// A plan card is the same: the newest stays where it is, the ones it replaced
+	// fold, and none of them cuts a run in two.
+	const oldPlans = supersededPlans(response);
 	const endsRun = (entry: Positioned) =>
-		(isProtectedRow(entry.message) && !isCompactionCard(entry.message)) ||
+		(isProtectedRow(entry.message) && !isCompactionCard(entry.message) && !isPlanCard(entry.message)) ||
 		asking.has(entry) ||
 		entry === latest ||
 		(isAssistantText(entry.message) && !entry.message.streaming && (
@@ -1240,6 +1267,7 @@ function emitLiveTurn(turn: Positioned[], items: DisplayItem[], sessionId?: stri
 			isCompletedRoutineWork(entry.message) ||
 			isGroupableSystem(entry.message) ||
 			compactedMidTurn.has(entry) ||
+			oldPlans.has(entry) ||
 			entry.message.type === 'tool_result' ||
 			(isAssistantText(entry.message) && !entry.message.streaming)
 		);
@@ -1683,10 +1711,10 @@ export function buildTranscriptModel(
 			return;
 		}
 
-		// Ordinary preamble/history stays flat. A peer wake can start work without
-		// a human prompt; its delivery belongs inside that turn's disclosure.
+		// Ordinary preamble/history stays flat. A peer or background-task wake can
+		// start work without a human prompt; it belongs inside that turn's disclosure.
 		const userIndex = turn.findIndex((entry) => entry.message.role === 'user' && !agentDelivery(entry.message));
-		if (userIndex < 0 && !turn.some((entry) => agentDelivery(entry.message))) {
+		if (userIndex < 0 && !startsWithoutPrompt(turn)) {
 			emitFlat(turn, items, options.sessionId);
 			return;
 		}
@@ -1716,6 +1744,7 @@ export function buildTranscriptModel(
 		// A compaction card the turn worked past is mid-turn; one trailing the
 		// answer (an idle or manual /compact) keeps its own row.
 		const compactedMidTurn = midTurnCompactions(response);
+		const oldPlans = supersededPlans(response);
 		const foldsAsProse = (entry: Positioned) =>
 			isAssistantText(entry.message) &&
 			!entry.message.streaming &&
@@ -1735,6 +1764,7 @@ export function buildTranscriptModel(
 				isCompletedRoutineWork(entry.message, galleryEntries.has(entry), media.get(entry)?.shown) ||
 				isGroupableSystem(entry.message) ||
 				compactedMidTurn.has(entry) ||
+				oldPlans.has(entry) ||
 				entry.message.type === 'tool_result' ||
 				foldsAsProse(entry)
 			);
