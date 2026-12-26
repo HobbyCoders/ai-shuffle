@@ -329,7 +329,7 @@ def _clean_at(path: str, expected_head: str) -> bool:
     from app.core.git_service import git_service
 
     head = git_service._run_git(path, ["rev-parse", "HEAD"], timeout=5)
-    status = git_service._run_git(path, ["status", "--porcelain"], timeout=10)
+    status = git_service._run_git(path, ["status", "--porcelain", "--untracked-files=all"], timeout=10)
     if (head.returncode or head.stdout.strip() != expected_head
             or status.returncode or status.stdout.strip()):
         return False

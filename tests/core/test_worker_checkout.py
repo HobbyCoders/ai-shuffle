@@ -458,6 +458,24 @@ def test_worker_checkout_with_work_is_retained_for_review(repo, worker_runtime, 
     assert project_resolver.resolve_existing_cwd(worker) == worker["worktree_path"]
 
 
+def test_untracked_work_is_kept_when_the_repository_hides_it(repo, worker_runtime):
+    # Git's own refusal to remove a dirty worktree follows this setting too.
+    row, parent, base, _ = repo
+    git(base, "config", "status.showUntrackedFiles", "no")
+
+    def work(path):
+        (path / "notes.txt").write_text("uncommitted findings")
+        assert git(path, "status", "--porcelain") == ""
+
+    worker_runtime.work["hidden"] = work
+    outcome = dispatch(worker="hidden")
+    assert outcome.ok, outcome.error
+    path = Path(database.get_session("hidden")["worktree_path"])
+    assert path.is_dir()
+    assert (path / "notes.txt").read_text() == "uncommitted findings"
+    assert git(parent, "branch", "--list", "chore/task-hidden")
+
+
 def _leave_ignored(path, kept):
     """Ignored files only, so ``git status`` stays empty: dependencies and tool
     caches, plus (``kept``) results that exist nowhere else."""
