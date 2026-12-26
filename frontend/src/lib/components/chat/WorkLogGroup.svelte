@@ -375,14 +375,15 @@
 
 	// A finished call or a passage folds away in one step, and what stood under it
 	// is suddenly higher. It glides there from where it was, and a row that comes
-	// in under it rides along. Started right after the commit: from a resize
-	// observer the rows would be painted at their new place for one frame first.
+	// in under it rides along. An open run's header sticks and places itself, so it
+	// stays out. Started right after the commit: from a resize observer the rows
+	// would be painted at their new place for one frame first.
 	const foldedRows = $derived(mode === 'live' ? sequence.filter((entry) => entry.foldsInRun).length : 0);
 	let gliding: (Animation | null)[] = [];
 	$effect.pre(() => {
 		const el = contentEl;
 		if (!foldedRows || !el || reducedMotion()) return;
-		const rows = () => [...el.querySelectorAll('.sequence-row:not([hidden]), .action-slot')];
+		const rows = () => [...el.querySelectorAll('.sequence-row:not([hidden]), [data-run-fold], [data-run-end], .action-slot')];
 		const was = new Map(rows().map((row) => [row, row.getBoundingClientRect().top]));
 		void tick().then(() => {
 			for (const glide of gliding) glide?.cancel();

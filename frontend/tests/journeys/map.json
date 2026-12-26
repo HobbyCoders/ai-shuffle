@@ -944,8 +944,10 @@
 				"frontend/src/lib/components/chat/GenerationChoiceCard.svelte",
 				"frontend/src/lib/components/chat/MediaGallery.svelte",
 				"frontend/src/lib/components/chat/MessageArea.svelte",
+				"frontend/src/lib/components/chat/ToolUseMessage.svelte",
 				"frontend/src/lib/components/chat/WorkLogGroup.svelte",
 				"frontend/src/lib/components/layout/ChatView.svelte",
+				"frontend/src/lib/utils/media.ts",
 				"frontend/tests/journeys/generation-files.journey.mjs"
 			]
 		},

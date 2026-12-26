@@ -148,16 +148,25 @@ describe('WorkLogGroup', () => {
 			expect(['finding', 'read-b'].map(shown)).toEqual([true, true]);
 		});
 
-		it('glides what stood under a row from where it was when the row folds, in the same task', async () => {
-			const [prompt, read] = turn;
-			const live = { ...read, toolStatus: 'running' as const, streaming: true };
-			// Each row on screen is 100px tall; jsdom has no layout.
+		/** Each row on screen is 100px tall (jsdom has no layout), and animations are recorded. */
+		const withGlides = async (check: (animate: ReturnType<typeof vi.fn>) => Promise<void>) => {
 			const top = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
 				return { top: 100 * [...document.querySelectorAll('.wlrow, .sequence-row:not([hidden])')].indexOf(this), height: 0 } as DOMRect;
 			});
 			const animate = vi.fn(function (this: Element, _frames: Keyframe[]) { return { cancel() {}, finished: Promise.resolve() }; });
 			Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate });
 			try {
+				await check(animate);
+			} finally {
+				top.mockRestore();
+				delete (Element.prototype as { animate?: unknown }).animate;
+			}
+		};
+
+		it('glides what stood under a row from where it was when the row folds, in the same task', async () => {
+			const [prompt, read] = turn;
+			const live = { ...read, toolStatus: 'running' as const, streaming: true };
+			await withGlides(async (animate) => {
 				const second = { ...live, id: 'second', content: 'Second' };
 				const view = render(WorkLogGroup, { ...logOf(true, [prompt, read, { ...live, id: 'first', content: 'First' }, second]), folds: createFoldState(memoryStorage()) });
 				const before = rowEl('second')!.closest('.sequence-row')!;
@@ -168,10 +177,37 @@ describe('WorkLogGroup', () => {
 				expect(moved).toBe(100);
 				expect(animate.mock.contexts).toContain(before);
 				expect(animate.mock.calls[animate.mock.contexts.indexOf(before)][0]).toEqual([{ transform: `translateY(${moved}px)` }, { transform: 'none' }]);
-			} finally {
-				top.mockRestore();
-				delete (Element.prototype as { animate?: unknown }).animate;
-			}
+			});
+		});
+
+		it('glides the fold label of a later run together with the card above it', async () => {
+			const [prompt, read] = turn;
+			const todos = { ...read, id: 'todos', toolName: 'TodoWrite', content: 'Todos', toolInput: { todos: [
+				{ content: 'One', status: 'completed' }, { content: 'Two', status: 'in_progress' }
+			] } } as ChatMessage;
+			const messages: ChatMessage[] = [
+				prompt, read,
+				{ id: 'note', role: 'assistant', type: 'text', content: 'Looking further.' },
+				todos,
+				{ ...read, id: 'read-c', content: 'Read C' }, { ...read, id: 'read-d', content: 'Read D' }
+			];
+			await withGlides(async (animate) => {
+				const view = render(WorkLogGroup, { ...logOf(true, messages), folds: createFoldState(memoryStorage()) });
+				const labels = () => [...document.querySelectorAll<HTMLElement>('[data-run-fold]')];
+				const label = labels().at(-1)!;
+				const card = rowEl('todos')!.closest('.sequence-row')!;
+				expect(labels().length).toBeGreaterThan(1);
+				expect(card.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+				const from = [card, label].map((el) => el.getBoundingClientRect().top);
+				animate.mockClear();
+				await view.rerender(logOf(true, [...messages, { id: 'next', role: 'assistant', type: 'text', content: 'Next.', streaming: true } as ChatMessage]));
+				expect(shown('note')).toBe(false);
+				[card, label].forEach((el, i) => {
+					const moved = from[i] - el.getBoundingClientRect().top;
+					expect(moved).toBe(100);
+					expect(animate.mock.calls[animate.mock.contexts.indexOf(el)]?.[0]).toEqual([{ transform: `translateY(${moved}px)` }, { transform: 'none' }]);
+				});
+			});
 		});
 
 		it('opens the settled fold when the reader had an earlier run open, and keeps it through a reload', async () => {
