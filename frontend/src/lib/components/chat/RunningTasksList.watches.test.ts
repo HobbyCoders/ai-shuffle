@@ -71,8 +71,8 @@ vi.mock('$lib/api/installs', () => ({ listInstalls: mocks.listInstalls }));
 vi.mock('$lib/stores/app-data.svelte', () => ({ sessions: mocks.sessions }));
 vi.mock('$lib/api/client', () => ({ api: { get: mocks.apiGet } }));
 vi.mock('$lib/stores/notifications', () => ({ notify: { error: mocks.notifyError } }));
-vi.mock('$lib/services/session-navigation', () => ({ openSession: mocks.openSession, openSessionLink: vi.fn() }));
-vi.mock('$lib/utils/platform', () => ({ buildShell: () => (mocks.mobile ? 'mobile' : 'desktop') }));
+vi.mock('$lib/services/session-navigation', () => ({ visitSession: mocks.openSession, openSessionLink: vi.fn() }));
+vi.mock('$lib/utils/platform', async (importOriginal) => ({ ...(await importOriginal<typeof import('$lib/utils/platform')>()), buildShell: () => (mocks.mobile ? 'mobile' : 'desktop') }));
 
 import RunningTasksList from './RunningTasksList.svelte';
 import { runningTasksOpen } from '$lib/stores/expansion-preferences';

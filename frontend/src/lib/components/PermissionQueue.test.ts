@@ -52,6 +52,49 @@ describe('PermissionQueue focus handling', () => {
 	});
 });
 
+describe('PermissionQueue without a connection', () => {
+	const two = [request, { ...request, request_id: 'req-2' }];
+
+	it('answers nothing from the keyboard, the buttons or the bulk actions', async () => {
+		vi.useFakeTimers();
+		const onRespond = vi.fn();
+		const view = render(PermissionQueue, { props: { requests: two, connected: false, onRespond } });
+		await settle();
+		vi.advanceTimersByTime(600);
+		await settle();
+		const panel = screen.getByRole('dialog', { name: /Bash|Permission/ });
+		for (const key of ['Enter', 'Escape']) {
+			await fireEvent.keyUp(panel, { key });
+			await fireEvent.keyDown(panel, { key });
+		}
+		for (const name of [/^Allow All/, /^Deny All/, /^Deny Esc|^Deny$/]) {
+			const button = screen.getByRole<HTMLButtonElement>('button', { name });
+			expect(button.disabled).toBe(true);
+			await fireEvent.click(button);
+		}
+		expect(onRespond).not.toHaveBeenCalled();
+		expect(screen.getByText('Reconnect to answer')).toBeTruthy();
+
+		await view.rerender({ requests: two, connected: true, onRespond });
+		await fireEvent.keyUp(panel, { key: 'Enter' });
+		await fireEvent.keyDown(panel, { key: 'Enter' });
+		expect(onRespond).toHaveBeenCalledOnce();
+	});
+
+	it('gives the buttons back at once when the answer was not sent', async () => {
+		vi.useFakeTimers();
+		const onRespond = vi.fn((): boolean => false);
+		render(PermissionQueue, { props: { requests: [request], onRespond } });
+		await settle();
+		vi.advanceTimersByTime(600);
+		const allow = screen.getByRole<HTMLButtonElement>('button', { name: /^(Allow|Approve)/ });
+		await fireEvent.click(allow);
+		await settle();
+		expect(onRespond).toHaveBeenCalledOnce();
+		expect(allow.disabled).toBe(false);
+	});
+});
+
 describe('PermissionQueue keyboard shortcuts across queued requests', () => {
 	const req1 = { request_id: 'req-1', tool_name: 'Bash', tool_input: { command: 'ls' } };
 	const req2 = { request_id: 'req-2', tool_name: 'Bash', tool_input: { command: 'rm -rf build' } };

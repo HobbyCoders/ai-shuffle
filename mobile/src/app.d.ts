@@ -9,12 +9,14 @@ declare global {
 		// interface Locals {}
 		// interface PageData {}
 		interface PageState {
-			/** Set while the navigation drawer's Back entry is on the stack. */
+			/** The web UI's sidebar; the phone app has no drawer. */
 			mobileDrawer?: boolean;
 			/** Set while a composer sheet's Back entry is on the stack. */
 			mobileControls?: boolean;
 			/** The Setup page (Agent, Runs on…) whose own Back entry is on the stack. */
 			mobileControlsPage?: string;
+			/** Set on an entry of the Workspace folders list (phone app). */
+			workspaceFolders?: boolean;
 		}
 		// interface Platform {}
 	}

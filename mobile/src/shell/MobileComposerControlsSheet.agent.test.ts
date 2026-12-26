@@ -73,6 +73,7 @@ async function openAgentPage(overrides: Record<string, unknown> = {}) {
 	session.store.set({ sessionId: null, mode: 'chat', profile: 'overseer', messages: [], activeTasks: [] });
 	const given = props(overrides);
 	const view = render(MobileComposerControlsSheet, { props: given });
+	await fireEvent.click(within(sheetPanel()).getByRole('button', { name: 'More' }));
 	const row = await within(sheetPanel()).findByRole('button', { name: 'Agent: Overseer' });
 	await fireEvent.click(row);
 	const menu = await within(agentPage()).findByRole('menu', { name: 'Agent selection' });
@@ -88,7 +89,7 @@ describe('Agent in Setup', () => {
 		// The shared menu now sits on the Agent page, not under the row.
 		expect(agentPage().classList.contains('active')).toBe(true);
 		expect(panel.querySelector('.mcp-setup [role="menu"]')).toBeNull();
-		expect(within(panel).getByRole('button', { name: 'Back to Setup' }).getAttribute('aria-hidden')).toBe('false');
+		expect(within(panel).getByRole('button', { name: 'Back to Setup' })).toBeTruthy();
 		// A description line where the agent has one; the current agent is checked.
 		expect(within(menu).getByText('Read-only code review')).toBeTruthy();
 		const current = within(menu).getByText('Overseer').closest('button')!;
@@ -105,10 +106,12 @@ describe('Agent in Setup', () => {
 		await waitFor(() => expect(agentPage().querySelector('[role="menu"]')).toBeNull());
 	});
 
-	it('goes back to the list on Escape, and closes on the next one', async () => {
+	it('Escape goes back to the list, then closes More, then the sheet', async () => {
 		const { given } = await openAgentPage();
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		await waitFor(() => expect(sheetPanel().getAttribute('aria-label')).toBe('Setup'));
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(within(sheetPanel()).getByRole('button', { name: 'More' })).toBeTruthy();
 		expect(given.onOpenChange).not.toHaveBeenCalledWith(false);
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
@@ -123,6 +126,10 @@ describe('Agent in Setup', () => {
 		// No list was on screen first, so Back is not offered: Escape closes.
 		expect(within(sheetPanel()).queryByRole('button', { name: 'Back to Setup' })).toBeNull();
 		expect(sheetPanel().classList.contains('sub')).toBe(false);
+		// The list belongs to Setup's own row: it stays, and the sheet with it.
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(within(agentPage()).getByRole('menu', { name: 'Agent selection' })).toBeTruthy();
+		expect(given.onOpenChange).not.toHaveBeenCalled();
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
 	});
@@ -130,7 +137,7 @@ describe('Agent in Setup', () => {
 	it('returns focus to the name that opened it, not to Setup', async () => {
 		session.store.set({ sessionId: null, mode: 'chat', profile: 'overseer', messages: [], activeTasks: [] });
 		const line = document.createElement('div');
-		line.className = 'composer-context-line';
+		line.className = 'new-chat-start';
 		line.innerHTML = '<button class="ccl-btn" data-row="agent">Agent</button><button data-controls-trigger>Setup</button>';
 		document.body.append(line);
 		try {

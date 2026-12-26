@@ -11,6 +11,7 @@
 	import type { Snippet } from 'svelte';
 	import { X } from 'lucide-svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import { portal } from '$lib/components/ui/portal';
 	import '$lib/components/ui/surfaces.css';
 
@@ -25,6 +26,8 @@
 
 	let { title, initial, onClose, children, footer }: Props = $props();
 	const uid = $props.id();
+
+	closeOnPhoneBack('projectSheet', () => true, () => onClose());
 
 	function onKeydown(e: KeyboardEvent) {
 		if (e.key !== 'Escape' || e.defaultPrevented) return;

@@ -1,83 +1,101 @@
 /*
  * The phone composer, in one place: the phone app and a web window at phone
  * width (ChatInput's `phone-composer`, from phone-layout.svelte.ts) are one
- * layout. Its bottom edge is the quick bar in MobileComposerControlsSheet, and
- * under the card sits ComposerContextLine.
+ * layout. One soft card: the text across its whole width, and under it one row
+ * of controls: attach, the tools, Setup, the mic and one filled circle. There
+ * is nothing under the card.
  */
 
-/* 12px either side of the card; the bottom clears the phone's own bar. */
+html:root :is(.phone-composer, .phone-composer .chat-island, .prompt-dock) {
+	/* The card's fill: a step off the page in every theme, with no line round it. */
+	--composer-surface: color-mix(in oklab, var(--foreground) 4.5%, var(--background));
+	--composer-radius: min(calc(var(--radius, 10px) * 4), 26px);
+	/* Any rounded theme makes the 40px circles round, 0 leaves them square. */
+	--composer-btn-radius: min(calc(var(--radius, 10px) * 4), 22px);
+}
+/* The same step reads fainter on a dark page. */
+html:root.dark :is(.phone-composer, .phone-composer .chat-island, .prompt-dock) { --composer-surface: color-mix(in oklab, var(--foreground) 7%, var(--background)); }
 html:root .chat-input-wrapper.phone-composer {
-	padding: 12px 12px max(16px, env(safe-area-inset-bottom, 0px));
-	background: linear-gradient(to top, var(--background) 68%, transparent);
+	padding: 8px 10px max(12px, env(safe-area-inset-bottom, 0px));
+	background: var(--background);
 }
+/* What waits on the person is the card's upper half: no gap between the two. */
+html:root .input-slot:has(> .prompt-dock + .phone-composer) .phone-composer { padding-top: 0; }
 
-/* The composer card (issue #1816): + | text | mic · talk/send · stop, with
-   the quick bar (MobileComposerControlsSheet) as its bottom edge. */
+/* The card is painted by .composer-surface, so its edge can move alone. */
 html:root .phone-composer .chat-island {
-	/* The composer buttons follow the theme's corners as on desktop, scaled
-	   to the 40px buttons: 0.5rem (8px here) and up makes a full circle,
-	   0.25-0.375rem a rounded square, 0 a square (2.5x, capped at half the
-	   button). */
-	--composer-btn-radius: min(calc(var(--radius, 10px) * 2.5), 20px);
-	border-radius: calc(var(--radius) * 1.6);
-	/* The theme's composer edge and lift (dark: the 14% white edge, shadow-m). */
-	border-color: var(--composer-border, var(--border-strong));
-	background: var(--composer-bg, var(--card));
-	box-shadow: var(--composer-shadow-phone, var(--shadow-m));
-	transition:
-	border-radius 180ms ease,
-	border-color 180ms ease;
-}
-
-/* A 56px row: 8px of padding round a 40px band. The field is 40px tall too
-   (a 24px line plus 8px above and below), so the + circle, the first text
-   line and the right-hand circles share one centre, 8px from the card's top
-   and from the quick bar. The field's vertical padding must stay at
-   (40px - line) / 2: more lifts the text above the bottom-aligned circles and
-   leaves extra room above them. */
-html:root .phone-composer .input-area {
-	min-height: 0;
-	align-items: flex-end;
-	gap: 4px;
-	padding: 8px;
-	background: transparent;
-	border-radius: calc(var(--radius) * 1.6) calc(var(--radius) * 1.6) 0 0;
-}
-
-html:root .phone-composer .input-area .textarea-wrapper {
-	align-self: stretch;
-	padding: 8px 4px;
-}
-
-/* Attach and dictate: bare quiet icons in a 40px band, nothing behind them. The
-   one filled thing in the row is the action at the far right. Listening and
-   transcribing keep VoiceRecorder's own fills. */
-html:root .phone-composer .composer-attach,
-html:root .phone-composer .send-cluster .voice-btn {
-	display: grid;
-	place-items: center;
-	height: 40px;
-	flex: none;
-	margin: 0;
-	padding: 0;
 	border: 0;
-	-webkit-tap-highlight-color: transparent;
+	border-radius: var(--composer-radius);
+	background: none;
+	box-shadow: none;
 }
+/* 720px is HEADROOM in card-motion.ts: the room above the card its edge can
+   travel. --card-lift is the height of the prompt the card holds, if any. */
+html:root .phone-composer .composer-surface {
+	position: absolute;
+	inset: -720px 0 0;
+	clip-path: inset(calc(720px - var(--card-lift, 0px)) 0 0 0 round var(--composer-radius));
+	background: var(--composer-surface);
+	pointer-events: none;
+}
+
+/* The text starts where the attach icon's cross starts. */
+html:root .phone-composer .input-area {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	grid-template-rows: auto 44px;
+	gap: 0;
+	min-height: 0;
+	padding: 0 6px 6px 4px;
+	align-items: center;
+	background: transparent;
+}
+html:root .phone-composer .textarea-wrapper {
+	grid-row: 1;
+	grid-column: 1 / -1;
+	padding: 15px 10px 5px 12px;
+}
+/* An open question has its own place to type. With no draft in it, the message
+   field steps aside for as long, so there is one place to write, not two. */
+html:root .input-slot:has(.prompt .q-body:not([hidden]) > .q-foot) .phone-composer:not(.has-draft):not(:has(.ProseMirror-focused)) .textarea-wrapper { display: none; }
+html:root .input-slot:has(.prompt .q-body:not([hidden]) > .q-foot) .phone-composer:not(.has-draft):not(:has(.ProseMirror-focused)) .input-area { grid-template-rows: 44px; }
+
+html:root .phone-composer .composer-attach { grid-row: -2; grid-column: 1; }
+html:root .phone-composer .composer-context-line { grid-row: -2; grid-column: 2; }
+html:root .phone-composer .send-cluster { grid-row: -2; grid-column: 3; align-self: center; gap: 0; }
+
+/* 17px is the chat's own reading size, and mobile browsers do not zoom into an
+   editor whose text is at least 16px. The suggestion sits on the same line. */
+html:root .phone-composer .tiptap-editor .ProseMirror,
+html:root .phone-composer .inline-suggestion {
+	font-size: 17px;
+	line-height: 24px;
+}
+/* One line at rest, six at most, then it scrolls. */
+html:root .phone-composer .textarea-wrapper .tiptap-editor {
+	min-height: 24px;
+	max-height: 144px;
+	overscroll-behavior: contain;
+	scrollbar-width: none;
+}
+html:root .phone-composer .tiptap-editor .ProseMirror p.is-editor-empty:first-child::before { color: var(--muted-foreground); }
+
+/* Attach and dictate: bare quiet icons on a 44px target. The one filled thing
+   in the row is the circle at the far right. Listening and transcribing keep
+   VoiceRecorder's own fills. */
 html:root .phone-composer .composer-attach,
 html:root .phone-composer .send-cluster .voice-btn {
 	position: relative;
-	width: 40px;
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 44px;
+	height: 44px;
+	margin: 0;
+	padding: 0;
+	border: 0;
 	border-radius: var(--composer-btn-radius);
-}
-/* A 44px target round each 40px icon and circle. */
-html:root .phone-composer .composer-attach::after,
-html:root .phone-composer .send-cluster .voice-btn::after,
-html:root .phone-composer .send-btn::after,
-html:root .phone-composer .send-cluster .call-circle::after,
-html:root .phone-composer .send-cluster .stop-btn::after {
-	content: '';
-	position: absolute;
-	inset: -2px;
+	-webkit-tap-highlight-color: transparent;
 }
 html:root .phone-composer .composer-attach,
 html:root .phone-composer .send-cluster .voice-btn:not(.recording):not(.preparing):not(.transcribing) {
@@ -85,116 +103,145 @@ html:root .phone-composer .send-cluster .voice-btn:not(.recording):not(.preparin
 	color: var(--muted-foreground);
 	cursor: pointer;
 }
-
 @media (hover: hover) {
 	html:root .phone-composer .composer-attach:hover:not(:disabled),
 	html:root .phone-composer .send-cluster .voice-btn:not(.recording):not(.preparing):not(.transcribing):hover:not(:disabled) {
-		background: var(--hover-overlay);
 		color: var(--foreground);
 	}
 }
-
-html:root .phone-composer .composer-attach:active:not(:disabled) { background: var(--active-overlay); }
+/* No fill is left behind by a tap (a touch browser keeps :hover on). */
+html:root .phone-composer .composer-attach:hover:not(:disabled) { background: transparent; }
+html:root .phone-composer .composer-attach:active:not(:disabled) { color: var(--foreground); }
 html:root .phone-composer .composer-attach:disabled { opacity: 0.4; cursor: not-allowed; }
-html:root .phone-composer .composer-attach:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-html:root .phone-composer .composer-attach svg { width: 20px; height: 20px; }
+html:root .phone-composer .composer-attach:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+html:root .phone-composer .composer-attach svg { width: 22px; height: 22px; }
 
-html:root .phone-composer .send-cluster .voice-btn-wrapper { margin-bottom: 0; border-radius: var(--composer-btn-radius); }
-html:root .phone-composer .send-cluster .voice-btn-wrapper .voice-btn { margin-bottom: 0; }
-html:root .phone-composer .send-cluster .voice-btn svg { width: 19px; height: 19px; }
+/* Its fill while listening is the circle's size, in the same 44px seat. */
+html:root .phone-composer .send-cluster .voice-btn { border: 2px solid transparent; background-clip: padding-box; }
+html:root .phone-composer .send-cluster .voice-btn-wrapper { margin: 0; border-radius: var(--composer-btn-radius); }
+html:root .phone-composer .send-cluster .voice-btn svg { width: 20px; height: 20px; }
+/* The mic comes back when the draft goes; it stays mounted, so nothing restarts. */
+html:root .phone-composer .send-cluster.mic-away .voice-btn-wrapper { display: none; }
 
 /* Drafts save and restore by themselves; the phone shows no stash control. */
-html:root .phone-composer .send-cluster .stash {
-	display: none;
-}
+html:root .phone-composer .send-cluster .stash { display: none; }
 
-/* Thumb-sized primary actions: 40px circles pinned to the bottom with + and
-   the mic. Talk turns into Send in the same slot; Stop follows while work
-   runs. */
-html:root .phone-composer .send-cluster {
-	align-self: flex-end;
-	gap: 6px;
-	/* Stop's 40px and the gap: the text wraps as if Stop were shown (ChatInput). */
-	--composer-stop-seat: 46px;
-}
-
+/* The circle: 40px drawn in a 44px seat. Talk, Send and Stop share the seat and
+   its fill, so only the sign on it changes (turnSign). */
 html:root .phone-composer .send-btn,
 html:root .phone-composer .send-cluster .stop-btn,
 html:root .phone-composer .send-cluster .call-circle {
 	position: relative;
+	display: grid;
+	place-items: center;
 	width: 40px;
 	height: 40px;
-	margin-bottom: 0;
+	margin: 2px;
+	border: 0;
 	border-radius: var(--composer-btn-radius);
+	-webkit-tap-highlight-color: transparent;
+}
+html:root .phone-composer .send-btn::after,
+html:root .phone-composer .send-cluster .call-circle::after,
+html:root .phone-composer .send-cluster .stop-btn::after {
+	content: '';
+	position: absolute;
+	inset: -2px;
+}
+html:root .phone-composer .send-btn svg,
+html:root .phone-composer .send-cluster .call-circle svg { width: 20px; height: 20px; }
+html:root .phone-composer .send-cluster .stop-btn svg { width: 20px; height: 20px; }
+html:root .phone-composer .send-btn.send-btn--setup { display: grid; width: 40px; padding: 0; border-radius: var(--composer-btn-radius); }
+html:root .phone-composer .send-btn--setup .send-btn-label { display: none; }
+
+html:root .phone-composer .send-cluster.stop-leads .stop-btn { background: var(--action); color: var(--action-foreground); }
+/* In the mic's seat, beside Send. */
+html:root .phone-composer .send-cluster.mic-away .stop-btn {
+	order: -1;
+	background: color-mix(in oklab, var(--foreground) 10%, transparent);
+	color: var(--foreground);
 }
 
-html:root .phone-composer .send-btn svg { width: 19px; height: 19px; }
-html:root .phone-composer .send-cluster .call-circle svg { width: 19px; height: 19px; }
-html:root .phone-composer .send-cluster .stop-btn svg { width: 17px; height: 17px; }
+/* The dock stays mounted for its state (usage polling, effort range, Away) but
+   shows nothing: its controls are in the row above and in the Setup sheet. */
+html:root .phone-composer .controls-dock { display: none; }
 
-/* Wrapped text (Duet-style): the text takes the card's full width and +
-   moves to the bottom-left, the mic and the send slot to the bottom-right,
-   on their own row above the quick bar. Layout only: nothing remounts. */
-html:root .phone-composer .chat-island.wrapped .input-area {
-	display: grid;
-	grid-template-columns: auto minmax(0, 1fr) auto;
-	align-items: center;
-	row-gap: 2px;
-	padding: 8px 8px 8px;
+/* A notice above the card keeps clear of it. */
+html:root .phone-composer .chat-input-container > .banner { margin-bottom: 8px; }
+
+/* The slash and @ menus are as wide as the card, right above it. */
+html:root .phone-composer .textarea-wrapper .autocomplete-panel { right: -6px; left: -4px; width: auto; }
+
+/* ── A new chat: written on the page ──────────────────────────────────────
+   The same editor and the same row. The text sits in the middle of the free
+   height in large type, NewChatStart under it, and the card is only the row at
+   the bottom until the first message goes. */
+html:root .chat-view.is-empty.phone-new .empty-hero { flex: none; padding: 0; }
+html:root .chat-view.is-empty.phone-new .empty-bottom-spacer { display: none; }
+html:root .chat-view.is-empty.phone-new .input-slot {
+	display: flex;
+	flex: 1 0 auto;
+	flex-direction: column;
+	max-width: none;
+	margin-top: 0;
 }
-html:root .phone-composer .chat-island.wrapped .textarea-wrapper {
-	grid-row: 1;
-	grid-column: 1 / -1;
-	padding: 8px 8px 4px;
+html:root .phone-composer.new-page { --new-chat-edge: 24px; }
+html:root .phone-composer.new-page,
+html:root .phone-composer.new-page .chat-input-container,
+html:root .phone-composer.new-page form,
+html:root .phone-composer.new-page .chat-island {
+	display: flex;
+	flex: 1 0 auto;
+	flex-direction: column;
+	width: 100%;
 }
-html:root .phone-composer .chat-island.wrapped .composer-attach { grid-row: 2; grid-column: 1; }
-html:root .phone-composer .chat-island.wrapped .send-cluster { grid-row: 2; grid-column: 3; align-self: center; }
+html:root .phone-composer.new-page .input-area {
+	flex: 1 0 auto;
+	grid-template-rows: minmax(16px, 1fr) auto auto minmax(20px, 1.3fr) 44px;
+}
+/* The row's 44px and its padding: CONTROL_ROW_PX in ChatInput. */
+html:root .phone-composer.new-page .input-area { padding-bottom: 6px; }
+html:root .phone-composer.new-page .composer-surface { clip-path: inset(calc(100% - 56px) 0 0 0 round var(--composer-radius)); }
+
+html:root .phone-composer.new-page .textarea-wrapper { grid-row: 2; padding: 0 8px 0 10px; }
+html:root .phone-composer.new-page .new-chat-start { grid-row: 3; grid-column: 1 / -1; padding: 0 8px 0 10px; }
+html:root .phone-composer.new-page .textarea-wrapper .tiptap-editor {
+	/* The question takes two lines, so it holds two: the first key moves nothing. */
+	min-height: 72px;
+	max-height: max(108px, calc(var(--app-viewport-height, 100dvh) - 330px));
+	justify-content: flex-start;
+}
+html:root .phone-composer.new-page .tiptap-editor .ProseMirror {
+	font-size: 30px;
+	font-weight: 600;
+	line-height: 36px;
+	letter-spacing: -0.022em;
+}
+html:root .phone-composer.new-page.written-small .tiptap-editor .ProseMirror {
+	font-size: 17px;
+	font-weight: 400;
+	line-height: 25px;
+	letter-spacing: normal;
+}
+html:root .phone-composer.new-page .tiptap-editor .ProseMirror p.is-editor-empty:first-child::before {
+	display: -webkit-box;
+	overflow: hidden;
+	font-weight: inherit;
+	white-space: normal;
+	text-wrap: balance;
+	text-overflow: clip;
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
+}
+/* The words are in the middle of the page: their menus open under them, where
+   the keyboard leaves more room than above. */
+html:root .phone-composer.new-page .textarea-wrapper { z-index: 1; }
+html:root .phone-composer.new-page .textarea-wrapper .autocomplete-panel { top: 100%; bottom: auto; max-height: min(20rem, 36dvh); margin: 8px 0 0; }
+html:root .phone-composer.new-page .file-autocomplete-body { height: min(14rem, calc(36dvh - 44px)); }
+html:root .phone-composer.flying .tiptap-editor .ProseMirror p.is-editor-empty:first-child::before { opacity: 0; }
 
 @media (prefers-reduced-motion: reduce) {
 	html:root .phone-composer .composer-attach-spin { animation: none; }
 }
-
-/* Composer text at 16px: readable on a phone, and mobile browsers do not zoom
-   into an editor whose text is at least 16px. The suggestion ghost text sits
-   on the same line, so it follows. A 24px line keeps one line inside the
-   editor's 24px minimum: a taller line would make the idle editor a scroll
-   owner. */
-html:root .phone-composer .tiptap-editor .ProseMirror,
-html:root .phone-composer .inline-suggestion {
-	font-size: 16px;
-	line-height: 24px;
-}
-
-/* At 16px a long placeholder can wrap on a narrow phone, which also turns the
-   idle editor into a scroll owner. Keep it on one line, truncated, the way the
-   editor already lays it out beside a suggestion. */
-html:root .phone-composer .ProseMirror p.is-editor-empty:first-child::before {
-	position: absolute;
-	inset-inline: 0;
-	float: none;
-	height: auto;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-/* At 360px and narrower the send cluster gives way before the text field. */
-@media (max-width: 360px) {
-	/* The mic stays beside send while there is a draft, so the cluster
-	   tightens its gap here and the text field keeps the room. */
-	html:root .phone-composer .send-cluster { gap: 4px; --composer-stop-seat: 44px; }
-}
-
-/* The field's padding makes the target; the editor grows to five lines. */
-html:root .phone-composer:not(.mobile-collapsed) .textarea-wrapper .tiptap-editor {
-	min-height: 24px;
-}
-
-/* The quick bar (MobileComposerControlsSheet) is the
-   composer's bottom edge. The dock stays mounted for its state (usage
-   polling, effort range, Away) but shows nothing: attach and the mic sit in
-   the input row, browser and terminal on the context line (issue #1816). */
-html:root .phone-composer .controls-dock {
-	display: none;
-}
-

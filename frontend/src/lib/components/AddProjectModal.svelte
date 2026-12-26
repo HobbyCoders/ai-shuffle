@@ -51,6 +51,7 @@
 	import DirectoryBrowser from '$lib/components/DirectoryBrowser.svelte';
 	import GitHubRepoPicker from '$lib/components/git/GitHubRepoPicker.svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import { portal } from '$lib/components/ui/portal';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { notify } from '$lib/stores/notifications';
@@ -489,6 +490,8 @@
 	function dismiss() {
 		if (!adding) onClose();
 	}
+
+	closeOnPhoneBack('addProject', () => open, dismiss);
 
 	function handleWindowKeydown(e: KeyboardEvent) {
 		if (open && e.key === 'Escape' && !e.defaultPrevented) {

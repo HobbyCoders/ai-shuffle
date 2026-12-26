@@ -12,6 +12,8 @@
 	import type { McpServerInfo, McpServerType, McpScope } from '$lib/api/mcp';
 	import { validateMcpServerConfig } from '$lib/api/mcp';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	interface Props {
 		show: boolean;
@@ -59,6 +61,8 @@
 	// Validation
 	let errors = $state<string[]>([]);
 	let remoteChange = $state('');
+	/** Android Back over unsaved changes asks first. */
+	let askDiscard = $state(false);
 	let baseline = '';
 	function snapshot() { return JSON.stringify([name, type, command, argsText, url, description, selectedScope, envPairs, headerPairs]); }
 	export function canRefreshRemote(deleted = false): boolean {
@@ -101,6 +105,7 @@
 			errors = [];
 			baseline = untrack(snapshot);
 			remoteChange = '';
+			askDiscard = false;
 		}
 	});
 
@@ -148,6 +153,11 @@
 		errors = [];
 		onSave(config);
 	}
+
+	closeOnPhoneBack('mcpServer', () => show, () => {
+		if (snapshot() !== baseline) askDiscard = true;
+		else onClose();
+	});
 
 	function handleKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape') {
@@ -467,3 +477,14 @@
 		</div>
 	</div>
 {/if}
+
+<ConfirmDialog
+	open={show && askDiscard}
+	title="Discard changes?"
+	message="Your changes to this server are not saved."
+	confirmLabel="Discard"
+	cancelLabel="Keep editing"
+	danger
+	onConfirm={() => { askDiscard = false; onClose(); }}
+	onCancel={() => (askDiscard = false)}
+/>

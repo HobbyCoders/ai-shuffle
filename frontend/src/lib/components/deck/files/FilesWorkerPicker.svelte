@@ -11,6 +11,7 @@
 	import { Server, Monitor, ChevronDown, Check, Loader2, RotateCw } from 'lucide-svelte';
 	import { SELF_LABEL, type WorkerOption } from './files-workers';
 	import { emptyRunnersCopy } from '$lib/components/layout/execution-mode-eligibility';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	interface Props {
 		options: WorkerOption[];
@@ -50,6 +51,8 @@
 		open = false;
 		if (focusTrigger) trigger?.focus();
 	}
+
+	closeOnPhoneBack('filesWorker', () => open, close);
 
 	function pick(option: WorkerOption) {
 		if (option.disabled) return;

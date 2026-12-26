@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import TurnNavigator from './TurnNavigator.svelte';
 import type { ChatMessage } from '$lib/stores/types';
+import { platform } from '$lib/stores/platform.svelte';
 import { deriveUserTurnNavigationItems } from '$lib/utils/transcript-navigation';
 
 const items = [
@@ -401,6 +402,26 @@ describe('TurnNavigator', () => {
 			expect(container.querySelector('.is-scrubbing')).toBeNull();
 			expect(onSelect).not.toHaveBeenCalled();
 		});
+	});
+
+	it('shows for any transcript scroll on the web, and only for the reader\'s own on the phone', async () => {
+		const scrollBeside = async (finger: boolean) => {
+			const { container, unmount } = render(TurnNavigator, { props: { items, currentIndex: 0, onSelect: vi.fn() } });
+			const transcript = container.appendChild(document.createElement('div'));
+			if (finger) await fireEvent.touchMove(transcript);
+			await fireEvent.scroll(transcript);
+			const shown = container.querySelector('.turn-nav')!.classList.contains('is-scrolling');
+			unmount();
+			return shown;
+		};
+		expect(await scrollBeside(false)).toBe(true);
+		platform.set('mobile');
+		try {
+			expect(await scrollBeside(false)).toBe(false);
+			expect(await scrollBeside(true)).toBe(true);
+		} finally {
+			platform.set('desktop');
+		}
 	});
 
 	it('scrolls only the rail to keep the current turn in view, without undoing browsing', async () => {

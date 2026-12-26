@@ -72,6 +72,48 @@ function nav() {
 	return screen.getByRole('navigation', { name: 'Settings' });
 }
 
+describe('This phone', () => {
+	type TestWindow = Window & { shuffleShell?: unknown };
+	const postMessage = vi.fn();
+	afterEach(() => {
+		delete window.__SHUFFLE_MOBILE__;
+		delete (window as TestWindow).shuffleShell;
+	});
+	/** The rows of the group, each tapped: what it is called and what it asks of the app. */
+	async function rows(capabilities?: string[]) {
+		postMessage.mockReset();
+		if (capabilities) {
+			window.__SHUFFLE_MOBILE__ = { apiOrigin: 'https://pc.test', token: 'shc_test', native: { platform: 'android', bridge: 1, capabilities } };
+			(window as TestWindow).shuffleShell = { postMessage };
+		}
+		render(SettingsShell);
+		const group = within(nav()).queryByRole('list', { name: 'This phone' });
+		const out: [string, unknown][] = [];
+		for (const button of group ? within(group).getAllByRole('button') : []) {
+			await fireEvent.click(button);
+			out.push([button.textContent!.trim(), JSON.parse(postMessage.mock.calls.at(-1)![0])]);
+		}
+		return out;
+	}
+
+	it('opens the app\'s own pages, and does not exist in a browser', async () => {
+		expect(await rows(['worker-switch', 'app-settings', 'worker-list'])).toEqual([
+			['Account and devices', { type: 'app-settings', section: 'account' }],
+			['Workers on this phone', { type: 'app-settings', section: 'workers' }],
+			['Phone tools', { type: 'app-settings', section: 'tools' }]
+		]);
+		cleanup();
+		delete window.__SHUFFLE_MOBILE__;
+		expect(await rows()).toEqual([]);
+	});
+
+	it('keeps a way to an older app\'s screens', async () => {
+		expect(await rows(['app-settings'])).toEqual([['App settings', { type: 'app-settings' }], ['Workers on this phone', { type: 'workers' }]]);
+		cleanup();
+		expect(await rows([])).toEqual([['Workers on this phone', { type: 'workers' }]]);
+	});
+});
+
 describe('SettingsShell search', () => {
 	it('focuses search with "/" outside fields', async () => {
 		render(SettingsShell);
@@ -283,5 +325,28 @@ describe('SettingsShell stacked mode', () => {
 		shown.set('active', true);
 		await waitFor(() => expect(mocks.pushState).toHaveBeenCalledWith('/?settings=voice', expect.objectContaining({ settingsView: 'page', settingsDepth: 1 })));
 		expect(settingsNav.view).toBe('page');
+	});
+});
+
+describe('SettingsShell reloaded under a phone cover', () => {
+	it('starts its pages only once the closed drawer\'s entry is left', async () => {
+		platform.set('mobile');
+		vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'reload' } as unknown as PerformanceEntry]);
+		const stand = (id: number) => window.history.replaceState({ 'sveltekit:metadata': { historyIndex: id } }, '', window.location.href);
+		sessionStorage.setItem('app-history.covers', JSON.stringify([7]));
+		stand(7);
+		const start = vi.spyOn(settingsNav, 'startStack').mockImplementation(() => {});
+		const below = { settingsOpen: true, settingsView: 'page', settingsDepth: 1 };
+		let leave = () => {};
+		vi.spyOn(history, 'back').mockImplementation(() => {
+			leave = () => { stand(6); page.state = below as App.PageState; };
+		});
+		vi.stubGlobal('innerWidth', 390);
+		render(SettingsShell);
+		await tick();
+		await waitFor(() => expect(history.back).toHaveBeenCalledOnce());
+		expect(start).not.toHaveBeenCalled();
+		leave();
+		await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith(below));
 	});
 });

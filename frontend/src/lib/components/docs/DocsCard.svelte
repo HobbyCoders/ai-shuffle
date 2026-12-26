@@ -84,7 +84,7 @@
     {#each categories as cat}
      {#if docsByCategory[cat.id]?.length}
       <ListGroupLabel label={cat.label} compact />
-      <div class="docs-group">
+      <div class="docs-group list-group">
       {#each docsByCategory[cat.id] as doc}
        <ListItem variant="plain" id={`${cat.id}/${doc.slug}`} name={doc.title} selected={activeCategory === cat.id && activeSlug === doc.slug} onselect={() => selectDoc(cat.id, doc.slug)} />
       {/each}

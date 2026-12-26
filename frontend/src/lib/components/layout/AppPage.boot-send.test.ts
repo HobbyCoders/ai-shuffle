@@ -23,7 +23,7 @@ vi.mock('$lib/stores/active-session', async () => {
 });
 vi.mock('$lib/stores/app-data.svelte', async () => {
 	const { writable } = await import('svelte/store');
-	return { profiles: writable([]), projects: writable([]), sessions: writable([]), sessionsTagFilter: writable(null),
+	return { profiles: writable([]), projects: writable([]), sessions: writable([]), sessionsTagFilter: writable(null), clusterProjects: writable([]), projectCatalogReady: writable(false), clusterCatalogIncomplete: writable(false),
 		appData: { current: { profiles: [], sessions: [], projects: [], clusterProjects: [] }, loadProfiles: mocks.load,
 			loadSessions: mocks.load, loadProjects: mocks.load, loadClusterProjects: mocks.load, loadApiUserSessions: mocks.load } };
 });
@@ -33,7 +33,7 @@ vi.mock('$lib/stores/layout.svelte', async () => {
 		layout: { openChat: mocks.openChat, openFeaturePage: vi.fn(), setSidebarCollapsed: vi.fn() } };
 });
 vi.mock('$lib/stores/sessionMode.svelte', () => ({ appMode: { current: 'chat', set: vi.fn() }, normalizeSessionMode: (mode: string) => mode || 'code' }));
-vi.mock('$lib/services/session-navigation', () => ({ openSession: vi.fn(), openSessionFromList: vi.fn(), followChatHistory: vi.fn() }));
+vi.mock('$lib/services/session-navigation', () => ({ openSession: vi.fn(), openSessionFromList: vi.fn(), visitSession: vi.fn(), followChatHistory: vi.fn() }));
 vi.mock('$lib/navigation/overlay-history.svelte', () => ({ installOverlayHistory: () => () => {}, openSettingsAddress: vi.fn() }));
 vi.mock('$lib/services/keyboard', () => ({ registerShortcut: vi.fn(() => ({ unregister: vi.fn() })) }));
 vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));

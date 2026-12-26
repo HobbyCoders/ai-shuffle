@@ -5,6 +5,7 @@
 	import type { BrowserEditor } from '$lib/browser-panel/workspace';
 	import { isPickerKind, opensPicker, type BrowserChoices, type PickerChoice } from '$lib/browser-panel/pickers';
 	import { browserTextChunks } from '$lib/browser-panel/text-chunks';
+	import { platform } from '$lib/stores/platform.svelte';
 	/**
 	 * BrowserLiveView — draws the screencast frames into a letterboxed,
 	 * aspect-preserving canvas and forwards user input (mouse / wheel / keyboard)
@@ -1241,9 +1242,9 @@
 	{:else if waitingForFrame}
 		<div class="focus-hint" role="status">Waiting for an updated frame · view only</div>
 	{:else if interactive && inspecting}
-		<div class="focus-hint inspect-hint">Click an element to select it</div>
+		<div class="focus-hint inspect-hint">{platform.isMobile ? 'Tap' : 'Click'} an element to select it</div>
 	{:else if interactive && !focused && !keyboardOpen}
-		<div class="focus-hint">Click to interact</div>
+		<div class="focus-hint">{platform.isMobile ? 'Tap' : 'Click'} to interact</div>
 	{/if}
 </div>
 

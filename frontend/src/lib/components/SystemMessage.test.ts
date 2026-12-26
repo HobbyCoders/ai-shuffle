@@ -9,18 +9,20 @@ import { render, screen, fireEvent } from '@testing-library/svelte';
 import SystemMessage from './SystemMessage.svelte';
 import type { ChatMessage } from '$lib/stores/types';
 import { formatClock } from '$lib/utils/provider-failure';
+import { platform } from '$lib/stores/platform.svelte';
 
 // The Retry button on a spent retry card posts to the resume route with the
 // session the chat is currently on.
 const resumeSession = vi.hoisted(() => vi.fn());
 const notifyError = vi.hoisted(() => vi.fn());
+const session = vi.hoisted(() => ({ value: { sessionId: 'sess-active' } as Record<string, unknown> }));
 
 vi.mock('$lib/api/sessions', () => ({ resumeSession }));
 vi.mock('$lib/stores/notifications', () => ({ notify: { error: notifyError } }));
 vi.mock('$lib/stores/active-session', () => ({
 	activeSession: {
-		subscribe: (run: (v: { sessionId: string }) => void) => {
-			run({ sessionId: 'sess-active' });
+		subscribe: (run: (v: Record<string, unknown>) => void) => {
+			run(session.value);
 			return () => {};
 		}
 	}
@@ -255,6 +257,25 @@ describe('SystemMessage — provider_retry exhausted', () => {
 		expect(container.querySelector('[data-testid="provider-retry-button"]')).toBeNull();
 	});
 
+	it('holds Retry back on the phone while a prompt waits under the transcript, never on the web', () => {
+		session.value = { sessionId: 'sess-active', pendingQuestions: [{ request_id: 'q1' }] };
+		try {
+			const web = render(SystemMessage, { props: { message: exhausted() } });
+			expect(screen.queryByTestId('provider-retry-button')).not.toBeNull();
+			web.unmount();
+			platform.set('mobile');
+			const phone = render(SystemMessage, { props: { message: exhausted() } });
+			expect(screen.queryByTestId('provider-retry-button')).toBeNull();
+			phone.unmount();
+			session.value = { sessionId: 'sess-active', pendingQuestions: [] };
+			render(SystemMessage, { props: { message: exhausted() } });
+			expect(screen.queryByTestId('provider-retry-button')).not.toBeNull();
+		} finally {
+			platform.set('desktop');
+			session.value = { sessionId: 'sess-active' };
+		}
+	});
+
 	it('resumes the active session and shows progress while the call is in flight', async () => {
 		let release: (v: unknown) => void = () => {};
 		resumeSession.mockReturnValue(new Promise((r) => { release = r; }));
@@ -428,6 +449,25 @@ describe('SystemMessage — readable labels (#1346)', () => {
 		expect(screen.getByText('answered')).toBeTruthy();
 		expect(container.textContent).toContain(content);
 		expect(container.textContent).not.toContain('away_decision');
+	});
+
+	it('shows a settled chat as one plain line on the phone, and keeps the card on the web', () => {
+		const settled = () => ({ message: makeMessage({
+			systemSubtype: 'session_settled', content: 'Session settled; pending prompts dismissed.', systemData: {},
+		}) });
+		const web = render(SystemMessage, settled());
+		expect(screen.queryByText('Chat settled')).toBeNull();
+		expect(web.container.querySelector('.compact-summary')).toBeNull();
+		web.unmount();
+		platform.set('mobile');
+		try {
+			const { container } = render(SystemMessage, settled());
+			expect(screen.getByText('Chat settled')).toBeTruthy();
+			expect(container.textContent).not.toContain('{}');
+			expect(container.textContent).not.toMatch(/session/i);
+		} finally {
+			platform.set('desktop');
+		}
 	});
 
 	it('never shows an unknown subtype by its raw name', () => {

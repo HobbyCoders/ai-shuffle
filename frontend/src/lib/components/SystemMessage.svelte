@@ -14,6 +14,8 @@
 	import { parseSwarm } from '$lib/utils/swarm';
 	import { Webhook, ChevronDown } from 'lucide-svelte';
 	import { activeSession } from '$lib/stores/active-session';
+	import { platform } from '$lib/stores/platform.svelte';
+	import { vaultSummary } from '$lib/stores/vault';
 	import { notify } from '$lib/stores/notifications';
 	import { resumeSession } from '$lib/api/sessions';
 	import { LIMIT_RESUME_SUBTYPE, pausedLabel } from '$lib/components/chat/limit-resume';
@@ -240,9 +242,15 @@
 	}
 
 	// Get formatted content based on subtype
+	const settledLine = $derived(platform.isMobile && message.systemSubtype === 'session_settled');
+
 	function getFormattedContent(): { title: string; content: string; badge?: string; badgeColor?: string; hidden?: boolean; compact?: boolean; collapsible?: boolean; rawOutput?: string; rawInput?: string; taskStatus?: string; failure?: FailureView } {
 		const subtype = message.systemSubtype || 'system';
 		const data: Record<string, unknown> = message.systemData || {};
+
+		// The phone app: a chat that was put away is one quiet line. The web UI
+		// keeps its card.
+		if (settledLine) return { title: 'Chat settled', content: '', badgeColor: 'gray', compact: true };
 
 		switch (subtype) {
 			case 'status': {
@@ -1103,6 +1111,15 @@
 			(message.systemData as Record<string, unknown> | undefined)?.usage_limit !== true
 	);
 
+	// The phone docks what waits on the reader right under the transcript. An old
+	// failure's Retry beside it reads as a second answer, so it waits its turn.
+	const promptWaiting = $derived(
+		platform.isMobile &&
+			(!!$activeSession.pendingPermissions?.length ||
+				!!$activeSession.pendingQuestions?.length ||
+				(!!$vaultSummary?.pending && $vaultSummary.sessionId === $activeSession.sessionId))
+	);
+
 	// Covers the gap between the click and turn.started arriving; from then on
 	// the reducer's `resuming` drives the disabled state.
 	let retrying = $state(false);
@@ -1258,7 +1275,7 @@
 			re-run the failed turn (a spent provider-retry card on a Fluid chat).
 		-->
 		<div class="w-full sys-flat" data-testid="provider-failure">
-			<div class="flex items-start gap-2 min-w-0">
+			<div class="fail-line flex items-start gap-2 min-w-0" class:phone={platform.isMobile}>
 				{#if failure.detail}
 					<details class="group/fail flex-1 min-w-0">
 						<summary class="fail-summary sys-row w-full flex items-start gap-2 min-w-0 cursor-pointer list-none">
@@ -1274,7 +1291,7 @@
 						{@render failureRow()}
 					</div>
 				{/if}
-				{#if canRetry}
+				{#if canRetry && !promptWaiting}
 					<button
 						type="button"
 						class="retry-chip shrink-0"
@@ -1408,17 +1425,19 @@
 	{:else if formatted.compact}
 		<!-- Compact single-line rendering for hooks — styled like tool messages -->
 		<div class="w-full sys-flat">
-			<div class="compact-summary sys-row w-full flex items-center gap-2 min-w-0">
+			<div class="compact-summary sys-row w-full flex items-center gap-2 min-w-0" class:phone-retry={platform.isMobile && message.systemSubtype === 'provider_retry'}>
 				<!-- Status icon matching tool message pattern -->
 				<!-- Still in flight while a spent card's resume runs or a dropped
 				     connection comes back, so the wait for the provider is visible. -->
 				<StateIcon plain={!retryResuming && !reconnecting && !retryRecovered && formatted.badgeColor !== 'green' && formatted.badgeColor !== 'red'}
 					class="text-muted-foreground"
 					state={retryResuming || reconnecting ? 'active' : !retryRecovered && formatted.badgeColor === 'red' ? 'failed' : 'done'} />
+				{#if !settledLine}
 				<!-- Hook icon (lightning bolt) -->
 				<svg class="w-4 h-4 text-primary shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
 					<path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
 				</svg>
+				{/if}
 				<!-- Title -->
 				<span class="text-sm font-medium text-foreground shrink-0">{formatted.title}</span>
 				<!-- Badge chip (a settled swarm's tick or cross already says it) -->
@@ -1440,7 +1459,7 @@
 					until the session actually gets a reply back or the user
 					sends something else.
 				-->
-				{#if canRetry}
+				{#if canRetry && !promptWaiting}
 					<button
 						type="button"
 						class="retry-chip ml-auto shrink-0"
@@ -1561,6 +1580,13 @@
 		cursor: pointer;
 		transition: background-color 130ms ease;
 	}
+	/* The phone app: the words take the row, Retry stands under them. */
+	.fail-line.phone { flex-direction: column; gap: 4px; }
+	.fail-line.phone > :first-child { width: 100%; }
+	.fail-line.phone > .retry-chip { min-width: 96px; margin-left: 32px; font-size: 14px; }
+	.phone-retry { flex-wrap: wrap; }
+	.phone-retry > .truncate { flex: 1 1 100%; padding-left: 24px; white-space: normal; }
+	.phone-retry > .text-muted-foreground:not(.truncate, svg) { display: none; }
 	.retry-chip:hover:not(:disabled) {
 		background: var(--scrim);
 	}

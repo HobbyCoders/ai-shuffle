@@ -17,7 +17,8 @@
 		starting = false,
 		onCommand,
 	}: {
-		mode?: 'all' | 'tabs' | 'controls';
+		/** `settings`: only the size and microphone page, inside the phone's menu. */
+		mode?: 'all' | 'tabs' | 'controls' | 'settings';
 		workspace: BrowserWorkspaceState | null;
 		viewerId: string | null;
 		connected: boolean;
@@ -77,7 +78,80 @@
 	}
 }} />
 
+{#snippet settings()}
+	<section class="capture-limits" aria-label="Microphone limitations">
+		<strong>Microphone capture is unsupported in this panel.</strong>
+		<p>The agent browser runs on its worker, which may be another machine. It does not use this device’s microphone. Desktop app microphone permissions are separate.</p>
+		{#if captureAlternative}
+			<a href={captureAlternative} target="_blank" rel="noopener noreferrer">Open this page in your normal browser to use your microphone</a>
+		{:else}
+			<p>Open the site in your normal browser to use your microphone.</p>
+		{/if}
+	</section>
+	<div class="preset-field"><span>Size</span><SelectField label="Viewport preset" value=""
+                options={[{value:'',label:'Choose viewport',disabled:true},{value:'fit',label:'Fit panel'},{value:'1440x900',label:'Desktop · 1440 × 900'},{value:'768x1024',label:'Tablet · 768 × 1024'},{value:'390x844',label:'Mobile · 390 × 844'}]}
+                disabled={!connected || !workspace?.available || other} onchange={(value) => preset(value)} /></div>
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			apply({ mode: 'fixed', width: customWidth, height: customHeight });
+		}}
+	>
+		<label
+			>Width<input
+				aria-label="Viewport width"
+				type="number"
+				min="240"
+				max="3840"
+				step="1"
+				bind:value={customWidth}
+				disabled={!connected || !workspace?.available || other}
+			/></label
+		><span>×</span><label
+			>Height<input
+				aria-label="Viewport height"
+				type="number"
+				min="240"
+				max="2160"
+				step="1"
+				bind:value={customHeight}
+				disabled={!connected || !workspace?.available || other}
+			/></label
+		>
+		<button disabled={!connected || !workspace?.available || other}>Apply</button><button
+			type="button"
+			disabled={!connected || !workspace?.available || other}
+			aria-label="Rotate viewport"
+			onclick={() =>
+				apply({ mode: 'fixed', width: customHeight, height: customWidth })}
+			><RotateCw size={14} /></button
+		>
+	</form>
+	{#if error}<p role="alert">{error}</p>{/if}
+	<div class="defaults">
+		<button
+			disabled={!connected || !workspace?.available || other}
+			onclick={() => apply(browserPanel.current.defaultViewport)}
+			>Apply saved default</button
+		><button
+			disabled={!workspace?.available}
+			onclick={() =>
+				workspace && browserPanel.setDefaultViewport(workspace.viewport)}
+			>Save current as default</button
+		>
+	</div>
+	<div class="policy"><Switch label="Open panel when the agent uses the browser" checked={browserPanel.current.autoOpen}
+                onchange={(checked) => browserPanel.setAutoOpen(checked)} /><span>Open panel when the agent uses the browser</span></div>
+	<p>
+		Fixed viewports keep their size when you resize this panel. Defaults
+		apply only when you choose them.
+	</p>
+{/snippet}
+
 <div class="workspace-tools ui-surface" class:tabs-only={mode === 'tabs'}>
+	{#if mode === 'settings'}
+	<div class="settings-page">{@render settings()}</div>
+	{:else}
 	{#if mode !== 'controls'}
 	<nav class="tabs" aria-label="Shared browser tabs">
 		{#if !workspace?.tabs.length}<div class="tab current"><span class="tab-select">New tab</span></div>{/if}
@@ -136,75 +210,10 @@
 	<details class="viewport" bind:this={settingsEl}>
 		<summary aria-label="Browser settings" title="Viewport settings and microphone limitations"><Settings2 size={15} /><MicOff size={14} aria-label="Microphone capture unsupported" /></summary>
 		<div class="viewport-content">
-			<section class="capture-limits" aria-label="Microphone limitations">
-				<strong>Microphone capture is unsupported in this panel.</strong>
-				<p>The agent browser runs on its worker, which may be another machine. It does not use this device’s microphone. Desktop app microphone permissions are separate.</p>
-				{#if captureAlternative}
-					<a href={captureAlternative} target="_blank" rel="noopener noreferrer">Open this page in your normal browser to use your microphone</a>
-				{:else}
-					<p>Open the site in your normal browser to use your microphone.</p>
-				{/if}
-			</section>
-			<div class="preset-field"><span>Size</span><SelectField label="Viewport preset" value=""
-                options={[{value:'',label:'Choose viewport',disabled:true},{value:'fit',label:'Fit panel'},{value:'1440x900',label:'Desktop · 1440 × 900'},{value:'768x1024',label:'Tablet · 768 × 1024'},{value:'390x844',label:'Mobile · 390 × 844'}]}
-                disabled={!connected || !workspace?.available || other} onchange={(value) => preset(value)} /></div>
-			<form
-				onsubmit={(e) => {
-					e.preventDefault();
-					apply({ mode: 'fixed', width: customWidth, height: customHeight });
-				}}
-			>
-				<label
-					>Width<input
-						aria-label="Viewport width"
-						type="number"
-						min="240"
-						max="3840"
-						step="1"
-						bind:value={customWidth}
-						disabled={!connected || !workspace?.available || other}
-					/></label
-				><span>×</span><label
-					>Height<input
-						aria-label="Viewport height"
-						type="number"
-						min="240"
-						max="2160"
-						step="1"
-						bind:value={customHeight}
-						disabled={!connected || !workspace?.available || other}
-					/></label
-				>
-				<button disabled={!connected || !workspace?.available || other}>Apply</button><button
-					type="button"
-					disabled={!connected || !workspace?.available || other}
-					aria-label="Rotate viewport"
-					onclick={() =>
-						apply({ mode: 'fixed', width: customHeight, height: customWidth })}
-					><RotateCw size={14} /></button
-				>
-			</form>
-			{#if error}<p role="alert">{error}</p>{/if}
-			<div class="defaults">
-				<button
-					disabled={!connected || !workspace?.available || other}
-					onclick={() => apply(browserPanel.current.defaultViewport)}
-					>Apply saved default</button
-				><button
-					disabled={!workspace?.available}
-					onclick={() =>
-						workspace && browserPanel.setDefaultViewport(workspace.viewport)}
-					>Save current as default</button
-				>
-			</div>
-			<div class="policy"><Switch label="Open panel when the agent uses the browser" checked={browserPanel.current.autoOpen}
-                onchange={(checked) => browserPanel.setAutoOpen(checked)} /><span>Open panel when the agent uses the browser</span></div>
-			<p>
-				Fixed viewports keep their size when you resize this panel. Defaults
-				apply only when you choose them.
-			</p>
+			{@render settings()}
 		</div>
 	</details>
+	{/if}
 	{/if}
 </div>
 
@@ -322,6 +331,7 @@
 		display: grid;
 		gap: 9px;
 	}
+	.settings-page { display: grid; gap: 14px; padding: 0 8px; font-size: 14px; }
 	.preset-field {
 		display: flex;
 		align-items: center;

@@ -30,6 +30,7 @@
 	import OwnerAccessGate from '$lib/components/OwnerAccessGate.svelte';
 	import { ownerAccess } from '$lib/stores/owner-access.svelte';
 	import { parallelAuthProbesEnabled, prefetchAuthStatus } from '$lib/api/auth';
+	import { announceUiReady, announceWorkerBar } from '$lib/api/native-shell';
 	import { notify } from '$lib/stores/notifications';
 	import { historyNotificationActions } from '$lib/services/error-actions';
 	import { installGlobalErrorHandlers } from '$lib/services/error-reporter';
@@ -152,6 +153,16 @@
 		void preparation.then(() => { if (current) initialized = true; });
 		// A newer auth check or unmount retires this bootstrap continuation.
 		return () => { current = false; };
+	});
+
+	// The phone app covers this page until it has something to show: here, that
+	// it cannot get in (MobileAppLayout says so for everything after). Nothing
+	// here names the worker, so the app's own bar, with its way back in, stays.
+	$effect(() => {
+		if (mobileApp && !$auth.loading && ($auth.error ? !prepared : initialized && $auth.status?.authenticated === false)) {
+			announceWorkerBar(false);
+			announceUiReady();
+		}
 	});
 
 	async function refreshAuth() {

@@ -4,8 +4,11 @@
 	import type { Tag } from '$lib/api/client';
 	import { getTags, createTag, updateTag, deleteTag } from '$lib/api/client';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	let { onclose, ontagsupdated }: { onclose?: () => void; ontagsupdated?: (tags: Tag[]) => void } = $props();
+
+	closeOnPhoneBack('tagManager', () => true, () => onclose?.());
 
 	// Predefined colors for tags
 	const TAG_COLORS = [

@@ -71,6 +71,7 @@ class ChatCapabilitiesSmokeTest {
             .protocol(Protocol.HTTP_1_1).code(200).message("Fixture").body(text.toResponseBody(mime.toMediaType())).build()
         val sessions = java.util.concurrent.atomic.AtomicInteger()
         val api = OkHttpClient.Builder().addInterceptor { chain ->
+            if (chain.request().url.encodedPath == PresenceFixture.DIRECTORY) return@addInterceptor PresenceFixture.directory(chain.request())
             if (chain.request().url.encodedPath == "/api/v1/mobile/key/renew")
                 return@addInterceptor PresenceFixture.renewDeviceKey(chain.request(), server)
             if (chain.request().url.encodedPath == "/api/v1/mobile/web-session/reservations")

@@ -117,9 +117,9 @@ class ManagedWorkerRepairSmokeTest {
                     waitFor("401 repair capability decision did not appear") {
                         var done = false
                         scenario.onActivity { activity ->
-                            val children = views(activity.findViewById(android.R.id.content))
-                            val action = children.filterIsInstance<TextView>().first { it.text == "Reconnect this worker" }
-                            done = if (advertised) action.isShown else !action.isShown && activity.findViewById<TextView>(R.id.screenStatus).text.contains(ManagedWorkerRepair.UPDATE_GUIDANCE)
+                            val shown = views(activity.findViewById(android.R.id.content)).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }
+                            done = if (advertised) "Reconnect this worker" in shown
+                                else "Reconnect this worker" !in shown && shown.any { ManagedWorkerRepair.UPDATE_GUIDANCE in it }
                         }
                         done
                     }

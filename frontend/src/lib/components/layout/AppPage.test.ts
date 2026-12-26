@@ -24,7 +24,7 @@ vi.mock('$lib/stores/active-session', async () => {
 vi.mock('$lib/stores/app-data.svelte', async () => {
  const { writable } = await import('svelte/store');
  return {
-  profiles: writable([]), projects: writable([]), sessions: writable([]), sessionsTagFilter: writable(null),
+  profiles: writable([]), projects: writable([]), sessions: writable([]), sessionsTagFilter: writable(null), clusterProjects: writable([]), projectCatalogReady: writable(false), clusterCatalogIncomplete: writable(false),
   appData: { current: { profiles: [], profilesLoaded: true, sessions: [] }, loadProfiles: mocks.load, loadSessions: mocks.load,
    loadProjects: mocks.load, loadClusterProjects: mocks.load, loadApiUserSessions: mocks.load },
  };
@@ -35,7 +35,7 @@ vi.mock('$lib/stores/layout.svelte', async () => {
   layout: { openFeaturePage: mocks.openFeaturePage, openChat: mocks.openChat, setSidebarCollapsed: vi.fn() } };
 });
 vi.mock('$lib/stores/sessionMode.svelte', () => ({ appMode: { current: 'code', set: vi.fn() } }));
-vi.mock('$lib/services/session-navigation', () => ({ openSession: mocks.openSession, openSessionFromList: mocks.openSession, followChatHistory: vi.fn() }));
+vi.mock('$lib/services/session-navigation', () => ({ openSession: mocks.openSession, openSessionFromList: mocks.openSession, visitSession: mocks.openSession, followChatHistory: vi.fn() }));
 vi.mock('$lib/navigation/overlay-history.svelte', () => ({ installOverlayHistory: () => () => {}, openSettingsAddress: mocks.openSettingsAddress }));
 vi.mock('$lib/services/keyboard', () => ({ NOT_HANDLED: Symbol('not-handled'), registerShortcut: vi.fn(() => ({ unregister: vi.fn() })) }));
 vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
@@ -52,11 +52,13 @@ vi.mock('$lib/components/ImportSessionModal.svelte', () => ({ default: () => ({}
 vi.mock('$lib/components/TagManager.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/SpotlightSearch.svelte', () => ({ default: () => ({}) }));
 import AppPage from './AppPage.svelte';
+import { needsYou, needsYouElsewhere } from '$lib/stores/needs-you.svelte';
 import { activeView, layout, sidebarCollapsed, sidebarOverlay } from '$lib/stores/layout.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { isAdmin } from '$lib/stores/auth.svelte';
+import { platform } from '$lib/stores/platform.svelte';
 import { sessions as sessionList } from '$lib/stores/app-data.svelte';
-import { backgroundPermissions } from '$lib/stores/active-session';
+import { backgroundPermissions, streamingSessions } from '$lib/stores/active-session';
 const active = activeSession as unknown as Writable<{ sessionId: string | null; draft: string; project: null }>;
 const admin = isAdmin as unknown as Writable<boolean>;
 const views = activeView as unknown as Writable<ActiveView | null>;
@@ -84,7 +86,7 @@ beforeEach(() => {
  mocks.openFeaturePage.mockImplementation(type => views.set({ type }));
  mocks.openSession.mockImplementation(id => { views.set({ type: 'session', sessionId: id }); active.set({ sessionId: id, draft: '', project: null }); });
 });
-afterEach(() => { cleanup(); vi.unstubAllEnvs(); });
+afterEach(() => { cleanup(); vi.unstubAllEnvs(); platform.set('desktop'); });
 
 describe('AppPage initial landing', () => {
  // #371 step 5: the Assistant landing is gone; an empty start is the new-session composer.
@@ -277,8 +279,9 @@ describe('AppPage initial landing', () => {
 describe('AppPage tab title', () => {
  const list = sessionList as unknown as Writable<unknown[]>;
  const attention = backgroundPermissions as unknown as Writable<Map<string, { count: number; kind: string }>>;
+ const streaming = streamingSessions as unknown as Writable<Map<string, unknown>>;
  const asked = [{ id: 'u1', role: 'user', content: 'Deploy it' }, { id: 'a1', role: 'assistant', type: 'text', content: 'Staging too, or prod only?' }];
- afterEach(() => { list.set([]); attention.set(new Map()); _resetProseQuestions(); });
+ afterEach(() => { list.set([]); attention.set(new Map()); streaming.set(new Map()); _resetProseQuestions(); });
 
  it('drops a remembered prose question when a list refresh shows a later user message (#2249)', async () => {
   const rev = (seq: number) => ({ last_user_message_seq: seq, last_user_message_epoch: 'evt-1' });
@@ -297,6 +300,60 @@ describe('AppPage tab title', () => {
   list.set([{ id: 'work', status: 'active', ...rev(6) }, { id: 'other', status: 'active' }]);
   await waitFor(() => expect(document.title).toBe('AI Shuffle'));
   expect(get(proseQuestionSessions).has('work')).toBe(false);
+ });
+
+ it('works the waiting list out only for the phone shell', async () => {
+  list.set([{ id: 'asks', status: 'active', is_active: true }]);
+  attention.set(new Map([['asks', { count: 1, kind: 'question' }]]));
+  await boot();
+  await waitFor(() => expect(document.title).toBe('(1) AI Shuffle'));
+  expect(needsYou.ids).toEqual([]);
+ });
+
+ it('leaves out a chat whose remembered question a new, queued or stopped turn has passed, as the drawer does', async () => {
+  platform.set('mobile');
+  const row = (id: string, more: object = {}) => ({ id, status: 'active', is_active: true, ...more });
+  const rows = [row('waits'), row('runs'), row('queued', { start_queued: true }), row('stopped', { last_turn_stopped: true })];
+  list.set(rows);
+  for (const { id } of rows) rememberLeavingProseQuestion(id, asked as never);
+  streaming.set(new Map([['runs', {}]]));
+  await boot();
+  await waitFor(() => expect(needsYou.ids).toEqual(['waits']));
+ });
+
+ it('counts a waiting chat from the moment its snooze runs out, before the server wakes it', async () => {
+  platform.set('mobile');
+  list.set([{ id: 'late', status: 'active', is_active: false, snoozed_until: new Date(Date.now() + 400).toISOString(), last_turn_failed: true },
+   { id: 'later', status: 'active', is_active: false, snoozed_until: new Date(Date.now() + 3_600_000).toISOString(), last_turn_failed: true }]);
+  await boot();
+  await waitFor(() => expect(needsYou.failed).toEqual(['late']), { timeout: 2000 });
+ });
+
+ it('names the waiting chats for the phone shell, without the settled or the open one', async () => {
+  platform.set('mobile');
+  list.set([{ id: 'asks', status: 'active', is_active: true }, { id: 'settled', status: 'active', is_active: false }, { id: 'quiet', status: 'active', is_active: true }]);
+  attention.set(new Map([['asks', { count: 2, kind: 'question' }], ['settled', { count: 1, kind: 'permission' }]]));
+  await boot();
+  await waitFor(() => expect(needsYou.ids).toEqual(['asks']));
+  expect(needsYouElsewhere('quiet')).toEqual(['asks']);
+  expect(needsYouElsewhere('asks')).toEqual([]);
+  attention.set(new Map());
+  await waitFor(() => expect(needsYou.ids).toEqual([]));
+ });
+
+ it('names a failed chat with the waiting ones, as the sidebar lane does, and leaves the title to prompts', async () => {
+  platform.set('mobile');
+  const row = (id: string, more: object = {}) => ({ id, status: 'active', is_active: true, ...more });
+  list.set([row('failed', { last_turn_failed: true }), row('asks'), row('retrying', { last_turn_failed: true }),
+   row('settled', { last_turn_failed: true, is_active: false }), row('hidden', { last_turn_failed: true, hidden: true })]);
+  attention.set(new Map([['asks', { count: 1, kind: 'question' }]]));
+  streaming.set(new Map([['retrying', {}]]));
+  await boot();
+  await waitFor(() => expect(needsYou.ids).toEqual(['asks', 'failed']));
+  expect(needsYou.failed).toEqual(['failed']);
+  expect(document.title).toBe('(1) AI Shuffle');
+  streaming.set(new Map());
+  await waitFor(() => expect(needsYou.failed).toEqual(['failed', 'retrying']));
  });
 
  it('counts the agent once while its row says Needs you, whatever waits there', async () => {
@@ -363,5 +420,27 @@ describe('AppPage memory health answer (#1042)', () => {
   } finally {
    reset.mockRestore();
   }
+ });
+});
+
+describe('AppPage open-session event', () => {
+ // The Android app sends this for a notification tapped during a call, when it cannot reload the page.
+ const open = (detail: unknown) => window.dispatchEvent(new CustomEvent('open-session', { detail }));
+ const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+ it('shows the named post, once the chat is open and also when it already was', async () => {
+  const { pendingFocus } = await import('$lib/stores/deep-link-focus');
+  const chatAtFocus: unknown[] = [];
+  const stop = pendingFocus.subscribe(focus => { if (focus) chatAtFocus.push([focus.postId, get(active).sessionId]); });
+  try {
+   await boot();
+   open({ sessionId: 'agent-chat', focus: 'task-progress:t.1' }); await frame();
+   expect(mocks.openSession).toHaveBeenCalledExactlyOnceWith('agent-chat');
+   open({ sessionId: 'agent-chat', focus: 'post-2' }); await frame();
+   expect(mocks.openSession).toHaveBeenCalledOnce();
+   expect(chatAtFocus).toEqual([['task-progress:t.1', 'agent-chat'], ['post-2', 'agent-chat']]);
+   open({ sessionId: 'chat-b', focus: '<post>' }); open({ sessionId: 'chat-b' }); await frame();
+   expect(mocks.openSession).toHaveBeenLastCalledWith('chat-b');
+   expect(chatAtFocus).toHaveLength(2);
+  } finally { stop(); pendingFocus.set(null); }
  });
 });

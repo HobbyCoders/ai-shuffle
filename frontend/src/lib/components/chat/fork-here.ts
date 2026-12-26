@@ -8,15 +8,19 @@
 
 import { forkSessionHere } from '$lib/api/network';
 import { getErrorMessage } from '$lib/api/client';
+import { openSessionFromList } from '$lib/services/session-navigation';
 import { activeSession } from '$lib/stores/active-session';
 import { appData } from '$lib/stores/app-data.svelte';
 import { notify } from '$lib/stores/notifications';
+import { platform } from '$lib/stores/platform.svelte';
 
 export async function forkOfferedSessionHere(sessionId: string): Promise<boolean> {
 	try {
 		const result = await forkSessionHere(sessionId);
 		activeSession.clearError();
-		activeSession.switchSession(result.session_id);
+		// The phone's Back returns to the chat that was forked.
+		if (platform.isMobile) openSessionFromList(result.session_id);
+		else activeSession.switchSession(result.session_id);
 		void appData.loadSessions();
 		return true;
 	} catch (e: unknown) {

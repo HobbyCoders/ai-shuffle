@@ -17,7 +17,7 @@
 </script>
 <PanelSearch clearable bind:input bind:value={query} placeholder="Search docs" label="Search docs" onkeydown={handleKeydown} oninput={() => selectedIndex = -1} />
 {#if query.trim().length >= 2}
- <div class="search-results" aria-label="Doc search results">
+ <div class="search-results" class:list-group={results.length > 0} aria-label="Doc search results">
   {#each results as result,i}
    <ListItem variant="plain" id={result.slug} name={result.title} summary={result.snippets[0]} selected={i === selectedIndex} onselect={() => select(result.slug)} />
   {:else}<div role="status"><EmptyDetail message={`No docs match “${query}”. Try another search.`} actionLabel="Clear" onAction={clear} /></div>{/each}

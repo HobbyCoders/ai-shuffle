@@ -5,17 +5,13 @@
 	 * Every row reads at a glance, without hovering, and every row is two lines,
 	 * so a row never changes height when it starts or stops working.
 	 *
-	 * A fixed state column runs down the left of every row in every lane. Runtime
-	 * state wins the column, and each state has its own shape, so none of them
-	 * leans on hue or on motion alone: a pulsing dot while working, a flat bar
-	 * squeezing slowly while compacting, a hollow ring while parked on background
-	 * work, a clock while queued, an amber diamond when it waits on someone, a red
-	 * cross when it failed, a small square when it was stopped, an unplugged glyph
-	 * when its worker is offline. Otherwise it shows where the branch sits between
-	 * edit and merge (see `deriveGitStage`), and an idle row leaves it empty but
-	 * keeps its width.
-	 *
-	 * Line one is the title and a clock in one neutral tone. A chat that is
+	 * A fixed state column runs down the left of every row in every lane. It holds
+ * one short line (StateLine) that says how the chat stands by shape as well as
+ * colour: it weaves while the chat works, opens a gap when it waits on someone,
+ * breaks when it failed, and lies flat otherwise. Where the branch sits between
+ * edit and merge is said in words on line two.
+ *
+ * Line one is the title and a clock in one neutral tone. A chat that is
 	 * running shows how long this turn has run (only a row working right now ticks
 	 * seconds); a chat at rest shows how long ago it last did anything. The total
 	 * working time is in the clock's hover title. Line two starts with the state in
@@ -26,7 +22,11 @@
 	 * The Settled lane is the same row, quieter: no word for how it ended, and
 	 * colour only on the PR.
 	 *
-	 * The state word and line two are hidden from screen readers; `.details` says
+	 * The phone app's row is the home screen's: the line, a large title, one plain
+ * sentence about what is happening, and the time. The provider, the branch and
+ * the diff counts are in the chat itself.
+ *
+ * The state word and line two are hidden from screen readers; `.details` says
 	 * them once, in order, with the several-PR chip speaking for itself. The row's
 	 * hover tip sits on `.body`, not on the button, so it is not read out again as
 	 * the button's description.
@@ -41,7 +41,8 @@
 	 * moves to Snoozed only once a time is picked. A press-and-hold starts
 	 * selection, where a tap toggles the row's checkmark. On touch, a row that
 	 * can be moved lifts at the hold first: dragged from there it moves among
-	 * its project's chats, let go in place it starts selection. A mouse moves a
+	 * its project's chats, let go in place it starts selection. On the phone the hold opens Chat actions for the row, with
+ * the row selected under it. A mouse moves a
 	 * row by dragging it up or down, with no hold. Either way the sidebar
 	 * follows the pointer from then on (see sidebar/row-move). A mouse never
 	 * swipes: on a pointer that hovers, the same actions sit at the row's right
@@ -54,30 +55,16 @@
 	 * session ID and Delete live on the header session-title menu; on a desktop
 	 * a right-click on the row opens the same menu for that chat.
 	 */
-	import StateIcon, { type WorkState } from '$lib/components/ui/StateIcon.svelte';
 	import { onDestroy, untrack } from 'svelte';
-	import {
-		AlarmClock,
-		AlarmClockOff,
-		ArrowUpFromLine,
-		Check,
-		Diff,
-		GitCommitHorizontal,
-		GitMerge,
-		GitPullRequest,
-		GitPullRequestClosed,
-		Undo2,
-		Unplug
-	} from 'lucide-svelte';
+	import { AlarmClock, AlarmClockOff, Check, Undo2 } from 'lucide-svelte';
 	import type { Session } from '$lib/api/client';
 	import { decodeProviderModel, getClaudeDisplay, getProviderDisplay, getProviders, NATIVE_PROVIDER_KEY } from '$lib/constants/models';
 	import ProviderGlyph, { providerGlyphKind } from '$lib/components/settings/ProviderGlyph.svelte';
 	import { classifyRow } from '$lib/components/settings/providers/providers-model';
 
-	/** Every status mark on a row is drawn at this one size and weight. */
-	const MARK_SIZE = 14;
 	const MARK_STROKE = 1.5;
 
+	import StateLine, { type LineState } from '$lib/components/ui/StateLine.svelte';
 	import { appData } from '$lib/stores/app-data.svelte';
 	import { git } from '$lib/stores/git.svelte';
 	import { sessionGitState } from '$lib/stores/session-git-state.svelte';
@@ -85,7 +72,6 @@
 	import { platform } from '$lib/stores/platform.svelte';
 	import { swipeArmDistance } from '$lib/utils/swipe-arm';
 	import {
-		GIT_STAGE_TONES,
 		GIT_STAGE_TIPS,
 		runtimeStatusWord,
 		rowState,
@@ -117,6 +103,7 @@
 		type SessionGitFacts
 	} from './session-card-data';
 	import SessionPrList from './SessionPrList.svelte';
+	import { moveChat } from './session-actions';
 
 	interface Props {
 		session: Session;
@@ -206,6 +193,7 @@
 		tabStop
 	}: Props = $props();
 
+	const phone = $derived(platform.isMobile);
 	const roving = $derived(tabStop !== undefined);
 	/** The row's inner control holding focus in a roving list ('pr' or an
 	 *  action). While it does, it is the list's one Tab stop, so Shift+Tab
@@ -244,6 +232,9 @@
 	const segmentMs = $derived(clockRuns ? sessionSegmentMs(session, now) : null);
 	const restMs = $derived(Math.max(0, now - lastActivity));
 	const timer = $derived(segmentMs === null ? formatAgo(restMs) : formatRowTime(segmentMs, ticking));
+	/** The phone's clock has a column of its own: no "ago", and a working row's
+	 *  line already says it runs. */
+	const phoneTime = $derived(segmentMs === null ? formatAge(restMs) : '');
 	const timerTitle = $derived.by(() => {
 		const total = `total working time ${formatExactElapsed(workMs)}`;
 		if (segmentMs !== null) return `Running for ${formatExactElapsed(segmentMs)} · ${total}`;
@@ -394,7 +385,6 @@
 			git: gitFacts
 		})
 	);
-	const stageTone = $derived(GIT_STAGE_TONES[stage]);
 	const stageTip = $derived(GIT_STAGE_TIPS[stage]);
 	// Every PR the chat (and its sub-agents) opened. One reads exactly like
 	// the old single-PR chip; several collapse into counts by state.
@@ -457,21 +447,23 @@
 	// A row whose checkout was never read has an empty column, not a clean tree:
 	// "no data" must not hover as "No changes".
 	const leadTip = $derived(runtimeMark ? (said?.word ?? statusWord) : stage === 'clean' && !gitFacts ? null : stageTip);
-	// A runtime mark says nothing about the branch, so it takes no git colour.
-	/** The runtime states draw the app's state icon; git stages keep their glyphs. */
-	const work = $derived.by((): WorkState | null => {
-		if (status === 'working') return 'active';
-		if (parked) return 'handoff';
-		if (queued) return 'idle';
-		if (failed) return 'failed';
-		if (attention) return 'attention';
-		if (offline) return null;
-		return stopped ? 'cancelled' : null;
-	});
-	const leadTone = $derived(queued ? 'live' : offline || stopped ? 'muted' : stageTone);
+	// Queued, stopped and offline are all at rest, so all flat; line two says which.
+	const line = $derived<LineState>(attention ? 'needs' : failed ? 'failed' : running && !queued ? 'working' : 'done');
 	// A running chat always has a clock. One at rest has an age once the row
 	// carries a time at all.
 	const showTimer = $derived(clockRuns || lastActivity > 0);
+
+	// The phone's line two: what is happening, in one plain sentence. The line
+	// beside it already says "working", so a working row names its project.
+	const PHONE_ASKS: Partial<Record<SessionCardStatus, string>> = {
+		needs_permission: 'Wants your approval', has_question: 'Asked a question', await: 'Waiting for your reply', failed: 'Stopped with an error'
+	};
+	const phoneGit = $derived(showPr ? prText : (gitProgressWord(stage, !!gitStatus?.has_changes)?.toLowerCase() ?? null));
+	const phoneLine = $derived.by(() => {
+		const ask = PHONE_ASKS[status];
+		const state = compact || ask ? null : compacting && status === 'working' ? 'Compacting' : said && !['Working', 'Done'].includes(said.word) ? said.word : null;
+		return [ask, state, ask ? null : projectLabel, ask || multiPr ? null : phoneGit, snoozeText, remote ? `on ${device}` : null].filter(Boolean).join(', ');
+	});
 
 	// Read with the sidebar's clock, so a row whose snooze has run out already
 	// offers the Active actions.
@@ -504,14 +496,19 @@
 		try {
 			switch (action) {
 				case 'settle': {
+					// The phone's swipe says so and offers Undo, like the title sheet's Settle.
+					// The list stays as it is: settling never navigates there.
+					if (platform.isMobile) {
+						await moveChat(session, false, null);
+						break;
+					}
 					// Read before the wait: the row leaves Active at once and this card
 					// unmounts, so `active` read afterwards is its last value, not the
 					// chat the user may have opened in the meantime.
 					const wasOpen = active;
 					await appData.setSessionActive(id, false);
-					// Desktop moves to a fresh composer. On mobile, keep the current
-					// session and drawer open so settling does not navigate the user away.
-					if (wasOpen && !platform.isMobile) onSettled?.(id);
+					// Move on to a fresh composer.
+					if (wasOpen) onSettled?.(id);
 					break;
 				}
 				case 'activate':
@@ -881,11 +878,12 @@
 	data-session-card={session.id}
 	data-status={status}
 	class="scard-frame"
-	class:phone={platform.isMobile}
+	class:phone
 	class:compact
 	class:active
 	class:selected={selecting && selected}
 	class:dragging
+	class:swiping={lane !== null}
 	class:armed
 	class:pressing
 	class:held
@@ -933,6 +931,12 @@
 		onkeydown={handleCardKeydown}
 		style:transform={innerTransform}
 	>
+		{#snippet stateMark()}
+			<span class="lead" aria-hidden="true" title={leadTip}>
+				<StateLine state={line} width={phone ? 30 : 18} height={phone ? 16 : 12} />
+			</span>
+		{/snippet}
+
 		{#snippet multiPrChip()}
 			<!-- The one control for the PR list: pointer, keyboard and
 			     screen readers all use the chip itself. -->
@@ -956,38 +960,21 @@
 		{#if selecting}
 			<span class="check ctl-box" class:on={selected} aria-hidden="true"></span>
 		{:else}
-			<span class="lead {leadTone}" aria-hidden="true" title={leadTip}>
-				{#if compacting && status === 'working'}
-					<span class="pip"></span>
-				{:else if work}
-					<StateIcon state={work} size={MARK_SIZE} />
-				{:else if offline}
-					<Unplug size={MARK_SIZE} strokeWidth={MARK_STROKE} />
-				{:else if stage === 'pr'}
-					<GitPullRequest size={MARK_SIZE} strokeWidth={MARK_STROKE} />
-				{:else if stage === 'merged'}
-					<GitMerge size={MARK_SIZE} strokeWidth={MARK_STROKE} />
-				{:else if stage === 'closed'}
-					<GitPullRequestClosed size={MARK_SIZE} strokeWidth={MARK_STROKE} />
-				{:else if stage === 'dirty'}
-					<Diff size={MARK_SIZE} strokeWidth={MARK_STROKE} />
-				{:else if stage === 'committed'}
-					<GitCommitHorizontal size={MARK_SIZE} strokeWidth={MARK_STROKE} />
-				{:else if stage === 'pushed'}
-					<ArrowUpFromLine size={MARK_SIZE} strokeWidth={MARK_STROKE} />
-				{/if}
-				<!-- An idle row draws nothing but keeps the column. -->
-			</span>
+			{@render stateMark()}
 		{/if}
 
 		<span class="body" title={rowTip}>
 			<span class="l1">
 				<span class="title">{title}</span>
-				{#if showTimer}<span class="timer" title={timerTitle}>{timer}</span>{/if}
+				{#if showTimer && !(phone && snoozeText)}<span class="timer" title={timerTitle}>{phone ? phoneTime : timer}</span>{/if}
 			</span>
 
 			<!-- Always here, so a row keeps its height through every state. -->
 			<span class="l2">
+				{#if phone}
+					<span class="say {attention ? 'warn' : failed ? 'danger' : fresh ? 'fresh' : ''}" aria-hidden="true">{phoneLine}</span>
+					{#if multiPr}{@render multiPrChip()}{/if}
+				{:else}
 				<!-- First, and never dropped: what the chat is doing or how it ended. -->
 				{#if said}
 					<span class="st state {said.tone}" aria-hidden="true">{said.word}</span>
@@ -1026,6 +1013,7 @@
 							<span role="img" aria-label={`Provider: ${providerBadge.name}`} title={providerBadge.name}><ProviderGlyph kind={providerBadge.kind} size={12} /></span>
 						{/if}
 					</span>
+				{/if}
 				{/if}
 			</span>
 
@@ -1138,7 +1126,7 @@
 	.scard-frame.armed .lane :global(svg) { transform: scale(1.18); }
 
 	/* ── The row itself ─────────────────────────────────────────────────
-	   Opaque, so the lanes never bleed through. Both lines have a fixed height and
+	   Clear, so the sliding highlight shows under it. Both lines have a fixed height and
 	   line two is always rendered, so no status change can move the rows below.
 	   Active: 6 + 20 + 17 + 6 = 49, plus the list's 2px gap, a 51px pitch.
 	   Settled: 4 + 19 + 16 + 3 = 42, a 44px pitch. */
@@ -1153,12 +1141,12 @@
 		padding: 6px 8px;
 		border: none;
 		border-radius: var(--radius-control);
-		background: var(--sidebar);
+		background: transparent;
 		color: inherit;
 		text-align: left;
 		cursor: pointer;
 		transition: transform 300ms cubic-bezier(0.16, 1, 0.3, 1), background-color 120ms ease;
-		--state-col: 16px;
+		--state-col: 18px;
 		--line-1: 20px;
 		--line-2: 17px;
 	}
@@ -1167,6 +1155,8 @@
 		--line-1: 19px;
 		--line-2: 16px;
 	}
+	/* Opaque while a lane is painted behind it. */
+	.scard-frame:is(.dragging, .sliding, .swiping) .scard { background: var(--sidebar); }
 	.scard-frame.dragging .scard { transition: background-color 120ms ease; }
 	.scard-frame:hover .scard { background: var(--row-hover); }
 	.scard.active,
@@ -1188,32 +1178,6 @@
 		place-items: center;
 		width: var(--state-col);
 		height: var(--line-1);
-		color: var(--subtle-foreground);
-	}
-	.lead > :global(svg) { flex: none; }
-	.lead.green { color: var(--success); }
-	.lead.purple { color: var(--status-merged); }
-	.lead.amber { color: var(--warning); }
-	.lead.muted { color: var(--subtle-foreground); }
-	.lead.live { color: var(--primary); }
-	/* A settled row's glyph steps back, leaving the colour to the PR word. Runtime
-	   marks do not: a settled row that is somehow running still has to be seen. */
-	.scard.compact .lead > :global(svg) { opacity: 0.7; }
-	/* Compacting is working too, so it keeps the colour, but as a flat bar being
-	   squeezed. Every state has its own shape: with motion reduced, or colour hard
-	   to tell, they still differ. */
-	.pip {
-		width: 12px;
-		height: 5px;
-		border-radius: 3px;
-		background: var(--primary);
-		forced-color-adjust: none;
-		animation: card-squeeze 3.6s ease-in-out infinite;
-	}
-
-	@keyframes card-squeeze {
-		0%, 100% { opacity: 1; transform: scaleX(1); }
-		50% { opacity: 0.8; transform: scaleX(0.62); }
 	}
 
 	.body { display: block; min-width: 0; }
@@ -1393,21 +1357,48 @@
 	.pr-chip.multi:hover > span:not(.sep),
 	.pr-chip.multi.open > span:not(.sep) { text-decoration: underline dotted; text-underline-offset: 2px; }
 
-	/* Phone: larger type and row for thumbs at arm's length, same anatomy. */
-	.scard-frame.phone .scard {
-		column-gap: 8px;
-		padding: 8px 12px 8px 10px;
-		--line-1: 22px;
-		--line-2: 19px;
-	}
+	/* Phone home: one large, quiet row. 11 + 24 + 22 + 11 = 68, in every lane. */
+	.scard-frame.phone { border-radius: 0; }
+	.scard-frame.phone .scard,
 	.scard-frame.phone .scard.compact {
-		padding: 6px 12px 6px 10px;
-		--line-1: 21px;
-		--line-2: 18px;
+		grid-template-columns: 30px minmax(0, 1fr);
+		column-gap: 14px;
+		padding: 11px 24px;
+		border-radius: 0;
+		background: var(--background);
+		--state-col: 30px;
+		--line-1: 24px;
+		--line-2: 22px;
 	}
-	.scard-frame.phone .title { font-size: 14.5px; }
-	.scard-frame.phone .scard.compact .title { font-size: 14px; }
-	.scard-frame.phone .l2 { font-size: 13px; }
+	/* Lines grow with the phone's own text size. */
+	.scard-frame.phone :is(.l1, .l2) { height: auto; }
+	.scard-frame.phone .l1 { min-height: var(--line-1); line-height: 1.41; }
+	.scard-frame.phone .l2 { min-height: var(--line-2); line-height: 1.46; }
+	.scard-frame.phone .check { justify-self: center; width: 22px; height: 22px; margin-top: 1px; }
+	.scard-frame.phone .title,
+	.scard-frame.phone .scard.compact .title { font-size: 17px; font-weight: 450; letter-spacing: -0.012em; color: var(--foreground); }
+	.scard-frame.phone .scard.emphasized:not(.compact) .title { font-weight: 550; }
+	.scard-frame.phone .scard.fresh .title { font-weight: 650; }
+	.scard-frame.phone .scard.fresh::before { content: none; }
+	/* The chat behind home is not "selected": nothing is open here. */
+	.scard-frame.phone .scard.active,
+	.scard-frame.phone:hover .scard { background: var(--background); }
+	.scard-frame.phone.pressing .scard { background: var(--row-hover); transform: none; }
+	.scard-frame.phone:is(.held, .moving) .scard { background: var(--popover); }
+	.scard-frame.phone.selected .scard,
+	.scard-frame.phone.selected:hover .scard { background: color-mix(in oklab, var(--primary) 10%, var(--background)); }
+	.scard-frame.phone .l2 { gap: 6px; font-size: 15px; color: var(--muted-foreground); }
+	.scard-frame.phone .timer { font-size: 14px; color: var(--muted-foreground); }
+	.say { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+	/* --warning is a mark's colour; as words it needs more ink. */
+	.say.warn { color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); }
+	.say.danger { color: color-mix(in oklab, var(--destructive) 82%, var(--foreground)); }
+	.say.fresh { color: var(--foreground); }
+	.scard-frame.phone .lane { padding: 0 26px; font-size: 16px; background: var(--muted); color: var(--muted-foreground); }
+	.scard-frame.phone .lane :global(svg) { display: none; }
+	.scard-frame.phone .lane span { opacity: 1; }
+	.scard-frame.phone.armed .lane.toggle { background: color-mix(in oklab, var(--primary) 14%, var(--background)); color: color-mix(in oklab, var(--primary) 82%, var(--foreground)); }
+	.scard-frame.phone.armed .lane.snooze { background: color-mix(in oklab, var(--warning) 16%, var(--background)); color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); }
 
 	/* ── Hover actions (pointer that hovers) ───────────────────────────── */
 	.hover-acts {
@@ -1479,7 +1470,6 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.pip { animation: none; }
 		.scard-frame,
 		.scard-frame.aside,
 		.scard,

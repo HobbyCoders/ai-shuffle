@@ -22,8 +22,8 @@
 	 * Only one dock popover is open at a time; the ring's own popover closes
 	 * itself on any outside click, so the two never stack.
 	 *
-	 * The phone shell hides this row and shows its quick bar instead
-	 * (MobileComposerControlsSheet). The send button is not here on any
+	 * The phone shell hides this row and shows its own control row instead
+	 * (ComposerContextLine). The send button is not here on any
 	 * viewport: it is ChatInput's.
 	 *
 	 * Computer use is a GLOBAL toggle (Settings > Security), not a composer
@@ -49,7 +49,7 @@
 	// The controls sheet is the mobile app's; the web build registers none.
 	import { phoneLayout } from './phone/phone-layout.svelte';
 	import { Globe, Lock, SquareTerminal } from 'lucide-svelte';
-	import type { ComposerSetupRow, ComposerSheetKind, ComposerTasksState, TerminalToggle } from './composer-shell';
+	import type { ComposerSetupRow, ComposerSetupState,ComposerSheetKind, ComposerTasksState, TerminalToggle } from './composer-shell';
 	import {
 		getModelLabel,
 		getDefaultModel,
@@ -90,16 +90,18 @@
 		onSheetOpenChange?: (open: boolean) => void;
 		/** The phone's task list gained or lost its rows, or the running count changed. */
 		onTasksChange?: (state: ComposerTasksState) => void;
+		/** The model, permission or Away state changed: the phone's Setup button says them. */
+		onSetupChange?: (state: ComposerSetupState) => void;
 		/** Collapsed / expanding-tap: dock stays in the tree but cannot receive the expand click. */
 		inertToolbar?: boolean;
 		/**
 		 * The phone panel's DOM id, so a trigger outside the dock (the Controls
-		 * item on the context line) can name it in `aria-controls`.
+		 * item in the phone composer's row) can name it in `aria-controls`.
 		 */
 		panelId?: string;
 	}
 
-	let { panelId, onSheetOpenChange, onTasksChange, inertToolbar = false, onBrowserToggle, onBrowserPreload, browserOpen = false, terminal, newChat = false }: Props = $props();
+	let { panelId, onSheetOpenChange, onTasksChange, onSetupChange, inertToolbar = false, onBrowserToggle, onBrowserPreload, browserOpen = false, terminal, newChat = false }: Props = $props();
 
 	// ── Desktop popovers ──────────────────────────────────────────────
 	// Three anchored popovers, one open at a time: the permission menu, the
@@ -217,9 +219,9 @@
 	});
 
 	let mobileSheetOpen = $state(false);
-	/** The Setup row the sheet opened on (a name on the composer's context line), else null. */
+	/** The Setup row the sheet opened on (a new chat's note), else null. */
 	let mobileSheetRow = $state<ComposerSetupRow | null>(null);
-	/** The sheet the context line asked for; null when the quick bar opened its own. */
+	/** The sheet the composer's control row asked for. */
 	let mobileSheetKind = $state<ComposerSheetKind | null>(null);
 	const ownPanelId = $props.id();
 	const mobilePanelId = $derived(panelId ?? ownPanelId);
@@ -229,9 +231,8 @@
 		if (!ControlsSheet && mobileSheetOpen) setMobileSheetOpen(false);
 	});
 	/**
-	 * Open or close the phone's sheet. The quick bar's cells choose their own
-	 * sheet; the context line passes `kind` ("Setup", the task list), or `row` to
-	 * open Setup straight on that row's selector.
+	 * Open or close the phone's sheet: `kind` says which ("Setup", the task
+	 * list), `row` opens Setup straight on that row's selector.
 	 */
 	export function setMobileSheetOpen(open: boolean, row: ComposerSetupRow | null = null, kind: ComposerSheetKind | null = null) {
 		closePopover();
@@ -568,6 +569,10 @@
 	const permissionDescription = $derived(
 		permissionPending ? "loading this chat's own setting" : permissionModes.find((m) => m.value === permissionValue)?.description ?? ''
 	);
+	// The phone's Setup button reads these out (ComposerContextLine).
+	$effect(() => {
+		onSetupChange?.({ model: modelButtonLabel, effort: hasModelRoute && showEffort ? effortLabel : '', access: permissionPending ? '' : permissionLabel, bypass: !permissionPending && permissionValue === 'bypassPermissions', away });
+	});
 </script>
 
 <div
@@ -687,7 +692,7 @@
 		<!-- What this chat can reach through the Vault. Renders only when the chat
 		     has a request, active access or a saved sign-in to offer, and, like the
 		     browser and terminal, only once the chat is under way. The phone has
-		     all three on the line under its composer (ComposerContextLine). -->
+		     all three in its composer's row (ComposerContextLine). -->
 		{#if !ControlsSheet && !newChat}<VaultChip />{/if}
 
 
@@ -799,10 +804,6 @@
 	</div>
 </div>
 
-{#if phoneLayout.active && !ControlsSheet}
-	<!-- Holds the quick bar's height for the moment its code takes to arrive. -->
-	<div class="quick-bar-slot" aria-hidden="true"></div>
-{/if}
 {#if ControlsSheet}
 <ControlsSheet
 	open={mobileSheetOpen}
@@ -858,7 +859,6 @@
 {/if}
 
 <style>
-	.quick-bar-slot { height: 44px; }
 	/* ===== CONTROLS ROW =====
 	   No surface of its own: the box provides the frame. */
 	.controls-dock {

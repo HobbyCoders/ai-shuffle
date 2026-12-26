@@ -4,10 +4,11 @@ import android.annotation.SuppressLint
 import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.*
+import android.view.Gravity
 import android.widget.LinearLayout
-import com.google.android.material.button.MaterialButton
 import androidx.appcompat.app.AppCompatActivity
 import androidx.webkit.WebViewAssetLoader
+import com.hobbycoders.aishuffle.R
 import java.io.ByteArrayInputStream
 
 /**
@@ -24,11 +25,13 @@ class OfflineDemoActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(MaterialButton(this).apply {
-            text = "Exit offline demo"
+        root.addView(Look.text(this, "Exit offline demo").apply {
+            gravity = Gravity.CENTER_VERTICAL; minHeight = Look.dp(context, 56)
+            setPadding(Look.dp(context, 24), 0, Look.dp(context, 24), 0)
+            Look.pressable(this)
             setOnClickListener { finish() }
-        })
-        web = WebView(this)
+        }, LinearLayout.LayoutParams(-1, -2))
+        web = WebView(this).apply { setBackgroundColor(Look.color(context, R.color.surface)) }
         root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         protectSystemInsets()

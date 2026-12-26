@@ -2,7 +2,7 @@
 
 The phone UI the Android and iOS apps show. A SvelteKit static app that shares
 `$lib` with `../frontend` (`kit.files.lib = '../frontend/src/lib'`) and adds
-the mobile shell on top: `src/shell/` (AppTopBar, PageHeader, the composer's
+the mobile shell on top: `src/shell/` (home with the bar at the thumb, AppTopBar, the composer's
 collapse / gesture / controls sheet) and `src/mobile.css`.
 
 Every worker serves it at `/mobile/`: the frontend build builds this app into
@@ -44,12 +44,11 @@ CHROMIUM_PATH=/usr/bin/chromium node tests/verify-composer-gesture.mjs
 ## Browser review for the chat controls (#1816)
 
 `tests/chat-controls.html` mounts the phone's chat controls on fixture data:
-the "Connected to" bar, the docked prompts (permission, one-shot access,
-question), the composer with its quick bar and context line, and the sheets
-they open (Model, Permissions, Context and usage, Setup, and the Tasks page).
+the worker's name and its Workers sheet, the docked prompts (permission, one-shot access,
+question), the composer, and the sheets it opens (Setup and the task list).
 Every request is answered inside the page. `tests/shoot-chat-controls.mjs`
 drives it at 390x844 in both themes (rest, each sheet, keyboard up, sliding a
-prompt, Runs on while running, Connected to, dragging a sheet closed) and
+prompt, Runs on while running, Workers, dragging a sheet closed) and
 writes screenshots to `tests/.shots`.
 
 ```sh
@@ -58,10 +57,9 @@ CHROMIUM_PATH=/usr/bin/chromium node tests/shoot-chat-controls.mjs
 ```
 
 Query options on the page: `?mode=light`, `?theme=vercel`, `?turn=idle`,
-`?prompt=question|access|all|none`, `?tools=all` (all four tool buttons on the
-context line).
+`?prompt=question|access|all|none`, `?tools=all` (all four tool buttons in the
+composer's row).
 
-Since #1816 the composer no longer collapses, and each sheet opens from its own
-control, not from a pull-up gesture, so `tests/verify-composer-gesture.mjs` (the
+Since #1816 the composer no longer collapses, and its sheets open from buttons, not from a pull-up gesture, so `tests/verify-composer-gesture.mjs` (the
 old swipe-to-open sheet) no longer describes the phone UI; the chat-controls
 fixture above replaces it.

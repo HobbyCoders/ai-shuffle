@@ -131,7 +131,7 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 			void tick().then(() => {
 				if (cancelled || detailHistory.retiring) return;
 				pushed = true;
-				void appHistory.push((current) => (ours(current) ? null : { ...current, viewPanelDetail: historyKey }))
+				void appHistory.push((current) => (ours(current) ? null : { ...current, viewPanelDetail: historyKey }), undefined, { cover: true })
 					.then((ok) => {
 						const landed = ours(page.state);
 						// No entry (no router: early boot, tests): the in-page back takes over.

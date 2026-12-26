@@ -76,11 +76,11 @@ internal object WebSessionBootstrap {
                         }
                         is WebSessionReservation.Ready -> {
                             if (ApiClient.monotonicMillis() >= reservation.deadlineMillis)
-                                return ApiResult.Failure("The connection request expired. Refresh chat to try again.")
+                                return ApiResult.Failure("The connection request expired. Try again.")
                             val result = ApiClient.commitWebSession(server, reservation)
                             check(attempt, owns)
                             if (result is ApiResult.Failure && result.statusCode == 409) {
-                                if (retry == 1) return ApiResult.Failure("Another connection replaced this request. Refresh chat to try again.", 409)
+                                if (retry == 1) return ApiResult.Failure("Another connection replaced this request. Try again.", 409)
                             } else return result
                         }
                     }

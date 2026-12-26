@@ -19,12 +19,12 @@
 // screen a slow 170px swipe opens the picker (right) and settles (left).
 // Guards: the arm point grows with the row again (40% of the phone app's
 // 856px list there is 342px). The responsive UI's sidebar is narrow at every
-// width, so only `--mobile-shell` showed the bug. The phone app's drawer has
-// the same rule (#1636): a slow 150px drag opens it from the chat and closes
-// it from a group header on the Fold's inner screen as on its cover screen,
-// and an 80px one does neither. Guards: the settle point grows with the
-// screen again (30% of 884px is 265px). That case runs only with
-// `--mobile-shell`, as the drawer is the phone app's.
+// width, so only `--mobile-shell` showed the bug. The phone app's swipe home
+// has the same rule (#1636): a slow 150px drag right leaves the chat for the
+// list on the Fold's inner screen as on its cover screen, and an 80px one does
+// not. Guards: the settle point grows with the screen again (30% of 884px is
+// 265px). That case runs only with `--mobile-shell`, as the swipe is the phone
+// app's.
 //
 // Snoozed and Settled rest at the bottom of the panel: Needs you and Active
 // read from the top, and the spare height sits between the two. Guards: the
@@ -37,25 +37,15 @@
 // checked by hand: waiting a minute per variant is too slow for the suite.
 // `--mobile-shell` runs the swipe cases in the built `/mobile/` app.
 import { runJourney } from './runner.mjs';
-import { api, expect, gotoApp, showSidebar, waitChat } from './lib/app.mjs';
+import { SEEDED, api, expect, gotoApp, openFromSidebar, showSidebar, waitChat, waitChatOpen } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
 const CARD = (id) => `[data-session-card="${id}"]`;
 const laneOf = (page, id) => page.evaluate((selector) => document.querySelector(selector)?.closest('[data-group]')?.getAttribute('data-group') ?? null, CARD(id));
 
-/** The chat list: the sidebar, or the drawer the native phone shell opens from its menu button. */
-async function showChats(page) {
-	if (!page.__mobileShell) return showSidebar(page);
-	const sessions = page.getByRole('complementary', { name: 'Chats' });
-	if (await sessions.isVisible()) return sessions;
-	await page.getByRole('button', { name: /^Open menu(?: \(\d+ unread notifications\))?$/ }).click();
-	await sessions.waitFor({ timeout: 10_000 });
-	return sessions;
-}
-
 async function waitLane(page, id, lane, timeout = 30_000) {
-	const sessions = await showChats(page);
+	const sessions = await showSidebar(page);
 	if (lane !== 'active') {
 		const section = sessions.getByRole('button', { name: new RegExp(`^${lane === 'snoozed' ? 'Snoozed' : 'Settled'}`) }).first();
 		await section.waitFor({ timeout });
@@ -89,7 +79,7 @@ async function rowAction(page, id, name) {
 /**
  * A finger along `path` (points { x, y, t }, `t` in ms after the press),
  * lifting at `liftAt` ms. Every touch event carries its own time, and the
- * phone app's drawer reads a drag's speed by those stamps, so the speed is
+ * phone app reads a drag's speed by those stamps, so the speed is
  * the path's however late a busy runner sends the events: nothing here
  * sleeps to make a speed.
  */
@@ -119,19 +109,15 @@ async function dragScreen(page, x, y, travel) {
 	await touchPath(page, path, path.at(-1).t + 150);
 }
 
-/**
- * The phone app's drawer, once it has settled open or shut and finished its
- * slide: a touch that lands while it is still sliding in can hit the scrim.
- */
-async function expectDrawer(page, open, what) {
+/** The phone app shows its home, or the page over it, and nothing is still moving. */
+async function expectHome(page, home, what) {
 	try {
 		await page.waitForFunction((want) => {
-			const drawer = document.getElementById('mobile-nav-drawer');
-			if (!drawer || drawer.classList.contains('open') !== want || drawer.classList.contains('dragging')) return false;
-			if (drawer.getAnimations().length > 0) return false;
-			const box = drawer.getBoundingClientRect();
-			return want ? Math.abs(box.left) < 1 : box.right <= 1;
-		}, open, { timeout: 5_000 });
+			const list = document.querySelector('.home-layer');
+			const over = document.querySelector('.page-layer');
+			if (!list || !over || list.inert === want || over.inert !== want) return false;
+			return !over.style.transform && list.getAnimations().length + over.getAnimations().length === 0;
+		}, home, { timeout: 5_000 });
 	} catch {
 		throw new Error(what);
 	}
@@ -145,9 +131,10 @@ async function expectDrawer(page, open, what) {
  * 0.3px/ms, far below the flick speed, so only distance can commit it.
  */
 async function swipeRow(page, id, direction, beforeLift, { travel: fixed } = {}) {
-	await showChats(page);
+	await showSidebar(page);
 	const row = page.locator(CARD(id));
-	await row.scrollIntoViewIfNeeded();
+	// Centred: the phone app's bar lies over the end of its list.
+	await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
 	const box = await row.boundingBox();
 	const y = box.y + box.height / 2;
 	// Start clear of the screen edges, where the system takes back swipes.
@@ -215,7 +202,6 @@ async function expectPickerBesideRow(page, id) {
 
 /** A swipe-right case's own chat, on the responsive phone UI or the native shell. */
 async function swipeSetup({ page, status, log }, { settled = false } = {}) {
-	page.__mobileShell = mobileShell;
 	if (mobileShell) {
 		await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
 		expect(new URL(page.url()).pathname === '/mobile/', 'native evidence uses the real phone bundle');
@@ -244,6 +230,9 @@ async function pickCustom(page, days) {
 		const pad = (n) => String(n).padStart(2, '0');
 		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T10:00`;
 	}, days);
+	// The phone keeps the date field behind one more tap.
+	const other = picker.getByRole('button', { name: 'Another time', exact: true });
+	if (await other.isVisible()) await other.click();
 	await picker.getByLabel('Pick a date and time').fill(value);
 	await picker.getByRole('button', { name: 'Snooze', exact: true }).click();
 	await picker.waitFor({ state: 'hidden', timeout: 10_000 });
@@ -409,7 +398,8 @@ await runJourney({
 				await mark('swipe an active row right: the picker opens, the row stays');
 				await swipeRow(page, id, 1, expectSnoozeLane);
 				await snoozePicker(page).waitFor({ timeout: 10_000 });
-				await snoozePicker(page).getByRole('heading', { name: 'Snooze until' }).waitFor();
+				// The phone app's sheet carries the heading; the web picker has its own.
+				await snoozePicker(page).getByRole('heading', { name: mobileShell ? 'Snooze chat' : 'Snooze until' }).waitFor();
 				await expectRowInPlace(page, id);
 				expect(await laneOf(page, id) === 'active', 'the row stays in Active until a time is picked');
 
@@ -436,36 +426,28 @@ await runJourney({
 			}
 		}, viewports: ['phone'], throttles: ['fast'] },
 		...(mobileShell ? [{
-			// The phone app's drawer asks the same finger travel on a wide
-			// screen as on a phone (#1636): a slow 150px drag opens and closes
-			// it, an 80px one does neither.
-			name: 'native-drawer-fixed-travel',
+			// The swipe home asks the same finger travel on a wide screen as on
+			// a phone (#1636): a slow 150px drag leaves the chat, an 80px one
+			// does not.
+			name: 'native-swipe-home-fixed-travel',
 			viewports: ['fold-inner', 'fold-cover'],
-			setup: (ctx) => swipeSetup(ctx),
+			async setup(ctx) {
+				await swipeSetup(ctx);
+				await openFromSidebar(ctx.page, SEEDED.no_project);
+				await waitChatOpen(ctx.page);
+			},
 			async act({ page, mark, log }) {
 				const { width, height } = page.viewportSize();
 				log(`screen ${width}px wide`);
-				const header = page.locator('#mobile-nav-drawer').getByRole('button', { name: /^Active/ }).first();
-				await page.locator('#mobile-nav-drawer .drawer-close').click();
-				await expectDrawer(page, false, 'the drawer never closed from its close button');
+				await expectHome(page, false, 'the chat never opened over home');
 
-				await mark('slow 80px drag right on the chat: the drawer stays shut');
+				await mark('slow 80px drag right on the chat: it stays');
 				await dragScreen(page, 40, height / 2, 80);
-				await expectDrawer(page, false, 'an 80px drag opened the drawer');
+				await expectHome(page, false, 'an 80px drag left the chat');
 
-				await mark('slow 150px drag right on the chat: the drawer opens');
+				await mark('slow 150px drag right on the chat: home');
 				await dragScreen(page, 40, height / 2, 150);
-				await expectDrawer(page, true, `a slow 150px drag did not open the drawer on a ${width}px screen`);
-
-				const box = await header.boundingBox();
-				const from = Math.min(box.x + box.width - 40, width - 40);
-				await mark('slow 80px drag left on a group header: the drawer stays open');
-				await dragScreen(page, from, box.y + box.height / 2, -80);
-				await expectDrawer(page, true, 'an 80px drag closed the drawer');
-
-				await mark('slow 150px drag left on a group header: the drawer closes');
-				await dragScreen(page, from, box.y + box.height / 2, -150);
-				await expectDrawer(page, false, `a slow 150px drag did not close the drawer on a ${width}px screen`);
+				await expectHome(page, true, `a slow 150px drag did not go home on a ${width}px screen`);
 			}
 		}] : [])
 	],

@@ -1,10 +1,9 @@
 /**
- * The composer's circle rules: Talk turns into Send, Stop follows while work
- * runs, and the text wraps the buttons below it only when it needs a second
- * line.
+ * The composer's circle rules: Talk turns into Send and Stop follows while work
+ * runs; the phone does it in two seats.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ARRIVAL_GUARD_MS, composerCircles, DOUBLE_PRESS_MS, createArrivalGuard, createPressTracker, RELEASE_TO_CLICK_MS, createWrapWatcher, needsWrap, singleLineTextWidth } from './composer-wrap';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ARRIVAL_GUARD_MS, composerCircles, DOUBLE_PRESS_MS, createArrivalGuard, createPressTracker, phoneRow, RELEASE_TO_CLICK_MS } from './composer-wrap';
 
 const idle = { callAvailable: true, hasContent: false, working: false, busy: false };
 
@@ -35,157 +34,22 @@ describe('composerCircles (Talk turns into Send)', () => {
 	});
 });
 
-describe('needsWrap', () => {
-	it('wraps once the text needs a second line at the single-line width', () => {
-		expect(needsWrap('A long request that runs past the edge', 2)).toBe(true);
+describe('phoneRow: two seats, always', () => {
+	const row = (patch: Partial<Parameters<typeof phoneRow>[0]>) => phoneRow({ ...idle, dictating: false, ...patch });
+
+	it('turns the one circle from Talk to Send to Stop beside the mic', () => {
+		expect(row({})).toEqual(['mic', 'talk']);
+		expect(row({ hasContent: true })).toEqual(['mic', 'send']);
+		expect(row({ working: true })).toEqual(['mic', 'stop']);
+		expect(row({ busy: true, hasContent: true })).toEqual(['mic', 'busy']);
 	});
 
-	it('wraps for a line break, including one the caret has just made', () => {
-		expect(needsWrap('first\nsecond', 1)).toBe(true);
-		expect(needsWrap('first line\n', 1)).toBe(true);
-		expect(needsWrap('one line   ', 1)).toBe(false);
-	});
-});
-
-describe('singleLineTextWidth', () => {
-	const base = { text: 500, island: 672, circles: 70 };
-
-	it('narrows by the width Stop adds to the circles, and widens back when it goes', () => {
-		expect(singleLineTextWidth(base, { island: 672, circles: 108 })).toBe(462);
-		expect(singleLineTextWidth(base, { island: 672, circles: 70 })).toBe(500);
+	it('gives Stop the mic\'s seat while a draft can be queued', () => {
+		expect(row({ working: true, hasContent: true })).toEqual(['stop', 'send']);
 	});
 
-	it('follows the box when it is resized', () => {
-		expect(singleLineTextWidth(base, { island: 772, circles: 70 })).toBe(600);
-		expect(singleLineTextWidth(base, { island: 572, circles: 108 })).toBe(362);
-	});
-});
-
-describe('createWrapWatcher', () => {
-	afterEach(() => vi.unstubAllGlobals());
-
-	/** A composer whose widths the test sets; lines are counted at 10px a character. */
-	function composer(text: string) {
-		const frames = new Map<number, FrameRequestCallback>();
-		let nextFrame = 0;
-		vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
-			frames.set(++nextFrame, cb);
-			return nextFrame;
-		});
-		vi.stubGlobal('cancelAnimationFrame', vi.fn((id: number) => { frames.delete(id); }));
-		const el = (width: number) => {
-			const node = document.createElement('div');
-			document.body.append(node);
-			Object.defineProperty(node, 'clientWidth', { configurable: true, get: () => width });
-			return node;
-		};
-		const state = { text, wrapped: false, island: 672, circles: 70, reserve: 0, editorWidth: 500, widths: [] as number[], measured: [] as number[] };
-		const editor = el(0);
-		Object.defineProperty(editor, 'clientWidth', { configurable: true, get: () => state.editorWidth });
-		const island = el(0);
-		Object.defineProperty(island, 'clientWidth', { configurable: true, get: () => state.island });
-		const circles = el(0);
-		Object.defineProperty(circles, 'offsetWidth', { configurable: true, get: () => state.circles });
-		const watcher = createWrapWatcher({
-			getText: () => state.text,
-			getEditor: () => editor,
-			getIsland: () => island,
-			getCircles: () => circles,
-			getReserve: () => state.reserve,
-			isWrapped: () => state.wrapped,
-			setWrapped: (w) => { state.wrapped = w; },
-			countLines: (t, _e, width) => { state.widths.push(width); state.measured.push(t.length); return Math.ceil((t.length * 10) / width); }
-		});
-		const run = () => {
-			watcher.schedule();
-			const pending = [...frames.values()];
-			frames.clear();
-			pending.forEach((cb) => cb(0));
-		};
-		return { state, run, watcher };
-	}
-
-	it('settles a text update immediately and cancels its already queued observer frame', () => {
-		const { state, watcher, run } = composer('x'.repeat(52));
-		watcher.schedule();
-		expect(state.wrapped).toBe(false);
-		watcher.measureNow();
-		expect(state.wrapped).toBe(true);
-		expect(cancelAnimationFrame).toHaveBeenCalledWith(1);
-		state.editorWidth = 640;
-		state.circles = 108;
-		watcher.schedule();
-		watcher.schedule();
-		run();
-		expect(state.widths).toEqual([500, 462]);
-		state.text = '';
-		watcher.measureNow();
-		expect(state.wrapped).toBe(false);
-	});
-
-	it.each(['island', 'editorWidth'] as const)('keeps the current layout while %s is unmeasurable, then resumes', (box) => {
-		const { state, run } = composer('short');
-		state.wrapped = true;
-		const width = state[box];
-		state[box] = 0;
-		run();
-		expect(state.wrapped).toBe(true);
-		expect(state.widths).toEqual([]);
-		state[box] = width;
-		run();
-		expect(state.wrapped).toBe(false);
-	});
-
-	// #912: the hidden copy re-lays out all it holds, so a 200 KB paste copied
-	// whole on every change cost a long task per keystroke.
-	it('wraps text with a line break without laying out any of it', () => {
-		const { state, run } = composer(`Pasted log${'\n'.repeat(1000)}end`);
-		run();
-		expect(state.wrapped).toBe(true);
-		expect(state.measured).toEqual([]);
-	});
-
-	it('unwraps once the text fits the single-line width again, without a flip', () => {
-		const { state, run } = composer('x'.repeat(52));
-		run();
-		state.editorWidth = 640;
-		state.circles = 108;
-		run();
-		// Stop leaves and the text shrinks to 49 characters: 490px fits in 500px.
-		state.circles = 70;
-		state.text = 'x'.repeat(49);
-		run();
-		expect(state.widths.at(-1)).toBe(500);
-		expect(state.wrapped).toBe(false);
-		// Measured again in the single-line layout: still one line, no re-wrap.
-		state.editorWidth = 500;
-		run();
-		expect(state.wrapped).toBe(false);
-	});
-
-	// Stop takes no seat while hidden; a chat reserves its 38px in the
-	// decision, so a one-line draft keeps its layout when Stop comes or goes.
-	it.each([
-		['a draft that fits beside Stop stays inline', 44, false],
-		['a draft that only fits without Stop stays wrapped', 48, true]
-	])('decides as if Stop were shown: %s', (_name, chars, wraps) => {
-		const { state, run } = composer('x'.repeat(chars));
-		state.reserve = 38;
-		run();
-		expect(state.wrapped).toBe(wraps);
-		// Stop arrives: the circles widen by its seat, the reserve goes.
-		if (!wraps) state.editorWidth = 462; else state.editorWidth = 640;
-		state.circles = 108;
-		state.reserve = 0;
-		run();
-		expect(state.wrapped).toBe(wraps);
-		// Stop leaves again.
-		if (!wraps) state.editorWidth = 500;
-		state.circles = 70;
-		state.reserve = 38;
-		run();
-		expect(state.wrapped).toBe(wraps);
-		expect(state.widths).toEqual([462, 462, 462]);
+	it('keeps the mic, which ends the recording, while dictating over running work', () => {
+		expect(row({ working: true, hasContent: true, dictating: true })).toEqual(['mic', 'stop']);
 	});
 });
 

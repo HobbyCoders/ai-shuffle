@@ -508,6 +508,45 @@ export function deriveStatus(input: {
 	return 'idle';
 }
 
+/** What the app tracks about one listed chat beside its row. */
+export interface RowSignals {
+	/** A turn runs, or this tab just sent one. */
+	streaming: boolean;
+	/** This tab just sent to it and the server has not confirmed the turn. */
+	optimisticStreaming: boolean;
+	attention: { count: number; kind: 'permission' | 'question' } | null | undefined;
+	vaultPending: number | undefined;
+	open: OpenSessionNeeds | null;
+	/** Active, or its snooze has run out. */
+	isActive: boolean;
+	/** An open pull request found on its branch. */
+	openPr?: boolean;
+}
+
+/**
+ * A listed chat's status from its row and the app's live signals: the sidebar's
+ * rows and the phone's waiting count (AppPage) both read it here, so a chat is
+ * never "Needs you" in one and not in the other.
+ */
+export function rowStatus(s: Session, signals: RowSignals): SessionCardStatus {
+	return deriveStatus({
+		remoteRuntimeState: s.is_remote ? s.remote_runtime_state ?? 'unknown' : null,
+		streaming: signals.streaming,
+		startQueued: !!s.start_queued,
+		optimisticStreaming: signals.optimisticStreaming,
+		backgroundWork: !!s.has_running_tasks,
+		parked: !!s.parked_task_kind,
+		attention: signals.attention ?? null,
+		vault: (signals.vaultPending ?? 0) > 0,
+		prState: sessionPrState(s),
+		openPr: !s.pr_state && !!signals.openPr,
+		isActive: signals.isActive,
+		failed: lastWorkFailed(s),
+		stopped: lastWorkStopped(s),
+		open: signals.open
+	});
+}
+
 // ============================================================================
 // Git stage — the leading glyph
 // ============================================================================

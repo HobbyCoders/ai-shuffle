@@ -1,15 +1,17 @@
 package com.hobbycoders.aishuffle.ui
 
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.accessibility.AccessibilityManager
 import android.widget.TextView
 
 /**
- * A chat status message that goes away by itself (#1946). Chat uses one for a file
- * (image, media, linked file) that failed to load through WorkerAssetLoader, so one
- * failure during a worker restart does not leave a notice up: it clears when a later
- * file loads, after [DURATION_MS], or when the owner taps it. A [sticky] notice (one the
- * owner has to act on) waits for one of the others instead of timing out.
+ * A chat status message that goes away by itself (#1946): after [duration], or when the
+ * owner taps it. One for a file (image, media, linked file) that failed to load through
+ * WorkerAssetLoader also clears when a later file loads, so one failure during a worker
+ * restart does not leave a notice up. A [sticky] one says what is still going on, such as
+ * a file being saved, and stays until the next message.
  *
  * Clearing removes only this notice: a newer status (a page failure, a download) that
  * has replaced it on the shared status view stays on screen.
@@ -27,7 +29,7 @@ internal class StatusNotice(
         handler.removeCallbacks(expire)
         message = text
         status.text = text
-        if (!sticky) handler.postDelayed(expire, DURATION_MS)
+        if (!sticky) handler.postDelayed(expire, duration(text))
     }
 
     fun clear() {
@@ -37,7 +39,16 @@ internal class StatusNotice(
         if (status.text.toString() == shown) status.text = ""
     }
 
+    /** Longer for a long sentence, and for someone who asked Android for more time to read. */
+    internal fun duration(text: String): Long {
+        val wanted = maxOf(DURATION_MS, text.length * READ_MS)
+        if (Build.VERSION.SDK_INT < 29) return wanted
+        val manager = status.context.getSystemService(AccessibilityManager::class.java) ?: return wanted
+        return manager.getRecommendedTimeoutMillis(wanted.toInt(), AccessibilityManager.FLAG_CONTENT_TEXT).toLong()
+    }
+
     companion object {
-        const val DURATION_MS = 8_000L
+        const val DURATION_MS = 5_000L
+        private const val READ_MS = 60L
     }
 }

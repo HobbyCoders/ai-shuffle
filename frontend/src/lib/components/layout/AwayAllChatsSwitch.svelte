@@ -5,8 +5,8 @@
 	 * while on, so whatever shows that it is on also turns it off.
 	 *
 	 * Homes: the desktop rail's foot (`rail`, on every screen from 768px and in
-	 * the opened sidebar below that) and the mobile drawer's header (`drawer`).
-	 * The phone top bars leave it out: the drawer is one tap away.
+	 * the opened sidebar below that) and the phone app's home (`drawer`).
+	 * The phone top bars leave it out: home is one tap away.
 	 *
 	 * The slot keeps its size in every state, including before the first answer
 	 * and for the whole time a tap is in flight, so nothing beside it moves. The

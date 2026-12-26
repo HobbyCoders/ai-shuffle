@@ -2,6 +2,7 @@ package com.hobbycoders.aishuffle.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -9,15 +10,11 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.*
 import android.widget.LinearLayout
-import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
-import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
@@ -33,13 +30,15 @@ import com.hobbycoders.aishuffle.account.WorkerRepairFailure
 import com.hobbycoders.aishuffle.account.WorkerRepairSnapshot
 import com.hobbycoders.aishuffle.data.ServerStore
 import com.hobbycoders.aishuffle.model.Server
+import com.hobbycoders.aishuffle.presence.PresenceState
+import com.hobbycoders.aishuffle.presence.WorkerPresenceMonitor
 import com.hobbycoders.aishuffle.net.ApiClient
 import com.hobbycoders.aishuffle.net.ApiResult
 import com.hobbycoders.aishuffle.tools.DeviceToolsRuntime
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import com.google.android.material.button.MaterialButton
 import java.io.ByteArrayInputStream
 
 /**
@@ -48,13 +47,17 @@ import java.io.ByteArrayInputStream
  * nothing but that worker. The UI ships with the worker, so UI changes never
  * need a new APK; this activity owns only the native side.
  *
+ * Nothing else is on screen: LoadingSurface covers the page until it has drawn, crosses
+ * over to another worker, and says why when chat cannot open. A last-used worker that does
+ * not answer gives way to the next one that does (WorkerFailover); one the owner has just
+ * picked by hand never does. ChatOpening holds how far that is, with its deadlines.
+ *
  * Native capabilities are restricted to the top-level phone UI page on the
- * paired worker; no JavascriptInterface. The page may ask to connect to
- * another paired worker (`?connect=`, see WorkerSwitch) and tells the shell
- * when it draws its own "Connected to" bar (MobileUi.SHELL_BRIDGE), which
- * replaces the native worker-name bar; the page's sheet then reaches the
- * Workers screen and the app's Settings through the same bridge
- * (ShellNavigation). The paired session is handed to the
+ * paired worker; no JavascriptInterface. Over MobileUi.SHELL_BRIDGE the page
+ * can list this phone's workers, connect to one of them and open the native
+ * pages (ShellNavigation), nothing more; the older `?connect=` does the same
+ * (WorkerSwitch). A page that never reports a worker bar of its own gets a
+ * plain native one. The paired session is handed to the
  * page as a Bearer token through a document-start script, never as a cookie.
  * Voice calls are the page's own (the same as the website); the shell grants
  * the microphone and follows headset routes while the page has a call, and
@@ -70,8 +73,10 @@ class ChatActivity : NativeScreen() {
     private val workerAssets = WorkerAssetLoader()
     /** A failed image/media/file load: clears itself (#1946). Created with the status overlay. */
     private lateinit var fileNotice: StatusNotice
-    /** "File saved.": informational, so it does not stay over the page. */
-    private lateinit var savedNotice: StatusNotice
+    /** Anything else said over the page: a file saved or not, another worker opened, a switch refused. */
+    private lateinit var notice: StatusNotice
+    /** The present status text is in view and has been read out. */
+    private var statusShown = true
     /**
      * Why the phone UI page itself failed to load (old worker, HTTP error), shown
      * instead of the page. Cleared only when this activity starts a new load:
@@ -83,14 +88,41 @@ class ChatActivity : NativeScreen() {
     private var sessionAttempt = 0
     private lateinit var sessionOwner: ChatSessionOwner
     private var sharedAttempt: WebSessionBootstrap.Attempt? = null
-    private var needsSession = true
     private var reloadOnSession = true
-    private lateinit var repairButton: MaterialButton
     private lateinit var downloads: ChatDownloads
     private lateinit var linkMenu: ChatLinkMenu
     private var switchJob: Job? = null
-    private var needsFailover = false
-    /** The native worker-name bar (back, name, menu); hidden while the page draws its own. */
+    private lateinit var surface: LoadingSurface
+    private lateinit var root: View
+    private val opening = ChatOpening(::later)
+    private val reveal = PageReveal(::later, look = { seen -> web.evaluateJavascript(MobileUi.HAS_CONTENT) { seen(it == "true") } },
+        blank = { cannotOpen("The worker answered, but its page stayed empty. Try again in a moment."); updateBar() },
+        silent = { pageFailed(web, "Chat could not reach ${server.name}.", unreachable = true) }) {
+        reloadOnSession = false // it drew after all: this page stays, and its next reload is checked again
+        surface.lift(); updateBar()
+    }
+    private fun later(delay: Long, run: () -> Unit) { web.postDelayed({ if (!isDestroyed) run() }, delay) }
+    /** Opened by the owner's own choice (a pick, a tapped notification) and not shown yet: never move on from it. */
+    private var picked = false
+    /** Another worker's chat is about to replace this one. */
+    private var leaving = false
+    private var slowJob: Job? = null
+    private val switches by lazy { SwitchRequests(lifecycleScope, { WorkerConnections.authorize(this, it) }, ::signInExpired,
+        answer = { id, refusal -> if (id != null) tellPage(MobileUi.connectEventScript(id, refusal)) else if (refusal != null) notice.show(refusal) },
+        open = { openChat(it, byHand = true) }) }
+    private val network by lazy { NetworkReturn(this) { if (opening.stage == ChatOpening.Stage.WAITING) startSession(reload = true) } }
+    /** The network this phone was on when it last asked [server] for chat. */
+    private var askedOn: String? = null
+    /** The page asked for the workers (`worker-list`) and is still the one shown. */
+    private var listWanted = false
+    private var listSent: String? = null
+    private val online = mutableMapOf<String, Boolean?>()
+    private val presence by lazy { WorkerPresenceMonitor(this, lifecycleScope) { worker, seen ->
+        online[worker.id] = when (seen.state) { PresenceState.ONLINE -> true; PresenceState.OFFLINE -> false; else -> null }
+        web.removeCallbacks(sendWorkers); web.post(sendWorkers)
+    } }
+    private val sendWorkers = Runnable { tellWorkers() }
+    /** The plain worker-name bar for a page that has none. Hidden until that is certain. */
     private var nativeBar: View? = null
     private var shellBridgeInstalled = false
     private var voiceRouting: VoiceAudioRouting? = null
@@ -112,11 +144,13 @@ class ChatActivity : NativeScreen() {
     /** An answer usually comes before onResume, which retries. One that comes while resumed, or a failed launch, has no resume to follow. */
     private fun notificationRequestEnded() {
         notificationDialogOpen = false
-        if (needsFailover) failOver()
+        if (opening.stage == ChatOpening.Stage.SEARCHING) failOver()
     }
-    /** Whether the loaded page said it draws its own "Connected to" bar. False until told. */
-    @androidx.annotation.VisibleForTesting internal var pageRendersWorkerBar = false
-        private set
+    /** What the loaded page said about drawing its own "Connected to" bar; null until told. */
+    private var pageBar: Boolean? = null
+    @get:androidx.annotation.VisibleForTesting internal val pageRendersWorkerBar get() = pageBar == true
+    /** The page sent `ui-ready`: it reaches the native pages by itself and needs no bar. */
+    private var pageReady = false
     @Volatile private var document = 0
     private var fileDocument = -1
     private var fileChooserOpen = false
@@ -139,28 +173,45 @@ class ChatActivity : NativeScreen() {
         if (!granted) { microphone?.deny(); microphone = null }
         else completeMicrophonePermission()
     }
-    private val signedOut = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) { web.stopLoading(); web.loadUrl("about:blank"); finish() }
+    /** Signed out, or a worker was removed: a chat without its right to be open ends now, call and all, on screen or not. */
+    private val accessEnded = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != AccountRepository.ACTION_CLEARED && authorized()) return
+            endVoiceCall()
+            web.stopLoading(); web.loadUrl("about:blank")
+            if (intent?.action != AccountRepository.ACTION_CLEARED && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) startOver() else finish()
+        }
     }
     @SuppressLint("SetJavaScriptEnabled")
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("notification_dialog_open", notificationDialogOpen)
+        outState.putBoolean("picked", picked)
         super.onSaveInstanceState(outState)
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         notificationDialogOpen = savedInstanceState?.getBoolean("notification_dialog_open") ?: false
-        server = ServerStore.get(this).getById(intent.getStringExtra(EXTRA_SERVER_ID).orEmpty()) ?: run { finish(); return }
-        try { PairingInput.origin(server.baseUrl) } catch (_: Exception) { heading("HTTPS required", "Pair this server again using its HTTPS address. Existing insecure credentials will not be sent."); return }
+        // A notification can name a worker that is no longer saved here.
+        server = ServerStore.get(this).getById(intent.getStringExtra(EXTRA_SERVER_ID).orEmpty()) ?: run { startOver(); return }
+        picked = savedInstanceState?.getBoolean("picked") ?: (intent.getBooleanExtra(EXTRA_PICKED, false) || intent.hasExtra("push_session_id"))
+        try { PairingInput.origin(server.baseUrl) } catch (_: Exception) { heading("HTTPS required", "Pair this worker again using its HTTPS address. Existing insecure credentials will not be sent.")
+            // Everything past here needs the address, but the owner can still go on.
+            button("Add worker") { startActivity(ShellNavigation.addWorker(this)) }
+            others().forEach { row(it.label) { it.run() } }
+            return
+        }
         sessionOwner = ChatSessionOwner(this, server)
-        if (!authorized()) { finish(); return }
+        if (!authorized()) { startOver(); return }
+        if (returnToCall(this, server.id, linkedSession(), linkedPost())) { leaving = true; return }
+        ApiClient.warmUp(server)
         voiceCall = VoiceCallKeeper(this, server.id, server.name,
             visible = { lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) },
             microphoneAllowed = { ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
             send = { command -> if (voiceCall.document == document && validDocument()) web.evaluateJavascript(MobileUi.voiceCallEventScript(command), null) },
             keptAliveChanged = ::callKeptAliveChanged)
+        replaceOlderChat()
         callNotifications = CallNotificationAsk(getSharedPreferences(CallNotificationAsk.PREFS, MODE_PRIVATE))
-        web = WebView(this)
+        web = WebView(this).apply { setBackgroundColor(color(R.color.surface)) }
         // getSettings starts Chromium synchronously. On a cold WebView 151,
         // registering a document-start script before this throws
         // "Must be started before we block!". Configure the view before any bridge
@@ -176,7 +227,7 @@ class ChatActivity : NativeScreen() {
         }
         chatLayout()
         downloads = ChatDownloads(this, web, server, ::authorized, { sessionToken }) {
-            if (it == ChatDownloads.SAVED_MESSAGE) savedNotice.show(it) else { status.text = it }
+            notice.show(it, sticky = ChatTransfers.underWay(it))
         }
         downloads.install()
         linkMenu = ChatLinkMenu(this, web, ::validDocument).also { it.install() }
@@ -222,7 +273,8 @@ class ChatActivity : NativeScreen() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 // "Connected to" sheet: `/mobile/?connect=<origin>` asks to switch workers. Never loaded.
                 if (WorkerSwitch.isRequest(server.baseUrl, request.url.toString())) {
-                    if (request.isForMainFrame) switchWorker(request.url.toString())
+                    if (request.isForMainFrame && validDocument())
+                        connect(WorkerSwitch.decide(server.baseUrl, request.url.toString(), pairedWorkers()))
                     return true
                 }
                 // The phone UI's own routes are the only navigation the page may perform.
@@ -270,8 +322,7 @@ class ChatActivity : NativeScreen() {
                                 { workerDocumentAllowed && generation == document && token == sessionToken && authorized() },
                                 status = { message ->
                                     view.post {
-                                        if (generation == document && workerDocumentAllowed)
-                                            fileNotice.show(message, sticky = message == WorkerAssetLoader.AUTH_MESSAGE)
+                                        if (generation == document && workerDocumentAllowed) fileNotice.show(message)
                                     }
                                 },
                                 loaded = { view.post { if (generation == document) fileNotice.clear() } })
@@ -286,143 +337,241 @@ class ChatActivity : NativeScreen() {
                 workerAssets.cancel()
                 downloads.navigating()
                 cancelPagePermissions()
-                if (!workerDocumentAllowed) { view.stopLoading(); return }
+                listWanted = false; presence.stop()
+                // The blank page after a failed load may start late: stopping then would stop the next try.
+                if (!workerDocumentAllowed) { if (url != "about:blank") view.stopLoading(); return }
                 if (pageFailure != null) workerDocumentAllowed = false
+                // The page loaded itself again (its worker was updated): what the last document said is void.
+                else if (!reloadOnSession && reveal.document()) newDocument()
             }
             override fun onPageFinished(view: WebView, url: String) {
                 if (MobileUi.isUiUrl(server.baseUrl, url)) {
-                    status.text = pageFailure ?: fileNotice.message.orEmpty()
-                    if (pageFailure == null && workerDocumentAllowed && authorized()) {
+                    // A chat being closed may still finish loading; it is not the one in use.
+                    if (!isFinishing && pageFailure == null && workerDocumentAllowed && authorized()) {
                         ServerStore.get(this@ChatActivity).markUsed(server.id)
-                        intent.getStringExtra(EXTRA_OFFLINE_WORKER)?.let { previous ->
-                            Toast.makeText(this@ChatActivity, "$previous is offline — connected to ${server.name}", Toast.LENGTH_SHORT).show()
-                            intent.removeExtra(EXTRA_OFFLINE_WORKER)
-                        }
+                        reveal.finished()
+                        lookForFirstScreen(pageLoads)
                     }
                 }
             }
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                 // A worker from before the phone UI moved to /mobile/ answers 404 here.
                 if (request.isForMainFrame && MobileUi.isUiUrl(server.baseUrl, request.url.toString())) {
-                    pageFailed(view, MobileUi.loadFailure(response.statusCode))
-                    if (WorkerFailover.unreachableHttp(response.statusCode)) failOver()
+                    pageFailed(view, MobileUi.loadFailure(response.statusCode), WorkerFailover.unreachableHttp(response.statusCode))
                 }
             }
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 // ERROR_UNKNOWN covers a load we replaced ourselves (Refresh chat); not a failure.
-                if (request.isForMainFrame && error.errorCode != ERROR_UNKNOWN && MobileUi.isUiUrl(server.baseUrl, request.url.toString())) {
-                    pageFailed(view, "Chat could not reach ${server.name}. Check the connection, then refresh chat.")
-                    failOver()
+                if (pageFailure == null && request.isForMainFrame && error.errorCode != ERROR_UNKNOWN && MobileUi.isUiUrl(server.baseUrl, request.url.toString())) {
+                    pageFailed(view, "Chat could not reach ${server.name}.", unreachable = true)
                 }
             }
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
-                handler.cancel(); status.text = "HTTPS verification failed. Fix the server certificate before reconnecting."
+                handler.cancel()
+                val message = "HTTPS verification failed. Fix the worker’s certificate before reconnecting."
+                if (MobileUi.isUiUrl(server.baseUrl, error.url)) pageFailed(view, message, unreachable = false) else notice.show(message)
             }
         }
         web.setDownloadListener(downloads::fromUrl)
-        ContextCompat.registerReceiver(this, signedOut, IntentFilter(AccountRepository.ACTION_CLEARED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, accessEnded, IntentFilter(AccountRepository.ACTION_CLEARED).apply { addAction(AccountRepository.ACTION_WORKERS_REMOVED) },
+            ContextCompat.RECEIVER_NOT_EXPORTED)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { if (web.canGoBack()) web.goBack() else finish() }
+            override fun handleOnBackPressed() {
+                val entries = web.copyBackForwardList()
+                val before = entries.getItemAtIndex(entries.currentIndex - 1)?.url
+                when {
+                    web.canGoBack() -> web.goBack()
+                    // The page puts its home under a chat opened by a link. Until that page has been
+                    // touched, canGoBack leaves such an entry out; the page itself can step onto it.
+                    pageLoaded() && MobileUi.isUiUrl(server.baseUrl, before) -> web.evaluateJavascript("history.back()", null)
+                    else -> finish()
+                }
+            }
         })
     }
-    /** Replace a failed phone UI page with a blank document and say why; Refresh chat retries. */
-    private fun pageFailed(view: WebView, message: String) {
+    /**
+     * A tapped notification opens chat above the one on screen, whose web session ends with it:
+     * close that one, so Back never shows an expired page. One with a call up stays, and Back returns to it.
+     */
+    private fun replaceOlderChat() {
+        closeOlderChats()
+        open += this
+    }
+    private fun closeOlderChats() = open.filter { it !== this && !it.isFinishing && !it.voiceCall.active }.forEach { it.finish() }
+    /** The chat a tapped notification names, when it is one of this worker's. */
+    private fun linkedSession(): String? {
+        val worker = intent.getStringExtra("push_worker_id") ?: return null
+        return intent.getStringExtra("push_session_id")?.takeIf { com.hobbycoders.aishuffle.push.AttentionCommand.validId(it) &&
+            com.hobbycoders.aishuffle.push.NeedsYouNotifications.server(this, worker)?.id == server.id }
+    }
+    private fun linkedPost() = intent.getStringExtra(com.hobbycoders.aishuffle.push.NeedsYouNotifications.EXTRA_FOCUS)
+    /** Replace a failed phone UI page with a blank document; the surface says why, or another worker opens. */
+    private fun pageFailed(view: WebView, message: String, unreachable: Boolean) {
         val load = pageLoads
         pageFailure = message
         workerDocumentAllowed = false
-        status.text = message
-        // No page bar on a failed page: bring back the native one so Refresh chat stays reachable.
-        applyPageWorkerBar(false)
-        // Only if Refresh chat has not started a newer load meanwhile.
+        reveal.stopped()
+        // Only if a new try has not started a newer load meanwhile.
         view.post { if (!isDestroyed && load == pageLoads) { view.stopLoading(); view.loadUrl("about:blank") } }
+        if (unreachable) failOver() else cannotOpen(message)
     }
+    /** The app's front door again: this chat has no worker, or no right to it any more. */
+    private fun startOver() { leaving = true; startActivity(ShellNavigation.restart(this)); finish() }
+    private fun inFront() = !isFinishing && !isDestroyed && authorized() && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    private fun others(): List<LoadingSurface.Action> = listOfNotNull(
+        LoadingSurface.Action("Open another worker") { startActivity(ConnectActivity.intent(this)) }.takeIf { pairedWorkers().size > 1 },
+        LoadingSurface.Action("This phone") { startActivity(ShellNavigation.thisPhone(this)) })
+    /** Covers the page while [server] opens. Already up after a launch or a switch, it just goes on. */
+    private fun showOpening() { if (!surface.opening) surface.opening(server.name, others().first()) }
+    /** The worker answered, but not with chat. */
+    private fun cannotOpen(message: String, repair: Boolean = false) {
+        opening.to(ChatOpening.Stage.FAILED)
+        reloadOnSession = true
+        val again = LoadingSurface.Action("Try again") { startSession(reload = true) }
+        slowJob?.cancel()
+        surface.stopped("${server.name} didn’t open", message, if (repair) LoadingSurface.Action("Reconnect this worker") {
+            if (authorized()) startActivity(Intent(this, WorkerRepairActivity::class.java).putExtra(EXTRA_SERVER_ID, server.id))
+        } else again, (if (repair) listOf(again) else emptyList()) + others())
+    }
+    /** The owner asked for this worker, so it stays this worker: say it is not there and let them choose. */
+    private fun notAnswering() {
+        opening.to(ChatOpening.Stage.WAITING)
+        val offline = WorkerPresenceMonitor.network(this).id == null
+        slowJob?.cancel()
+        surface.stopped("${server.name} isn’t answering", if (offline) "This phone is offline. Chat opens once it is back online."
+            else "It may be switched off, or on a network this phone can’t reach.",
+            LoadingSurface.Action("Try again") { startSession(reload = true) }, others())
+        network.start(since = askedOn)
+    }
+    /** The page came into view: what was held back until now. */
+    private fun pageShown() {
+        opening.to(ChatOpening.Stage.SHOWN)
+        picked = false; intent.removeExtra(EXTRA_PICKED)
+        for (extra in listOf("push_session_id", "push_worker_id", com.hobbycoders.aishuffle.push.NeedsYouNotifications.EXTRA_FOCUS)) intent.removeExtra(extra)
+        updateBar()
+        intent.getStringExtra(EXTRA_NOTICE)?.let { notice.show(it); intent.removeExtra(EXTRA_NOTICE) }
+        askForNotifications()
+    }
+    private fun newDocument() { pageLoads++; pageBar = null; pageReady = false }
     private fun loadUi() {
-        pageLoads++
+        newDocument()
         pageFailure = null
-        val worker = intent.getStringExtra("push_worker_id")
-        val session = intent.getStringExtra("push_session_id")
-        val target = if (com.hobbycoders.aishuffle.push.AttentionCommand.validId(session) &&
-            worker != null && com.hobbycoders.aishuffle.push.NeedsYouNotifications.server(this, worker)?.id == server.id)
-            session else null
-        web.loadUrl(MobileUi.indexUrl(server.baseUrl) + pushQuery(target, intent.getStringExtra(com.hobbycoders.aishuffle.push.NeedsYouNotifications.EXTRA_FOCUS)))
-        intent.removeExtra("push_session_id")
-        intent.removeExtra("push_worker_id")
-        intent.removeExtra(com.hobbycoders.aishuffle.push.NeedsYouNotifications.EXTRA_FOCUS)
+        opening.to(ChatOpening.Stage.LOADING)
+        reveal.loading()
+        updateBar()
+        // Kept until the page shows, so another try after a failed load still opens that chat.
+        web.loadUrl(MobileUi.indexUrl(server.baseUrl) + pushQuery(linkedSession(), linkedPost()))
     }
     private fun blocked(message: String) = WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(message.toByteArray()))
     private fun appVersionName(): String? =
         runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()
     private fun chatLayout() {
-        navigation(server.name)
+        navigation(server.name, back = false)
         val toolbar = findViewById<LinearLayout>(R.id.screenToolbar)
-        toolbar.setPadding(dp(4), 0, dp(4), 0)
-        for (index in 0 until toolbar.childCount) {
-            (toolbar.getChildAt(index) as? TextView)?.apply {
-                maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-                setPadding(dp(4), 0, dp(8), 0)
+        toolbar.setPadding(dp(20), 0, dp(4), 0)
+        toolbar.visibility = View.GONE
+        toolbar.addView(iconButton(R.drawable.ic_more, "More chat options") {
+            sheet {
+                title(server.name)
+                row("Refresh chat") { startSession(reload = true) }
+                if (pairedWorkers().size > 1) row("Open another worker") { startActivity(ConnectActivity.intent(this@ChatActivity)) }
+                row("This phone") { startActivity(ShellNavigation.thisPhone(this@ChatActivity)) }
             }
-        }
-        val more = iconButton(R.drawable.ic_more, "More chat options") { }
-        more.setOnClickListener {
-            PopupMenu(this, more).apply {
-                menu.add("Refresh chat").setOnMenuItemClickListener { startSession(reload = true); true }
-                menu.add("Workers").setOnMenuItemClickListener { openWorkers(); true }
-                show()
-            }
-        }
-        toolbar.addView(more)
+        })
         nativeBar = toolbar
         (toolbar.parent as ViewGroup).removeView(toolbar)
         (status.parent as ViewGroup).removeView(status)
-        // Status messages float over the top of the chat viewport and take no layout space:
+        // Status messages float above the page's bottom bar and take no layout space:
         // nothing in the page moves when one appears or goes (#1946).
-        status.setPadding(dp(16), dp(10), dp(16), dp(10))
+        status.setPadding(dp(16), dp(12), dp(16), dp(12))
         status.setTextColor(color(R.color.ink))
-        status.background = rounded(R.color.card, 12)
+        status.background = Look.panel(this, R.color.popover, 16, R.color.outline)
         status.elevation = dp(4).toFloat()
-        status.visibility = if (status.text.isNullOrBlank()) View.GONE else View.VISIBLE
-        status.doAfterTextChanged { status.visibility = if (it.isNullOrBlank()) View.GONE else View.VISIBLE }
         fileNotice = StatusNotice(status)
-        savedNotice = StatusNotice(status)
-        // Tap to dismiss. A failed page keeps its reason: the page under it is blank and
-        // Refresh chat is what fixes it.
-        status.setOnClickListener {
-            if (pageFailure == null || status.text.toString() != pageFailure) { fileNotice.clear(); savedNotice.clear(); status.text = "" }
-        }
+        notice = StatusNotice(status)
+        // Tap to dismiss.
+        status.setOnClickListener { fileNotice.clear(); notice.clear(); status.text = "" }
+        // As a live region it was read out again each time it moved or faded: say it once instead.
+        status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
+        status.doAfterTextChanged { statusShown = it.isNullOrBlank(); if (!statusShown) { status.animate().cancel(); status.alpha = 0f; placeStatus() } }
+        surface = LoadingSurface(this).apply { behind = web; lifted = ::pageShown }
         // Keep system bars and the keyboard outside the chat viewport. The WebView
         // gets all remaining height, with no surrounding ScrollView or status row.
         // NativeScreen applies insets to the content container, even after replacing its child.
-        repairButton = MaterialButton(this@ChatActivity).apply {
-            text = "Reconnect this worker"; isAllCaps = false; visibility = View.GONE
-            setTextColor(color(R.color.on_primary))
-            backgroundTintList = android.content.res.ColorStateList.valueOf(color(R.color.primary))
-            com.hobbycoders.aishuffle.tools.guardConsentTouch(this)
-            setOnClickListener {
-                if (authorized()) startActivity(Intent(this@ChatActivity, WorkerRepairActivity::class.java).putExtra(EXTRA_SERVER_ID, server.id))
-            }
+        root = ChatScreenLayout.build(this, toolbar, status, web, surface, color(R.color.surface))
+        setContentView(root)
+        // The keyboard, a rotation, the fallback bar.
+        web.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop && status.visibility == View.VISIBLE) placeStatus()
         }
-        setContentView(ChatScreenLayout.build(this, toolbar, status, repairButton, web, color(R.color.surface)))
+        showOpening()
     }
-    private fun openWorkers(message: String? = null) {
-        startActivity(ShellNavigation.workers(this, message))
+    /** Puts the status above the page's bottom bar, wherever that is now, and shows it there if it is new. */
+    private fun placeStatus() {
+        val sides = 2 * dp(ChatScreenLayout.GAP_DP)
+        status.measure(View.MeasureSpec.makeMeasureSpec((root.width - sides).coerceAtLeast(0), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        ChatScreenLayout.place(status, web, null)
+        status.postDelayed(::showStatus, PLACE_MS) // a busy page
+        if (validDocument()) web.evaluateJavascript(MobileUi.bottomTaken((status.measuredHeight / resources.displayMetrics.density).toInt())) { taken ->
+            if (isDestroyed) return@evaluateJavascript
+            ChatScreenLayout.place(status, web, taken.toDoubleOrNull())
+            showStatus()
+        }
+    }
+    private fun showStatus() {
+        if (statusShown) return
+        statusShown = true
+        @Suppress("DEPRECATION") status.announceForAccessibility(status.text)
+        status.animate().alpha(1f).setDuration(if (Look.motionAllowed()) Look.QUICK_MS else 0).start()
+    }
+    /** Night mode is handled here so a call survives it; the page restyles itself. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!::surface.isInitialized) return
+        val background = color(R.color.surface)
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(background))
+        root.setBackgroundColor(background); surface.setBackgroundColor(background); web.setBackgroundColor(background)
+        status.setTextColor(color(R.color.ink)); status.background = Look.panel(this, R.color.popover, 16, R.color.outline)
+        updateBarContrast()
     }
     /** Open only this target's own paired session; no token or credential crosses workers. */
-    private fun openChat(target: Server, offlineWorker: String? = null) {
-        startActivity(Intent(this, ChatActivity::class.java).putExtra(EXTRA_SERVER_ID, target.id)
-            .apply { if (offlineWorker != null) putExtra(EXTRA_OFFLINE_WORKER, offlineWorker) })
-        finish()
-    }
-    /** Workers this install may open: local pairings and the signed-in account's (as on the Workers screen). */
-    private fun pairedWorkers(): List<Server> = WorkerConnections.paired(this)
-    /** The page asked to connect to another worker (`?connect=`). Only an already paired one is opened. */
-    private fun switchWorker(url: String) {
-        if (!validDocument()) return
-        when (val decision = WorkerSwitch.decide(server.baseUrl, url, pairedWorkers())) {
-            is WorkerSwitch.Decision.Open -> openChat(decision.server)
-            is WorkerSwitch.Decision.NeedsAuthorization -> openWorkers(decision.message)
-            is WorkerSwitch.Decision.Reject -> Toast.makeText(this, decision.message, Toast.LENGTH_LONG).show()
-            is WorkerSwitch.Decision.AlreadyConnected, is WorkerSwitch.Decision.NotASwitch -> Unit
+    private fun openChat(target: Server, byHand: Boolean, notice: String? = null) {
+        if (leaving) return
+        leaving = true
+        surface.opening(target.name) {
+            if (leaving && !isDestroyed) ShellNavigation.switchChat(this, target, byHand, notice)
         }
+    }
+    /** Workers this install may open: local pairings and the signed-in account's. */
+    private fun pairedWorkers(): List<Server> = WorkerConnections.paired(this)
+    /**
+     * The page asked for another worker, by address (`?connect=`) or by id (`connect`, which
+     * is told how it went). Only an already paired one is opened.
+     */
+    private fun connect(decision: WorkerSwitch.Decision, id: String? = null) = switches.request(decision, id)
+    /** An older page does not say when it has drawn, so ask it until it has. */
+    private fun lookForFirstScreen(load: Int) {
+        if (load != pageLoads || !reveal.mustLook || !validDocument()) return
+        web.evaluateJavascript(MobileUi.HAS_DRAWN) { drawn ->
+            if (load != pageLoads) return@evaluateJavascript
+            if (drawn == "true") reveal.drew() else later(if (surface.opening) PageReveal.LOOK_MS else PageReveal.ANSWER_MS) { lookForFirstScreen(load) }
+        }
+    }
+    /** Dispatches one shell event into the page, only while it is this worker's phone UI. */
+    private fun tellPage(script: String) { if (validDocument()) web.evaluateJavascript(script, null) }
+    private fun listWorkers() {
+        listSent = null
+        presence.start(pairedWorkers(), AccountRepository(this).store.session())
+        tellWorkers()
+    }
+    /** Sends the list when it differs from what the page has. */
+    private fun tellWorkers() {
+        if (!listWanted || !validDocument()) return
+        val workers = pairedWorkers()
+        val names = WorkerNames.forPage(workers, server.id, ServerStore.get(this)::workerName)
+        val script = MobileUi.workersEventScript(workers.map { MobileUi.ListedWorker.of(it, names.getValue(it.id), online[it.id], it.id == server.id) })
+        if (script != listSent) { listSent = script; tellPage(script) }
     }
     /** `shuffleShell`: the page reports its own chrome (MobileUi.SHELL_BRIDGE). Same scoping as `shuffleFileSave`. */
     private fun installShellBridge() {
@@ -437,8 +586,15 @@ class ChatActivity : NativeScreen() {
     /** Called only after the bridge has checked the paired origin, main frame and authorization. */
     internal fun handleShellMessage(parsed: MobileUi.ShellMessage?) {
         when (parsed) {
-            is MobileUi.ShellMessage.WorkerBar -> applyPageWorkerBar(parsed.shown)
-            is MobileUi.ShellMessage.OpenWorkers, is MobileUi.ShellMessage.OpenAppSettings ->
+            is MobileUi.ShellMessage.WorkerBar -> {
+                pageBar = parsed.shown
+                updateBar()
+                if (parsed.shown) reveal.drewWorkerBar()
+            }
+            MobileUi.ShellMessage.UiReady -> { pageReady = true; updateBar(); reveal.ready() }
+            MobileUi.ShellMessage.WorkerList -> { reveal.willReport(); listWanted = true; listWorkers() }
+            is MobileUi.ShellMessage.Connect -> connect(WorkerSwitch.decideId(server.id, parsed.worker, pairedWorkers()), parsed.worker)
+            MobileUi.ShellMessage.OpenWorkers, MobileUi.ShellMessage.AddWorker, is MobileUi.ShellMessage.OpenAppSettings ->
                 ShellNavigation.intent(this, parsed)?.let { startActivity(it) }
             is MobileUi.ShellMessage.VoiceCall -> {
                 if (parsed.active) {
@@ -457,9 +613,11 @@ class ChatActivity : NativeScreen() {
             null -> Unit
         }
     }
-    private fun applyPageWorkerBar(shown: Boolean) {
-        pageRendersWorkerBar = shown
-        nativeBar?.visibility = if (shown) View.GONE else View.VISIBLE
+    private fun updateBar() {
+        // A page loading itself again keeps the bar it had until the new document says.
+        if (pageBar == null && reveal.pending && !surface.showing) return
+        val needed = pageBar?.not() ?: (!pageReady && !surface.showing)
+        nativeBar?.visibility = if (needed) View.VISIBLE else View.GONE
     }
     private fun authorized() = ::sessionOwner.isInitialized && sessionOwner.current()
     private fun validDocument() = ::web.isInitialized && !isFinishing && !isDestroyed &&
@@ -550,6 +708,7 @@ class ChatActivity : NativeScreen() {
         // is never the call's own reopen (that is granted at once, see onPermissionRequest),
         // so it is denied as before.
         val callRunning = ::voiceCall.isInitialized && voiceCall.keepsRunningInBackground()
+        if (::web.isInitialized) switches.interrupted() // while the page still runs
         // The Android permission UI can stop this activity. Keep its request until
         // the result, then recheck both the document generation and account.
         if (!microphoneDialogOpen) { microphone?.deny(); microphone = null; microphoneReady = false }
@@ -557,28 +716,45 @@ class ChatActivity : NativeScreen() {
         sessionAttempt++
         WebSessionBootstrap.cancel(sharedAttempt)
         sessionJob?.cancel()
-        switchJob?.cancel()
+        switchJob?.cancel(); slowJob?.cancel()
+        opening.hidden(); reveal.hidden()
+        // Off screen no switch goes on: onResume uncovers the page again.
+        if (!isFinishing) leaving = false
+        if (::web.isInitialized) { network.stop(); presence.stop() }
         super.onStop()
     }
     override fun onResume() {
         super.onResume()
         if (::web.isInitialized) {
-            if (!authorized()) finish()
+            if (!authorized()) startOver()
             else {
+                leaving = false
                 web.onResume(); web.post { completeMicrophonePermission(); callKeptAlive(); askForCallNotifications() }
                 DeviceToolsRuntime.attach(this, server)
-                if (!notificationDialogOpen && !microphoneDialogOpen && !voiceCall.keptAlive) {
-                    com.hobbycoders.aishuffle.push.PushPermission.ask(this, dialogOpen = { notificationDialogOpen = it }) {
-                        runCatching { pushPermission.launch(it) }.onFailure { notificationRequestEnded() }
-                    }
-                }
+                askForNotifications()
+                if (listWanted) listWorkers()
                 com.hobbycoders.aishuffle.push.PushRegistration.schedule(this)
                 web.post {
                     if (!isFinishing && authorized()) {
-                        if (needsFailover) failOver() else if (needsSession) startSession()
+                        reveal.resumed()
+                        when (opening.resumed(picked)) {
+                            ChatOpening.Next.ASK -> startSession()
+                            ChatOpening.Next.SEARCH -> failOver()
+                            ChatOpening.Next.NOTHING -> {
+                                // A switch that was interrupted before the other chat opened.
+                                if (surface.opening && !reveal.pending && !leaving && pageLoaded()) surface.lift()
+                            }
+                        }
                     }
                 }
             }
+        } else if (ServerStore.get(this).getById(server.id) == null) startOver() // it only said why it may not open that worker
+    }
+    /** Once, and only over a page: never over an empty or loading screen (PushPermission keeps the ask-once rule). */
+    private fun askForNotifications() {
+        if (surface.showing || !pageLoaded() || !inFront() || notificationDialogOpen || microphoneDialogOpen || voiceCall.keptAlive) return
+        com.hobbycoders.aishuffle.push.PushPermission.ask(this, dialogOpen = { notificationDialogOpen = it }) {
+            runCatching { pushPermission.launch(it) }.onFailure { notificationRequestEnded() }
         }
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus && ::web.isInitialized) completeMicrophonePermission() }
@@ -591,7 +767,7 @@ class ChatActivity : NativeScreen() {
      */
     private fun installRuntime(token: String): Boolean {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            status.text = "Update Android System WebView, then refresh chat."
+            cannotOpen("Update Android System WebView, then try again.")
             return false
         }
         workerAssets.cancel()
@@ -606,93 +782,112 @@ class ChatActivity : NativeScreen() {
     }
     private fun startSession(reload: Boolean = false) {
         if (sessionJob?.isActive == true || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
-        switchJob?.cancel()
-        needsFailover = false
-        needsSession = true
+        switchJob?.cancel(); slowJob?.cancel()
+        network.stop()
+        askedOn = WorkerPresenceMonitor.network(this).id
         if (reload) reloadOnSession = true
+        if (reloadOnSession) reveal.stopped() // the page there now is on its way out
         val attempt = ++sessionAttempt
         val shared = WebSessionBootstrap.begin(server.baseUrl).also { sharedAttempt = it }
         fun owns() = !isFinishing && !isDestroyed && authorized() && attempt == sessionAttempt &&
             lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        fun stopAsking() { sessionAttempt++; WebSessionBootstrap.cancel(shared); sessionJob?.cancel() }
+        opening.to(ChatOpening.Stage.ASKING, ChatOpening.ASK_MS) { stopAsking(); failOver() }
+        fileNotice.clear(); status.text = ""
+        showOpening()
+        if (WorkerFailover.next(picked) == WorkerFailover.Next.SEARCH_OTHERS) slowJob = lifecycleScope.launch {
+            delay(WorkerConnections.PROMPT_MS)
+            val slow = WorkerConnections.insteadOf(this@ChatActivity, server)
+            if (slow == WorkerConnections.Slow.Answers || !owns() || opening.stage != ChatOpening.Stage.ASKING) return@launch
+            stopAsking()
+            opening.to(ChatOpening.Stage.SEARCHING)
+            moveOn((slow as? WorkerConnections.Slow.Instead)?.server)
+        }
         sessionJob = lifecycleScope.launch {
-            repairButton.visibility = View.GONE
-            fileNotice.clear()
-            status.text = "Opening a secure chat…"
             if (server.hasCfAccess) ApiClient.fetchCfAuthorizationCookie(server)?.let { cookie ->
                 // HttpOnly and worker-only; SameSite=None as Cloudflare Access issues it.
                 val saved = WebSessionBootstrap.installCookie(shared, ::owns) { done ->
                     CookieManager.getInstance().setCookie(server.baseUrl, "$cookie; Path=/; Secure; HttpOnly; SameSite=None", done)
                 }
-                if (!saved) { status.text = "The Cloudflare Access cookie could not be saved. Refresh chat to try again."; return@launch }
+                if (!saved) { cannotOpen("The Cloudflare Access cookie could not be saved."); return@launch }
             }
             when (val result = WebSessionBootstrap.mint(server, shared, ::owns)) {
                 is ApiResult.Success -> {
                     if (!result.data.matches(Regex("[A-Za-z0-9_-]{1,4096}"))) {
-                        status.text = "The worker returned an invalid chat authorization. Update the worker and retry."
+                        cannotOpen("The worker returned an invalid chat authorization. Update the worker, then try again.")
                         return@launch
                     }
                     if (!owns() || !WebSessionBootstrap.current(shared)) return@launch
                     if (!installRuntime(result.data)) return@launch
-                    needsSession = false
+                    slowJob?.cancel()
                     if (reloadOnSession || !pageLoaded()) { reloadOnSession = false; loadUi() }
-                    else status.text = ""
+                    else surface.lift()
+                    learnName(result.data)
                 }
                 is ApiResult.Failure -> {
-                    status.text = result.message
-                    // Keep Refresh chat and Workers reachable while chat cannot open.
-                    applyPageWorkerBar(false)
                     if (result.statusCode == 401 && server.accountId != null) {
                         try {
                             val snapshot = WorkerRepairSnapshot(this@ChatActivity, server)
                             snapshot.check()
                             ManagedWorkerRepair.verify(server)
                             snapshot.check()
-                            if (owns() && WebSessionBootstrap.current(shared)) repairButton.visibility = View.VISIBLE
+                            if (owns() && WebSessionBootstrap.current(shared)) cannotOpen(result.message, repair = true)
                         } catch (error: CancellationException) { throw error }
                         catch (error: Exception) {
-                            if (owns() && WebSessionBootstrap.current(shared)) status.text = result.message + "\n" +
-                                ((error as? WorkerRepairFailure)?.message ?: "This worker could not be verified for repair. Refresh your workers and try again.")
+                            if (owns() && WebSessionBootstrap.current(shared)) cannotOpen(result.message + "\n" +
+                                ((error as? WorkerRepairFailure)?.message ?: "This worker could not be verified for repair. Refresh your workers and try again."))
                         }
                     } else if (WorkerFailover.unreachableHttp(result.statusCode) && owns() && WebSessionBootstrap.current(shared)) {
                         failOver()
-                    }
+                    } else if (owns()) cannotOpen(result.message)
                 }
-                is ApiResult.NeedsCfAccess -> status.text = "Cloudflare Access rejected this device. Pair the server again with a valid service token."
+                is ApiResult.NeedsCfAccess -> cannotOpen("Cloudflare Access rejected this device. Pair the worker again with a valid service token.")
             }
         }
+    }
+    /** A worker paired by address is asked its own name, for the pages of other workers (WorkerNames). */
+    private fun learnName(token: String) {
+        if (server.accountId == null) lifecycleScope.launch {
+            val named = ApiClient.ownName(server, token) as? ApiResult.Success ?: return@launch
+            if (!authorized()) return@launch
+            ServerStore.get(this@ChatActivity).setWorkerName(server.id, named.data)
+            tellWorkers()
+        }
+    }
+    /** [server] did not answer. [target] does; without one nobody does. A search that ended behind a dialog or off screen runs again later. */
+    private fun moveOn(target: Server?) {
+        if (notificationDialogOpen || !inFront()) return
+        if (target != null) openChat(target, byHand = false, notice = "${server.name} isn’t answering. Opened ${target.name}.")
+        else { leaving = true; startActivity(ConnectActivity.intent(this, searching = true)); finish() }
     }
     /**
      * A failed worker is quarantined across activities, so two broken workers cannot bounce us back and forth.
      * Waits for an open notification request: opening another worker would finish the activity that owns the prompt.
      */
     private fun failOver() {
-        needsFailover = true
-        if (switchJob?.isActive == true || notificationDialogOpen || isFinishing || isDestroyed || !authorized() ||
-            !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
+        opening.to(ChatOpening.Stage.SEARCHING)
+        if (switchJob?.isActive == true || leaving || notificationDialogOpen || !inFront()) return
+        slowJob?.cancel()
+        if (WorkerFailover.next(picked) == WorkerFailover.Next.OFFER_CHOICE) { notAnswering(); return }
+        showOpening()
         switchJob = lifecycleScope.launch {
-            val target = WorkerConnections.reachable(this@ChatActivity, server)
-            // A request may have started during the probes. Its answer retries.
-            if (notificationDialogOpen || isFinishing || isDestroyed || !authorized() ||
-                !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@launch
-            needsFailover = false
-            if (target != null) openChat(target, server.name)
-            // Otherwise keep today's error, Refresh chat, and native Workers screen reachable.
+            moveOn(WorkerConnections.reachable(this@ChatActivity, server))
         }
     }
     override fun onDestroy() {
+        open -= this
         endVoiceCall()
         workerDocumentAllowed = false
         workerAssets.cancel()
-        if (::fileNotice.isInitialized) { fileNotice.clear(); savedNotice.clear() }
+        if (::fileNotice.isInitialized) { fileNotice.clear(); notice.clear() }
         WebSessionBootstrap.cancel(sharedAttempt)
         cancelPagePermissions()
-        switchJob?.cancel()
         if (::downloads.isInitialized) downloads.close()
         if (::linkMenu.isInitialized) linkMenu.close()
         bootstrap?.remove(); bootstrap = null
         if (shellBridgeInstalled && ::web.isInitialized) runCatching { WebViewCompat.removeWebMessageListener(web, MobileUi.SHELL_BRIDGE) }
         if (::web.isInitialized) {
-            runCatching { unregisterReceiver(signedOut) }
+            runCatching { unregisterReceiver(accessEnded) }
             // WebView.destroy() is only valid once the view is out of the view
             // system; a destroyed view still attached keeps receiving window
             // callbacks during the activity's own teardown (as OfflineDemoActivity).
@@ -703,6 +898,28 @@ class ChatActivity : NativeScreen() {
     }
     companion object {
         const val EXTRA_SERVER_ID = "server_id"
+        /** How long a notice waits for the page to say where its bottom bar is. */
+        private const val PLACE_MS = 250L
+        /** The chats that exist now, oldest first: one, or more above a live call ([replaceOlderChat]). */
+        private val open = mutableListOf<ChatActivity>()
+        /**
+         * The one answer to "open [worker]" while it has a live call, asked by every way into chat
+         * before it starts or clears anything ([ShellNavigation.openChat], [onCreate]): a second chat
+         * would take over the call's session and cut it off, so the page that has the call comes to
+         * the front instead, and shows [chat] at [post] when a notification named one.
+         * False: no such call, so open the worker as usual.
+         */
+        internal fun returnToCall(from: Activity, worker: String, chat: String? = null, post: String? = null): Boolean {
+            val call = open.lastOrNull { it.voiceCall.active }?.takeIf { it !== from && it.server.id == worker && it.validDocument() } ?: return false
+            // Nothing loads here, so this is where the worker becomes the one the next launch opens.
+            ServerStore.get(from).markUsed(worker)
+            // Android picks the topmost chat, so none may be left above the call.
+            if (from is ChatActivity) from.finish()
+            call.closeOlderChats()
+            call.startActivity(Intent(call, ChatActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            if (chat != null) call.tellPage(MobileUi.openSessionScript(chat, post))
+            return true
+        }
         /**
          * The phone UI address query for a tapped notification: the chat, and
          * the agent post card to scroll to (#2261). Both are plain ids; a focus
@@ -713,7 +930,10 @@ class ChatActivity : NativeScreen() {
             val card = focus?.takeIf { com.hobbycoders.aishuffle.push.AgentNotice.validFocus(it) }
             return "?session=$session" + (card?.let { "&focus=$it" } ?: "")
         }
-        private const val EXTRA_OFFLINE_WORKER = "offline_worker"
+        /** The owner chose this worker by hand (WorkerFailover.next). */
+        const val EXTRA_PICKED = "picked"
+        /** Said once the page shows. */
+        const val EXTRA_NOTICE = "notice"
         /** Instrumentation tests only: answers phone UI requests for a fixture worker that has no network. */
         @androidx.annotation.VisibleForTesting @Volatile internal var uiFixture: ((WebResourceRequest) -> WebResourceResponse?)? = null
     }

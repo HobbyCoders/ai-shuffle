@@ -13,6 +13,7 @@
 	import { tick, untrack } from 'svelte';
 	import { Copy, FileText, Sparkles, Upload, X } from 'lucide-svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import { portal } from '$lib/components/ui/portal';
 	import SelectField from '$lib/components/settings/rows/SelectField.svelte';
 
@@ -46,9 +47,16 @@
 	let fileInput: HTMLInputElement | undefined = $state();
 	let list: HTMLDivElement | undefined = $state();
 
+	/** Set when Android Back closed the dialog over a typed description: the next open keeps it. */
+	let kept = false;
+
 	// Fresh choices every time it opens.
 	$effect(() => {
 		if (!open) return;
+		if (kept) {
+			kept = false;
+			return;
+		}
 		untrack(() => {
 			mode = 'blank';
 			text = '';
@@ -86,6 +94,12 @@
 		const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1;
 		void pick(options[(i + step + options.length) % options.length].id);
 	}
+
+	closeOnPhoneBack('newAgent', () => open, () => {
+		if (busy) return;
+		kept = mode === 'describe' && !!text.trim();
+		onClose();
+	});
 
 	function onWindowKey(event: KeyboardEvent) {
 		if (open && event.key === 'Escape' && !busy) {

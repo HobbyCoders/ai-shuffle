@@ -1,6 +1,6 @@
 // Real picker DOM with a controlled registry; no provider credentials or calls.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openPopup, showSidebar } from './lib/app.mjs';
+import { expect, gotoApp, openChatSetup, openPopup, showSidebar, startPhoneChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const opusProviders = [['Antigravity', 'antigravity'], ['Claude', 'claude'], ['Private Gateway', 'custom']];
@@ -35,7 +35,7 @@ async function load({ page, status }, native = false) {
 	if (native) {
 		await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
 		expect(new URL(page.url()).pathname === '/mobile/', 'native evidence uses the real phone bundle');
-		await page.getByRole('button', { name: /^Model: / }).first().waitFor();
+		await startPhoneChat(page);
 	} else await gotoApp(page, status);
 }
 
@@ -47,6 +47,12 @@ async function checkRows(page, providers = opusProviders) {
 		const described = await row.evaluate((el) => el.querySelector('.model-provider')?.id === el.getAttribute('aria-describedby'));
 		expect(described, `${provider} is exposed as the row's accessible description`);
 		const art = row.locator(`[data-provider-logo="${glyph}"]`);
+		// A phone's rows are one name each: the heading above says whose model it is.
+		if (page.viewportSize().width < 768 && !(await art.isVisible())) {
+			const heading = await row.evaluate((el) => el.closest('[role="group"]')?.querySelector('[data-provider-heading]')?.textContent ?? '');
+			expect(new RegExp(provider, 'i').test(heading), `the heading above Opus names ${provider}`);
+			continue;
+		}
 		expect(await art.isVisible(), `${provider} row renders ${glyph} artwork`);
 		const isMonochromeSvg = await art.evaluate((el) => {
 			if (!(el instanceof SVGSVGElement) || el.getAttribute('fill') !== 'currentColor') return false;
@@ -64,8 +70,9 @@ function composerCase(native = false) {
 		setup: (ctx) => load(ctx, native),
 		async act({ page, mark, log }) {
 			await mark('open the composer model picker');
-			// A popover at desktop width; a phone lists the models in its Model sheet.
+			// A popover at desktop width; a phone lists the models behind Setup's model name.
 			if (!(await picker(page).isVisible())) {
+				await openChatSetup(page);
 				await openPopup(page.getByRole('button', { name: /^Model: / }).filter({ visible: true }).first(), picker(page));
 			}
 			await checkRows(page);

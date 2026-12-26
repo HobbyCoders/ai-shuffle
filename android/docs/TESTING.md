@@ -10,7 +10,9 @@ fails the build without it. The chat smoke tests serve that copy as the fixture
 worker's `/mobile/` (`androidTest/.../PhoneUiFixture.kt`).
 
 Instrumentation tests (`ci/run-android-ui-tests.sh`) reset app state. Run them
-on a disposable emulator, never on a phone with saved accounts. The existing
+on a disposable emulator, never on a phone with saved accounts, and leave
+auto-rotate on: with it off, Android turns the display back between tests and
+taps miss. The existing
 Android CI runs the full instrumentation suite against **debug**, not release.
 
 Release builds use R8 and resource shrinking. `ci-android-minified.yml` separately
@@ -43,8 +45,8 @@ The separate push-enabled debug fixture runs real OS notification permission
 Allow/Deny decisions from both direct chat entry and the production launcher.
 Each starts from cleared app data and permission flags, checks usable chat and a
 physical Refresh action, and never pre-grants notification permission. Launcher
-coverage also requires the real presence probe/parser and automatic worker
-selection to reach chat after dismissing the prompt. Only worker HTTP/page
+coverage also requires the launcher to reach the saved worker's chat and the
+prompt to wait until its page is on screen. Only worker HTTP/page
 responses are fixtures; these checks do not cover Firebase delivery.
 
 To build the same disposable smoke locally (after bundling the offline demo):
@@ -67,8 +69,8 @@ install `app/build/outputs/apk/debug/app-debug.apk`. minSdk 26 (Android 8.0+),
 targetSdk 36. Workers must be reachable over HTTPS: the app does not allow
 cleartext HTTP (`usesCleartextTraffic="false"`).
 
-- [ ] Add a worker (account sign-in, or Add server with its HTTPS address or QR
-      code). Opening it loads the worker's phone UI (`/mobile/`) already
+- [ ] Link a worker from Welcome (account sign-in, or Link a worker with a code,
+      its HTTPS address or QR code). Opening it loads the worker's phone UI (`/mobile/`) already
       authenticated. A worker too old to serve `/mobile/` shows an
       "update the worker" message instead.
 - [ ] Send a message and get a normal response.
@@ -76,7 +78,12 @@ cleartext HTTP (`usesCleartextTraffic="false"`).
 - [ ] Start a voice call from the chat page's own voice button; the first call
       asks for the microphone once, and hang-up from the page ends it (see
       [VOICE_ASSISTANT.md](VOICE_ASSISTANT.md)).
-- [ ] Settings → offline demo opens without a worker.
+- [ ] Close and reopen the app: it goes straight to the last-used worker's
+      chat, with no other screen on the way. Stop that worker and reopen: the
+      other worker opens and a notice above the page's bottom bar says so, then
+      leaves by itself.
+- [ ] Welcome → Try the offline demo, and This phone → Offline demo, open
+      without a worker.
 
 The app does not receive push notifications; it only calls worker APIs while
 it is open.

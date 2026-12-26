@@ -29,6 +29,7 @@
 	import { settingsNav } from '$lib/settings/navigation.svelte';
 	import type { SettingsIcon } from '$lib/settings/categories';
 	import type { CategoryId, StatusTone } from '$lib/settings/types';
+	import { platform } from '$lib/stores/platform.svelte';
 	import { ChevronRight, Pin } from 'lucide-svelte';
 	import StatusDot from './StatusDot.svelte';
 	import Tile from './Tile.svelte';
@@ -131,6 +132,8 @@
 		{#if summary}<span class="sm">{summary}</span>{/if}
 	</span>
 	<span class="trailing">{#if meta}<span class="meta">{meta}</span>{/if}{#if variant === 'card'}<ChevronRight class="chev" aria-hidden="true" />{/if}</span>
+	<!-- Drawn only in a grouped page list (mobile.css, .list-group). -->
+	{#if platform.isMobile && variant !== 'card'}<ChevronRight class="go" aria-hidden="true" />{/if}
 	{/if}
 </button>
 
@@ -248,6 +251,7 @@
 	.st-it.pinned .meta {
 		color: var(--st-mfg);
 	}
+	.st-it :global(.go) { display: none; }
 	.nml {
 		display: flex;
 		align-items: center;

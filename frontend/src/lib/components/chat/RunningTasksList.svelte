@@ -88,7 +88,7 @@
 	import { cancelLimitResume } from '$lib/api/limit-resume';
 	import { pausedLabel, pausedWorkers } from './limit-resume';
 	import { notify } from '$lib/stores/notifications';
-	import { openSession } from '$lib/services/session-navigation';
+	import { visitSession } from '$lib/services/session-navigation';
 	import { buildShell } from '$lib/utils/platform';
 	import { isSwarmActive } from '$lib/utils/swarm';
 	import { swipeArmDistance } from '$lib/utils/swipe-arm';
@@ -138,6 +138,7 @@
 		type WatchListRow,
 		type ActivityReading
 	} from './running-tasks';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	interface Props {
 		sessionId: string | null | undefined;
@@ -684,7 +685,7 @@
 	function openTranscript(id: string | null) {
 		if (!id) return;
 		closeSheet();
-		openSession(id);
+		visitSession(id);
 	}
 
 	function toggleSwarm(key: string) {
@@ -757,16 +758,22 @@
 		else prefOpen = null;
 	}
 
+	/** Escape and Android Back: out of an open confirm first, then the sheet. */
+	function stepOutOfSheet() {
+		if (confirmingAll) confirmingAll = false;
+		else if (confirmingSwarm) confirmingSwarm = null;
+		else if (confirmingWatch) confirmingWatch = null;
+		else if (movingWatch) movingWatch = null;
+		else if (prefOpen) prefOpen = null;
+		else closeSheet();
+	}
+	closeOnPhoneBack('runningTasks', () => ownSheetOpen, stepOutOfSheet);
+
 	function onSheetKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			event.stopPropagation();
-			if (confirmingAll) confirmingAll = false;
-			else if (confirmingSwarm) confirmingSwarm = null;
-			else if (confirmingWatch) confirmingWatch = null;
-			else if (movingWatch) movingWatch = null;
-			else if (prefOpen) prefOpen = null;
-			else closeSheet();
+			stepOutOfSheet();
 			return;
 		}
 		if (event.key !== 'Tab' || !sheetRef) return;

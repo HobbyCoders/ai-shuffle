@@ -1,5 +1,6 @@
 <script lang="ts">
 	/** Analytics with shared panel navigation and token-coloured charts. */
+	import { platform } from '$lib/stores/platform.svelte';
 	import { onMount } from 'svelte';
 	import {
 		getAnalyticsSummary,
@@ -254,7 +255,7 @@
 					<div class="metric">
 						<div class="blabel" title="Estimated by this app from token counts and model prices. Provider-reported spend is in the usage popover.">Estimated spend {#if hasEstimates}<UsageEstimatedBadge label="est." />{/if}</div>
 						<div class="bignum">{noPrice ? 'Unpriced' : formatCost(knownCost)}</div>
-						<div class="bsub">app estimate across {summary?.session_count ?? 0} sessions</div>
+						<div class="bsub">app estimate across {summary?.session_count ?? 0} {platform.isMobile ? (summary?.session_count === 1 ? 'chat' : 'chats') : 'sessions'}</div>
 						{#if unpriced > 0}
 							<div class="bsub bsub--warn" title="These turns used a model with no known price; their cost is not in this total.">{unpriced} {unpriced === 1 ? 'turn has' : 'turns have'} no price</div>
 						{/if}
@@ -269,13 +270,13 @@
 					<div class="metric">
 						<div class="blabel">Chats</div>
 						<div class="bignum">{summary?.session_count ?? 0}</div>
-						<div class="bsub">conversations in range</div>
+						<div class="bsub">{platform.isMobile ? 'in this range' : 'conversations in range'}</div>
 					</div>
 
 					<div class="metric">
-						<div class="blabel">Avg / session {#if hasEstimates}<UsageEstimatedBadge label="est." />{/if}</div>
+						<div class="blabel">Avg / {platform.isMobile ? 'chat' : 'session'} {#if hasEstimates}<UsageEstimatedBadge label="est." />{/if}</div>
 						<div class="bignum">{unpriced ? '—' : formatCost(summary?.average_cost_per_session ?? 0)}</div>
-						<div class="bsub">{unpriced ? 'Missing prices in this period' : 'mean estimated spend per session'}</div>
+						<div class="bsub">{unpriced ? 'Missing prices in this period' : `mean estimated spend per ${platform.isMobile ? 'chat' : 'session'}`}</div>
 					</div>
 
 				</div>

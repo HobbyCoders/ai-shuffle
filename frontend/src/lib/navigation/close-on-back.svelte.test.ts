@@ -26,7 +26,8 @@ vi.mock('$app/navigation', async () => {
 });
 
 import { appHistory, followOverlays, resetAppHistoryForTests } from './app-history.svelte';
-import { closeOnBack } from './close-on-back.svelte';
+import { closeOnBack, closeOnPhoneBack } from './close-on-back.svelte';
+import { platform } from '$lib/stores/platform.svelte';
 
 /** The reader's Back, as AppPage's follower hears it. */
 function browserBack() {
@@ -264,5 +265,63 @@ describe('closeOnBack', () => {
 		await settled();
 		expect(h.index).toBe(0);
 		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+});
+
+describe('closeOnPhoneBack', () => {
+	/** Two dialogs of the phone app, `open` and `other`. */
+	function mountTwo() {
+		teardown = $effect.root(() => {
+			closeOnPhoneBack('testPhoneDialog', () => open.value, close);
+			closeOnPhoneBack('testPhoneOther', () => other.value, () => (other.value = false));
+		});
+		flushSync();
+	}
+	afterEach(() => platform.set('desktop'));
+
+	it('Back closes the dialog on top and nothing else', async () => {
+		platform.set('mobile');
+		mountTwo();
+		open.value = true;
+		flushSync();
+		await settled();
+		other.value = true;
+		flushSync();
+		await settled();
+		browserBack();
+		flushSync();
+		await settled();
+		expect([open.value, other.value, h.index]).toEqual([true, false, 1]);
+		browserBack();
+		flushSync();
+		await settled();
+		expect([open.value, h.index]).toEqual([false, 0]);
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it('a dialog that hands over to another leaves one Back step, not two', async () => {
+		platform.set('mobile');
+		mountTwo();
+		// The one that opens is declared first, so its effect runs before the other's.
+		other.value = true;
+		flushSync();
+		await settled();
+		other.value = false;
+		open.value = true;
+		flushSync();
+		await settled();
+		expect(h.index).toBe(1);
+		browserBack();
+		flushSync();
+		await settled();
+		expect([open.value, other.value, h.index]).toEqual([false, false, 0]);
+	});
+
+	it('is no Back step in the web UI', async () => {
+		mountTwo();
+		open.value = true;
+		flushSync();
+		await settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }]);
 	});
 });

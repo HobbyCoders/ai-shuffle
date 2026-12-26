@@ -16,6 +16,7 @@
 	 *     onConfirm={doDelete}
 	 *     onCancel={() => (pending = null)} />
 	 */
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import { focusTrap } from './focus-trap';
 	import { portal } from './portal';
 
@@ -41,6 +42,9 @@
 		onConfirm,
 		onCancel
 	}: Props = $props();
+
+	// Android Back answers with Cancel.
+	closeOnPhoneBack('confirmDialog', () => open, () => onCancel());
 
 	function onWindowKeydown(e: KeyboardEvent) {
 		if (!open) return;

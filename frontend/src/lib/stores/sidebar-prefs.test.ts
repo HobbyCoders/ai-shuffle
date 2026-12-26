@@ -6,7 +6,7 @@
  * can reuse one import and reset between cases.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
 	DEFAULT_WORKSPACE_SHOWN,
@@ -15,10 +15,12 @@ import {
 	WORKSPACE_PREFS_VERSION,
 	normalizeWorkspacePrefs,
 	orderedWorkspaceItems,
+	phoneWorkspacePrefs,
 	sidebarWorkspace,
 	splitWorkspaceItems,
 	type WorkspaceItemId
 } from './sidebar-prefs.svelte';
+import { platform } from './platform.svelte';
 
 const ALL: { id: WorkspaceItemId }[] = WORKSPACE_ITEM_IDS.map((id) => ({ id }));
 /** What a non-admin is allowed to see (Automations, Terminal and Settings are gated out). */
@@ -170,5 +172,55 @@ describe('sidebar-prefs loading', () => {
 		const fresh = (await import('./sidebar-prefs.svelte')).sidebarWorkspace;
 
 		expect(fresh.current.shown).toEqual([...DEFAULT_WORKSPACE_SHOWN]);
+	});
+});
+
+describe('the phone app’s tabs', () => {
+	afterEach(() => platform.set('desktop'));
+	const web = (order: WorkspaceItemId[], shown: WorkspaceItemId[]) =>
+		normalizeWorkspacePrefs({ version: WORKSPACE_PREFS_VERSION, order, shown });
+
+	it('starts with Projects, Agents and Settings, and leaves the web rail’s own start alone', () => {
+		const phone = phoneWorkspacePrefs(sidebarWorkspace.current);
+		expect(phone.shown.slice(0, 3)).toEqual(['project', 'build', 'settings']);
+		expect(phone.shown.slice(3)).toEqual(['file-browser', 'notes', 'prs']);
+		expect([...phone.order].sort()).toEqual([...WORKSPACE_ITEM_IDS].sort());
+		expect(sidebarWorkspace.current.shown).toEqual([...DEFAULT_WORKSPACE_SHOWN]);
+	});
+
+	it('keeps a saved choice, with Settings after it as the web rail has it', () => {
+		const mine = web(['notes', 'docs'], ['notes', 'docs']);
+		expect(phoneWorkspacePrefs(mine).shown).toEqual(['notes', 'docs', 'settings']);
+		const placed = web(['settings', 'notes'], ['settings', 'notes']);
+		expect(phoneWorkspacePrefs(placed)).toBe(placed);
+	});
+
+	const phoneTabs = () => phoneWorkspacePrefs(sidebarWorkspace.current).shown;
+
+	it('a reorder on the phone is kept, and takes nothing off the web rail', () => {
+		platform.set('mobile');
+		sidebarWorkspace.arrange(['build', 'project']);
+		expect(phoneTabs().slice(0, 3)).toEqual(['build', 'project', 'settings']);
+		for (const id of DEFAULT_WORKSPACE_SHOWN) expect(stored().shown).toContain(id);
+	});
+
+	it('checking and unchecking a place on the phone never reorders the web rail', () => {
+		platform.set('mobile');
+		sidebarWorkspace.toggle('docs');
+		expect(stored().order).toEqual([...WORKSPACE_ITEM_IDS]);
+		expect(stored().shown).toEqual([...DEFAULT_WORKSPACE_SHOWN, 'docs']);
+		// The phone's own order holds too: the box moved no tab.
+		expect(phoneTabs()).toEqual(['project', 'build', 'settings', 'file-browser', 'notes', 'prs', 'docs']);
+		sidebarWorkspace.toggle('docs');
+		expect(stored().shown).toEqual([...DEFAULT_WORKSPACE_SHOWN]);
+		sidebarWorkspace.toggle('project');
+		expect(stored().shown).toEqual(DEFAULT_WORKSPACE_SHOWN.filter((id) => id !== 'project'));
+		expect(phoneTabs()).toEqual(['build', 'settings', 'file-browser', 'notes', 'prs']);
+	});
+
+	it('takes the usual order as chosen once it was arranged on the phone', () => {
+		platform.set('mobile');
+		sidebarWorkspace.arrange([...WORKSPACE_ITEM_IDS]);
+		expect(phoneTabs()).toEqual([...DEFAULT_WORKSPACE_SHOWN, 'settings']);
 	});
 });

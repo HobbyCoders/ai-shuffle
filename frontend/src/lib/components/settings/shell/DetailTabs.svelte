@@ -104,6 +104,15 @@
 		return end;
 	}
 
+	/** How many tabs are past the right edge, a tab cut by it included. */
+	export function tabsPastEnd(
+		tabs: { left: number; width: number }[],
+		view: { scrollLeft: number; width: number },
+		slack = 1
+	): number {
+		return tabs.filter((t) => t.left + t.width > view.scrollLeft + view.width + slack).length;
+	}
+
 	/** The visible gap between the last whole tab and the chevron. */
 	export const TAB_CHEVRON_GAP = 8;
 </script>
@@ -121,9 +130,13 @@
 	 * it always fits). At rest a tab that does not fit whole is hidden, never
 	 * shown cut, and the fade starts where the whole tabs end. The selected tab is always kept in
 	 * view (after selection, keyboard moves and resizes).
+	 *
+	 * The phone app says how many tabs are past the edge ("3 more") on a 44px
+	 * button that brings them in, with a Back chevron once the strip has moved.
 	 */
 	import { tick } from 'svelte';
-	import { ChevronRight } from 'lucide-svelte';
+	import { ChevronLeft, ChevronRight } from 'lucide-svelte';
+	import { platform } from '$lib/stores/platform.svelte';
 
 	interface Props {
 		tabs: DetailTab[];
@@ -140,6 +153,7 @@
 	let wrap: HTMLDivElement | undefined = $state();
 	let moreLeft = $state(false);
 	let moreRight = $state(false);
+	let hiddenRight = $state(0);
 	/** The tabs overflow the row: reserve the chevron slot. */
 	let overflowing = $state(false);
 	let tight = $state(false);
@@ -178,6 +192,7 @@
 		const els = tabEls();
 		const boxes = els.map((e) => ({ left: e.offsetLeft - list!.offsetLeft, width: e.offsetWidth }));
 		const view = { scrollLeft: list.scrollLeft, width: list.clientWidth };
+		hiddenRight = tabsPastEnd(boxes, view);
 		const idx = partialTabs(boxes, view);
 		const end = wholeTabsEnd(boxes, view);
 		const nextCut = end === null ? null : Math.round(list.offsetLeft + end);
@@ -211,6 +226,15 @@
 		);
 		if (next !== null) list.scrollLeft = next;
 		updateFades();
+	}
+
+	/** Turn the strip like a page: the first tab past that edge leads it. */
+	function page(direction: 1 | -1) {
+		if (!list) return;
+		const inset = parseFloat(getComputedStyle(list).scrollPaddingInlineStart) || 0;
+		const boxes = tabEls().map((e) => ({ left: e.offsetLeft - list!.offsetLeft, width: e.offsetWidth }));
+		const first = boxes.find((b) => b.left + b.width > list!.scrollLeft + list!.clientWidth + 1);
+		list.scrollTo({ left: direction < 0 ? 0 : first ? first.left - inset : list.scrollWidth, behavior: 'smooth' });
 	}
 
 	// Keep the selected tab visible whenever it changes.
@@ -300,7 +324,7 @@
 	});
 </script>
 
-<div class="st-tabs-wrap" class:more-l={moreLeft} class:more-r={moreRight} class:overflowing class:tight style:--tab-cut={cutAt === null ? undefined : `${cutAt}px`} bind:this={wrap}>
+<div class="st-tabs-wrap" class:phone={platform.isMobile} class:more-l={moreLeft} class:more-r={moreRight} class:overflowing class:tight style:--tab-cut={cutAt === null ? undefined : `${cutAt}px`} bind:this={wrap}>
 	<div
 		class="st-tabs"
 		class:dragging
@@ -335,7 +359,11 @@
 			</button>
 		{/each}
 	</div>
-	{#if moreRight}<span class="tabs-more" aria-hidden="true"><ChevronRight size={12} strokeWidth={1.8} /></span>{/if}
+	{#if platform.isMobile}
+		<!-- Screen readers walk the tabs themselves; these only move the strip. -->
+		{#if moreLeft}<button type="button" class="tabs-page back" tabindex="-1" aria-label="First sections" onclick={() => page(-1)}><ChevronLeft size={16} strokeWidth={1.8} aria-hidden="true" /></button>{/if}
+		{#if moreRight && hiddenRight}<button type="button" class="tabs-page next" tabindex="-1" aria-label="{hiddenRight} more {hiddenRight === 1 ? 'section' : 'sections'}" onclick={() => page(1)}>{hiddenRight} more<ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" /></button>{/if}
+	{:else if moreRight}<span class="tabs-more" aria-hidden="true"><ChevronRight size={12} strokeWidth={1.8} /></span>{/if}
 </div>
 
 <style>
@@ -453,6 +481,13 @@
 	@media (max-width: 600px) {
 		button { min-height: 44px; }
 	}
+	/* Phone: room for the "3 more" button, and for Back over the leading edge. */
+	.st-tabs-wrap.phone { --tab-slot: 76px; --tab-fade: 40px; }
+	.st-tabs-wrap.phone .st-tabs button { min-width: 44px; }
+	.st-tabs-wrap.phone .tabs-page { position: absolute; top: 0; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 2px; padding: 0; border: 0; color: var(--st-fg); font-weight: 500; background: var(--st-bg); }
+	.st-tabs-wrap.phone .tabs-page.back { left: -12px; width: 44px; justify-content: center; }
+	.st-tabs-wrap.phone .tabs-page.back::after { content: ''; position: absolute; right: 0; bottom: 0; left: 12px; border-bottom: 1px solid var(--st-border); }
+	.st-tabs-wrap.phone .tabs-page.next { right: 0; min-width: 76px; padding-bottom: 1px; border-bottom: 1px solid var(--st-border); justify-content: flex-end; }
 	@media (prefers-reduced-motion: reduce) {
 		.st-tabs-wrap::before, .st-tabs-wrap::after, button { transition: none; }
 	}

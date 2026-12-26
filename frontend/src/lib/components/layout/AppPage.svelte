@@ -6,7 +6,7 @@
 	 * shortcuts, deep links, the global modals — and a `shell` snippet that
 	 * decides which chrome wraps MainPanel. The worker web UI renders the
 	 * desktop AppLayout there; the mobile app (mobile/) renders its own
-	 * top-bar + drawer layout. Everything else on this page is shared.
+	 * layout with the chat list as its home. Everything else on this page is shared.
 	 *
 	 * Codex-style layout with:
 	 * - Collapsible sidebar with session list and navigation
@@ -24,21 +24,24 @@
 	import { isAuthenticated, isAdmin } from '$lib/stores/auth.svelte';
 	import { memoryHealth } from '$lib/stores/memory-health.svelte';
 	import { ownerAgent } from '$lib/stores/agent.svelte';
+	import { needsYou } from '$lib/stores/needs-you.svelte';
+	import { platform } from '$lib/stores/platform.svelte';
 	import { agentActions } from '$lib/stores/agentActions.svelte';
-	import { activeSession, backgroundPermissions } from '$lib/stores/active-session';
+	import { activeSession, backgroundPermissions, streamingSessions } from '$lib/stores/active-session';
 	import { observeSessionRows, proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
 	import { openProseSetAside, waitingProseSessions } from '$lib/stores/session/prose-waits';
 	import { vaultPending } from '$lib/stores/vault';
-	import { needsYouCount as countNeedsYou, isVisibleSidebarSession, openSessionNeeds, sessionNeedsInput, attentionTitle } from './session-card-data';
+	import { needsYouCount as countNeedsYou, isSnoozeDue, isVisibleSidebarSession, liveProjectKeys, openSessionNeeds, rowStatus, sessionNeedsInput, sidebarGroup, snoozeUntilMs, attentionTitle } from './session-card-data';
 	import { agentNeedsYou } from './sidebar/agent-row';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 	import { appMode } from '$lib/stores/sessionMode.svelte';
 	import { recoveringOpening, keepOpening, finishOpening, pendingOpening } from '$lib/stores/session/worktree-opening';
 	import { hasComposerDraft } from '$lib/stores/session/composer-suggestion';
-	import { followChatHistory, openSession as handleOpenSession, openSessionFromList } from '$lib/services/session-navigation';
+	import { followChatHistory, openSession as handleOpenSession, openSessionFromList, pushNewChatHistory, visitSession } from '$lib/services/session-navigation';
 	import { followOverlays } from '$lib/navigation/app-history.svelte';
+	import { phoneHome } from '$lib/navigation/phone-home.svelte';
 	import { installOverlayHistory, openSettingsAddress } from '$lib/navigation/overlay-history.svelte';
-	import { appData, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
+	import { appData, clusterCatalogIncomplete, clusterProjects, projectCatalogReady, projects, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
 
 	import { layout, activeView, sidebarCollapsed, sidebarOverlay } from '$lib/stores/layout.svelte';
 	import type { ViewType } from '$lib/stores/layout.svelte';
@@ -68,7 +71,7 @@
 	import { openBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import { initGlobalStt } from '$lib/services/globalStt';
 	import { pendingDeepLink, deepLinkSessionId as deepLinkSessionIdFrom } from '$lib/stores/pending-deep-link';
-	import { pendingFocus, deepLinkFocus } from '$lib/stores/deep-link-focus';
+	import { pendingFocus, deepLinkFocus, validPostId } from '$lib/stores/deep-link-focus';
 
 	interface Props {
 		/** Renders the app shell (sidebar/top bar chrome) around MainPanel. */
@@ -83,6 +86,8 @@
 	let showImportModal = $state(false);
 	let showTagManager = $state(false);
 	let showSpotlight = $state(false);
+	/** Closes what search was opened from (a narrow window's sidebar) once a result is picked. */
+	let onSpotlightPicked: (() => void) | undefined;
 
 	// Tag state
 	let allTags: Tag[] = $state([]);
@@ -146,7 +151,7 @@
 		}
 	}
 
-	/** A chat picked from the sidebar or the phone drawer: one Back step (#953), and during boot it outranks the address the app loaded on. */
+	/** A chat picked from the sidebar or the phone's home: one Back step (#953), and during boot it outranks the address the app loaded on. */
 	function handlePickSession(sessionId: string) {
 		navigationClaimed = true;
 		openSessionFromList(sessionId);
@@ -155,16 +160,18 @@
 	/**
 	 * Open a session in response to the in-app notification bell's
 	 * `open-session` event. Skip the switch when the session is already on screen so
-	 * the click doesn't trigger a needless reload/flash.
+	 * the click doesn't trigger a needless reload/flash. `postId`: the Android app
+	 * names the agent post of a notification tapped during a call, as `&focus=` does.
 	 */
-	function handleNotificationOpenSession(sessionId: string | null | undefined) {
+	function handleNotificationOpenSession(sessionId: string | null | undefined, postId?: unknown) {
 		if (!sessionId) return;
-		const alreadyOpen =
+		const alreadyOpen = !phoneHome.open &&
 			$activeView?.type === 'session' &&
 			$activeView.sessionId === sessionId &&
 			$activeSession?.sessionId === sessionId;
-		if (alreadyOpen) return;
-		handleOpenSession(sessionId);
+		if (!alreadyOpen) visitSession(sessionId);
+		// Once the open has bound the chat (a frame later when the sidebar closes first).
+		if (validPostId(postId)) requestAnimationFrame(() => pendingFocus.set({ sessionId, postId }));
 	}
 
 	/**
@@ -403,7 +410,8 @@
 
 		// The in-app notification bell opens the relevant session without a reload.
 		openSessionEventHandler = (event: Event) => {
-			handleNotificationOpenSession((event as CustomEvent).detail?.sessionId);
+			const detail = (event as CustomEvent).detail;
+			handleNotificationOpenSession(detail?.sessionId, detail?.focus);
 		};
 		window.addEventListener('open-session', openSessionEventHandler);
 
@@ -453,7 +461,10 @@
 				// Ctrl/Cmd+N types nothing, so it also works from the message
 				// editor, where the cursor usually is. Other fields keep it off.
 				allowInInput: isMessageEditorKey,
-				action: () => handleNewSession()
+				action: () => {
+					if (phoneHome.open) pushNewChatHistory();
+					handleNewSession();
+				}
 			}),
 			registerShortcut({
 				id: 'pick-project',
@@ -553,7 +564,8 @@
 	// ============================================
 	function handleSpotlightSelectSession(session: { id: string }) {
 		navigationClaimed = true;
-		handleOpenSession(session.id);
+		// The phone's Back returns to the chat search was opened over.
+		visitSession(session.id);
 		showSpotlight = false;
 	}
 
@@ -563,6 +575,8 @@
 	}
 
 	function handleSpotlightNewChat() {
+		// The phone's Back returns to the chat search was opened over.
+		if (platform.isMobile && $activeView?.type === 'session') pushNewChatHistory();
 		handleNewSession();
 		showSpotlight = false;
 	}
@@ -585,7 +599,7 @@
 	async function handleImportSuccess(data: { sessionId: string; title: string; messageCount: number }) {
 		const { sessionId } = data;
 		await appData.loadSessions();
-		handleOpenSession(sessionId);
+		visitSession(sessionId);
 		showImportModal = false;
 	}
 
@@ -617,7 +631,7 @@
 	});
 	// The owner's agent (#2261): the pinned row, the start entry and the
 	// agent chat's greeting read it. Watched here, not in the sidebar, because
-	// the phone's drawer mounts the sidebar only while it is open. Signing out
+	// a narrow window mounts the sidebar only while it is open. Signing out
 	// or losing owner rights forgets it, and its actions with it (same cleanup
 	// rule as above): no email body or recipient outlives the session.
 	$effect(() => {
@@ -649,14 +663,60 @@
 			open: openInput(session.id)
 		} : null);
 	});
-	const needsYouCount = $derived(
-		$sessions.reduce((total, s) => total + (s.hidden || s.id === agentChatId ? 0 : countNeedsYou(
-			s,
-			$backgroundPermissions.get(s.id),
-			$vaultPending.get(s.id),
-			openInput(s.id)
-		)), agentNeeds ? 1 : 0)
-	);
+	const needsYouBySession = $derived.by(() => {
+		const counts = new Map<string, number>();
+		if (agentNeeds && agentChatId) counts.set(agentChatId, 1);
+		for (const s of $sessions) {
+			if (s.hidden || s.id === agentChatId) continue;
+			const count = countNeedsYou(s, $backgroundPermissions.get(s.id), $vaultPending.get(s.id), openInput(s.id));
+			if (count > 0) counts.set(s.id, count);
+		}
+		return counts;
+	});
+	const needsYouCount = $derived([...needsYouBySession.values()].reduce((total, count) => total + count, 0));
+	// The phone's app bar, search and new-chat screen show which chats wait while
+	// the drawer is closed. They follow the sidebar's lane (`sidebarGroup`): no
+	// settled or unlisted chat, and a failed one counts.
+	const phone = $derived(platform.isMobile);
+	const liveKeys = $derived(phone && $projectCatalogReady ? liveProjectKeys($projects, $clusterProjects) : null);
+	/** As in the sidebar: only a send of this tab's bridges the wait for the server's run start. */
+	const sendingId = $derived($activeSession?.optimisticStreaming ? openId : null);
+	// A snooze that has run out counts as Active at once, as in the drawer; the
+	// server's wake lands a moment later.
+	let now = $state(Date.now());
+	$effect(() => {
+		if (!phone) return;
+		const soonest = Math.min(...$sessions.map((s) => snoozeUntilMs(s) ?? Infinity).filter((at) => at > now));
+		if (!Number.isFinite(soonest)) return;
+		const timer = setTimeout(() => (now = Date.now()), Math.min(Math.max(soonest - Date.now() + 50, 0), 2 ** 31 - 1));
+		return () => clearTimeout(timer);
+	});
+	/** "waiting ids|failed ids": one string, so a change that moves no chat stops here. */
+	const phoneLane = $derived.by(() => {
+		if (!phone) return '|';
+		const waiting = agentNeeds && agentChatId ? [agentChatId] : [];
+		const failed: string[] = [];
+		for (const s of $sessions) {
+			const active = !!s.is_active || isSnoozeDue(s, now);
+			if (!active || s.id === agentChatId || !isVisibleSidebarSession(s, liveKeys, $clusterCatalogIncomplete)) continue;
+			const status = rowStatus(s, {
+				streaming: $streamingSessions.has(s.id) || s.id === sendingId,
+				optimisticStreaming: s.id === sendingId,
+				attention: $backgroundPermissions.get(s.id),
+				vaultPending: $vaultPending.get(s.id),
+				isActive: active,
+				open: openInput(s.id)
+			});
+			if (sidebarGroup(status, active) === 'needs') (status === 'failed' ? failed : waiting).push(s.id);
+		}
+		return `${waiting.join(' ')}|${failed.join(' ')}`;
+	});
+	$effect(() => {
+		const [waiting, failed] = phoneLane.split('|').map((ids) => (ids ? ids.split(' ') : []));
+		needsYou.failed = failed;
+		needsYou.ids = [...waiting, ...failed];
+	});
+	$effect(() => () => { needsYou.ids = []; needsYou.failed = []; });
 </script>
 
 <svelte:head>
@@ -668,7 +728,7 @@
 		<p class="text-muted-foreground">Checking connection...</p>
 	</div>
 {:else}
-	<ActiveVoiceCallBar onReturn={handleOpenSession} />
+	<ActiveVoiceCallBar onReturn={visitSession} />
 	<!-- App shell (desktop AppLayout or the mobile app's layout) around MainPanel -->
 	{@render shell({
 		isAdmin: $isAdmin,
@@ -676,7 +736,7 @@
 		onSettledOpenSession: handleNewSession,
 		onOpenSession: handlePickSession,
 		onOpenFeature: handleOpenFeature,
-		onOpenSpotlight: () => { showSpotlight = true; }
+		onOpenSpotlight: (onPicked) => { onSpotlightPicked = onPicked; showSpotlight = true; }
 	})}
 
 	<!-- ========================================== -->
@@ -689,6 +749,7 @@
 		sessions={$sessions}
 		currentProjectId={$activeSession?.project}
 		onClose={() => showSpotlight = false}
+		onPicked={() => onSpotlightPicked?.()}
 		onSelectSession={handleSpotlightSelectSession}
 		onSelectAgent={handleSpotlightSelectAgent}
 		onOpenFeature={handleOpenFeature}

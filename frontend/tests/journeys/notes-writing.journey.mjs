@@ -1,6 +1,6 @@
 // Real note creation, autosave, Preview and moved controls in both app shells.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, uniq } from './lib/app.mjs';
+import { expect, gotoApp, openRailPlace, showSidebar, uniq } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 const mobileShell = process.argv.includes('--mobile-shell');
 
@@ -10,14 +10,8 @@ async function openNotes(page, status, native = false) {
   await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
   expect(new URL(page.url()).pathname === '/mobile/', 'native evidence uses the real phone bundle');
  }
- const nav = page.getByRole('navigation', { name: 'Workspace', exact: true });
- if (!await nav.isVisible()) await page.getByRole('button', { name: /^(Open menu|Show sidebar|Chats)( \(|$)/ }).first().click();
- const notes = nav.getByRole('button', { name: 'Notes', exact: true });
- if (await notes.count()) await notes.click();
- else {
-  await nav.getByRole('button', { name: 'More', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Notes', exact: true }).click();
- }
+ await showSidebar(page);
+ await openRailPlace(page, 'Notes');
  await page.getByPlaceholder('Search notes', { exact: true }).waitFor();
 }
 async function documentGap(page) {

@@ -2,14 +2,12 @@ package com.hobbycoders.aishuffle.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.DialogInterface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 /**
  * Long-press a link in chat to copy its address. Unlike Chrome, Android's WebView has
@@ -24,7 +22,7 @@ internal class ChatLinkMenu(
     private val validDocument: () -> Boolean,
 ) {
     private var closed = false
-    private var dialog: DialogInterface? = null
+    private var dialog: android.app.Dialog? = null
     /** Receives the link address WebView looks up for an image inside a link. */
     private val linkReply = Handler(Looper.getMainLooper()) { message ->
         if (!closed) copyableLink(message.data.getString("url"))?.let(::show)
@@ -55,11 +53,9 @@ internal class ChatLinkMenu(
     private fun show(url: String) {
         if (closed || !validDocument()) return
         dialog?.dismiss()
-        dialog = MaterialAlertDialogBuilder(activity)
-            .setTitle(url)
-            .setItems(arrayOf(COPY_LABEL)) { _, _ -> copy(url) }
-            .setOnDismissListener { if (dialog === it) dialog = null }
-            .show()
+        dialog = Sheet(activity).title(url).apply { row(COPY_LABEL) { copy(url) } }.show().apply {
+            setOnDismissListener { if (dialog === it) dialog = null }
+        }
     }
 
     private fun copy(url: String) {

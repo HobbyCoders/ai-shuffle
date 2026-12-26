@@ -1,6 +1,6 @@
 /**
- * The phone's chat controls (docs/specs/phone-chat-controls.md): the quick bar
- * under the composer and the sheet each of its cells opens. The behaviours the
+ * The phone's chat controls (docs/specs/phone-chat-controls.md): the sheets the
+ * composer's control row opens. The behaviours the
  * one-panel layout guaranteed (effort and its model default, fast mode only
  * where supported, Away before the first message, the shared searchable model
  * picker with its context limit, one Back entry per sheet) are pinned here
@@ -80,95 +80,49 @@ function props(overrides: Record<string, unknown> = {}) {
 	};
 }
 
-const bar = () => screen.getByRole('toolbar', { name: /Quick controls/ });
-const cell = (name: RegExp) => within(bar()).getByRole('button', { name });
 const panel = () => document.querySelector<HTMLElement>('.mcp')!;
 const shownPage = () => document.querySelector<HTMLElement>('.mcp-page.active')?.dataset.page;
 
-/** A finger drag from `from` by (dx, dy), through the window listeners the sheet uses. */
-async function drag(target: Element, dx: number, dy: number, from = { x: 100, y: 700 }) {
-	await fireEvent.pointerDown(target, { pointerId: 7, button: 0, clientX: from.x, clientY: from.y });
-	for (let i = 1; i <= 4; i++) {
-		await fireEvent.pointerMove(window, { pointerId: 7, clientX: from.x + (dx * i) / 4, clientY: from.y + (dy * i) / 4 });
-	}
-	await fireEvent.pointerUp(window, { pointerId: 7, clientX: from.x + dx, clientY: from.y + dy });
-}
-
-/**
- * Tap a quick bar cell and let the dock answer: the sheet asks to open
- * (`onOpenChange(true)`) and the owner hands `open` back.
- */
-async function openFromBar(name: RegExp, overrides: Record<string, unknown> = {}) {
-	const given = props(overrides);
+/** One sheet, opened the way the dock opens it. */
+async function openSheet(sheet: 'model' | 'permissions', overrides: Record<string, unknown> = {}) {
+	const given = props({ open: true, sheet, ...overrides });
 	const view = render(MobileComposerControlsSheet, { props: given });
-	await fireEvent.click(cell(name));
-	expect(given.onOpenChange).toHaveBeenLastCalledWith(true);
-	await view.rerender({ ...given, open: true });
-	(given.onOpenChange as ReturnType<typeof vi.fn>).mockClear();
+	await tick();
 	return { view, given };
 }
 
-describe('quick bar', () => {
-	it('shows the same three cells in every chat: model, permission, usage', () => {
-		render(MobileComposerControlsSheet, { props: props() });
-		expect([...bar().querySelectorAll<HTMLElement>('[data-cell]')].map((c) => c.dataset.cell)).toEqual(['model', 'access', 'usage']);
-		// The model chip says the level that runs; nothing else lives on the bar.
-		expect(cell(/^Model/).getAttribute('aria-label')).toBe('Model: Opus, reasoning effort High');
-		expect(cell(/^Permission mode/).getAttribute('aria-label')).toBe('Permission mode: Ask first');
-	});
-
-	it('opens Permissions as a list, with Bypass reachable by a deliberate tap', async () => {
-		const { given } = await openFromBar(/^Permission mode/, { newChat: true });
-		expect(screen.getByRole('dialog', { name: 'Permissions' })).toBe(panel());
-		expect(panel().dataset.sheet).toBe('permissions');
-		const access = within(panel()).getByRole('radiogroup', { name: 'Tool access' });
-		expect(within(access).getAllByRole('radio').map((r) => r.getAttribute('aria-label'))).toEqual(['Ask first', 'Auto', 'Accept edits', 'Bypass']);
-		// Each mode says what it does before the tap.
-		expect(within(access).getByRole('radio', { name: 'Bypass' }).textContent).toContain('Runs every tool unasked');
-		await fireEvent.click(within(access).getByRole('radio', { name: 'Bypass' }));
-		expect(given.onPermissionSelect).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
-		// A pick closes the sheet: the chip shows the result.
-		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
-	});
-
-	it('steps tool access with a swipe but never onto Bypass', async () => {
-		const onPermissionSelect = vi.fn();
-		const onOpenChange = vi.fn();
-		const view = render(MobileComposerControlsSheet, { props: props({ newChat: true, onPermissionSelect, onOpenChange, permissionValue: 'auto' }) });
-		await drag(cell(/^Permission mode/), 60, 0);
-		expect(onPermissionSelect).toHaveBeenCalledExactlyOnceWith('acceptEdits');
-		onPermissionSelect.mockClear();
-		await view.rerender(props({ newChat: true, onPermissionSelect, onOpenChange, permissionValue: 'acceptEdits' }));
-		await drag(cell(/^Permission mode/), 120, 0);
-		expect(onPermissionSelect).not.toHaveBeenCalled();
-		// The swipe did not open the sheet either.
-		expect(onOpenChange).not.toHaveBeenCalled();
-	});
-
-	it('does not step tool access once the chat has started', async () => {
-		const onPermissionSelect = vi.fn();
-		render(MobileComposerControlsSheet, { props: props({ newChat: false, onPermissionSelect, permissionValue: 'auto' }) });
-		await drag(cell(/^Permission mode/), 60, 0);
-		expect(onPermissionSelect).not.toHaveBeenCalled();
-	});
-});
+/** Setup as the composer's one button opens it. */
+async function openSetup(overrides: Record<string, unknown> = {}) {
+	const given = props({ open: true, sheet: 'setup', ...overrides });
+	const view = render(MobileComposerControlsSheet, { props: given });
+	await tick();
+	return { view, given };
+}
+const openMore = () => fireEvent.click(within(panel()).getByRole('button', { name: 'More' }));
 
 describe('the sheets', () => {
-	it('opens the sheet its cell names, and another cell swaps the body in place', async () => {
-		const { view, given } = await openFromBar(/^Model/);
-		expect(screen.getByRole('dialog', { name: 'Model' })).toBe(panel());
-		expect(cell(/^Model/).getAttribute('aria-expanded')).toBe('true');
-		expect(cell(/^Permission mode/).getAttribute('aria-expanded')).toBe('false');
-		// The context line asks for Setup while Model is still up.
-		await view.rerender({ ...given, open: true, sheet: 'setup' });
-		await view.rerender({ ...given, open: false, sheet: null });
-		await view.rerender({ ...given, open: true, sheet: 'setup' });
-		expect(screen.getByRole('dialog', { name: 'Setup' })).toBe(panel());
-		expect(cell(/^Model/).getAttribute('aria-expanded')).toBe('false');
+	it('asks once more before Bypass, which one stray tap never turns on', async () => {
+		const { given } = await openSetup({ newChat: true });
+		const access = within(panel()).getByRole('radiogroup', { name: 'Permission' });
+		expect(within(access).getAllByRole('radio').map((r) => r.getAttribute('aria-label'))).toEqual(['Ask first', 'Auto', 'Accept edits', 'Bypass']);
+		const bypass = within(access).getByRole('radio', { name: 'Bypass' });
+		expect(document.getElementById(bypass.getAttribute('aria-describedby')!)?.textContent).toBe('Runs every tool unasked');
+		await fireEvent.click(bypass);
+		expect(given.onPermissionSelect).not.toHaveBeenCalled();
+		// Escape takes the question back and leaves the sheet open.
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(within(panel()).queryByRole('button', { name: 'Turn on Bypass' })).toBeNull();
+		expect(given.onOpenChange).not.toHaveBeenCalled();
+		// A double tap on the word only asks.
+		await fireEvent.click(bypass);
+		await fireEvent.click(bypass);
+		expect(given.onPermissionSelect).not.toHaveBeenCalled();
+		await fireEvent.click(within(panel()).getByRole('button', { name: 'Turn on Bypass' }));
+		expect(given.onPermissionSelect).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
 	});
 
 	it('reopened during its closing slide, it starts from the list, not the page it closed on', async () => {
-		// Setup on the context line reopens the sheet from outside it: the task
+		// Setup in the control row reopens the sheet from outside it: the task
 		// list, a page with no way back, must not come back with it.
 		const onOpenChange = vi.fn();
 		const view = render(MobileComposerControlsSheet, { props: props({ onOpenChange, open: true, sheet: 'tasks' }) });
@@ -184,46 +138,80 @@ describe('the sheets', () => {
 		expect(onOpenChange).not.toHaveBeenCalled();
 	});
 
-	it('applies an effort pick from Model and closes', async () => {
-		const { given } = await openFromBar(/^Model/);
+	it('opens on the model, its effort and the permission, with the rest behind More', async () => {
+		const { given } = await openSetup({ fastSupported: true, onToggleFast: vi.fn() });
+		const menu = within(panel()).getByRole('group', { name: 'Setup' });
+		expect([...menu.children].map((el) => el.getAttribute('data-row') ?? el.className.split(' ')[0]))
+			.toEqual(['phone-menu-lead', 'effort', 'mcp-access', 'phone-menu-foot']);
+		await openMore();
+		expect(within(panel()).getByRole('switch', { name: 'Away mode' })).toBeTruthy();
+		expect(within(panel()).getByRole('switch', { name: 'Fast mode' })).toBeTruthy();
+		// Escape closes More first, then the sheet.
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(within(panel()).queryByRole('switch', { name: 'Away mode' })).toBeNull();
+		expect(document.activeElement).toBe(within(panel()).getByRole('button', { name: 'More' }));
+		expect(given.onOpenChange).not.toHaveBeenCalled();
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
+	});
+
+	it('Android Back closes More, and the sheet stands on a new entry', async () => {
+		const onOpenChange = vi.fn();
+		await openSetup({ onOpenChange });
+		await appHistory.settled();
+		page.state = { mobileControls: true };
+		await openMore();
+		const push = vi.spyOn(appHistory, 'push');
+		page.state = {};
+		await tick();
+		expect(within(panel()).getByRole('button', { name: 'More' }).getAttribute('aria-expanded')).toBe('false');
+		expect(push).toHaveBeenCalledOnce();
+		expect(onOpenChange).not.toHaveBeenCalled();
+	});
+
+	it('applies an effort pick and stays open', async () => {
+		const { given } = await openSetup();
 		const effort = within(panel()).getByRole<HTMLInputElement>('slider', { name: 'Reasoning effort' });
-		// Moving only shows the level: the sheet must not close under the thumb.
+		// Moving only shows the level.
 		await fireEvent.input(effort, { target: { value: '0' } });
 		expect(effort.getAttribute('aria-valuetext')).toBe('Low');
 		expect(given.onEffortSelect).not.toHaveBeenCalled();
 		await fireEvent.keyDown(effort, { key: 'Enter' });
 		expect(given.onEffortSelect).toHaveBeenCalledExactlyOnceWith('low');
-		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
+		expect(given.onOpenChange).not.toHaveBeenCalled();
 	});
 
-	it('applies a tool access pick from Permissions and closes', async () => {
-		const { given } = await openFromBar(/^Permission mode/);
-		const access = within(panel()).getByRole('radiogroup', { name: 'Tool access' });
-		await fireEvent.click(within(access).getByRole('radio', { name: 'Accept edits' }));
+
+	it('applies a permission pick and stays open', async () => {
+		const { given } = await openSetup();
+		await fireEvent.click(within(panel()).getByRole('radio', { name: 'Accept edits' }));
 		expect(given.onPermissionSelect).toHaveBeenCalledExactlyOnceWith('acceptEdits');
-		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
+		expect(given.onOpenChange).not.toHaveBeenCalled();
 	});
 
-	it('keeps Away locked until the chat has started', async () => {
-		const { given } = await openFromBar(/^Permission mode/, { awayAvailable: false });
-		const away = within(panel()).getByRole('switch', { name: 'Away mode' });
-		expect(away.getAttribute('aria-disabled')).toBe('true');
-		expect(away.getAttribute('aria-checked')).toBe('false');
-		expect(away.textContent).toContain('Available after the first message');
-		await fireEvent.click(away);
-		expect(given.onToggleAway).not.toHaveBeenCalled();
+
+	it('lists Away only once the chat has started', async () => {
+		const { view, given } = await openSetup({ awayAvailable: false, fastSupported: true, onToggleFast: vi.fn() });
+		await openMore();
+		expect(within(panel()).queryByRole('switch', { name: /^Away mode/ })).toBeNull();
+		await view.rerender({ ...given, awayAvailable: true });
+		expect(within(panel()).getByRole('switch', { name: 'Away mode' }).getAttribute('aria-checked')).toBe('false');
 	});
 
-	it('turns Away on from Permissions and stays open: a switch is not a pick', async () => {
-		const { given } = await openFromBar(/^Permission mode/);
+
+	it('turns Away on and stays open: a switch is not a pick', async () => {
+		const { given } = await openSetup();
+		await openMore();
 		await fireEvent.click(within(panel()).getByRole('switch', { name: 'Away mode' }));
 		expect(given.onToggleAway).toHaveBeenCalledOnce();
 		expect(given.onOpenChange).not.toHaveBeenCalled();
 	});
 
+
 	it('offers fast mode only where the model supports it', async () => {
 		const onToggleFast = vi.fn();
-		const { view, given } = await openFromBar(/^Model/, { fastSupported: true, onToggleFast });
+		const { view, given } = await openSetup({ fastSupported: true, onToggleFast });
+		await openMore();
 		await fireEvent.click(within(panel()).getByRole('switch', { name: 'Fast mode' }));
 		expect(onToggleFast).toHaveBeenCalledOnce();
 		// The switch stays on screen: the sheet does not close.
@@ -240,17 +228,13 @@ describe('the sheets', () => {
 		});
 		await hydrateModelRegistry();
 		const catalog = buildModelPickerCatalog();
-		const { given } = await openFromBar(/^Model/, {
+		const { given } = await openSheet('model', {
 			modelOptions: catalog.options, modelGroups: catalog.groups,
 			modelValue: 'prov:codex:gpt-6.1-sol', modelLabel: 'Sol 6.1'
 		});
 		expect(screen.getByRole('dialog', { name: 'Model' })).toBe(panel());
-		// The sheet covers the chip: its first card names the model, with the provider's own mark.
-		const inUse = panel().querySelector<HTMLElement>('[data-model-in-use]')!;
-		expect(inUse.textContent?.trim()).toBe('Sol 6.1');
-		expect(inUse.querySelector('svg.provider-glyph')).toBeTruthy();
 		// One sheet, no page behind it: the search and the context limit are both here.
-		expect(panel().classList.contains('sub')).toBe(false);
+		expect(within(panel()).queryByRole('button', { name: 'Back to Setup' })).toBeNull();
 		expect(within(panel()).getByRole('textbox', { name: /Search models/i })).toBeTruthy();
 		expect(within(panel()).getByRole('button', { name: 'Go to Context limit for Sol 6.1' })).toBeTruthy();
 		await fireEvent.click(within(panel()).getByRole('radio', { name: '1M · Extended' }));
@@ -261,15 +245,24 @@ describe('the sheets', () => {
 		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
 	});
 
+	it('goes to the model list from Setup, and a pick comes back to it', async () => {
+		const { given } = await openSetup();
+		await fireEvent.click(within(panel()).getByRole('button', { name: 'Model: Opus' }));
+		expect(panel().getAttribute('aria-label')).toBe('Model');
+		await fireEvent.click(await within(panel()).findByRole('option', { name: /Sonnet/ }));
+		expect(given.onModelSelect).toHaveBeenCalledExactlyOnceWith('sonnet');
+		expect(panel().getAttribute('aria-label')).toBe('Setup');
+		expect(given.onOpenChange).not.toHaveBeenCalled();
+	});
+
 	it('says why a locked model cannot be changed, with nothing to pick', async () => {
-		await openFromBar(/^Model/, { modelLocked: true });
+		await openSheet('model', { modelLocked: true });
 		expect(within(panel()).getByTestId('model-locked-note').textContent).toBe('The model is locked for this chat.');
 		expect(within(panel()).queryByRole('textbox', { name: /Search models/i })).toBeNull();
 		expect(within(panel()).queryByRole('slider', { name: 'Reasoning effort' })).toBeNull();
-		expect(cell(/^Model/).getAttribute('aria-label')).toBe('Model: Opus, locked');
 	});
 
-	it('tells the context line about the task list with no live watch while a worker is chosen for new ones (#565)', async () => {
+	it('tells the control row about the task list with no live watch while a worker is chosen for new ones (#565)', async () => {
 		const get = api.get.bind(api);
 		vi.spyOn(api, 'get').mockImplementation(((path: string, options?: unknown) =>
 			path === '/watches'
@@ -283,7 +276,7 @@ describe('the sheets', () => {
 		expect(panel().getAttribute('aria-label')).toBe('Watches');
 	});
 
-	// The Tasks button lives on the context line, outside the sheet, so the
+	// The Tasks button lives in the composer's control row, outside the sheet, so the
 	// watches have to load while every sheet is still closed.
 	it('loads the watches on a cold store with every sheet closed, so the Tasks button can appear', async () => {
 		const get = api.get.bind(api);
@@ -328,14 +321,11 @@ describe('the sheets', () => {
 		await waitFor(() => expect(onTasksChange).toHaveBeenLastCalledWith({ shown: true, running: 0, label: '1 watch: Watching for changes' }));
 	});
 
-	// #1526: the marked default is the level that runs: checked, and named on the chip.
+	// #1526: the marked default is the level that runs: checked and named.
 	it('checks the model-default effort level and names it while nothing is pinned', async () => {
-		await openFromBar(/^Model/, { effortValue: null, effortDefaultValue: 'high' });
+		await openSetup({ effortValue: null, effortDefaultValue: 'high' });
 		const effort = within(panel()).getByRole('slider', { name: 'Reasoning effort' });
 		expect(effort.getAttribute('aria-valuetext')).toBe('High');
-		// The chip shows the level too.
-		const level = bar().querySelector<HTMLElement>('[data-effort-level]')!;
-		expect(level.textContent).toContain('High');
 		expect(within(panel()).queryByRole('button', { name: 'Auto' })).toBeNull();
 	});
 

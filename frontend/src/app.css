@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './lib/motion/motion.css';
 @import './lib/styles/controls.css';
 
 /* Tailwind v4 discovers template sources itself (project root, honouring
@@ -1313,40 +1314,32 @@ html.desktop.desktop-blurred :is(.sb-head, .topbar) {
 
 /* ---- Unified strip -------------------------------------------------------
    The sidebar's black plane continues across the whole window: the main
-   panel's top bar takes the sidebar colours, the vertical divider between
-   sidebar and panel starts below the strip, and the strip's only edge is
-   the hairline over the (lighter) main panel. The strip holds what the two
+   panel's top bar takes the sidebar colours, and the card under the strip
+   (AppLayout) brings its own edge. The strip holds what the two
    headers already held: brand, search and bell on the left; sidebar toggle,
    breadcrumb, the current page's actions and the account badge on the
    right. Nothing else moves up here. */
 html.desktop .topbar {
 	background: var(--sidebar);
 	color: var(--sidebar-foreground);
-	/* The OS paints the caption buttons as an opaque block the full height
-	   of the strip, so a border inside the strip stops short at the buttons
-	   and the column under them reads as walled off. The hairline is drawn
-	   on the row just below the strip instead, where it runs to the window
-	   edge. The transparent border keeps the strip's content box unchanged. */
+	/* The transparent border keeps the strip's content box unchanged. */
 	border-bottom-color: transparent;
 }
-html.desktop .topbar:not(.no-rule) {
+/* A window zoomed below 768px has no card: the strip needs its own hairline,
+   drawn under it because the OS paints the caption buttons over the strip. */
+html.desktop .app-shell:not(.with-rail) .topbar:not(.no-rule) {
 	box-shadow: 0 1px 0 var(--sidebar-border);
+}
+/* On a page without a top bar the window buttons are over the strip above the
+   card, so the page's own actions need not step aside for them. */
+html.desktop .with-rail .main-panel .st-dtop {
+	inset-inline-end: var(--st-gutter);
+}
+html.desktop .with-rail .page-terminal > .bar {
+	padding-right: 14px;
 }
 html.desktop .topbar .tb-icon:hover {
 	background: var(--sidebar-accent);
-}
-html.desktop .sidebar-slot:not(.floating) {
-	border-right-color: transparent;
-}
-html.desktop .sidebar-slot:not(.floating)::after {
-	content: '';
-	position: absolute;
-	top: var(--titlebar-height);
-	bottom: 0;
-	right: -1px;
-	width: 1px;
-	background: var(--sidebar-border);
-	pointer-events: none;
 }
 /* Page actions lent to the strip keep their own button styles; only the
    spacing is normalised so pages with a primary button and pages with a

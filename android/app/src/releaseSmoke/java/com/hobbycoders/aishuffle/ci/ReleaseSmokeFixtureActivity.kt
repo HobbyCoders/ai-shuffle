@@ -19,7 +19,8 @@ class ReleaseSmokeFixtureActivity : Activity() {
             text = "Open minified chat"
             setOnClickListener {
                 startActivity(Intent(this@ReleaseSmokeFixtureActivity, ChatActivity::class.java)
-                    .putExtra(ChatActivity.EXTRA_SERVER_ID, server.id))
+                    // Picked by hand, so chat stays on this worker although nothing answers there.
+                    .putExtra(ChatActivity.EXTRA_SERVER_ID, server.id).putExtra(ChatActivity.EXTRA_PICKED, true))
             }
         })
     }

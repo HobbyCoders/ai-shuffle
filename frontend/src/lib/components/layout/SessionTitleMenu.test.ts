@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { mocks } from './session-menu-test-mocks';
 
 vi.mock('$lib/stores/auth.svelte', () => ({ auth: mocks.auth }));
@@ -9,6 +9,7 @@ vi.mock('$lib/stores/app-data.svelte', () => ({
 		deleteSession: mocks.deleteSession,
 		renameSession: mocks.renameSession,
 		loadSessions: mocks.loadSessions,
+		setSessionActive: mocks.setSessionActive,
 	},
 	sessions: mocks.sessions,
 }));
@@ -39,15 +40,25 @@ import { ownerAgent } from '$lib/stores/agent.svelte';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-function renderMenu(props: { title?: string; sessionId?: string | null; variant?: 'crumb' | 'sheet'; projectLabel?: string } = {}) {
+function renderMenu(props: { title?: string; sessionId?: string | null; variant?: 'crumb' | 'sheet'; projectLabel?: string;
+	worker?: { label: string; onOpen: () => void }; onLeave?: () => void; onReturn?: (id: string) => void } = {}) {
 	return render(SessionTitleMenu, {
 		props: {
+			...props,
 			title: props.title ?? 'Design review',
 			sessionId: props.sessionId === undefined ? 'session-a' : props.sessionId,
 			variant: props.variant,
 			projectLabel: props.projectLabel,
 		},
 	});
+}
+
+/** The phone's title button, and the sheet it opens. */
+const titleButton = () => screen.getByRole('button', { name: /^Chat actions: / });
+const sheet = () => screen.queryByRole('dialog');
+async function openSheet() {
+	await fireEvent.click(titleButton());
+	return screen.getByRole('dialog', { name: 'Chat actions' });
 }
 
 async function openMenu(name = 'Design review') {
@@ -62,6 +73,7 @@ beforeEach(() => {
 	mocks.deleteSession.mockResolvedValue(undefined);
 	mocks.renameSession.mockResolvedValue(undefined);
 	mocks.loadSessions.mockResolvedValue(undefined);
+	mocks.setSessionActive.mockResolvedValue(undefined);
 	mocks.forkSession.mockResolvedValue({ session_id: 'forked-session' });
 	mocks.sessions.set([]);
 	mocks.workerInstalls.set(null);
@@ -104,12 +116,15 @@ describe("SessionTitleMenu on the always-on agent's conversation (#2261)", () =>
 		expect(labels(screen.getAllByRole('menuitem'))).toEqual(kept);
 	});
 
-	it('phone sheet: no Rename and no Delete; fork, copy and exports stay, and Retire agent is offered', async () => {
+	it('phone sheet: no Settle, Snooze, Rename or Delete; fork stays, and Retire agent is offered', async () => {
 		await asAgentChat();
 		renderMenu({ title: 'Agent', variant: 'sheet' });
-		await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
-		const group = screen.getByRole('group', { name: 'Chat actions' });
-		expect(labels([...group.querySelectorAll('button')])).toEqual(kept);
+		const opened = await openSheet();
+		await fireEvent.click(screen.getByRole('button', { name: 'More' }));
+		const words = [...opened.querySelectorAll('.phone-menu button')].map((el) => el.textContent?.trim());
+		expect(words[0]).toBe('Fork');
+		expect(words).toEqual(expect.arrayContaining(['Fork to another worker', 'Copy chat ID', 'Retire agent']));
+		for (const gone of ['Settle', 'Snooze', 'Rename', 'Delete']) expect(words).not.toContain(gone);
 	});
 
 	it('Retire agent asks first, in plain words, then retires and frees the chat', async () => {
@@ -136,8 +151,9 @@ describe("SessionTitleMenu on the always-on agent's conversation (#2261)", () =>
 	it('cancelling the confirmation retires nothing; the sheet offers the same row', async () => {
 		await asAgentChat();
 		renderMenu({ title: 'Agent', variant: 'sheet' });
-		await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Retire agent…' }));
+		await openSheet();
+		await fireEvent.click(screen.getByRole('button', { name: 'More' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Retire agent' }));
 		await screen.findByRole('dialog', { name: 'Retire agent' });
 		await fireEvent.click(screen.getByText('Cancel', { selector: 'button' }));
 		expect(agentApi.retire).not.toHaveBeenCalled();
@@ -386,45 +402,135 @@ describe('SessionTitleMenu', () => {
 
 	describe('sheet variant (phone one-bar)', () => {
 		const longTitle = 'Investigate why the Android worker bar flickers when the drawer opens on DeX';
+		const row = (over: Record<string, unknown> = {}) => ({ id: 'session-a', is_active: true, status: 'active', snoozed_until: null, ...over });
 
 		it('opens a sheet with the project, the whole title and the actions', async () => {
-			renderMenu({ variant: 'sheet', title: longTitle, projectLabel: 'AI Shuffle' });
-			await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
-			const sheet = screen.getByRole('dialog', { name: 'Chat actions' });
-			expect(sheet.parentElement?.parentElement).toBe(document.body);
-			expect(sheet.textContent).toContain('AI Shuffle');
-			expect(sheet.textContent).toContain(longTitle);
-			for (const name of ['Rename chat', 'Fork chat', 'Delete']) {
-				expect(screen.getByRole('button', { name }).querySelector('svg')).toBeTruthy();
-			}
-			// No transcript loaded for this chat: nothing to export yet.
-			expect(screen.queryByRole('button', { name: 'Export for sharing (.md)' })).toBeNull();
-			expect(screen.getByRole('button', { name: 'Chat actions' }).getAttribute('aria-expanded')).toBe('true');
-			await fireEvent.click(screen.getByRole('button', { name: 'Close chat actions' }));
-			expect(screen.queryByRole('dialog')).toBeNull();
+			const onOpen = vi.fn();
+			renderMenu({ variant: 'sheet', title: longTitle, projectLabel: 'AI Shuffle', worker: { label: 'Connected to Workstation', onOpen } });
+			const opened = await openSheet();
+			expect(opened.textContent).toContain('AI Shuffle');
+			expect(opened.textContent).toContain(longTitle);
+			// One thing large, at most three more, and the rest behind More.
+			expect([...opened.querySelectorAll('.phone-menu button')].map((el) => el.textContent?.trim())).toEqual(['Rename', 'Fork', 'More']);
+			await fireEvent.click(screen.getByRole('button', { name: 'More' }));
+			expect(screen.getByRole('button', { name: 'Delete' })).toBeTruthy();
+			// Not in the reader's list (yet): nothing to settle or snooze.
+			expect(screen.queryByRole('button', { name: 'Settle chat' })).toBeNull();
+			expect(titleButton().getAttribute('aria-expanded')).toBe('true');
+			await fireEvent.click(screen.getByRole('button', { name: 'Connected to Workstation' }));
+			await waitFor(() => expect(onOpen).toHaveBeenCalledOnce());
+			await waitFor(() => expect(sheet()).toBeNull());
 		});
 
-		it('closes on Escape and from the scrim', async () => {
+		it('closes on Escape, on Close and from the scrim', async () => {
 			renderMenu({ variant: 'sheet' });
-			await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
-			await fireEvent.keyDown(window, { key: 'Escape' });
-			expect(screen.queryByRole('dialog')).toBeNull();
-			await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
-			await fireEvent.click(document.querySelector('.stm-scrim')!);
-			expect(screen.queryByRole('dialog')).toBeNull();
+			const ways = [
+				() => fireEvent.keyDown(window, { key: 'Escape' }),
+				() => fireEvent.click(screen.getByRole('button', { name: 'Close' })),
+				() => fireEvent.click(document.querySelector('.phone-sheet-scrim')!)
+			];
+			for (const close of ways) {
+				await openSheet();
+				await close();
+				await waitFor(() => expect(sheet()).toBeNull());
+			}
 		});
 
 		it('forks and deletes from the sheet', async () => {
 			mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review' });
 			renderMenu({ variant: 'sheet' });
-			await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
+			await openSheet();
 			await fireEvent.click(screen.getByRole('button', { name: 'Fork chat' }));
 			expect(mocks.forkSession).toHaveBeenCalledWith('session-a');
-			await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
+			await waitFor(() => expect(sheet()).toBeNull());
+			await openSheet();
+			await fireEvent.click(screen.getByRole('button', { name: 'More' }));
 			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-			expect(screen.getByRole('heading', { name: 'Delete session' })).toBeTruthy();
+			expect(await screen.findByRole('heading', { name: 'Delete chat' })).toBeTruthy();
+			await waitFor(() => expect(screen.getAllByRole('button', { name: 'Delete' })).toHaveLength(1));
 			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 			expect(mocks.deleteSession).toHaveBeenCalledWith('session-a');
+		});
+
+		it('keeps the chat ID and the exports behind More', async () => {
+			const writeText = vi.fn().mockResolvedValue(undefined);
+			Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+			mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review', messages: [{ role: 'user', content: 'hi' }] });
+			renderMenu({ variant: 'sheet' });
+			await openSheet();
+			expect(screen.queryByRole('button', { name: 'Export for sharing (.md)' })).toBeNull();
+			await fireEvent.click(screen.getByRole('button', { name: 'More' }));
+			expect(screen.getByRole('button', { name: 'Export for sharing (.md)' })).toBeTruthy();
+			await fireEvent.click(screen.getByRole('button', { name: 'Copy chat ID' }));
+			expect(writeText).toHaveBeenCalledExactlyOnceWith('session-a');
+			await screen.findByRole('button', { name: 'Chat ID copied' });
+			// Escape closes More first, and gives it the focus back.
+			await fireEvent.keyDown(window, { key: 'Escape' });
+			await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More' })));
+			expect(sheet()).toBeTruthy();
+			Reflect.deleteProperty(navigator, 'clipboard');
+		});
+
+		it('settles, moves on, and Undo brings the chat back', async () => {
+			mocks.sessions.set([row()]);
+			mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review' });
+			const onLeave = vi.fn();
+			const onReturn = vi.fn();
+			renderMenu({ variant: 'sheet', onLeave, onReturn });
+			await openSheet();
+			await fireEvent.click(screen.getByRole('button', { name: 'Settle chat' }));
+			await waitFor(() => expect(onLeave).toHaveBeenCalledOnce());
+			expect(mocks.setSessionActive).toHaveBeenLastCalledWith('session-a', false, null);
+			await waitFor(() => expect(mocks.banner).toHaveBeenCalledOnce());
+			const [said, options] = mocks.banner.mock.calls[0];
+			expect(said).toBe('Chat settled');
+			expect(options.action.label).toBe('Undo');
+			options.action.onClick();
+			await waitFor(() => expect(onReturn).toHaveBeenCalledWith('session-a'));
+			expect(mocks.setSessionActive).toHaveBeenLastCalledWith('session-a', true, null);
+		});
+
+		it('moves on before the settle is saved, and a refusal says why and comes back', async () => {
+			mocks.sessions.set([row()]);
+			mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review' });
+			let refuse!: (reason: unknown) => void;
+			mocks.setSessionActive.mockReturnValue(new Promise<void>((_, reject) => { refuse = reject; }));
+			const onLeave = vi.fn();
+			const onReturn = vi.fn();
+			renderMenu({ variant: 'sheet', onLeave, onReturn });
+			await openSheet();
+			await fireEvent.click(screen.getByRole('button', { name: 'Settle chat' }));
+			await waitFor(() => expect(onLeave).toHaveBeenCalledOnce());
+			expect(onReturn).not.toHaveBeenCalled();
+			refuse({ status: 503, detail: 'Workstation is offline.' });
+			await waitFor(() => expect(onReturn).toHaveBeenCalledExactlyOnceWith('session-a'));
+			expect(mocks.banner).toHaveBeenCalledExactlyOnceWith('Workstation is offline.', expect.objectContaining({ severity: 'error' }));
+		});
+
+		it('snoozes until a picked time from its own page', async () => {
+			mocks.sessions.set([row()]);
+			mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review' });
+			const onLeave = vi.fn();
+			renderMenu({ variant: 'sheet', onLeave });
+			await openSheet();
+			await fireEvent.click(screen.getByRole('button', { name: 'Snooze chat' }));
+			expect(mocks.setSessionActive).not.toHaveBeenCalled();
+			const choices = screen.getByRole('group', { name: 'Quick choices' });
+			await fireEvent.click(choices.querySelector('button')!);
+			await waitFor(() => expect(onLeave).toHaveBeenCalledOnce());
+			expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false, expect.stringMatching(/Z$/));
+		});
+
+		it('a settled chat moves back to Active and stays open', async () => {
+			mocks.sessions.set([row({ is_active: false })]);
+			mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review' });
+			const onLeave = vi.fn();
+			renderMenu({ variant: 'sheet', onLeave });
+			await openSheet();
+			await fireEvent.click(screen.getByRole('button', { name: 'Move chat to Active' }));
+			await waitFor(() => expect(mocks.banner).toHaveBeenCalledWith('Chat moved to Active', expect.anything()));
+			expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', true, null);
+			expect(onLeave).not.toHaveBeenCalled();
 		});
 	});
 	describe('every bound chat', () => {
@@ -432,7 +538,7 @@ describe('SessionTitleMenu', () => {
 			const actionable = () =>
 				variant === 'crumb'
 					? screen.queryByRole('button', { name: 'Design review' })
-					: screen.queryByRole('button', { name: 'Chat actions' });
+					: screen.queryByRole('button', { name: 'Chat actions: Design review' });
 
 			it(`${variant}: offers its actions at once, whoever is signed in`, async () => {
 				mocks.auth.set({ status: null });

@@ -27,7 +27,8 @@
 	import { portal } from '$lib/components/ui/portal';
 	import { broadcastMessage, MAX_BROADCAST_CHATS, type BroadcastResult } from '$lib/api/broadcast';
 	import type { ApiError } from '$lib/api/client';
-	import { broadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
+	import { broadcastDialog, keepBroadcastDraft } from '$lib/stores/broadcast-dialog.svelte';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	interface Props {
 		open: boolean;
@@ -105,6 +106,11 @@
 			draft.sending = false;
 		}
 	}
+
+	closeOnPhoneBack('drawerBroadcast', () => open, () => {
+		keepBroadcastDraft();
+		close();
+	});
 
 	function onKeydown(e: KeyboardEvent) {
 		if (!open) return;

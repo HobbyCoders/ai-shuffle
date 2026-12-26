@@ -1,4 +1,4 @@
-import { api } from './client';
+import { api, type Session } from './client';
 import { searchSessionsPaginated, type SessionSearchResult } from './sessions';
 import type { ViewType } from '$lib/stores/layout.svelte';
 import type { SearchItem as SettingsSearchItem, SettingsTarget } from '$lib/settings/types';
@@ -10,7 +10,7 @@ export interface SearchItem {
  description?: string;
  view?: ViewType;
  itemId?: string;
- session?: SessionSearchResult;
+ session?: Session;
  /** The Settings place a Settings hit opens (its `action` opens it). */
  setting?: SettingsTarget;
  action?: () => void;

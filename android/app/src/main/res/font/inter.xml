@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Inter, the phone UI's typeface: the same Latin variable file the page loads from
+     @fontsource-variable/inter, unpacked from woff2. Other scripts fall back to the system
+     font. Its licence ships beside it (assets/licenses/Inter-OFL.txt). -->
+<font-family xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <font app:font="@font/inter_variable" app:fontStyle="normal" app:fontWeight="400"
+        app:fontVariationSettings="'wght' 400" />
+    <font app:font="@font/inter_variable" app:fontStyle="normal" app:fontWeight="600"
+        app:fontVariationSettings="'wght' 600" />
+</font-family>

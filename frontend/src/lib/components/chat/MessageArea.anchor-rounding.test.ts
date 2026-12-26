@@ -45,7 +45,7 @@ const compensate = new Function('container', 'delta', 'anchor', 'previous', 'pre
 `) as (container: HTMLElement, delta: number, anchor: HTMLElement | null, previous: Remainder, preserveAnchor: boolean) => Remainder;
 const scroll = new Function('containerRef', 'previous', `
 	let anchorRounding = previous;
-	const scheduleReadingAnchorCapture = () => {};
+	const scheduleReadingAnchorCapture = () => {}, notePlaceBeforeTaller = () => {};
 	${statements('if (anchorRounding && containerRef.scrollTop !== anchorRounding.scrollTop)', 'scheduleReadingAnchorCapture();', handleScroll)}
 	return anchorRounding;
 `) as (container: HTMLElement, previous: Remainder) => Remainder;

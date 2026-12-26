@@ -13,5 +13,6 @@ export interface AppShellProps {
 	onOpenSession: (sessionId: string) => void;
 	/** `itemId`: the page's one-shot deep link, e.g. an encoded Settings target. */
 	onOpenFeature: (type: ViewType, itemId?: string | null) => void;
-	onOpenSpotlight: () => void;
+	/** `onPicked` runs when a result is picked, not when search is cancelled. */
+	onOpenSpotlight: (onPicked?: () => void) => void;
 }

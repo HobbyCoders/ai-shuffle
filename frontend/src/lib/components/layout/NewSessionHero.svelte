@@ -7,7 +7,8 @@
 	 *   What should we work on?          (no project)
 	 *
 	 * Agent, worker and project are quiet controls under the composer
-	 * (NewSessionSentence, the `New session` region); ChatInput mounts them.
+	 * (NewSessionSentence, the `New session` region); ChatInput mounts them. On a
+	 * phone the composer asks the question itself (chat/phone/NewChatStart).
 	 */
 	import { activeSession } from '$lib/stores/active-session';
 	import { clusterProjects, profiles, profilesLoaded, projects } from '$lib/stores/app-data.svelte';

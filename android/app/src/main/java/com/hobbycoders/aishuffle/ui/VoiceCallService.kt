@@ -242,9 +242,13 @@ class VoiceCallService : Service() {
         }
 
         @VisibleForTesting internal fun notification(context: Context, current: Call): Notification {
+            // A new chat each time, never the topmost one Android would reuse, which may be another
+            // worker's: it finds the call's own page (ChatActivity.returnToCall). The address tells
+            // this apart from the intent that started the task, or Android would only show the task.
             val open = PendingIntent.getActivity(context, 0,
                 Intent(context, ChatActivity::class.java).putExtra(ChatActivity.EXTRA_SERVER_ID, current.serverId)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    .setData(android.net.Uri.parse("shuffle-call:${current.serverId}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             fun build(title: String) = NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_shuffle)

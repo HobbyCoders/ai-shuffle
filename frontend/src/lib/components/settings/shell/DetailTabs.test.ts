@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
-import DetailTabs from './DetailTabs.svelte';
+import DetailTabs, { tabsPastEnd } from './DetailTabs.svelte';
 
 const TABS = ['Profile', 'Instructions', 'Tools', 'Subagents', 'Models', 'Advanced'].map((label) => ({
 	id: label.toLowerCase(),
@@ -51,5 +51,13 @@ describe('wheel and drag', () => {
 		await fireEvent.click(screen.getByRole('tab', { name: 'Models' }));
 		expect(onselect).not.toHaveBeenCalled();
 		await tick();
+	});
+});
+
+describe('tabsPastEnd', () => {
+	it('counts the tabs past the right edge, one cut by it included', () => {
+		const tabs = [0, 100, 200, 300].map((left) => ({ left, width: 100 }));
+		expect(tabsPastEnd(tabs, { scrollLeft: 0, width: 250 })).toBe(2);
+		expect(tabsPastEnd(tabs, { scrollLeft: 150, width: 250 })).toBe(0);
 	});
 });

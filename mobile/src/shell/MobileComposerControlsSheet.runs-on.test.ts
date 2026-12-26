@@ -93,6 +93,7 @@ function savedChat(row: Record<string, unknown> = {}) {
 async function openMoveMenu() {
 	render(MobileComposerControlsSheet, { props: props() });
 	const panel = document.querySelector<HTMLElement>('.mcp')!;
+	await fireEvent.click(within(panel).getByRole('button', { name: 'More' }));
 	const tile = await within(panel).findByRole('button', { name: /^Runner:/ });
 	// The row reads "Runs on" beside the worker, a label the panel draws.
 	expect(panel.querySelector('.mcp-setup .ctx-chip.runner')).toBe(tile);
@@ -143,6 +144,7 @@ describe('Move to another worker on the phone (#645)', () => {
 	it('offers Move for a chat started by an API-key user', async () => {
 		savedChat({ api_user_id: 'key-user' });
 		render(MobileComposerControlsSheet, { props: props() });
+		await fireEvent.click(within(document.querySelector<HTMLElement>('.mcp')!).getByRole('button', { name: 'More' }));
 		const setup = document.querySelector<HTMLElement>('.mcp .mcp-setup')!;
 		await waitFor(() => expect(setup.querySelector('.ctx-chip-sub')?.textContent).toBe('Move to another worker'));
 		expect(setup.querySelector('.ctx-chip.runner')).not.toBeNull();
@@ -153,6 +155,7 @@ describe('Move to another worker on the phone (#645)', () => {
 	])('names the worker read-only for %s', async (_label, arrange) => {
 		arrange();
 		render(MobileComposerControlsSheet, { props: props() });
+		await fireEvent.click(within(document.querySelector<HTMLElement>('.mcp')!).getByRole('button', { name: 'More' }));
 		const setup = document.querySelector<HTMLElement>('.mcp .mcp-setup')!;
 		await waitFor(() => expect(setup.querySelector('.ctx-chip.readonly .ctx-chip-label')?.textContent).toBe('DesktopWorker'));
 		expect(setup.querySelector('.ctx-chip.runner')).toBeNull();
@@ -201,40 +204,25 @@ describe('Runs on in Setup', () => {
 	});
 });
 
-describe('the usage cell', () => {
-	afterEach(() => {
-		delete (globalThis as { __usageStubOverLimit?: boolean }).__usageStubOverLimit;
-	});
-
-	function renderBar(overrides: Record<string, unknown> = {}) {
+describe('the usage sheet', () => {
+	function renderSheet(overrides: Record<string, unknown> = {}) {
 		session.store.set({ sessionId: 'chat-1', mode: 'chat', messages: [], activeTasks: [] });
 		appSessions.store.set([]);
 		listInstallsMock.mockResolvedValue({ installs: [] });
 		const given = { ...props(), open: false, ...overrides };
 		return { given, view: render(MobileComposerControlsSheet, { props: given }) };
 	}
-	const usageCell = () => document.querySelector<HTMLElement>('.qbar [data-cell="usage"]')!;
 
-	it('opens Context and usage, with the shared details as the sheet', async () => {
+	it('opens Usage, with the shared details as the sheet', async () => {
 		const onUsageOpenChange = vi.fn();
-		const { given, view } = renderBar({ onUsageOpenChange });
-		const ring = within(usageCell()).getByRole('button', { name: /^Context and usage/ });
-		await fireEvent.click(ring);
-		expect(given.onOpenChange).toHaveBeenLastCalledWith(true);
-		await view.rerender({ ...given, open: true });
+		const { given, view } = renderSheet({ onUsageOpenChange });
+		await view.rerender({ ...given, open: true, sheet: 'usage' });
 		const panel = document.querySelector<HTMLElement>('.mcp')!;
-		expect(panel.getAttribute('aria-label')).toBe('Context and usage');
+		expect(panel.getAttribute('aria-label')).toBe('Usage');
 		expect(within(panel).getByTestId('usage-inline')).toBeTruthy();
-		expect(ring.getAttribute('aria-expanded')).toBe('true');
 		// The dock refreshes provider limits while the details are on screen.
 		expect(onUsageOpenChange).toHaveBeenLastCalledWith(true);
 		await view.rerender({ ...given, open: false });
 		expect(onUsageOpenChange).toHaveBeenLastCalledWith(false);
-	});
-
-	it('marks the cell while the chat is over its limit', () => {
-		(globalThis as { __usageStubOverLimit?: boolean }).__usageStubOverLimit = true;
-		renderBar();
-		expect(usageCell().classList.contains('over')).toBe(true);
 	});
 });

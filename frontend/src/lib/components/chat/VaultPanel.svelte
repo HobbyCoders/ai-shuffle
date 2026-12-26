@@ -36,6 +36,7 @@
 	import SavedConnectionEditor, { type SavedConnection, type EditResult } from './SavedConnectionEditor.svelte';
 	import '../deck/cards/card-design-system.css';
 	import './vault.css';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	let { sessionId }: { sessionId: string } = $props();
 	/** Set on a subagent's item shown in its main chat: its session and chat title. */
 	type FromSubagent = { session_id?: string; subagent?: string };
@@ -90,7 +91,7 @@
 	const chip = () => document.querySelector<HTMLElement>('[data-vault-chip]');
 	/**
 	 * Where focus goes back on close: the chip, or on a phone (no chip) the
-	 * Vault button on the composer's context line.
+	 * Vault button on the composer's control row.
 	 */
 	const launcher = () => chip() ?? document.querySelector<HTMLElement>('[data-vault-action]');
 	// An open from outside the panel (the chip, the phone dock's Review) happens
@@ -110,6 +111,7 @@
 		closeDropdown('vault');
 		if (restoreFocus || focusInside) launcher()?.focus({ preventScroll: true });
 	}
+	closeOnPhoneBack('vaultPanel', () => panelOpen, () => closePanel(true));
 	const togglePanel = () => (panelOpen ? closePanel() : openPanel());
 	/** Saved sign-ins are edited in Settings; they sync to the owner's other workers. */
 	function manageSaved() {

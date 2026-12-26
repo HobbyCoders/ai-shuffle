@@ -37,6 +37,7 @@
 	import { registerReloadBlocker } from '$lib/services/app-update';
 	import { sanitizeHtml } from '$lib/utils/sanitize';
 	import { escapeHtml } from '$lib/utils/escape-html';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	interface Props {
 		initialItemId?: string | null;
@@ -86,6 +87,7 @@
 		moreOpen = false;
 		if (returnFocus) moreButton?.focus();
 	}
+	closeOnPhoneBack('noteActions', () => moreOpen, () => closeMore(true));
 	function noteExcerpt(content: string): string {
 		// A document heading is already represented by the note title. Keep it
 		// only when it is the entire document, rather than running it into prose.
@@ -848,11 +850,11 @@
 			{:else}
 				{#if pinnedNotes.length > 0}
 					<ListGroupLabel compact label="Pinned" />
-					{#each pinnedNotes as note (note.id)}{@render noteItem(note)}{/each}
+					<div class="list-group">{#each pinnedNotes as note (note.id)}{@render noteItem(note)}{/each}</div>
 				{/if}
 				{#if recentNotes.length > 0}
 					<ListGroupLabel compact label={pinnedNotes.length ? 'Recent' : 'All notes'} />
-					{#each recentNotes as note (note.id)}{@render noteItem(note)}{/each}
+					<div class="list-group">{#each recentNotes as note (note.id)}{@render noteItem(note)}{/each}</div>
 				{/if}
 			{/if}
 		</ViewPanel>

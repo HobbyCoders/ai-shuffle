@@ -748,6 +748,7 @@
 
 <div
 	class="w-full overflow-hidden message-container"
+	class:has-footer={showFooter}
 	onmouseenter={() => isHovered = true}
 	onmouseleave={() => { isHovered = false; showActionsOnMobile = false; }}
 	ontouchstart={handleTouchStart}

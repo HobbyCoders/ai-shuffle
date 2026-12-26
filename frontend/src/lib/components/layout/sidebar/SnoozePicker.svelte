@@ -9,14 +9,15 @@
 	 * words, next to the field.
 	 */
 	import { AlarmClock } from 'lucide-svelte';
-	import { parseCustomSnooze, snoozePresets, toLocalInputValue, snoozeLabel } from '../session-card-data';
+	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
+	import { parseCustomSnooze, snoozePresets, toLocalInputValue, snoozeLabel, type SnoozePreset } from '../session-card-data';
 
 	interface Props {
 		/** The clock when the picker opened: presets and the field's minimum use it. */
 		now: number;
 		/** How many chats this snoozes (the selection bar can pick several). */
 		count?: number;
-		/** True on the phone shell: larger targets. */
+		/** True on the phone shell: a PhoneMenu, with the custom time behind "Another time". */
 		phone?: boolean;
 		onPick: (at: Date) => void;
 	}
@@ -24,6 +25,8 @@
 	let { now, count = 1, phone = false, onPick }: Props = $props();
 
 	const presets = $derived(snoozePresets(new Date(now)));
+	/** The phone's large choice. */
+	const likely = $derived(presets.find((p) => p.id === 'tomorrow') ?? presets[0]);
 	const heading = $derived(count > 1 ? `Snooze ${count} chats until` : 'Snooze until');
 	// The field starts on the furthest preset's time, so a small change is quick.
 	let custom = $state('');
@@ -56,7 +59,27 @@
 	}
 </script>
 
-<div class="snooze" class:phone>
+{#snippet choice(preset: SnoozePreset, look: string)}
+	<button type="button" class={look} aria-label={`${preset.label}, ${presetTime(preset.at)}`} onclick={() => onPick(preset.at)}>
+		{preset.label}<span class="value">{presetTime(preset.at)}</span>
+	</button>
+{/snippet}
+
+{#if phone}
+	<PhoneMenu label={count > 1 ? heading : 'Quick choices'} moreLabel="Another time">
+		{#snippet lead()}{#if likely}{@render choice(likely, 'phone-menu-lead')}{/if}{/snippet}
+		{#each presets.filter((p) => p !== likely) as preset (preset.id)}{@render choice(preset, 'phone-sheet-row')}{/each}
+		{#snippet more()}
+			<form class="phone-sheet-form" onsubmit={submitCustom} novalidate>
+				<input id={fieldId} type="datetime-local" aria-label="Pick a date and time" bind:value={custom} min={minValue}
+					aria-invalid={error ? 'true' : undefined} aria-describedby={error ? errorId : undefined} oninput={() => (error = null)} />
+				<p id={errorId} class="err" aria-live="polite">{error ?? ''}</p>
+				<button type="submit" class="phone-sheet-action">Snooze</button>
+			</form>
+		{/snippet}
+	</PhoneMenu>
+{:else}
+<div class="snooze">
 	<h4><AlarmClock size={14} strokeWidth={1.75} aria-hidden="true" />{heading}</h4>
 	<div class="presets" role="group" aria-label="Quick choices">
 		{#each presets as preset (preset.id)}
@@ -88,6 +111,7 @@
 		<p id={errorId} class="err" aria-live="polite">{error ?? ''}</p>
 	</form>
 </div>
+{/if}
 
 <style>
 	.snooze { display: flex; flex-direction: column; gap: 6px; }
@@ -116,7 +140,6 @@
 		text-align: left;
 		cursor: pointer;
 	}
-	.phone .preset { height: 44px; font-size: 14.5px; }
 	.preset:hover { background: var(--row-hover); }
 	.preset:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 	/* Each choice stays on one line in the narrowest sidebar: the time keeps
@@ -145,7 +168,7 @@
 	label { font-size: 12px; color: var(--muted-foreground); }
 	/* The native date-time field needs the full width, so Snooze sits under it. */
 	.row { display: flex; flex-direction: column; gap: 6px; }
-	input {
+	.custom input {
 		width: 100%;
 		min-width: 0;
 		box-sizing: border-box;
@@ -159,9 +182,8 @@
 		font-size: 12.5px;
 		color-scheme: light dark;
 	}
-	.phone input { height: 40px; font-size: 16px; }
-	input:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
-	input[aria-invalid='true'] { border-color: var(--destructive); }
+	.custom input:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
+	.custom input[aria-invalid='true'] { border-color: var(--destructive); }
 	.go {
 		align-self: flex-end;
 		height: 30px;
@@ -175,8 +197,9 @@
 		font-weight: 600;
 		cursor: pointer;
 	}
-	.phone .go { height: 40px; font-size: 14px; }
 	.go:hover { background: var(--action-hover); }
 	.go:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+	.err:empty { display: none; }
+	.snooze .err:empty { display: block; }
 	.err { min-height: 16px; margin: 0; font-size: 12px; color: var(--destructive); }
 </style>

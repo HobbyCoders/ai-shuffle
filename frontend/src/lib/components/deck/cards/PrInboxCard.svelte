@@ -28,6 +28,7 @@
 		type InboxFilters,
 		type ServerState
 	} from './pr-inbox';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	let serverState = $state<ServerState>('open');
 	let filters = $state<InboxFilters>({ ...DEFAULT_FILTERS });
@@ -42,6 +43,7 @@
 	const filterCount = $derived(Number(filters.review !== 'any') + Number(filters.checks !== 'any') + Number(filters.project !== 'any') + Number(filters.hideDrafts));
  const filtered = $derived(filterCount > 0);
  let filtersOpen = $state(false);
+ closeOnPhoneBack('prFilters', () => filtersOpen, () => { filtersOpen = false; });
  let stacked = $state(false);
 
 	async function load() {

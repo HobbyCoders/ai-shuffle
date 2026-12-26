@@ -8,6 +8,7 @@
 	 */
 	import type { Snippet } from 'svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	interface Props {
 		open: boolean;
@@ -38,6 +39,8 @@
 		size = 'lg',
 		children
 	}: Props = $props();
+
+	closeOnPhoneBack('dialog', () => open, () => onClose());
 
 	// Handle escape key
 	function handleKeydown(e: KeyboardEvent) {

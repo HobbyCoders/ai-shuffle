@@ -14,6 +14,7 @@
 	import { ChevronLeft, ChevronRight, X, Download, Minus, Plus, Film } from 'lucide-svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
 	import { portal } from '$lib/components/ui/portal';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	const actionsAllowed = getContext<TranscriptActions>(TRANSCRIPT_ACTIONS) ?? readable(true);
 	$effect(() => { if (!$actionsAllowed && $lightbox.open) closeLightbox(); });
 	let viewportEl = $state<HTMLDivElement | null>(null);
@@ -69,6 +70,8 @@
 			openLightbox('image', withoutImageRetry(img.currentSrc || img.src));
 		}
 	}
+
+	closeOnPhoneBack('mediaLightbox', () => $lightbox.open, closeLightbox);
 
 	function handleKeydown(e: KeyboardEvent) {
 		if (!$lightbox.open) return;

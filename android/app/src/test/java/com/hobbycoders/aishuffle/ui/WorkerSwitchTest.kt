@@ -72,13 +72,27 @@ class WorkerSwitchTest {
         assertEquals(WorkerSwitch.Decision.AlreadyConnected, WorkerSwitch.decide(base, request("https://pc.example"), paired))
     }
 
-    @Test fun anAccountWorkerWithoutAKeyIsAuthorizedInWorkersFirst() {
+    @Test fun anAccountWorkerWithoutAKeyIsAuthorizedFirst() {
         val registryOnly = worker("phone-less", "https://desk.example", key = "", accountId = "acct")
         assertEquals(WorkerSwitch.Decision.NeedsAuthorization(registryOnly),
             WorkerSwitch.decide(base, request("https://desk.example"), paired + registryOnly))
         // When the same worker is also held with a key, that entry wins.
         val keyed = worker("desk", "https://desk.example")
         assertEquals(WorkerSwitch.Decision.Open(keyed), WorkerSwitch.decide(base, request("https://desk.example"), listOf(registryOnly, keyed)))
+    }
+
+    @Test fun aConnectMessageSelectsOnlyASavedWorkerByItsId() {
+        val registryOnly = worker("phone-less", "https://desk.example", key = "", accountId = "acct")
+        assertEquals(WorkerSwitch.Decision.Open(laptop), WorkerSwitch.decideId("pc", "laptop", paired))
+        assertEquals(WorkerSwitch.Decision.NeedsAuthorization(registryOnly), WorkerSwitch.decideId("pc", "phone-less", paired + registryOnly))
+        assertEquals(WorkerSwitch.Decision.AlreadyConnected, WorkerSwitch.decideId("pc", "pc", paired))
+        for (id in listOf("LAPTOP", "laptop ", "https://laptop.example", "device-laptop", "aim_laptop"))
+            assertEquals(id, WorkerSwitch.Decision.Reject(WorkerSwitch.UNKNOWN), WorkerSwitch.decideId("pc", id, paired))
+    }
+
+    @Test fun aSavedAddressTheAppMayNotUseIsRefusedAndNotOpened() {
+        val old = worker("old", "http://old.example")
+        assertEquals(WorkerSwitch.Decision.Reject(WorkerSwitch.INSECURE), WorkerSwitch.decideId("pc", "old", paired + old))
     }
 
     @Test fun mostRecentlyUsedEntryWinsForTheSameOrigin() {

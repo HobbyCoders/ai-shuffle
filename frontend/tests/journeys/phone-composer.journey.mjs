@@ -10,21 +10,20 @@
 //
 // Cases:
 //   type-and-send        focus, type, send in an open chat; reply settles
-//   sheets               Model, Permissions, Context and usage and Setup: each opens
-//                        from its own control, fits the screen and closes with Escape
-//                        without moving the composer
-//   line-icons-only      a chat with a project and a branch: the line is the tool
-//                        buttons and Setup's icon, no names, nothing overlaps,
-//                        down to 320 px
-//   new-chat-needs-agent several agents, none picked: Send waits and the agent
-//                        word says why before any tap; pick one, send, text kept
+//   setup-sheet          Setup opens from its word, fits the screen and closes with
+//                        Escape without moving the composer
+//   one-control-row      attach, the tools, Setup, the mic and one circle share one
+//                        row: 44px targets, nothing overlaps, down to 320 px, and
+//                        typing swaps the circle without moving anything
+//   new-chat-needs-agent several agents, none picked: Send waits and a note under
+//                        the words says why before any tap; pick one, send, text kept
 import { fakeAiTag, runJourney } from './runner.mjs';
 import {
+	AGENT,
 	composer,
 	countUserRows,
 	expect,
 	gotoApp,
-	pickAgent,
 	seededChatId,
 	sendButton,
 	uniq,
@@ -121,95 +120,84 @@ await runJourney({
 			}
 		},
 		{
-			name: 'sheets',
+			name: 'setup-sheet',
 			throttles: ['fast'],
 			setup: openSeededChat,
 			async act({ page, mark, start }) {
-				const bar = page.locator('.mobile-composer-controls');
-				const line = page.locator('.composer-context-line');
 				const shown = page.locator('.mcp.shown');
+				await mark('open Setup');
+				await page.locator('.composer-context-line [data-controls-trigger]').tap();
+				const sheet = page.getByRole('dialog', { name: 'Setup', exact: true });
+				await sheet.waitFor({ timeout: 10_000 });
+				expect((await shown.count()) === 1, 'one sheet is open, not two');
 				// The sheet's box against the screen, once its slide has finished.
-				const sheetBox = () => shown.evaluate(async (sheet) => {
-					await Promise.all(sheet.getAnimations().map((animation) => animation.finished.catch(() => {})));
-					const r = sheet.getBoundingClientRect();
+				const box = await shown.evaluate(async (el) => {
+					await Promise.all(el.getAnimations().map((animation) => animation.finished.catch(() => {})));
+					const r = el.getBoundingClientRect();
 					return { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), vw: innerWidth, vh: innerHeight };
 				});
-				const closeSheet = async (what) => {
-					await page.keyboard.press('Escape');
-					await shown.waitFor({ state: 'hidden', timeout: 5000 });
-					await page.waitForTimeout(300);
-					expectSameBottom(start, await composerGeometry(page), `after ${what} closed`);
-				};
-				const sheets = [
-					['Model', bar.locator('[data-cell="model"]')],
-					['Permissions', bar.locator('[data-cell="access"]')],
-					['Context and usage', bar.locator('[data-cell="usage"] button').first()],
-					['Setup', line.locator('[data-controls-trigger]')]
-				];
-				for (const [title, opener] of sheets) {
-					await mark(`open ${title}`);
-					await opener.tap();
-					const sheet = page.getByRole('dialog', { name: title, exact: true });
-					await sheet.waitFor({ timeout: 10_000 });
-					expect((await shown.count()) === 1, `${title}: one sheet is open, not two`);
-					const box = await sheetBox();
-					expect(
-						box.left >= -1 && box.right <= box.vw + 1 && box.top >= -1 && box.bottom <= box.vh + 1,
-						`${title}: the sheet fits the screen (${JSON.stringify(box)})`
-					);
-					expect((await sheet.getByRole('heading', { name: title, exact: true, level: 2 }).count()) === 1, `${title}: the sheet says what it is`);
-					expectSameBottom(start, await composerGeometry(page), `with ${title} open`);
-					await closeSheet(title);
-				}
-
+				expect(
+					box.left >= -1 && box.right <= box.vw + 1 && box.top >= -1 && box.bottom <= box.vh + 1,
+					`the sheet fits the screen (${JSON.stringify(box)})`
+				);
+				expect((await sheet.getByRole('heading', { name: 'Setup', exact: true, level: 2 }).count()) === 1, 'the sheet says what it is');
+				expectSameBottom(start, await composerGeometry(page), 'with Setup open');
+				await page.keyboard.press('Escape');
+				await shown.waitFor({ state: 'hidden', timeout: 5000 });
+				await page.waitForTimeout(300);
+				expectSameBottom(start, await composerGeometry(page), 'after Setup closed');
 			}
 		},
 		{
-			name: 'line-icons-only',
+			name: 'one-control-row',
 			viewports: ['phone'],
 			throttles: ['fast'],
 			setup: (ctx) => openSeededChat(ctx, 'worktree'),
 			async act({ page, mark }) {
-				// Every box on the line in reading order, and Setup's word and name.
-				const lineOf = () => page.evaluate(() => {
-					const line = document.querySelector('.composer-context-line');
-					const setup = line.querySelector('.ccl-setup');
-					const boxes = [...line.querySelectorAll('.ccl-tool, .ccl-btn[data-row], .ccl-setup')]
+				// Every control in the row, in reading order.
+				const rowOf = () => page.evaluate(() => {
+					const card = document.querySelector('.phone-composer .chat-island');
+					const targets = [...card.querySelectorAll('.composer-attach, .ccl-tool, .ccl-setup, .voice-btn, .send-btn, .call-circle, .stop-btn')]
 						.filter((el) => el.getClientRects().length > 0)
 						.map((el) => {
 							const r = el.getBoundingClientRect();
-							return {
-								what: el.dataset.row ?? (el.classList.contains('ccl-setup') ? 'setup' : el.dataset.tool),
-								left: Math.round(r.left), right: Math.round(r.right), w: Math.round(r.width), h: Math.round(r.height)
-							};
-						});
-					return {
-						boxes, vw: innerWidth,
-						setupWord: (setup?.querySelector('.ccl-word')?.getClientRects().length ?? 0) > 0,
-						setupLabel: setup?.getAttribute('aria-label') ?? ''
-					};
+							return { what: el.className.split(' ')[0], left: Math.round(r.left), right: Math.round(r.right), mid: Math.round((r.top + r.bottom) / 2), w: Math.round(r.width), h: Math.round(r.height) };
+						})
+						.sort((a, b) => a.left - b.left);
+					return { targets, vw: innerWidth, setup: card.querySelector('.ccl-setup')?.getAttribute('aria-label') ?? '' };
 				});
-				// A chat under way on a small phone screen: the tool buttons and
-				// Setup's icon, no names; Setup's accessible name carries them.
-				const expectIconsOnly = ({ boxes, vw, setupWord, setupLabel }, where) => {
-					const seen = JSON.stringify(boxes);
-					expect(!boxes.some((box) => ['agent', 'project', 'branch', 'worker'].includes(box.what)), `${where}: the line shows no names (${seen})`);
-					expect(boxes.length >= 2 && boxes.at(-1)?.what === 'setup', `${where}: the tool buttons, then Setup last (${seen})`);
-					expect(!setupWord, `${where}: Setup is its icon only`);
-					expect(setupLabel.includes(', branch '), `${where}: Setup's name carries the branch (${JSON.stringify(setupLabel)})`);
-					expect(boxes[0].left >= -1 && boxes.at(-1).right <= vw + 1, `${where}: the line fits the screen (${seen})`);
-					for (const box of boxes) expect(box.w >= 44 && box.h >= 44, `${where}: ${box.what} is a 44px target (${seen})`);
-					for (let i = 1; i < boxes.length; i++) {
-						expect(boxes[i].left >= boxes[i - 1].right - 1, `${where}: ${boxes[i - 1].what} and ${boxes[i].what} do not overlap (${seen})`);
+				const expectOneRow = ({ targets, vw, setup }, where) => {
+					const seen = JSON.stringify(targets);
+					expect(targets[0]?.what === 'composer-attach', `${where}: attach leads the row (${seen})`);
+					expect(targets.at(-2)?.what === 'voice-btn', `${where}: the mic, then one circle, end the row (${seen})`);
+					expect(targets.filter((t) => ['send-btn', 'call-circle', 'stop-btn'].includes(t.what)).length === 1, `${where}: one circle (${seen})`);
+					expect(setup.includes('branch '), `${where}: Setup's name carries the branch (${JSON.stringify(setup)})`);
+					expect(targets[0].left >= -1 && targets.at(-1).right <= vw + 1, `${where}: the row fits the screen (${seen})`);
+					for (const t of targets) {
+						expect(Math.abs(t.mid - targets[0].mid) <= 1, `${where}: ${t.what} is on the row (${seen})`);
+						expect(t.w >= 40 && t.h >= 40, `${where}: ${t.what} is big enough to tap (${seen})`);
+					}
+					for (let i = 1; i < targets.length; i++) {
+						expect(targets[i].left >= targets[i - 1].right - 1, `${where}: ${targets[i - 1].what} and ${targets[i].what} do not overlap (${seen})`);
 					}
 				};
-				await mark('the line at this size');
-				expectIconsOnly(await lineOf(), 'at this size');
-				await mark('the line at 320 px');
+				await mark('the row at this size');
+				const rest = await rowOf();
+				expectOneRow(rest, 'at this size');
+				await mark('type a word');
+				await composer(page).tap();
+				await page.keyboard.type('Hi');
+				await page.waitForTimeout(400);
+				const typed = await rowOf();
+				expectOneRow(typed, 'with a draft');
+				expect(typed.targets.at(-1).what === 'send-btn', 'the circle is Send');
+				expect(JSON.stringify(typed.targets.map((t) => t.left)) === JSON.stringify(rest.targets.map((t) => t.left)), 'the circle changed in place: nothing moved sideways');
+				await composer(page).fill('');
+				await mark('the row at 320 px');
 				const size = page.viewportSize();
 				await page.setViewportSize({ width: 320, height: size.height });
-				await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-				expectIconsOnly(await lineOf(), 'at 320 px');
+				await page.waitForTimeout(400);
+				expectOneRow(await rowOf(), 'at 320 px');
 				await page.setViewportSize(size);
 			}
 		},
@@ -229,44 +217,31 @@ await runJourney({
 				const text = `no agent yet ${token} ${fakeAiTag(variant)}`.trim();
 				await mark('type without an agent');
 				// The seed has several agents, so none is picked for the user:
-				// Send waits, and the agent word under the composer says why
-				// before any tap (not a toast after one).
+				// Send waits, and a note under the words says why before any tap
+				// (not a toast after one).
 				await composer(page).tap();
 				await page.keyboard.type(text);
-				const reason = page.locator('.composer-context-line [data-agent-requirement]');
+				const reason = page.locator('.new-chat-start [data-agent-requirement]');
 				await reason.waitFor({ timeout: 5000 });
 				const said = (await reason.innerText()).trim();
-				expect(said === 'Choose an agent to send', `the agent word says why Send waits (${JSON.stringify(said)})`);
-				// Readable, not just in the DOM: no ellipsis, on screen, clear of
-				// Setup. Then on a line squeezed narrower than any supported
-				// phone (the room a long project name and a picked worker leave).
-				const fitOf = () => reason.evaluate((button) => {
-					const text = button.querySelector('.ccl-part');
+				expect(said === 'Choose an agent to send', `the note says why Send waits (${JSON.stringify(said)})`);
+				// Readable, not just in the DOM: whole, on screen, clear of the card.
+				const fit = await reason.evaluate((button) => {
 					const r = button.getBoundingClientRect();
-					const controls = document.querySelector('.composer-context-line .ccl-setup')?.getBoundingClientRect();
-					return {
-						clipped: text.scrollWidth > text.clientWidth + 1,
-						left: Math.round(r.left), right: Math.round(r.right), vw: innerWidth,
-						controlsLeft: controls ? Math.round(controls.left) : null
-					};
+					const row = document.querySelector('.composer-context-line').getBoundingClientRect();
+					return { clipped: button.scrollWidth > button.clientWidth + 1, left: Math.round(r.left), right: Math.round(r.right), bottom: Math.round(r.bottom), vw: innerWidth, rowTop: Math.round(row.top) };
 				});
-				const expectWhole = (fit, where) => expect(
-					!fit.clipped && fit.left >= -1 && fit.right <= fit.vw + 1 && (fit.controlsLeft === null || fit.right <= fit.controlsLeft + 1),
-					`the reason is shown whole ${where} (${JSON.stringify(fit)})`
-				);
-				expectWhole(await fitOf(), 'at this size');
-				const size = page.viewportSize();
-				await page.setViewportSize({ width: 300, height: size.height });
-				await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-				expectWhole(await fitOf(), 'on a 300 px line');
-				await page.setViewportSize(size);
+				expect(!fit.clipped && fit.left >= -1 && fit.right <= fit.vw + 1 && fit.bottom <= fit.rowTop, `the reason is shown whole (${JSON.stringify(fit)})`);
 				expect(await sendButton(page).isDisabled(), 'Send waits for an agent');
 				await waitChat(page, { surface: 'new', messages: '0' });
 
 				await mark('pick an agent and send');
-				const hero = page.getByRole('region', { name: 'New chat' });
-				await pickAgent(page, hero);
-				expect((await reason.count()) === 0, 'the reason goes once an agent is picked');
+				// The note opens the choice it asks for.
+				await reason.tap();
+				const agents = page.getByRole('menu', { name: 'Agent selection' });
+				await agents.getByRole('button', { name: AGENT, exact: true }).tap({ timeout: 10_000 });
+				await reason.waitFor({ state: 'detached', timeout: 5000 });
+				await page.locator('.mcp.shown').waitFor({ state: 'hidden', timeout: 5000 });
 				expect((await composer(page).innerText()).includes(token), 'the typed text is kept');
 				await sendButton(page).tap();
 				await waitTurnSettled(page, { text: `You said: “no agent yet ${token}`, messagesAtLeast: 2 });

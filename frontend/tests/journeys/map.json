@@ -205,9 +205,9 @@
 			"globs": ["frontend/src/lib/navigation/**"]
 		},
 		{
-			"why": "Back from the sidebar drawer, a composer sheet or the Rewind confirmation keeps the chat, and Back from Settings returns to the chat it was opened over, in both shells",
+			"why": "Back from the sidebar drawer, a composer sheet or the Rewind confirmation keeps the chat, and Back from Settings returns to the chat it was opened over, in both shells; the phone app's menu and its worker switch",
 			"journeys": ["back-navigation"],
-			"globs": ["frontend/tests/journeys/back-navigation.journey.mjs", "frontend/src/lib/services/session-navigation.ts", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/chat/phone/MobileComposerControlsSheet.svelte", "frontend/src/lib/components/chat/MessageActions.svelte", "mobile/src/shell/AppTopBar.svelte"]
+			"globs": ["frontend/tests/journeys/back-navigation.journey.mjs", "frontend/src/lib/services/session-navigation.ts", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/chat/phone/MobileComposerControlsSheet.svelte", "frontend/src/lib/components/chat/MessageActions.svelte", "mobile/src/shell/AppTopBar.svelte", "mobile/src/shell/MobileAppLayout.svelte", "mobile/src/shell/ThumbBar.svelte", "mobile/src/shell/PlacesSheet.svelte", "mobile/src/shell/menu-slide*", "mobile/src/shell/place-facts*", "mobile/src/shell/WorkerName.svelte", "mobile/src/shell/WorkerSwitcher.svelte", "mobile/src/shell/worker-connection*", "frontend/src/lib/api/native-shell.ts", "frontend/src/lib/stores/session/draft-persistence.ts", "frontend/src/lib/components/ui/PhoneSheet.svelte", "frontend/src/lib/components/ui/phone-sheet.css"]
 		},
 		{
 			"why": "every Settings page has an address (?settings=<page>): it follows the page, a reload or a link opens that page again, Back after a reload or a link stays in the app, and ?session= links still open their chat",
@@ -254,7 +254,7 @@
 				"frontend/src/lib/components/layout/session-card-data*",
 				"frontend/src/lib/components/layout/sidebar/SnoozePicker*",
 				"frontend/src/lib/components/layout/sidebar/SidebarSheet*",
-				"mobile/src/shell/drawer-gesture*",
+				"mobile/src/shell/home-swipe*",
 				"app/core/session_snooze.py",
 				"app/network/session_active.py",
 				"app/api/sessions_helpers.py"

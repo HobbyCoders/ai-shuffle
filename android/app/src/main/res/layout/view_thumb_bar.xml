@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The phone UI's bar at the thumb on a page (mobile/src/shell/ThumbBar.svelte). -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/screenThumb" android:layout_width="match_parent"
+    android:layout_height="wrap_content" android:minHeight="56dp"
+    android:layout_marginStart="10dp" android:layout_marginEnd="10dp" android:layout_marginBottom="10dp"
+    android:paddingStart="6dp" android:paddingEnd="6dp" android:background="@drawable/thumb_bar">
+    <TextView android:id="@+id/screenBack" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:minHeight="56dp" android:gravity="center_vertical"
+        android:paddingStart="10dp" android:paddingEnd="10dp" android:drawablePadding="6dp"
+        android:contentDescription="Back" android:text="Back" android:textColor="@color/ink"
+        android:textSize="17sp" android:letterSpacing="-0.012"
+        app:drawableStartCompat="@drawable/ic_back" />
+</FrameLayout>

@@ -11,6 +11,8 @@
 		type SubagentExport
 	} from '$lib/api/client';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import GenerationModelSelect from '$lib/components/settings/GenerationModelSelect.svelte';
 	type GenerationType = 'profile' | 'subagent';
 	type DialogState = 'initial' | 'generating' | 'clarifying' | 'continuing';
@@ -165,6 +167,14 @@
 		}
 	}
 
+	/** Android Back over typed text asks first. */
+	let askDiscard = $state(false);
+	closeOnPhoneBack('aiGenerate', () => isOpen, () => {
+		if (dialogState === 'clarifying') handleBackToDescription();
+		else if (!isLoading && (description.trim() || referenceMaterial.trim())) askDiscard = true;
+		else handleClose();
+	});
+
 	function handleBackdropClick(e: MouseEvent) {
 		if (e.target === e.currentTarget && !isLoading) {
 			onClose();
@@ -176,7 +186,7 @@
 	}
 
 	function handleWindowKeydown(e: KeyboardEvent) {
-		if (isOpen && e.key === 'Escape') {
+		if (isOpen && !askDiscard && e.key === 'Escape') {
 			e.preventDefault();
 			handleClose();
 		}
@@ -381,6 +391,17 @@
 		</div>
 	</div>
 {/if}
+
+<ConfirmDialog
+	open={isOpen && askDiscard}
+	title="Discard description?"
+	message="What you typed here is not saved."
+	confirmLabel="Discard"
+	cancelLabel="Keep editing"
+	danger
+	onConfirm={() => { askDiscard = false; onClose(); }}
+	onCancel={() => (askDiscard = false)}
+/>
 
 <style>
 	.dialog-overlay {

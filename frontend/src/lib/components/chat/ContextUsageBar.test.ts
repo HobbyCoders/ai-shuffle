@@ -263,6 +263,9 @@ describe('ContextUsageBar — the chat\'s picked context window', () => {
 		available: true, source: 'persisted', captured_at: new Date().toISOString(), usage: report(totalTokens, maxTokens),
 	});
 	const pillOf = (container: HTMLElement) => container.querySelector('.usage-indicator') as HTMLButtonElement;
+	/** The phone page's large figure and what it is out of. */
+	const pageValue = (container: HTMLElement) =>
+		['.ctx-lead', '.ctx-of'].map((part) => container.querySelector(part)?.textContent?.trim()).join(' ');
 	const headerValue = (container: HTMLElement) =>
 		container.querySelector('.ctx-value')?.textContent?.replace(/\s+/g, ' ').trim();
 
@@ -368,9 +371,9 @@ describe('ContextUsageBar — the chat\'s picked context window', () => {
 		await waitFor(() => expect(pillOf(ring.container).getAttribute('title')).toContain('80k / 200k tokens'));
 
 		const sheet = render(ContextUsageBar, { props: { inline: true } });
-		await waitFor(() => expect(headerValue(sheet.container)).toBe('80k / 200k (40%)'));
+		await waitFor(() => expect(pageValue(sheet.container)).toBe('40% full 80k of 200k'));
 		await tick();
-		expect(headerValue(sheet.container)).toBe('80k / 200k (40%)');
+		expect(pageValue(sheet.container)).toBe('40% full 80k of 200k');
 		expect(pillOf(ring.container).getAttribute('title')).toContain('80k / 200k tokens');
 	});
 
@@ -599,7 +602,11 @@ describe('ContextUsageBar — context breakdown', () => {
 		expect(mocks.getContextUsage).toHaveBeenCalledTimes(1);
 
 		const sheet = render(ContextUsageBar, { props: { inline: true } });
-		await waitFor(() => expect(sheet.container.textContent).toContain('Shared messages'));
+		await waitFor(() => expect(sheet.container.querySelector('.ctx-lead')?.textContent).toBe('5% full'));
+		// The parts stay folded until asked for.
+		expect(sheet.container.textContent).not.toContain('Shared messages');
+		await fireEvent.click(sheet.container.querySelector('.ctx-header')!);
+		expect(sheet.container.textContent).toContain('Shared messages');
 		expect(mocks.getContextUsage).toHaveBeenCalledTimes(1);
 
 		// With every copy gone the reading goes too: the next mount reads again.

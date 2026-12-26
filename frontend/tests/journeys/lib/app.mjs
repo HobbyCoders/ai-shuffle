@@ -98,12 +98,55 @@ export async function waitChat(page, want, { timeout = 60_000 } = {}) {
 	}
 }
 
-/** Load the app (unrecorded) and wait for the chat surface to exist. */
+/** The control that names the model: the model chip, or Setup in a phone's composer. */
+const modelShown = (page) => page.getByRole('button', { name: /^(Model: |Setup: (?!model loading))/ }).first();
+
+/** Wait for the app's first screen: a chat with its model named, or the phone app's home. */
+export async function waitApp(page) {
+	const home = page.locator('[data-home-title]');
+	await page.locator(CHAT).or(home).filter({ visible: true }).first().waitFor({ timeout: 90_000 });
+	if (await home.isVisible()) return;
+	// The model's name appears once providers have loaded: the app is hydrated.
+	await modelShown(page).waitFor({ timeout: 60_000 });
+}
+
+/** Load the app (unrecorded) and wait for its first screen. */
 export async function gotoApp(page, status, path = '/') {
 	await page.goto(new URL(path, status.urls.ui).toString());
-	await page.locator(CHAT).waitFor({ timeout: 90_000 });
-	// The model chip appears once providers have loaded: the app is hydrated.
-	await page.getByRole('button', { name: /^Model: / }).first().waitFor({ timeout: 60_000 });
+	await waitApp(page);
+}
+
+/** The phone app (/mobile/, `--mobile-shell`): its home is the chat list, and its pages open from the menu there. */
+export const inPhoneApp = (page) => new URL(page.url()).pathname.startsWith('/mobile/');
+
+/** Phone app: go to the chat list from a chat or a page, by the Back on screen. */
+export async function showPhoneHome(page) {
+	const chats = page.getByRole('complementary', { name: 'Chats' });
+	const back = page.getByRole('button', { name: /^Back\b/ });
+	await chats.or(back).filter({ visible: true }).first().waitFor({ timeout: 90_000 });
+	for (let step = 0; step < 6 && !(await chats.isVisible()); step++) {
+		await back.filter({ visible: true }).first().click();
+		await page.waitForTimeout(400);
+	}
+	await chats.waitFor({ timeout: 10_000 });
+	return chats;
+}
+
+/** Phone app: open a page from the menu at the thumb, which is on home and on every page. */
+export async function openPhonePlace(page, label) {
+	const menu = page.getByRole('button', { name: 'Open menu', exact: true }).filter({ visible: true }).first();
+	if (!(await menu.isVisible())) await showPhoneHome(page);
+	await menu.click();
+	const sheet = page.getByRole('dialog').filter({ visible: true });
+	// A place can say a fact after its name ("Automations 1 failed").
+	await sheet.getByRole('button', { name: new RegExp(`^${label}( \\d.*)?$`) }).click({ timeout: 10_000 });
+}
+
+/** Phone app: "Ask anything" on home, which opens a new chat. */
+export async function startPhoneChat(page) {
+	await showPhoneHome(page);
+	await page.locator('[data-thumb-bar="home"] .ask').click();
+	await waitApp(page);
 }
 
 /**
@@ -137,8 +180,7 @@ export async function settleServiceWorker(page, status) {
 		.catch(() => true);
 	if (!controlled) return;
 	await page.reload();
-	await page.locator(CHAT).waitFor({ timeout: 90_000 });
-	await page.getByRole('button', { name: /^Model: / }).first().waitFor({ timeout: 60_000 });
+	await waitApp(page);
 }
 
 /**
@@ -225,7 +267,7 @@ const setupSheet = (page) => page.locator('.mcp.shown[data-sheet="setup"]');
 /**
  * Phone width keeps the selectors in the Setup sheet, reached from Setup at the
  * end of the context line under the composer (each name before it opens its own
- * selector instead). Opens the sheet's list; does nothing on a wider window.
+ * selector instead). Opens the sheet with its More rows; does nothing on a wider window.
  * Returns whether it opened one, so the caller can close it again.
  */
 export async function openChatSetup(page) {
@@ -234,16 +276,18 @@ export async function openChatSetup(page) {
 	if (!(await setup.isVisible())) return false;
 	await setup.click();
 	await setupSheet(page).waitFor({ timeout: 10_000 });
+	const more = setupSheet(page).getByRole('button', { name: 'More', exact: true });
+	if (await more.isVisible()) await more.click();
 	return true;
 }
 
 /** Close the sheet `openChatSetup` opened. */
 export async function closeChatSetup(page, opened) {
 	if (!opened) return;
-	// Escape steps back from a selector's page first, then closes the sheet.
-	for (let press = 0; press < 3 && (await setupSheet(page).isVisible()); press++) {
+	// Escape steps back from a selector's page, closes More, then the sheet.
+	for (let press = 0; press < 4 && (await setupSheet(page).isVisible()); press++) {
 		await page.keyboard.press('Escape');
-		await setupSheet(page).waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+		await setupSheet(page).waitFor({ state: 'hidden', timeout: 1000 }).catch(() => {});
 	}
 	await setupSheet(page).waitFor({ state: 'hidden', timeout: 5000 });
 }
@@ -307,23 +351,45 @@ export async function withoutSavedAgentPick(page) {
 	}, 'composer.profile');
 }
 
+/** The mode in use reads `mode`; `reselect` picks it once more. On a phone it is in Setup. */
+export async function expectAccess(page, mode, { reselect = false } = {}) {
+	const name = new RegExp(`^${mode}\\b`);
+	const opened = await openChatSetup(page);
+	if (opened) {
+		const radio = setupSheet(page).getByRole('radiogroup', { name: 'Permission' }).getByRole('radio', { name, checked: true });
+		await radio.waitFor({ timeout: 10_000 });
+		if (reselect) await radio.click();
+		await closeChatSetup(page, opened);
+		return;
+	}
+	const access = page.getByRole('button', { name: new RegExp(`^Permission mode: ${mode}`) }).first();
+	await access.waitFor({ timeout: 10_000 });
+	if (!reselect) return;
+	await access.click();
+	const checked = page.getByRole('menuitemradio', { name, checked: true });
+	await checked.click({ timeout: 10_000 });
+	await checked.waitFor({ state: 'hidden', timeout: 5000 });
+}
+
 /**
  * Set the composer's tool access (Ask, Accept Edits, Bypass). A journey that
  * is not about approvals sets Bypass explicitly: Ask and Accept Edits prompt
  * before every Python cell on all platforms.
  */
 export async function pickAccess(page, mode) {
-	// A phone picks in the Permissions sheet, opened from its cell on the quick bar.
-	const cell = page.locator('.mobile-composer-controls [data-cell="access"]');
-	if (await cell.isVisible()) {
-		const sheet = page.getByRole('dialog', { name: 'Permissions', exact: true });
-		if (!(await sheet.isVisible())) await openPopup(cell, sheet);
-		const radio = sheet.getByRole('radiogroup', { name: 'Tool access' }).getByRole('radio', { name: new RegExp(`^${mode}\\b`, 'i') });
-		// A pick closes the sheet. A mode that is already checked is not tapped, so Escape closes it.
-		if ((await radio.getAttribute('aria-checked')) !== 'true') await radio.click();
-		await page.locator(`.mobile-composer-controls [data-cell="access"][aria-label^="Permission mode: ${mode}" i]`).waitFor({ timeout: 10_000 });
-		if (await sheet.isVisible()) await page.keyboard.press('Escape');
-		await sheet.waitFor({ state: 'hidden', timeout: 5000 });
+	// A phone picks in Setup, where a pick leaves the sheet open.
+	const setup = page.locator('[data-controls-trigger]').filter({ visible: true });
+	if (await setup.count()) {
+		const opened = await openChatSetup(page);
+		const access = setupSheet(page).getByRole('radiogroup', { name: 'Permission' });
+		const radio = access.getByRole('radio', { name: new RegExp(`^${mode}\\b`, 'i') });
+		if ((await radio.getAttribute('aria-checked')) !== 'true') {
+			await radio.click();
+			// Bypass asks once more.
+			if (/^bypass/i.test(mode)) await setupSheet(page).getByRole('button', { name: 'Turn on Bypass' }).click();
+		}
+		await access.getByRole('radio', { name: new RegExp(`^${mode}\\b`, 'i'), checked: true }).waitFor({ timeout: 10_000 });
+		await closeChatSetup(page, opened);
 		return;
 	}
 	const menu = page.getByRole('menu', { name: 'Tool access' });
@@ -333,6 +399,18 @@ export async function pickAccess(page, mode) {
 		menu.getByRole('menuitemradio', { name: new RegExp(`^${mode}\\b`) }),
 		page.getByRole('button', { name: `Permission mode: ${mode}`, exact: true })
 	);
+}
+
+/** Approve in the phone app's docked prompt: slide the knob to the end, as a tap on the rail never answers. */
+export async function slideToApprove(prompt) {
+	const page = prompt.page();
+	const knob = await prompt.getByRole('slider').boundingBox();
+	const rail = await prompt.locator('.rail').boundingBox();
+	const y = knob.y + knob.height / 2;
+	await page.mouse.move(knob.x + knob.width / 2, y);
+	await page.mouse.down();
+	await page.mouse.move(rail.x + rail.width, y, { steps: 8 });
+	await page.mouse.up();
 }
 
 /** The project picker's item; the sidebar's project headers carry the same name. */
@@ -460,8 +538,9 @@ export async function typeAndSend(page, text) {
 /** Whether this variant is a touch phone (the sidebar is an overlay drawer there). */
 export const isPhone = (variant) => variant.viewport !== 'desktop' && variant.viewport !== 'fold-inner';
 
-/** Show the sessions sidebar when it is hidden (always on a phone). */
+/** Show the chat list when it is hidden: the sidebar, or the phone app's home. */
 export async function showSidebar(page) {
+	if (inPhoneApp(page)) return showPhoneHome(page);
 	const sessions = page.getByRole('complementary', { name: 'Chats' });
 	if (await sessions.isVisible()) return sessions;
 	await page.getByRole('button', { name: /^(Show sidebar|Chats)\b/ }).click();
@@ -494,9 +573,10 @@ export async function openFromSidebar(page, title) {
  * Open a rail destination (Settings, Projects…) from the visible Workspace nav.
  * The phone's tab row seats only the rail's first few places, so the rest are
  * under More there; this taps the tab when it has one and goes through More
- * when it does not.
+ * when it does not. The phone app has a menu instead.
  */
 export async function openRailPlace(page, label) {
+	if (inPhoneApp(page)) return openPhonePlace(page, label);
 	const nav = page.getByRole('navigation', { name: 'Workspace', exact: true });
 	const tab = nav.getByRole('button', { name: label, exact: true });
 	if (await tab.count()) return tab.click();

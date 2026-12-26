@@ -1,5 +1,6 @@
 package com.hobbycoders.aishuffle.ui
 
+import com.hobbycoders.aishuffle.model.Server
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -83,11 +84,76 @@ class MobileUiTest {
         assertEquals(MobileUi.ShellMessage.WorkerBar(true), MobileUi.shellMessage("{\"type\":\"worker-bar\",\"shown\":true}"))
         assertEquals(MobileUi.ShellMessage.WorkerBar(false), MobileUi.shellMessage("{\"type\":\"worker-bar\",\"shown\":false}"))
         assertEquals(MobileUi.ShellMessage.OpenWorkers, MobileUi.shellMessage("{\"type\":\"workers\"}"))
-        assertEquals(MobileUi.ShellMessage.OpenAppSettings, MobileUi.shellMessage("{\"type\":\"app-settings\"}"))
+        assertEquals(MobileUi.ShellMessage.OpenAppSettings(PhoneSection.TOP), MobileUi.shellMessage("{\"type\":\"app-settings\"}"))
         assertTrue("the page shows App settings only to an app that answers it", MobileUi.APP_SETTINGS in MobileUi.CAPABILITIES)
         for (raw in listOf(null, "", "not json", "[]", "{}", "{\"type\":\"worker-bar\"}", "{\"type\":\"worker-bar\",\"shown\":\"true\"}",
                 "{\"type\":\"worker-bar\",\"shown\":1}", "{\"type\":\"connect\",\"url\":\"https://evil.example\"}",
                 "{\"type\":\"workers\",\"pad\":\"" + "x".repeat(300) + "\"}")) assertNull(raw.toString(), MobileUi.shellMessage(raw))
+    }
+
+    @Test fun theWorkerListMessagesAreParsedStrictly() {
+        assertEquals("worker-list", MobileUi.WORKER_LIST)
+        assertTrue(MobileUi.WORKER_LIST in MobileUi.CAPABILITIES)
+        assertEquals(MobileUi.ShellMessage.UiReady, MobileUi.shellMessage("{\"type\":\"ui-ready\"}"))
+        assertEquals(MobileUi.ShellMessage.WorkerList, MobileUi.shellMessage("{\"type\":\"worker-list\"}"))
+        assertEquals(MobileUi.ShellMessage.AddWorker, MobileUi.shellMessage("{\"type\":\"add-worker\"}"))
+        assertEquals(MobileUi.ShellMessage.Connect("studio"), MobileUi.shellMessage("{\"type\":\"connect\",\"worker\":\"studio\"}"))
+        for (raw in listOf("{\"type\":\"connect\"}", "{\"type\":\"connect\",\"worker\":\"\"}", "{\"type\":\"connect\",\"worker\":7}",
+                "{\"type\":\"connect\",\"worker\":null}", "{\"type\":\"connect\",\"worker\":{\"id\":\"studio\"}}",
+                "{\"type\":\"connect\",\"worker\":\"" + "x".repeat(200) + "\"}")) assertNull(raw, MobileUi.shellMessage(raw))
+    }
+
+    @Test fun appSettingsOpensAKnownSectionAndOtherwiseTheTop() {
+        for ((wire, section) in listOf("account" to PhoneSection.ACCOUNT, "workers" to PhoneSection.WORKERS, "tools" to PhoneSection.TOOLS))
+            assertEquals(MobileUi.ShellMessage.OpenAppSettings(section), MobileUi.shellMessage("{\"type\":\"app-settings\",\"section\":\"$wire\"}"))
+        for (value in listOf("\"sign-out\"", "\"\"", "\"TOOLS\"", "3", "null", "[\"tools\"]"))
+            assertEquals(value, MobileUi.ShellMessage.OpenAppSettings(PhoneSection.TOP),
+                MobileUi.shellMessage("{\"type\":\"app-settings\",\"section\":$value}"))
+    }
+
+    @Test fun theWorkerListCarriesNoCredentialAndNoDirectAddress() {
+        // As AddServerActivity saves it: the name of a direct pairing is its address.
+        val direct = Server.create(java.net.URI("https://studio.example").host, "https://studio.example", "aim_secret").copy(deviceId = "device-secret")
+        val shared = direct.copy(id = "shared", name = "Laptop", baseUrl = "https://laptop.example:8443", accountId = "account-secret",
+            hubUrl = "https://hub.example", hubServerId = "hub-secret", cfAccessClientId = "cf-id", cfAccessClientSecret = "cf-secret")
+        val pending = shared.copy(id = "new", apiKey = "")
+        val names = WorkerNames.forPage(listOf(shared, direct, pending), shared.id) { null }
+        val script = MobileUi.workersEventScript(listOf(
+            MobileUi.ListedWorker.of(shared, names.getValue(shared.id), online = true, current = true),
+            MobileUi.ListedWorker.of(direct, names.getValue(direct.id), online = null, current = false),
+            MobileUi.ListedWorker.of(pending, names.getValue(pending.id), online = false, current = false)))
+        for (private in listOf("secret", "cf-id", "hub.example", "studio.example")) assertFalse(private, script.contains(private))
+        val workers = detail(script, "shuffleworkers").getJSONArray("workers")
+        assertEquals(setOf("id", "name", "online", "current", "authorized", "origin"), workers.getJSONObject(0).keys().asSequence().toSet())
+        assertEquals("https://laptop.example:8443", workers.getJSONObject(0).getString("origin"))
+        assertTrue(workers.getJSONObject(0).getBoolean("current") && workers.getJSONObject(0).getBoolean("online"))
+        assertTrue(workers.getJSONObject(1).isNull("origin") && workers.getJSONObject(1).isNull("online"))
+        assertTrue(workers.getJSONObject(1).getBoolean("authorized"))
+        assertFalse(workers.getJSONObject(2).getBoolean("authorized") || workers.getJSONObject(2).getBoolean("online"))
+    }
+
+    @Test fun pageEventsAreEscapedAsJavaScript() {
+        val name = "a'\"\\</script>\u2028\u2029`\${1}"
+        val script = MobileUi.connectEventScript("id", name)
+        assertFalse(script.contains('\u2028') || script.contains('\u2029') || script.contains("</script>"))
+        val refused = detail(script, "shuffleconnect")
+        assertEquals(name, refused.getString("message"))
+        assertEquals("refused", refused.getString("state"))
+        val connecting = detail(MobileUi.connectEventScript("id", null), "shuffleconnect")
+        assertEquals("connecting", connecting.getString("state"))
+        assertFalse(connecting.has("message"))
+    }
+
+    @Test fun aChatOpensInThePageAsItStands() {
+        assertEquals("chat-1", detail(MobileUi.openSessionScript("chat-1"), "open-session").getString("sessionId"))
+        assertEquals("task-progress:t.1", detail(MobileUi.openSessionScript("chat-1", "task-progress:t.1"), "open-session").getString("focus"))
+        assertFalse(detail(MobileUi.openSessionScript("chat-1", "<post>"), "open-session").has("focus"))
+    }
+
+    private fun detail(script: String, event: String): JSONObject {
+        val start = "window.dispatchEvent(new CustomEvent(\"$event\", { detail: "
+        assertTrue(script, script.startsWith(start) && script.endsWith(" }))"))
+        return JSONObject(script.removePrefix(start).removeSuffix(" }))"))
     }
 
     @Test fun tokenUpdateQuotesTheToken() {

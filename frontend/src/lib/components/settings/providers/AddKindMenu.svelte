@@ -9,6 +9,8 @@
 	import { Plus } from 'lucide-svelte';
 	import { getSettingsAccess } from '$lib/settings/access.svelte';
 	import type { AddableKind } from './providers-model';
+	import { platform } from '$lib/stores/platform.svelte';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	interface Props {
 		providerName: string;
@@ -44,6 +46,8 @@
 		open = false;
 		if (refocus) button?.focus();
 	}
+
+	closeOnPhoneBack('addKind', () => open, () => hide());
 
 	function items(): HTMLElement[] {
 		return Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
@@ -83,8 +87,10 @@
 		}
 	}
 
-	function pick(kind: AddableKind) {
+	async function pick(kind: AddableKind) {
 		hide(false);
+		// Phone: the menu gives up its Back step before the setup page takes one.
+		if (platform.isMobile) await tick();
 		onpick(kind);
 	}
 

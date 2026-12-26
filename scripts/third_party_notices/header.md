@@ -61,6 +61,14 @@ the DiffPanel component from pingdotgg/t3code
 {{PROVIDER_ARTWORK_LICENSE}}
 ```
 
+### Inter (Android app typeface)
+
+The Android app's native pages ship `android/app/src/main/res/font/inter_variable.ttf`:
+the Latin variable file of `@fontsource-variable/inter` 5.3.0, unpacked from
+WOFF2 and otherwise unchanged. Copyright 2016 The Inter Project Authors
+(https://github.com/rsms/inter), licensed under the SIL Open Font License,
+Version 1.1. The licence text ships in the APK as `assets/licenses/Inter-OFL.txt`.
+
 ### tweakcn (theme presets)
 
 The theme presets in `frontend/src/lib/themes/presets.json` are imported from

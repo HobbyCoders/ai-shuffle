@@ -4,7 +4,7 @@
 // Settings onto the app. `--mobile-shell` runs the phone cases in the built
 // /mobile/ bundle.
 import { runJourney } from './runner.mjs';
-import { CHAT, expect, gotoApp, openRailPlace, settleServiceWorker } from './lib/app.mjs';
+import { CHAT, expect, gotoApp, openRailPlace, settleServiceWorker, showSidebar, waitApp } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -21,7 +21,7 @@ const providerPage = (page) => visible(page.locator('[data-settings-heading="det
 const appPath = () => (mobileShell ? '/mobile/' : '/');
 
 /**
- * Load the app and wait for the chat. With `search` (a Settings address), then
+ * Load the app and wait for its first screen. With `search` (a Settings address), then
  * open that address as a new document, the way a bookmark or a pasted link
  * loads, and wait for Settings.
  */
@@ -29,7 +29,7 @@ async function load(page, status, search = '') {
 	const base = mobileShell ? status.urls.preview_listener : status.urls.ui;
 	if (mobileShell) {
 		await page.goto(new URL(appPath(), base).href);
-		await page.locator(CHAT).waitFor({ timeout: 90_000 });
+		await waitApp(page);
 		expect(new URL(page.url()).pathname === '/mobile/', 'native evidence uses the real phone bundle');
 	} else {
 		await gotoApp(page, status);
@@ -151,10 +151,7 @@ async function back(page, origin, log, what) {
 async function openSettings(page) {
 	// At phone width the places are in the drawer.
 	const rail = visible(page.getByRole('navigation', { name: 'Workspace', exact: true }));
-	if (!(await rail.isVisible().catch(() => false))) {
-		await page.getByRole('button', { name: /^(Show sidebar|Chats|Open menu)\b/ }).first().click();
-		await rail.waitFor({ timeout: 10_000 });
-	}
+	if (!(await rail.isVisible().catch(() => false))) await showSidebar(page);
 	await openRailPlace(page, 'Settings');
 	await visible(settingsNav(page)).waitFor({ timeout: 10_000 });
 	await page.waitForTimeout(400);
@@ -172,13 +169,13 @@ async function openProvider(page) {
 	await page.waitForTimeout(600);
 }
 
-/** Back closes Settings onto the chat it was opened over, without a Settings address and still in the app. */
+/** Back closes Settings onto what it was opened over (a chat, or the phone app's home), without a Settings address and still in the app. */
 async function backClosesSettings(page, origin, log, what) {
 	await back(page, origin, log, what);
 	await visible(settingsNav(page)).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 	expect(!(await settingsShown(page)), `Back (${what}) closes Settings`);
-	await page.locator(CHAT).waitFor({ timeout: 10_000 })
-		.catch(() => { throw new Error(`Back (${what}) closed Settings onto no chat`); });
+	await page.locator(mobileShell ? '[data-home-title]' : CHAT).waitFor({ timeout: 10_000 })
+		.catch(() => { throw new Error(`Back (${what}) closed Settings onto ${mobileShell ? 'something other than home' : 'no chat'}`); });
 	await expectAddress(page, null, 'Settings closed');
 }
 

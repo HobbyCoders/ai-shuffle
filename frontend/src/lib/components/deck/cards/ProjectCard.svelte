@@ -322,7 +322,7 @@
 					</div>
 				{/if}
 			{/snippet}
-			<div data-ui-projects={overviewOn ? 'overview' : 'local'}>
+			<div class:list-group={!listPending && filteredRows.length > 0} data-ui-projects={overviewOn ? 'overview' : 'local'}>
 				{#if !listPending}
 				{#each filteredRows as row (row.key)}
 					<div data-project-key={row.key}>

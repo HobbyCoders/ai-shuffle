@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The page underneath stays put while the other one moves over it. -->
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="380" android:fromAlpha="1" android:toAlpha="1" />

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeHeaderSummary, computePipeline, computeUncommittedChanges, type HeaderSummaryInput } from './git-header-summary';
+import { computeHeaderSummary, computeOperationLabel, computePipeline, computeUncommittedChanges, type HeaderSummaryInput } from './git-header-summary';
 
 const base: HeaderSummaryInput = {
 	mergeBlocked: false,
@@ -86,5 +86,22 @@ describe('computePipeline', () => {
 			.toEqual(['done', 'done', 'done', 'next']);
 		expect(states(computePipeline({ hasChanges: false, canPush: false, hasOpenPr: true, showShipIt: true, mergeBlocked: true })))
 			.toEqual(['done', 'done', 'done', 'stop']);
+	});
+});
+
+describe('computeOperationLabel', () => {
+	const steps = (commit: string, push: string) => [{ id: 'commit', status: commit }, { id: 'push', status: push }];
+	const op = (status: string, list: { id: string; status: string }[]) => computeOperationLabel({ active: status !== 'idle', status, title: 'Commit', steps: list });
+
+	it('follows the operation step by step', () => {
+		expect(op('running', steps('running', 'pending'))).toEqual({ state: 'active', label: 'Committing' });
+		expect(op('running', steps('done', 'pending'))).toEqual({ state: 'active', label: 'Pushing' });
+		expect(op('done', steps('done', 'done'))).toEqual({ state: 'done', label: 'Pushed' });
+		expect(op('done', steps('done', 'skipped'))).toEqual({ state: 'done', label: 'Committed' });
+	});
+
+	it('says what failed, and gives the button back when nothing runs', () => {
+		expect(op('error', steps('done', 'error'))).toEqual({ state: 'failed', label: 'Commit failed' });
+		expect(op('idle', [])).toBeNull();
 	});
 });

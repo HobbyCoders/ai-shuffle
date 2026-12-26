@@ -84,6 +84,7 @@
 	{#if showYours}
 		{#if yoursCount}
 			<ListGroupLabel compact label="Yours"><span class="c">{yoursCount}</span></ListGroupLabel>
+			<div class="list-group agent-rows">
 			{#if draft}
 				<ListItem
 					id="__draft"
@@ -96,6 +97,7 @@
 				</ListItem>
 			{/if}
 			{#each sections.yours as p (p.id)}{@render row(p)}{/each}
+			</div>
 		{:else if noneOfYours && !narrowed}
 			<ListGroupLabel compact label="Yours"><span class="c">0</span></ListGroupLabel>
 			<EmptyDetail message="No agents of your own yet" />
@@ -104,7 +106,7 @@
 
 	{#if sections.builtin.length}
 		<ListGroupLabel compact label="Built-in"><span class="c">{sections.builtin.length}</span></ListGroupLabel>
-		{#each sections.builtin as p (p.id)}{@render row(p)}{/each}
+		<div class="list-group agent-rows">{#each sections.builtin as p (p.id)}{@render row(p)}{/each}</div>
 	{/if}
 
 	{#if narrowed && sections.matches === 0 && !draft}

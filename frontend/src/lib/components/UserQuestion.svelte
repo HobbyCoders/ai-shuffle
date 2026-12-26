@@ -257,14 +257,14 @@
 			{#if !touch}{@render sendButton()}{/if}
 		</div>
 		{#if touch}
-			{#if questions.length > 1}<p class="touch-hint">Answer or skip each question before sending.</p>{/if}
+			{#if questions.length > 1}<p class="touch-hint">{canSubmit ? 'Ready to send.' : 'Answer or skip each question before sending.'}</p>{/if}
 			<div class="touch-actions" role="group" aria-label="Answer actions">
 				{@render skipButton()}
 				{@render sendButton()}
 			</div>
 		{:else}
 			<div class="question-footer">
-				<span>{written[active]?.trim() && current.options?.length ? 'Your written answer will be sent.' : questions.length > 1 ? 'Answer or skip each question before sending.' : 'You can keep using the conversation.'}</span>
+				<span>{written[active]?.trim() && current.options?.length ? 'Your written answer will be sent.' : questions.length > 1 ? 'Answer or skip each question before sending.' : 'You can keep using the chat.'}</span>
 				{@render skipButton()}
 			</div>
 		{/if}
@@ -319,6 +319,18 @@
 	}
 	@media (max-width: 480px) { .choices label { flex-basis: 100%; } .question-footer { align-items: flex-start; } }
 
+	/* The desktop tray: the question large, its answers as plain rows. */
+	.question-form:not(.touch) { padding: 0 1.25rem 1rem; }
+	.question-form:not(.touch) h3 { font-size: 1.3rem; line-height: 1.3; letter-spacing: -0.015em; }
+	.question-form:not(.touch) .choices { flex-direction: column; gap: 2px; margin: 0 -0.75rem; }
+	.question-form:not(.touch) .choices label { flex: none; min-height: 44px; padding: 0.625rem 0.75rem; border: 0; border-radius: var(--radius, 10px); font-size: 0.9375rem; }
+	.question-form:not(.touch) .choices label:hover { background: var(--hover-overlay); }
+	.question-form:not(.touch) .choices label.selected { background: var(--muted); }
+	.question-form:not(.touch) .choices input { margin-top: 3px; }
+	.question-form:not(.touch) textarea { min-height: 44px; padding: 0.625rem 0.75rem; border-color: transparent; border-radius: var(--radius, 10px); background: var(--muted); }
+	.question-form:not(.touch) .submit-btn { min-height: 44px; padding: 0 1rem; border: 0; border-radius: calc(var(--radius-composer) * 0.7); background: var(--action); color: var(--action-foreground); font-size: 0.9375rem; font-weight: 600; }
+	.question-form:not(.touch) .skip { min-height: 32px; font-size: 0.8125rem; }
+
 	/* The phone's prompt dock: the dock already insets its content, so the form
 	   adds none, and every control is big enough for a thumb. */
 	.touch { padding: 0; }
@@ -328,19 +340,39 @@
 	.touch .selection-hint, .touch .picker-hint { margin: -0.25rem 0 0.625rem; font-size: 0.75rem; }
 	.touch .choices label { flex-basis: 100%; gap: 0.625rem; min-height: 52px; padding: 0.625rem 0.875rem; font-size: 0.875rem; line-height: 1.35; background: var(--card); }
 	.touch .choices label:hover, .touch .choices label.selected { background: var(--muted); }
-	.touch .choices input { width: 18px; height: 18px; margin-top: 1px; }
+	/* The app's theme, not the system's: the browser's light controls read as chosen on a dark card. */
+	.touch .choices input { width: 18px; height: 18px; margin-top: 1px; color-scheme: light; }
+	:global(.dark) .touch .choices input { color-scheme: dark; }
+	/* A radio is drawn here: hollow until picked, in every theme. */
+	.touch .choices input[type='radio'] { appearance: none; border: 1.5px solid var(--muted-foreground); border-radius: 50%; background: transparent; }
+	.touch .choices input[type='radio']:checked { border-color: var(--foreground); background: radial-gradient(circle, var(--foreground) 0 4.5px, transparent 5.25px); }
 	.touch .choices small { font-size: 0.75rem; }
 	.touch .answer-row { margin-top: 0.75rem; }
 	.touch .written-answer label { margin-bottom: 6px; font-size: 0.75rem; }
 	/* 16px: a smaller field makes iOS zoom the page on focus. */
-	.touch textarea { min-height: 44px; padding: 10px 12px; background: var(--card); font-size: 1rem; line-height: 1.35; }
+	.touch textarea { resize: none; min-height: 44px; padding: 10px 12px; background: var(--card); font-size: 1rem; line-height: 1.35; }
 	.touch-hint { margin: 0.5rem 2px 0; font-size: 0.75rem; line-height: 1.4; color: var(--muted-foreground); }
 	/* Pinned to the bottom of the dock's scroll box: Skip and Send stay in view
 	   with a long list of options or the keyboard up. */
-	.touch-actions { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.25rem 0.75rem; margin-top: 0.25rem; padding-top: 0.25rem; background: var(--q-surface, var(--card)); box-shadow: 0 1.5rem 0 var(--q-surface, var(--card)); }
+	.touch-actions { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.25rem 0.75rem; margin-top: 0.5rem; padding-top: 0; background: var(--q-surface, var(--card)); box-shadow: 0 1.5rem 0 var(--q-surface, var(--card)); }
+	/* What scrolls under the pinned row fades out, so a cut-off form reads as one that scrolls. */
+	.touch-actions::before { content: ''; position: absolute; inset: auto 0 100%; height: 10px; background: linear-gradient(transparent, var(--q-surface, var(--card))); pointer-events: none; }
+	/* Focus brings a field fully clear of the pinned row. */
+	.touch textarea, .touch .choices label, .touch .choices input { scroll-margin-block: 8px 72px; }
 	.touch .skip { gap: 6px; min-height: 44px; padding: 0 2px; font-size: 0.8125rem; }
 	.touch-actions .submit-btn { min-height: 44px; padding: 0 1rem; font-size: 0.875rem; }
+	.touch-actions .submit-btn:disabled { border-color: var(--border); background: var(--muted); color: var(--muted-foreground); opacity: 1; }
 	.touch .picker-actions { bottom: 0; margin-bottom: 0; padding-bottom: 0; }
+	/* A short phone: closer rows, so the written answer shows above the pinned buttons. */
+	@media (max-height: 720px) {
+		.touch h3 { margin-bottom: 0.375rem; }
+		.touch .question-tabs { margin-bottom: 0.25rem; }
+		.touch .choices { gap: 0.375rem; }
+		.touch .choices label { min-height: 44px; padding: 0.3125rem 0.75rem; }
+		.touch .choices small { margin-top: 0; }
+		.touch .answer-row { margin-top: 0.5rem; }
+		.touch .written-answer label { margin-bottom: 3px; }
+	}
 	/* A small phone: keep Skip and Send on one row rather than stacking them. */
 	@media (max-width: 360px) {
 		.touch-actions { gap: 0.25rem 0.5rem; }

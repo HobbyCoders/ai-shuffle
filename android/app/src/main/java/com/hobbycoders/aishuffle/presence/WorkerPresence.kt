@@ -8,6 +8,8 @@ internal class WorkerPresence {
     var state = PresenceState.UNKNOWN
         private set
     private var observedAt: Long? = null
+    /** Whether anything was heard, good or bad, recently enough to say so. */
+    val observed: Boolean get() = observedAt != null
     private var failedAt: Long? = null
     private var failedNetwork: String? = null
 

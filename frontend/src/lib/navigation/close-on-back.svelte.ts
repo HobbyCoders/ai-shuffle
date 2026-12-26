@@ -15,14 +15,19 @@
  * again (paged out of the transcript and back) still has it, and no other row
  * does. An owner with no key (null) is never shown by Forward.
  */
-import { untrack } from 'svelte';
+import { tick, untrack } from 'svelte';
+import { platform } from '$lib/stores/platform.svelte';
 import { overlayEntry } from './app-history.svelte';
 
 const lastOpened = new Map<string, string | null>();
 
 export function closeOnBack(
 	marker: string,
-	{ key, isOpen, close, reopen }: { key: () => string | null; isOpen: () => boolean; close: () => void; reopen: () => boolean }
+	{ key, isOpen, close, reopen, afterOthers = false }: {
+		key: () => string | null; isOpen: () => boolean; close: () => void; reopen: () => boolean;
+		/** Take the Back step once a dialog closed by the same change has given up its own. */
+		afterOthers?: boolean;
+	}
 ): void {
 	const entry = overlayEntry(
 		marker,
@@ -37,12 +42,14 @@ export function closeOnBack(
 			}
 		}
 	);
+	let gone = false;
 	$effect(() => {
 		const open = isOpen();
 		untrack(() => {
 			if (open) {
 				lastOpened.set(marker, key());
-				entry.opened();
+				if (!afterOthers) entry.opened();
+				else void tick().then(() => { if (!gone && isOpen()) entry.opened(); });
 			} else entry.dismissed();
 		});
 	});
@@ -50,9 +57,21 @@ export function closeOnBack(
 	// pop the entry only if the app still stands on it. A teardown reads state
 	// as it was before the change that ended it, so the pop asks after it.
 	$effect(() => () => {
+		gone = true;
 		queueMicrotask(() => {
 			entry.dismissed();
 			entry.release();
 		});
 	});
+}
+
+/**
+ * A dialog, menu or panel of the phone app: Android Back closes it, and only
+ * it. `close` is what its own Close does; one that is busy may refuse, and one
+ * on a page of its own may go back to its first page, and Back is asked again
+ * next time. The web UI, where these are not Back steps, is unchanged.
+ */
+export function closeOnPhoneBack(marker: string, isOpen: () => boolean, close: () => void): void {
+	if (!untrack(() => platform.isMobile)) return;
+	closeOnBack(marker, { key: () => null, isOpen, close, reopen: () => false, afterOthers: true });
 }

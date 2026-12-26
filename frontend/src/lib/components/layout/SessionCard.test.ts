@@ -98,6 +98,7 @@ vi.mock('$lib/stores/session-git-state.svelte', () => ({
 }));
 
 import SessionCard from './SessionCard.svelte';
+import type { SessionCardStatus } from './session-card-data';
 
 /** A canonical `GitStatus`, trimmed to what the card actually reads. */
 function gitStatus(over: Record<string, unknown> = {}) {
@@ -281,7 +282,7 @@ describe('SessionCard actions', () => {
 
 		await fireEvent.click(screen.getByTitle('Settle chat'));
 
-		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false);
+		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false, null);
 		// The mobile shell's onSettled callback creates a new chat AND closes
 		// the drawer. Neither navigation callback should run for this action.
 		expect(onSettled).not.toHaveBeenCalled();
@@ -446,11 +447,19 @@ describe('SessionCard state word', () => {
 		expect(word(renderCard({ is_active: false }, { status: 'working', compact: true }).container)).toBe('Working');
 	});
 
-	it('draws a stopped chat and a queued one with their own marks', () => {
-		expect(renderCard({}, { status: 'stopped' }).container.querySelector('.lead [data-work-state="cancelled"]')).toBeTruthy();
-		cleanup();
-		const queued = renderCard({}, { status: 'queued' }).container;
-		expect(queued.querySelector('.lead [data-work-state="idle"]')).toBeTruthy();
+	it('draws how the chat stands as one line, and says in words what the line cannot', () => {
+		const read = (status: SessionCardStatus) => {
+			const { container } = renderCard({}, { status });
+			const facts = [container.querySelector('.lead [data-state]')?.getAttribute('data-state'), container.querySelector('.st.state')?.textContent];
+			cleanup();
+			return facts;
+		};
+		expect(read('working')).toEqual(['working', 'Working']);
+		expect(read('needs_permission')).toEqual(['needs', 'Needs permission']);
+		expect(read('failed')).toEqual(['failed', 'Failed']);
+		expect(read('queued')).toEqual(['done', 'Queued']);
+		expect(read('stopped')).toEqual(['done', 'Stopped']);
+		expect(read('offline')).toEqual(['done', 'Offline']);
 	});
 
 	it("names another worker's chat and drops the branch prefix", () => {
@@ -491,6 +500,28 @@ describe('SessionCard swipe gestures', () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.restoreAllMocks();
+	});
+
+	it('says a swiped chat was settled, with an Undo that brings it back', async () => {
+		const { container } = renderCard({ is_active: true });
+		const { frame, card } = parts(container);
+		await down(card, { x: 280 });
+		await move(frame, { x: 100 });
+		await up(frame, { x: 100 });
+		await vi.advanceTimersByTimeAsync(450);
+		expect(mocks.setSessionActive).toHaveBeenCalledExactlyOnceWith('session-a', false, null);
+		expect(mocks.banner).toHaveBeenCalledExactlyOnceWith('Chat settled', expect.objectContaining({ action: { label: 'Undo', onClick: expect.any(Function) } }));
+		const [, options] = mocks.banner.mock.calls[0] as [string, { action: { onClick: () => void } }];
+		options.action.onClick();
+		expect(mocks.setSessionActive).toHaveBeenLastCalledWith('session-a', true, null);
+	});
+
+	it('says nothing when the web settles a row', async () => {
+		platform.set('desktop');
+		renderCard({ is_active: true });
+		await fireEvent.click(screen.getByTitle('Settle chat'));
+		expect(mocks.setSessionActive).toHaveBeenCalledExactlyOnceWith('session-a', false);
+		expect(mocks.banner).not.toHaveBeenCalled();
 	});
 
 	it('never swipes with a mouse; the hover actions cover it', async () => {

@@ -103,6 +103,42 @@ function plural(n: number, word: string): string {
 	return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
+/** What each step of an operation is called on the button while it runs, and once it is done. */
+const STEP_WORDS: Record<string, [string, string]> = {
+	guard: ['Checking', 'Checked'],
+	message: ['Writing message', 'Message ready'],
+	branch: ['Creating branch', 'Branch created'],
+	commit: ['Committing', 'Committed'],
+	push: ['Pushing', 'Pushed'],
+	pull: ['Pulling', 'Pulled'],
+	pr: ['Opening PR', 'PR opened'],
+	create_pr: ['Opening PR', 'PR opened'],
+	merge: ['Merging', 'Merged'],
+	cleanup: ['Cleaning up', 'Merged']
+};
+
+export interface OperationLabel {
+	state: 'active' | 'done' | 'failed';
+	label: string;
+}
+
+/** The button's words while an operation is on: Committing, Pushing, Pushed. Null when there is none. */
+export function computeOperationLabel(operation: {
+	active: boolean; status: string; title: string | null; steps: { id: string; status: string }[];
+}): OperationLabel | null {
+	const { active, status, title, steps } = operation;
+	if (!active || status === 'idle') return null;
+	if (status === 'error') return { state: 'failed', label: `${title ?? 'Git'} failed` };
+	if (status === 'done') {
+		const last = steps.filter((step) => step.status === 'done').at(-1);
+		return { state: 'done', label: (last && STEP_WORDS[last.id]?.[1]) ?? 'Done' };
+	}
+	// Between two steps the one that starts next names it.
+	const now = steps.find((step) => step.status === 'running') ?? steps.find((step) => step.status === 'pending') ?? steps.at(-1);
+	return { state: 'active', label: (now && STEP_WORDS[now.id]?.[0]) ?? title ?? 'Working' };
+}
+
+
 export function computeHeaderSummary(input: HeaderSummaryInput): HeaderSummary {
 	const {
 		mergeBlocked,

@@ -19,15 +19,14 @@
 	 * GitActionOptionsDropdown for per-invocation overrides. Editors and operation
 	 * progress share the same surface, with Back returning to the overview.
 	 *
-	 * On narrow screens (the mobile shell, or a narrow web window) the panel
-	 * becomes a bottom sheet behind a scrim. A real Git load failure keeps a
+	 * In a narrow web window the panel becomes a bottom sheet behind a scrim; the
+	 * phone app shows the next step and a More menu in its shared PhoneSheet. A real Git load failure keeps a
 	 * direct "Git unavailable" retry. Confirmed non-repositories render nothing.
 	 */
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { obscuresTranscript } from '$lib/components/chat/transcript-reading-area';
 	import GitProgressPopover from './GitProgressPopover.svelte';
 	import { gitOperationState, gitOperations } from '$lib/stores/gitOperations.svelte';
-	import { buildShell } from '$lib/utils/platform';
 	import { GitBranch, GitCommitHorizontal, GitPullRequest, ChevronDown, ArrowDownToLine, ArrowUpFromLine, Rocket, TriangleAlert, ExternalLink, X, GitMerge, Eye } from 'lucide-svelte';
 	import { autoMerge } from '$lib/stores/auto-merge.svelte';
 	import { prWatches, repoFromPrUrl, watchKey, watchSummary } from '$lib/stores/pr-watches.svelte';
@@ -38,9 +37,14 @@
 	import { computeShowShipIt } from '$lib/stores/derived/ship-it-visibility';
 	import { isCurrentHeadMerged } from '$lib/stores/derived/merged-pr';
 	import { computePrimaryAction, mergeBlockedByMergeability, type PrimaryGitAction } from '$lib/stores/derived/git-primary-action';
-	import { computeCompactBadge, computeHeaderSummary, computePipeline, computeUncommittedChanges, computeUnreadableCheckoutSummary } from '$lib/stores/derived/git-header-summary';
+	import { computeCompactBadge, computeHeaderSummary, computeOperationLabel, computePipeline, computeUncommittedChanges, computeUnreadableCheckoutSummary } from '$lib/stores/derived/git-header-summary';
 	import { gitWritesBlocked, shouldShowGitPanelTrigger } from '$lib/components/layout/git-header-visibility';
-	import GitActionOptionsDropdown from './GitActionOptionsDropdown.svelte';
+	import GitActionOptionsDropdown, { editorTitles } from './GitActionOptionsDropdown.svelte';
+	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
+	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
+	import RollingText from '$lib/components/ui/RollingText.svelte';
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
+	import { platform } from '$lib/stores/platform.svelte';
 	import { computeShipItSteps, pendingPrNotice } from '$lib/stores/derived/git-action-options';
 	import type {
 		CommitOptions,
@@ -177,6 +181,8 @@
 	// with submit blocked until a read answers. Everything else shows Retry.
 	const editorHeld = $derived(!!error && !refusal && !!activeEditor && (isGitRepo || isWorktreeMode));
 	const progressActive = $derived($gitOperationState.active);
+	/** The button says how the operation goes, whether or not its panel is open. */
+	const doing = $derived(compact ? null : computeOperationLabel($gitOperationState));
 	// Open the panel when an operation STARTS while this header is mounted, so
 	// its progress is visible. Never on mount: a failed operation stays active
 	// until Dismiss, and a resumed Ship It is active before mount, so opening on
@@ -216,15 +222,18 @@
 	let panelRef = $state<HTMLDivElement | null>(null);
 	// The native mobile build stays a sheet on foldables at ANY width. Web
 	// windows use a sheet on phones and coarse-pointer tablets.
-	let sheetLayout = $state(buildShell() === 'mobile');
+	let sheetLayout = $state(platform.isMobile);
 	onMount(() => {
 		if (typeof window.matchMedia !== 'function') return;
 		const media = window.matchMedia('(max-width: 700px), (pointer: coarse)');
-		const update = () => { sheetLayout = buildShell() === 'mobile' || media.matches; };
+		const update = () => { sheetLayout = platform.isMobile || media.matches; };
 		update();
 		media.addEventListener('change', update);
 		return () => media.removeEventListener('change', update);
 	});
+	/** The phone app shows the panel in its shared bottom sheet, which owns
+	 *  dismissal, focus and Android Back. */
+	const phone = $derived(platform.isMobile);
 	let sheetOffset = $state(0);
 	let draggingSheet = $state(false);
 	let dragPointer: number | null = null;
@@ -452,6 +461,9 @@
 		prNumber: namedPr?.number ?? null,
 		defaultBranch
 	}));
+	/** Why the panel's actions wait, in words. */
+	const lockReason = $derived(isStreaming ? 'Git actions wait until this reply finishes.'
+		: showShipIt && mergeBlocked ? `PR #${shownPr?.number} has merge conflicts. Resolve them before shipping.` : null);
 	const compactBadge = $derived(compact ? computeCompactBadge(summary, {
 		filesChanged,
 		commitsAhead: commitsAheadUpstream,
@@ -545,7 +557,7 @@
 	// Close the panel (and any inline editor in it) on an outside click. The
 	// editors have no outside-click handling of their own.
 	function handleClickOutside(e: MouseEvent) {
-		if (!panelOpen || openedByOperation) return;
+		if (phone || !panelOpen || openedByOperation) return;
 		// Use the path captured at dispatch. A real click lets Svelte flush between
 		// listeners, so a chevron, Back or Dismiss button can already be detached
 		// from the panel by the time this window listener runs.
@@ -557,7 +569,7 @@
 	function handleKeydown(e: KeyboardEvent) {
 		// A popover closes itself on Escape (back to the panel); the panel only
 		// closes when it is the thing on top.
-		if (e.key === 'Escape' && $openHeaderDropdown === 'git-panel') { e.preventDefault(); closePanel(); }
+		if (!phone && e.key === 'Escape' && $openHeaderDropdown === 'git-panel') { e.preventDefault(); closePanel(); }
 	}
 
 	// Clear our shared-store flag on unmount so the panel doesn't re-open on remount.
@@ -565,12 +577,353 @@
 		openHeaderDropdown.update((cur) => (isPanelId(cur) ? null : cur));
 	});
 
+	// ── The phone's overview ────────────────────────────────────────────────
+	type PhoneStep = 'pull' | 'commit' | 'push' | 'create-pr' | 'pr';
+	/** What can be done now, the next step first. */
+	const phoneSteps = $derived<PhoneStep[]>([
+		...(needsPull ? ['pull' as const] : []),
+		...(primaryAction === 'commit' ? ['commit' as const] : []),
+		...(canPush ? ['push' as const] : []),
+		...(primaryAction === 'create-pr' ? ['create-pr' as const] : []),
+		...(namedPr ? ['pr' as const] : [])
+	]);
+	const phoneErrors = $derived((sessionId && autoMerge.error[sessionId]) || prWatches.error[watchBusyKey] || '');
+	const hasPhoneMore = $derived(!githubAvailable || !!shownPr || phoneSteps.length > 2 || (!actionsBusy && (showShipIt || phoneSteps.some((step) => step !== 'pr'))));
+	let phoneMoreOpen = $state(false);
+	$effect(() => { if (!panelOpen) phoneMoreOpen = false; });
+
 	const fileLabel = (n: number) => `${n} file${n === 1 ? '' : 's'}`;
 	const commitLabel = (n: number) => `${n} commit${n === 1 ? '' : 's'}`;
 	const MAX_FILES = 6;
 </script>
 
 <svelte:window onclick={handleClickOutside} onkeydown={handleKeydown} />
+
+{#snippet statusLine()}
+	<div class="gp-sum">
+		<span class="light tone-{summary.tone}" class:pending={snapshotPending}></span>
+		<span class="gp-sum-text">{summary.summary}</span>
+		{#if namedPr}
+			<a class="pr-pill" class:conflict={mergeBlocked} href={namedPr.url} target="_blank" rel="noopener noreferrer" title={namedPr.title}>
+				PR #{namedPr.number} {mergeBlocked ? 'conflicts' : 'open'}{#if prIsLastKnown}?{/if}
+			</a>
+		{/if}
+	</div>
+{/snippet}
+
+<!-- The panel's contents: one copy for the desktop panel, the narrow web sheet
+     and the phone app's PhoneSheet, so every lock applies to all three. -->
+{#snippet panelBody()}
+	{#if activeEditor}
+		{#key activeEditor}
+			<GitActionOptionsDropdown id={editorId} action={activeEditor} {currentBranch} {defaultBranch}
+				baseBranches={baseBranchNames} openPR={shownPr} {hasChanges} {isWorktreeMode}
+				canCommitOnNewBranch={!isWorktreeMode}
+				unpushed={snapshot.status?.unpushed} busy={actionsBusy}
+				submitBlocked={error ? 'Git is unavailable right now. Your text is kept; submit once Git answers again.'
+					: activeEditor === 'shipit' && mergeBlocked
+					? `PR #${shownPr?.number} has merge conflicts. Resolve them before shipping; you can still change these settings.`
+					: awaitsPrConfirmation(`git-${activeEditor}` as GitActionDropdownId)
+					? `Waiting for ${forgeName} to confirm ${isGitlab ? 'MR !' : 'PR #'}${lastKnownPr?.number}. Your settings are kept; submit once it answers.`
+					: snapshotPending ? 'Checking the latest Git state…' : null}
+				prPendingNote={lastKnownPr ? pendingPrNotice(lastKnownPr) : null}
+				titled={phone}
+				onClose={() => leaveEditor(`git-${activeEditor}` as GitActionDropdownId)}
+				onCommit={(o) => submitEditor('git-commit', onClickCommit, o)} onPush={(o) => submitEditor('git-push', onClickPush, o)}
+				onPull={(o) => submitEditor('git-pull', onClickPull, o)} onCreatePR={(o) => submitEditor('git-pr', onClickCreatePR, o)}
+				onShipIt={(o) => submitEditor('git-shipit', onClickShipIt, o)} />
+		{/key}
+	{:else}
+		<GitProgressPopover />
+	{#if !isGitRepo}
+		<div class="gp-unreadable">
+			<!-- The head above already says what is wrong; this says what it means. -->
+			{#if snapshotPending}
+				<p class="gp-empty">Git actions appear once it loads.</p>
+			{:else}
+				<p class="gp-empty">Git actions are paused until it can be read again.</p>
+				<button class="gp-review" onclick={() => git.retryLoad()}>Check again</button>
+			{/if}
+		</div>
+	{:else}
+	<!-- Ship It pipeline: one-click commit → push → PR → merge → cleanup -->
+	<div class="gp-pipe" class:blocked={showShipIt && mergeBlocked}>
+		{#if showShipIt && mergeBlocked}<TriangleAlert size={15} strokeWidth={1.6} />{:else}<Rocket size={15} strokeWidth={1.6} />{/if}
+		<ol class="steps" aria-label="Ship It steps">
+			{#each pipeline as step (step.id)}
+				<li class="step {step.state}"><i></i>{step.label}</li>
+			{/each}
+		</ol>
+		{#if showShipIt}
+			<div class="split-btn-group ship-go" class:blocked={mergeBlocked}>
+				<button
+					class="split-main"
+					class:stale={snapshotPending}
+					onclick={() => fire(onClickShipIt)}
+					disabled={primaryDisabled || mergeBlocked}
+					aria-label="Ship It"
+					title={isStreaming ? 'Cannot ship during streaming' : mergeBlocked
+						? `PR #${shownPr?.number} has merge conflicts — resolve them before shipping`
+						: `${shipItSummary}${lastKnownSuffix}`}
+				>
+					{mergeBlocked ? 'Fix conflicts first' : 'Ship It'}
+				</button>
+				<button
+					class="split-chevron"
+					class:active={shipItOptsOpen}
+					onclick={() => toggleActionDropdown('git-shipit')}
+					data-editor="git-shipit"
+					disabled={actionsBusy}
+					aria-label="Ship It options"
+					aria-controls={editorId}
+					aria-expanded={shipItOptsOpen}
+					title="Ship It options"
+				>
+					<ChevronDown size={11} strokeWidth={1.5} />
+				</button>
+			</div>
+		{:else}
+			<span class="ship-off">{!githubAvailable ? 'Needs GitHub or GitLab' : lastKnownPr ? `Waiting for ${forgeName}` : 'Nothing to ship'}</span>
+		{/if}
+	</div>
+
+	<div class="gp-rows">
+		<!-- Commit -->
+		{#if primaryAction === 'commit'}
+			<div class="row-group">
+				<button class="row" aria-label="Commit" class:stale={snapshotPending} disabled={primaryDisabled}
+					onclick={() => quickCommitNeedsChoice ? toggleActionDropdown('git-commit') : fire(onClickCommit)}
+					title={isStreaming ? 'Cannot commit during streaming' : quickCommitNeedsChoice ? `On ${defaultBranch}: choose a new branch or an explicit push` : 'Quick commit with saved settings'}>
+					<GitCommitHorizontal size={14} strokeWidth={1.5} />
+					<span class="row-text"><span class="row-title">Commit</span><span class="row-sub"><span class="count">{fileLabel(filesChanged)}</span>{#if quickCommitNeedsChoice}<span class="on-default"> · on {defaultBranch}</span>{/if}</span></span>
+				</button>
+				<button class="row-opts" class:active={commitOptsOpen} onclick={() => toggleActionDropdown('git-commit')} data-editor="git-commit" disabled={actionsBusy}
+					aria-label="Commit options" aria-controls={editorId} aria-expanded={commitOptsOpen} title="Commit options">
+					<ChevronDown size={12} strokeWidth={1.5} />
+				</button>
+			</div>
+		{:else}
+			<div class="row-group off">
+				<button class="row" aria-label="Commit" disabled>
+					<GitCommitHorizontal size={14} strokeWidth={1.5} />
+					<span class="row-text"><span class="row-title">Commit</span><span class="row-sub">{hasChanges ? 'pull first' : 'nothing new'}</span></span>
+				</button>
+			</div>
+		{/if}
+
+		<!-- Push -->
+		{#if canPush}
+			<div class="row-group">
+				<button class="row" aria-label="Push" class:stale={snapshotPending} disabled={primaryDisabled}
+					onclick={() => fire(onClickPush)}
+					title={isStreaming ? 'Cannot push during streaming' : `${commitLabel(commitsAheadUpstream)} to push`}>
+					<ArrowUpFromLine size={14} strokeWidth={1.5} />
+					<span class="row-text"><span class="row-title">Push</span><span class="row-sub"><span class="count">{commitLabel(commitsAheadUpstream)}</span></span></span>
+				</button>
+				<button class="row-opts" class:active={pushOptsOpen} onclick={() => toggleActionDropdown('git-push')} data-editor="git-push" disabled={actionsBusy}
+					aria-label="Push options" aria-controls={editorId} aria-expanded={pushOptsOpen} title="Push options">
+					<ChevronDown size={12} strokeWidth={1.5} />
+				</button>
+			</div>
+		{:else}
+			<div class="row-group off">
+				<button class="row" aria-label="Push" disabled>
+					<ArrowUpFromLine size={14} strokeWidth={1.5} />
+					<span class="row-text"><span class="row-title">Push</span><span class="row-sub">{!hasUpstream ? 'no upstream yet' : needsPull ? 'pull first' : hasChanges ? 'commit first' : 'up to date'}</span></span>
+				</button>
+			</div>
+		{/if}
+
+		<!-- Pull (when behind upstream, including diverged state) -->
+		{#if needsPull}
+			<div class="row-group">
+				<button class="row" aria-label={isDiverged ? 'Sync' : 'Pull'} class:stale={snapshotPending} class:diverged={isDiverged} disabled={primaryDisabled}
+					onclick={() => fire(onClickPull)}
+					title={isStreaming
+						? 'Cannot pull during streaming'
+						: isDiverged
+							? `Quick sync — ${commitsAheadUpstream} ahead, ${commitsBehindUpstream} behind upstream`
+							: `Quick pull ${commitLabel(commitsBehindUpstream)} with saved settings`}>
+					<ArrowDownToLine size={14} strokeWidth={1.5} />
+					<span class="row-text"><span class="row-title">{isDiverged ? 'Sync' : 'Pull'}</span><span class="row-sub"><span class="count warn">{commitsBehindUpstream} behind</span></span></span>
+				</button>
+				<button class="row-opts" class:active={pullOptsOpen} onclick={() => toggleActionDropdown('git-pull')} data-editor="git-pull" disabled={actionsBusy}
+					aria-label="Pull options" aria-controls={editorId} aria-expanded={pullOptsOpen} title="Pull options">
+					<ChevronDown size={12} strokeWidth={1.5} />
+				</button>
+			</div>
+		{:else}
+			<div class="row-group off">
+				<button class="row" aria-label="Pull" disabled>
+					<ArrowDownToLine size={14} strokeWidth={1.5} />
+					<span class="row-text"><span class="row-title">Pull</span><span class="row-sub">{hasUpstream ? 'nothing to pull' : 'no upstream yet'}</span></span>
+				</button>
+			</div>
+		{/if}
+
+		<!-- Create PR / open PR -->
+		{#if primaryAction === 'create-pr'}
+			<div class="row-group">
+				<button class="row" aria-label="Create PR" class:stale={snapshotPending} disabled={primaryDisabled}
+					onclick={() => fire(onClickCreatePR)}
+					title={isStreaming ? 'Cannot create PR during streaming' : `Quick create PR (${commitLabel(commitsAhead)} ahead)`}>
+					<GitPullRequest size={14} strokeWidth={1.5} />
+					<span class="row-text"><span class="row-title">Create PR</span><span class="row-sub">into {defaultBranch}</span></span>
+				</button>
+				<button class="row-opts" class:active={prOptsOpen} onclick={() => toggleActionDropdown('git-pr')} data-editor="git-pr" disabled={actionsBusy}
+					aria-label="Pull request options" aria-controls={editorId} aria-expanded={prOptsOpen} title="Pull request options">
+					<ChevronDown size={12} strokeWidth={1.5} />
+				</button>
+			</div>
+		{:else if shownPr}
+			<div class="row-group">
+				<a class="row link" href={shownPr.url} target="_blank" rel="noopener noreferrer" aria-label="Open {isGitlab ? 'MR !' : 'PR #'}{shownPr.number} on {forgeName}" title={shownPr.title}>
+					<GitPullRequest size={14} strokeWidth={1.5} />
+					<span class="row-text"><span class="row-title">{isGitlab ? 'Open merge request' : 'Open pull request'}</span><span class="row-sub">{isGitlab ? '!' : '#'}{shownPr.number} on {forgeName}</span></span>
+					<ExternalLink size={12} strokeWidth={1.5} class="row-trail" />
+				</a>
+			</div>
+			<!-- Merge when green reads CI through gh: GitHub projects only. -->
+			{#if sessionId && !isGitlab}
+				<div class="row-group">
+					<button class="row" role="switch" aria-checked={mergeWhenGreen}
+						disabled={!!autoMerge.busy[sessionId]}
+						onclick={() => sessionId && autoMerge.toggle(sessionId)}
+						title="Merge this PR automatically once every CI check passes and no session is working in its branch">
+						<GitMerge size={14} strokeWidth={1.5} />
+						<span class="row-text">
+							<span class="row-title">Merge when green{mergeWhenGreen ? ': on' : ''}</span>
+							<span class="row-sub">{autoMerge.error[sessionId] || (mergeWhenGreen ? 'watching CI, merges when it passes' : 'merge after CI passes')}</span>
+						</span>
+					</button>
+				</div>
+			{/if}
+			{#if watchRepo}
+				<div class="row-group">
+					<button class="row" role="switch" aria-checked={!!prWatch}
+						disabled={!!prWatches.busy[watchBusyKey]}
+						onclick={() => watchRepo && shownPr && prWatches.toggle({ repo: watchRepo, number: shownPr.number, url: shownPr.url, title: shownPr.title, sessionId })}
+						title="Check this PR for failed CI, reviews and conflicts, and wake this chat when it needs attention. Limits are in Settings > Usage > PR watch.">
+						<Eye size={14} strokeWidth={1.5} />
+						<span class="row-text">
+							<span class="row-title">Watch PR{prWatch ? ': on' : ''}</span>
+							<span class="row-sub">{prWatches.error[watchBusyKey] || watchSummary(prWatch)}</span>
+						</span>
+					</button>
+				</div>
+			{/if}
+		{:else if lastKnownPr}
+			<!-- Last-known PR only: a link, with no merge, watch or other write. -->
+			<div class="row-group">
+				<a class="row link" href={lastKnownPr.url} target="_blank" rel="noopener noreferrer" aria-label="Open {isGitlab ? 'MR !' : 'PR #'}{lastKnownPr.number} on {forgeName} (last known)" title={lastKnownPr.title}>
+					<GitPullRequest size={14} strokeWidth={1.5} />
+					<span class="row-text"><span class="row-title">{isGitlab ? 'Open merge request' : 'Open pull request'}</span><span class="row-sub">{isGitlab ? '!' : '#'}{lastKnownPr.number} · last known, {forgeName} unreachable</span></span>
+					<ExternalLink size={12} strokeWidth={1.5} class="row-trail" />
+				</a>
+			</div>
+		{:else}
+			<div class="row-group off">
+				<button class="row" aria-label="Create PR" disabled>
+					<GitPullRequest size={14} strokeWidth={1.5} />
+					<span class="row-text"><span class="row-title">Create PR</span><span class="row-sub">{!githubAvailable ? 'needs GitHub or GitLab' : hasChanges ? 'commit first' : isOnDefaultBranch ? `${phone ? 'already ' : ''}on ${defaultBranch}` : 'nothing to open'}</span></span>
+				</button>
+			</div>
+		{/if}
+	</div>
+
+	<!-- Changed files (each opens the review panel) -->
+	<div class="gp-files">
+		<div class="gp-files-head">
+			<span>{hasChanges ? `Changed files · ${filesChanged}` : 'Changed files'}</span>
+			{#if hasChanges && onOpenDiffReview}
+				<button class="gp-review" onclick={() => leaveForReview(onOpenDiffReview)}>Review all</button>
+			{/if}
+		</div>
+		{#if hasChanges && changedFiles.length > 0}
+			<!-- A file staged and then edited again is listed once per category. -->
+			{#each changedFiles.slice(0, MAX_FILES) as f (`${f.category}:${f.file}`)}
+				<button class="file" onclick={() => leaveForReview(onOpenDiffReview)} disabled={!onOpenDiffReview} title={f.file}>
+					<span class="file-path">{f.file}</span>
+					<span class="file-counts">
+						{#if f.additions > 0}<span class="additions">+{f.additions}</span>{/if}
+						{#if f.deletions > 0}<span class="deletions">−{f.deletions}</span>{/if}
+						{#if f.is_binary}<span class="binary">binary</span>{/if}
+					</span>
+				</button>
+			{/each}
+			{#if changedFiles.length > MAX_FILES}
+				<button class="file more" onclick={() => leaveForReview(onOpenDiffReview)} disabled={!onOpenDiffReview}>
+					<span class="file-path">{changedFiles.length - MAX_FILES} more…</span>
+				</button>
+			{/if}
+		{:else if hasChanges}
+			<p class="gp-empty">{fileLabel(filesChanged)} changed.</p>
+		{:else}
+			<p class="gp-empty">Working tree is clean.</p>
+		{/if}
+	</div>
+	{/if}
+	{/if}
+{/snippet}
+
+<!-- The phone app's overview (ui/PhoneMenu.svelte): the one next step, large,
+     then the changes. More has each action's options and the pull request's
+     switches. A step that cannot run now is left out; why everything waits is
+     said once. -->
+{#snippet phoneStep(step: PhoneStep, look: string)}
+	{#if step === 'pull'}
+		<button type="button" class={look} disabled={primaryDisabled} onclick={() => fire(onClickPull)}>{isDiverged ? 'Sync' : 'Pull'} {commitLabel(commitsBehindUpstream)}</button>
+	{:else if step === 'commit'}
+		<button type="button" class={look} disabled={primaryDisabled} onclick={() => quickCommitNeedsChoice ? toggleActionDropdown('git-commit') : fire(onClickCommit)}>Commit {fileLabel(filesChanged)}</button>
+	{:else if step === 'push'}
+		<button type="button" class={look} disabled={primaryDisabled} onclick={() => fire(onClickPush)}>Push {commitLabel(commitsAheadUpstream)}</button>
+	{:else if step === 'create-pr'}
+		<button type="button" class={look} disabled={primaryDisabled} onclick={() => fire(onClickCreatePR)}>Open {isGitlab ? 'merge' : 'pull'} request</button>
+	{:else if namedPr}
+		<a class={look} href={namedPr.url} target="_blank" rel="noopener noreferrer" title={namedPr.title}>See {isGitlab ? 'merge request !' : 'pull request #'}{namedPr.number}</a>
+	{/if}
+{/snippet}
+{#snippet phoneOptions(id: GitActionDropdownId, label: string)}
+	<button type="button" class="phone-sheet-row" data-editor={id} onclick={() => toggleActionDropdown(id)}>{label}</button>
+{/snippet}
+{#snippet phoneOverview()}
+	<GitProgressPopover />
+	<PhoneMenu label="Git" bind:moreOpen={phoneMoreOpen} more={hasPhoneMore ? phoneMore : undefined}>
+		{#snippet lead()}
+			{#if phoneSteps.length}{@render phoneStep(phoneSteps[0], 'phone-menu-lead')}{:else}<p class="phone-menu-lead">{snapshotPending ? 'Checking' : 'Up to date'}</p>{/if}
+			{#if lockReason || prIsLastKnown || phoneErrors}
+				<p class="phone-menu-note">{lockReason ?? (phoneErrors || `${forgeName} cannot be reached. This is how it was last time.`)}</p>
+			{/if}
+		{/snippet}
+		{#if hasChanges && onOpenDiffReview}
+			<button type="button" class="phone-sheet-row" onclick={() => leaveForReview(onOpenDiffReview)}>See changes<span class="value">{additions || deletions ? `+${additions} −${deletions}` : fileLabel(filesChanged)}</span></button>
+		{/if}
+		{#if showShipIt && !mergeBlocked && !primaryDisabled}
+			<button type="button" class="phone-sheet-row" title={shipItSummary} onclick={() => fire(onClickShipIt)}>Ship It</button>
+		{/if}
+		{#if phoneSteps.length > 1}{@render phoneStep(phoneSteps[1], 'phone-sheet-row')}{/if}
+	</PhoneMenu>
+{/snippet}
+{#snippet phoneMore()}
+	{#each phoneSteps.slice(2) as step (step)}{@render phoneStep(step, 'phone-sheet-row')}{/each}
+	{#if shownPr && sessionId && !isGitlab}
+		<button type="button" class="phone-sheet-row" role="switch" aria-checked={mergeWhenGreen} disabled={!!autoMerge.busy[sessionId]} onclick={() => sessionId && autoMerge.toggle(sessionId)}
+			title="Merge this PR automatically once every CI check passes and no session is working in its branch"><span class="grow">Merge when green</span><span class="ctl-switch" aria-hidden="true"></span></button>
+	{/if}
+	{#if shownPr && watchRepo}
+		<button type="button" class="phone-sheet-row" role="switch" aria-checked={!!prWatch} disabled={!!prWatches.busy[watchBusyKey]}
+			onclick={() => watchRepo && shownPr && prWatches.toggle({ repo: watchRepo, number: shownPr.number, url: shownPr.url, title: shownPr.title, sessionId })}
+			title="Check this PR for failed CI, reviews and conflicts, and wake this chat when it needs attention. Limits are in Settings > Usage > PR watch."><span class="grow">Watch it for me</span><span class="ctl-switch" aria-hidden="true"></span></button>
+	{/if}
+	{#if !actionsBusy}
+		{#if phoneSteps.includes('pull')}{@render phoneOptions('git-pull', 'Pull with options')}{/if}
+		{#if phoneSteps.includes('commit')}{@render phoneOptions('git-commit', 'Commit with options')}{/if}
+		{#if phoneSteps.includes('push')}{@render phoneOptions('git-push', 'Push with options')}{/if}
+		{#if phoneSteps.includes('create-pr')}{@render phoneOptions('git-pr', 'Pull request with options')}{/if}
+		{#if showShipIt}{@render phoneOptions('git-shipit', 'Ship It with options')}{/if}
+	{/if}
+	{#if !githubAvailable}<p class="phone-menu-note">Pull requests need GitHub or GitLab.</p>{/if}
+{/snippet}
 
 {#if !repositoryAbsent}
 <div class="git-actions" class:sheet-layout={sheetLayout}>
@@ -624,12 +977,13 @@
 		class:compact-btn={compact}
 		class:stale={snapshotPending}
 		class:open={panelOpen}
+		class:op-failed={doing?.state === 'failed'}
 		bind:this={triggerRef}
 		onclick={togglePanel}
 		aria-expanded={panelOpen}
 		aria-haspopup="dialog"
-		aria-label="Git actions: {summary.summary}{lastKnownSuffix}"
-		title="{summary.summary}{lastKnownSuffix}"
+		aria-label="Git actions: {doing?.label ?? summary.summary + lastKnownSuffix}"
+		title={doing?.label ?? summary.summary + lastKnownSuffix}
 	>
 		{#if compact}
 			<span class="cg-glyph">
@@ -643,19 +997,20 @@
 				{#if prIsLastKnown}<span class="last-known-dot cg-last-known" aria-hidden="true"></span>{/if}
 			</span>
 		{:else}
-		{#if summary.icon === 'alert'}<TriangleAlert size={14} strokeWidth={1.6} />
+		{#if doing}<StateIcon state={doing.state} size={14} />
+		{:else if summary.icon === 'alert'}<TriangleAlert size={14} strokeWidth={1.6} />
 		{:else if summary.icon === 'pull'}<ArrowDownToLine size={14} strokeWidth={1.6} />
 		{:else if summary.icon === 'push'}<ArrowUpFromLine size={14} strokeWidth={1.6} />
 		{:else if summary.icon === 'pr'}<GitPullRequest size={14} strokeWidth={1.6} />
 		{:else}<GitBranch size={14} strokeWidth={1.6} />{/if}
-		{#if summary.tone === 'changes' && (additions > 0 || deletions > 0)}
+		{#if !doing && summary.tone === 'changes' && (additions > 0 || deletions > 0)}
 			<span class="stat-line">
 				{#if additions > 0}<span class="stat additions">+{additions}</span>{/if}
 				{#if deletions > 0}<span class="stat deletions">−{deletions}</span>{/if}
 			</span>
 		{/if}
-		{#if summary.label}<span class="btn-label" class:branch-label={!isGitRepo}>{summary.label}</span>{/if}
-		{#if summary.detail}<span class="btn-detail">{summary.detail}</span>{/if}
+		{#if doing || summary.label}<span class="btn-label" class:branch-label={!isGitRepo && !doing}><RollingText text={doing?.label ?? summary.label ?? ''} /></span>{/if}
+		{#if !doing && summary.detail}<span class="btn-detail">{summary.detail}</span>{/if}
 		{#if prIsLastKnown}
 			<span class="last-known-dot" aria-label="Last known PR state — {forgeName} unreachable"></span>
 		{/if}
@@ -663,7 +1018,15 @@
 		{/if}
 	</button>
 
-	{#if panelOpen}
+	{#if phone}
+		<PhoneSheet open={panelOpen} title={activeEditor ? editorTitles[activeEditor] : (currentBranch ?? 'Git')} label={activeEditor ? editorTitles[activeEditor] : 'Git'}
+			subtitle={activeEditor ? undefined : (projectName ?? undefined)} marker="git-panel" initialFocus=".phone-menu-lead"
+			onBack={activeEditor ? () => void leaveEditor(`git-${activeEditor}` as GitActionDropdownId) : undefined} onClose={closePanel}>
+			<div class="git-sheet sheet-layout" bind:this={panelRef}>
+				{#if activeEditor || !isGitRepo}{@render panelBody()}{:else}{@render phoneOverview()}{/if}
+			</div>
+		</PhoneSheet>
+	{:else if panelOpen}
 		<!-- Scrim only takes effect in the bottom-sheet layout (see CSS). -->
 		<div class="git-scrim" aria-hidden="true"></div>
 		<div class="git-panel ui-surface" use:obscuresTranscript={sheetLayout} class:dragging-sheet={draggingSheet} style:--sheet-offset={`${sheetOffset}px`} bind:this={panelRef} role="dialog" aria-label="Git actions">
@@ -688,265 +1051,10 @@
 						<span class="gp-base">into <b>{defaultBranch}</b></span>
 					{/if}
 				</div>
-				<div class="gp-sum">
-					<span class="light tone-{summary.tone}" class:pending={snapshotPending}></span>
-					<span class="gp-sum-text">{summary.summary}</span>
-					{#if namedPr}
-						<a class="pr-pill" class:conflict={mergeBlocked} href={namedPr.url} target="_blank" rel="noopener noreferrer" title={namedPr.title}>
-							PR #{namedPr.number} {mergeBlocked ? 'conflicts' : 'open'}{#if prIsLastKnown}?{/if}
-						</a>
-					{/if}
-				</div>
+				{@render statusLine()}
 			</div>
 
-			{#if activeEditor}
-				{#key activeEditor}
-					<GitActionOptionsDropdown id={editorId} action={activeEditor} {currentBranch} {defaultBranch}
-						baseBranches={baseBranchNames} openPR={shownPr} {hasChanges} {isWorktreeMode}
-						canCommitOnNewBranch={!isWorktreeMode}
-						unpushed={snapshot.status?.unpushed} busy={actionsBusy}
-						submitBlocked={error ? 'Git is unavailable right now. Your text is kept; submit once Git answers again.'
-							: activeEditor === 'shipit' && mergeBlocked
-							? `PR #${shownPr?.number} has merge conflicts. Resolve them before shipping; you can still change these settings.`
-							: awaitsPrConfirmation(`git-${activeEditor}` as GitActionDropdownId)
-							? `Waiting for ${forgeName} to confirm ${isGitlab ? 'MR !' : 'PR #'}${lastKnownPr?.number}. Your settings are kept; submit once it answers.`
-							: snapshotPending ? 'Checking the latest Git state…' : null}
-						prPendingNote={lastKnownPr ? pendingPrNotice(lastKnownPr) : null}
-						onClose={() => leaveEditor(`git-${activeEditor}` as GitActionDropdownId)}
-						onCommit={(o) => submitEditor('git-commit', onClickCommit, o)} onPush={(o) => submitEditor('git-push', onClickPush, o)}
-						onPull={(o) => submitEditor('git-pull', onClickPull, o)} onCreatePR={(o) => submitEditor('git-pr', onClickCreatePR, o)}
-						onShipIt={(o) => submitEditor('git-shipit', onClickShipIt, o)} />
-				{/key}
-			{:else}
-				<GitProgressPopover />
-			{#if !isGitRepo}
-				<div class="gp-unreadable">
-					<!-- The head above already says what is wrong; this says what it means. -->
-					{#if snapshotPending}
-						<p class="gp-empty">Git actions appear once it loads.</p>
-					{:else}
-						<p class="gp-empty">Git actions are paused until it can be read again.</p>
-						<button class="gp-review" onclick={() => git.retryLoad()}>Check again</button>
-					{/if}
-				</div>
-			{:else}
-			<!-- Ship It pipeline: one-click commit → push → PR → merge → cleanup -->
-			<div class="gp-pipe" class:blocked={showShipIt && mergeBlocked}>
-				{#if showShipIt && mergeBlocked}<TriangleAlert size={15} strokeWidth={1.6} />{:else}<Rocket size={15} strokeWidth={1.6} />{/if}
-				<ol class="steps" aria-label="Ship It steps">
-					{#each pipeline as step (step.id)}
-						<li class="step {step.state}"><i></i>{step.label}</li>
-					{/each}
-				</ol>
-				{#if showShipIt}
-					<div class="split-btn-group ship-go" class:blocked={mergeBlocked}>
-						<button
-							class="split-main"
-							class:stale={snapshotPending}
-							onclick={() => fire(onClickShipIt)}
-							disabled={primaryDisabled || mergeBlocked}
-							aria-label="Ship It"
-							title={isStreaming ? 'Cannot ship during streaming' : mergeBlocked
-								? `PR #${shownPr?.number} has merge conflicts — resolve them before shipping`
-								: `${shipItSummary}${lastKnownSuffix}`}
-						>
-							{mergeBlocked ? 'Fix conflicts first' : 'Ship It'}
-						</button>
-						<button
-							class="split-chevron"
-							class:active={shipItOptsOpen}
-							onclick={() => toggleActionDropdown('git-shipit')}
-							data-editor="git-shipit"
-							disabled={actionsBusy}
-							aria-label="Ship It options"
-							aria-controls={editorId}
-							aria-expanded={shipItOptsOpen}
-							title="Ship It options"
-						>
-							<ChevronDown size={11} strokeWidth={1.5} />
-						</button>
-					</div>
-				{:else}
-					<span class="ship-off">{!githubAvailable ? 'Needs GitHub or GitLab' : lastKnownPr ? `Waiting for ${forgeName}` : 'Nothing to ship'}</span>
-				{/if}
-			</div>
-
-			<div class="gp-rows">
-				<!-- Commit -->
-				{#if primaryAction === 'commit'}
-					<div class="row-group">
-						<button class="row" aria-label="Commit" class:stale={snapshotPending} disabled={primaryDisabled}
-							onclick={() => quickCommitNeedsChoice ? toggleActionDropdown('git-commit') : fire(onClickCommit)}
-							title={isStreaming ? 'Cannot commit during streaming' : quickCommitNeedsChoice ? `On ${defaultBranch}: choose a new branch or an explicit push` : 'Quick commit with saved settings'}>
-							<GitCommitHorizontal size={14} strokeWidth={1.5} />
-							<span class="row-text"><span class="row-title">Commit</span><span class="row-sub"><span class="count">{fileLabel(filesChanged)}</span>{#if quickCommitNeedsChoice}<span class="on-default"> · on {defaultBranch}</span>{/if}</span></span>
-						</button>
-						<button class="row-opts" class:active={commitOptsOpen} onclick={() => toggleActionDropdown('git-commit')} data-editor="git-commit" disabled={actionsBusy}
-							aria-label="Commit options" aria-controls={editorId} aria-expanded={commitOptsOpen} title="Commit options">
-							<ChevronDown size={12} strokeWidth={1.5} />
-						</button>
-					</div>
-				{:else}
-					<div class="row-group off">
-						<button class="row" aria-label="Commit" disabled>
-							<GitCommitHorizontal size={14} strokeWidth={1.5} />
-							<span class="row-text"><span class="row-title">Commit</span><span class="row-sub">{hasChanges ? 'pull first' : 'nothing new'}</span></span>
-						</button>
-					</div>
-				{/if}
-
-				<!-- Push -->
-				{#if canPush}
-					<div class="row-group">
-						<button class="row" aria-label="Push" class:stale={snapshotPending} disabled={primaryDisabled}
-							onclick={() => fire(onClickPush)}
-							title={isStreaming ? 'Cannot push during streaming' : `${commitLabel(commitsAheadUpstream)} to push`}>
-							<ArrowUpFromLine size={14} strokeWidth={1.5} />
-							<span class="row-text"><span class="row-title">Push</span><span class="row-sub"><span class="count">{commitLabel(commitsAheadUpstream)}</span></span></span>
-						</button>
-						<button class="row-opts" class:active={pushOptsOpen} onclick={() => toggleActionDropdown('git-push')} data-editor="git-push" disabled={actionsBusy}
-							aria-label="Push options" aria-controls={editorId} aria-expanded={pushOptsOpen} title="Push options">
-							<ChevronDown size={12} strokeWidth={1.5} />
-						</button>
-					</div>
-				{:else}
-					<div class="row-group off">
-						<button class="row" aria-label="Push" disabled>
-							<ArrowUpFromLine size={14} strokeWidth={1.5} />
-							<span class="row-text"><span class="row-title">Push</span><span class="row-sub">{!hasUpstream ? 'no upstream yet' : needsPull ? 'pull first' : hasChanges ? 'commit first' : 'up to date'}</span></span>
-						</button>
-					</div>
-				{/if}
-
-				<!-- Pull (when behind upstream, including diverged state) -->
-				{#if needsPull}
-					<div class="row-group">
-						<button class="row" aria-label={isDiverged ? 'Sync' : 'Pull'} class:stale={snapshotPending} class:diverged={isDiverged} disabled={primaryDisabled}
-							onclick={() => fire(onClickPull)}
-							title={isStreaming
-								? 'Cannot pull during streaming'
-								: isDiverged
-									? `Quick sync — ${commitsAheadUpstream} ahead, ${commitsBehindUpstream} behind upstream`
-									: `Quick pull ${commitLabel(commitsBehindUpstream)} with saved settings`}>
-							<ArrowDownToLine size={14} strokeWidth={1.5} />
-							<span class="row-text"><span class="row-title">{isDiverged ? 'Sync' : 'Pull'}</span><span class="row-sub"><span class="count warn">{commitsBehindUpstream} behind</span></span></span>
-						</button>
-						<button class="row-opts" class:active={pullOptsOpen} onclick={() => toggleActionDropdown('git-pull')} data-editor="git-pull" disabled={actionsBusy}
-							aria-label="Pull options" aria-controls={editorId} aria-expanded={pullOptsOpen} title="Pull options">
-							<ChevronDown size={12} strokeWidth={1.5} />
-						</button>
-					</div>
-				{:else}
-					<div class="row-group off">
-						<button class="row" aria-label="Pull" disabled>
-							<ArrowDownToLine size={14} strokeWidth={1.5} />
-							<span class="row-text"><span class="row-title">Pull</span><span class="row-sub">{hasUpstream ? 'nothing to pull' : 'no upstream yet'}</span></span>
-						</button>
-					</div>
-				{/if}
-
-				<!-- Create PR / open PR -->
-				{#if primaryAction === 'create-pr'}
-					<div class="row-group">
-						<button class="row" aria-label="Create PR" class:stale={snapshotPending} disabled={primaryDisabled}
-							onclick={() => fire(onClickCreatePR)}
-							title={isStreaming ? 'Cannot create PR during streaming' : `Quick create PR (${commitLabel(commitsAhead)} ahead)`}>
-							<GitPullRequest size={14} strokeWidth={1.5} />
-							<span class="row-text"><span class="row-title">Create PR</span><span class="row-sub">into {defaultBranch}</span></span>
-						</button>
-						<button class="row-opts" class:active={prOptsOpen} onclick={() => toggleActionDropdown('git-pr')} data-editor="git-pr" disabled={actionsBusy}
-							aria-label="Pull request options" aria-controls={editorId} aria-expanded={prOptsOpen} title="Pull request options">
-							<ChevronDown size={12} strokeWidth={1.5} />
-						</button>
-					</div>
-				{:else if shownPr}
-					<div class="row-group">
-						<a class="row link" href={shownPr.url} target="_blank" rel="noopener noreferrer" aria-label="Open {isGitlab ? 'MR !' : 'PR #'}{shownPr.number} on {forgeName}" title={shownPr.title}>
-							<GitPullRequest size={14} strokeWidth={1.5} />
-							<span class="row-text"><span class="row-title">{isGitlab ? 'Open merge request' : 'Open pull request'}</span><span class="row-sub">{isGitlab ? '!' : '#'}{shownPr.number} on {forgeName}</span></span>
-							<ExternalLink size={12} strokeWidth={1.5} class="row-trail" />
-						</a>
-					</div>
-					<!-- Merge when green reads CI through gh: GitHub projects only. -->
-					{#if sessionId && !isGitlab}
-						<div class="row-group">
-							<button class="row" role="switch" aria-checked={mergeWhenGreen}
-								disabled={!!autoMerge.busy[sessionId]}
-								onclick={() => sessionId && autoMerge.toggle(sessionId)}
-								title="Merge this PR automatically once every CI check passes and no session is working in its branch">
-								<GitMerge size={14} strokeWidth={1.5} />
-								<span class="row-text">
-									<span class="row-title">Merge when green{mergeWhenGreen ? ': on' : ''}</span>
-									<span class="row-sub">{autoMerge.error[sessionId] || (mergeWhenGreen ? 'watching CI, merges when it passes' : 'merge after CI passes')}</span>
-								</span>
-							</button>
-						</div>
-					{/if}
-					{#if watchRepo}
-						<div class="row-group">
-							<button class="row" role="switch" aria-checked={!!prWatch}
-								disabled={!!prWatches.busy[watchBusyKey]}
-								onclick={() => watchRepo && shownPr && prWatches.toggle({ repo: watchRepo, number: shownPr.number, url: shownPr.url, title: shownPr.title, sessionId })}
-								title="Check this PR for failed CI, reviews and conflicts, and wake this chat when it needs attention. Limits are in Settings > Usage > PR watch.">
-								<Eye size={14} strokeWidth={1.5} />
-								<span class="row-text">
-									<span class="row-title">Watch PR{prWatch ? ': on' : ''}</span>
-									<span class="row-sub">{prWatches.error[watchBusyKey] || watchSummary(prWatch)}</span>
-								</span>
-							</button>
-						</div>
-					{/if}
-				{:else if lastKnownPr}
-					<!-- Last-known PR only: a link, with no merge, watch or other write. -->
-					<div class="row-group">
-						<a class="row link" href={lastKnownPr.url} target="_blank" rel="noopener noreferrer" aria-label="Open {isGitlab ? 'MR !' : 'PR #'}{lastKnownPr.number} on {forgeName} (last known)" title={lastKnownPr.title}>
-							<GitPullRequest size={14} strokeWidth={1.5} />
-							<span class="row-text"><span class="row-title">{isGitlab ? 'Open merge request' : 'Open pull request'}</span><span class="row-sub">{isGitlab ? '!' : '#'}{lastKnownPr.number} · last known, {forgeName} unreachable</span></span>
-							<ExternalLink size={12} strokeWidth={1.5} class="row-trail" />
-						</a>
-					</div>
-				{:else}
-					<div class="row-group off">
-						<button class="row" aria-label="Create PR" disabled>
-							<GitPullRequest size={14} strokeWidth={1.5} />
-							<span class="row-text"><span class="row-title">Create PR</span><span class="row-sub">{!githubAvailable ? 'needs GitHub or GitLab' : hasChanges ? 'commit first' : isOnDefaultBranch ? `on ${defaultBranch}` : 'nothing to open'}</span></span>
-						</button>
-					</div>
-				{/if}
-			</div>
-
-			<!-- Changed files (each opens the review panel) -->
-			<div class="gp-files">
-				<div class="gp-files-head">
-					<span>{hasChanges ? `Changed files · ${filesChanged}` : 'Changed files'}</span>
-					{#if hasChanges && onOpenDiffReview}
-						<button class="gp-review" onclick={() => leaveForReview(onOpenDiffReview)}>Review all</button>
-					{/if}
-				</div>
-				{#if hasChanges && changedFiles.length > 0}
-					{#each changedFiles.slice(0, MAX_FILES) as f (f.file)}
-						<button class="file" onclick={() => leaveForReview(onOpenDiffReview)} disabled={!onOpenDiffReview} title={f.file}>
-							<span class="file-path">{f.file}</span>
-							<span class="file-counts">
-								{#if f.additions > 0}<span class="additions">+{f.additions}</span>{/if}
-								{#if f.deletions > 0}<span class="deletions">−{f.deletions}</span>{/if}
-								{#if f.is_binary}<span class="binary">binary</span>{/if}
-							</span>
-						</button>
-					{/each}
-					{#if changedFiles.length > MAX_FILES}
-						<button class="file more" onclick={() => leaveForReview(onOpenDiffReview)} disabled={!onOpenDiffReview}>
-							<span class="file-path">{changedFiles.length - MAX_FILES} more…</span>
-						</button>
-					{/if}
-				{:else if hasChanges}
-					<p class="gp-empty">{fileLabel(filesChanged)} changed.</p>
-				{:else}
-					<p class="gp-empty">Working tree is clean.</p>
-				{/if}
-			</div>
-			{/if}
-			{/if}
+			{@render panelBody()}
 		</div>
 	{/if}
 
@@ -1078,6 +1186,7 @@
 		}
 	}
 
+	.trigger.op-failed { color: var(--destructive); }
 	.trigger.open {
 		background: var(--accent);
 		color: var(--foreground);
@@ -1147,12 +1256,13 @@
 		box-shadow: var(--ui-dialog-shadow);
 		z-index: 150;
 		text-align: left;
-		animation: panel-in 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
+		animation: panel-in var(--dur-move) var(--spring-move);
 		transform-origin: top right;
 	}
 
 	@keyframes panel-in {
-		from { opacity: 0; transform: translateY(-4px) scale(0.985); }
+		from { opacity: 0; transform: translateY(-10px) scale(0.92); }
+		40% { opacity: 1; }
 		to { opacity: 1; transform: none; }
 	}
 

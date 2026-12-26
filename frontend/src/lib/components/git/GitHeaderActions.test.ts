@@ -26,7 +26,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, within } from '@testing-library/svelte';
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/svelte';
+import { platform } from '$lib/stores/platform.svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 
@@ -77,7 +78,6 @@ const mocks = vi.hoisted(() => {
 			githubAvailable: true
 		}),
 		gitMode: store<string>('project'),
-		mobileShell: false,
 		githubRepoInfo: store<Record<string, unknown> | null>({ default_branch: 'main' }),
 		loadBranches: vi.fn(),
 		refreshDiffStats: vi.fn(),
@@ -89,8 +89,6 @@ const mocks = vi.hoisted(() => {
 		gitOperationState: store({ active: false, status: 'idle', title: null as string | null, steps: [] as Record<string, unknown>[] })
 	};
 });
-
-vi.mock('$lib/utils/platform', () => ({ buildShell: () => mocks.mobileShell ? 'mobile' : 'desktop' }));
 
 vi.mock('$lib/stores/git.svelte', () => ({
 	git: {
@@ -249,7 +247,7 @@ beforeEach(() => {
 	openHeaderDropdown.set(null);
 	vaultSummary.set(null);
 	mocks.gitMode.set('project');
-	mocks.mobileShell = false;
+	platform.set('desktop');
 	vi.clearAllMocks();
 });
 
@@ -893,13 +891,13 @@ describe('GitHeaderActions panel and popover open/close', () => {
 			expect(queryPanel()).toBeNull();
 			// Remounting (leaving and returning to the session) still leaves it closed.
 			cleanup();
-			mocks.mobileShell = true;
+			platform.set('mobile');
 			renderHeader();
 			await tick();
 			expect(queryPanel()).toBeNull();
 			// The failure is still there when the user opens the panel.
-			await openPanel();
-			expect(within(panel()).getByText('Fixture failure')).toBeTruthy();
+			await fireEvent.click(trigger());
+			expect(within(screen.getByRole('dialog', { name: 'Git' })).getByText('Fixture failure')).toBeTruthy();
 		});
 
 		it('keeps a held success while the panel is open and clears it when the panel closes', async () => {
@@ -922,7 +920,15 @@ describe('GitHeaderActions panel and popover open/close', () => {
 		});
 	});
 
-describe('GitHeaderActions mobile sheet', () => {
+it('lists a file that is both staged and edited again without crashing', async () => {
+	dirtyFeatureBranch();
+	const file = { file: 'a.ts', status: 'M', additions: 1, deletions: 0, is_binary: false };
+	mocks.gitSnapshot.set({ ...get(mocks.gitSnapshot), changedFiles: [{ ...file, category: 'staged' }, { ...file, category: 'modified' }] });
+	renderHeader();
+	expect(within(await openPanel()).getAllByTitle('a.ts')).toHaveLength(2);
+});
+
+describe('GitHeaderActions narrow web sheet', () => {
 	beforeEach(() => {
 		vi.stubGlobal('PointerEvent', class extends MouseEvent {
 			pointerId: number;
@@ -938,7 +944,7 @@ describe('GitHeaderActions mobile sheet', () => {
 
 	async function sheet() {
 		dirtyFeatureBranch();
-		mocks.mobileShell = true;
+		vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
 		renderHeader();
 		await openPanel();
 		Object.defineProperty(panel(), 'offsetHeight', { value: 600 });
@@ -956,6 +962,54 @@ describe('GitHeaderActions mobile sheet', () => {
 		await fireEvent.pointerUp(handle, { pointerId: 7, clientY: 240 });
 		expect(queryPanel()).toBeNull();
 		expect(document.activeElement).toBe(trigger());
+	});
+});
+
+describe('GitHeaderActions in the phone app', () => {
+	const sheet = () => screen.getByRole('dialog', { name: 'Git' });
+	const step = (name: string | RegExp) => within(sheet()).getByRole('button', { name }) as HTMLButtonElement;
+
+	it('opens on the one next step, and leaves out what cannot be done now', async () => {
+		dirtyFeatureBranch();
+		platform.set('mobile');
+		const { handlers } = renderHeader();
+		await fireEvent.click(trigger());
+		expect(sheet().classList.contains('phone-sheet')).toBe(true);
+		expect(queryPanel()).toBeNull();
+		expect(step(/^Commit \d+ file/).classList.contains('phone-menu-lead')).toBe(true);
+		expect(within(sheet()).queryByRole('button', { name: /^Pull/ })).toBeNull();
+		expect(within(sheet()).queryByRole('button', { name: 'Commit with options' })).toBeNull();
+		await fireEvent.click(step(/^Commit \d+ file/));
+		expect(handlers.onClickCommit).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps every action locked while a reply runs, and says so', async () => {
+		dirtyFeatureBranch();
+		platform.set('mobile');
+		renderHeader({ isStreaming: true });
+		await fireEvent.click(trigger());
+		expect(step(/^Commit \d+ file/).disabled).toBe(true);
+		expect(within(sheet()).queryByRole('button', { name: 'Ship It' })).toBeNull();
+		expect(within(sheet()).queryByRole('button', { name: 'More' })).toBeNull();
+		expect(within(sheet()).getByText('Git actions wait until this reply finishes.')).toBeTruthy();
+	});
+
+	it("shows an action's settings as a page: Escape goes back to Git, then closes", async () => {
+		dirtyFeatureBranch();
+		platform.set('mobile');
+		renderHeader();
+		await fireEvent.click(trigger());
+		await fireEvent.click(step('More'));
+		await fireEvent.click(step('Commit with options'));
+		expect(screen.getByRole('dialog', { name: 'Commit changes' })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Back to Git actions' })).toBeNull();
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await waitFor(() => expect(sheet()).toBeTruthy());
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		// More was open under the settings page: it closes before the sheet does.
+		await waitFor(() => expect(step('More').getAttribute('aria-expanded')).toBe('false'));
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Git' })).toBeNull());
 	});
 });
 

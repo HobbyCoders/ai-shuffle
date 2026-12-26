@@ -24,7 +24,7 @@
 	 */
 	import { getContext, onDestroy, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
-	import { appHistory } from '$lib/navigation/app-history.svelte';
+	import { appHistory, leaveReloadedCovers, loadedOnCover } from '$lib/navigation/app-history.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
 	import { FEATURE_PANEL_CONTEXT, type FeaturePanelContext } from '$lib/components/layout/feature-panel-context';
@@ -111,7 +111,12 @@
 			// the page the reader was on stays open (#1043).
 			stackStarted = true;
 			if (initialItemId) settingsNav.resetStack('index', page.state as SettingsHistoryState);
-			else settingsNav.startStack(page.state as SettingsHistoryState);
+			else if (!loadedOnCover()) settingsNav.startStack(page.state as SettingsHistoryState);
+			// Reloaded under a drawer or sheet: this is that cover's entry, and
+			// Settings' own is the one below it.
+			else void leaveReloadedCovers().then(() => {
+				if (stackStarted) settingsNav.startStack(page.state as SettingsHistoryState);
+			});
 		});
 	});
 

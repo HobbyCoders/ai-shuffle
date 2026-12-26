@@ -70,6 +70,16 @@ describe('UserQuestion — nonmodal answer form', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Send answers' }));
 		expect(onRespond.mock.calls[0][0].answers).toEqual({ 'Which database should we use?': 'Postgres', 'Which cache?': 'Redis' });
 	});
+	it('on the phone, stops asking for answers once every question has one or is skipped', async () => {
+		render(UserQuestion, { data: data([question(), question({ question: 'Which cache?', header: 'Cache' })]), touch: true });
+		const hint = () => document.querySelector('.touch-hint')?.textContent;
+		expect(hint()).toBe('Answer or skip each question before sending.');
+		await fireEvent.click(screen.getByLabelText('Postgres', { exact: false }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Cache' }));
+		expect(hint()).toBe('Answer or skip each question before sending.');
+		await fireEvent.click(screen.getByRole('button', { name: 'Skip this question' }));
+		expect(hint()).toBe('Ready to send.');
+	});
 	it('resets drafts for a different request', async () => {
 		const view = render(UserQuestion, { data: data() });
 		await fireEvent.input(screen.getByLabelText('Or write your own answer'), { target: { value: 'My draft' } });

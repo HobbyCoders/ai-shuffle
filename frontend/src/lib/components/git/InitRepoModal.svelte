@@ -12,6 +12,7 @@
 	import { FolderGit2, X, Github, Lock, Globe, Download } from 'lucide-svelte';
 	import { initRepository, cloneRepository } from '$lib/api/git';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
 	import GitHubRepoPicker from './GitHubRepoPicker.svelte';
 	import Segmented from '$lib/components/settings/rows/Segmented.svelte';
@@ -121,6 +122,8 @@
 		onClose();
 		layout.openFeaturePage('settings', `category=integrations&item=${provider}`);
 	}
+
+	closeOnPhoneBack('initRepo', () => open, () => onClose());
 
 	function handleKeydown(e: KeyboardEvent) {
 		if (!open) return;

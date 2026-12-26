@@ -240,3 +240,36 @@ it('keeps the shared id of a typed compose\'s project this worker has no local c
 		mocks.catalog.clusterProjects.length = 0;
 	}
 });
+
+it('opens a new chat handed over by the last page in its project, with the account\'s worktree choice, behind a linked chat', () => {
+	gitRepo('a'); active.setProject('a'); active.setWorktreeIntent('worktree');
+	active.switchSession('other-chat', null, null, 'Other chat', null);
+	ephemeral.remove('__new_chat__');
+	window.history.replaceState(null, '', '/?session=other-chat');
+	active.keepNewChat({ draft: typed, project: 'a', projectV2Id: null, workspaceProjectIds: ['b'] });
+	window.history.replaceState(null, '', '/');
+	expect(active.current.sessionId).toBe('other-chat');
+	active.newChat();
+	expect(active.current).toMatchObject({
+		sessionId: null, title: 'New Chat', mode: 'code', project: 'a', workspaceProjectIds: ['b'], draft: typed,
+		worktreeIntent: 'worktree', worktreeId: null, worktreeBranch: '',
+	});
+});
+
+it('keeps a handed-over new chat in its project when New chat is opened before the preferences answer', async () => {
+	vi.resetModules(); sessionStorage.clear();
+	let answer!: () => void;
+	const slow = new Promise<void>((resolve) => (answer = resolve));
+	vi.stubGlobal('fetch', vi.fn(async () => { await slow; return new Response('{}', { status: 200 }); }));
+	active = (await import('./active-session')).activeSession;
+	const handed = { draft: typed, project: 'a', projectV2Id: null, workspaceProjectIds: ['b'] };
+	const kept = { sessionId: null, mode: 'code', project: 'a', workspaceProjectIds: ['b'], draft: typed };
+	active.keepNewChat(handed);
+	expect(active.current).toMatchObject(kept);
+	const booted = active.init();
+	active.newChat();
+	expect(active.current).toMatchObject(kept);
+	answer();
+	await booted;
+	expect(active.current).toMatchObject(kept);
+});

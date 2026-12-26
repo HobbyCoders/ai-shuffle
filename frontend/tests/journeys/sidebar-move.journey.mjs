@@ -22,16 +22,6 @@ import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 const mobileShell = process.argv.includes('--mobile-shell');
 const CARD = (id) => `[data-session-card="${id}"]`;
 
-/** The chat list: the sidebar, or the drawer the native phone shell opens from its menu button. */
-async function showChats(page) {
-	if (!mobileShell) return showSidebar(page);
-	const sessions = page.getByRole('complementary', { name: 'Chats' });
-	if (await sessions.isVisible()) return sessions;
-	await page.getByRole('button', { name: /^Open menu(?: \(\d+ unread notifications\))?$/ }).click();
-	await sessions.waitFor({ timeout: 10_000 });
-	return sessions;
-}
-
 async function openApp(page, status) {
 	if (mobileShell) {
 		await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
@@ -46,7 +36,7 @@ async function setupChats({ page, status, log }, count) {
 	await openApp(page, status);
 	const ids = [];
 	for (let i = 0; i < count; i++) ids.push((await api(page, 'POST', '/sessions', {})).session_id);
-	await showChats(page);
+	await showSidebar(page);
 	for (const id of ids) await page.locator(CARD(id)).waitFor({ state: 'attached', timeout: 30_000 });
 	page.__chats = ids;
 	log(`${count} chats${mobileShell ? ' in /mobile/' : ''}`);
@@ -281,6 +271,13 @@ await runJourney({
 
 				await mark('hold and let go: selection, as before');
 				await finger(page, await middle(page, b), { hold: HOLD });
+				if (mobileShell) {
+					// The phone app opens the row's actions; closing them leaves it selected.
+					const actions = page.getByRole('dialog', { name: 'Chat actions' });
+					await actions.waitFor({ timeout: 5_000 });
+					await page.goBack();
+					await actions.waitFor({ state: 'hidden', timeout: 5_000 });
+				}
 				await bar.waitFor({ timeout: 5_000 });
 				await bar.click();
 				await bar.waitFor({ state: 'hidden' });

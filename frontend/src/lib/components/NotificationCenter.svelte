@@ -14,6 +14,7 @@
 	 *   the bell, over the list column and canvas. Header instances stay
 	 *   right-anchored under their button.
 	 * - Outside-click + Escape to close.
+	 * - Phone app: the history is a PhoneSheet instead of a panel.
 	 */
 	import { onDestroy, tick } from 'svelte';
 	import {
@@ -26,11 +27,15 @@
 		Trash2,
 		X
 	} from 'lucide-svelte';
+	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
+	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
+	import { platform } from '$lib/stores/platform.svelte';
 	import {
 		notify,
 		notificationHistory,
 		unreadCount,
 		type AppNotification,
+		type NotificationAction,
 		type NotificationSeverity
 	} from '$lib/stores/notifications';
 	import { openHeaderDropdown, toggleDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
@@ -42,6 +47,7 @@
 	}
 	let { rail = false }: Props = $props();
 
+	const phone = $derived(platform.isMobile);
 	const unread = $derived($unreadCount);
 	const dropdownId = 'notifications';
 	const showPanel = $derived($openHeaderDropdown === dropdownId);
@@ -218,12 +224,12 @@
 	}
 
 	function handleClickOutside(e: MouseEvent) {
-		if (!showPanel) return;
+		if (!showPanel || phone) return;
 		if (rootRef && !rootRef.contains(e.target as Node)) closeDropdown(dropdownId);
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		if (e.key !== 'Escape' || !showPanel) return;
+		if (e.key !== 'Escape' || !showPanel || phone) return;
 		e.preventDefault();
 		// Hand focus back to the bell rather than dropping it on <body>.
 		const focusWasInside = !!rootRef?.contains(document.activeElement);
@@ -241,6 +247,18 @@
 			window.dispatchEvent(new CustomEvent('open-session', { detail: { sessionId: n.session_id } }));
 			closeDropdown(dropdownId);
 		}
+	}
+
+	/** Phone sheet: the newest few, then More. */
+	const PHONE_SHOWN = 4;
+	let moreOpen = $state(false);
+	let whole = $state<string | null>(null);
+	$effect(() => { if (!showPanel) { moreOpen = false; whole = null; } });
+
+	/** The sheet leaves first: an action opens a dialog or a chat. */
+	function runFromSheet(action: NotificationAction) {
+		closeDropdown(dropdownId);
+		action.onClick();
 	}
 
 	function relativeTime(ms: number): string {
@@ -262,6 +280,25 @@
 
 <svelte:window onclick={handleClickOutside} onkeydown={handleKeydown} onresize={positionPanel} />
 
+{#snippet phoneItem(n: AppNotification)}
+	<div class="notif-item ph-item" data-notif-id={n.id}>
+		<!-- A notification about a chat opens it; any other one opens to its whole text. -->
+		<button type="button" class="item-main ph-main" class:whole={whole === n.id || n.id === history[0]?.id} aria-expanded={n.session_id ? undefined : whole === n.id || n.id === history[0]?.id}
+			onclick={() => { onItemClick(n); if (!n.session_id) whole = whole === n.id ? null : n.id; }}>
+			<span class="ph-line"><span class="sr-only">{SEVERITY_LABELS[n.severity]}: </span><span class="ph-title sev-{n.severity}">{n.title || n.message}</span><span class="ph-time">{relativeTime(n.created_at).replace(' ago', '')}</span></span>
+			{#if n.title}<span class="ph-message">{n.message}</span>{/if}
+		</button>
+		<button type="button" class="phone-sheet-btn item-dismiss" aria-label="Dismiss notification" onclick={() => void dismissRow(n.id)}><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
+		{#if n.action || n.secondaryAction}
+			<div class="ph-actions">
+				{#each [n.action, n.secondaryAction] as act, i (i)}
+					{#if act}<button type="button" class="ph-action" class:secondary={i === 1} onclick={() => runFromSheet(act)}>{act.label}</button>{/if}
+				{/each}
+			</div>
+		{/if}
+	</div>
+{/snippet}
+
 <div class="notif-center" class:rail bind:this={rootRef} style:--notif-left={`${railAnchor.left}px`} style:--notif-bottom={`${railAnchor.bottom}px`} style:--notif-width={`${railAnchor.width}px`} style:--notif-rail-right={`${railAnchor.railRight}px`}>
 	<button
 		bind:this={bellRef}
@@ -280,7 +317,23 @@
 		{/if}
 	</button>
 
-	{#if showPanel}
+	{#if phone}
+		<PhoneSheet open={showPanel} title="Notifications" marker="drawerNotifications" onClose={() => closeDropdown(dropdownId)}>
+			<div class="ph-list" tabindex="-1" bind:this={panelRef}>
+				{#if history.length}
+					<PhoneMenu label="Notifications" bind:moreOpen>
+						{#each history.slice(0, PHONE_SHOWN) as n (n.id)}{@render phoneItem(n)}{/each}
+						{#snippet more()}
+							{#each history.slice(PHONE_SHOWN) as n (n.id)}{@render phoneItem(n)}{/each}
+							<button type="button" class="phone-sheet-row" onclick={async () => { notify.clearAll(); await tick(); panelRef?.focus(); }}>Clear all</button>
+						{/snippet}
+					</PhoneMenu>
+				{:else}
+					<p class="phone-menu-lead">All caught up</p>
+				{/if}
+			</div>
+		</PhoneSheet>
+	{:else if showPanel}
 		{#if rail && coversPage}
 			<!-- Dims the page the panel sits on; a click here closes like any outside click. -->
 			<button type="button" class="notif-scrim" tabindex="-1" aria-label="Close notifications" data-testid="notif-scrim" onclick={() => closeDropdown(dropdownId)}></button>
@@ -786,6 +839,28 @@
 		outline: 2px solid var(--ring);
 		outline-offset: -2px;
 	}
+
+	/* ── Phone sheet ─────────────────────────────────────────────────────
+	   Portaled out of .notif-center: what happened, when, and one line of it.
+	   The newest is shown whole; a tap shows another whole. */
+	.ph-list { outline: none; }
+	.ph-item { flex-wrap: wrap; gap: 0 4px; padding: 0; border: 0; }
+	.ph-item:hover { background: transparent; }
+	.ph-main { flex-direction: column; gap: 2px; min-height: 52px; padding: 10px 0; -webkit-tap-highlight-color: transparent; }
+	.ph-line { display: flex; gap: 12px; width: 100%; }
+	.ph-title { flex: 1; min-width: 0; overflow: hidden; font-size: 17px; line-height: 24px; text-overflow: ellipsis; white-space: nowrap; }
+	.ph-title.sev-error { color: var(--destructive); }
+	.ph-title.sev-warning { color: var(--warning); }
+	.ph-time { flex: none; font-size: 15px; line-height: 24px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+	.ph-message { max-width: 100%; overflow: hidden; font-size: 15px; line-height: 21px; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; }
+	.whole :is(.ph-title, .ph-message) { overflow-wrap: anywhere; white-space: normal; }
+	.ph-item .item-dismiss { width: 44px; height: 44px; margin: 0 -14px 0 0; border-radius: 50%; opacity: 1; }
+	.ph-item .item-dismiss::after { content: none; }
+	.ph-actions { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 0 24px; margin-top: -8px; }
+	.ph-action { min-height: 44px; padding: 6px 0; border: 0; background: transparent; color: var(--primary); font: inherit; font-size: 17px; font-weight: 600; cursor: pointer; }
+	.ph-action.secondary { color: var(--muted-foreground); font-weight: 400; }
+	.ph-action:active { opacity: 0.45; }
+	.ph-action:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 	@media (prefers-reduced-motion: reduce) {
 		.notif-btn {

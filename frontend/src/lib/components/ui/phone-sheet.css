@@ -1,0 +1,196 @@
+/* PhoneSheet.svelte: the phone app's one bottom sheet, and the rows inside it
+   (PhoneMenu.svelte). Global classes, so any sheet's content can use them; the
+   composer's sheet (MobileComposerControlsSheet) wears the same ones. */
+
+.phone-sheet-scrim {
+	position: fixed;
+	inset: 0;
+	z-index: 120;
+	background: var(--modal-overlay);
+	animation: phone-sheet-fade var(--dur-quick) ease;
+	transition: opacity var(--dur-quick) ease;
+}
+.phone-sheet-scrim.leaving { opacity: 0; pointer-events: none; }
+
+/* It floats: one rounded panel a thumb's width off the screen's edges. */
+.phone-sheet {
+	position: fixed;
+	inset-inline: 8px;
+	/* Ends at the keyboard's top edge. */
+	--sheet-bottom: calc(max(env(safe-area-inset-bottom, 0px), 100dvh - var(--app-viewport-height, 100dvh)) + 8px);
+	bottom: var(--sheet-bottom);
+	z-index: 121;
+	display: flex;
+	flex-direction: column;
+	max-width: 560px;
+	max-height: calc(var(--app-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - 72px);
+	margin-inline: auto;
+	overflow: hidden;
+	border-radius: 28px;
+	background: var(--popover);
+	color: var(--foreground);
+	box-shadow: 0 0 0 1px var(--border), var(--shadow-l);
+	outline: none;
+	/* `translate` follows the finger and composes with the entry animation. */
+	translate: 0 var(--sheet-drag, 0px);
+	transition: translate var(--dur-move) var(--spring-move);
+	animation: phone-sheet-up var(--dur-move) var(--spring-move);
+}
+.phone-sheet.tall { height: calc(100dvh - var(--sheet-bottom) - env(safe-area-inset-top, 0px) - 60px); max-height: none; }
+.phone-sheet.dragging { transition: none; user-select: none; -webkit-user-select: none; }
+.phone-sheet.leaving { translate: 0 calc(100% + 40px); transition: translate 0.22s cubic-bezier(0.4, 0, 1, 1); }
+/* The bar at the thumb is 56px high, 10px off the edges; the sheet is 8px off. */
+.phone-sheet.from-bar { --bar: inset(calc(100% - 58px) 2px 2px round 28px); animation-name: phone-sheet-grow; }
+.phone-sheet.from-bar.leaving { translate: none; clip-path: var(--bar); opacity: 0; transition: clip-path 0.22s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.12s ease 0.1s; }
+
+.phone-sheet-head { flex: none; padding: 8px 10px 0 24px; }
+.phone-sheet-grab { display: block; width: 32px; height: 4px; margin: 0 auto; translate: -7px 0; border-radius: 2px; background: var(--border-strong); }
+.phone-sheet-bar { display: flex; align-items: center; min-height: 48px; }
+/* No title: the first row starts at the top and Close stands beside it. */
+.phone-sheet-head.bare { position: relative; z-index: 1; padding-bottom: 14px; }
+.phone-sheet-head.bare .phone-sheet-bar { position: absolute; top: 16px; right: 10px; min-height: 0; }
+.phone-sheet-titles { flex: 1; min-width: 0; }
+.phone-sheet-title { margin: 0; overflow: hidden; font-size: 16px; font-weight: 600; line-height: 22px; letter-spacing: -0.01em; text-overflow: ellipsis; white-space: nowrap; }
+/* The same line, quiet: which chat or tool the sheet is about. */
+.phone-sheet-subtitle { margin-left: 6px; font-weight: 400; color: var(--muted-foreground); }
+.phone-sheet-btn {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	border: 0;
+	border-radius: 50%;
+	background: transparent;
+	color: var(--muted-foreground);
+	cursor: pointer;
+	-webkit-tap-highlight-color: transparent;
+}
+.phone-sheet-btn.back { margin-left: -14px; color: var(--foreground); }
+.phone-sheet-btn:active { background: var(--active-overlay); color: var(--foreground); }
+
+.phone-sheet-body {
+	flex: 1;
+	min-height: 0;
+	/* 4px above the first row, so its focus ring is not cut off. */
+	margin-top: -4px;
+	padding: 4px 24px 16px;
+	overflow: hidden auto;
+	overscroll-behavior: contain;
+	scrollbar-width: none;
+}
+.phone-sheet-body::-webkit-scrollbar { display: none; }
+
+/* ── The menu: one large thing, plain rows, More ──────────────────────── */
+.phone-menu-lead {
+	display: block;
+	width: 100%;
+	min-height: 64px;
+	padding: 10px 0 14px;
+	border: 0;
+	background: transparent;
+	color: var(--foreground);
+	font: inherit;
+	font-size: 28px;
+	font-weight: 600;
+	line-height: 34px;
+	letter-spacing: -0.022em;
+	text-align: left;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+	-webkit-tap-highlight-color: transparent;
+}
+.phone-menu-lead > .value { margin-left: 12px; font-size: 17px; font-weight: 400; letter-spacing: 0; color: var(--muted-foreground); }
+.phone-menu-lead:is(:disabled, [aria-disabled='true'], p) { color: var(--muted-foreground); cursor: default; }
+/* Something to read or hold, not to tap, between two rows. */
+.phone-menu-note { margin: 0; padding: 4px 0 12px; font-size: 15px; line-height: 21px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+
+.phone-sheet-row {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	width: 100%;
+	min-height: 52px;
+	padding: 8px 0;
+	border: 0;
+	background: transparent;
+	color: var(--foreground);
+	font: inherit;
+	font-size: 17px;
+	line-height: 24px;
+	text-align: left;
+	text-decoration: none;
+	cursor: pointer;
+	-webkit-tap-highlight-color: transparent;
+}
+/* Lists of rows inside a longer page. */
+.phone-sheet-label { margin: 0; padding: 12px 0 2px; font-size: 15px; font-weight: 400; color: var(--muted-foreground); }
+.phone-sheet-group + .phone-sheet-group { margin-top: 12px; }
+.phone-sheet-row > svg { flex: none; color: var(--muted-foreground); }
+.phone-sheet-row small { display: block; font-size: 15px; line-height: 20px; color: var(--muted-foreground); }
+.phone-sheet-row > .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.phone-sheet-row > .value { flex: none; max-width: 60%; margin-left: auto; overflow: hidden; font-size: 15px; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.phone-sheet-row.danger { color: var(--destructive); }
+/* A press answers in the text itself: no box behind a row that has none. */
+:is(.phone-sheet-row, .phone-menu-lead) { transition: opacity var(--dur-quick) ease; }
+:is(.phone-sheet-row, .phone-menu-lead):active:not(:disabled, [aria-disabled='true']) { opacity: 0.45; transition: none; }
+.phone-sheet-row:is(:disabled, [aria-disabled='true']) { color: var(--muted-foreground); cursor: default; }
+:is(.phone-sheet-row, .phone-sheet-btn, .phone-menu-lead):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 10px; }
+
+.phone-menu-extra { animation: phone-sheet-fade var(--dur-move) ease; }
+/* More never leaves the bottom of the sheet, however long the rest is. */
+.phone-menu-foot { position: sticky; bottom: 0; z-index: 1; padding-bottom: 14px; background: var(--popover); }
+.phone-menu-foot::before { content: ''; position: absolute; inset: -20px 0 100%; background: linear-gradient(to top, var(--popover), transparent); pointer-events: none; opacity: 0; }
+.phone-menu-extra + .phone-menu-foot::before { opacity: 1; }
+.phone-sheet-row.phone-menu-more { color: var(--muted-foreground); }
+.phone-sheet-body:has(.phone-menu-foot) { padding-bottom: 0; }
+
+/* One text field with its button, for a page that asks for words. */
+.phone-sheet-form { display: flex; flex-direction: column; gap: 12px; padding: 4px 0 8px; }
+.phone-menu-extra .phone-sheet-form { padding-bottom: 20px; }
+.phone-sheet-form input {
+	box-sizing: border-box;
+	width: 100%;
+	height: 52px;
+	padding: 0 16px;
+	border: 0;
+	border-radius: 16px;
+	background: var(--field-bg);
+	box-shadow: inset 0 0 0 1px var(--field-border);
+	color: var(--foreground);
+	font: inherit;
+	font-size: 17px;
+	color-scheme: light dark;
+}
+.phone-sheet-form input[aria-invalid='true'] { box-shadow: inset 0 0 0 2px var(--destructive); }
+.phone-sheet-form input:focus { outline: none; box-shadow: inset 0 0 0 2px var(--ring); }
+.phone-sheet-action {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	width: 100%;
+	min-height: 50px;
+	padding: 8px 20px;
+	border: 0;
+	border-radius: 25px;
+	background: var(--action);
+	color: var(--action-foreground);
+	font: inherit;
+	font-size: 17px;
+	font-weight: 600;
+	cursor: pointer;
+	-webkit-tap-highlight-color: transparent;
+}
+.phone-sheet-action.danger { background: var(--destructive); color: var(--destructive-foreground); }
+.phone-sheet-action:disabled { opacity: 0.45; cursor: default; }
+.phone-sheet-action:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+@keyframes phone-sheet-up { from { transform: translateY(calc(100% + 40px)); } }
+@keyframes phone-sheet-grow { from { clip-path: var(--bar); background: var(--muted); } to { clip-path: inset(-40px round 68px); } }
+@keyframes phone-sheet-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+	.phone-sheet, .phone-sheet-scrim, .phone-menu-extra, .phone-sheet-row, .phone-menu-lead { animation: none; transition: none; }
+}

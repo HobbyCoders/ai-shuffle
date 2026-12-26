@@ -7,16 +7,18 @@
 
 	interface Props {
 		requests: PermissionRequestData[];
+		/** False while the chat has no connection: nothing can be answered. */
+		connected?: boolean;
 		onRespond?: (detail: {
 			request_id: string;
 			decision: 'allow' | 'deny';
 			remember?: 'none' | 'session' | 'profile';
 			pattern?: string;
 			shown_scope?: string;
-		}) => void;
+		}) => boolean | void;
 	}
 
-	let { requests, onRespond }: Props = $props();
+	let { requests, connected = true, onRespond }: Props = $props();
 	// Allow All never approves a watch or a usage reset: only its own card,
 	// which shows its whole scope, does. It stays pending and comes up next.
 	const ownCardQueued = $derived(requests.some(needsOwnCard));
@@ -75,9 +77,9 @@
 		remember?: 'none' | 'session' | 'profile';
 		pattern?: string;
 		shown_scope?: string;
-	}) {
+	}): boolean | void {
 		parkFocusBeforeAnswer();
-		onRespond?.(detail);
+		return onRespond?.(detail);
 	}
 
 	// Bulk-action arming, the same rules the prompt's own buttons follow
@@ -149,7 +151,7 @@
 	}
 
 	function answerAll(decision: 'allow' | 'deny', e: MouseEvent) {
-		if (!bulkActionAllowed(e)) return;
+		if (!connected || !bulkActionAllowed(e)) return;
 		armBulkAfter(BULK_RETRY_MS);
 		parkFocusBeforeAnswer();
 		for (const req of requests) {
@@ -235,80 +237,26 @@
 	<!-- The queue is shown as a blocking modal: focus moves onto the prompt so its
 	     Enter/Esc shortcuts and screen readers reach it, stays inside while it
 	     blocks, and returns to the composer once every request is answered. -->
-	<div class="permission-queue space-y-3" bind:this={queueEl} use:focusTrap={{ initial: '.permission-panel' }}>
-		<!-- Queue Header (when multiple requests) -->
+	<div class="permission-queue" bind:this={queueEl} use:focusTrap={{ initial: '.permission-panel' }}>
+		<!-- Several waiting: how many, and the two answers that cover them all. -->
 		{#if requests.length > 1}
-			<div class="queue-header rounded-xl border border-warning/30 bg-warning/5 p-3">
-				<div class="flex flex-col sm:flex-row sm:items-center gap-3">
-					<!-- Queue Info -->
-					<div class="flex items-center gap-2 flex-1">
-						<div class="relative">
-							<div class="w-8 h-8 rounded-lg bg-warning/15 border border-warning/25 flex items-center justify-center">
-								<svg class="w-4 h-4 text-warning" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-								</svg>
-							</div>
-							<span class="absolute -top-1 -right-1 w-4 h-4 flex items-center justify-center text-[9px] font-bold bg-warning text-warning-foreground rounded-full">
-								{requests.length}
-							</span>
-						</div>
-						<div>
-							<p class="text-sm font-medium text-foreground">
-								{requests.length} permissions pending
-							</p>
-							<p class="text-xs text-muted-foreground">
-								Respond to each request or use bulk actions
-							</p>
-							{#if ownCardQueued}
-								<p class="queue-watch-note text-xs text-muted-foreground">
-									Allow All skips watches and usage resets: approve each on its own card
-								</p>
-							{/if}
-						</div>
-					</div>
-
-					<!-- Bulk Actions -->
-					<div class="flex items-center gap-2">
-						<button
-							type="button"
-							onclick={() => showPendingList = !showPendingList}
-							class="px-3 py-1.5 text-xs font-medium rounded-lg border transition-all
-								bg-card text-muted-foreground border-border
-								hover:text-foreground hover:border-border/80"
-						>
-							{showPendingList ? 'Hide Queue' : 'View Queue'}
-						</button>
-						<button
-							type="button"
-							onclick={handleAllowAll}
-							onkeydown={handleBulkKeydown}
-							onkeyup={handleBulkKeyup}
-							class="px-3 py-1.5 text-xs font-medium rounded-lg border transition-all
-								bg-success/10 text-success border-success/25
-								hover:bg-success/20 hover:border-success/35"
-						>
-							Allow All
-						</button>
-						<button
-							type="button"
-							onclick={handleDenyAll}
-							onkeydown={handleBulkKeydown}
-							onkeyup={handleBulkKeyup}
-							class="px-3 py-1.5 text-xs font-medium rounded-lg border transition-all
-								bg-destructive/10 text-destructive border-destructive/25
-								hover:bg-destructive/20 hover:border-destructive/35"
-						>
-							Deny All
-						</button>
-					</div>
+			<div class="queue-header">
+				<div class="queue-row">
+					<p>{requests.length} permissions pending</p>
+					<button type="button" class="queue-act" aria-expanded={showPendingList} onclick={() => showPendingList = !showPendingList}>
+						{showPendingList ? 'Hide Queue' : 'View Queue'}
+					</button>
+					<span class="queue-grow"></span>
+					<button type="button" class="queue-act" disabled={!connected} onclick={handleDenyAll} onkeydown={handleBulkKeydown} onkeyup={handleBulkKeyup}>Deny All</button>
+					<button type="button" class="queue-act" disabled={!connected} onclick={handleAllowAll} onkeydown={handleBulkKeydown} onkeyup={handleBulkKeyup}>Allow All</button>
 				</div>
+				{#if ownCardQueued}
+					<p class="queue-watch-note">Allow All skips watches and usage resets: approve each on its own card</p>
+				{/if}
 
 				<!-- Pending Queue List (collapsible) -->
 				{#if showPendingList}
-					<div class="mt-3 pt-3 border-t border-warning/20 animate-expand">
-						<p class="text-[10px] uppercase tracking-wider text-muted-foreground font-medium mb-2">
-							Queued Requests
-						</p>
+					<div class="queue-list animate-expand">
 						<div class="flex flex-wrap gap-1.5">
 							{#each requests.slice(1) as req, idx}
 								<div class="queue-item inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs border {getToolColor(req.tool_name)}">
@@ -340,6 +288,7 @@
 				<PermissionRequest
 					request={requests[0]}
 					queueCount={requests.length}
+					{connected}
 					onRespond={handleRespond}
 				/>
 			{/key}
@@ -349,6 +298,16 @@
 {/if}
 
 <style>
+	.queue-header { padding: 6px 8px 0 20px; font-size: 0.8125rem; color: var(--muted-foreground); }
+	.queue-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
+	.queue-row p, .queue-watch-note { margin: 0; }
+	.queue-grow { flex: 1; }
+	.queue-act { min-height: 44px; padding: 0 10px; border: 0; border-radius: var(--radius); background: none; color: var(--foreground); font: inherit; font-weight: 550; cursor: pointer; }
+	.queue-act:hover { background: var(--hover-overlay); }
+	.queue-act:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+	.queue-list { padding: 4px 12px 4px 0; }
+	@media (prefers-reduced-motion: reduce) { .animate-expand { animation: none; } }
+
 	.animate-expand {
 		animation: expand 0.2s ease-out;
 	}
@@ -364,32 +323,10 @@
 		}
 	}
 
-	.queue-item {
-		animation: item-enter 0.15s ease-out backwards;
-	}
-
-	.queue-item:nth-child(1) { animation-delay: 0ms; }
-	.queue-item:nth-child(2) { animation-delay: 30ms; }
-	.queue-item:nth-child(3) { animation-delay: 60ms; }
-	.queue-item:nth-child(4) { animation-delay: 90ms; }
-	.queue-item:nth-child(5) { animation-delay: 120ms; }
-	.queue-item:nth-child(n+6) { animation-delay: 150ms; }
-
 	/* Readable text, like the prompt's caution line (warning on light falls below 4.5:1). */
 	.queue-hidden {
 		color: var(--foreground);
 		white-space: nowrap;
-	}
-
-	@keyframes item-enter {
-		from {
-			opacity: 0;
-			transform: scale(0.9);
-		}
-		to {
-			opacity: 1;
-			transform: scale(1);
-		}
 	}
 
 	/* Tool color classes using CSS variables */
