@@ -7,7 +7,7 @@ package com.hobbycoders.aishuffle.account
  * fresh sign-in on the hub's own origin (a hosted sign-in session token bound
  * to that origin, plus a `__Host-` cookie) before it deletes anything, so the
  * phone's stored access token alone can never delete an account. The app
- * opens that page in a Custom Tab from This phone > Delete account,
+ * opens that page in a Custom Tab from This phone > Delete account (or from Welcome when signed out),
  * then checks with the hub whether this phone's account is gone and signs the
  * phone out when it is. The same page is the public deletion URL for the Play
  * listing, reachable without the app.

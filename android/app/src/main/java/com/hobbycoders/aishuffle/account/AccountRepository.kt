@@ -18,6 +18,7 @@ class AccountRepository(private val context: Context) {
         store.clear(forgetInstall)
         com.hobbycoders.aishuffle.tools.DeviceToolsRuntime.stop()
         servers.removeAccountServers()
+        com.hobbycoders.aishuffle.push.NeedsYouNotifications.prune(context)
         context.sendBroadcast(Intent(ACTION_CLEARED).setPackage(context.packageName))
         WebStorage.getInstance().deleteAllData()
         suspendCancellableCoroutine<Unit> { c -> CookieManager.getInstance().removeAllCookies { CookieManager.getInstance().flush(); if (c.isActive) c.resume(Unit) } }
@@ -43,6 +44,7 @@ class AccountRepository(private val context: Context) {
         // The authenticated registry proves membership, independently of whether
         // an offline/reconnecting worker can issue this phone a new key right now.
         val current = servers.replaceAccountServers(listed)
+        if (saved.any { it.accountId != null && servers.getById(it.id) == null }) workersRemoved()
         val candidates = current.filter { onlyServerId == null || it.hubServerId == onlyServerId }
         AccountWorkerSync.authorizePending(candidates, { store.matches(session) }, { authorized ->
             check(servers.replaceKey(authorized.copy(apiKey = ""), authorized.apiKey) != null) {
@@ -65,7 +67,12 @@ class AccountRepository(private val context: Context) {
     suspend fun remove(server: Server): Boolean {
         val session = store.session()
         return AccountWorkerRemoval.remove(server, session,
-            { session != null && store.matches(session) }, { servers.remove(it) })
+            { session != null && store.matches(session) }, { servers.remove(it); workersRemoved() })
+    }
+    /** What is left of a removed worker goes with it: its notifications, and a chat or call still open on it. */
+    private fun workersRemoved() {
+        com.hobbycoders.aishuffle.push.NeedsYouNotifications.prune(context)
+        context.sendBroadcast(Intent(ACTION_WORKERS_REMOVED).setPackage(context.packageName))
     }
     suspend fun link(server: Server) {
         val session = store.session() ?: throw IllegalStateException("Sign in before sharing a server.")
@@ -104,5 +111,8 @@ class AccountRepository(private val context: Context) {
         check(store.matches(session)) { "Account changed. Sign in again." }
         return (0 until list.length()).any { list.getJSONObject(it).getString("id") == id }
     }
-    companion object { const val ACTION_CLEARED = "com.hobbycoders.aishuffle.ACCOUNT_CLEARED" }
+    companion object {
+        const val ACTION_CLEARED = "com.hobbycoders.aishuffle.ACCOUNT_CLEARED"
+        const val ACTION_WORKERS_REMOVED = "com.hobbycoders.aishuffle.WORKERS_REMOVED"
+    }
 }

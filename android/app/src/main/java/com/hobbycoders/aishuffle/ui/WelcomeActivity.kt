@@ -53,11 +53,16 @@ class WelcomeActivity : NativeScreen() {
         row("Create account") { account("create") }
         row("Link a worker with a code") { startActivity(ShellNavigation.addWorker(this)) }
         row("Use another device") { account("pair") }
-        content.addView(Look.text(this, "Try the offline demo", 15f, muted = true).apply {
+        quiet("Try the offline demo", 12) { startActivity(Intent(this, OfflineDemoActivity::class.java)) }
+        quiet("Delete account") { openAccountDeletion() }
+    }
+
+    private fun quiet(label: String, top: Int = 0, action: () -> Unit) {
+        content.addView(Look.text(this, label, 15f, muted = true).apply {
             gravity = Gravity.CENTER; minHeight = dp(48)
             Look.pressable(this)
-            setOnClickListener { startActivity(Intent(this@WelcomeActivity, OfflineDemoActivity::class.java)) }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            setOnClickListener { action() }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) })
     }
 
     private fun firstWorker(repo: AccountRepository) {

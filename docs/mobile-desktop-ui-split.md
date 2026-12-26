@@ -343,9 +343,10 @@ The Android launcher (`ui/LaunchActivity`) has no screen of its own. With a
 saved worker it opens the last-used one in chat at once, without checking the
 others first; with none it opens Welcome. Until the page has drawn, one plain
 surface in the app's background colour covers it (`ui/LoadingSurface.kt`). It
-lifts on `ui-ready`, or for an older page once the page has visibly drawn (or
-after eight seconds, if neither happens), and the same surface carries a switch
-from one worker to another.
+lifts on `ui-ready`, or for an older page once the page has visibly drawn. If
+neither happens within eight seconds of the load it lifts off whatever the page
+shows; a page that shows nothing at all stays covered, and the app says so and
+offers Try again. The same surface carries a switch from one worker to another.
 
 What the app says over the page (a file saved or not, another worker opened, a
 switch refused) rests just above the page's bottom bar or composer, whose place
@@ -365,7 +366,10 @@ preferred worker comes back. A worker the owner has just picked by hand, or
 reached by tapping its notification, is never replaced by another: the app says
 it is not answering and offers the choice. With no reachable worker, "No worker
 is answering" (`ui/ConnectActivity`) lists the saved workers with their status,
-keeps asking, and opens chat as soon as one answers.
+keeps asking, and opens chat as soon as one answers. A silent worker holds the
+launch up for about eleven seconds at most, and one that answers without giving a
+session for thirty. `ui/ChatOpening.kt` holds these stages, their deadlines and
+what coming back to the app does in each.
 
 A manual switch opens the selected worker's chat list. A paired account worker
 this phone holds no key for is authorized through its account enrollment first,
@@ -405,11 +409,15 @@ over the `shuffleShell` web-message bridge, which is scoped like
     origin}]}`, most recently used first, and sends it again whenever it
     changes while this page is shown. `online` is `null` until known. `origin`
     is filled only for workers of the signed-in account; for a directly paired
-    worker it is `null`. No key, device id or account id is ever sent.
+    worker it is `null`, and its `name` is the one that worker gives itself, or
+    "Worker" and a few letters while the app does not know it: never its address.
+    No key, device id or account id is ever sent.
   - `{"type":"connect","worker":"<id>"}`: connect to that saved worker. The id
     is only matched against workers this install may open. The answer is a
     `shuffleconnect` event, `detail: {worker, state: "connecting" | "refused",
-    message?}`.
+    message?}`. Every request gets one. After "connecting" the other worker opens
+    or "refused" follows within 25 seconds, before the page's own 30 run out, and
+    nothing opens after a "refused".
   - `{"type":"add-worker"}`: open the native link-a-worker page; success returns
     to chat on the new worker.
   - A page can only open native pages. Signing in or out, approving a device,

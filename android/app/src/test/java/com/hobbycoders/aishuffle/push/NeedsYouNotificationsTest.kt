@@ -29,6 +29,14 @@ class NeedsYouNotificationsTest {
         manager.cancelAll()
         app.getSharedPreferences("needs_you_push", Context.MODE_PRIVATE).edit().clear().commit()
     }
+    @Test fun aWorkerRemovedWhileItsTextIsFetchedShowsNothing() {
+        var saved: Server? = server
+        NeedsYouNotifications.receive(app, mapOf("type" to "attention", "worker_id" to "dev_worker", "session_id" to "chat-123",
+            "version" to "1", "episode" to "episode-one", "action" to "alert", "body" to "A chat needs you: Plan",
+            "expires_at" to (System.currentTimeMillis() / 1000 + 600).toString()), { _, _ -> saved }) { _, _ -> saved = null; null }
+        assertNull("the fetch ran", saved)
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
     @Test fun highChannelGenericTextStableIdAndTapDestination() {
         NeedsYouNotifications.display(app, command(1), server)
         assertEquals(NotificationManager.IMPORTANCE_HIGH, manager.getNotificationChannel("needs-you").importance)

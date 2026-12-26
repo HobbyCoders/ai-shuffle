@@ -275,6 +275,21 @@ object ApiClient {
         } }
 
     /**
+     * What a worker calls itself in its own directory of workers, read with the page's session
+     * [token]: Success(null) when it lists itself without a name.
+     */
+    internal suspend fun ownName(server: Server, token: String): ApiResult<String?> = withContext(Dispatchers.IO) {
+        execute(Request.Builder().url("${server.baseUrl}/api/v1/cluster/installs").header("Authorization", "Bearer $token")
+            .cfAccess(server.cfAccessClientId, server.cfAccessClientSecret).get().build(), hasCfCreds = server.hasCfAccess, parse = ::parseOwnName)
+    }
+
+    internal fun parseOwnName(json: JSONObject): String? {
+        val installs = json.getJSONArray("installs")
+        val own = (0 until installs.length()).map { installs.getJSONObject(it) }.first { it.opt("is_self") == true }
+        return own.opt("device_name") as? String
+    }
+
+    /**
      * Exchanges the server's Cloudflare Access service token for a
      * `CF_Authorization` cookie so the WebView (and its WebSocket) can be
      * authorized against Access. Returns the raw `CF_Authorization=<jwt>` cookie

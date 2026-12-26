@@ -49,6 +49,8 @@ object MobileUi {
     const val WORKER_LIST = "worker-list"
     /** Asked of a page too old to send `ui-ready`: every screen has a title or a composer, its own loading line neither. */
     const val HAS_DRAWN = "!!document.querySelector('h1,textarea,button')"
+    /** Whether the page shows anything at all, if only its own loading line. False while no script of it has run. */
+    const val HAS_CONTENT = "[...(document.body?.querySelectorAll('*') ?? [])].some((e) => { const box = e.getBoundingClientRect(); return box.width > 1 && box.height > 1; })"
     /**
      * Asked before a notice [height] dp tall goes over the page: how much of the page's height
      * its bottom bar or composer takes, and a headline standing right above that. Null when it
@@ -134,9 +136,12 @@ object MobileUi {
     internal data class ListedWorker(val id: String, val name: String, val online: Boolean?, val current: Boolean,
                                      val authorized: Boolean, val origin: String?) {
         companion object {
-            /** A direct pairing's address stays here; the page already knows its account's own from its directory. */
-            fun of(server: com.hobbycoders.aishuffle.model.Server, online: Boolean?, current: Boolean) = ListedWorker(
-                server.id, server.name, online, current, authorized = server.apiKey.isNotBlank(),
+            /**
+             * A direct pairing's address stays here; the page already knows its account's own from its
+             * directory. [name] comes from [WorkerNames.forPage]: a pairing is saved under its address.
+             */
+            fun of(server: com.hobbycoders.aishuffle.model.Server, name: String, online: Boolean?, current: Boolean) = ListedWorker(
+                server.id, name, online, current, authorized = server.apiKey.isNotBlank(),
                 origin = if (server.accountId == null) null else runCatching { PairingInput.origin(server.baseUrl) }.getOrNull())
         }
     }
@@ -152,6 +157,9 @@ object MobileUi {
     internal fun connectEventScript(worker: String, refusal: String?): String = event("shuffleconnect",
         JSONObject().put("worker", worker).put("state", if (refusal == null) "connecting" else "refused")
             .apply { if (refusal != null) put("message", refusal) })
+
+    /** Opens [session] in the page as it stands, as its own notification list does: no reload, so a call goes on. */
+    internal fun openSessionScript(session: String): String = event("open-session", JSONObject().put("sessionId", session))
 
     /** JSON is a JavaScript expression once these two line separators are escaped too. */
     private fun event(name: String, detail: JSONObject): String = "window.dispatchEvent(new CustomEvent(${JSONObject.quote(name)}, " +

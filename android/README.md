@@ -28,10 +28,10 @@ The APK bundles one copy of the phone UI for the offline demo only (Welcome, or 
 
 The app is one UI: the worker's phone page, with native pages only for what a page must not do. There is no start screen.
 
-- `LaunchActivity` (the icon) shows nothing itself. It opens the last-used worker in chat, or Welcome when no worker is saved.
+- `LaunchActivity` (the icon) shows nothing itself. It opens the last-used worker in chat, or Welcome when no worker is saved. Its icon is the alias `.ui.ServerListActivity`, the name earlier versions gave it: home screens have saved that name, so keep it.
 - `ChatActivity` shows the worker's page. `LoadingSurface` covers it until it has drawn, also while switching workers.
 - `ConnectActivity` appears only when no saved worker answers, or to choose another one.
-- `WelcomeActivity`, `AccountActivity`, `AddServerActivity` and `QrCaptureActivity` sign in and link workers.
+- `WelcomeActivity`, `AccountActivity`, `AddServerActivity` and `QrCaptureActivity` sign in and link workers. Welcome also links to account deletion, which Google Play requires signed out too.
 - `ThisPhoneActivity` holds account, trusted devices, workers, phone tools (`ToolSettingsActivity`), the offline demo, version, account deletion and sign out.
 
 Native pages share `NativeScreen`, `Look` (type, colours, motion) and `Sheet` (bottom sheets instead of alert dialogs). Their values come from `mobile/src/mobile.css` and the theme tokens; change both together. The typeface is the web UI's Inter (Latin subset, `res/font/inter_variable.ttf`, licence in `assets/licenses/`).

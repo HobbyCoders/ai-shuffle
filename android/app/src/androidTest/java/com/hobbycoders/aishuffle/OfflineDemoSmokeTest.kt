@@ -17,7 +17,6 @@ import com.hobbycoders.aishuffle.account.AccountStore
 import com.hobbycoders.aishuffle.data.ServerStore
 import com.hobbycoders.aishuffle.tools.DeviceToolsRuntime
 import com.hobbycoders.aishuffle.tools.ToolsPreferences
-import com.hobbycoders.aishuffle.ui.LaunchActivity
 import com.hobbycoders.aishuffle.ui.OfflineDemoActivity
 import com.hobbycoders.aishuffle.ui.WelcomeActivity
 import org.junit.Assert.*
@@ -56,9 +55,11 @@ class OfflineDemoSmokeTest {
             ServerStore.get(context).apply { getAll().forEach { remove(it.id) } }
         }
         val icon = requireNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
-        assertEquals(LaunchActivity::class.java.name, icon.component?.className)
+        assertEquals("the icon keeps the name home screens have saved", "com.hobbycoders.aishuffle.ui.ServerListActivity", icon.component?.className)
         ActivityScenario.launch<android.app.Activity>(icon).use {
             screenView<WelcomeActivity>(withText("Welcome to Shuffle")).check(matches(isDisplayed()))
+            // Google Play: the way to delete the account must work signed out too.
+            screenView<WelcomeActivity>(withText("Delete account")).perform(scrollTo()).check(matches(isDisplayed()))
             TestScreenshots.capture("welcome-portrait")
             tapNative(screenView<WelcomeActivity>(withText("Try the offline demo")).perform(scrollTo()))
             val demo = awaitScreen(OfflineDemoActivity::class.java)

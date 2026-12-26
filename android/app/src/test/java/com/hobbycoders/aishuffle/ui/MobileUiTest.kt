@@ -112,13 +112,16 @@ class MobileUiTest {
     }
 
     @Test fun theWorkerListCarriesNoCredentialAndNoDirectAddress() {
-        val direct = Server("direct", "Studio", "https://studio.example", "aim_secret", "device-secret")
+        // As AddServerActivity saves it: the name of a direct pairing is its address.
+        val direct = Server.create(java.net.URI("https://studio.example").host, "https://studio.example", "aim_secret").copy(deviceId = "device-secret")
         val shared = direct.copy(id = "shared", name = "Laptop", baseUrl = "https://laptop.example:8443", accountId = "account-secret",
             hubUrl = "https://hub.example", hubServerId = "hub-secret", cfAccessClientId = "cf-id", cfAccessClientSecret = "cf-secret")
+        val pending = shared.copy(id = "new", apiKey = "")
+        val names = WorkerNames.forPage(listOf(shared, direct, pending), shared.id) { null }
         val script = MobileUi.workersEventScript(listOf(
-            MobileUi.ListedWorker.of(shared, online = true, current = true),
-            MobileUi.ListedWorker.of(direct, online = null, current = false),
-            MobileUi.ListedWorker.of(shared.copy(id = "new", apiKey = ""), online = false, current = false)))
+            MobileUi.ListedWorker.of(shared, names.getValue(shared.id), online = true, current = true),
+            MobileUi.ListedWorker.of(direct, names.getValue(direct.id), online = null, current = false),
+            MobileUi.ListedWorker.of(pending, names.getValue(pending.id), online = false, current = false)))
         for (private in listOf("secret", "cf-id", "hub.example", "studio.example")) assertFalse(private, script.contains(private))
         val workers = detail(script, "shuffleworkers").getJSONArray("workers")
         assertEquals(setOf("id", "name", "online", "current", "authorized", "origin"), workers.getJSONObject(0).keys().asSequence().toSet())
@@ -139,6 +142,10 @@ class MobileUiTest {
         val connecting = detail(MobileUi.connectEventScript("id", null), "shuffleconnect")
         assertEquals("connecting", connecting.getString("state"))
         assertFalse(connecting.has("message"))
+    }
+
+    @Test fun aChatOpensInThePageAsItStands() {
+        assertEquals("chat-1", detail(MobileUi.openSessionScript("chat-1"), "open-session").getString("sessionId"))
     }
 
     private fun detail(script: String, event: String): JSONObject {

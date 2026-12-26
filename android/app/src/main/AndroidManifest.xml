@@ -34,10 +34,12 @@
         android:usesCleartextTraffic="false" android:theme="@style/Theme.AIShuffle">
         <!-- Launch, chat and the choice of a worker hand over to each other on one plain
              surface (Theme.AIShuffle.Still); every other page comes in from the side. -->
-        <activity android:name=".ui.LaunchActivity" android:exported="true" android:theme="@style/Theme.AIShuffle.Still"
-            android:noHistory="true">
+        <activity android:name=".ui.LaunchActivity" android:exported="false" android:theme="@style/Theme.AIShuffle.Still"
+            android:noHistory="true" />
+        <!-- The one icon. It keeps the name earlier versions gave it, which home screens and shortcuts have saved. -->
+        <activity-alias android:name=".ui.ServerListActivity" android:targetActivity=".ui.LaunchActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity>
+        </activity-alias>
         <activity android:name=".ui.WelcomeActivity" android:exported="false" android:theme="@style/Theme.AIShuffle.Still" />
         <activity android:name=".ui.ConnectActivity" android:exported="false" android:theme="@style/Theme.AIShuffle.Still" />
         <activity android:name=".ui.AccountActivity" android:exported="false" />

@@ -24,7 +24,6 @@ import com.hobbycoders.aishuffle.data.ServerStore
 import com.hobbycoders.aishuffle.model.Server
 import com.hobbycoders.aishuffle.net.ApiClient
 import com.hobbycoders.aishuffle.ui.ChatActivity
-import com.hobbycoders.aishuffle.ui.LaunchActivity
 import com.hobbycoders.aishuffle.presence.WorkerPresenceProbe
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -236,7 +235,7 @@ class NotificationPermissionSmokeTest {
             }
             val intent = if (launcher) {
                 requireNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName)).also {
-                    assertEquals("Must exercise the manifest launcher", LaunchActivity::class.java.name, it.component?.className)
+                    assertEquals("Must exercise the manifest launcher", "com.hobbycoders.aishuffle.ui.ServerListActivity", it.component?.className)
                     assertEquals(Intent.ACTION_MAIN, it.action)
                     assertTrue(it.hasCategory(Intent.CATEGORY_LAUNCHER))
                 }

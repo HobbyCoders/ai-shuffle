@@ -1,7 +1,10 @@
 package com.hobbycoders.aishuffle.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.drawable.StateListDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.text.TextUtils
@@ -19,6 +22,7 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.hobbycoders.aishuffle.R
+import com.hobbycoders.aishuffle.account.AccountDeletion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -158,6 +162,12 @@ abstract class NativeScreen : AppCompatActivity() {
             secondary("Cancel")
         }
     }
+    protected fun openLink(url: String, noBrowser: String) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        catch (_: ActivityNotFoundException) { status.text = noBrowser }
+    }
+    /** Google Play requires a way to delete the account that works signed out: the public page. */
+    protected fun openAccountDeletion() = openLink(AccountDeletion.PUBLIC_URL, "Install a browser to open the account deletion page.")
     protected fun runWork(message: String = "Connecting…", block: suspend () -> Unit) {
         if (work?.isActive == true) return
         work = lifecycleScope.launch {
