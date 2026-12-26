@@ -188,8 +188,15 @@ class WorkerAccessSmokeTest {
             // Another worker's notification opens its chat above the call.
             instrumentation.runOnMainSync { activity.startActivity(chat().putExtra(ChatActivity.EXTRA_SERVER_ID, laptop.id)) }
             waitFor("The other worker's chat did not open") { activity.lifecycle.currentState == Lifecycle.State.CREATED && resumed(ChatActivity::class.java) && sessions.get() == 2 }
-            instrumentation.runOnMainSync { ShellNavigation.switchChat(front<ChatActivity>(), studio, picked = true) }
+            waitFor("The other worker's page did not load") { recent().first() == laptop.id }
+            instrumentation.runOnMainSync {
+                val other = front<ChatActivity>(); val page = web(other.window.decorView)!!
+                ShellNavigation.switchChat(other, studio, picked = true)
+                assertTrue(other.isFinishing)
+                page.webViewClient.onPageFinished(page, page.url!!) // its load ends only now
+            }
             waitFor("The call's own chat is in front") { activity.lifecycle.currentState == Lifecycle.State.RESUMED }
+            assertEquals("the closing chat is not the one used last", studio.id, recent().first())
             assertTrue("the call goes on", call(activity).active)
             assertEquals("a second session would end the first one", 2, sessions.get())
             instrumentation.runOnMainSync { activity.handleShellMessage(MobileUi.ShellMessage.VoiceCall(false)) }

@@ -346,7 +346,8 @@ class ChatActivity : NativeScreen() {
             }
             override fun onPageFinished(view: WebView, url: String) {
                 if (MobileUi.isUiUrl(server.baseUrl, url)) {
-                    if (pageFailure == null && workerDocumentAllowed && authorized()) {
+                    // A chat being closed may still finish loading; it is not the one in use.
+                    if (!isFinishing && pageFailure == null && workerDocumentAllowed && authorized()) {
                         ServerStore.get(this@ChatActivity).markUsed(server.id)
                         reveal.finished()
                         lookForFirstScreen(pageLoads)
