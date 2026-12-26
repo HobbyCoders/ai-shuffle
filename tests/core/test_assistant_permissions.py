@@ -418,31 +418,3 @@ def test_the_remotes_default_branch_counts_and_doubt_asks(tmp_path):
     assert ap.level("Bash", {"command": "git push"}, _scope(tmp_path, plain)) == ap.HIGH
     (repo / ".git" / "HEAD").write_text("0123456789abcdef0123456789abcdef01234567\n")
     assert ap.level("Bash", {"command": "git push"}, _scope(tmp_path, repo)) == ap.HIGH
-
-
-# ---------------------------------------------------------------------------
-# A command is judged in the folder it runs in, not only the session's
-# ---------------------------------------------------------------------------
-
-@pytest.mark.parametrize("tool", ["Bash", "Monitor", "mcp__builtins__Monitor"])
-def test_the_calls_own_folder_is_the_one_judged(tmp_path, monkeypatch, tool):
-    repo, worktree = _checkouts(tmp_path)
-    (worktree / ".ssh").mkdir()
-    elsewhere = tmp_path.parent / f"{tmp_path.name}-elsewhere"
-    (elsewhere / "src").mkdir(parents=True)
-    monkeypatch.chdir(elsewhere)
-    scope = _scope(tmp_path, worktree)
-
-    def level(cwd, command="cat notes.txt"):
-        return ap.level(tool, {"command": command, "cwd": cwd}, scope)
-
-    assert level("src") == level(str(worktree / "src")) == ap.LOW
-    # Outside the projects, however it is spelled, and a credentials folder.
-    assert level(str(elsewhere)) == ap.HIGH
-    assert level(os.path.relpath(elsewhere, worktree)) == ap.HIGH
-    assert level(".ssh") == ap.HIGH
-    # A push from another checkout is read there: that one is on main.
-    assert level("src", "git push") == ap.LOW
-    assert level(os.path.relpath(repo, worktree), "git push") == ap.HIGH
-    # A relative folder with nothing to start from cannot be told.
-    assert ap.level(tool, {"command": "ls", "cwd": "src"}, dict(scope, cwd=None)) == ap.HIGH

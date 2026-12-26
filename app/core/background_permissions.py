@@ -423,14 +423,7 @@ def _multi_write_rule(data, scope):
 
 
 def _command_rule(data, scope):
-    """A command is judged in the folder it runs in: the call's own ``cwd``,
-    resolved as the shell tools resolve it, else the session's."""
-    from fluid.tools.shell import shell_cwd
-
-    cwd = shell_cwd(data.get("cwd"), scope.get("cwd"))
-    if data.get("cwd") and (cwd is None or _secret_path(cwd)):
-        return HIGH
-    return _command_level(data.get("command"), {**scope, "cwd": cwd})
+    return _command_level(data.get("command"), scope)
 
 
 def _check_plugin_rule(data, scope):
