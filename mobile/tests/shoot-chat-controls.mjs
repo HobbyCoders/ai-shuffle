@@ -22,13 +22,12 @@ async function open(query = '', { height = 844, reducedMotion = 'reduce' } = {})
 	page.on('pageerror', (e) => errors.push(`${query}: ${e.message}`));
 	page.on('console', (m) => { if (m.type() === 'error') errors.push(`${query}: ${m.text()}`); });
 	await page.goto(`${BASE}${query}`);
-	await page.waitForSelector('.qbar', { timeout: 20000 });
+	await page.waitForSelector('.composer-context-line', { timeout: 20000 });
 	await page.waitForTimeout(600);
 	return page;
 }
 const shot = (page, name) => page.screenshot({ path: `${out}/${name}.png` });
 
-const bar = (page) => page.locator('.mobile-composer-controls');
 const line = (page) => page.locator('.composer-context-line');
 /** Tap a control and wait for the sheet with that title. */
 async function openSheet(page, opener, title) {
@@ -42,19 +41,10 @@ async function closeSheet(page) {
 }
 
 const scenarios = {
-	// The composer at rest, then each of the four sheets from its own control.
+	// The composer at rest, then Setup and the task list.
 	async rest(theme) {
 		const page = await open(`?theme=${theme}`);
 		await shot(page, `${theme}-1-rest`);
-		await openSheet(page, bar(page).locator('[data-cell="model"]'), 'Model');
-		await shot(page, `${theme}-2-model`);
-		await closeSheet(page);
-		await openSheet(page, bar(page).locator('[data-cell="access"]'), 'Permissions');
-		await shot(page, `${theme}-3-permissions`);
-		await closeSheet(page);
-		await openSheet(page, bar(page).locator('[data-cell="usage"] button').first(), 'Context and usage');
-		await shot(page, `${theme}-4-usage`);
-		await closeSheet(page);
 		await openSheet(page, line(page).locator('[data-controls-trigger]'), 'Setup');
 		await shot(page, `${theme}-5-setup`);
 		await closeSheet(page);
@@ -115,7 +105,7 @@ const scenarios = {
 	// Dragging a sheet's header down closes it.
 	async drag(theme) {
 		const page = await open(`?theme=${theme}&prompt=none`, { reducedMotion: 'no-preference' });
-		await openSheet(page, bar(page).locator('[data-cell="access"]'), 'Permissions');
+		await openSheet(page, line(page).locator('[data-controls-trigger]'), 'Setup');
 		const head = await page.locator('.mcp.shown .mcp-head').boundingBox();
 		const x = head.x + head.width / 2, y = head.y + 6;
 		await page.mouse.move(x, y);
@@ -132,11 +122,9 @@ const scenarios = {
 	async contextBound(theme) {
 		for (const bound of ['unknown', 'server']) {
 			const page = await open(`?theme=${theme}&prompt=none&bound=${bound}`);
-			const label = await page.locator('.qcell.usage .usage-indicator').getAttribute('aria-label');
-			const quick = await page.locator('.qcell.usage .usage-percent').textContent();
-			console.log(`${bound}: quick bar "${quick}", label "${label}"`);
-			await shot(page, `${theme}-21-context-${bound}-bar`);
-			await openSheet(page, bar(page).locator('[data-cell="usage"] button').first(), 'Context and usage');
+			await openSheet(page, line(page).locator('[data-controls-trigger]'), 'Setup');
+			await page.locator('.mcp.shown [data-row="usage"]').click();
+			await page.waitForTimeout(400);
 			await shot(page, `${theme}-22-context-${bound}-sheet`);
 			await page.close();
 		}

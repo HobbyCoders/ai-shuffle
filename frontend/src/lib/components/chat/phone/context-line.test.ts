@@ -1,30 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { composerContextLine, type ComposerContextFacts } from './context-line';
+import { newChatNotes, newChatQuestion, writtenLarge } from './context-line';
 
-const facts = { projectName: null, branch: null, agentName: 'Dev agent', workerName: 'Local' };
-const texts = (f: ComposerContextFacts) => composerContextLine(f).map((part) => part.text);
-
-describe('composerContextLine', () => {
-	it('leaves the worker to the header on a new chat', () => {
-		expect(texts({ ...facts, newChat: true })).toEqual(['Dev agent', 'No project']);
-		expect(texts({ ...facts, newChat: true, projectName: 'Dev sandbox', branch: 'main' }))
-			.toEqual(['Dev agent', 'Dev sandbox']);
+describe('a new chat on the phone', () => {
+	it('says nothing about where it runs until that differs from the usual', () => {
+		expect(newChatNotes({})).toEqual([]);
+		expect(newChatNotes({ pickedWorkerName: 'Worker B', pickedBranch: 'feature/second' }).map((note) => [note.row, note.text]))
+			.toEqual([['worker', 'Runs on Worker B'], ['branch', 'On feature/second']]);
 	});
 
-	it('still names a worker on a new chat when it is not the one in the header', () => {
-		expect(texts({ ...facts, newChat: true, pickedWorkerName: 'Worker B' }))
-			.toEqual(['Dev agent', 'No project', 'Worker B']);
+	it('leads with why Send waits', () => {
+		const [first] = newChatNotes({ agentNeeded: 'Choose an agent to send', pickedWorkerName: 'Worker B' });
+		expect(first).toEqual({ row: 'agent', text: 'Choose an agent to send', needed: true });
 	});
 
-	it('keeps the worker in a chat with no project, where nothing else names it', () => {
-		expect(texts(facts)).toEqual(['Dev agent', 'Local']);
+	it('asks about the picked project', () => {
+		expect(newChatQuestion('Storefront')).toBe('What should change in Storefront?');
+		expect(newChatQuestion(null)).toBe('What should we work on?');
 	});
 
-	it('says why Send waits in the agent\'s place when one must be chosen', () => {
-		expect(texts({ ...facts, agentName: null, newChat: true, agentNeeded: 'Choose an agent to send' }))
-			.toEqual(['Choose an agent to send', 'No project']);
-		// A chosen agent is named even if a stale reason lingers.
-		expect(texts({ ...facts, newChat: true, agentNeeded: 'Choose an agent to send' }))
-			.toEqual(['Dev agent', 'No project']);
+	it('does not flip its size back and forth around the limit', () => {
+		expect(writtenLarge(89, true)).toBe(true);
+		expect(writtenLarge(90, true)).toBe(false);
+		expect(writtenLarge(80, false)).toBe(false);
+		expect(writtenLarge(69, false)).toBe(true);
 	});
 });

@@ -51,6 +51,7 @@
 	import { pendingDeepLink, deepLinkLoading } from '$lib/stores/pending-deep-link';
 	// The phone shell docks prompts above its composer; the web build has none.
 	import { composerShell } from '$lib/components/chat/composer-shell';
+	import { phoneLayout } from '$lib/components/chat/phone/phone-layout.svelte';
 	import { sentQuestions, markQuestionSent } from '$lib/stores/session/sent-questions';
 	// Flight-recorder signature (attribute-only; see ui-signature.ts).
 	import { UI_MOUNT, UI_STATE_CHAT, uiComposer, uiFlag, uiSessionTag } from '$lib/utils/ui-signature';
@@ -491,7 +492,7 @@
 </script>
 
 <div class="chat-view" bind:clientHeight={surfaceHeight} style:--chat-surface-height={surfaceHeight ? `${surfaceHeight}px` : undefined}
-	style:--call-dock-room={callRoom.room ? `${callRoom.room}px` : undefined} style:--call-dock-height={voiceCallActive && callDockHeight ? `${callDockHeight}px` : undefined} class:transitioning-from-empty={transitioningFromEmpty} class:is-empty={showEmptyHero}
+	style:--call-dock-room={callRoom.room ? `${callRoom.room}px` : undefined} style:--call-dock-height={voiceCallActive && callDockHeight ? `${callDockHeight}px` : undefined} class:transitioning-from-empty={transitioningFromEmpty} class:is-empty={showEmptyHero} class:phone-new={showNewSessionHero && phoneLayout.active}
 	data-ui-state={UI_STATE_CHAT}
 	data-ui-mount={UI_MOUNT.chatView}
 	data-ui-surface={paintedSurface}
@@ -560,8 +561,9 @@
 							{/if}
 						</p>
 					</div>
-				{:else}
-					<!-- New session: one question, directly above the composer. -->
+				{:else if !phoneLayout.active}
+					<!-- New session: one question, directly above the composer. A phone's
+					     composer asks it in its own field and fills the screen. -->
 					<NewSessionHero />
 				{/if}
 			</div>

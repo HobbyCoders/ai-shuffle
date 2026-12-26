@@ -204,40 +204,25 @@ describe('Runs on in Setup', () => {
 	});
 });
 
-describe('the usage cell', () => {
-	afterEach(() => {
-		delete (globalThis as { __usageStubOverLimit?: boolean }).__usageStubOverLimit;
-	});
-
-	function renderBar(overrides: Record<string, unknown> = {}) {
+describe('the usage sheet', () => {
+	function renderSheet(overrides: Record<string, unknown> = {}) {
 		session.store.set({ sessionId: 'chat-1', mode: 'chat', messages: [], activeTasks: [] });
 		appSessions.store.set([]);
 		listInstallsMock.mockResolvedValue({ installs: [] });
 		const given = { ...props(), open: false, ...overrides };
 		return { given, view: render(MobileComposerControlsSheet, { props: given }) };
 	}
-	const usageCell = () => document.querySelector<HTMLElement>('.qbar [data-cell="usage"]')!;
 
 	it('opens Usage, with the shared details as the sheet', async () => {
 		const onUsageOpenChange = vi.fn();
-		const { given, view } = renderBar({ onUsageOpenChange });
-		const ring = within(usageCell()).getByRole('button', { name: /^Context and usage/ });
-		await fireEvent.click(ring);
-		expect(given.onOpenChange).toHaveBeenLastCalledWith(true);
-		await view.rerender({ ...given, open: true });
+		const { given, view } = renderSheet({ onUsageOpenChange });
+		await view.rerender({ ...given, open: true, sheet: 'usage' });
 		const panel = document.querySelector<HTMLElement>('.mcp')!;
 		expect(panel.getAttribute('aria-label')).toBe('Usage');
 		expect(within(panel).getByTestId('usage-inline')).toBeTruthy();
-		expect(ring.getAttribute('aria-expanded')).toBe('true');
 		// The dock refreshes provider limits while the details are on screen.
 		expect(onUsageOpenChange).toHaveBeenLastCalledWith(true);
 		await view.rerender({ ...given, open: false });
 		expect(onUsageOpenChange).toHaveBeenLastCalledWith(false);
-	});
-
-	it('marks the cell while the chat is over its limit', () => {
-		(globalThis as { __usageStubOverLimit?: boolean }).__usageStubOverLimit = true;
-		renderBar();
-		expect(usageCell().classList.contains('over')).toBe(true);
 	});
 });

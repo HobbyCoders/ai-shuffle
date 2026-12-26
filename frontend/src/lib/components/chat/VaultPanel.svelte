@@ -91,7 +91,7 @@
 	const chip = () => document.querySelector<HTMLElement>('[data-vault-chip]');
 	/**
 	 * Where focus goes back on close: the chip, or on a phone (no chip) the
-	 * Vault button on the composer's context line.
+	 * Vault button on the composer's control row.
 	 */
 	const launcher = () => chip() ?? document.querySelector<HTMLElement>('[data-vault-action]');
 	// An open from outside the panel (the chip, the phone dock's Review) happens

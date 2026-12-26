@@ -45,8 +45,7 @@ CHROMIUM_PATH=/usr/bin/chromium node tests/verify-composer-gesture.mjs
 
 `tests/chat-controls.html` mounts the phone's chat controls on fixture data:
 the "Connected to" bar, the docked prompts (permission, one-shot access,
-question), the composer with its quick bar and context line, and the sheets
-they open (Model, Permissions, Context and usage, Setup, and the Tasks page).
+question), the composer, and the sheets it opens (Setup and the task list).
 Every request is answered inside the page. `tests/shoot-chat-controls.mjs`
 drives it at 390x844 in both themes (rest, each sheet, keyboard up, sliding a
 prompt, Runs on while running, Connected to, dragging a sheet closed) and
@@ -58,10 +57,9 @@ CHROMIUM_PATH=/usr/bin/chromium node tests/shoot-chat-controls.mjs
 ```
 
 Query options on the page: `?mode=light`, `?theme=vercel`, `?turn=idle`,
-`?prompt=question|access|all|none`, `?tools=all` (all four tool buttons on the
-context line).
+`?prompt=question|access|all|none`, `?tools=all` (all four tool buttons in the
+composer's row).
 
-Since #1816 the composer no longer collapses, and each sheet opens from its own
-control, not from a pull-up gesture, so `tests/verify-composer-gesture.mjs` (the
+Since #1816 the composer no longer collapses, and its sheets open from buttons, not from a pull-up gesture, so `tests/verify-composer-gesture.mjs` (the
 old swipe-to-open sheet) no longer describes the phone UI; the chat-controls
 fixture above replaces it.

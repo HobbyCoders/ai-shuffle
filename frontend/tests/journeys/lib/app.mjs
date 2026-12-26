@@ -98,13 +98,16 @@ export async function waitChat(page, want, { timeout = 60_000 } = {}) {
 	}
 }
 
+/** The control that names the model: the model chip, or Setup in a phone's composer. */
+const modelShown = (page) => page.getByRole('button', { name: /^(Model: |Setup: (?!model loading))/ }).first();
+
 /** Wait for the app's first screen: a chat with its model named, or the phone app's home. */
 export async function waitApp(page) {
 	const home = page.locator('[data-home-title]');
 	await page.locator(CHAT).or(home).filter({ visible: true }).first().waitFor({ timeout: 90_000 });
 	if (await home.isVisible()) return;
-	// The model chip appears once providers have loaded: the app is hydrated.
-	await page.getByRole('button', { name: /^Model: / }).first().waitFor({ timeout: 60_000 });
+	// The model's name appears once providers have loaded: the app is hydrated.
+	await modelShown(page).waitFor({ timeout: 60_000 });
 }
 
 /** Load the app (unrecorded) and wait for its first screen. */
@@ -379,6 +382,18 @@ export async function pickAccess(page, mode) {
 		menu.getByRole('menuitemradio', { name: new RegExp(`^${mode}\\b`) }),
 		page.getByRole('button', { name: `Permission mode: ${mode}`, exact: true })
 	);
+}
+
+/** Approve in the phone app's docked prompt: slide the knob to the end, as a tap on the rail never answers. */
+export async function slideToApprove(prompt) {
+	const page = prompt.page();
+	const knob = await prompt.getByRole('slider').boundingBox();
+	const rail = await prompt.locator('.rail').boundingBox();
+	const y = knob.y + knob.height / 2;
+	await page.mouse.move(knob.x + knob.width / 2, y);
+	await page.mouse.down();
+	await page.mouse.move(rail.x + rail.width, y, { steps: 8 });
+	await page.mouse.up();
 }
 
 /** The project picker's item; the sidebar's project headers carry the same name. */

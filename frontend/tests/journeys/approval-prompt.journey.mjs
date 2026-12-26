@@ -15,7 +15,7 @@
 // built /mobile/ shell (npm run build, app.preview stamp, devloop up
 // --no-vite), where the same request is docked above the composer.
 import { runJourney, fakeAiTag } from './runner.mjs';
-import { PROJECT, CHAT, chatIdByToken, expect, openNewChat, pickAccess, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, CHAT, chatIdByToken, expect, openNewChat, pickAccess, slideToApprove, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -82,10 +82,8 @@ const approveCase = {
 		checkPrompt(shown);
 		if (!inMobileShell(variant)) expect(shown.focused, 'focus is on the prompt');
 		await mark('approve');
-		const approve = inMobileShell(variant)
-			? prompt(page, variant).locator('button.rail-end.approve')
-			: prompt(page, variant).getByRole('button', { name: /^Approve/ });
-		await approve.click();
+		if (inMobileShell(variant)) await slideToApprove(prompt(page, variant));
+		else await prompt(page, variant).getByRole('button', { name: /^Approve/ }).click();
 		await waitTurnSettled(page, { text: 'All done.', messagesAtLeast: 2 });
 		expect((await page.locator('.permission-panel, .p-headline').count()) === 0, 'the prompt closed');
 	}

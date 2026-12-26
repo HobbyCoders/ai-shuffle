@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import {
 	reconcileMobileComposerExpanded,
 	shouldBlockMobileComposerToolbarPointer,
@@ -8,17 +6,6 @@ import {
 	type MobileComposerCollapseState,
 	type MobileComposerReconcileState
 } from './mobile-composer-collapse';
-
-const chatInput = readFileSync(
-	resolve(process.cwd(), '../frontend/src/lib/components/chat/ChatInput.svelte'),
-	'utf8'
-);
-// The mobile rules no longer live in the shared component: they are global
-// rules in this app's mobile.css, one section per source file.
-const mobileCss = readFileSync(resolve(process.cwd(), 'src/mobile.css'), 'utf8');
-const sectionStart = mobileCss.indexOf('/* ── frontend/src/lib/components/chat/ChatInput.svelte');
-const sectionEnd = mobileCss.indexOf('/* ── ', sectionStart + 1);
-const mobileStyles = mobileCss.slice(sectionStart, sectionEnd === -1 ? undefined : sectionEnd);
 
 const idleCompactComposer: MobileComposerCollapseState = {
 	compact: true,

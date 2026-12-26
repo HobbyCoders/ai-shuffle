@@ -42,10 +42,10 @@ afterAll(() => vi.unstubAllGlobals());
 type Dock = { setMobileSheetOpen(open: boolean, row?: null, kind?: 'permissions' | null): void };
 /** Setup's permission choices. */
 const sheetAccess = () => within(document.querySelector<HTMLElement>('.mcp [role="radiogroup"][aria-label="Permission"]')!);
-/** The quick bar's permission chip: it shows the choice once the sheet has closed. */
-const chip = () => document.querySelector<HTMLElement>('.qbar [data-cell="access"]')!;
+/** The mode the dock hands the composer's Setup button: it names the choice once the sheet has closed. */
+let named = '';
 const sheetOpen = () => document.querySelector('.mcp')?.getAttribute('aria-hidden') === 'false';
-/** Open Permissions the way the chip does (a pick leaves it open). */
+/** Open Setup at the permission row (a pick leaves it open). */
 async function openPermissions(dock: Dock) {
 	dock.setMobileSheetOpen(true, null, 'permissions');
 	await tick();
@@ -53,7 +53,7 @@ async function openPermissions(dock: Dock) {
 }
 async function openControls() {
 	// A compose screen, as ChatInput renders it.
-	const view = render(ControlsDock, { props: { newChat: true } });
+	const view = render(ControlsDock, { props: { newChat: true, onSetupChange: (state) => { named = state.access; } } });
 	return { ...view, access: await openPermissions(view.component) };
 }
 
@@ -72,8 +72,8 @@ describe('mobile tool-access persistence', () => {
 		newProjectCompose();
 		const again = await openPermissions(component);
 		expect(again.getByRole('radio', { name: label }).getAttribute('aria-checked')).toBe('true');
-		// The quick bar names the same choice.
-		expect(chip().getAttribute('aria-label')).toMatch(new RegExp(`^Permission mode: ${label}`, 'i'));
+		// Setup names the same choice.
+		expect(named.toLowerCase()).toBe(label.toLowerCase());
 	});
 
 	it('offers Accept edits in the phone sheet without a project too (#641)', async () => {
@@ -92,9 +92,8 @@ describe('mobile tool-access persistence', () => {
 		const { component, access } = await openControls();
 		await fireEvent.click(access.getByRole('radio', { name: 'Accept edits' }));
 		expect(put).toHaveBeenCalledWith('/sessions/mobile-permissions/permission-mode', { permission_mode: 'acceptEdits' });
-		// The chip still names the saved mode, and says it is saving.
-		await waitFor(() => expect(chip().getAttribute('aria-label')).toBe('Permission mode: Ask first, saving'));
-		expect(chip().getAttribute('aria-busy')).toBe('true');
+		// Setup still names the saved mode.
+		expect(named).toBe('Ask first');
 		// Mid-save the saved mode is still the checked one and no tap is taken.
 		const saving = await openPermissions(component);
 		expect(saving.getByRole('radio', { name: 'Ask first' }).getAttribute('aria-checked')).toBe('true');
@@ -106,8 +105,7 @@ describe('mobile tool-access persistence', () => {
 		await waitFor(() => expect(sheetAccess().getByRole('radio', { name: 'Accept edits' }).getAttribute('aria-checked')).toBe('true'));
 		for (const button of sheetAccess().getAllByRole('radio')) expect((button as HTMLButtonElement).disabled).toBe(false);
 		expect(document.querySelector('.mcp [role="radiogroup"]')?.hasAttribute('aria-busy')).toBe(false);
-		expect(chip().getAttribute('aria-label')).toBe('Permission mode: Accept edits');
-		expect(chip().hasAttribute('aria-busy')).toBe(false);
+		expect(named).toMatch(/^accept edits$/i);
 	});
 
 	it('sends the mobile selection to the paired worker with the bundled runtime authentication', async () => {
@@ -120,7 +118,7 @@ describe('mobile tool-access persistence', () => {
 		);
 		const { access } = await openControls();
 		await fireEvent.click(access.getByRole('radio', { name: 'Accept edits' }));
-		await waitFor(() => expect(chip().getAttribute('aria-label')).toBe('Permission mode: Accept edits'));
+		await waitFor(() => expect(named).toMatch(/^accept edits$/i));
 		expect(fetch).toHaveBeenCalledWith('https://paired-worker.test/api/v1/sessions/mobile-permissions/permission-mode', expect.objectContaining({
 			method: 'PUT', credentials: 'omit', redirect: 'error',
 			headers: expect.objectContaining({ Authorization: 'Bearer test-paired-session' }),
@@ -135,14 +133,15 @@ describe('mobile tool-access persistence', () => {
 		const { component, access } = await openControls();
 		await fireEvent.click(access.getByRole('radio', { name: 'Accept edits' }));
 		await waitFor(() => expect(put).toHaveBeenCalledOnce());
-		await waitFor(() => expect(chip().hasAttribute('aria-busy')).toBe(false));
-		// The write failed: the chip and the store keep the saved mode.
-		expect(chip().getAttribute('aria-label')).toBe('Permission mode: Ask first');
+		await put.mock.results[0].value.catch(() => {});
+		await tick();
+		// The write failed: Setup and the store keep the saved mode.
+		expect(named).toBe('Ask first');
 		expect(activeSession.current.permissionModeOverride).toBe('default');
 		const retry = await openPermissions(component);
 		expect(retry.getByRole('radio', { name: 'Ask first' }).getAttribute('aria-checked')).toBe('true');
 		await fireEvent.click(retry.getByRole('radio', { name: 'Accept edits' }));
-		await waitFor(() => expect(chip().getAttribute('aria-label')).toBe('Permission mode: Accept edits'));
+		await waitFor(() => expect(named).toMatch(/^accept edits$/i));
 		expect(put).toHaveBeenCalledTimes(2);
 	});
 });

@@ -31,8 +31,8 @@ const renderDock = () => {
 /** Setup's effort bar, portaled to <body>; a model with one level has a button. */
 const panelBar = () => document.querySelector<HTMLInputElement>('.mcp [data-row="effort"] input[aria-label="Reasoning effort"]');
 const panelLevels = () => panelBar() ? Number(panelBar()!.max) + 1 : document.querySelectorAll('.mcp [data-row="effort"] .single').length;
-/** The effort the quick bar's model cell names: what the chat runs at once the sheet has closed. */
-const shownEffort = () => /reasoning effort ([^,]+)/.exec(document.querySelector('.qbar [data-cell="model"]')?.getAttribute('aria-label') ?? '')?.[1];
+/** The level the sheet's effort bar stands on: what the chat runs at. */
+const shownEffort = () => panelBar()?.getAttribute('aria-valuetext');
 /** What the effort row says where there is no level to pick. */
 const effortNote = () => document.querySelector('.mcp p[data-row="effort"]')?.textContent?.trim();
 const openMore = async () => {

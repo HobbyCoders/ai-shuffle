@@ -1,6 +1,6 @@
 /**
- * The phone's chat controls (docs/specs/phone-chat-controls.md): the quick bar
- * under the composer and the sheet each of its cells opens. The behaviours the
+ * The phone's chat controls (docs/specs/phone-chat-controls.md): the sheets the
+ * composer's control row opens. The behaviours the
  * one-panel layout guaranteed (effort and its model default, fast mode only
  * where supported, Away before the first message, the shared searchable model
  * picker with its context limit, one Back entry per sheet) are pinned here
@@ -80,31 +80,14 @@ function props(overrides: Record<string, unknown> = {}) {
 	};
 }
 
-const bar = () => screen.getByRole('toolbar', { name: /Quick controls/ });
-const cell = (name: RegExp) => within(bar()).getByRole('button', { name });
 const panel = () => document.querySelector<HTMLElement>('.mcp')!;
 const shownPage = () => document.querySelector<HTMLElement>('.mcp-page.active')?.dataset.page;
 
-/** A finger drag from `from` by (dx, dy), through the window listeners the sheet uses. */
-async function drag(target: Element, dx: number, dy: number, from = { x: 100, y: 700 }) {
-	await fireEvent.pointerDown(target, { pointerId: 7, button: 0, clientX: from.x, clientY: from.y });
-	for (let i = 1; i <= 4; i++) {
-		await fireEvent.pointerMove(window, { pointerId: 7, clientX: from.x + (dx * i) / 4, clientY: from.y + (dy * i) / 4 });
-	}
-	await fireEvent.pointerUp(window, { pointerId: 7, clientX: from.x + dx, clientY: from.y + dy });
-}
-
-/**
- * Tap a quick bar cell and let the dock answer: the sheet asks to open
- * (`onOpenChange(true)`) and the owner hands `open` back.
- */
-async function openFromBar(name: RegExp, overrides: Record<string, unknown> = {}) {
-	const given = props(overrides);
+/** One sheet, opened the way the dock opens it. */
+async function openSheet(sheet: 'model' | 'permissions', overrides: Record<string, unknown> = {}) {
+	const given = props({ open: true, sheet, ...overrides });
 	const view = render(MobileComposerControlsSheet, { props: given });
-	await fireEvent.click(cell(name));
-	expect(given.onOpenChange).toHaveBeenLastCalledWith(true);
-	await view.rerender({ ...given, open: true });
-	(given.onOpenChange as ReturnType<typeof vi.fn>).mockClear();
+	await tick();
 	return { view, given };
 }
 
@@ -117,18 +100,9 @@ async function openSetup(overrides: Record<string, unknown> = {}) {
 }
 const openMore = () => fireEvent.click(within(panel()).getByRole('button', { name: 'More' }));
 
-describe('quick bar', () => {
-	it('shows the same three cells in every chat: model, permission, usage', () => {
-		render(MobileComposerControlsSheet, { props: props() });
-		expect([...bar().querySelectorAll<HTMLElement>('[data-cell]')].map((c) => c.dataset.cell)).toEqual(['model', 'access', 'usage']);
-		// The model chip says the level that runs; nothing else lives on the bar.
-		expect(cell(/^Model/).getAttribute('aria-label')).toBe('Model: Opus, reasoning effort High');
-		expect(cell(/^Permission mode/).getAttribute('aria-label')).toBe('Permission mode: Ask first');
-	});
-
-	it('opens Setup from the permission chip, where Bypass asks once more', async () => {
-		const { given } = await openFromBar(/^Permission mode/, { newChat: true });
-		expect(screen.getByRole('dialog', { name: 'Setup' })).toBe(panel());
+describe('the sheets', () => {
+	it('asks once more before Bypass, which one stray tap never turns on', async () => {
+		const { given } = await openSetup({ newChat: true });
 		const access = within(panel()).getByRole('radiogroup', { name: 'Permission' });
 		expect(within(access).getAllByRole('radio').map((r) => r.getAttribute('aria-label'))).toEqual(['Ask first', 'Auto', 'Accept edits', 'Bypass']);
 		const bypass = within(access).getByRole('radio', { name: 'Bypass' });
@@ -147,45 +121,8 @@ describe('quick bar', () => {
 		expect(given.onPermissionSelect).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
 	});
 
-
-	it('steps tool access with a swipe but never onto Bypass', async () => {
-		const onPermissionSelect = vi.fn();
-		const onOpenChange = vi.fn();
-		const view = render(MobileComposerControlsSheet, { props: props({ newChat: true, onPermissionSelect, onOpenChange, permissionValue: 'auto' }) });
-		await drag(cell(/^Permission mode/), 60, 0);
-		expect(onPermissionSelect).toHaveBeenCalledExactlyOnceWith('acceptEdits');
-		onPermissionSelect.mockClear();
-		await view.rerender(props({ newChat: true, onPermissionSelect, onOpenChange, permissionValue: 'acceptEdits' }));
-		await drag(cell(/^Permission mode/), 120, 0);
-		expect(onPermissionSelect).not.toHaveBeenCalled();
-		// The swipe did not open the sheet either.
-		expect(onOpenChange).not.toHaveBeenCalled();
-	});
-
-	it('does not step tool access once the chat has started', async () => {
-		const onPermissionSelect = vi.fn();
-		render(MobileComposerControlsSheet, { props: props({ newChat: false, onPermissionSelect, permissionValue: 'auto' }) });
-		await drag(cell(/^Permission mode/), 60, 0);
-		expect(onPermissionSelect).not.toHaveBeenCalled();
-	});
-});
-
-describe('the sheets', () => {
-	it('opens the sheet its cell names, and another cell swaps the body in place', async () => {
-		const { view, given } = await openFromBar(/^Model/);
-		expect(screen.getByRole('dialog', { name: 'Model' })).toBe(panel());
-		expect(cell(/^Model/).getAttribute('aria-expanded')).toBe('true');
-		expect(cell(/^Permission mode/).getAttribute('aria-expanded')).toBe('false');
-		// The context line asks for Setup while Model is still up.
-		await view.rerender({ ...given, open: true, sheet: 'setup' });
-		await view.rerender({ ...given, open: false, sheet: null });
-		await view.rerender({ ...given, open: true, sheet: 'setup' });
-		expect(screen.getByRole('dialog', { name: 'Setup' })).toBe(panel());
-		expect(cell(/^Model/).getAttribute('aria-expanded')).toBe('false');
-	});
-
 	it('reopened during its closing slide, it starts from the list, not the page it closed on', async () => {
-		// Setup on the context line reopens the sheet from outside it: the task
+		// Setup in the control row reopens the sheet from outside it: the task
 		// list, a page with no way back, must not come back with it.
 		const onOpenChange = vi.fn();
 		const view = render(MobileComposerControlsSheet, { props: props({ onOpenChange, open: true, sheet: 'tasks' }) });
@@ -291,7 +228,7 @@ describe('the sheets', () => {
 		});
 		await hydrateModelRegistry();
 		const catalog = buildModelPickerCatalog();
-		const { given } = await openFromBar(/^Model/, {
+		const { given } = await openSheet('model', {
 			modelOptions: catalog.options, modelGroups: catalog.groups,
 			modelValue: 'prov:codex:gpt-6.1-sol', modelLabel: 'Sol 6.1'
 		});
@@ -319,14 +256,13 @@ describe('the sheets', () => {
 	});
 
 	it('says why a locked model cannot be changed, with nothing to pick', async () => {
-		await openFromBar(/^Model/, { modelLocked: true });
+		await openSheet('model', { modelLocked: true });
 		expect(within(panel()).getByTestId('model-locked-note').textContent).toBe('The model is locked for this chat.');
 		expect(within(panel()).queryByRole('textbox', { name: /Search models/i })).toBeNull();
 		expect(within(panel()).queryByRole('slider', { name: 'Reasoning effort' })).toBeNull();
-		expect(cell(/^Model/).getAttribute('aria-label')).toBe('Model: Opus, locked');
 	});
 
-	it('tells the context line about the task list with no live watch while a worker is chosen for new ones (#565)', async () => {
+	it('tells the control row about the task list with no live watch while a worker is chosen for new ones (#565)', async () => {
 		const get = api.get.bind(api);
 		vi.spyOn(api, 'get').mockImplementation(((path: string, options?: unknown) =>
 			path === '/watches'
@@ -340,7 +276,7 @@ describe('the sheets', () => {
 		expect(panel().getAttribute('aria-label')).toBe('Watches');
 	});
 
-	// The Tasks button lives on the context line, outside the sheet, so the
+	// The Tasks button lives in the composer's control row, outside the sheet, so the
 	// watches have to load while every sheet is still closed.
 	it('loads the watches on a cold store with every sheet closed, so the Tasks button can appear', async () => {
 		const get = api.get.bind(api);
@@ -385,14 +321,11 @@ describe('the sheets', () => {
 		await waitFor(() => expect(onTasksChange).toHaveBeenLastCalledWith({ shown: true, running: 0, label: '1 watch: Watching for changes' }));
 	});
 
-	// #1526: the marked default is the level that runs: checked, and named on the chip.
+	// #1526: the marked default is the level that runs: checked and named.
 	it('checks the model-default effort level and names it while nothing is pinned', async () => {
 		await openSetup({ effortValue: null, effortDefaultValue: 'high' });
 		const effort = within(panel()).getByRole('slider', { name: 'Reasoning effort' });
 		expect(effort.getAttribute('aria-valuetext')).toBe('High');
-		// The chip shows the level too.
-		const level = bar().querySelector<HTMLElement>('[data-effort-level]')!;
-		expect(level.textContent).toContain('High');
 		expect(within(panel()).queryByRole('button', { name: 'Auto' })).toBeNull();
 	});
 

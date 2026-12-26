@@ -1,9 +1,9 @@
 /**
- * The docked prompts above the phone's composer (#1816): permission and
- * one-shot access approvals answered by sliding (right approves, left denies)
- * or by the tappable Deny / Approve; how long the answer lasts (Once, This
- * chat, Always) when the server offers it; questions as large
- * option buttons or a typed answer; "1 of N" cycling.
+ * The prompts the phone's composer grows to hold (#1816): permission and
+ * one-shot access approvals answered by sliding to approve or by Deny and
+ * Approve; how long the answer lasts (Once, This chat, Always) behind one word
+ * when the server offers it; questions as plain rows or a typed answer; "1 of
+ * N" cycling.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
@@ -37,6 +37,13 @@ function renderDock(overrides: Record<string, unknown> = {}) {
 /** Wait out the arming delay that keeps a stray tap from answering. */
 const armed = () => new Promise((resolve) => setTimeout(resolve, 350));
 
+/** How long the answer lasts is one word; the choices open from it. */
+const openScope = () => fireEvent.click(screen.getByRole('button', { name: /^Remember this answer/ }));
+const pickScope = async (name: string) => {
+	await openScope();
+	await fireEvent.click(screen.getByRole('radio', { name }));
+};
+
 async function slide(dx: number) {
 	const knob = screen.getByRole('slider');
 	await fireEvent.pointerDown(knob, { pointerId: 3, button: 0, clientX: 200, clientY: 10 });
@@ -46,11 +53,14 @@ async function slide(dx: number) {
 }
 
 describe('permission prompt', () => {
-	it('shows the tool and its command above the composer', () => {
+	it('shows what runs above the composer, and the lasting answers behind one word', async () => {
 		renderDock();
 		const dock = screen.getByRole('region', { name: 'Waiting on you' });
 		expect(within(dock).getByText('Bash')).toBeTruthy();
 		expect(dock.querySelector('.cmd')?.textContent).toContain('cd desktop && npm run dist:linux');
+		expect(screen.queryByRole('radiogroup')).toBeNull();
+		expect(screen.getByRole('button', { name: /^Remember this answer/ }).textContent?.trim()).toBe('Once');
+		await openScope();
 		const group = within(dock).getByRole('radiogroup', { name: 'Remember this answer' });
 		expect(within(group).getAllByRole('radio').map((r) => r.textContent?.trim())).toEqual(['Once', 'This chat', 'Always']);
 		expect(within(group).getByRole('radio', { name: 'Just this once' }).getAttribute('aria-checked')).toBe('true');
@@ -61,7 +71,7 @@ describe('permission prompt', () => {
 		const [asked, answer] = [...container.querySelector('.prompt')!.children];
 		expect(asked.querySelector('.p-headline')).toBeTruthy();
 		expect(asked.querySelector('.cmd')?.textContent).toContain('npm run dist:linux');
-		expect(within(answer as HTMLElement).getByRole('radiogroup')).toBeTruthy();
+		expect(within(answer as HTMLElement).getByRole('button', { name: /^Remember this answer/ })).toBeTruthy();
 		expect(within(answer as HTMLElement).getByRole('slider')).toBeTruthy();
 	});
 
@@ -96,7 +106,7 @@ describe('permission prompt', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Approve/ }));
 		expect(onPermission).not.toHaveBeenCalled();
 		await armed();
-		await fireEvent.click(screen.getByRole('radio', { name: 'Always for this agent' }));
+		await pickScope('Always for this agent');
 		// The buttons and the note say the answer is kept for good.
 		expect(screen.getByText(/Permanent\. Covers every Bash call this agent makes/)).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: /Always allow/ }));
@@ -106,7 +116,7 @@ describe('permission prompt', () => {
 	it('denies for the rest of the chat with This chat', async () => {
 		const { onPermission } = renderDock();
 		await armed();
-		await fireEvent.click(screen.getByRole('radio', { name: 'This chat until it goes idle' }));
+		await pickScope('This chat until it goes idle');
 		expect(screen.getByText(/until it goes idle or the worker restarts/)).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: /Deny in this chat/ }));
 		expect(onPermission).toHaveBeenCalledExactlyOnceWith({ request_id: 'p1', decision: 'deny', remember: 'session' });
@@ -115,16 +125,16 @@ describe('permission prompt', () => {
 	it('a live card starts one-shot until the pending refresh lists its scopes', async () => {
 		const { remember_scopes: _drop, ...live } = bash;
 		const view = renderDock({ permissions: [live] });
-		expect(screen.queryByRole('radiogroup')).toBeNull();
+		expect(screen.queryByRole('button', { name: /^Remember this answer/ })).toBeNull();
 		await view.rerender({ permissions: [bash] });
-		expect(screen.getByRole('radiogroup', { name: 'Remember this answer' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Remember this answer/ })).toBeTruthy();
 	});
 
 	it('shows a refused answer plainly and takes another answer', async () => {
 		const view = renderDock();
 		const { onPermission } = view;
 		await armed();
-		await fireEvent.click(screen.getByRole('radio', { name: 'Always for this agent' }));
+		await pickScope('Always for this agent');
 		await fireEvent.click(screen.getByRole('button', { name: /Always allow/ }));
 		await view.rerender({ permissions: [{ ...bash, remember_scopes: ['none', 'session'], answer_error: 'Pick again.' }] });
 		expect((await screen.findByRole('alert')).textContent).toBe('Pick again.');
@@ -133,8 +143,9 @@ describe('permission prompt', () => {
 		expect(onPermission).toHaveBeenCalledTimes(2);
 	});
 
-	it('offers only the lifetimes the server lists', () => {
+	it('offers only the lifetimes the server lists', async () => {
 		renderDock({ permissions: [{ ...bash, remember_scopes: ['none', 'session'] }] });
+		await openScope();
 		expect(screen.getAllByRole('radio').map((r) => r.textContent?.trim())).toEqual(['Once', 'This chat']);
 	});
 
@@ -157,9 +168,9 @@ describe('permission prompt', () => {
 	it('starts the next request at Once', async () => {
 		const { onPermission } = renderDock({ permissions: [bash, { ...edit, remember_scopes: ALL_SCOPES }] });
 		await armed();
-		await fireEvent.click(screen.getByRole('radio', { name: 'Always for this agent' }));
+		await pickScope('Always for this agent');
 		await fireEvent.click(screen.getByRole('button', { name: '1 of 2. Show the next request' }));
-		expect(screen.getByRole('radio', { name: 'Just this once' }).getAttribute('aria-checked')).toBe('true');
+		expect(screen.getByRole('button', { name: /^Remember this answer/ }).textContent?.trim()).toBe('Once');
 		await armed();
 		await fireEvent.click(screen.getByRole('button', { name: /Approve/ }));
 		expect(onPermission).toHaveBeenCalledExactlyOnceWith({ request_id: 'p2', decision: 'allow', remember: 'none' });
@@ -175,7 +186,7 @@ describe('permission prompt', () => {
 	it.each([false, true])('ModelSwitch is chat-scoped and never offers an always rule (relayed=%s)', async (relayed) => {
 		const provider_agent = relayed ? { remote_approval_id: 'r1', worker_name: 'ServerWorker' } : undefined;
 		const { onPermission } = renderDock({ permissions: [{ ...bash, tool_name: 'ModelSwitch', provider_agent }] });
-		expect(screen.queryByRole('radiogroup')).toBeNull();
+		expect(screen.queryByRole('button', { name: /^Remember this answer/ })).toBeNull();
 		expect(screen.getByText(/A yes covers this model for this chat, including after app restarts/)).toBeTruthy();
 		await armed();
 		await fireEvent.click(screen.getByRole('button', { name: /Approve/ }));
@@ -195,7 +206,7 @@ describe('permission prompt', () => {
 
 	it('offers no lasting answer for a prompt relayed from another worker', () => {
 		renderDock({ permissions: [{ ...bash, provider_agent: { remote_approval_id: 'r1', worker_name: 'ServerWorker' } }] });
-		expect(screen.queryByRole('radiogroup')).toBeNull();
+		expect(screen.queryByRole('button', { name: /^Remember this answer/ })).toBeNull();
 		expect(screen.getByText('From ServerWorker. Answer each time.')).toBeTruthy();
 	});
 
@@ -226,13 +237,13 @@ describe('permission prompt', () => {
 			const { onPermission } = renderDock({ permissions: [bash, cell] });
 			await fireEvent.click(screen.getByRole('button', { name: '1 of 2. Show the next request' }));
 			await armed();
-			await fireEvent.click(screen.getByRole('radio', { name: 'This chat until it goes idle' }));
+			await pickScope('This chat until it goes idle');
 			await fireEvent.click(screen.getByRole('button', { name: 'Show all code' }));
 			const sheet = screen.getByRole('dialog', { name: 'Code to run' });
 			expect(sheet.querySelector('pre')?.textContent).toBe(code);
 			await fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
 			expect(onPermission).not.toHaveBeenCalled();
-			expect(screen.getByRole('radio', { name: 'This chat until it goes idle' }).getAttribute('aria-checked')).toBe('true');
+			expect(screen.getByRole('button', { name: /^Remember this answer/ }).textContent?.trim()).toBe('This chat');
 			await fireEvent.click(screen.getByRole('button', { name: /Allow|Approve/ }));
 			expect(onPermission).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ request_id: 'c1', remember: 'session' }));
 		});

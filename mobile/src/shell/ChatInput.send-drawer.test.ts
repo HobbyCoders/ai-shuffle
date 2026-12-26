@@ -47,8 +47,8 @@ afterEach(() => {
 
 async function openComposer(compact = true) {
 	const { container } = render(ChatInput, { props: { compact } });
-	// The quick bar's Model cell: one of the real ways into the sheet.
-	const trigger = within(screen.getByRole('toolbar', { name: /Quick controls/ })).getByRole('button', { name: /^Model: / });
+	// Setup: the control row's way into the sheet.
+	const trigger = within(container).getByRole('button', { name: /^Setup: / });
 	await fireEvent.click(trigger);
 	expect(trigger.getAttribute('aria-expanded')).toBe('true');
 	expect(container.querySelector('.mobile-controls-open')).not.toBeNull();
@@ -129,9 +129,9 @@ describe('mobile composer drawer after send', () => {
 		await waitFor(() => expect(send).toHaveBeenCalledWith(prompt, { stillAtDestination: expect.any(Function), turn: expect.anything() }));
 		await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'));
 		expect(container.querySelector('.mobile-controls-open')).toBeNull();
-		// Since #1816 the composer stays expanded with its quick bar.
+		// The control row stays: the composer never collapses.
 		expect(container.querySelector('.mobile-collapsed')).toBeNull();
-		if (compact) expect(container.querySelector('.qbar')).not.toBeNull();
+		expect(within(container).getByRole('button', { name: /^Setup: / })).toBe(trigger);
 		await waitFor(() => expect(document.activeElement).not.toBe(editor));
 	});
 

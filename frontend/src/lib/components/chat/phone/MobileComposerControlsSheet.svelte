@@ -22,10 +22,7 @@
 	import { obscuresTranscript } from '$lib/components/chat/transcript-reading-area';
 	import { appHistory, holdEntry, registerOverlayKeys } from '$lib/navigation/app-history.svelte';
 	import { page } from '$app/state';
-	import {
-		ChevronDown, ChevronLeft, FilePen, Hand, LoaderCircle, Lock,
-		Moon, ShieldOff, Sparkles, X, Zap
-	} from 'lucide-svelte';
+	import { ChevronLeft, X } from 'lucide-svelte';
 	import { activeSession, streamingSessions } from '$lib/stores/active-session';
 	import { sessions } from '$lib/stores/app-data.svelte';
 	import { launchRows, startedChats } from '$lib/utils/background-work';
@@ -57,19 +54,17 @@
 	import type { PickerGroup } from '$lib/constants/model-picker';
 	import type { ComposerSetupRow, ComposerSheetProps as Props } from '$lib/components/chat/composer-shell';
 	import { fastAppliesNotice, speedAppliesNotice } from '$lib/utils/fast-outcome';
-	import SpeedLabel from '$lib/components/chat/SpeedLabel.svelte';
-	import { SPEED_NAMES, SPEED_OPTIONS, pickedSpeed, shownSpeed, ultrafastCost } from '$lib/components/chat/speed-tier';
+	import { SPEED_OPTIONS, pickedSpeed, ultrafastCost } from '$lib/components/chat/speed-tier';
 	import EffortBar from '../EffortBar.svelte';
 	import { segmentThumb } from '$lib/components/ui/segment-thumb';
-	import { UNKNOWN_EFFORT, effortLevelLabel } from '$lib/constants/model-effort';
+	import { UNKNOWN_EFFORT } from '$lib/constants/model-effort';
 	import {
-		ACCESS_LABEL, ACCESS_LINE, ACCESS_SHORT, BYPASS, VelocityTracker, chipEffort, dragAxis, settlesClosed,
-		stepValue, taskSummary
+		ACCESS_LABEL, ACCESS_LINE, ACCESS_SHORT, BYPASS, VelocityTracker, dragAxis, settlesClosed, taskSummary
 	} from './quick-controls';
 	import type { ComposerSheetKind } from '$lib/components/chat/composer-shell';
 
 	let {
-		open, sheet = null, setupRow = null, onTasksChange, newChat = false, onClose, onOpenChange, panelId = 'mobile-composer-panel', inertToolbar = false,
+		open, sheet = null, setupRow = null, onTasksChange, newChat = false, onClose, onOpenChange, panelId = 'mobile-composer-panel',
 		modelOptions, modelGroups, modelValue, modelLabel, modelNotice, onModelSelect, modelLocked = false,
 		contextChoice, onContextChoiceSelect, contextStandardTokens, onContextStandardChange, effortOptions, effortValue, onEffortSelect,
 		effortKnown = true, effortDefaultValue = null,
@@ -89,11 +84,11 @@
 	const KIND_PAGE: Partial<Record<ComposerSheetKind, Page>> = { model: 'model', usage: 'usage', tasks: 'tasks' };
 	/** The control on the composer that opens each sheet: focus returns there. */
 	const KIND_OPENER: Record<ComposerSheetKind, string> = {
-		model: '.mobile-composer-controls [data-cell="model"]',
-		permissions: '.mobile-composer-controls [data-cell="access"]',
-		usage: '.mobile-composer-controls [data-cell="usage"] .usage-indicator',
-		setup: '[data-controls-trigger]',
-		tasks: '[data-tasks-trigger]'
+		model: '.composer-context-line [data-controls-trigger]',
+		permissions: '.composer-context-line [data-controls-trigger]',
+		usage: '.composer-context-line [data-controls-trigger]',
+		setup: '.composer-context-line [data-controls-trigger]',
+		tasks: '.composer-context-line [data-tasks-trigger]'
 	};
 	/**
 	 * A saved chat's "Runs on" row opens the shared Move menu (#645): its page
@@ -123,30 +118,18 @@
 		return [...groups.values()];
 	});
 	const effortLocked = $derived(modelLocked || !effortKnown || effortOptions.length === 0);
-	/** The level the model chip reads out; only said while there is a level to choose. */
-	const effortLabel = $derived(effortLevelLabel(effortOptions, effortValue, effortDefaultValue));
-	/** The model chip's effort word: the level that runs. */
-	const effortChip = $derived(effortLocked ? null : chipEffort(effortOptions, effortValue, effortDefaultValue));
 	// Tool access exists in code chats; chat and voice run a fixed tool surface.
 	const accessShown = $derived(showCodeControls);
-	/** The permission chip steps sideways only before the first message. */
-	const accessSteps = $derived(accessShown && newChat);
-	const accessValues = $derived(permissionOptions.map((o) => o.value));
 	// While the chat's own access is still loading (#418) no mode is selected:
-	// showing Ask would be a guess, and stepping from a guess picks the wrong one.
+	// showing Ask would be a guess.
 	const accessValue = $derived(permissionPending ? '' : (permissionValue ?? 'default'));
-	const accessIcons: Record<string, typeof Hand> = { default: Hand, auto: Sparkles, acceptEdits: FilePen, bypassPermissions: ShieldOff };
 	const awayShown = $derived(accessShown && !!onToggleAway);
-	/** Away as the quick bar shows it: the desktop composer's "· Away" badge. */
 	const awayChecked = $derived(awayGlobal || (awayEnabled && awayAvailable));
-	const awayOn = $derived(awayShown && awayChecked);
 	const fastShown = $derived(fastSupported && !modelLocked);
 	// Where the route carries Ultrafast, Fast becomes a Standard / Fast /
 	// Ultrafast pick; elsewhere the Fast switch stays as it is.
 	const speedPickerShown = $derived(fastShown && ultrafastSupported);
 	const sheetSpeed = $derived(pickedSpeed({ fastEnabled, ultrafastSupported, ultrafastEnabled }));
-	/** The tier the next turn asks for, which the quick bar and effort value show. */
-	const labelSpeed = $derived(fastShown ? shownSpeed({ fastSupported, fastEnabled, fastPending, ultrafastSupported, ultrafastEnabled }) : 'standard');
 
 	// Count the rows the running-tasks list shows: a swarm is one row, and
 	// chats this one started are rows of their own.
@@ -215,55 +198,7 @@
 	/** Away can be changed here, or is on for every chat. A new chat has nothing to set yet. */
 	const awayListed = $derived(awayShown && (awayGlobal || awayAvailable));
 
-	// ── Quick bar: the permission chip's sideways step ────────────────────
-	/** A swipe's preview, shown on the chip until the finger lifts. */
-	let preview = $state<string | null>(null);
-	let barRef = $state<HTMLElement | null>(null);
-	/** Read back from the shared ring: the bar refits when what the ring shows changes. */
-	let usagePercent = $state(0);
-	let usageOverLimit = $state(false);
-	/** Tokens used when the model's context window is unknown (no percentage then). */
-	let usageUnknownUsed = $state<string | null>(null);
-
-	const shownAccess = $derived(preview ?? accessValue);
-
-	/**
-	 * How far the bar has given way to fit its width (0 = nothing, see the
-	 * styles): chevrons, the usage number, the permission icon, the model name
-	 * shortening, then the effort level. Measured, never a fixed width.
-	 */
-	let fit = $state(0);
-	const FIT_STEPS = 5;
-	let fitRun = 0;
-	async function measureFit() {
-		const bar = barRef;
-		if (!bar) return;
-		const run = ++fitRun;
-		fit = 0;
-		await tick();
-		while (run === fitRun && fit < FIT_STEPS && bar.scrollWidth > bar.clientWidth + 0.5) {
-			fit += 1;
-			await tick();
-		}
-	}
-	$effect(() => {
-		void [modelLabel, effortChip, shownAccess, labelSpeed, awayOn, usagePercent, usageOverLimit, usageUnknownUsed, permissionUpdating, permissionPending, modelLocked, accessShown];
-		untrack(() => void measureFit());
-	});
-	$effect(() => {
-		const bar = barRef;
-		if (!bar || typeof ResizeObserver === 'undefined') return;
-		let width = bar.clientWidth;
-		const observer = new ResizeObserver(() => {
-			if (bar.clientWidth === width) return;
-			width = bar.clientWidth;
-			void measureFit();
-		});
-		observer.observe(bar);
-		return () => observer.disconnect();
-	});
-
-	/** Tell the context line whether its Tasks button shows, and what it says. */
+	/** Tell the composer's control row whether its Tasks button shows, and what it says. */
 	$effect(() => {
 		onTasksChange?.({ shown: showRunChip, running: runningCount, label: `${runChipLabel}: ${runSummary}` });
 	});
@@ -326,19 +261,6 @@
 		setPage(own ?? 'main');
 		direct = !!own;
 		opener = null;
-	}
-
-	/** Open one sheet from the quick bar. */
-	function openSheet(next: ComposerSheetKind) {
-		// The bar picks its own sheet: a pending reset must not undo it.
-		resetPending = false;
-		startOn(next);
-		// Close returns focus to the bar, not to a name that opened an earlier sheet.
-		openedFromRow = null;
-		// Reported while open too: the composer names the open sheet from this,
-		// and a sheet the context line opened is no longer the one showing.
-		requestOpen(true);
-		if (open) void focusPanel();
 	}
 
 	/** The dock polls provider limits while the usage details are on screen. */
@@ -652,7 +574,7 @@
 					// Focus goes back to the control that opened this sheet: the name
 					// that was tapped, else the sheet's own button. Tasks leaves the
 					// line with its last task: "Setup" is the nearest then.
-					const opener = (openedFromRow && document.querySelector<HTMLElement>(`.composer-context-line .ccl-btn[data-row="${openedFromRow}"]`))
+					const opener = (openedFromRow && document.querySelector<HTMLElement>(`.new-chat-start [data-row="${openedFromRow}"]`))
 						|| document.querySelector<HTMLElement>(KIND_OPENER[kind])
 						|| document.querySelector<HTMLElement>(KIND_OPENER.setup);
 					opener?.focus({ preventScroll: true });
@@ -708,13 +630,12 @@
 		back();
 	}
 
-	// ── Drag: the grip or header down to close; the permission chip sideways ──
+	// ── Drag: the grip or header down to close ──
 	interface Drag {
 		id: number;
 		x: number;
 		y: number;
-		kind: 'pending' | 'close' | 'step' | 'none';
-		cell: string | null;
+		kind: 'pending' | 'close';
 		height: number;
 		offset: number;
 		tracker: VelocityTracker;
@@ -725,25 +646,15 @@
 	/** Panel offset (px from fully open) while a finger holds it; null otherwise. */
 	let dragOffset = $state<number | null>(null);
 	let dragHeight = $state(0);
-	let suppressClick = false;
 
 	function panelHeight(): number {
 		return panelRef?.offsetHeight || Math.round(window.innerHeight * 0.86);
 	}
 
-	/** A press on the permission chip may become a sideways step (a new chat only). */
-	function startBarDrag(event: PointerEvent) {
-		if (event.button !== 0 || open || drag) return;
-		const cell = (event.target as Element | null)?.closest<HTMLElement>('[data-cell]')?.dataset.cell ?? null;
-		suppressClick = false;
-		if (cell !== 'access' || !accessSteps) return;
-		drag = { id: event.pointerId, x: event.clientX, y: event.clientY, kind: 'pending', cell, height: 0, offset: 0, tracker: new VelocityTracker(), el: event.currentTarget as Element };
-	}
-
 	function startHeadDrag(event: PointerEvent) {
 		if (event.button !== 0 || !open || drag) return;
 		if ((event.target as Element | null)?.closest('button')) return;
-		drag = { id: event.pointerId, x: event.clientX, y: event.clientY, kind: 'pending', cell: 'head', height: panelHeight(), offset: 0, tracker: new VelocityTracker(), el: event.currentTarget as Element };
+		drag = { id: event.pointerId, x: event.clientX, y: event.clientY, kind: 'pending', height: panelHeight(), offset: 0, tracker: new VelocityTracker(), el: event.currentTarget as Element };
 	}
 
 	function handlePointerMove(event: PointerEvent) {
@@ -754,10 +665,8 @@
 		if (d.kind === 'pending') {
 			const axis = dragAxis(dx, dy);
 			if (!axis) return;
-			if (d.cell === 'head') d.kind = axis === 'vertical' ? 'close' : 'none';
-			else d.kind = axis === 'horizontal' && !permissionUpdating ? 'step' : 'none';
-			if (d.kind === 'none') { drag = null; return; }
-			suppressClick = true;
+			if (axis !== 'vertical') { drag = null; return; }
+			d.kind = 'close';
 			try { d.el?.setPointerCapture?.(event.pointerId); } catch { /* synthetic pointer */ }
 		}
 		if (event.cancelable) event.preventDefault();
@@ -766,9 +675,6 @@
 			dragOffset = d.offset;
 			dragHeight = d.height;
 			d.tracker.add(event.clientY, event.timeStamp || performance.now());
-		} else if (d.kind === 'step') {
-			const next = permissionPending ? null : stepValue(accessValues, accessValue, dx, BYPASS);
-			preview = next && next !== accessValue ? next : null;
 		}
 	}
 
@@ -781,19 +687,7 @@
 			const shut = !cancelled && settlesClosed(d.offset, d.height, d.tracker.velocity());
 			dragOffset = null;
 			if (shut) closePanel();
-		} else if (d.kind === 'step') {
-			const chosen = preview;
-			preview = null;
-			if (!cancelled && chosen) onPermissionSelect(chosen);
 		}
-		if (suppressClick) setTimeout(() => { suppressClick = false; }, 0);
-	}
-
-	function guardClick(event: MouseEvent) {
-		if (!suppressClick) return;
-		event.preventDefault();
-		event.stopPropagation();
-		suppressClick = false;
 	}
 
 	$effect(() => {
@@ -880,68 +774,6 @@
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
-
-<!-- The quick bar: the composer's bottom edge on the phone. Three cells, the
-     same three in every chat: model, permission, usage. -->
-<div class="mobile-composer-controls" inert={inertToolbar}>
-	<!-- The cells are the tab stops; the bar itself takes the permission chip's sideways step. -->
-	<!-- svelte-ignore a11y_interactive_supports_focus -->
-	<div
-		bind:this={barRef}
-		class="qbar"
-		role="toolbar"
-		aria-label="Quick controls"
-		data-fit={fit}
-		data-no-drawer-swipe
-		onpointerdown={startBarDrag}
-		onclickcapture={guardClick}
-	>
-		<button
-			type="button"
-			class="qcell model"
-			class:locked={modelLocked}
-			data-cell="model"
-			aria-haspopup="dialog"
-			aria-expanded={open && kind === 'model'}
-			aria-controls={panelId}
-			aria-label={`Model: ${modelLabel}${effortChip ? `, reasoning effort ${effortLabel}` : ''}${labelSpeed !== 'standard' ? `, ${SPEED_NAMES[labelSpeed].toLowerCase()} mode` : ''}${modelLocked ? ', locked' : ''}`}
-			onclick={() => openSheet('model')}
-		>
-			<span class="ql"><SpeedLabel text={modelLabel} speed={labelSpeed} bolt={false} /></span>
-			{#if effortChip}<span class="qeffort" data-effort-level aria-hidden="true"><span class="qdot">·</span>{effortChip}</span>{/if}
-			{#if labelSpeed !== 'standard'}<span class="qi" data-fast-badge data-speed={labelSpeed} aria-hidden="true"><Zap size={12} fill="currentColor" />{#if labelSpeed === 'ultrafast'}<Zap size={12} fill="currentColor" />{/if}</span>{/if}
-			{#if modelLocked}<Lock size={14} class="qchev qlock" aria-hidden="true" />{:else}<ChevronDown size={14} class="qchev" aria-hidden="true" />{/if}
-		</button>
-
-		{#if accessShown}
-			{@const AccessIcon = accessIcons[shownAccess] ?? Hand}
-			<button
-				type="button"
-				class="qcell access"
-				class:stepping={preview !== null}
-				class:danger={shownAccess === BYPASS}
-				data-cell="access"
-				aria-haspopup="dialog"
-				aria-expanded={open && kind === 'permissions'}
-				aria-controls={panelId}
-				aria-busy={permissionUpdating || permissionPending || undefined}
-				aria-label={`Permission mode: ${shownAccess ? (ACCESS_LABEL[shownAccess] ?? shownAccess) : 'loading'}${permissionUpdating ? ', saving' : ''}${awayOn ? ', Away mode on' : ''}`}
-				onclick={() => openSheet('permissions')}
-			>
-				{#if shownAccess}<span class="qicon" aria-hidden="true"><AccessIcon size={14} /></span>{/if}
-				<span class="ql">{shownAccess ? (ACCESS_SHORT[shownAccess] ?? shownAccess) : 'Access'}</span>
-				{#if awayOn}<span class="qi" data-away-badge aria-hidden="true"><Moon size={12} fill="currentColor" /></span>{/if}
-				{#if permissionUpdating || (permissionPending && !shownAccess)}<LoaderCircle size={14} class="mcc-spin qspin" aria-hidden="true" />{:else}<ChevronDown size={14} class="qchev" aria-hidden="true" />{/if}
-			</button>
-		{/if}
-
-		<!-- Always mounted, in every chat: this cell measures usage and its ring
-		     opens the Context and usage sheet (the details are drawn there). -->
-		<div class="qcell usage" class:over={usageOverLimit} data-cell="usage">
-			<ContextUsageBar bind:percent={usagePercent} bind:overLimit={usageOverLimit} bind:unknownWindowUsed={usageUnknownUsed} onTrigger={() => openSheet('usage')} expanded={open && kind === 'usage'} showPercent />
-		</div>
-	</div>
-</div>
 
 {#snippet switchRow(name: string, label: string, on: boolean, busy: boolean, toggle: () => void)}
 	<button type="button" class="phone-sheet-row" role="switch" aria-label={label} aria-checked={on} aria-busy={busy || undefined} disabled={busy} onclick={toggle}>
@@ -1134,111 +966,6 @@
 </div>
 
 <style>
-	/* ── Quick bar ───────────────────────────────────────────────────── */
-	.mobile-composer-controls { position: relative; min-width: 0; }
-	/* One quiet line along the composer's bottom edge: model, permission, usage. */
-	.qbar {
-		position: relative;
-		display: flex;
-		align-items: center;
-		gap: 2px;
-		min-width: 0;
-		min-height: 44px;
-		padding: 0 4px;
-		user-select: none;
-		-webkit-user-select: none;
-	}
-	.qcell {
-		position: relative;
-		flex: none;
-		min-width: 44px;
-		min-height: 44px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 4px;
-		padding: 0 8px;
-		border: 0;
-		border-radius: var(--radius);
-		background: transparent;
-		color: color-mix(in oklab, var(--foreground) 86%, var(--background));
-		font: inherit;
-		white-space: nowrap;
-		cursor: pointer;
-		-webkit-tap-highlight-color: transparent;
-		transition: background-color 0.15s, transform 0.15s;
-	}
-	@media (hover: hover) {
-		.qcell:hover { background: var(--hover-overlay); }
-	}
-	.qcell:active { background: var(--active-overlay); }
-	.qcell[aria-expanded='true'] { background: var(--muted); }
-	/* The permission chip takes a sideways step in a new chat: the browser keeps vertical pans. */
-	.qcell.access { touch-action: pan-y; }
-	.ql {
-		min-width: 0;
-		font-size: 13px;
-		font-weight: 500;
-		line-height: 1.2;
-		font-variant-numeric: tabular-nums;
-	}
-	/* Model · effort: the level that runs. A pinned level is in the full text
-	   colour; the one Auto picks is muted. */
-	.qeffort { display: inline-flex; gap: 4px; flex: none; font-size: 13px; font-weight: 500; line-height: 1.2; }
-	.qdot { color: var(--muted-foreground); opacity: 0.8; }
-	.qi { display: inline-flex; align-items: center; flex: none; color: var(--primary); }
-	.qi :global(svg + svg) { margin-left: -5px; }
-	.qicon { display: grid; place-items: center; flex: none; color: var(--muted-foreground); }
-	.qcell :global(.qchev), .qcell :global(.qspin) { flex: none; color: var(--muted-foreground); opacity: 0.8; }
-	.qcell.locked { color: var(--subtle-foreground, var(--muted-foreground)); }
-	.qcell.danger, .qcell.danger .qicon { color: var(--destructive); }
-	.qcell.stepping { background: var(--muted); transform: scale(1.04); }
-	.qcell:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-
-	/* The usage cell hosts the shared ring button, stretched over the cell, at the right edge. */
-	.qcell.usage { cursor: default; padding: 0; margin-left: auto; }
-	.qcell.usage :global(.usage-context-wrapper) { position: static; display: contents; }
-	.qcell.usage :global(.usage-indicator) {
-		width: 100%;
-		height: 100%;
-		min-height: 44px;
-		margin: 0;
-		padding: 0 8px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 4px;
-		border-radius: var(--radius);
-		color: inherit;
-	}
-	.qcell.usage :global(.usage-indicator[aria-expanded='true']) { background: var(--muted); }
-	.qcell.usage :global(.usage-ring) { width: 18px; height: 18px; }
-	.qcell.usage :global(.usage-percent) { font-size: 13px; font-weight: 500; line-height: 1.2; font-variant-numeric: tabular-nums; }
-
-	/* When the bar runs out of room, parts give way in order and only as far as
-	   measured (measureFit): decoration before information. The permission word
-	   never shortens and never hides. */
-	/* 1. The chevrons; a hairline then stands between the two chips. */
-	.qbar:not([data-fit='0']) .qcell :global(.qchev:not(.qlock)) { display: none; }
-	.qbar:not([data-fit='0']) .qcell.model + .qcell.access::before {
-		content: '';
-		position: absolute;
-		left: -1px;
-		top: 13px;
-		bottom: 13px;
-		width: 1px;
-		background: var(--border-strong);
-	}
-	/* 2. The usage number ("Over" is a warning, not a number: it stays). */
-	.qbar:is([data-fit='2'], [data-fit='3'], [data-fit='4'], [data-fit='5']) .qcell.usage:not(.over) :global(.usage-percent) { display: none; }
-	/* 3. The permission icon, except Bypass's crossed shield. */
-	.qbar:is([data-fit='3'], [data-fit='4'], [data-fit='5']) .qcell.access:not(.danger) .qicon { display: none; }
-	/* 4. The model name shortens, down to eight characters. */
-	.qbar:is([data-fit='4'], [data-fit='5']) .qcell.model { flex: 0 1 auto; min-width: 0; }
-	.qbar:is([data-fit='4'], [data-fit='5']) .qcell.model .ql { min-width: 8ch; overflow: hidden; text-overflow: ellipsis; }
-	/* 5. The effort level leaves the chip (it stays in the accessible name). */
-	.qbar[data-fit='5'] .qeffort { display: none; }
-
 	/* ── Sheet: PhoneSheet's look (phone-sheet.css) on an element that stays ── */
 	.mcp-scrim {
 		position: fixed;
@@ -1472,7 +1199,7 @@
 	@keyframes mcc-spin { to { transform: rotate(360deg); } }
 
 	@media (prefers-reduced-motion: reduce) {
-		.mcp, .mcp.shown, .mcp-scrim, .qcell, .mcp-page, .mcp-page:not(.active):not(.under), .mcp-seg button { transition: none; }
+		.mcp, .mcp.shown, .mcp-scrim, .mcp-page, .mcp-page:not(.active):not(.under), .mcp-seg button { transition: none; }
 		:global(.mcc-spin) { animation-duration: 2.4s; }
 	}
 </style>

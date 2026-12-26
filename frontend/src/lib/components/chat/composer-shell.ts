@@ -71,13 +71,13 @@ export interface ComposerModelOption extends ComposerControlOption {
 	groupSubtext: string | null;
 }
 
-/** A row of the phone's Setup sheet that the composer's context line names. */
+/** A row of the phone's Setup sheet that a new chat's note can open. */
 export type ComposerSetupRow = 'agent' | 'project' | 'branch' | 'worker';
 
 /** The phone's sheets, one per question (docs/specs/phone-chat-controls.md). */
 export type ComposerSheetKind = 'model' | 'permissions' | 'usage' | 'setup' | 'tasks';
 
-/** What the Tasks button on the phone's context line needs to know. */
+/** What the Tasks button in the phone composer's row needs to know. */
 export interface ComposerTasksState {
 	/** There are tasks or watches to list: the button shows. */
 	shown: boolean;
@@ -87,16 +87,27 @@ export interface ComposerTasksState {
 	label: string;
 }
 
+/** What Setup in the phone composer's control row says about the chat's run. */
+export interface ComposerSetupState {
+	/** The model that runs, as the desktop control names it. */
+	model: string;
+	/** The permission mode in words, or empty while the chat's own setting loads. */
+	access: string;
+	/** Every tool runs unasked: Setup carries the crossed shield. */
+	bypass: boolean;
+	/** The agent decides alone in this chat: Setup carries the moon. */
+	away: boolean;
+}
+
 /** Props `ControlsDock` hands the mobile controls sheet. */
 export interface ComposerSheetProps {
 	open: boolean;
 	/**
-	 * The sheet the composer's context line asked for ("Setup", the task list).
-	 * Null when the quick bar opened one of its own.
+	 * The sheet the composer's control row asked for ("Setup", the task list).
 	 */
 	sheet?: ComposerSheetKind | null;
 	/**
-	 * Opened from one name on the composer's context line: Setup goes
+	 * Opened from a note in a new chat: Setup goes
 	 * straight to that row's selector instead of its list. Null otherwise.
 	 */
 	setupRow?: ComposerSetupRow | null;
@@ -205,13 +216,6 @@ export interface PromptDockProps {
 	onQuestion: (detail: QuestionResponse) => void;
 }
 
-// ─── New chat ───────────────────────────────────────────────────────────────
-
-export interface NewChatStartProps {
-	/** A project was picked: its chip is gone, so focus needs a new home. */
-	onProjectPicked: () => void;
-}
-
 // ─── Registry ───────────────────────────────────────────────────────────────
 
 export interface ComposerShellHooks {
@@ -233,11 +237,6 @@ export interface ComposerShellHooks {
 	 * `null` (desktop) keeps those.
 	 */
 	PromptDock: Component<PromptDockProps> | null;
-	/**
-	 * What the new-chat screen offers above its question: recent projects and
-	 * chats. `null` (desktop) leaves the question alone.
-	 */
-	NewChatStart: Component<NewChatStartProps> | null;
 }
 
 const DESKTOP_HOOKS: ComposerShellHooks = {
@@ -245,8 +244,7 @@ const DESKTOP_HOOKS: ComposerShellHooks = {
 	reconcileExpanded: (currentExpanded) => currentExpanded,
 	shouldBlockToolbarPointer: () => false,
 	ControlsSheet: null,
-	PromptDock: null,
-	NewChatStart: null
+	PromptDock: null
 };
 
 let hooks: ComposerShellHooks = DESKTOP_HOOKS;

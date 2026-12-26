@@ -49,6 +49,12 @@ export function flyFrom(el: HTMLElement | null | undefined, from: Spot, options:
 	], { spring: springs.soft, ...rest });
 }
 
+/** How text is set. Not `font`: a browser reads that back empty once the page sets font features. */
+export function typeOf(style: CSSStyleDeclaration) {
+	const { fontFamily, fontSize, fontWeight, fontStyle, fontFeatureSettings, letterSpacing, lineHeight } = style;
+	return { fontFamily, fontSize, fontWeight, fontStyle, fontFeatureSettings, letterSpacing, lineHeight };
+}
+
 /**
  * Fly a copy of some text from one place to another over a view change, then
  * show the real target. The copy sits on <body>, so the screens under it can
@@ -65,7 +71,7 @@ export async function flyText(source: HTMLElement, target: () => HTMLElement | n
 	ghost.setAttribute('aria-hidden', 'true');
 	Object.assign(ghost.style, {
 		position: 'fixed', left: `${from.left}px`, top: `${from.top}px`, width: `${Math.ceil(from.width) + 1}px`, zIndex: '400',
-		font: style.font, letterSpacing: style.letterSpacing, lineHeight: style.lineHeight, color: style.color,
+		...typeOf(style), color: style.color,
 		whiteSpace: style.whiteSpace, overflow: 'hidden', textOverflow: 'ellipsis', pointerEvents: 'none', transformOrigin: '0 0'
 	});
 	document.body.append(ghost);
