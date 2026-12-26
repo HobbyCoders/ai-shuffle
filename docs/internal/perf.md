@@ -536,25 +536,32 @@ checked-in benchmark polls catch-up every 500 ms, too coarse for 1,000 events.
 
 | Catch-up after a 10 s pause | before p50 / p75 / max ms | after p50 / p75 / max ms | n |
 | --- | ---: | ---: | ---: |
-| 1,000 events | 991 / 1013 / 1110 | 596 / 621 / 805 | 9 |
-| 10,000 events | 9438 / 10004 / 15175 | 4290 / 4584 / 5151 | 9 |
-| Six chats streamed meanwhile (`--streamed-catchup 6`) | 631 / 847 / 18422 | 324 / 427 / 451 | 9 |
+| 1,000 events | 1096 / 1382 / 1681 | 736 / 741 / 1424 | 9 |
+| 10,000 events | 10500 / 10683 / 15275 | 5440 / 5581 / 5802 | 9 |
+| Six chats streamed meanwhile (`--streamed-catchup 6`) | 762 / 927 / 1685 | 606 / 963 / 1350 | 9 |
+
+The streamed ranges overlap: treat that row as no worse, not as a gain.
 
 - **One delivery.** Both the peer's pull and our push carried the same backlog.
   Our push now skips what the peer just pulled and stands down while it drains
-  (`PEER_PULL_SECONDS`).
-- **Fewer, shorter commits.** Signatures and envelopes are checked before the
-  state lock, on up to four threads, and neighbouring runs share a transaction.
-  On 2,048 bulk events the lock was held 17.5-22 ms per transaction before and
-  24-28 ms after (p50 of three runs), but 9 times instead of 33: about 0.2 s in
-  all instead of 0.6 s.
+  (`PEER_PULL_SECONDS`). For 10,000 events the receiver was handed 1.65
+  operations per event before and 1.05 after.
+- **Larger event chunks.** Signatures and envelopes are checked before the state
+  lock, on up to four threads, and up to 256 events share a commit instead of
+  64. On 2,048 bulk events the lock was held 17.5-22 ms per transaction before
+  and 24-28 ms after (p50 of three runs), but 9 times instead of 33: about 0.2 s
+  in all instead of 0.6 s. Events never share a transaction with other records:
+  abandoning such a chunk would leave membership changes in memory.
 - **No false outage.** A resuming peer closes the idle connection a request is
   waiting on. That counted as an outage, and nothing woke the loop when the
-  backoff ended, so the retry waited for an idle pass: 2 of 27 samples before
-  took 10.7 s and 18.4 s, none after. Such a request is now sent once more, and
-  the loop wakes when a backoff ends.
+  backoff ended, so the retry waited for an idle pass. The original code failed
+  18 passes that way in this comparison, the change none. Usually the peer's own
+  pull hid it; in 2 of 54 original samples over two comparisons it did not, and
+  they took 10.7 s and 18.4 s. Such a request is now sent once more, and the
+  loop wakes when a backoff ends.
 
-Single edits did not change: they wait for publication, not for apply. The
+Single edits did not change (step timings, not only totals): they wait mostly
+for publication. The
 pause is a stopped process on one host. A sleeping PC, a real network and
 Windows were not measured, nor was the launch scan overlap in `startup_sync.py`.
 
