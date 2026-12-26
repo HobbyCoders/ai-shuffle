@@ -957,6 +957,25 @@ class TestProjectFileRoutesStayInProject:
         assert (alias / "renamed").is_symlink() == (operation == "rename")
 
     @pytest.mark.parametrize("operation", ["delete", "rename"])
+    @pytest.mark.parametrize("path", [
+        "alias/sub/..", "alias/missing/..", "alias/..", "sub/..", "..", "alias/sub/../", "alias/sub/../.",
+    ])
+    def test_path_ending_in_dotdot_is_refused(self, client, alias, path, operation):
+        """It names whatever folder it resolves to, which can be a link's target."""
+        (alias / "real" / "sub").mkdir()
+        before = sorted(str(p) for p in alias.rglob("*"))
+        url = "/api/v1/projects/test-project/files"
+
+        if operation == "delete":
+            response = client.delete(url, params={"path": path})
+        else:
+            response = client.put(f"{url}/rename", params={"path": path}, json={"new_name": "taken"})
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == 'Path cannot end in ".."'
+        assert sorted(str(p) for p in alias.rglob("*")) == before
+
+    @pytest.mark.parametrize("operation", ["delete", "rename"])
     def test_link_out_of_the_project_is_refused(self, client, alias, layout, operation):
         _, other = layout
         (alias / "escape").symlink_to(other, target_is_directory=True)

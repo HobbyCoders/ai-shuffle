@@ -132,7 +132,7 @@ def test_delete_refuses_symlink_out_of_workspace(ws, requires_symlinks):
     assert (outside / "secret.txt").exists()
 
 
-@pytest.mark.parametrize("path", ["", ".", "docs/..", "./"])
+@pytest.mark.parametrize("path", ["", ".", "./"])
 def test_delete_never_removes_the_workspace_root(ws, path):
     client, workspace, _ = ws
     response = client.delete(f"{PREFIX}/files", params={"path": path})
@@ -205,8 +205,7 @@ def test_link_that_disappears_midway_never_selects_its_target(links, monkeypatch
     assert mod.validate_workspace_entry("alias") == workspace / "alias"
 
 
-def test_plain_names_dotdot_and_loops(links):
-    """Entries that are not links, spelled in ways that once resolved to something else."""
+def test_plain_entries_and_dotdot_in_the_middle_still_work(links):
     client, workspace, _ = links
     (workspace / "docs" / "sub").mkdir()
     (workspace / "docs" / "sub" / "a.txt").write_text("a")
@@ -214,9 +213,27 @@ def test_plain_names_dotdot_and_loops(links):
     assert not (workspace / "docs" / "readme.md").exists()
     assert client.delete(f"{PREFIX}/files", params={"path": "docs/sub/"}).status_code == 200
     assert not (workspace / "docs" / "sub").exists() and (workspace / "docs").is_dir()
-    for path in ("alias/..", "docs/../../workspace", str(workspace)):
+    for path in ("docs/../../workspace", str(workspace)):
         assert client.delete(f"{PREFIX}/files", params={"path": path}).status_code == 400, path
     assert (workspace / "real" / "keep.txt").read_text() == "keep"
+
+
+@pytest.mark.parametrize("operation", ["delete", "rename"])
+@pytest.mark.parametrize("path", [
+    "alias/sub/..", "alias/missing/..", "alias/..", "docs/..", "..", "alias/sub/../", "alias/sub/../.",
+])
+def test_path_ending_in_dotdot_is_refused(links, path, operation):
+    """It names whatever folder it resolves to, which can be a link's target."""
+    client, workspace, _ = links
+    (workspace / "real" / "sub").mkdir()
+    before = sorted(str(p) for p in workspace.rglob("*"))
+    if operation == "delete":
+        response = client.delete(f"{PREFIX}/files", params={"path": path})
+    else:
+        response = client.put(f"{PREFIX}/files/rename", params={"path": path}, json={"new_name": "taken"})
+    assert response.status_code == 400
+    assert response.json()["detail"] == 'Path cannot end in ".."'
+    assert sorted(str(p) for p in workspace.rglob("*")) == before
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Win32 name aliases")

@@ -22,7 +22,7 @@ from app.core.claude_cli_home import is_link
 from app.core.config import settings
 from app.db.async_database import run_sync
 from app.api.auth import require_auth
-from app.api.common import refuse_windows_name_alias, require_file_access
+from app.api.common import refuse_indirect_name, require_file_access
 from app.network import tokens
 # The size cap comes from the project upload rather than being restated here:
 # the composer's attach button posts to one endpoint or the other depending on
@@ -106,10 +106,10 @@ def validate_workspace_entry(path: str) -> Path:
     """
     workspace = settings.effective_workspace_dir.resolve()
     lexical = workspace / path
-    if lexical == workspace or lexical.name == "..":  # a folder, not a named entry
-        return validate_workspace_path(path)
+    if lexical == workspace:
+        return workspace
     if not _is_windows_reserved_name(lexical.name):
-        refuse_windows_name_alias(lexical.name)
+        refuse_indirect_name(lexical.name)
     entry = validate_workspace_path(str(lexical.parent)) / lexical.name
     validate_workspace_path(str(entry))
     return entry

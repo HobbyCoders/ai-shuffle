@@ -24,7 +24,7 @@ from app.core import project_removal
 from app.db import database
 from app.db.async_database import run_sync
 from app.api.auth import require_auth, require_admin, get_api_user_from_request
-from app.api.common import check_project_access, format_file_size, get_file_extension, api_error_handler, is_path_safe, refuse_windows_name_alias, require_origin_access
+from app.api.common import check_project_access, format_file_size, get_file_extension, api_error_handler, is_path_safe, refuse_indirect_name, require_origin_access
 from app.api.sessions_helpers import check_session_access_for_api_user
 from app.api import session_files
 from app.network import control
@@ -747,9 +747,9 @@ def _resolve_leaf_in_project(project: dict, rel: str) -> tuple[Path, Path]:
     """
     base_path = get_project_working_dir_as_path(project).resolve()
     lexical = base_path / rel.lstrip("/\\")
-    if lexical == base_path or lexical.name == "..":  # a folder, not a named entry
-        return _resolve_in_project(project, rel)
-    refuse_windows_name_alias(lexical.name)
+    if lexical == base_path:
+        return base_path, base_path
+    refuse_indirect_name(lexical.name)
     entry = lexical.parent.resolve() / lexical.name
     if not is_path_safe(entry.parent, base_path) or not is_path_safe(entry, base_path):
         raise HTTPException(

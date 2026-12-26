@@ -47,13 +47,16 @@ def is_path_safe(file_path: Path, base_path: Path) -> bool:
         return False
 
 
-def refuse_windows_name_alias(name: str) -> None:
-    """400 for a last path component that Windows reads as a different entry.
+def refuse_indirect_name(name: str) -> None:
+    """400 for a last path component that stands for some other entry.
 
-    Win32 drops trailing dots and spaces, so ``docs.`` is ``docs`` and ``...``
-    is the containing folder itself, and a colon names a stream. Delete and
-    rename keep the last component as written, so they must refuse these.
+    Delete and rename act on the last component as written. ``..`` is whatever
+    folder the rest resolves to, which can be a link's target. Win32 drops
+    trailing dots and spaces, so there ``docs.`` is ``docs`` and ``...`` is the
+    containing folder itself, and a colon names a stream.
     """
+    if name == "..":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail='Path cannot end in ".."')
     if sys.platform == "win32" and (":" in name or name.rstrip(" .") != name):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid name")
 
