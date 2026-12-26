@@ -175,6 +175,22 @@ class WorkerAccessSmokeTest {
         }
     }
 
+    @Test fun pickingTheWorkerOnACallAgainReturnsToThatPage() {
+        ServerStore.get(context).add(laptop)
+        ActivityScenario.launch<ChatActivity>(chat()).use { scenario ->
+            val activity = scenario.activity(); shown(activity)
+            instrumentation.runOnMainSync { activity.handleShellMessage(MobileUi.ShellMessage.VoiceCall(true)) }
+            // Another worker's notification opens its chat above the call.
+            instrumentation.runOnMainSync { activity.startActivity(chat().putExtra(ChatActivity.EXTRA_SERVER_ID, laptop.id)) }
+            waitFor("The other worker's chat did not open") { activity.lifecycle.currentState == Lifecycle.State.CREATED && resumed(ChatActivity::class.java) && sessions.get() == 2 }
+            instrumentation.runOnMainSync { activity.startActivity(chat(picked = true)) }
+            waitFor("The call's own chat is in front") { activity.lifecycle.currentState == Lifecycle.State.RESUMED }
+            assertTrue("the call goes on", call(activity).active)
+            assertEquals("a second session would end the first one", 2, sessions.get())
+            instrumentation.runOnMainSync { activity.handleShellMessage(MobileUi.ShellMessage.VoiceCall(false)) }
+        }
+    }
+
     @Test fun aPageThatNeverDrawsEndsOnTryAgainAndLoadsAfresh() {
         page = "<!doctype html><html><body><div style='display: contents'></div><script type='module' src='/mobile/_app/gone.js'></script></body></html>"
         ActivityScenario.launch<ChatActivity>(chat()).use { scenario ->

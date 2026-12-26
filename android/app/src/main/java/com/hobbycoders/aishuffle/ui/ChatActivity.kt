@@ -386,20 +386,22 @@ class ChatActivity : NativeScreen() {
      * close that one, so Back never shows an expired page. One with a call up stays, and Back returns to it.
      */
     private fun replaceOlderChat() {
-        open.filter { it !== this && !it.isFinishing && !it.voiceCall.active }.forEach { it.finish() }
+        closeOlderChats()
         open += this
     }
+    private fun closeOlderChats() = open.filter { it !== this && !it.isFinishing && !it.voiceCall.active }.forEach { it.finish() }
     /**
-     * A notification for the worker of a live call: a second chat would take over its session and
-     * cut the call off. The page that has the call shows the chat instead, and comes to the front.
+     * The worker of a live call, picked again or named by a notification: a second chat would take
+     * over its session and cut the call off. The page that has the call comes to the front instead,
+     * and shows the notification's chat.
      */
     private fun handToCall(): Boolean {
-        val session = linkedSession() ?: return false
         val call = open.firstOrNull { it !== this && it.server.id == server.id && it.voiceCall.active && it.validDocument() } ?: return false
         leaving = true
         finish()
+        closeOlderChats() // one above the call would be brought forward in its place
         call.startActivity(Intent(call, ChatActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION))
-        call.tellPage(MobileUi.openSessionScript(session))
+        linkedSession()?.let { call.tellPage(MobileUi.openSessionScript(it)) }
         return true
     }
     /** The chat a tapped notification names, when it is one of this worker's. */
