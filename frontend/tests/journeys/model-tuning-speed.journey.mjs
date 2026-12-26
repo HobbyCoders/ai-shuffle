@@ -2,7 +2,7 @@
 // An OpenAI-shaped provider points only at the devloop's fake server. No chats
 // are sent, and neither settings nor capabilities are stubbed in the browser.
 import { runJourney } from './runner.mjs';
-import { api, expect, gotoApp, showSidebar, waitChat } from './lib/app.mjs';
+import { api, closeChatSetup, expect, gotoApp, openChatSetup, showSidebar, waitChat } from './lib/app.mjs';
 
 const model = 'gpt-6.1-sol';
 const otherModel = 'gpt-6-astra';
@@ -45,13 +45,14 @@ async function newChatSpeed(page, tier) {
   await page.getByRole('button', { name: /^Model: / }).filter({ visible: true }).click();
   const picker = page.getByRole('dialog', { name: 'Choose model' });
   await picker.getByRole('option', { name: /^GPT-6\.1 Sol/ }).click();
-  await page.getByRole('button', { name: /^Effort: / }).or(page.locator('.mobile-composer-controls [data-cell="model"]'))
-    .filter({ visible: true }).click({ timeout: 8_000 });
-  // Desktop: the effort card's corner bolt names the tier. Phone: the Model sheet's Speed segments.
+  // Desktop: the effort card's corner bolt names the tier. Phone: the Setup sheet's Speed segments.
+  const sheet = await openChatSetup(page);
+  if (!sheet) await page.getByRole('button', { name: /^Effort: / }).filter({ visible: true }).click({ timeout: 8_000 });
   const bolt = page.getByRole('button', { name: `Speed: ${tier}`, exact: true }).filter({ visible: true });
   const segment = page.getByRole('radiogroup', { name: 'Speed', exact: true }).getByRole('radio', { name: tier, exact: true, checked: true });
   await bolt.or(segment).first().waitFor();
-  await page.keyboard.press('Escape');
+  if (sheet) await closeChatSetup(page, sheet);
+  else await page.keyboard.press('Escape');
 }
 
 async function waitSaved(page, values) {

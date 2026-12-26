@@ -99,7 +99,8 @@ function props() {
 async function openRunsOn() {
 	render(MobileComposerControlsSheet, { props: props() });
 	const panel = document.querySelector<HTMLElement>('.mcp')!;
-	const row = await within(panel).findByRole('button', { name: 'Runner: Local' });
+	await fireEvent.click(within(panel).getByRole('button', { name: 'More' }));
+	const row = await within(panel).findByRole('button', { name: 'Runner: DesktopWorker' });
 	expect(row.classList.contains('mode-trigger')).toBe(true);
 	expect(row.closest('.mcp-setup')).toBeTruthy();
 	await fireEvent.click(row);

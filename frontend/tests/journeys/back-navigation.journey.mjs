@@ -259,6 +259,7 @@ const phoneCases = !mobileShell ? [] : [{
 		const folders = page.getByRole('dialog', { name: 'Workspace folders', exact: true });
 		const openFolders = async () => {
 			await page.getByRole('button', { name: /^Setup: / }).click();
+			await setup.getByRole('button', { name: 'More', exact: true }).click();
 			await visible(setup.getByRole('button', { name: /^Workspace folders/ })).click();
 			await folders.waitFor({ timeout: 5000 });
 			await page.waitForTimeout(500);
@@ -269,7 +270,9 @@ const phoneCases = !mobileShell ? [] : [{
 		await back(page, origin, log, 'Workspace folders');
 		expect(!(await folders.isVisible()), 'Back closes Workspace folders');
 		expect(await setup.isVisible(), 'Back keeps Setup open');
-		await mark('the next Back closes Setup');
+		await mark('the next Back closes More, then Setup');
+		await back(page, origin, log, 'More');
+		expect(await setup.getByRole('button', { name: 'More', exact: true }).isVisible(), 'Back closes More and keeps Setup');
 		await back(page, origin, log, 'Setup');
 		await setup.waitFor({ state: 'hidden', timeout: 5000 });
 		await waitChat(page, { session: chatB, loading: 'false' }, { timeout: 10_000 });

@@ -10,7 +10,7 @@
 //
 // Cases:
 //   type-and-send        focus, type, send in an open chat; reply settles
-//   sheets               Model, Permissions, Context and usage and Setup: each opens
+//   sheets               Model, Setup and Usage: each opens
 //                        from its own control, fits the screen and closes with Escape
 //                        without moving the composer
 //   line-icons-only      a chat with a project and a branch: the line is the tool
@@ -142,8 +142,8 @@ await runJourney({
 				};
 				const sheets = [
 					['Model', bar.locator('[data-cell="model"]')],
-					['Permissions', bar.locator('[data-cell="access"]')],
-					['Context and usage', bar.locator('[data-cell="usage"] button').first()],
+					['Setup', bar.locator('[data-cell="access"]')],
+					['Usage', bar.locator('[data-cell="usage"] button').first()],
 					['Setup', line.locator('[data-controls-trigger]')]
 				];
 				for (const [title, opener] of sheets) {

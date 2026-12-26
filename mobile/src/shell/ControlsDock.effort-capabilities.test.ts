@@ -22,26 +22,29 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 });
 beforeEach(() => composerPreferences.set('modelEfforts', {}));
 import { effortRegistryFixture as payload } from '$lib/test-stubs/effort-registry';
-let dock: { component: { setMobileSheetOpen(open: boolean, row?: null, kind?: 'model' | null): void } } | null = null;
+let dock: { component: { setMobileSheetOpen(open: boolean, row?: null, kind?: 'setup' | null): void } } | null = null;
 const renderDock = () => {
  const view = render(ControlsDock, { props: {} });
  dock = view;
  return view;
 };
-/** The Model sheet's effort bar, portaled to <body>; a model with one level has a button. */
+/** Setup's effort bar, portaled to <body>; a model with one level has a button. */
 const panelBar = () => document.querySelector<HTMLInputElement>('.mcp [data-row="effort"] input[aria-label="Reasoning effort"]');
 const panelLevels = () => panelBar() ? Number(panelBar()!.max) + 1 : document.querySelectorAll('.mcp [data-row="effort"] .single').length;
 /** The effort the quick bar's model cell names: what the chat runs at once the sheet has closed. */
 const shownEffort = () => /reasoning effort ([^,]+)/.exec(document.querySelector('.qbar [data-cell="model"]')?.getAttribute('aria-label') ?? '')?.[1];
-/** The sentence the effort row shows where there is no level to pick. */
-const effortNote = () => document.querySelector('.mcp [data-row="effort"] .mcp-effort-note.current')?.textContent?.trim();
-/** The sheet's own Auto chip (the desktop popover has one too while it is open). */
-/** The model cell opens the Model sheet through the dock's exported setter. An effort pick closes it, so each look reopens it. */
+/** What the effort row says where there is no level to pick. */
+const effortNote = () => document.querySelector('.mcp p[data-row="effort"]')?.textContent?.trim();
+const openMore = async () => {
+ const more = document.querySelector<HTMLElement>('.mcp .phone-menu-more[aria-expanded="false"]');
+ if (more) await fireEvent.click(more);
+};
+/** Setup opens through the dock's exported setter. An effort pick leaves it open. */
 const openPanel = async () => {
- dock!.component.setMobileSheetOpen(true, null, 'model');
+ dock!.component.setMobileSheetOpen(true, null, 'setup');
  await tick();
 };
-/** Pick a level in the Model sheet: reopen it first, since the last pick closed it. */
+/** Pick a level in Setup. */
 const pickLevel = async (index: number) => {
  await openPanel();
  await fireEvent.input(panelBar()!, { target: { value: String(index) } });
@@ -63,7 +66,7 @@ describe('ControlsDock dynamic effort', () => {
   await tick();
   const toggle = async () => {
    if (surface === 'desktop') await fireEvent.click(screen.getByRole('button', { name: /^Effort:/ }));
-   else await openPanel();
+   else { await openPanel(); await openMore(); }
    const control = screen.getByRole(surface === 'desktop' ? 'button' : 'switch', { name: 'Fast mode' });
    await fireEvent.click(control);
    await tick();
@@ -242,19 +245,18 @@ describe('ControlsDock dynamic effort', () => {
   expect(screen.queryByRole('slider')).toBeNull();
   expect(screen.getAllByText(/Reasoning effort capabilities are not known yet/)).toHaveLength(1);
   expect(get(activeSession).effortLevelOverride).toBe('minimal');
-  // The phone keeps the unknown pin visible, says why, and offers no levels to pick.
+  // The phone keeps the unknown pin visible and offers no levels to pick.
   await openPanel();
-  expect(document.querySelector('.mcp [data-effort-pinned]')?.textContent?.trim()).toBe('minimal');
-  expect(effortNote()).toMatch(/Reasoning effort capabilities are not known yet/);
+  expect(document.querySelector('.mcp [data-effort-pinned]')?.textContent?.trim()).toBe('Effort: minimal');
   expect(panelLevels()).toBe(0);
   expect(get(activeSession).effortLevelOverride).toBe('minimal');
   activeSession.setModelOverride('prov:or:unsupported');
   await tick();
   expect(get(activeSession).effortLevelOverride).toBeNull();
-  // No pin is left to show, and the row says the model has no level to adjust.
+  // No pin is left to show, and a model without levels has no effort row at all.
   expect(document.querySelector('.mcp [data-effort-pinned]')).toBeNull();
-  expect(effortNote()).toBeTruthy();
-  expect(effortNote()).not.toMatch(/not known yet/);
+  await openMore();
+  expect(effortNote()).toBeUndefined();
   expect(panelLevels()).toBe(0);
  });
 });

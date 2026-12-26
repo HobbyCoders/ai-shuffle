@@ -20,6 +20,8 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Switches, checkboxes, choices, sliders and number fields have one new look and snap into place.
 - The phone app opens on your chats: how many need you and how many work in large type, then every chat with what it is doing. A bar at your thumb holds the menu, **Ask anything** and search. Swipe right in a chat, or go back, to return.
 - One line beside each chat says how it stands: it weaves while the agent works, opens when it needs you, breaks when it failed and lies flat when done. A chat that moves in the list glides to its new place.
+- On the phone, every menu opens with one large choice and at most three more. **More** shows the rest in place, and Back closes it. Model, effort, permission, agent, project and usage are all in **Setup**.
+- On the phone, **Bypass** asks once more before it turns on.
 
 ### Agents and providers
 

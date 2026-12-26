@@ -68,6 +68,7 @@ describe('ConnectedWorkerBar in the Android app', () => {
 		vi.mocked(listInstalls).mockRejectedValue(new TypeError('Failed to fetch'));
 		render(ConnectedWorkerBar);
 		await fireEvent.click(await screen.findByRole('button', { name: 'Connection to this worker lost. Switch worker' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'More' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Open app Workers' }));
 		expect(posted().at(-1)).toEqual({ type: 'workers' });
 		expect(openSettings).not.toHaveBeenCalled();
@@ -77,9 +78,9 @@ describe('ConnectedWorkerBar in the Android app', () => {
 		inApp(['worker-switch', 'app-settings']);
 		render(ConnectedWorkerBar);
 		await fireEvent.click(await chip());
+		await fireEvent.click(screen.getByRole('button', { name: 'More' }));
 		const appSettings = screen.getByRole('button', { name: 'App settings' });
-		expect(appSettings.getAttribute('aria-describedby')).toBe('conn-app-settings');
-		expect(document.getElementById('conn-app-settings')?.textContent).toBe('Account, sign out');
+		expect(appSettings.textContent).toContain('Account, sign out');
 		await fireEvent.click(appSettings);
 		expect(posted().at(-1)).toEqual({ type: 'app-settings' });
 		expect(posted()).not.toContainEqual({ type: 'workers' });
@@ -91,6 +92,7 @@ describe('ConnectedWorkerBar in the Android app', () => {
 		inApp(['worker-switch']);
 		render(ConnectedWorkerBar);
 		await fireEvent.click(await chip());
+		await fireEvent.click(screen.getByRole('button', { name: 'More' }));
 		expect(screen.getByText('Via app Workers')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'App settings' }));
 		expect(posted().at(-1)).toEqual({ type: 'workers' });
@@ -102,6 +104,7 @@ describe('ConnectedWorkerBar without the Android bridge', () => {
 		inApp(['worker-switch'], false);
 		render(ConnectedWorkerBar);
 		await fireEvent.click(await chip());
+		await fireEvent.click(screen.getByRole('button', { name: 'More' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Manage workers' }));
 		expect(openSettings).toHaveBeenCalledWith({ category: 'devices' });
 		expect(postMessage).not.toHaveBeenCalled();

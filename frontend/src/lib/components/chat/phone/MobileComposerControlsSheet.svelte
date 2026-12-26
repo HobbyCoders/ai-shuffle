@@ -1,28 +1,19 @@
 <script lang="ts">
 	/**
-	 * The phone's chat controls, split by question (docs/specs/phone-chat-controls.md):
-	 * a quick bar under the composer's text field and one bottom sheet per question.
+	 * The phone's chat controls (docs/specs/phone-chat-controls.md): one sheet,
+	 * Setup, in the shape of every phone submenu (ui/PhoneMenu.svelte).
 	 *
-	 * Quick bar: three cells, the same three in every chat. The model chip (model,
-	 * the effort level that runs, a bolt for Fast) opens Model; the permission
-	 * chip opens Permissions; the usage ring opens Context and usage. A sideways
-	 * swipe on the permission chip steps one mode in a new chat, never onto Bypass.
-	 * "Setup" sits on the context line under the bar (ComposerContextLine),
-	 * beside the Browser, Terminal and Vault buttons and, while tasks or watches
-	 * exist, a Tasks button that opens their list.
+	 * On opening it shows the model's name, large (a tap opens the picker), its
+	 * effort bar and one row of permission words. More has the rest: agent,
+	 * worker, project, branch, context window, speed, Away and usage. Usage
+	 * comes out of More once the context is 80% full.
 	 *
-	 * One sheet shell (scrim, grab handle, title, Close, drag to close, focus
-	 * trap, Android Back) is portaled to <body>; `kind` says which body it shows:
-	 *   Model            speed or Fast mode, reasoning effort, then the app's
-	 *                    ModelPickerPanel in one scroll;
-	 *   Permissions      tool access as a radio list, then Away mode;
-	 *   Context/usage    the shared ContextUsageBar details, inline;
-	 *   Setup            the shared ContextPillBar selectors drawn as rows; Agent,
-	 *                    Runs on and Project open a page hosting the selector's
-	 *                    own menu (menuHost);
-	 *   Tasks            running tasks and watches (RunningTasksList).
-	 * A pick goes back one step; a switch stays. Prompts never render here: they
-	 * dock above the composer (MobilePromptDock).
+	 * Model, Usage, Agent, "Runs on" and Project are pages of the sheet; the last
+	 * three host the shared selector's own menu (menuHost). Asked for by name
+	 * (`sheet`, `setupRow`), a page opens on its own and closes to the composer.
+	 * Tasks (RunningTasksList) is such a page only. A pick on a page goes back one
+	 * step; one on the first page stays. Bypass asks once more before it is on.
+	 * Prompts never render here: they dock above the composer (MobilePromptDock).
 	 *
 	 * ControlsDock (shared $lib) computes every value and owns the open state;
 	 * this component only renders and reports intent.
@@ -32,7 +23,7 @@
 	import { appHistory, holdEntry, registerOverlayKeys } from '$lib/navigation/app-history.svelte';
 	import { page } from '$app/state';
 	import {
-		Check, ChevronDown, ChevronLeft, FilePen, Gauge, Hand, LoaderCircle, Lock,
+		ChevronDown, ChevronLeft, FilePen, Hand, LoaderCircle, Lock,
 		Moon, ShieldOff, Sparkles, X, Zap
 	} from 'lucide-svelte';
 	import { activeSession, streamingSessions } from '$lib/stores/active-session';
@@ -59,16 +50,18 @@
 	import { wrapTabWithin } from '$lib/components/ui/focus-trap';
 	import { shieldTaps } from '$lib/components/ui/tap-shield';
 	import { portal } from '$lib/components/ui/portal';
-	import ProviderGlyph from '$lib/components/settings/ProviderGlyph.svelte';
+	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
+	import { growsWithContent, provideSheetLayers } from '$lib/components/ui/sheet-layers';
+	import '$lib/components/ui/phone-sheet.css';
+	import { formatContextTokens, getModelContextControl } from '$lib/constants/model-context';
 	import type { PickerGroup } from '$lib/constants/model-picker';
 	import type { ComposerSetupRow, ComposerSheetProps as Props } from '$lib/components/chat/composer-shell';
 	import { fastAppliesNotice, speedAppliesNotice } from '$lib/utils/fast-outcome';
 	import SpeedLabel from '$lib/components/chat/SpeedLabel.svelte';
 	import { SPEED_NAMES, SPEED_OPTIONS, pickedSpeed, shownSpeed, ultrafastCost } from '$lib/components/chat/speed-tier';
 	import EffortBar from '../EffortBar.svelte';
-	import RollingText from '$lib/components/ui/RollingText.svelte';
 	import { segmentThumb } from '$lib/components/ui/segment-thumb';
-	import { NO_ADJUSTABLE_EFFORT, UNKNOWN_EFFORT, effortLevelLabel } from '$lib/constants/model-effort';
+	import { UNKNOWN_EFFORT, effortLevelLabel } from '$lib/constants/model-effort';
 	import {
 		ACCESS_LABEL, ACCESS_LINE, ACCESS_SHORT, BYPASS, VelocityTracker, chipEffort, dragAxis, settlesClosed,
 		stepValue, taskSummary
@@ -88,31 +81,28 @@
 	}: Props = $props();
 	const uid = $props.id();
 
-	type Page = 'main' | 'agent' | 'runner' | 'project' | 'tasks';
-	/** Which question the sheet answers: its title and its main body. */
+	type Page = 'main' | 'model' | 'usage' | 'agent' | 'runner' | 'project' | 'tasks';
+	/** What the sheet was asked for: a page of its own, or Setup. */
 	let kind = $state<ComposerSheetKind>('setup');
 	/** The context-line name that opened the sheet, so closing returns focus to it. */
 	let openedFromRow: ComposerSetupRow | null = null;
-	const KIND_TITLES: Record<ComposerSheetKind, string> = {
-		model: 'Model',
-		permissions: 'Permissions',
-		usage: 'Context and usage',
-		setup: 'Setup',
-		tasks: 'Tasks'
-	};
+	const KIND_PAGE: Partial<Record<ComposerSheetKind, Page>> = { model: 'model', usage: 'usage', tasks: 'tasks' };
 	/** The control on the composer that opens each sheet: focus returns there. */
 	const KIND_OPENER: Record<ComposerSheetKind, string> = {
 		model: '.mobile-composer-controls [data-cell="model"]',
 		permissions: '.mobile-composer-controls [data-cell="access"]',
 		usage: '.mobile-composer-controls [data-cell="usage"] .usage-indicator',
-		setup: '.composer-context-line [data-controls-trigger]',
-		tasks: '.composer-context-line [data-tasks-trigger]'
+		setup: '[data-controls-trigger]',
+		tasks: '[data-tasks-trigger]'
 	};
 	/**
 	 * A saved chat's "Runs on" row opens the shared Move menu (#645): its page
 	 * says so. A new chat's row picks where the chat will run.
 	 */
-	const PAGE_TITLE = $derived<Record<Exclude<Page, 'main' | 'tasks'>, string>>({
+	const PAGE_TITLE = $derived<Record<Exclude<Page, 'tasks'>, string>>({
+		main: 'Setup',
+		model: 'Model',
+		usage: 'Usage',
 		agent: 'Agent',
 		runner: $activeSession.sessionId ? 'Move to another worker' : 'Runs on',
 		project: 'Project'
@@ -132,28 +122,9 @@
 		}
 		return [...groups.values()];
 	});
-	/** The current model's provider mark; ProviderGlyph draws its own default for anything unknown. */
-	const modelGlyph = $derived.by(() => {
-		const key = modelOptions.find((o) => o.value === modelValue)?.groupKey;
-		return railGroups.find((g) => g.key === key)?.glyph ?? 'custom';
-	});
-
 	const effortLocked = $derived(modelLocked || !effortKnown || effortOptions.length === 0);
 	/** The level the model chip reads out; only said while there is a level to choose. */
 	const effortLabel = $derived(effortLevelLabel(effortOptions, effortValue, effortDefaultValue));
-	/** What the bar shows now: it moves with the thumb, before anything is picked. */
-	let effortLevel = $state<{ text: string; down: boolean }>();
-	/**
-	 * Capability refreshes may arrive after the sheet opens. Keep one effort slot
-	 * in every state, with the truthful explanation replacing its controls. All
-	 * explanations share a grid cell and size it even when invisible: neither a
-	 * lost row nor newly wrapped help text can move Permissions/Setup underneath.
-	 */
-	const effortNotes = $derived([
-		{ text: UNKNOWN_EFFORT, current: !effortKnown },
-		{ text: NO_ADJUSTABLE_EFFORT, current: effortKnown && !effortOptions.length },
-		{ text: 'The model is locked for this chat.', current: effortKnown && !!effortOptions.length && modelLocked }
-	]);
 	/** The model chip's effort word: the level that runs. */
 	const effortChip = $derived(effortLocked ? null : chipEffort(effortOptions, effortValue, effortDefaultValue));
 	// Tool access exists in code chats; chat and voice run a fixed tool surface.
@@ -225,10 +196,24 @@
 	const showRunChip = $derived(runningCount > 0 || liveWatches > 0 || preferenceOnly);
 	/** The task list's title says what its button promised: tasks, or watches only. */
 	const tasksTitle = $derived(runningCount ? 'Running tasks' : 'Watches');
-	/** The chosen model's own name: the label over the Model sheet's first card. */
+	/** The chosen model's own name: Setup's large line. */
 	const chosenModelLabel = $derived(modelOptions.find((o) => o.value === modelValue)?.label ?? modelLabel);
 	/** Rerouted, with effort levels from the model that answered: the row names it. */
 	const effortFor = $derived(modelNotice && modelLabel !== chosenModelLabel ? modelLabel : null);
+	/** The model's adjustable context window, as its row reads it out. */
+	const contextControl = $derived(!modelLocked && contextChoice ? getModelContextControl(modelValue) : null);
+	const contextValue = $derived(
+		!contextControl ? '' : contextChoice === '1m' ? contextControl.extendedLabel : formatContextTokens(contextStandardTokens ?? contextControl.standardTokens)
+	);
+	/** Measured by the sheet's own copy of the usage bar, whatever the composer shows. */
+	let contextFull = $state(0);
+	let contextOver = $state(false);
+	let contextUsed = $state<string | null>(null);
+	const usageValue = $derived(contextUsed ?? (contextOver ? 'Over the limit' : `${contextFull}% full`));
+	/** Nearly full is worth a line of its own before More. */
+	const usageUrgent = $derived(contextUsed === null && (contextOver || contextFull >= 80));
+	/** Away can be changed here, or is on for every chat. A new chat has nothing to set yet. */
+	const awayListed = $derived(awayShown && (awayGlobal || awayAvailable));
 
 	// ── Quick bar: the permission chip's sideways step ────────────────────
 	/** A swipe's preview, shown on the chip until the finger lifts. */
@@ -294,6 +279,10 @@
 	let opener: HTMLElement | null = null;
 	let panelRef = $state<HTMLElement | null>(null);
 	let bodyRef = $state<HTMLElement | null>(null);
+	let modelBody = $state<HTMLElement | null>(null);
+	/** "More" is open on the first page. */
+	let moreOpen = $state(false);
+	const layers = provideSheetLayers();
 	let backRef = $state<HTMLButtonElement | null>(null);
 	let closeRef = $state<HTMLButtonElement | null>(null);
 	/** The Agent and "Runs on" pages host the shared selectors' own menus. */
@@ -305,9 +294,11 @@
 	let rendered = $state(false);
 	let renderTimer: ReturnType<typeof setTimeout> | undefined;
 	const onSubPage = $derived(pageName !== 'main');
-	const pageTitle = $derived(pageName === 'main' ? KIND_TITLES[kind] : pageName === 'tasks' ? tasksTitle : PAGE_TITLE[pageName]);
-	/** The Model sheet is full height so it does not resize while searching; the others fit their content. */
-	const tall = $derived(kind === 'model' && !modelLocked);
+	const pageTitle = $derived(pageName === 'tasks' ? tasksTitle : PAGE_TITLE[pageName]);
+	/** The model list is full height so it does not resize while searching; the others fit their content. */
+	const tall = $derived(pageName === 'model');
+	/** Opened with no list behind it. The agent, worker and project pages show menus Setup's own rows own, so those rows stay. */
+	const standsAlone = $derived(direct && (pageName === 'model' || pageName === 'usage' || pageName === 'tasks'));
 	const mounted = (p: Page) => pageName === p || leaving === p;
 
 	function requestOpen(next: boolean) {
@@ -323,16 +314,25 @@
 		leaving = null;
 		direct = false;
 		opener = null;
+		moreOpen = false;
+		bypassAsked = false;
+		accessPicked = false;
+	}
+
+	/** Start on what was asked for: a page on its own, with no list behind it, or Setup. */
+	function startOn(next: ComposerSheetKind) {
+		kind = next;
+		const own = next === 'model' && modelLocked ? undefined : KIND_PAGE[next];
+		setPage(own ?? 'main');
+		direct = !!own;
+		opener = null;
 	}
 
 	/** Open one sheet from the quick bar. */
 	function openSheet(next: ComposerSheetKind) {
 		// The bar picks its own sheet: a pending reset must not undo it.
 		resetPending = false;
-		kind = next;
-		setPage('main');
-		direct = false;
-		opener = null;
+		startOn(next);
 		// Close returns focus to the bar, not to a name that opened an earlier sheet.
 		openedFromRow = null;
 		// Reported while open too: the composer names the open sheet from this,
@@ -344,7 +344,7 @@
 	/** The dock polls provider limits while the usage details are on screen. */
 	let usageShown = false;
 	$effect(() => {
-		const next = open && kind === 'usage';
+		const next = open && pageName === 'usage';
 		if (next === usageShown) return;
 		usageShown = next;
 		onUsageOpenChange?.(next);
@@ -408,8 +408,12 @@
 		void tick().then(() => (row?.isConnected ? row : panelRef)?.focus({ preventScroll: true }));
 	}
 
-	/** Escape and Android Back: a page opened straight from the context line closes the sheet. */
+	/** What is open in place on the first page (More, the Bypass question) closes before the sheet. */
+	const closesInPlace = () => pageName === 'main' && layers.closeTop();
+
+	/** Escape: a page opened on its own closes the sheet. */
 	function back() {
+		if (closesInPlace()) return;
 		if (direct || pageName === 'main') { closePanel(); return; }
 		backToMain();
 	}
@@ -507,6 +511,8 @@
 		// and the menus close on any document click outside them.
 		await new Promise((resolve) => setTimeout(resolve));
 		if (!open || closingPanel || pageName !== 'main') return;
+		moreOpen = true;
+		await tick();
 		const trigger = panelRef?.querySelector<HTMLElement>(`.mcp-setup :is(${SETUP_TRIGGERS[row]})`);
 		if (!trigger) return;
 		const actionable = trigger instanceof HTMLButtonElement && !trigger.disabled && trigger.getAttribute('aria-disabled') !== 'true';
@@ -583,6 +589,14 @@
 		closePanel();
 	}
 
+	function pushPanelEntry() {
+		historyEntry = true;
+		void appHistory.push((current) => ({ ...current, mobileControls: true }), undefined, { cover: true }).then((ok) => {
+			// Router not ready (tests): Back just won't close the panel.
+			if (!ok) historyEntry = false;
+		});
+	}
+
 	function pushPageEntry(target: Page) {
 		if (!historyEntry || pageEntry) return;
 		pageEntry = true;
@@ -604,26 +618,16 @@
 				// it closed on, which would close it again (a direct page with no menu).
 				if (resetPending) resetPages();
 				// The context line asked for a sheet; the bar's cells set their own.
-				if (setupRow) kind = 'setup';
-				else if (sheet) kind = sheet;
+				if (setupRow) startOn('setup');
+				else if (sheet) startOn(sheet);
 				openedFromRow = setupRow;
-				// The task list is the whole sheet: its page, with no list behind it.
-				if (!setupRow && sheet === 'tasks') {
-					setPage('tasks');
-					direct = true;
-					opener = null;
-				}
 				clearGhosts();
 				rendered = true;
 				void focusPanel();
 				if (!historyEntry) {
-					historyEntry = true;
 					releaseHold?.();
 					releaseHold = holdEntry(leaveForNavigation);
-					void appHistory.push((current) => ({ ...current, mobileControls: true }), undefined, { cover: true }).then((ok) => {
-						// Router not ready (tests): Back just won't close the panel.
-						if (!ok) historyEntry = false;
-					});
+					pushPanelEntry();
 				}
 				void tick().then(() => {
 					if (bodyRef && pageName === 'main') bodyRef.scrollTop = 0;
@@ -686,7 +690,9 @@
 			if (appHistory.busy) return;
 			if (!inHistory && historyEntry && open) {
 				historyEntry = false;
-				closePanel();
+				// Back closed something inside: the sheet stands on a new entry.
+				if (closesInPlace()) pushPanelEntry();
+				else closePanel();
 			}
 		});
 	});
@@ -816,20 +822,34 @@
 		if (!awayGlobal && awayAvailable && !awayBusy) onToggleAway?.();
 	}
 
-	/**
-	 * An effort pick closes the sheet, also when it lands on the level that
-	 * already runs and changes nothing.
-	 */
+	/** An effort pick stays on the sheet: the bar itself shows the level. */
 	function pickEffort(value: string) {
 		if (value !== (effortOptions.find((o) => o.value === effortValue)?.value ?? effortDefaultValue)) onEffortSelect(value);
-		closePanel();
 	}
 
-	/** A tool access pick closes the sheet; the chip shows the result. */
-	function pickAccess(value: string) {
+	/** Bypass runs everything unasked, so its word only asks: the button under it turns it on. A double tap on the word must not. */
+	let bypassAsked = $state(false);
+	/** A mode was picked while the sheet is open: its one line says what it does. */
+	let accessPicked = $state(false);
+	$effect(() => {
+		if (!bypassAsked) return;
+		return untrack(() => layers.add(() => (bypassAsked = false)));
+	});
+	const accessLine = $derived(
+		bypassAsked || accessValue === BYPASS || accessPicked ? (ACCESS_LINE[bypassAsked ? BYPASS : accessValue] ?? '') : ''
+	);
+
+	function pickAccess(value: string, confirmed = false) {
 		if (permissionUpdating) return;
+		if (value === BYPASS && accessValue !== BYPASS && !confirmed) {
+			bypassAsked = true;
+			// The button grows in under the finger: a double tap must not press it.
+			shieldTaps();
+			return;
+		}
+		bypassAsked = false;
+		accessPicked = true;
 		if (value !== accessValue) onPermissionSelect(value);
-		closePanel();
 	}
 
 	/** Arrow keys move focus between a list's options without choosing one. */
@@ -843,10 +863,19 @@
 		items[(at + step + items.length) % items.length]?.focus({ preventScroll: true });
 	}
 
-	/** Picking a model closes the sheet. */
+	/** A picked model is one step done: back to Setup, or out when the list was all there was. */
 	function pickModel(value: string) {
 		onModelSelect(value);
-		closePanel();
+		if (direct) closePanel();
+		else backToMain();
+	}
+
+	/** The context window is set at the end of the model list. */
+	async function openContextWindow(from: HTMLElement) {
+		goTo('model', from);
+		await tick();
+		const control = modelBody?.querySelector<HTMLElement>('[data-model-context-control]');
+		if (modelBody && control) modelBody.scrollTop += control.getBoundingClientRect().top - modelBody.getBoundingClientRect().top - 16;
 	}
 </script>
 
@@ -914,8 +943,19 @@
 	</div>
 </div>
 
-<!-- The sheet shell, portaled to <body>: one at a time, `kind` picks its body. -->
+{#snippet switchRow(name: string, label: string, on: boolean, busy: boolean, toggle: () => void)}
+	<button type="button" class="phone-sheet-row" role="switch" aria-label={label} aria-checked={on} aria-busy={busy || undefined} disabled={busy} onclick={toggle}>
+		<span class="grow">{name}</span><span class="ctl-switch" aria-hidden="true"></span>
+	</button>
+{/snippet}
+{#snippet usageRow()}
+	<button type="button" class="phone-sheet-row" class:mcp-urgent={usageUrgent} data-row="usage" onclick={(e) => goTo('usage', e.currentTarget)}>Usage<span class="value">{usageValue}</span></button>
+{/snippet}
+
+<!-- The sheet, portaled to <body>. -->
 <div class="mcp-portal" use:portal data-composer-owned-overlay="true" data-no-drawer-swipe>
+	<!-- Measures this chat's context in every chat, sheet open or not. -->
+	<div hidden><ContextUsageBar bind:percent={contextFull} bind:overLimit={contextOver} bind:unknownWindowUsed={contextUsed} /></div>
 	{#if panelVisible || rendered}
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -925,11 +965,11 @@
 		id={panelId}
 		bind:this={panelRef}
 		use:obscuresTranscript={panelVisible || rendered}
+		use:growsWithContent
 		class="mcp"
 		class:dragging={dragOffset !== null}
 		class:shown={panelVisible}
-		class:sub={onSubPage && !direct}
-		class:fit={!tall}
+		class:tall
 		data-sheet={kind}
 		role="dialog"
 		aria-modal="true"
@@ -942,162 +982,144 @@
 	>
 		<!-- Grip and title: dragging either down closes the sheet from any page. -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<header class="mcp-head" onpointerdown={startHeadDrag}>
-			<span class="mcp-grab" aria-hidden="true"></span>
-			<div class="mcp-head-row">
-				<button bind:this={backRef} type="button" class="mcp-back" aria-label={`Back to ${KIND_TITLES[kind]}`} tabindex={onSubPage && !direct ? 0 : -1}
-					aria-hidden={!onSubPage || direct} onclick={() => backToMain()}><ChevronLeft size={20} strokeWidth={1.8} aria-hidden="true" /></button>
-				<h2 class="mcp-title" aria-live="polite">{pageTitle}</h2>
-				<button bind:this={closeRef} type="button" class="mcp-close" aria-label="Close" onclick={closePanel}><X size={20} strokeWidth={1.8} aria-hidden="true" /></button>
+		<header class="phone-sheet-head mcp-head" onpointerdown={startHeadDrag}>
+			<span class="phone-sheet-grab" aria-hidden="true"></span>
+			<div class="phone-sheet-bar">
+				{#if onSubPage && !direct}
+					<button bind:this={backRef} type="button" class="phone-sheet-btn back" aria-label="Back to Setup" onclick={() => backToMain()}><ChevronLeft size={20} strokeWidth={1.8} aria-hidden="true" /></button>
+				{/if}
+				<div class="phone-sheet-titles"><h2 class="phone-sheet-title" aria-live="polite">{pageTitle}</h2></div>
+				<button bind:this={closeRef} type="button" class="phone-sheet-btn close" aria-label="Close" onclick={closePanel}><X size={20} strokeWidth={1.8} aria-hidden="true" /></button>
 			</div>
 		</header>
 
 		<div class="mcp-pages">
-			<!-- ═══ Main: this sheet's own body ═══ -->
-			<section class="mcp-page no-foot" data-page="main" class:active={!onSubPage} class:under={onSubPage} inert={onSubPage} aria-label={KIND_TITLES[kind]}>
-				<div class="mcp-scroll" class:model-scroll={tall} bind:this={bodyRef}>
-					{#if rendered || panelVisible}
-						{#if kind === 'model'}
-							{#if modelLocked}
-								<!-- Nothing to pick: the model, and why. -->
-								<div class="mcp-group">
-									<div class="mcp-row static" data-row="model-locked">
-										<span class="mcp-ic glyph" aria-hidden="true"><ProviderGlyph kind={modelGlyph} size={18} /></span>
-										<span class="mcp-lbl"><span>{modelLabel}</span></span>
-										<Lock size={18} class="mcp-chev" aria-hidden="true" />
-									</div>
+			<!-- ═══ Setup ═══ -->
+			<section class="mcp-page" data-page="main" class:active={!onSubPage} class:under={onSubPage} inert={onSubPage} aria-label={PAGE_TITLE.main}>
+				<div class="mcp-scroll phone-sheet-body" bind:this={bodyRef}>
+					{#if (rendered || panelVisible) && !standsAlone}
+						<PhoneMenu label="Setup" bind:moreOpen>
+							{#snippet lead()}
+								{#if modelLocked}
+									<p class="phone-menu-lead" data-row="model-locked">{modelLabel}</p>
+									<p class="phone-menu-note" data-testid="model-locked-note">The model is locked for this chat.</p>
+								{:else}
+									<button type="button" class="phone-menu-lead" data-model-in-use aria-label={`Model: ${chosenModelLabel}`} onclick={(e) => goTo('model', e.currentTarget)}>{chosenModelLabel}</button>
+								{/if}
+							{/snippet}
+							{#if !effortLocked}
+								<div class="mcp-effort" data-row="effort">
+									{#if effortFor}<p class="phone-menu-note">Effort for {effortFor}</p>{/if}
+									<!-- Moving only shows a level: letting go picks it. -->
+									<EffortBar options={effortOptions} value={effortValue} defaultValue={effortDefaultValue} deferred onSelect={pickEffort} />
 								</div>
-								<p class="mcp-note" data-testid="model-locked-note">The model is locked for this chat.</p>
-							{:else}
-								<!-- The sheet covers the chip: this names whose speed, effort and context limit follow. -->
-								<h3 class="mcp-glabel mcp-model-name" data-model-in-use>
-									<span class="glyph" aria-hidden="true"><ProviderGlyph kind={modelGlyph} size={14} /></span>{chosenModelLabel}
-								</h3>
-								<div class="mcp-group" data-model-settings>
-									{#if speedPickerShown}
-										<div class="mcp-stack" data-row="speed">
-											<div class="mcp-rowhead">
-												<span class="mcp-ic" aria-hidden="true"><Zap size={18} /></span>
-												<span class="mcp-lbl"><span>Speed</span><small data-testid="ultrafast-cost">{ultrafastCost(ultrafastBilling, true)}</small></span>
-												{#if fastPending}<LoaderCircle size={18} class="mcc-spin mcp-chev" aria-hidden="true" />{/if}
-											</div>
-											<!-- While the chat's own value loads, no tier is checked. -->
-											<div class="mcp-seg" role="radiogroup" aria-label="Speed" aria-busy={fastPending || undefined} style:--n={SPEED_OPTIONS.length} use:segmentThumb>
-												{#each SPEED_OPTIONS as option (option.value)}
-													<button type="button" role="radio" aria-checked={!fastPending && sheetSpeed === option.value}
-														disabled={fastPending} title={option.title} data-speed={option.value}
-														onclick={() => { if (!fastPending && option.value !== sheetSpeed) onSelectSpeed?.(option.value); }}>{option.label}</button>
-												{/each}
-											</div>
-											{#if fastWaitsForNextMessage}<p class="mcp-help" data-testid="fast-applies-notice" role="status">{speedAppliesNotice(sheetSpeed)}</p>{/if}
-										</div>
-									{:else if fastShown}
-										<div class="mcp-stack flush" data-row="fast">
-											<button type="button" class="mcp-row" role="switch" aria-label={fastPending ? 'Fast mode: loading' : 'Fast mode'}
-												aria-checked={fastPending ? false : fastEnabled} aria-busy={fastPending || undefined} disabled={fastPending}
-												onclick={() => { if (!fastPending) onToggleFast?.(); }}>
-												<span class="mcp-ic" aria-hidden="true"><Zap size={18} /></span>
-												<span class="mcp-lbl"><span>Fast mode</span><small>Higher price</small></span>
-												{#if fastPending}<LoaderCircle size={18} class="mcc-spin mcp-chev" aria-hidden="true" />{:else}<span class="ctl-switch" aria-hidden="true"></span>{/if}
-											</button>
-											{#if fastWaitsForNextMessage}<p class="mcp-help in-row" data-testid="fast-applies-notice" role="status">{fastAppliesNotice(fastEnabled)}</p>{/if}
-										</div>
-									{/if}
-									<div class="mcp-stack" data-row="effort">
-										<div class="mcp-rowhead">
-											<span class="mcp-ic" aria-hidden="true"><Gauge size={18} /></span>
-											<span class="mcp-lbl"><span>{effortFor ? `Reasoning effort for ${effortFor}` : 'Reasoning effort'}</span></span>
-											{#if !effortKnown && effortValue}
-												<!-- A level pinned before the model's levels are known still runs: say it. -->
-												<span class="mcp-val" data-effort-pinned>{effortValue}</span>
-											{/if}
-											{#if !effortLocked && effortLevel}<span class="mcp-val level" data-effort-value aria-hidden="true"><RollingText text={effortLevel.text} down={effortLevel.down} /></span>{/if}
-										</div>
-										<div class="mcp-effort-body">
-											{#each effortNotes as note}
-												<p class="mcp-effort-note" class:current={note.current} aria-hidden={!note.current}>{note.text}</p>
+							{:else if !effortKnown && !modelLocked && effortValue}
+								<!-- A level pinned before the model's levels are known still runs: say it. -->
+								<p class="phone-menu-note" data-row="effort" data-effort-pinned={effortValue}>Effort: {effortValue}</p>
+							{/if}
+							{#if accessShown}
+								<div class="mcp-access">
+									<!-- svelte-ignore a11y_no_static_element_interactions, a11y_interactive_supports_focus -->
+									<div class="mcp-seg" class:danger={accessValue === BYPASS} role="radiogroup" aria-label="Permission" aria-busy={permissionUpdating || permissionPending || undefined}
+										style:--n={permissionOptions.length} onkeydown={roveFocus} use:segmentThumb>
+										{#each permissionOptions as option (option.value)}
+											<button type="button" role="radio" class:asked={bypassAsked && option.value === BYPASS}
+												aria-checked={option.value === accessValue} aria-label={ACCESS_LABEL[option.value] ?? option.label}
+												title={ACCESS_LINE[option.value] ?? option.description} aria-describedby={`${uid}-access-${option.value}`}
+												disabled={permissionUpdating || permissionPending} onclick={() => pickAccess(option.value)}>{ACCESS_SHORT[option.value] ?? option.label}</button>
+										{/each}
+									</div>
+									{#each permissionOptions as option (option.value)}<span id={`${uid}-access-${option.value}`} hidden>{ACCESS_LINE[option.value] ?? option.description ?? ''}</span>{/each}
+									{#if accessLine}<p class="mcp-access-line" class:danger={bypassAsked || accessValue === BYPASS} role="status">{accessLine}</p>{/if}
+									{#if bypassAsked}<button type="button" class="phone-sheet-action danger" onclick={(e) => { if (e.detail < 2) pickAccess(BYPASS, true); }}>Turn on Bypass</button>{/if}
+								</div>
+							{/if}
+							{#if usageUrgent}{@render usageRow()}{/if}
+							{#snippet more()}
+								{#if showSetup && rendered}
+									<section class="mcp-setup" aria-label={newChat ? 'New chat' : 'Where it runs'}><ContextPillBar sheetMode {menuHosts} /></section>
+								{/if}
+								{#if contextControl}
+									<button type="button" class="phone-sheet-row" data-row="context-window" onclick={(e) => void openContextWindow(e.currentTarget)}>Context window<span class="value">{contextValue}</span></button>
+								{/if}
+								{#if speedPickerShown}
+									<div class="mcp-speed" data-row="speed">
+										<!-- While the chat's own value loads, no tier is checked. -->
+										<!-- svelte-ignore a11y_no_static_element_interactions, a11y_interactive_supports_focus -->
+										<div class="mcp-seg" role="radiogroup" aria-label="Speed" aria-busy={fastPending || undefined} style:--n={SPEED_OPTIONS.length} onkeydown={roveFocus} use:segmentThumb>
+											{#each SPEED_OPTIONS as option (option.value)}
+												<button type="button" role="radio" aria-checked={!fastPending && sheetSpeed === option.value}
+													disabled={fastPending} title={option.title} data-speed={option.value}
+													onclick={() => { if (!fastPending && option.value !== sheetSpeed) onSelectSpeed?.(option.value); }}>{option.label}</button>
 											{/each}
-											{#if !effortLocked}
-												<!-- Moving only shows a level: the pick, which closes the sheet, is letting go. -->
-												<EffortBar options={effortOptions} value={effortValue} defaultValue={effortDefaultValue} deferred names={false} bind:level={effortLevel} onSelect={pickEffort} />
-											{/if}
 										</div>
+										<p class="mcp-access-line" data-testid="ultrafast-cost">{ultrafastCost(ultrafastBilling, true)}</p>
+										{#if fastWaitsForNextMessage}<p class="mcp-access-line" data-testid="fast-applies-notice" role="status">{speedAppliesNotice(sheetSpeed)}</p>{/if}
 									</div>
-								</div>
-								<div class="mcp-model">
-									<ModelPickerPanel
-										sheet
-										scrollRoot={bodyRef}
-										groups={railGroups}
-										options={modelOptions}
-										value={modelValue}
-										notice={modelNotice}
-										{contextChoice}
-										{onContextChoiceSelect}
-										{contextStandardTokens}
-										{onContextStandardChange}
-										onSelect={pickModel}
-										onRequestClose={back}
-									/>
-								</div>
-							{/if}
-						{:else if kind === 'permissions'}
-							<!-- svelte-ignore a11y_no_static_element_interactions, a11y_interactive_supports_focus -->
-							<div class="mcp-group mcp-access" role="radiogroup" aria-label="Tool access" aria-busy={permissionUpdating} onkeydown={roveFocus}>
-								{#each permissionOptions as option (option.value)}
-									{@const Icon = accessIcons[option.value] ?? Hand}
-									{@const lineId = `${uid}-access-${option.value}`}
-									<button type="button" class="mcp-row" role="radio" class:danger={option.value === BYPASS}
-										aria-checked={option.value === accessValue} aria-label={ACCESS_LABEL[option.value] ?? option.label}
-										aria-describedby={lineId} disabled={permissionUpdating} onclick={() => pickAccess(option.value)}>
-										<span class="mcp-ic" aria-hidden="true"><Icon size={18} /></span>
-										<span class="mcp-lbl wrap"><span>{ACCESS_LABEL[option.value] ?? option.label}</span><small id={lineId}>{ACCESS_LINE[option.value] ?? option.description ?? ''}</small></span>
-										{#if option.value === accessValue}<Check size={18} class="mcp-chev mcp-check" aria-hidden="true" />{/if}
-									</button>
-								{/each}
-							</div>
-							{#if permissionUpdating}
-								<p class="mcp-note access-help" role="status"><LoaderCircle size={13} class="mcc-spin" aria-hidden="true" />Saving</p>
-							{:else if !accessValue}
-								<p class="mcp-note access-help" role="status">Loading…</p>
-							{/if}
-							{#if awayShown}
-								<!-- Apart from the list: the one control on this sheet that stays. -->
-								<div class="mcp-group mcp-apart">
-									<button type="button" class="mcp-row" role="switch" aria-label={awayGlobal ? 'Away mode, on for all chats' : 'Away mode'} aria-checked={awayChecked}
-										aria-disabled={awayGlobal || !awayAvailable || awayBusy || undefined} onclick={toggleAway}>
-										<span class="mcp-ic" aria-hidden="true"><Moon size={18} /></span>
-										<span class="mcp-lbl"><span>Away mode</span><small>{awayGlobal ? 'On for all chats' : awayAvailable ? 'Answers questions for you. Approval requests are declined.' : 'Available after the first message'}</small></span>
-										{#if awayBusy}<LoaderCircle size={18} class="mcc-spin mcp-chev" aria-hidden="true" />{:else}<span class="ctl-switch" aria-hidden="true"></span>{/if}
-									</button>
-								</div>
-							{/if}
-						{:else if kind === 'usage'}
-							<div class="mcp-usage"><ContextUsageBar inline /></div>
-						{:else if kind === 'setup'}
-							{#if showSetup && rendered}
-								<section class="mcp-group mcp-setup" aria-label={newChat ? 'New chat' : 'Setup'}><ContextPillBar sheetMode {menuHosts} /></section>
-							{/if}
-						{/if}
+								{:else if fastShown}
+									{@render switchRow('Fast, costs more', fastPending ? 'Fast mode: loading' : 'Fast mode', !fastPending && fastEnabled, fastPending, () => onToggleFast?.())}
+									{#if fastWaitsForNextMessage}<p class="phone-menu-note" data-testid="fast-applies-notice" role="status">{fastAppliesNotice(fastEnabled)}</p>{/if}
+								{/if}
+								{#if awayListed}
+									{#if awayGlobal}
+										<button type="button" class="phone-sheet-row" role="switch" aria-label="Away mode, on for all chats" aria-checked="true" aria-disabled="true">Away<span class="value">On for all chats</span></button>
+									{:else}
+										{@render switchRow('Away', 'Away mode', awayChecked, awayBusy, toggleAway)}
+										{#if awayChecked}<p class="phone-menu-note">Answers questions for you. Approval requests are declined.</p>{/if}
+									{/if}
+								{/if}
+								{#if !usageUrgent}{@render usageRow()}{/if}
+								{#if effortLocked && !effortKnown && !modelLocked && !effortValue}<p class="phone-menu-note" data-row="effort">{UNKNOWN_EFFORT}</p>{/if}
+							{/snippet}
+						</PhoneMenu>
 					{/if}
 				</div>
 			</section>
 
 			<!-- ═══ Pages: slide in from the right ═══ -->
+			<section class="mcp-page" data-page="model" class:active={pageName === 'model'} inert={pageName !== 'model'} aria-label="Model">
+				<div class="mcp-scroll phone-sheet-body" bind:this={modelBody}>
+					{#if mounted('model') && !modelLocked}
+						<div class="mcp-model">
+							<ModelPickerPanel
+								sheet
+								scrollRoot={modelBody}
+								groups={railGroups}
+								options={modelOptions}
+								value={modelValue}
+								notice={modelNotice}
+								{contextChoice}
+								{onContextChoiceSelect}
+								{contextStandardTokens}
+								{onContextStandardChange}
+								onSelect={pickModel}
+								onRequestClose={back}
+							/>
+						</div>
+					{/if}
+				</div>
+			</section>
+
+			<section class="mcp-page" data-page="usage" class:active={pageName === 'usage'} inert={pageName !== 'usage'} aria-label="Usage">
+				<div class="mcp-scroll phone-sheet-body">
+					{#if mounted('usage')}<ContextUsageBar inline />{/if}
+				</div>
+			</section>
+
 			<section class="mcp-page" data-page="agent" class:active={pageName === 'agent'} inert={pageName !== 'agent'} aria-label="Agent">
-				<div class="mcp-scroll">
+				<div class="mcp-scroll phone-sheet-body">
 					<div class="mcp-host agent-host" bind:this={agentHost}></div>
 				</div>
 			</section>
 
 			<section class="mcp-page" data-page="runner" class:active={pageName === 'runner'} inert={pageName !== 'runner'} aria-label={PAGE_TITLE.runner}>
-				<div class="mcp-scroll">
+				<div class="mcp-scroll phone-sheet-body">
 					<div class="mcp-host runner-host" bind:this={runnerHost}></div>
 				</div>
 			</section>
 
 			<section class="mcp-page" data-page="project" class:active={pageName === 'project'} inert={pageName !== 'project'} aria-label="Project">
-				<div class="mcp-scroll">
+				<div class="mcp-scroll phone-sheet-body">
 					<div class="mcp-host project-host" bind:this={projectHost}></div>
 				</div>
 			</section>
@@ -1217,7 +1239,7 @@
 	/* 5. The effort level leaves the chip (it stays in the accessible name). */
 	.qbar[data-fit='5'] .qeffort { display: none; }
 
-	/* ── Panel ───────────────────────────────────────────────────────── */
+	/* ── Sheet: PhoneSheet's look (phone-sheet.css) on an element that stays ── */
 	.mcp-scrim {
 		position: fixed;
 		inset: 0;
@@ -1225,105 +1247,44 @@
 		background: var(--modal-overlay);
 		opacity: 0;
 		pointer-events: none;
-		transition: opacity 0.3s ease;
+		transition: opacity var(--dur-move) ease;
 	}
 	.mcp-scrim.live { pointer-events: auto; }
 	.mcp-scrim.dragging { transition: none; }
 	.mcp {
-		--mcp-ease: cubic-bezier(0.22, 1, 0.36, 1);
-		--mcp-row-radius: calc(var(--radius) * 1.15);
+		/* Ends at the keyboard's top edge, and never covers the 56px chat header. */
+		--mcp-bottom: calc(max(env(safe-area-inset-bottom, 0px), 100dvh - var(--app-viewport-height, 100dvh)) + 8px);
+		--mcp-room: calc(100dvh - var(--mcp-bottom) - env(safe-area-inset-top, 0px) - 60px);
 		position: fixed;
-		left: 0;
-		right: 0;
-		/* Ends at the keyboard's top edge; its own top edge does not move. */
-		bottom: max(0px, calc(100dvh - var(--app-viewport-height, 100dvh)));
-		/* Never over the 56px chat header, on either phone surface. */
-		top: calc(env(safe-area-inset-top, 0px) + 56px);
+		inset-inline: 8px;
+		bottom: var(--mcp-bottom);
 		z-index: 121;
 		display: flex;
 		flex-direction: column;
+		max-width: 560px;
+		max-height: var(--mcp-room);
+		margin-inline: auto;
 		overflow: hidden;
+		border-radius: 28px;
 		background: var(--popover);
 		color: var(--foreground);
-		border-top: 1px solid var(--border-strong);
-		border-radius: calc(var(--radius) * 2) calc(var(--radius) * 2) 0 0;
-		box-shadow: var(--shadow-l);
+		box-shadow: 0 0 0 1px var(--border), var(--shadow-l);
 		outline: none;
 		visibility: hidden;
-		transition: transform 0.36s var(--mcp-ease), visibility 0s linear 0.36s;
+		transition: transform 0.24s cubic-bezier(0.4, 0, 1, 1), visibility 0s linear 0.24s;
 	}
-	.mcp.shown { visibility: visible; transition: transform 0.36s var(--mcp-ease), visibility 0s; }
+	/* The model list keeps one height while a search shortens it. */
+	.mcp.tall { height: var(--mcp-room); max-height: none; }
+	.mcp.shown { visibility: visible; transition: transform var(--dur-move) var(--spring-move), visibility 0s; }
 	/* Only a dragged sheet keeps its own layer: a settled one's text stays crisp. */
 	.mcp.dragging { transition: none; will-change: transform; }
+	.mcp-head { touch-action: none; user-select: none; -webkit-user-select: none; }
 
-	/* Header: the grip, then one row with the title centred. */
-	.mcp-head { flex-shrink: 0; padding: 8px 18px 0; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
-	.mcp-grab { display: block; width: 38px; height: 5px; margin: 0 auto 6px; border-radius: 3px; background: var(--border-strong); transition: width 0.15s, background-color 0.15s; }
-	.mcp.dragging .mcp-grab { width: 48px; background: var(--muted-foreground); }
-	.mcp.dragging .mcp-head { cursor: grabbing; }
-	.mcp-head-row { position: relative; display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; min-height: 44px; }
-	.mcp-title {
-		grid-column: 2;
-		margin: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		text-align: center;
-		font-size: 17px;
-		font-weight: 650;
-		letter-spacing: -0.01em;
-	}
-	.mcp-back {
-		grid-column: 1;
-		grid-row: 1;
-		display: grid;
-		place-items: center;
-		width: 44px;
-		height: 44px;
-		padding: 0;
-		border: 0;
-		border-radius: 50%;
-		background: transparent;
-		color: var(--foreground);
-		cursor: pointer;
-		opacity: 0;
-		pointer-events: none;
-		transform: translateX(6px);
-		transition: opacity 0.2s ease, transform 0.3s var(--mcp-ease), background-color 0.15s;
-	}
-	.mcp.sub .mcp-back { opacity: 1; pointer-events: auto; transform: none; }
-	@media (hover: hover) {
-		.mcp-back:hover { background: var(--hover-overlay); }
-	}
-	.mcp-back:active { background: var(--active-overlay); }
-	/* Close: in the title's row, centred on the cards' chevron column. Drag and
-	   the backdrop still dismiss. */
-	.mcp-close {
-		grid-column: 3;
-		grid-row: 1;
-		display: grid;
-		place-items: center;
-		width: 44px;
-		height: 44px;
-		padding: 0;
-		border: 0;
-		border-radius: 50%;
-		background: transparent;
-		color: var(--muted-foreground);
-		cursor: pointer;
-		transition: background-color 0.15s, color 0.15s;
-	}
-	@media (hover: hover) {
-		.mcp-close:hover { background: var(--hover-overlay); color: var(--foreground); }
-	}
-	.mcp-close:active { background: var(--active-overlay); color: var(--foreground); }
-	.mcp-close:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-
-	/* Pages: the active one in place, the main list shifted left and dimmed
-	   under a sub-page, the rest waiting off to the right. `clip`, not only
-	   `hidden`: a hidden box can still be scrolled by script, and focusing a
-	   control on a page that is still sliding in would push every page sideways. */
-	.mcp-pages { position: relative; flex: 1; min-height: 0; overflow: hidden; overflow: clip; }
+	/* The page in view gives the sheet its height; the others wait to the right,
+	   and Setup shifts left under a page. `clip`, not only `hidden`: a hidden box
+	   can still be scrolled by script, and focusing a control on a page that is
+	   still sliding in would push every page sideways. */
+	.mcp-pages { position: relative; display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; overflow: clip; }
 	.mcp-page {
 		position: absolute;
 		inset: 0;
@@ -1331,136 +1292,55 @@
 		flex-direction: column;
 		background: var(--popover);
 		transform: translateX(100%);
-		transition: transform 0.32s var(--mcp-ease), opacity 0.32s var(--mcp-ease);
+		transition: transform var(--dur-move) var(--spring-move), opacity var(--dur-move) ease;
 	}
-	.mcp-page.active { transform: none; }
-	.mcp-page.under { transform: translateX(-28%); opacity: 0.4; }
-	.mcp-page:not(.active):not(.under) { visibility: hidden; transition: transform 0.32s var(--mcp-ease), opacity 0.32s var(--mcp-ease), visibility 0s linear 0.32s; }
-	.mcp-scroll {
-		flex: 1;
-		min-height: 0;
-		padding: 0 16px 16px;
-		overflow-x: hidden;
-		overflow-y: auto;
-		overscroll-behavior: contain;
-		scrollbar-width: none;
-		-webkit-overflow-scrolling: touch;
-	}
-	.mcp-scroll::-webkit-scrollbar { display: none; }
+	.mcp-page.active { position: relative; inset: auto; flex: 1 1 auto; min-width: 0; min-height: 0; transform: none; }
+	.mcp-page.under { transform: translateX(-24%); opacity: 0; }
+	.mcp-page:not(.active):not(.under) { visibility: hidden; transition: transform var(--dur-move) var(--spring-move), visibility 0s linear 0.32s; }
 
-	/* Grouped list */
-	.mcp-glabel { margin: 0; padding: 4px 8px 7px; font-size: 13px; font-weight: 500; color: var(--muted-foreground); }
-	.mcp-group { margin-bottom: 20px; overflow: hidden; border: 1px solid var(--border); border-radius: var(--mcp-row-radius); background: var(--card); }
-	.mcp-group + .mcp-note { margin-top: -10px; }
-	.mcp-row {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		width: 100%;
-		min-height: 48px;
-		padding: 8px 14px;
-		border: 0;
-		background: transparent;
-		color: var(--foreground);
-		font: inherit;
-		font-size: 15px;
-		text-align: left;
-		cursor: pointer;
-		-webkit-tap-highlight-color: transparent;
-		transition: background-color 0.15s;
-	}
-	@media (hover: hover) {
-		.mcp-row:hover:not(:disabled):not([aria-disabled='true']) { background: var(--hover-overlay); }
-	}
-	.mcp-row:active:not(:disabled):not([aria-disabled='true']) { background: var(--muted); }
-	.mcp-row:disabled { cursor: default; }
-	.mcp-group > * + * { border-top: 1px solid var(--border); }
-	/* One phone row: a card row with a bare 18px glyph. */
-	.mcp-ic {
-		display: grid;
-		place-items: center;
-		width: 18px;
-		height: 18px;
-		flex: none;
-		color: var(--muted-foreground);
-	}
-	.mcp-lbl { flex: 1; min-width: 0; }
-	/* 22 + 1 + 16: the two lines of a row sit 20px apart, centre to centre. */
-	.mcp-lbl > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 22px; }
-	.mcp-lbl small { display: block; margin-top: 1px; font-size: 12.5px; color: var(--muted-foreground); line-height: 16px; }
-	.mcp-scroll :global(.mcp-chev) { flex: none; color: var(--muted-foreground); opacity: 0.75; }
-
-	/* Switch rows */
-	/* The shared switch at its phone measure; the whole row is its tap area. */
-	.mcp-row .ctl-switch { --w: 38px; --h: 22px; }
-	.mcp-row[aria-disabled='true'] { cursor: default; }
-	.mcp-row[aria-disabled='true'] .mcp-lbl > span, .mcp-row[aria-disabled='true'] .mcp-ic { opacity: 0.5; }
-	.mcp-row[aria-disabled='true'] .ctl-switch { opacity: 0.4; }
-
-	/* Stacked rows: label over a segmented control */
-	.mcp-stack { padding: 12px 14px 14px; }
-	.mcp-stack[data-row='effort'] { padding: 10px 14px 12px; }
-	.mcp-stack[data-row='effort'] .mcp-rowhead { margin-bottom: 8px; }
-	.mcp-rowhead { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; font-size: 15px; }
-	.mcp-val { flex: none; font-size: 14px; color: var(--muted-foreground); }
-	.mcp-val.level { font-weight: 550; color: var(--foreground); }
-	/* Reserve the intrinsic height of both the choices and their full explanations.
-	   visibility (not display:none) keeps the slot stable at narrow widths/text zoom. */
-	.mcp-effort-body { --slider-height: 38px; display: grid; min-height: 38px; }
-	.mcp-effort-body > :global(*) { grid-area: 1 / 1; }
-	.mcp-effort-note { align-self: center; margin: 0; font-size: 12.5px; line-height: 16px; color: var(--muted-foreground); visibility: hidden; }
-	.mcp-effort-note.current { visibility: visible; }
+	/* ── Setup ─────────────────────────────────────────────────────────── */
+	.mcp-effort { --slider-height: 32px; padding: 2px 0 22px; }
+	.mcp-access { padding-bottom: 12px; }
+	.mcp-speed { padding: 8px 0 12px; }
 	.mcp-seg {
 		display: grid;
 		grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr));
-		padding: 3px;
-		border-radius: 9px;
+		padding: 2px;
+		border-radius: 8px;
 		background: var(--ctl-track);
 		box-shadow: inset 0 0 0 1px var(--ctl-edge-soft);
 	}
 	.mcp-seg button {
+		position: relative;
 		min-width: 0;
-		min-height: 38px;
+		min-height: 44px;
 		padding: 4px 2px;
 		overflow: hidden;
 		border: 0;
-		border-radius: 7px;
+		border-radius: 6px;
 		background: transparent;
 		color: var(--muted-foreground);
 		font: inherit;
-		font-size: 13.5px;
-		font-weight: 500;
-		line-height: 1.15;
+		font-size: 15px;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		cursor: pointer;
 		-webkit-tap-highlight-color: transparent;
-		transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
+		transition: color 0.15s;
 	}
-	.mcp-seg button:hover:not(:disabled) { color: var(--foreground); }
-	/* Settings' Segmented, thumb-sized. */
-	.mcp-seg { --seg-r: 7px; }
-	.mcp-seg button[aria-checked='true'] {
-		background: var(--segment-selected);
-		color: var(--foreground);
-	}
+	.mcp-seg button[aria-checked='true'] { background: var(--segment-selected); color: var(--foreground); font-weight: 600; }
+	.mcp-seg button.asked, .mcp-seg.danger button[aria-checked='true'] { color: var(--destructive); }
 	.mcp-seg[aria-busy='true'] button { cursor: wait; opacity: 0.6; }
-	.mcp-help { display: flex; align-items: center; gap: 6px; margin: 9px 2px 0; font-size: 12.5px; color: var(--muted-foreground); }
-	.mcp-note { margin: -8px 8px 18px; font-size: 12.5px; color: var(--muted-foreground); }
+	.mcp-seg button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+	.mcp-access-line { margin: 0; padding: 12px 0 4px; font-size: 15px; line-height: 21px; color: var(--muted-foreground); }
+	.mcp-access-line.danger { color: var(--destructive); }
+	.mcp-access .phone-sheet-action { margin-top: 10px; }
+	.mcp-urgent .value { color: var(--warning); }
 
-	/* Focus */
-	.mcp-row:focus-visible, .mcp-seg button:focus-visible, .mcp-back:focus-visible {
-		outline: 1px solid var(--ring);
-		outline-offset: -1px;
-	}
-	.mcp-back:focus-visible { outline-offset: 2px; }
-
-	/* Setup rows: the shared ContextPillBar selectors (sheet mode), drawn as
-	   list rows. The labels are generated so the selectors stay the shared
-	   components; their own aria-labels already name each one. Agent and
-	   "Runs on" open their menus on their own pages (menuHost). */
-	.mcp-setup { padding: 0; }
-	.mcp-setup :global(.context-pill-bar.sheet-mode) { display: flex; flex-direction: column; gap: 0; margin: -1px 0 0; }
+	/* The shared ContextPillBar selectors (sheet mode), drawn as plain rows: a
+	   name and its value. The names are generated so the selectors stay the
+	   shared components; their own aria-labels already name each one. */
+	.mcp-setup :global(.context-pill-bar.sheet-mode) { display: flex; flex-direction: column; gap: 0; margin: 0; }
 	.mcp-setup :global(.sheet-mode :is(.selector-wrapper, .runner-badge-wrap, .execution-mode-bar, .mode-bar-row, .branch-wt-row, .mode-selector, .branch-selector, .workspace-selector)) {
 		display: flex;
 		flex-direction: column;
@@ -1475,163 +1355,68 @@
 		position: relative;
 		display: flex;
 		align-items: center;
-		gap: 12px;
+		gap: 16px;
 		width: 100%;
 		height: auto;
-		min-height: 48px;
+		min-height: 52px;
 		margin: 0;
-		padding: 8px 14px;
+		padding: 8px 0;
 		border: 0;
-		border-top: 1px solid var(--border);
 		border-radius: 0;
 		background: transparent;
 		color: var(--foreground);
-		font-size: 15px;
+		font-size: 17px;
 		font-weight: 400;
 		text-align: left;
 		box-shadow: none;
 	}
-	/* A row with no glyph keeps the value column: 14px edge + 18px chevron slot + 12px gap. */
-	.mcp-setup :global(.sheet-mode .ctx-chip.readonly:not(:has(> svg.lucide-lock))) { padding-right: 44px; }
 	.mcp-setup :global(.sheet-mode button.ctx-chip:not(:disabled)) { cursor: pointer; }
-	@media (hover: hover) {
-		.mcp-setup :global(.sheet-mode button.ctx-chip:hover:not(:disabled)) { background: var(--hover-overlay); }
-	}
-	.mcp-setup :global(.sheet-mode button.ctx-chip:active:not(:disabled)) { background: var(--muted); }
-	.mcp-setup :global(.sheet-mode .ctx-chip:focus-visible) { outline: 1px solid var(--ring); outline-offset: -1px; }
+	.mcp-setup :global(.sheet-mode button.ctx-chip:active:not(:disabled)) { opacity: 0.45; }
+	.mcp-setup :global(.sheet-mode .ctx-chip:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 10px; }
 	/* A fixed row is focused from code only (a name under the composer was tapped): always ringed. */
-	.mcp-setup :global(.sheet-mode .ctx-chip.readonly:focus) { outline: 1px solid var(--ring); outline-offset: -1px; }
-	/* Icon tile · name · value · chevron */
-	.mcp-setup :global(.sheet-mode .ctx-chip > svg:first-of-type) {
-		order: 0;
-		width: 18px;
-		height: 18px;
-		flex: none;
-		color: var(--muted-foreground);
-	}
-	.mcp-setup :global(.sheet-mode .ctx-chip::before) {
-		order: 1;
-		flex: 1;
-		min-width: 0;
-		position: static;
-		font-size: 15px;
-		font-weight: 400;
-		color: var(--foreground);
-	}
-	.mcp-setup :global(.sheet-mode .ctx-chip > :not(svg:first-of-type)) { order: 2; }
-	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-label) {
+	.mcp-setup :global(.sheet-mode .ctx-chip.readonly:focus) { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 10px; }
+	/* No icon, chevron or lock: the words say it. */
+	.mcp-setup :global(.sheet-mode .ctx-chip > svg),
+	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-chev) { display: none; }
+	.mcp-setup :global(.sheet-mode .ctx-chip::before) { flex: 1; min-width: 0; position: static; font-size: 17px; font-weight: 400; color: var(--foreground); }
+	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-label),
+	.mcp-setup :global(.sheet-mode .wt-indicator .wt-value) {
 		flex: 0 1 auto;
-		max-width: 52%;
+		max-width: 62%;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: 14.5px;
+		font-size: 15px;
 		font-weight: 400;
 		color: var(--muted-foreground);
 		text-align: right;
 	}
-	/* The one trailing slot, 18px wide: a chevron can change, a lock cannot. */
-	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-chev),
-	.mcp-setup :global(.sheet-mode .ctx-chip > svg.lucide-chevron-down) {
-		order: 3;
-		flex: none;
-		width: 18px;
-		height: 18px;
-		margin: 0;
-		stroke-width: 2;
-		color: var(--muted-foreground);
-		opacity: 0.75;
-	}
-	.mcp-setup :global(.sheet-mode .ctx-chip > svg.lucide-lock) {
-		order: 3;
-		flex: none;
-		width: 14px;
-		height: 14px;
-		margin: 0 2px;
-		stroke-width: 2;
-		color: var(--muted-foreground);
-		opacity: 0.75;
-	}
-	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-chev),
-	.mcp-setup :global(.sheet-mode .ctx-chip > svg.lucide-chevron-down) { transform: rotate(-90deg); }
-	/* A menu that opens in place under its row (workspace folders, branch) keeps the down chevron. */
-	.mcp-setup :global(.sheet-mode :is(.workspace-selector .repo-chip, .branch-btn, .branch-trigger) :is(.ctx-chip-chev, svg.lucide-chevron-down)) { transform: none; }
 	.mcp-setup :global(.sheet-mode .context-selector-btn::before) { content: 'Agent'; }
 	.mcp-setup :global(.sheet-mode .ctx-chip.runner::before),
 	.mcp-setup :global(.sheet-mode .mode-trigger::before),
 	.mcp-setup :global(.sheet-mode .ctx-chip.readonly:not(.wt-indicator):has(.lucide-monitor)::before),
-	.mcp-setup :global(.sheet-mode .ctx-chip.readonly:not(.wt-indicator):has(.lucide-monitor-off)::before) { content: 'Runs on'; }
+	.mcp-setup :global(.sheet-mode .ctx-chip.readonly:not(.wt-indicator):has(.lucide-monitor-off)::before),
+	.mcp-setup :global(.sheet-mode .degraded::before) { content: 'Runs on'; }
 	.mcp-setup :global(.sheet-mode .repo-chip::before) { content: 'Project'; }
 	.mcp-setup :global(.sheet-mode .branch-btn::before),
 	.mcp-setup :global(.sheet-mode .branch-trigger::before),
 	.mcp-setup :global(.sheet-mode .ctx-chip.readonly:has(.branch-name)::before) { content: 'Branch'; }
-	/* Worktree: the same icon column and label as its neighbours. On the right, a
-	   new chat has the switch the other on/off rows use; an existing chat has a
-	   static value and a lock. The label is real text: the checkbox takes its name
-	   from it. */
+	/* Worktree's label is real text: the checkbox takes its name from it. */
 	.mcp-setup :global(.sheet-mode :is(.wt-indicator, .wt-chip)::before) { content: none; }
-	.mcp-setup :global(.sheet-mode :is(.wt-indicator, .wt-chip) .ctx-chip-label) {
-		order: 1;
-		flex: 1;
-		max-width: none;
-		font-size: 15px;
-		color: var(--foreground);
-		text-align: left;
-	}
-	.mcp-setup :global(.sheet-mode .wt-indicator .wt-value) {
-		flex: none;
-		font-size: 14.5px;
-		color: var(--muted-foreground);
-	}
-	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-cb) { --w: 38px; --h: 22px; order: 2; }
-	.mcp-setup :global(.sheet-mode .degraded::before) { content: 'Runs on'; }
+	.mcp-setup :global(.sheet-mode :is(.wt-indicator, .wt-chip) .ctx-chip-label) { flex: 1; max-width: none; font-size: 17px; color: var(--foreground); text-align: left; }
 	/* The Project row names the project; the Branch row shows the branch alone. */
 	.mcp-setup :global(.sheet-mode .branch-btn .project-name),
 	.mcp-setup :global(.sheet-mode .branch-btn .separator) { display: none; }
-	.mcp-setup :global(.sheet-mode .ctx-chip.runner) { color: var(--foreground); }
-	.mcp-setup :global(.sheet-mode .ctx-chip.runner.busy) { background: color-mix(in oklab, var(--warning) 12%, transparent); }
-	.mcp-setup :global(.sheet-mode .ctx-chip.runner.busy .ctx-chip-label) { color: var(--warning); white-space: normal; text-align: right; }
-	.mcp-setup :global(.sheet-mode .ctx-chip.degraded) { color: var(--warning); }
-	.mcp-setup :global(.sheet-mode .ctx-chip.degraded .ctx-chip-label) { color: var(--warning); }
+	.mcp-setup :global(.sheet-mode .ctx-chip:is(.runner.busy, .degraded) .ctx-chip-label) { color: var(--warning); }
 	.mcp-setup :global(.sheet-mode .runner-badge-wrap > .ctx-chip.runner) { flex: 1 1 0; width: auto; }
-	/* A row with a line under its name ("Move to another worker" on Runs on,
-	   "Fixed for this chat" on a fixed Branch or Worktree): the name and its
-	   value on the first line, the line under both, so it is whole at any
-	   width. The icon and the trailing chevron or lock span the two lines. */
-	.mcp-setup :global(.sheet-mode .ctx-chip:has(> .ctx-chip-sub)) {
-		display: grid;
-		grid-template-columns: 18px minmax(0, 1fr) minmax(0, auto) 18px;
-		grid-template-rows: auto auto;
-		column-gap: 12px;
-		row-gap: 1px;
-		align-items: center;
-	}
-	.mcp-setup :global(.sheet-mode .ctx-chip:has(> .ctx-chip-sub) > svg:first-of-type) { grid-area: 1 / 1 / 3 / 2; }
-	.mcp-setup :global(.sheet-mode .ctx-chip:has(> .ctx-chip-sub)::before),
-	.mcp-setup :global(.sheet-mode .wt-indicator:has(> .ctx-chip-sub) > .ctx-chip-label) { grid-area: 1 / 2; align-self: end; line-height: 22px; }
-	/* The rows stack here: a fixed Branch row is as tall as its two lines (the
-	   shared rule sizes it for the desktop's side-by-side pair). */
 	.mcp-setup :global(.sheet-mode .branch-wt-row > .ctx-chip.readonly) { flex: none; }
-	.mcp-setup :global(.sheet-mode .ctx-chip > .ctx-chip-sub) {
-		grid-area: 2 / 2 / 3 / 4;
-		align-self: start;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: 12.5px;
-		line-height: 16px;
-		color: var(--muted-foreground);
-		text-align: left;
-	}
-	.mcp-setup :global(.sheet-mode .ctx-chip:has(> .ctx-chip-sub):not(.wt-indicator) > .ctx-chip-label),
-	.mcp-setup :global(.sheet-mode .wt-indicator:has(> .ctx-chip-sub) > .wt-value) { grid-area: 1 / 3; align-self: end; max-width: 40vw; line-height: 22px; }
-	.mcp-setup :global(.sheet-mode .ctx-chip:has(> .ctx-chip-sub) > :is(svg.lucide-chevron-down, svg.lucide-lock)) { grid-area: 1 / 4 / 3 / 5; justify-self: center; }
-	.mcp-setup :global(.sheet-mode .queued-cancel) { width: 44px; height: 44px; margin: 0 8px 0 0; border-radius: 50%; }
+	/* "Fixed for this chat", "Move to another worker": heard, not shown. */
+	.mcp-setup :global(.sheet-mode .ctx-chip > .ctx-chip-sub) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+	.mcp-setup :global(.sheet-mode .queued-cancel) { width: 44px; height: 44px; margin: 0 -12px 0 0; border-radius: 50%; }
 	/* A selector that still opens in place (project, branch) drops below its row. */
-	.mcp-setup :global(.sheet-mode :is(.branch-dropdown, .selector-dropdown, .wf-menu)) { margin: 0 10px 10px; }
+	.mcp-setup :global(.sheet-mode :is(.branch-dropdown, .selector-dropdown, .wf-menu)) { margin: 0 0 10px; }
 
-	/* Pages hosting a selector's own menu (Agent, "Runs on") as a full list. */
+	/* ── Pages hosting a selector's own menu, as a plain list ──────────── */
 	.mcp-page .mcp-host:empty { display: none; }
 	.mcp-page .mcp-host :global(:is(.selector-dropdown, .runner-dropdown, .mode-dropdown, .runs-on-menu)) {
 		position: static;
@@ -1643,10 +1428,9 @@
 		max-height: none;
 		margin: 0;
 		padding: 0;
-		overflow: hidden;
-		border: 1px solid var(--border);
-		border-radius: var(--mcp-row-radius);
-		background: var(--card);
+		border: 0;
+		border-radius: 0;
+		background: transparent;
 		box-shadow: none;
 		animation: none;
 		--selector-scroll-height: none;
@@ -1654,74 +1438,41 @@
 	.mcp-page .mcp-host :global(:is(.menu-item, .runner-item)) {
 		display: flex;
 		align-items: center;
-		gap: 12px;
+		gap: 16px;
 		width: 100%;
 		min-height: 52px;
 		margin: 0;
-		padding: 10px 14px;
+		padding: 8px 0;
 		border-radius: 0;
-		font-size: 15px;
+		background: transparent;
+		font-size: 17px;
 	}
-	.mcp-page .mcp-host :global(:is(.menu-item, .runner-item) + :is(.menu-item, .runner-item, span[hidden] + .runner-item)),
-	.mcp-page .mcp-host :global(span[hidden] + .runner-item) { border-top: 1px solid var(--border); }
-	.mcp-page .mcp-host :global(.menu-item.selected), .mcp-page .mcp-host :global(.runner-item.checked) { background: transparent; color: var(--foreground); font-weight: 600; }
-	.mcp-page .mcp-host :global(.menu-item .check-icon), .mcp-page .mcp-host :global(.worker-row-check) { width: 20px; height: 20px; color: var(--primary); }
-	.mcp-page .mcp-host :global(.menu-divider) { height: 0; margin: 0; border-top: 1px solid var(--border); }
-	.mcp-page .mcp-host :global(.menu-item .item-desc) { font-size: 12.5px; font-weight: 400; margin-top: 1px; }
-	.mcp-page .mcp-host :global(.panel-label) { padding: 10px 14px 4px; }
-	/* A worker that cannot take the chat keeps its greyed name and says why in its tag. */
-	.mcp-page .mcp-host :global(.worker-row-note) { font-size: 11.5px; padding: 3px 8px; border-radius: 999px; }
-	.mcp-page .mcp-host :global(:is(.runner-busy, .runner-error, .runner-loading)) { padding: 12px 14px; font-size: 13.5px; }
+	.mcp-page .mcp-host :global(:is(.menu-item, .runner-item):active:not(:disabled)) { opacity: 0.45; }
+	.mcp-page .mcp-host :global(.menu-item.selected), .mcp-page .mcp-host :global(.runner-item.checked) { color: var(--foreground); font-weight: 600; }
+	.mcp-page .mcp-host :global(.menu-item .check-icon), .mcp-page .mcp-host :global(.worker-row-check) { width: 18px; height: 18px; color: var(--foreground); }
+	/* Names only: the page's title already says what they are. */
+	.mcp-page .mcp-host :global(:is(.menu-item, .runner-item) > svg:not(.check-icon, .worker-row-check, .spin, .conn-spin)) { display: none; }
+	.mcp-page .mcp-host :global(.sentence-hint) { display: none; }
+	.mcp-page .mcp-host :global(.menu-divider) { height: 8px; margin: 0; border: 0; background: transparent; }
+	.mcp-page .mcp-host :global(.menu-item .item-desc) { overflow: hidden; font-size: 15px; font-weight: 400; margin-top: 1px; text-overflow: ellipsis; white-space: nowrap; }
+	.mcp-page .mcp-host :global(.panel-label) { padding: 10px 0 2px; font-size: 15px; font-weight: 400; }
+	/* A worker that cannot take the chat keeps its greyed name and says why. */
+	.mcp-page .mcp-host :global(.worker-row-note) { padding: 0; background: transparent; font-size: 15px; }
+	.mcp-page .mcp-host :global(:is(.runner-busy, .runner-error, .runner-loading)) { padding: 12px 0; font-size: 15px; }
 	.mcp-page .mcp-host :global(.runner-item.primary) { color: var(--primary); }
 	.mcp-page .mcp-host :global(.runner-item.danger) { color: var(--destructive); }
 
-	/* ── Sheet heights ───────────────────────────────────────────────────
-	   Each sheet is as tall as its content, up to 85% of the screen (`fit`):
-	   the page in view gives the sheet its height. The Model sheet is the
-	   exception: full height, so it does not change height during a search. */
-	.mcp.fit { top: auto; max-height: min(85dvh, calc(var(--app-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - 56px)); }
-	.mcp.fit .mcp-pages { display: flex; flex: 0 1 auto; }
-	.mcp.fit .mcp-page.active { position: relative; inset: auto; flex: 1 1 auto; min-width: 0; min-height: 0; }
-	.mcp-page > .mcp-scroll { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
-
-	/* ── Model ───────────────────────────────────────────────────────────
-	   Everything under the title scrolls as one: how the model in use runs,
-	   then the shared picker at its full height. Only the search row holds. */
-	.mcp-model-name { display: flex; align-items: center; gap: 6px; padding-top: 2px; }
-	.mcp-model-name .glyph { display: grid; place-items: center; flex: none; }
-	.mcp-group[data-model-settings] { margin-bottom: 12px; }
+	/* ── Model ─────────────────────────────────────────────────────────── */
 	/* Never shorter than the sheet's body: a tap on the search box can always
 	   bring it to the top, with one result as with thirty. */
 	.mcp-model { display: flex; align-items: flex-start; min-height: 100%; --mpp-width: 100%; --mpp-height: none; }
 	.mcp-model :global(.mpp) { flex: 1; min-width: 0; }
-	.mcp-ic.glyph { color: var(--foreground); }
-	/* A stacked row whose only content is a full-width switch row. */
-	.mcp-stack.flush { padding: 0; }
-	.mcp-help.in-row { margin: -2px 14px 12px 44px; }
-	.mcp-row.static { cursor: default; }
-
-	/* ── Permissions ─────────────────────────────────────────────────────
-	   A list of modes, each with its one line; the check marks the mode in
-	   use. Away mode stands apart: the one control here that stays. */
-	.mcp-lbl.wrap > span, .mcp-lbl.wrap small { white-space: normal; overflow: visible; }
-	.mcp-access .mcp-row { min-height: 60px; }
-	.mcp-access .mcp-row.danger .mcp-lbl > span, .mcp-access .mcp-row.danger .mcp-ic { color: var(--destructive); }
-	.mcp-access .mcp-row[aria-checked='true'] .mcp-lbl > span { font-weight: 600; }
-	.mcp-scroll :global(.mcp-check) { color: var(--primary); opacity: 1; }
-	.mcp-access[aria-busy='true'] .mcp-row { cursor: wait; opacity: 0.6; }
-	.mcp-note.access-help { display: flex; align-items: center; gap: 6px; }
-	.mcp-apart { margin-top: 4px; }
-
-	/* ── Context and usage: the shared details on a card ─────────────────── */
-	.mcp-usage { padding: 14px; border: 1px solid var(--border); border-radius: var(--mcp-row-radius); background: var(--card); }
 
 	:global(.mcc-spin) { animation: mcc-spin 0.9s linear infinite; }
 	@keyframes mcc-spin { to { transform: rotate(360deg); } }
 
 	@media (prefers-reduced-motion: reduce) {
-		.mcp, .mcp.shown, .mcp-scrim, .qcell,
-		.mcp-grab, .mcp-back, .mcp-page, .mcp-page:not(.active):not(.under),
-		.mcp-row, .mcp-seg button { transition: none; }
+		.mcp, .mcp.shown, .mcp-scrim, .qcell, .mcp-page, .mcp-page:not(.active):not(.under), .mcp-seg button { transition: none; }
 		:global(.mcc-spin) { animation-duration: 2.4s; }
 	}
 </style>

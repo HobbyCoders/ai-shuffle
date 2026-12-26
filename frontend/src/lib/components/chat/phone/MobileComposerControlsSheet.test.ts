@@ -37,13 +37,12 @@ function props(overrides: Partial<ComposerSheetProps> = {}): ComposerSheetProps 
  };
 }
 const effortRow = () => document.querySelector<HTMLElement>('.mcp [data-row="effort"]');
-const currentNote = () => document.querySelector<HTMLElement>('.mcp-effort-note.current');
 
 describe('phone effort slot across late capability changes', () => {
  it('keeps a pinned unknown value visible but never offers unreported levels', () => {
-  render(MobileComposerControlsSheet, props({ sheet: 'model', effortKnown: false, effortOptions: [], effortValue: 'ultra', effortExplanation: UNKNOWN_EFFORT }));
-  expect(effortRow()?.querySelector('[data-effort-pinned]')?.textContent).toBe('ultra');
-  expect(currentNote()?.textContent?.trim()).toBe(UNKNOWN_EFFORT);
+  render(MobileComposerControlsSheet, props({ sheet: 'setup', effortKnown: false, effortOptions: [], effortValue: 'ultra', effortExplanation: UNKNOWN_EFFORT }));
+  expect(effortRow()?.dataset.effortPinned).toBe('ultra');
+  expect(effortRow()?.textContent).toBe('Effort: ultra');
   expect(screen.queryByRole('radio', { name: 'Ultra' })).toBeNull();
  });
 });
@@ -59,7 +58,7 @@ describe('a phone sheet keeps keyboard focus while open (#1407)', () => {
   .filter(el => el.getAttribute('tabindex') !== '-1' && !el.closest('[inert], [hidden]'));
 
  it('wraps Shift+Tab from the first control to the last, and Tab from the last to the first', () => {
-  render(MobileComposerControlsSheet, props({ sheet: 'model' }));
+  render(MobileComposerControlsSheet, props({ sheet: 'setup' }));
   const els = tabbable();
   expect(els.length).toBeGreaterThan(1);
   els[0].focus();
@@ -77,7 +76,7 @@ describe('a phone sheet keeps keyboard focus while open (#1407)', () => {
 
  it('does not hold Tab while closed', () => {
   render(MobileComposerControlsSheet, props({ open: false }));
-  const close = panel().querySelector<HTMLElement>('.mcp-close')!;
+  const close = panel().querySelector<HTMLElement>('.phone-sheet-btn.close')!;
   const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
   close.dispatchEvent(event);
   expect(event.defaultPrevented).toBe(false);

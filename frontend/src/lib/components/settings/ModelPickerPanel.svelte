@@ -24,7 +24,7 @@
 	 * the panel via `--mpp-height` / `--mpp-width`.
 	 */
 	import Slider from '$lib/components/ui/Slider.svelte';
-	import { ArrowDown, Check, Lock, Search, Star } from 'lucide-svelte';
+	import { Check, Lock, Search, Star } from 'lucide-svelte';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import ProviderGlyph from './ProviderGlyph.svelte';
 	import type { PickerGroup, PickerOption } from '$lib/constants/model-picker';
@@ -680,7 +680,7 @@
 			/>
 			{#if sheet && contextShown}
 				<button type="button" class="mpp-jump" data-context-jump aria-label={`Go to Context limit for ${currentLabel}`} onclick={jumpToContext}>
-					Context limit<ArrowDown size={13} aria-hidden="true" />
+					Context limit
 				</button>
 			{/if}
 		</div>
@@ -695,7 +695,7 @@
 			{/each}
 
 			{#each sections as section (section.key)}
-				<div class="mpp-section" role="group" aria-labelledby={`${editorId}-${section.key}`}>
+				<div class="mpp-section" class:own-provider={section.key !== '__favorites__'} role="group" aria-labelledby={`${editorId}-${section.key}`}>
 					<div class="mpp-group-name" id={`${editorId}-${section.key}`} data-provider-heading>
 						<span>{section.name}</span>{#if section.subtext}<small>{section.subtext}</small>{/if}
 					</div>
@@ -1054,6 +1054,27 @@
 	.mpp.sheet .mpp-context { scroll-margin-top: 52px; margin-inline: 0; outline: none; }
 	.mpp.sheet .mpp-cap-field input { scroll-margin-block: 60px 24px; }
 	.mpp.sheet .mpp-context:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 6px; }
+	/* One name per row: the heading above already says whose model it is. */
+	.mpp.sheet .mpp-search { margin: 0 -8px; border: 0; }
+	.mpp.sheet .mpp-group-name { padding: 16px 0 2px; font-size: 15px; font-weight: 400; }
+	.mpp.sheet .mpp-group-name small { font-size: 15px; }
+	.mpp.sheet .mpp-row { min-height: 52px; padding: 4px 0; border-radius: 10px; }
+	.mpp.sheet .mpp-row.selected { background: none; }
+	.mpp.sheet .mpp-row-label { font-size: 17px; line-height: 24px; }
+	.mpp.sheet .mpp-row.selected .mpp-row-label { font-weight: 600; }
+	.mpp.sheet .own-provider .model-identity { display: block; }
+	.mpp.sheet .own-provider .model-identity :global(.provider-glyph) { display: none; }
+	.mpp.sheet .own-provider .model-provider { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+	.mpp.sheet .model-provider { font-size: 15px; line-height: 20px; }
+	.mpp.sheet .mpp-context { gap: 8px; padding: 16px 0 8px; border: 0; }
+	.mpp.sheet :is(.mpp-context-copy, .mpp-context-caption, .mpp-context-toggle button, .mpp-cap-summary p, .mpp-cap-adjust, .mpp-win-note, .mpp-cap-chip, .mpp-cap-scale) { font-size: 15px; line-height: 21px; }
+	.mpp.sheet .mpp-context-toggle button { min-height: 60px; padding: 8px 12px; border-radius: 12px; }
+	.mpp.sheet .mpp-context-value { font-size: 17px; }
+	.mpp.sheet .mpp-context-toggle :global(.mpp-context-check) { width: 18px; height: 18px; color: var(--foreground); }
+	.mpp.sheet .mpp-context-caption :global(.mpp-context-lock) { display: none; }
+	.mpp.sheet .mpp-cap-adjust { height: 44px; padding: 0; border: 0; background: none; font-weight: 400; color: var(--muted-foreground); }
+	.mpp.sheet .mpp-cap { padding: 4px 0; border: 0; }
+	.mpp.sheet .mpp-cap-chip { height: 44px; border-radius: 12px; }
 	.mpp-jump {
 		flex: none;
 		display: inline-flex;
@@ -1065,10 +1086,9 @@
 		border: 0;
 		border-radius: 8px;
 		background: none;
-		color: var(--primary);
+		color: var(--muted-foreground);
 		font: inherit;
-		font-size: 12.5px;
-		font-weight: 500;
+		font-size: 15px;
 		white-space: nowrap;
 		cursor: pointer;
 	}

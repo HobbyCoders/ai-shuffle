@@ -1,5 +1,5 @@
 /**
- * A phone sheet keeps Tab inside itself (#1407). "Context and usage" renders
+ * A phone sheet keeps Tab inside itself (#1407). "Usage" renders
  * the real ContextUsageBar, whose "Hidden providers" list is a <details>: the
  * summary is a native tab stop, and its restore buttons are not while it is
  * closed. The wrap must see the sheet the way the browser does. The sheet has
@@ -82,16 +82,16 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-describe('Context and usage: Tab with a hidden provider (#1407)', () => {
+describe('Usage: Tab with a hidden provider (#1407)', () => {
 	async function openUsagePage() {
 		render(MobileComposerControlsSheet, props());
 		await tick();
-		expect(panel().getAttribute('aria-label')).toBe('Context and usage');
-		const page = panel().querySelector<HTMLElement>('[data-page="main"]')!;
+		expect(panel().getAttribute('aria-label')).toBe('Usage');
+		const page = panel().querySelector<HTMLElement>('[data-page="usage"]')!;
 		expect(page.inert).toBe(false);
 		const details = page.querySelector<HTMLDetailsElement>('details.hidden-providers')!;
 		expect(details.open).toBe(false);
-		return { details, summary: details.querySelector<HTMLElement>('summary')!, first: panel().querySelector<HTMLElement>('.mcp-close')! };
+		return { details, summary: details.querySelector<HTMLElement>('summary')!, first: panel().querySelector<HTMLElement>('.phone-sheet-btn.close')! };
 	}
 
 	it('wraps Tab from the summary, the last stop, and Shift+Tab from Close onto the summary, not a hidden restore button', async () => {

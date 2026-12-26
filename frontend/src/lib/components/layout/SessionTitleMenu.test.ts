@@ -120,9 +120,11 @@ describe("SessionTitleMenu on the always-on agent's conversation (#2261)", () =>
 		await asAgentChat();
 		renderMenu({ title: 'Agent', variant: 'sheet' });
 		const opened = await openSheet();
-		expect([...opened.querySelectorAll('.phone-sheet-row')].map((el) => el.textContent?.trim())).toEqual([
-			'Fork', 'Fork to another worker…', 'Export and details', 'Retire agent…'
-		]);
+		await fireEvent.click(screen.getByRole('button', { name: 'More' }));
+		const words = [...opened.querySelectorAll('.phone-menu button')].map((el) => el.textContent?.trim());
+		expect(words[0]).toBe('Fork');
+		expect(words).toEqual(expect.arrayContaining(['Fork to another worker', 'Copy chat ID', 'Retire agent']));
+		for (const gone of ['Settle', 'Snooze', 'Rename', 'Delete']) expect(words).not.toContain(gone);
 	});
 
 	it('Retire agent asks first, in plain words, then retires and frees the chat', async () => {
@@ -150,7 +152,8 @@ describe("SessionTitleMenu on the always-on agent's conversation (#2261)", () =>
 		await asAgentChat();
 		renderMenu({ title: 'Agent', variant: 'sheet' });
 		await openSheet();
-		await fireEvent.click(screen.getByRole('button', { name: 'Retire agent…' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'More' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Retire agent' }));
 		await screen.findByRole('dialog', { name: 'Retire agent' });
 		await fireEvent.click(screen.getByText('Cancel', { selector: 'button' }));
 		expect(agentApi.retire).not.toHaveBeenCalled();
@@ -407,9 +410,10 @@ describe('SessionTitleMenu', () => {
 			const opened = await openSheet();
 			expect(opened.textContent).toContain('AI Shuffle');
 			expect(opened.textContent).toContain(longTitle);
-			for (const name of ['Rename chat', 'Fork chat', 'Delete']) {
-				expect(screen.getByRole('button', { name }).querySelector('svg')).toBeTruthy();
-			}
+			// One thing large, at most three more, and the rest behind More.
+			expect([...opened.querySelectorAll('.phone-menu button')].map((el) => el.textContent?.trim())).toEqual(['Rename', 'Fork', 'More']);
+			await fireEvent.click(screen.getByRole('button', { name: 'More' }));
+			expect(screen.getByRole('button', { name: 'Delete' })).toBeTruthy();
 			// Not in the reader's list (yet): nothing to settle or snooze.
 			expect(screen.queryByRole('button', { name: 'Settle chat' })).toBeNull();
 			expect(titleButton().getAttribute('aria-expanded')).toBe('true');
@@ -440,6 +444,7 @@ describe('SessionTitleMenu', () => {
 			expect(mocks.forkSession).toHaveBeenCalledWith('session-a');
 			await waitFor(() => expect(sheet()).toBeNull());
 			await openSheet();
+			await fireEvent.click(screen.getByRole('button', { name: 'More' }));
 			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 			expect(await screen.findByRole('heading', { name: 'Delete chat' })).toBeTruthy();
 			await waitFor(() => expect(screen.getAllByRole('button', { name: 'Delete' })).toHaveLength(1));
@@ -447,22 +452,22 @@ describe('SessionTitleMenu', () => {
 			expect(mocks.deleteSession).toHaveBeenCalledWith('session-a');
 		});
 
-		it('keeps the chat ID and the exports on a page of their own', async () => {
+		it('keeps the chat ID and the exports behind More', async () => {
 			const writeText = vi.fn().mockResolvedValue(undefined);
 			Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
 			mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review', messages: [{ role: 'user', content: 'hi' }] });
 			renderMenu({ variant: 'sheet' });
 			await openSheet();
 			expect(screen.queryByRole('button', { name: 'Export for sharing (.md)' })).toBeNull();
-			await fireEvent.click(screen.getByRole('button', { name: 'Export and details' }));
-			expect(screen.getByRole('dialog', { name: 'Export and details' })).toBeTruthy();
+			await fireEvent.click(screen.getByRole('button', { name: 'More' }));
 			expect(screen.getByRole('button', { name: 'Export for sharing (.md)' })).toBeTruthy();
 			await fireEvent.click(screen.getByRole('button', { name: 'Copy chat ID' }));
 			expect(writeText).toHaveBeenCalledExactlyOnceWith('session-a');
 			await screen.findByRole('button', { name: 'Chat ID copied' });
-			// Escape goes back a page, to the row that opened it.
+			// Escape closes More first, and gives it the focus back.
 			await fireEvent.keyDown(window, { key: 'Escape' });
-			await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Export and details' })));
+			await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More' })));
+			expect(sheet()).toBeTruthy();
 			Reflect.deleteProperty(navigator, 'clipboard');
 		});
 

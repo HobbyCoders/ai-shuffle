@@ -397,106 +397,19 @@ html:root[data-platform='mobile'] .project-name {
 	max-width: 80px;
 }
 
-/* The Git sheet's contents: the shared PhoneSheet's grouped rows (phone-sheet.css)
-   drawn on the panel's own markup, so its locks stay in one place. */
+/* The Git sheet is a menu (GitHeaderActions' phoneOverview, ui/PhoneMenu.svelte);
+   these are the parts it shares with the web panel, at the sheet's sizes. */
 html:root[data-platform='mobile'] .git-sheet {
-	& :is(.gp-state, .gp-pipe, .gp-rows, .gp-unreadable, .file, .opt-radio-group > :is(legend, button), .opt-toggle, .git-progress) { box-sizing: border-box; }
-
-	& :is(.gp-state, .gp-pipe, .gp-rows, .gp-unreadable, .git-progress) {
-		margin: 0 0 12px;
-		border: 1px solid var(--border);
-		border-radius: calc(var(--radius) * 1.15);
-		background: var(--card);
-	}
-
-	/* Status: what the branch needs, in words */
-	& .gp-state { padding: 11px 14px; }
-	& .gp-state p { margin: 4px 0 0 17px; font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
-	& .gp-sum { font-size: 15px; line-height: 22px; color: var(--foreground); }
-	& .gp-sum-text { white-space: normal; }
-	& .pr-pill { position: relative; padding: 3px 10px; font-size: 12.5px; line-height: 18px; }
-	& .pr-pill::after { content: ''; position: absolute; inset: -10px 0; }
-
-	/* Ship It */
-	& .gp-pipe { gap: 12px; padding: 14px; }
-	& .gp-pipe > svg { width: 18px; height: 18px; }
-	& .steps { font-size: 13px; }
-	& .step::after { width: clamp(4px, 2.6vw, 14px); margin: 0 5px; }
-	& .ship-go { height: 48px; }
-	& .ship-go .split-main { font-size: 15px; }
-	& .ship-go .split-chevron { width: 48px; border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
-	& .ship-go .split-chevron svg { width: 16px; height: 16px; }
-	& .ship-off { padding: 0 0 0 30px; font-size: 13px; color: var(--muted-foreground); }
-
-	/* One row per step. A step that cannot run is quiet but keeps its reason readable. */
-	& .gp-rows { display: block; padding: 0; overflow: hidden; }
-	& .row-group + .row-group { border-top: 1px solid var(--border); }
-	& .row-group.off { opacity: 1; }
-	& .row { grid-template-columns: 18px minmax(0, 1fr) auto; gap: 14px; height: auto; min-height: 56px; padding: 8px 14px; border-radius: 0; }
-	& .row > svg { width: 18px; height: 18px; }
-	& .row > svg.row-trail { width: 16px; height: 16px; }
-	& .row:active:not(:disabled) { background: var(--muted); }
-	& .row:disabled :is(.row-title, .count) { color: var(--muted-foreground); }
-	& .row:disabled > svg { opacity: 0.6; }
-	& .row-text { display: block; font-size: 15px; line-height: 21px; }
-	& .row-title, & .row-sub { display: block; }
-	& .row-sub { font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
-	& .row-sub::first-letter { text-transform: uppercase; }
-	& .count { padding: 0; background: none; font-size: inherit; font-weight: 400; color: inherit; }
-	& .count.warn { color: var(--warning); }
-	& .row-opts { width: 52px; margin: 0; border-left: 1px solid var(--border); border-radius: 0; }
-	& .row-opts svg { width: 16px; height: 16px; }
-
-	/* Changed files */
-	& .gp-files { padding: 0; }
-	& .gp-files-head { min-height: 44px; padding: 0 8px; font-size: 13px; font-weight: 500; color: var(--muted-foreground); }
-	& .gp-files-head .gp-review { padding: 0 8px; margin-right: -8px; font-size: 14px; }
-	& .file { height: 48px; padding: 0 14px; border: 1px solid var(--border); border-bottom-width: 0; border-radius: 0; background: var(--card); font-size: 13px; color: var(--foreground); }
-	& .gp-files-head + .file { border-radius: calc(var(--radius) * 1.15) calc(var(--radius) * 1.15) 0 0; }
-	& .file:last-child { border-bottom-width: 1px; border-end-start-radius: calc(var(--radius) * 1.15); border-end-end-radius: calc(var(--radius) * 1.15); }
-	& .file-counts { font-size: 12.5px; }
-	& .gp-empty { padding: 0 8px; font-size: 14px; color: var(--muted-foreground); }
-	& .gp-unreadable { padding: 12px 6px 4px; }
-	& .gp-unreadable .gp-review { font-size: 15px; }
-
-	/* Progress and its follow-ups */
-	& .git-progress { padding: 14px; }
-	& .git-progress :is(.gp-title, .gp-step, .gp-error-msg) { font-size: 14px; line-height: 20px; }
-	& .git-progress :is(.gp-detail, .gp-step-error, .gp-files-label, .gp-path, .gp-note, .gp-why) { font-size: 13px; line-height: 18px; }
-	& .git-progress .gp-icon { height: 20px; }
-	& .git-progress :is(.gp-action, .gp-dismiss) { padding: 0 16px; font-size: 14px; }
-
-	/* An action's settings */
-	& .options-dropdown { padding: 0; }
-	& .opt-heading { margin: 0 8px 16px; }
-	& .opt-heading p { font-size: 13px; line-height: 18px; }
-	& :is(.opt-blocked, .opt-warning, .opt-readonly) { font-size: 14px; line-height: 20px; }
-	& .opt-label { padding: 0 8px 3px; font-size: 13px; line-height: 18px; }
-	& :is(.opt-input, .opt-textarea, .opt-select) { min-height: 44px; border-radius: var(--radius); background-color: var(--card); }
-	& .opt-textarea { min-height: 88px; }
-	& .opt-radio-group { gap: 0; }
-	& :is(.opt-radio, .opt-toggle) { gap: 12px; min-height: 48px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 0; background: var(--card); font-size: 15px; line-height: 21px; }
-	& .opt-radio + .opt-radio { border-top: 0; }
-	& :is(legend, .opt-steps) + .opt-radio { border-radius: calc(var(--radius) * 1.15) calc(var(--radius) * 1.15) 0 0; }
-	& .opt-radio:last-child { border-end-start-radius: calc(var(--radius) * 1.15); border-end-end-radius: calc(var(--radius) * 1.15); }
-	& .opt-toggle { border-radius: calc(var(--radius) * 1.15); }
-	& .opt-toggle-label { font-size: 15px; line-height: 21px; }
-	& .opt-hint { font-size: 13px; line-height: 18px; }
-	& .opt-radio-dot { width: 16px; height: 16px; }
-	& .opt-radio.selected .opt-radio-dot { box-shadow: inset 0 0 0 4px var(--primary); }
-	& .opt-step { font-size: 14px; line-height: 22px; }
-	& .opt-step::before { width: 20px; height: 20px; font-size: 11px; }
-	& .opt-submit { border-color: var(--action); background: var(--action); color: var(--action-foreground); min-height: 48px; border-radius: var(--radius); font-size: 15px; }
+	& .git-progress { box-sizing: border-box; margin: 0 0 8px; padding: 0; border: 0; background: none; }
+	& .git-progress :is(.gp-title, .gp-step, .gp-error-msg) { font-size: 17px; line-height: 24px; }
+	& .git-progress :is(.gp-detail, .gp-step-error, .gp-files-label, .gp-path, .gp-note, .gp-why) { font-size: 15px; line-height: 21px; }
+	& .git-progress .gp-icon { height: 24px; }
+	& .git-progress :is(.gp-action, .gp-dismiss) { padding: 0 16px; font-size: 15px; }
+	& .gp-unreadable { padding: 0 0 8px; font-size: 15px; line-height: 21px; }
+	& .gp-unreadable .gp-review { font-size: 17px; }
 	& .generation-model { margin-bottom: 0; }
-	& .generation-model button[aria-haspopup] { min-height: 44px; }
-	& .generation-model > span { padding: 0 8px; font-size: 13px; font-weight: 500; color: var(--muted-foreground); }
-	& .generation-model > small { padding: 0 8px; font-size: 13px; line-height: 18px; }
-}
-/* The four steps fit without the rocket on the narrowest phones. */
-@media (max-width: 359px) {
-	html:root[data-platform='mobile'] .git-sheet .gp-pipe > svg { display: none; }
-	html:root[data-platform='mobile'] .git-sheet .step::after { width: 4px; margin: 0 3px; }
-	html:root[data-platform='mobile'] .git-sheet .ship-off { padding-left: 0; }
+	& .generation-model button[aria-haspopup] { min-height: 52px; padding-inline: 16px; border: 0; border-radius: 16px; background: var(--field-bg); box-shadow: inset 0 0 0 1px var(--field-border); font-size: 17px; }
+	& .generation-model > :is(span, small) { font-size: 15px; font-weight: 400; line-height: 21px; color: var(--muted-foreground); }
 }
 
 /* Reviewing changes: the same tools at 44px, on one line down to 320px. */
@@ -874,19 +787,22 @@ html:root[data-platform='mobile'] .search-note { margin: 0; padding: 0 8px; font
    it down (or flicking it) dismisses the sheet. */
 html:root[data-platform='mobile'] .attach-layer { place-items: end stretch; padding: 0; }
 html:root[data-platform='mobile'] .attach-sheet {
-	width: 100%;
+	width: calc(100% - 16px);
+	max-width: 560px;
 	max-height: 86dvh;
-	border-radius: 20px 20px 0 0;
-	border-bottom: none;
-	padding: 8px 14px calc(14px + env(safe-area-inset-bottom));
-	animation-name: attach-sheet-up;
+	margin: 0 auto calc(8px + env(safe-area-inset-bottom));
+	border: 0;
+	border-radius: 28px;
+	padding: 8px 24px 20px;
+	box-shadow: 0 0 0 1px var(--border), var(--shadow-l);
+	animation: attach-sheet-up var(--dur-move) var(--spring-move);
 }
 html:root[data-platform='mobile'] .attach-sheet .grab {
 	display: block;
-	width: 38px;
-	height: 5px;
-	margin: 4px auto 12px;
-	border-radius: 3px;
+	width: 32px;
+	height: 4px;
+	margin: 0 auto 16px;
+	border-radius: 2px;
 	background: var(--border-strong);
 	cursor: grab;
 }
@@ -895,15 +811,13 @@ html:root[data-platform='mobile'] .attach-sheet .grab {
    out, on this transition. */
 html:root[data-platform='mobile'] .attach-sheet {
 	translate: 0 var(--sheet-drag, 0px);
-	transition: translate 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+	transition: translate var(--dur-move) var(--spring-move);
 }
 html:root[data-platform='mobile'] .attach-sheet.dragging { transition: none; user-select: none; }
 html:root[data-platform='mobile'] .attach-sheet.leaving { transition-duration: 0.22s; transition-timing-function: cubic-bezier(0.4, 0, 1, 1); }
 html:root[data-platform='mobile'] .attach-scrim { transition: opacity 0.2s ease; }
-html:root[data-platform='mobile'] .attach-sheet .proj-row { min-height: 48px; font-size: 15px; }
 html:root[data-platform='mobile'] .attach-sheet .icon-btn { width: 44px; height: 44px; }
-html:root[data-platform='mobile'] .attach-sheet .btn { height: 44px; flex: 1; justify-content: center; }
-@keyframes attach-sheet-up { from { transform: translateY(100%); } }
+@keyframes attach-sheet-up { from { transform: translateY(calc(100% + 40px)); } }
 @media (prefers-reduced-motion: reduce) {
 	html:root[data-platform='mobile'] .attach-sheet { animation: none; transition: none; }
 	html:root[data-platform='mobile'] .attach-scrim { transition: none; }

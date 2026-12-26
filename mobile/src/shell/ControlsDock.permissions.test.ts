@@ -40,12 +40,12 @@ afterEach(() => {
 afterAll(() => vi.unstubAllGlobals());
 
 type Dock = { setMobileSheetOpen(open: boolean, row?: null, kind?: 'permissions' | null): void };
-/** The Permissions sheet's Tool access radios. */
-const sheetAccess = () => within(document.querySelector<HTMLElement>('.mcp [role="radiogroup"][aria-label="Tool access"]')!);
+/** Setup's permission choices. */
+const sheetAccess = () => within(document.querySelector<HTMLElement>('.mcp [role="radiogroup"][aria-label="Permission"]')!);
 /** The quick bar's permission chip: it shows the choice once the sheet has closed. */
 const chip = () => document.querySelector<HTMLElement>('.qbar [data-cell="access"]')!;
 const sheetOpen = () => document.querySelector('.mcp')?.getAttribute('aria-hidden') === 'false';
-/** Open Permissions the way the chip does (a pick closes it, so each look reopens it). */
+/** Open Permissions the way the chip does (a pick leaves it open). */
 async function openPermissions(dock: Dock) {
 	dock.setMobileSheetOpen(true, null, 'permissions');
 	await tick();
@@ -61,9 +61,14 @@ describe('mobile tool-access persistence', () => {
 	it.each([['Ask first', 'default'], ['Accept edits', 'acceptEdits'], ['Bypass', 'bypassPermissions']])('carries the explicit %s choice across sheet reopen and a new compose screen', async (label, mode) => {
 		const { component, access } = await openControls();
 		await fireEvent.click(access.getByRole('radio', { name: label }));
+		if (mode === 'bypassPermissions') {
+			// Bypass asks once more before it runs everything unasked.
+			expect(activeSession.current.permissionModeOverride).toBe('default');
+			await fireEvent.click(screen.getByRole('button', { name: 'Turn on Bypass' }));
+		}
 		await waitFor(() => expect(activeSession.current.permissionModeOverride).toBe(mode));
-		// A pick closes the sheet.
-		expect(sheetOpen()).toBe(false);
+		// The sheet stays: the choice shows on it.
+		expect(sheetOpen()).toBe(true);
 		newProjectCompose();
 		const again = await openPermissions(component);
 		expect(again.getByRole('radio', { name: label }).getAttribute('aria-checked')).toBe('true');
@@ -87,21 +92,20 @@ describe('mobile tool-access persistence', () => {
 		const { component, access } = await openControls();
 		await fireEvent.click(access.getByRole('radio', { name: 'Accept edits' }));
 		expect(put).toHaveBeenCalledWith('/sessions/mobile-permissions/permission-mode', { permission_mode: 'acceptEdits' });
-		// The sheet closed; the chip still names the saved mode, and says it is saving.
-		expect(sheetOpen()).toBe(false);
+		// The chip still names the saved mode, and says it is saving.
 		await waitFor(() => expect(chip().getAttribute('aria-label')).toBe('Permission mode: Ask first, saving'));
 		expect(chip().getAttribute('aria-busy')).toBe('true');
-		// Reopened mid-save: the saved mode is still the checked one and no tap is taken.
+		// Mid-save the saved mode is still the checked one and no tap is taken.
 		const saving = await openPermissions(component);
 		expect(saving.getByRole('radio', { name: 'Ask first' }).getAttribute('aria-checked')).toBe('true');
-		expect(document.querySelector('.mcp .access-help')?.textContent).toContain('Saving');
+		expect(document.querySelector('.mcp [role="radiogroup"]')?.getAttribute('aria-busy')).toBe('true');
 		for (const button of saving.getAllByRole('radio')) expect((button as HTMLButtonElement).disabled).toBe(true);
 		await fireEvent.click(saving.getByRole('radio', { name: 'Bypass' }));
 		expect(put).toHaveBeenCalledOnce();
 		acknowledge({ permission_mode: 'acceptEdits' });
 		await waitFor(() => expect(sheetAccess().getByRole('radio', { name: 'Accept edits' }).getAttribute('aria-checked')).toBe('true'));
 		for (const button of sheetAccess().getAllByRole('radio')) expect((button as HTMLButtonElement).disabled).toBe(false);
-		expect(document.querySelector('.mcp .access-help')).toBeNull();
+		expect(document.querySelector('.mcp [role="radiogroup"]')?.hasAttribute('aria-busy')).toBe(false);
 		expect(chip().getAttribute('aria-label')).toBe('Permission mode: Accept edits');
 		expect(chip().hasAttribute('aria-busy')).toBe(false);
 	});

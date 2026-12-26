@@ -52,7 +52,7 @@ async function expectProject(page, project, log) {
 				const state = sheet ? {
 					model: sheet.querySelector('button[aria-label^="Model: "]')?.getAttribute('aria-label'),
 					effort: sheet.querySelector('[data-row="effort"]')?.textContent,
-					groups: [...sheet.querySelectorAll('.mcp-group')].map(node => {
+					groups: [...sheet.querySelectorAll('.phone-menu > *')].map(node => {
 						const rect = node.getBoundingClientRect();
 						return { top: Math.round((rect.top - sheet.getBoundingClientRect().top) * 10) / 10, height: Math.round(rect.height * 10) / 10 };
 					})

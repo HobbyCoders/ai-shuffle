@@ -42,6 +42,7 @@ it('dismisses one and clears the rest', async () => {
 	await open();
 	await fireEvent.click(within(sheet()!).getAllByRole('button', { name: 'Dismiss notification' })[0]);
 	await vi.waitFor(() => expect(within(sheet()!).getAllByRole('button', { name: 'Dismiss notification' })).toHaveLength(1));
-	await fireEvent.click(within(sheet()!).getByRole('button', { name: 'Clear' }));
-	expect(within(sheet()!).getByText('No notifications')).toBeTruthy();
+	await fireEvent.click(within(sheet()!).getByRole('button', { name: 'More' }));
+	await fireEvent.click(within(sheet()!).getByRole('button', { name: 'Clear all' }));
+	expect(within(sheet()!).getByText('All caught up')).toBeTruthy();
 });
