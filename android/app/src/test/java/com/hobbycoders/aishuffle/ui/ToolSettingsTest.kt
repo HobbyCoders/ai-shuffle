@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import com.hobbycoders.aishuffle.BuildConfig
 import com.hobbycoders.aishuffle.R
 import com.hobbycoders.aishuffle.data.ServerStore
 import com.hobbycoders.aishuffle.model.Server
@@ -22,7 +23,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
 
-/** Each control is one short line; what consent depends on must still be read before the button that grants it. */
+/**
+ * Each control is one short line; what consent depends on must still be read before the button that grants it.
+ * The release builds and tests the Google Play version, which has no app control, so both versions must pass.
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class ToolSettingsTest {
@@ -73,12 +77,23 @@ class ToolSettingsTest {
     }
 
     @Test fun accessibilitySettingsSayWhatTheServiceMayDoFirst() = open { root ->
+        if (!BuildConfig.APP_CONTROL) {
+            val shown = texts(root).map { it.text.toString() }
+            assertFalse("Open Android Accessibility settings" in shown)
+            assertTrue("App control isn't part of the Google Play version. The APK from hobbycoders.com includes it." in shown)
+            return@open
+        }
         tap(root, "Open Android Accessibility settings")
         assertAsks(listOf(ToolSettingsActivity.ACCESSIBILITY, ToolSettingsActivity.APP_CONTROL, ToolSettingsActivity.BLOCKED), "Open settings")
     }
 
     @Test fun everyFactCanBeReadAgainAtAnyTime() = open { root ->
         tap(root, "What tools can do")
-        assertAsks(ToolSettingsActivity.STANDARD_FACTS + ToolSettingsActivity.APP_FACTS, "Done")
+        assertAsks(ToolSettingsActivity.STANDARD_FACTS, "Done")
+        if (BuildConfig.APP_CONTROL) assertAsks(ToolSettingsActivity.APP_FACTS, "Done")
+        else {
+            val shown = texts(ShadowDialog.getLatestDialog().window!!.decorView).map { it.text.toString() }
+            assertTrue("The Play version names app control: $shown", ToolSettingsActivity.APP_FACTS.none { it in shown })
+        }
     }
 }
