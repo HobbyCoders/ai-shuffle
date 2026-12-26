@@ -331,10 +331,10 @@ async def test_first_safe_contact_transfers_only_the_offline_delta_in_one_exchan
     assert result["received" if direction == "inbound" else "sent"] == 401
     transfers = [request for request in served.requests if request[1].endswith(("/peer/exchange", "/peer/ops"))]
     assert len(transfers) == (1 if direction == "inbound" else 2)
-    assert bulk == [64] * 6 + [16]  # session row is outside transcript bulk chunks
+    assert bulk == [engine.EVENT_APPLY_CHUNK, 400 - engine.EVENT_APPLY_CHUNK]  # session row is outside transcript bulk chunks
     assert all(status["state"] == "syncing" for status in freshness)
     if direction == "inbound":
-        assert [status["pending_updates"] for status in freshness] == list(range(400, 0, -64))
+        assert [status["pending_updates"] for status in freshness] == list(range(400, 0, -engine.EVENT_APPLY_CHUNK))
     else:
         # The first request advertised the held journal backlog, not its newly
         # allocated op frontier. A fresh comparison confirms it has drained.

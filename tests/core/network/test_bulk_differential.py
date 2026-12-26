@@ -5,6 +5,7 @@ import pytest
 
 from app.db import database, network as store, session_events
 from app.network import catalog, engine
+from app.network.envelope import Envelope
 from tests.core.network.harness import converge, join
 from tests.core.network.test_pending_apply_budget import pg_workers, private_cluster  # noqa: F401
 
@@ -125,3 +126,86 @@ def test_bulk_matches_per_op(request, monkeypatch, scenario, use_postgres):
     for w in (bulk, perop):
         with w.active():
             assert engine.apply_batch(ops).duplicate == len(ops)
+
+def _wire(ops, scenario, a):
+    """The delivered batch: in order, or with one envelope or stretch spoiled."""
+    wire = list(ops)
+    middle = len(wire) // 2
+    if scenario == "forged":
+        wire[middle] = {**wire[middle], "signature": "bad"}
+    elif scenario == "unknown_key":
+        env = Envelope.from_dict(wire[middle])
+        env.key_version += 100
+        wire[middle] = env.sign(a.identity.signing_private).to_dict()
+    elif scenario == "hole":
+        del wire[middle]
+    elif scenario == "replayed":
+        wire = wire[:middle] + wire
+    elif scenario == "unordered":
+        wire[middle], wire[middle + 1] = wire[middle + 1], wire[middle]
+    return wire
+
+
+@pytest.mark.parametrize("scenario", ["clean", "forged", "unknown_key", "hole", "replayed", "unordered"])
+@pytest.mark.parametrize("shape", ["pure", "mixed", "compact"])
+@pytest.mark.parametrize("use_postgres", [False, True], ids=["shim", "pg"])
+def test_wire_batches_match_one_transaction_per_op(request, monkeypatch, shape, scenario, use_postgres):
+    """Larger event chunks, prepared before the lock, change nothing but the speed."""
+    factory = request.getfixturevalue("pg_workers" if use_postgres else "workers")
+    a, bulk, perop = factory("publisher"), factory("bulk"), factory("perop")
+    with a.active():
+        engine.create_network("Diff")
+    join(a, bulk)
+    join(a, perop)
+    produce(a)
+    converge([a, bulk, perop])
+    with bulk.active():
+        marks = store.local_watermarks()
+    if shape == "pure":  # more events than one bulk transaction takes
+        with a.active():
+            session_events.append_events("chat", [
+                {"type": "message.user", "payload": {"content": f"m{i}"}}
+                for i in range(engine.EVENT_APPLY_CHUNK + 40)])
+            catalog.hydrate("chat")
+    else:
+        grow(a, shape, rounds=4, events_per_round=12)
+    with a.active():
+        ops = store.ops_since(marks, limit=100000, exclude_origin=bulk.device_id)
+    wire = _wire(ops, scenario, a)
+    commits, refused, per_op, results = [], [], [], {}
+    chunked, reserve = engine._apply_chunk, engine._lock_deleted_connectors
+
+    def counted(chunk, *args, **kwargs):
+        done = chunked(chunk, *args, **kwargs)
+        (commits if done else refused).append(len(chunk))
+        return done
+
+    def reserved(cursor, chunk):  # only the per-op path of a chunk takes these locks
+        per_op.append(len(chunk))
+        return reserve(cursor, chunk)
+
+    for w, single in ((bulk, False), (perop, True)):
+        with w.active(), monkeypatch.context() as patch:
+            patch.setattr(engine, "_apply_chunk", (lambda *a_, **k_: False) if single else counted)
+            if not single:
+                patch.setattr(engine, "_lock_deleted_connectors", reserved)
+            result = engine.apply_batch(wire)
+            while result._pending_more:
+                part = engine.resume_pending()
+                result._pending_more = part._pending_more
+                engine._merge_result(result, part)
+            results[w.name] = dict(applied=result.applied, lost=result.lost, rejected=result.rejected,
+                                   duplicate=result.duplicate, retry=result.retry, pending=result.pending,
+                                   touched=sorted(map(list, result.touched)))
+    assert results["bulk"] == results["perop"]
+    base = min(int(op["origin_seq"]) for op in ops) - 1
+    left, right = state(bulk, a.device_id, base), state(perop, a.device_id, base)
+    for key in left:
+        assert left[key] == right[key], key
+    if scenario == "clean":
+        assert results["bulk"]["applied"] + results["bulk"]["lost"] == len(ops)
+        if shape == "pure" and use_postgres:
+            assert max(commits) >= engine.EVENT_APPLY_CHUNK, commits
+    if scenario == "unordered" and shape == "pure":
+        # Never that many through the slower per-op path in one transaction.
+        assert set(refused) <= {engine.EVENT_APPLY_CHUNK} and max(per_op, default=0) <= engine.APPLY_CHUNK

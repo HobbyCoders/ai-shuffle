@@ -71,6 +71,15 @@ def canonical_json(value: Any) -> bytes:
 
 
 def _check_canonical(value: Any) -> None:
+    # Two checks run per received envelope, nearly all of it plain strings in
+    # one plain dict: skip the call for a string and the abstract Mapping test.
+    if type(value) is dict:
+        for key, item in value.items():
+            if not isinstance(key, str) or not key.isascii():
+                raise CryptoError("Signed structures need ASCII keys")
+            if type(item) is not str:
+                _check_canonical(item)
+        return
     if isinstance(value, bool) or value is None or isinstance(value, str):
         return
     if isinstance(value, int):
