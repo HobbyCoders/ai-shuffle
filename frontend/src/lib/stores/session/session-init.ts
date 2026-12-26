@@ -12,7 +12,7 @@ import type { ActiveSessionState, PersistedSession } from '../active-session';
 import type { InternalMutableState } from './ws-message-handlers';
 // V2 Phase 1: the SSE-fed reducer owns the transcript; destroy() tears its feed down.
 import { feedController } from './v2/feed-controller';
-import { INIT_GEN_KEY, TAB_ACTIVE_SESSION_KEY } from '../device-id';
+import { TAB_ACTIVE_SESSION_KEY } from '../device-id';
 import { resolvePersistedProject } from './session-project';
 import { normalizeSessionMode } from '../sessionMode.svelte';
 import { DEFAULT_CONTEXT_WINDOW_CHOICE } from '$lib/constants/model-context';
@@ -66,6 +66,7 @@ export interface SessionInitDeps {
 // destroy/init cycles within the same browser tab.
 
 const SKIP_RESTORE_KEY = '__aihub_skipSessionRestore';
+const INIT_GEN_KEY = '__aihub_initGeneration';
 
 function getSkipRestore(): boolean {
 	if (typeof window === 'undefined') return false;

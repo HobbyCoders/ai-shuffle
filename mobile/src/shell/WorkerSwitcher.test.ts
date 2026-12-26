@@ -10,7 +10,7 @@ vi.mock('$lib/stores/app-data.svelte', async () => {
 });
 vi.mock('$lib/stores/active-session', async () => {
 	const { writable } = await import('svelte/store');
-	return { streamingSessions: writable(new Map()) };
+	return { streamingSessions: writable(new Map()), activeSession: writable({ sessionId: null, project: 'garden', projectV2Id: null }) };
 });
 const call = vi.hoisted(() => ({ active: false }));
 vi.mock('$lib/services/voiceCall', async () => {
@@ -21,7 +21,6 @@ vi.mock('$lib/services/voiceCall', async () => {
 import { get } from 'svelte/store';
 import { listInstalls } from '$lib/api/installs';
 import { refreshWorkerPresence, resetWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
-import { bindParkedDrafts } from '$lib/stores/session/parked-drafts';
 import WorkerSwitcher from './WorkerSwitcher.svelte';
 
 type TestWindow = Window & { shuffleShell?: unknown };
@@ -225,15 +224,65 @@ describe('switching in the app', () => {
 		expect(screen.getByRole('alert').textContent).toBe('about w3');
 	});
 
-	it('keeps what is typed for the way back', async () => {
-		inApp(['worker-list']);
-		bindParkedDrafts('admin:sam');
-		sessionStorage.setItem('__aihub_draft_new', 'half a thought');
-		const { said } = show(true);
-		await connected(said);
-		await appList();
-		await fireEvent.click(row('ServerWorker'));
-		expect(Object.entries({ ...localStorage }).find(([key]) => key.startsWith('ai-shuffle:parked-drafts:'))?.[1]).toContain('half a thought');
+	describe('the unsent drafts', () => {
+		const handed = () => localStorage.getItem('ai-shuffle:parked-drafts');
+		const hide = async (state: 'hidden' | 'visible') => {
+			vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state);
+			document.dispatchEvent(new Event('visibilitychange'));
+			await tick();
+		};
+		async function ready(capabilities = ['worker-list']) {
+			inApp(capabilities);
+			sessionStorage.setItem('ai-shuffle-session-owner', '"admin:sam"');
+			sessionStorage.setItem('__aihub_draft_new', 'half a thought');
+			const { said } = show(true);
+			await connected(said);
+			if (capabilities.includes('worker-list')) await appList();
+			vi.useFakeTimers();
+		}
+
+		it.each([['worker-list'], ['worker-switch']])('are left for the way back by a switch with %s, until it fails', async (capability) => {
+			await ready([capability]);
+			await hide('hidden');
+			expect(handed()).toBeNull();
+			await hide('visible');
+			await fireEvent.click(row('ServerWorker'));
+			expect(JSON.parse(handed()!).newChat).toMatchObject({ draft: 'half a thought', project: 'garden' });
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(handed()).toBeNull();
+		});
+
+		it('are taken back on a refusal and when the page is shown again', async () => {
+			await ready();
+			await fireEvent.click(row('ServerWorker'));
+			await tell('shuffleconnect', { worker: 'w2', state: 'refused' });
+			expect(handed()).toBeNull();
+			await fireEvent.click(row('ServerWorker'));
+			expect(handed()).not.toBeNull();
+			await hide('visible');
+			expect(handed()).toBeNull();
+		});
+
+		it('are those still unsent when the page goes', async () => {
+			await ready();
+			await fireEvent.click(row('ServerWorker'));
+			await tell('shuffleconnect', { worker: 'w2', state: 'connecting' });
+			sessionStorage.removeItem('__aihub_draft_new');
+			sessionStorage.setItem('__aihub_draft_s1', 'typed meanwhile');
+			await hide('hidden');
+			expect(JSON.parse(handed()!)).toMatchObject({ newChat: null, chats: { __aihub_draft_s1: 'typed meanwhile' } });
+		});
+
+		it('stay with the page a voice call keeps', async () => {
+			await ready();
+			vi.spyOn(window, 'confirm').mockReturnValue(true);
+			call.active = true; // and the hangup does not end it
+			await fireEvent.click(row('ServerWorker'));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(posted().at(-1)).toEqual({ type: 'connect', worker: 'w2' });
+			await hide('hidden');
+			expect(handed()).toBeNull();
+		});
 	});
 
 	it('asks before a switch ends a voice call', async () => {

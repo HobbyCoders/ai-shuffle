@@ -16,7 +16,6 @@ import { layout, viewOwnsPanel } from '$lib/stores/layout.svelte';
 import { registerComposerShell } from '$lib/components/chat/composer-shell';
 import MobileComposerControlsSheet from '$lib/components/chat/phone/MobileComposerControlsSheet.svelte';
 import MobilePromptDock from './MobilePromptDock.svelte';
-import { keepDraftsAcrossPages } from '$lib/stores/session/parked-drafts';
 import { reconcileMobileComposerExpanded } from './mobile-composer-collapse';
 
 let installed = false;
@@ -25,7 +24,6 @@ export function installMobileShell(): void {
 	if (installed) return;
 	installed = true;
 	setPlatformForMobileApp();
-	keepDraftsAcrossPages();
 	// A page left open by the last visit is not what home covers: a chat is.
 	if (openOnHome() && viewOwnsPanel(layout.current.activeView?.type)) layout.openChat(null);
 	registerComposerShell({

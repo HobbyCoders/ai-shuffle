@@ -240,3 +240,16 @@ it('keeps the shared id of a typed compose\'s project this worker has no local c
 		mocks.catalog.clusterProjects.length = 0;
 	}
 });
+
+it('opens a new chat handed over by the last page in its project, with the account\'s worktree choice', () => {
+	gitRepo('a'); active.setProject('a'); active.setWorktreeIntent('worktree');
+	active.switchSession('other-chat', null, null, 'Other chat', null);
+	ephemeral.remove('__new_chat__');
+	active.keepNewChat({ draft: typed, project: 'a', projectV2Id: null, workspaceProjectIds: ['b'] });
+	expect(active.current.sessionId).toBe('other-chat');
+	active.newChat();
+	expect(active.current).toMatchObject({
+		sessionId: null, title: 'New Chat', mode: 'code', project: 'a', workspaceProjectIds: ['b'], draft: typed,
+		worktreeIntent: 'worktree', worktreeId: null, worktreeBranch: '',
+	});
+});

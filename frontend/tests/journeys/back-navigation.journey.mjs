@@ -285,6 +285,7 @@ const phoneCases = !mobileShell ? [] : [{
 		await page.waitForTimeout(600); // home is in view until the chat has slid in
 		const answer = (await editor().innerText()).trim();
 		expect(answer === 'an answer', `the chat has its own draft and no other (got "${answer}")`);
+		await mark('and the new one its project');
 		await startPhoneChat(page);
 		await page.getByText('plan the garden beds').filter({ visible: true }).first().waitFor({ timeout: 10_000 })
 			.catch(() => { throw new Error('the draft did not come back after the switch'); });

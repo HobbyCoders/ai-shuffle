@@ -55,6 +55,3 @@ export function getOrCreateDeviceId(): string {
 
 /** sessionStorage key holding THIS tab's serialized active session (JSON). */
 export const TAB_ACTIVE_SESSION_KEY = 'ai-shuffle-active-session';
-
-/** sessionStorage key counting this tab's chat navigations (session-init.ts). */
-export const INIT_GEN_KEY = '__aihub_initGeneration';
