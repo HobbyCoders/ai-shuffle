@@ -13,6 +13,7 @@
  */
 import { joinDrafts, restoreMessageDocument } from '$lib/components/chat/tiptap/serialization';
 import { hasComposerDraft } from './composer-suggestion';
+import { draftsChanged } from './draft-persistence';
 
 const PREFIX = '__aihub_draft_pending-send:';
 const THIS_PAGE = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -34,6 +35,7 @@ export function notePendingSend(chat: string | null, doc: string, uploadPaths: s
 	try {
 		const note: PendingSendNote = { doc, uploadPaths, page: THIS_PAGE, at: Date.now() * 1000 + count };
 		sessionStorage.setItem(key, JSON.stringify(note));
+		draftsChanged();
 		return key;
 	} catch {
 		return null; // Storage is a safety net: the send itself still runs.
@@ -44,6 +46,7 @@ export function notePendingSend(chat: string | null, doc: string, uploadPaths: s
 export function dropPendingSend(key: string | null): void {
 	if (!key) return;
 	try { sessionStorage.removeItem(key); } catch { /* See notePendingSend. */ }
+	draftsChanged();
 }
 
 /**

@@ -5,8 +5,8 @@
  * swipe home never starts on the button (`data-no-drawer-swipe`). The sheet
  * opens under the finger; what can be let go on carries `data-slide-to`, and
  * `data-under` marks the one the finger is on. Letting go there is a tap on it.
- * Anywhere else closes the menu, unless it was a flick, and so does Android
- * taking the touch for a gesture of its own.
+ * Anywhere else closes the menu, unless it was a flick. A second finger, or
+ * Android taking the touch for a gesture of its own, closes it too.
  */
 import { AXIS_SLOP } from './home-swipe';
 
@@ -38,9 +38,12 @@ export function slideToPlace(node: HTMLElement, options: MenuSlide) {
 		under = el;
 		under?.setAttribute('data-under', '');
 	}
+	const placeAt = (touch: Touch) =>
+		document.elementFromPoint(touch.clientX, touch.clientY)?.closest<HTMLElement>('[data-slide-to]') ?? null;
 	function end(): boolean {
 		const sliding = openedAt !== null;
 		from = null;
+		window.removeEventListener('touchstart', another, true);
 		openedAt = null;
 		return sliding;
 	}
@@ -53,6 +56,11 @@ export function slideToPlace(node: HTMLElement, options: MenuSlide) {
 		if (event.touches.length !== 1) return cancel();
 		const touch = event.touches[0];
 		from = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+		window.addEventListener('touchstart', another, { capture: true, passive: true });
+	}
+	/** A second finger lands wherever it likes, the sheet included. */
+	function another(event: TouchEvent) {
+		if (event.touches.length !== 1) cancel();
 	}
 	function move(event: TouchEvent) {
 		const touch = from && Array.from(event.touches).find((t) => t.identifier === from!.id);
@@ -62,23 +70,27 @@ export function slideToPlace(node: HTMLElement, options: MenuSlide) {
 			const dx = touch.clientX - from.x;
 			const dy = touch.clientY - from.y;
 			if (Math.max(Math.abs(dx), Math.abs(dy)) <= AXIS_SLOP) return;
-			if (-dy < Math.abs(dx) * MIN_SLOPE || !event.cancelable) { from = null; return; }
+			if (-dy < Math.abs(dx) * MIN_SLOPE || !event.cancelable) { end(); return; }
 			openedAt = event.timeStamp;
 			quietFocus();
 			options.open();
 		}
 		event.preventDefault();
-		point(document.elementFromPoint(touch.clientX, touch.clientY)?.closest<HTMLElement>('[data-slide-to]') ?? null);
+		point(placeAt(touch));
 	}
 	function release(event: TouchEvent) {
+		const touch = from && Array.from(event.changedTouches).find((t) => t.identifier === from!.id);
+		if (!touch) return;
 		const opened = openedAt;
 		if (!end() || opened === null) return;
 		// The slide is not also a click on the button.
 		if (event.cancelable) event.preventDefault();
-		const target = under;
 		point(null);
+		if (event.touches.length) return options.close();
 		if (event.timeStamp - opened < FLICK_MS) return;
-		if (target?.isConnected) target.click();
+		// The sheet may have come up under a finger that has not moved since.
+		const target = placeAt(touch);
+		if (target) target.click();
 		else options.close();
 	}
 
@@ -90,6 +102,7 @@ export function slideToPlace(node: HTMLElement, options: MenuSlide) {
 		update(next: MenuSlide) { options = next; },
 		destroy() {
 			point(null);
+			end();
 			node.removeEventListener('touchstart', start);
 			node.removeEventListener('touchmove', move);
 			node.removeEventListener('touchend', release);

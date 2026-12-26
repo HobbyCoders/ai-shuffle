@@ -16,7 +16,7 @@ import { layout, viewOwnsPanel } from '$lib/stores/layout.svelte';
 import { registerComposerShell } from '$lib/components/chat/composer-shell';
 import MobileComposerControlsSheet from '$lib/components/chat/phone/MobileComposerControlsSheet.svelte';
 import MobilePromptDock from './MobilePromptDock.svelte';
-import { keepDraftsAcrossPages } from '$lib/stores/session/draft-persistence';
+import { keepDraftsAcrossPages } from '$lib/stores/session/parked-drafts';
 import { reconcileMobileComposerExpanded } from './mobile-composer-collapse';
 
 let installed = false;

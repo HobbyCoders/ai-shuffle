@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 
-const api = vi.hoisted(() => ({ automations: vi.fn(), watches: {} as Record<string, unknown>, capability: null as unknown }));
+const api = vi.hoisted(() => ({ automations: vi.fn(), watches: vi.fn(), capability: null as unknown }));
 vi.mock('$lib/api/automations', () => ({ getAutomations: api.automations }));
-vi.mock('$lib/stores/pr-watches.svelte', () => ({ prWatches: { load: vi.fn(async () => {}), get byKey() { return api.watches; } } }));
+vi.mock('$lib/api/pr-watches', () => ({ listPrWatches: api.watches }));
 vi.mock('$lib/stores/terminals.svelte', () => ({ terminals: { ensureCapability: vi.fn(), capability: null } }));
 vi.mock('$lib/terminal/gating', () => ({ terminalAccess: () => ({ kind: api.capability ? 'ready' : 'hidden' }) }));
 vi.mock('$lib/components/deck/lazy/panels', () => ({ preloadPanelForView: vi.fn() }));
@@ -21,7 +22,7 @@ const places = () => within(screen.getByRole('navigation', { name: 'Places' })).
 
 beforeEach(() => {
 	api.automations.mockReset().mockResolvedValue([]);
-	api.watches = {};
+	api.watches.mockReset().mockResolvedValue({ watches: [] });
 	api.capability = null;
 });
 afterEach(() => {
@@ -45,6 +46,7 @@ describe('the menu', () => {
 		show({ isAdmin: false });
 		expect(places()).toEqual(['Projects', 'Agents', 'Files', 'Notes', 'Pull requests', 'Stats', 'Docs']);
 		expect(api.automations).not.toHaveBeenCalled();
+		expect(api.watches).not.toHaveBeenCalled();
 		cleanup();
 		const postMessage = vi.fn();
 		window.__SHUFFLE_MOBILE__ = { apiOrigin: 'https://pc.test', token: 'shc_test', native: { platform: 'android', bridge: 1, capabilities: ['worker-list'] } };
@@ -58,7 +60,7 @@ describe('the menu', () => {
 		const { worker, onClose } = show();
 		expect(screen.getByRole('dialog', { name: 'Places' })).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Connected to Desk. Switch worker' }));
-		expect(worker.onOpen).toHaveBeenCalledOnce();
+		await waitFor(() => expect(worker.onOpen).toHaveBeenCalledOnce());
 		expect(onClose).toHaveBeenCalledOnce();
 		cleanup();
 		show({ worker: { name: null, trouble: null, label: '', onOpen: vi.fn() } });
@@ -66,19 +68,38 @@ describe('the menu', () => {
 		expect(screen.queryByRole('button', { name: /Switch worker/ })).toBeNull();
 	});
 
-	it('says a fact only when there is one, and never waits for it', async () => {
-		show();
-		expect(screen.getByRole('button', { name: 'Automations' })).toBeTruthy();
-		cleanup();
-		// Asked again only once the last answer is a minute old.
-		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
-		let answer!: (all: unknown[]) => void;
-		api.automations.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
-		api.watches = { a: { status: 'active', needs_owner: true }, b: { status: 'ended', needs_owner: true }, c: { status: 'active', needs_owner: false } };
+	it('gives up its Back step before the switcher takes one', async () => {
+		const order: string[] = [];
+		const { rerender } = render(PlacesSheet, { props: { open: true, isAdmin: true, onOpen: vi.fn(),
+			onClose: () => { order.push('close'); void rerender({ open: false }); void tick().then(() => order.push('closed')); },
+			worker: { ...worker(), onOpen: () => order.push('workers') } } as never });
+		await fireEvent.click(screen.getByRole('button', { name: 'Connected to Desk. Switch worker' }));
+		await waitFor(() => expect(order).toHaveLength(3));
+		expect(order).toEqual(['close', 'closed', 'workers']);
+	});
+
+	it('says a fact only when there is one, never waits for it, and asks again each time it opens', async () => {
+		const failed = { is_enabled: true, status: 'error' }, waiting = { status: 'active', needs_owner: true };
+		api.automations.mockResolvedValue([failed, { is_enabled: false, status: 'error' }, { is_enabled: true, status: 'idle' }]);
+		api.watches.mockResolvedValue({ watches: [waiting, { status: 'ended', needs_owner: true }, { status: 'active', needs_owner: false }] });
 		show();
 		expect(places()).toContain('Automations');
-		expect(screen.getByRole('button', { name: 'Pull requests 1 waiting' })).toBeTruthy();
-		answer([{ is_enabled: true, status: 'error' }, { is_enabled: false, status: 'error' }, { is_enabled: true, status: 'idle' }]);
 		await waitFor(() => expect(screen.getByRole('button', { name: 'Automations 1 failed' })).toBeTruthy());
+		expect(screen.getByRole('button', { name: 'Pull requests 1 waiting' })).toBeTruthy();
+		cleanup();
+		// Repaired on its page, and the worker cannot say how the pull requests are now.
+		let late!: (all: unknown[]) => void;
+		api.automations.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }));
+		api.watches.mockRejectedValue(new TypeError('Failed to fetch'));
+		show();
+		expect(places()).toEqual(expect.arrayContaining(['Automations', 'Pull requests']));
+		expect(document.querySelector('.fact')).toBeNull();
+		cleanup();
+		api.automations.mockResolvedValue([]);
+		show();
+		// The answer to an earlier opening says nothing about this one.
+		late([failed]);
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(document.querySelector('.fact')).toBeNull();
 	});
 });

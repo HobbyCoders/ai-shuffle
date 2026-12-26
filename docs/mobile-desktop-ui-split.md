@@ -277,21 +277,28 @@ Each row has the worker's name and one state: needs you, working, idle or
 offline. The current worker is first, then those that need the owner, then the
 last used, and offline ones are last. The app's list and the page's directory
 (`/cluster/installs`) are joined by origin (`worker-connection.ts`), so a worker
-shows once. The page sees no chats of a worker paired with the phone alone, so
-that one says "Online" instead of "Idle".
+shows once; an origin that two workers share joins nothing. The app's id decides
+what a tap connects to. The page sees no chats of a worker it cannot match, such
+as one paired with the phone alone, so that one says "Online" instead of "Idle".
 
 Chats of the owner's other workers are already in home's list and open there
 without a switch. What a switch changes is the worker behind the page: where a
 new chat runs by default, whose files, terminals and settings the pages show,
 and whether chats load at all while the old one is out of reach.
 
-A draft survives a switch. The app opens each worker in a page of its own, so
-the page parks its drafts in `localStorage` when it leaves the screen, and the
-next page on that worker takes them back (`draft-persistence.ts`).
+A draft survives a switch, and a new chat's draft keeps its project. The app
+opens each worker in a page of its own, so every page keeps a copy of its drafts
+in `localStorage` under its account, and a later page on that worker takes back
+what closed pages left (`parked-drafts.ts`). That happens once the sign-in is
+confirmed. A page that is still open, such as one with a voice call, keeps its
+own; a Web Lock tells the two apart. Signing out, or another account signing in,
+removes the copies.
 
 #### With `worker-list`
 
-The page sends these over `shuffleShell` (JSON, at most 256 characters):
+The page sends these over `shuffleShell` (JSON, at most 256 characters), next to
+`{"type":"worker-bar","shown":false}` on a screen that cannot name the worker
+(the sign-in problems), so the app's bar with its way back in shows there:
 
 | Message | What the app does |
 | --- | --- |
@@ -308,7 +315,9 @@ The app answers with window `CustomEvent`s:
   a worker paired directly with the phone.
 - `shuffleconnect`, `detail: {"worker","state","message"?}`, where `state` is
   `connecting` or `refused`. A refusal brings the sheet back with the message on
-  the row that was tapped. No answer within 5 seconds counts as one.
+  the row that was tapped. No answer within 5 seconds of the tap, or 30 seconds
+  after `connecting`, counts as one. An answer about any other worker, or after
+  the page gave up, is ignored.
 
 The page treats both as untrusted input: it checks every field and only shows
 them as text (`frontend/src/lib/api/native-shell.ts`). A live voice call is
@@ -318,7 +327,8 @@ asked about before a switch ends it.
 
 Tapping one in an Android build with `worker-switch` navigates the page to
 `/mobile/?connect=<worker origin>`. The app's WebView client catches that
-navigation and never loads it (`ui/WorkerSwitch.kt`):
+navigation and never loads it (`ui/WorkerSwitch.kt`). A refusal is the app's own
+notice; the page hears nothing and is itself again after 5 seconds. The app checks:
 
 - The URL must be exactly `/mobile/?connect=<value>` on the current worker,
   with no other parameter and no fragment.

@@ -9,7 +9,9 @@
  * Two lists describe the workers. The app's (`worker-list` capability) says
  * which ones this phone can connect to and which was used last. The page's own
  * directory (`/cluster/installs`) knows what their chats are doing. They are
- * matched by origin, so each worker shows once.
+ * matched by origin, so each worker shows once. Only an origin that names one
+ * worker counts: anything less leaves the row without facts, never with
+ * another worker's.
  *
  * Switching is the app's own job, offered four ways, best first:
  *  - `worker-list`: ask the app to connect to one of its workers by id.
@@ -40,7 +42,7 @@ export interface ConnectionWorker {
 	/** Whether the page sees this worker's chats, so "Idle" is a fact. */
 	known: boolean;
 	baseUrl: string | null;
-	/** The app's id for it: connect by this. */
+	/** The app's id for it: connect by this. Then `id` is the same one. */
 	appId?: string;
 	/** False: the app has to be signed in to it first. */
 	authorized?: boolean;
@@ -100,6 +102,11 @@ function byUse(workers: ConnectionWorker[]): ConnectionWorker[] {
 	return [...workers].sort((a, b) => rank(a) - rank(b));
 }
 
+/** What tells one row from another. The app's ids and the directory's are not one set. */
+export function workerKey(worker: ConnectionWorker): string {
+	return worker.appId ? `app:${worker.appId}` : worker.id;
+}
+
 /**
  * The app's list with the directory's facts, each worker once. Only the app can
  * connect this phone, so a worker it does not know is left out; the one the
@@ -108,13 +115,24 @@ function byUse(workers: ConnectionWorker[]): ConnectionWorker[] {
 export function mergeWorkers(directory: readonly ConnectionWorker[], app: readonly NativeWorker[] | null, currentOnline?: boolean): ConnectionWorker[] {
 	if (!app?.length) return [...directory];
 	const self = directory.find((w) => w.current);
-	const merged = app.map((entry): ConnectionWorker => {
-		const match = entry.current ? self : directory.find((w) => !w.current && !!entry.origin && originOf(w.baseUrl) === entry.origin);
+	/** Two workers behind one address (an old install and its replacement) name neither. */
+	const at = (origin: string | null) => {
+		const there = origin ? directory.filter((w) => originOf(w.baseUrl) === origin) : [];
+		return there.length === 1 ? there[0] : undefined;
+	};
+	// The app says which one this page is on. Where an address says otherwise, the page knows best.
+	const own = self && app.find((w) => at(w.origin) === self);
+	const said = app.find((w) => w.current);
+	const wrong = !!said?.origin && said !== own && (!!own || !!at(said.origin));
+	const here = said && !wrong ? said : own;
+	const merged = app.filter((entry) => entry === here || entry !== own).map((entry): ConnectionWorker => {
+		const current = entry === here;
+		const match = current ? self : at(entry.origin);
 		return {
-			id: match?.id ?? entry.id,
-			name: workerDisplayName(entry.name, entry.current ? 'Local' : 'Worker'),
-			online: entry.current ? (currentOnline ?? entry.online) : (entry.online ?? match?.online ?? null),
-			current: entry.current,
+			id: entry.id,
+			name: workerDisplayName(entry.name, current ? 'Local' : 'Worker'),
+			online: current ? (currentOnline ?? entry.online) : (entry.online ?? match?.online ?? null),
+			current,
 			running: match?.running ?? 0,
 			needs: match?.needs ?? 0,
 			known: !!match,
@@ -123,13 +141,7 @@ export function mergeWorkers(directory: readonly ConnectionWorker[], app: readon
 			authorized: entry.authorized
 		};
 	});
-	if (self && !merged.some((w) => w.current)) {
-		// The app has not said which one this is: the page knows.
-		const own = merged.findIndex((w) => !!w.baseUrl && originOf(w.baseUrl) === originOf(self.baseUrl));
-		if (own >= 0) merged.splice(own, 1);
-		merged.unshift(self);
-	}
-	return byUse(merged);
+	return byUse(self && !here ? [self, ...merged] : merged);
 }
 
 /** How a worker stands: one line and at most two words. */

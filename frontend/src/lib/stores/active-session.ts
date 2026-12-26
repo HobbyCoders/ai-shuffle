@@ -1181,6 +1181,11 @@ export const activeSession = {
 
 	init: async (options?: { deepLinkSessionId?: string | null }) => { await sessionInitModule.init(options); activeSession.applyComposerDefaults(); },
 	destroy: sessionInitModule.destroy,
+	/** This page's saved chat was put back after the store was made (parked-drafts.ts): wait for it as after a reload. */
+	expectTabRestore() {
+		if (!_state.sessionId && tabWillRestoreChat()) _update(s => ({ ...s, isRestoringSession: true }));
+	},
+
 	resetForAccountChange() {
 		bumpInitGeneration();
 		setSkipRestore(false);

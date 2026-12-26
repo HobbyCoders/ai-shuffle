@@ -6,7 +6,7 @@
 // menu and panel is a step over it, Back closes the top-most thing, and only
 // Back on home leaves the app.
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { SEEDED, chatState, countUserRows, expect, gotoApp, isPhone, openNewChat, openRailPlace, seededChatId, settleServiceWorker, showSidebar, sidebarRow, startPhoneChat, typeAndSend, uniq, waitApp, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, SEEDED, chatState, countUserRows, expect, gotoApp, isPhone, openNewChat, openRailPlace, pickProject, seededChatId, settleServiceWorker, showSidebar, sidebarRow, startPhoneChat, typeAndSend, uniq, waitApp, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -238,15 +238,23 @@ const phoneCases = !mobileShell ? [] : [{
 	async act({ page, mark }) {
 		const name = page.getByRole('button', { name: /Switch worker$/ }).filter({ visible: true }).first();
 		const sheet = page.getByRole('dialog', { name: 'Workers', exact: true });
+		const editor = () => visible(page.locator('[data-message-editor] [contenteditable="true"]'));
 		await name.waitFor({ timeout: 30_000 });
 		await page.waitForFunction(() => window.appHeard.some((m) => m.type === 'ui-ready'), null, { timeout: 10_000 });
 		expect((await name.innerText()).trim() === 'Home server', 'home names the connected worker as the app does');
 
-		await mark('type a new chat and leave it');
+		await mark('type a new chat in a project and leave it');
 		await startPhoneChat(page);
-		await page.locator('[data-message-editor] [contenteditable="true"]').filter({ visible: true }).first().tap();
+		await pickProject(page, page.getByRole('region', { name: 'New chat' }));
+		await editor().tap();
 		await page.keyboard.type('plan the garden beds');
 		await back(page, new URL(page.url()).origin, () => {}, 'the new chat');
+		await expectPhoneShows(page, 'home', 'Back');
+		await mark('type in a chat too, so the new chat waits behind it');
+		const chat = await pick(page, SEEDED.no_project);
+		await editor().tap();
+		await page.keyboard.type('an answer');
+		await back(page, new URL(page.url()).origin, () => {}, 'the chat');
 		await expectPhoneShows(page, 'home', 'Back');
 
 		await mark('two taps switch');
@@ -269,11 +277,55 @@ const phoneCases = !mobileShell ? [] : [{
 		// The new document's first paint ends the reload's step (as in settings-address).
 		await page.reload({ waitUntil: 'domcontentloaded' });
 		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-		await mark('the draft is in the new chat');
+		await mark('each draft is in its own chat');
 		await name.waitFor({ timeout: 30_000 });
+		// It is the chat that was open, so `pick` would wait for another one.
+		await sidebarRow(await openDrawer(page), SEEDED.no_project).tap();
+		await expectPhoneShows(page, chat, 'the row');
+		await page.waitForTimeout(600); // home is in view until the chat has slid in
+		const answer = (await editor().innerText()).trim();
+		expect(answer === 'an answer', `the chat has its own draft and no other (got "${answer}")`);
 		await startPhoneChat(page);
 		await page.getByText('plan the garden beds').filter({ visible: true }).first().waitFor({ timeout: 10_000 })
 			.catch(() => { throw new Error('the draft did not come back after the switch'); });
+		await visible(page.getByRole('button', { name: PROJECT, exact: true, pressed: true })).waitFor({ timeout: 10_000 })
+			.catch(() => { throw new Error('the draft came back without its project'); });
+	}
+}, {
+	// The menu and the Workers sheet each hold one Back step: the second must not take the first one's.
+	name: 'phone-menu-to-workers-back-returns-to-the-page',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await fakeApp(page, APP_WORKERS);
+		await load(page, status);
+		await settleServiceWorker(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		const sheet = page.getByRole('dialog', { name: 'Workers', exact: true });
+		const fromMenu = async () => {
+			await visible(page.getByRole('button', { name: 'Open menu', exact: true })).tap();
+			await visible(page.getByRole('dialog', { name: 'Places', exact: true }).getByRole('button', { name: /Switch worker$/ })).tap();
+			await sheet.waitFor({ timeout: 5000 });
+			await page.waitForTimeout(600);
+		};
+		for (const under of ['home', 'Notes']) {
+			if (under === 'Notes') await openPhonePage(page, under);
+			await mark(`${under}: Back closes Workers`);
+			await fromMenu();
+			await back(page, origin, log, 'Workers');
+			await sheet.waitFor({ state: 'hidden', timeout: 5000 });
+			await expectPhoneShows(page, under, 'Back from Workers');
+			await mark(`${under}: Close closes Workers`);
+			await fromMenu();
+			await sheet.getByRole('button', { name: 'Close', exact: true }).tap();
+			await sheet.waitFor({ state: 'hidden', timeout: 5000 });
+			await page.waitForTimeout(400);
+			await expectPhoneShows(page, under, 'Close on Workers');
+		}
+		await mark('no step is left over');
+		await backTo(page, origin, log, 'Notes', 'home');
 	}
 }, {
 	name: 'phone-menu-press-slide-let-go',

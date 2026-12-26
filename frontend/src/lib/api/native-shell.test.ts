@@ -135,6 +135,12 @@ describe('the app\'s list of workers', () => {
 			{ id: 'local', name: 'Attic', authorized: true, origin: 'https://nas.test' }
 		)!.map((w) => w.id)).toEqual(['local']);
 		expect(list(pc, { ...pc, id: 'w2' })!.map((w) => w.current)).toEqual([true, false]);
+		// An id with two addresses keeps neither, so a tap and a fact are never about two workers.
+		expect(list(
+			{ id: 'a', authorized: false, origin: 'https://x.test' }, { id: 'b', origin: 'https://y.test' }, { id: 'b', origin: 'https://x.test' }
+		)!.map((w) => [w.id, w.origin])).toEqual([['a', 'https://x.test'], ['b', null]]);
+		expect(list({ id: 'a', current: true }, { id: 'a', origin: 'https://x.test' })).toMatchObject([{ id: 'a', current: true, origin: 'https://x.test' }]);
+		expect(list(pc, { ...pc, id: 'w2', origin: 'https://x.test' }, { id: 'w3', origin: 'https://x.test', current: true })!.map((w) => [w.id, w.current])).toEqual([['w1', true], ['w2', false]]);
 		expect(parseNativeWorkers({ workers: Array.from({ length: 500 }, (_, i) => ({ id: `w${i}` })) })).toHaveLength(50);
 	});
 

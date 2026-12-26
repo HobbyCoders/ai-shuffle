@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Install } from '$lib/api/installs';
 import type { Session } from '$lib/api/sessions';
 import type { NativeWorker } from '$lib/api/native-shell';
-import { connectionWorkers, mergeWorkers, switchRoute, workerState, type ConnectionWorker } from './worker-connection';
+import { connectionWorkers, mergeWorkers, switchRoute, workerKey, workerState, type ConnectionWorker } from './worker-connection';
 
 const install = (id: string, extra: Partial<Install> = {}): Install => ({
 	id, device_name: id === 'pc' ? 'DesktopWorker' : 'ServerWorker', base_url: `https://${id}.test`, platform: null,
@@ -80,8 +80,8 @@ describe('the app\'s list with the directory\'s facts', () => {
 			known('w2', { name: 'Attic', origin: 'https://nas.test' })
 		]);
 		expect(rows.map((r) => [r.id, r.appId, r.name, r.current, r.needs, r.running])).toEqual([
-			['pc', 'w1', 'Desk', true, 0, 0],
-			['nas', 'w2', 'Attic', false, 1, 1]
+			['w1', 'w1', 'Desk', true, 0, 0],
+			['w2', 'w2', 'Attic', false, 1, 1]
 		]);
 	});
 
@@ -95,7 +95,29 @@ describe('the app\'s list with the directory\'s facts', () => {
 
 	it('keeps the worker this page is on when the app names none as current', () => {
 		const rows = mergeWorkers(directory, [known('w1', { origin: 'https://pc.test' }), known('w2')]);
-		expect(rows.map((r) => [r.id, r.current])).toEqual([['pc', true], ['w2', false]]);
+		expect(rows.map((r) => [r.id, r.current])).toEqual([['w1', true], ['w2', false]]);
+		expect(mergeWorkers(directory, [known('w2')]).map((r) => [r.id, r.current])).toEqual([['pc', true], ['w2', false]]);
+	});
+
+	it('gives no facts where an address names two workers', () => {
+		const twins = connectionWorkers(
+			[install('pc', { is_self: true }), install('old', { base_url: 'https://nas.test' }), install('nas')],
+			[session('a', { is_remote: true, owner_device_id: 'old', updated_at: '2026-12-01' })], new Set(), true, new Set(['a'])
+		);
+		expect(mergeWorkers(twins, [known('w2', { origin: 'https://nas.test' })])[1]).toMatchObject({ id: 'w2', needs: 0, known: false });
+	});
+
+	it('believes the page about itself when the app\'s address says otherwise', () => {
+		const nas = { origin: 'https://nas.test' };
+		// Flagged as this one, at another worker's address: it is that other one.
+		expect(mergeWorkers(directory, [known('w2', { current: true, ...nas })]).map((r) => [r.id, r.current, r.needs])).toEqual([['pc', true, 0], ['w2', false, 1]]);
+		expect(mergeWorkers(directory, [known('w2', { current: true, ...nas }), known('w1', { origin: 'https://pc.test' })]).map((r) => [r.id, r.current])).toEqual([['w1', true], ['w2', false]]);
+		// No address says nothing: the direct pairing is this one, and its account entry is the same worker.
+		expect(mergeWorkers(directory, [known('w1', { current: true }), known('acc', { origin: 'https://pc.test' })]).map((r) => [r.id, r.current])).toEqual([['w1', true]]);
+	});
+
+	it('keeps an app id apart from a directory id', () => {
+		expect(new Set(mergeWorkers(directory, [known('pc')]).map(workerKey)).size).toBe(2);
 	});
 
 	it('is the directory alone without the app', () => {
