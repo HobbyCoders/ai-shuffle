@@ -920,7 +920,6 @@ def test_remote_swarm_holds_slot_routes_messages_and_uses_actual_report(workers,
                            if t["source"] == "agent_message")
             body = await report_from_target(a, child, text="Actual disk findings, not a launch receipt.")
             assert body["report"] == "Actual disk findings, not a launch receipt."
-            assert wakes() == []  # child's report belongs to the aggregate
             snapshot = await admitted(published, 1)
             assert snapshot["tasks"][0]["result"] == body["report"]
             second_child = snapshot["tasks"][1]["worker_session_id"]
@@ -930,8 +929,15 @@ def test_remote_swarm_holds_slot_routes_messages_and_uses_actual_report(workers,
                 prompt = remote_task.report_owed(second_child)
                 assert prompt["owner_session_id"] == "caller"
                 assert (body["report"] in turn["prompt"]) is dependent
+            # The chat hears of the first while the second goes on, and only once.
+            for _ in range(500):
+                if wakes():
+                    break
+                await asyncio.sleep(0.01)
             assert (await remote_task.handle_task_report(body, a.device_id))["duplicate"]
-            assert wakes() == []
+            [wake] = wakes()
+            assert "first completed (1 of 2 ended). Still running: second" in wake["prompt"]
+            assert "Actual disk findings" in wake["prompt"] and key not in wake["payload"]["task_ids"]
             second_body = await report_from_target(a, second_child, text="Actual review report.")
             assert second_body["report"] == "Actual review report."
             await asyncio.wait_for(coordinator.jobs[key], 5)

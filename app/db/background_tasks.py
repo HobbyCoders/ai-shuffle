@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
 from app.db.base import get_db, rows_to_list
@@ -551,6 +551,43 @@ def worker_progress_evidence(
         if cursor.fetchone() is not None:
             return "parked_on_own_work"
     return None
+
+
+def latest_worker_steps(worker_session_ids: List[str]) -> Dict[str, Tuple[str, Dict[str, Any]]]:
+    """Each worker's newest tool call or message, as ``(event type, payload)``.
+
+    Reasoning is skipped: it is not addressed to anyone. A live turn records a
+    message only as text deltas; the newest ones since the last input are
+    joined into one.
+    """
+    from app.db.session_events import _parse_payload
+
+    steps: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    with get_db() as conn:
+        cursor = conn.cursor()
+        for worker_id in worker_session_ids:
+            cursor.execute(
+                """SELECT event_type, payload FROM session_events
+                    WHERE session_id = %s
+                      AND event_type IN ('tool.use', 'message.assistant', 'assistant.text_delta',
+                                         'message.user', 'turn.started')
+                    ORDER BY seq DESC LIMIT 20""",
+                (worker_id,),
+            )
+            written = ""
+            for row in cursor.fetchall():
+                payload = _parse_payload(row["payload"])
+                if row["event_type"] == "assistant.text_delta":
+                    written = str(payload.get("text") or payload.get("delta") or "") + written
+                elif written.strip():
+                    break
+                elif (row["event_type"] in ("tool.use", "message.assistant")
+                      and payload.get("kind") != "thinking"):
+                    steps[worker_id] = (row["event_type"], payload)
+                    break
+            if written.strip():
+                steps[worker_id] = ("message.assistant", {"content": written})
+    return steps
 
 
 def get_background_task(task_id: str, session_id: str) -> Optional[Dict[str, Any]]:

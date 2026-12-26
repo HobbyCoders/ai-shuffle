@@ -153,8 +153,12 @@ def recover(snapshot):
 
 
 class SwarmCoordinator:
-    def __init__(self, session_id, dispatch, cancel_worker, publish, finished, *, origin=None):
+    def __init__(self, session_id, dispatch, cancel_worker, publish, finished, *, origin=None, member_ended=None):
         self.session_id = session_id
+        # ``member_ended(key, task_id)`` tells the host one task ended while
+        # others still run, so its result need not wait for the slowest one.
+        # The last to end are covered by ``finished``.
+        self.member_ended = member_ended
         self.dispatch = dispatch
         self.cancel_worker = cancel_worker
         self.publish = publish
@@ -292,6 +296,7 @@ class SwarmCoordinator:
         models = {t["id"]: t.get("model") for t in specs}
         efforts = {t["id"]: t.get("effort") for t in specs}
         placements = {t["id"]: t.get("worker") for t in specs}
+        ended = []
         try:
             swarm["status"] = "running"
             await self.emit(key)
@@ -323,9 +328,14 @@ class SwarmCoordinator:
                             running[job] = task
                 if not running:
                     break
+                # After the rescan: successors are already running, and what
+                # the host reports as still to come is accurate.
+                for task_id in ended:
+                    await self._member_ended(key, task_id)
+                ended = []
                 done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
                 for job in done:
-                    running.pop(job)
+                    ended.append(running.pop(job)["id"])
                     await job
                 await self.emit(key)
             swarm["status"] = ("cancelled" if key in self.cancelled else
@@ -340,6 +350,15 @@ class SwarmCoordinator:
                     task.update(status="interrupted", error=str(exc)[:RESULT_LIMIT], finished_at=now())
         finally:
             await _drain_cleanup(asyncio.create_task(self._finish_run(key, running)))
+
+    async def _member_ended(self, key, task_id):
+        if self.member_ended is None or key in self.cancelled:
+            return
+        try:
+            await self.member_ended(key, task_id)
+        except Exception:
+            # The result is still in the snapshot and in the final report.
+            log.warning("swarm %s: reporting %s failed", key, task_id, exc_info=True)
 
     async def _finish_run(self, key, running):
         if running:

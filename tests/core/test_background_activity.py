@@ -88,6 +88,40 @@ def test_a_mirrored_chats_agents_are_found_without_a_registry(mock_db):
     assert set(last_activity("chat")) == {"solo", "busy", "swarm_1"}
 
 
+async def test_the_task_list_says_what_each_running_agent_is_doing(mock_db, monkeypatch):
+    """The chat's model reads this; the swarm shows its members."""
+    import json
+
+    from app.core import background_activity
+    from app.mcp.builtin_tools import _running_activity
+
+    _chat()
+    task_registry.start_task("chat", "swarm_1", "agent", "batch")
+    session_events.append_events("solo", [
+        {"type": "tool.use", "payload": {"tool_use_id": "t", "name": "Bash", "input": {
+            "command": "npm test", "description": "Run the tests"}}},
+        {"type": "message.assistant", "payload": {"kind": "thinking", "content": "hmm"}}])
+    monkeypatch.setattr(background_activity, "_remote", {})
+    # The worker running "far" is asked every minute; its clock is its own.
+    answer = json.loads(json.dumps(background_activity.activity_answer(["solo", "unknown"])))
+    assert set(answer) == {"solo"}
+    background_activity.note_remote("far", answer["solo"])
+    background_activity.note_remote("odd", {"idle_seconds": "soon"})
+    task_registry.start_task("chat", "far", "agent", "far")
+
+    found = await _running_activity("chat", task_registry.get_active("chat"))
+
+    assert found["solo"]["doing"] == found["far"]["doing"] == "Bash: Run the tests"
+    assert "cmd" not in found
+    member, done = found["swarm_1"]["members"]
+    assert (member["id"], _day(member["last_active"])) == ("m", "2026-01-03")
+    assert done == {"id": "d", "status": "completed"}
+    assert "far" in last_activity("chat")
+
+    background_activity.forget_remote([])
+    assert background_activity._remote == {}
+
+
 @pytest.mark.parametrize("unseen", ["elsewhere", None])
 def test_a_swarm_with_a_member_it_cannot_see_reports_nothing(mock_db, unseen):
     """Its own old publication would read as silence while that member works."""
@@ -98,3 +132,38 @@ def test_a_swarm_with_a_member_it_cannot_see_reports_nothing(mock_db, unseen):
             {"id": "far", "worker_session_id": unseen, "status": "running"}]}}}])
 
     assert "swarm_1" not in last_activity("chat")
+
+
+def test_a_live_turns_text_is_the_latest_step(mock_db):
+    """It is recorded only as deltas; reasoning after it is not shown."""
+    from app.core.background_activity import agent_activity
+
+    _chat()
+    session_events.append_events("solo", [
+        {"type": "tool.use", "payload": {"tool_use_id": "t", "name": "Bash", "input": {"command": "npm test"}}},
+        {"type": "assistant.text_delta", "payload": {"text": "Tests pass. "}},
+        {"type": "assistant.text_delta", "payload": {"text": "Waiting for CI."}},
+        {"type": "assistant.thinking_delta", "payload": {"text": "hmm"}}])
+    assert agent_activity(["solo"])["solo"]["doing"] == "Tests pass. Waiting for CI."
+
+    session_events.append_events("solo", [
+        {"type": "assistant.text_delta", "payload": {"text": "x" * 500 + " Now the docs."}}])
+    doing = agent_activity(["solo"])["solo"]["doing"]
+    assert len(doing) == 160 and doing.startswith("…") and doing.endswith("Now the docs.")
+
+    session_events.append_events("solo", [
+        {"type": "message.user", "payload": {"content": "Again."}},
+        {"type": "assistant.text_delta", "payload": {"text": "Second answer."}}])
+    assert agent_activity(["solo"])["solo"]["doing"] == "Second answer."
+
+
+def test_the_newer_of_the_copied_transcript_and_the_answer_counts(mock_db, monkeypatch):
+    from app.core import background_activity
+
+    _chat()  # "solo" wrote on 2026-01-02 as far as this worker knows
+    for answered, expected in (("2026-02-01", "2026-02-01"), ("2026-01-01", "2026-01-02")):
+        monkeypatch.setattr(background_activity, "_remote", {
+            "solo": {"last_active": f"{answered}T00:00:00+00:00", "doing": "Read: a.py"}})
+        entry = background_activity.agent_activity(["solo"])["solo"]
+        assert _day(entry["last_active"]) == _day(last_activity("chat")["solo"]) == expected
+        assert ("doing" in entry) == (answered == expected)

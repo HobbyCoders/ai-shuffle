@@ -91,6 +91,17 @@ def _task_for_reader(task: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in task.items() if v is not None and k not in _TASK_UI_ONLY_FIELDS}
 
 
+async def _running_activity(session_id: str, tasks: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """What each running agent in ``tasks`` is doing; empty when it can't be read."""
+    from app.core.background_activity import describe_running
+
+    try:
+        return await asyncio.to_thread(describe_running, session_id, tasks)
+    except Exception:  # noqa: BLE001 — the list itself is still worth returning
+        logger.warning("TaskList: activity of %s unreadable", session_id, exc_info=True)
+        return {}
+
+
 # Chars of TaskList's task entries. Whole task dicts carry prompts and report
 # heads; thirty of them reached 38k chars in one call. Running tasks always
 # show; older finished ones past the budget are named by id only (TaskGet
@@ -2649,8 +2660,9 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "TaskList",
-        "List this session's background tasks: subagents (agent tasks from Task) and Monitor "
-        "shell commands. A completion wakes this session and says which task finished, so call this only after a "
+        "List this session's background tasks: subagents (agent tasks from Task), swarms and Monitor "
+        "shell commands. A running agent, or swarm member, shows doing (its latest step) and "
+        "last_active. A completion wakes this session and says which task finished, so call this only after a "
         "wake or when the user asks what is running; never poll with it or use it to "
         "decide whether to keep waiting.",
         {
@@ -2684,6 +2696,8 @@ def create_builtin_tools_server(
             ] + tasks
         else:
             tasks = task_registry.get_active(session_id)
+        activity = await _running_activity(session_id, tasks)
+        tasks = [{**t, **activity.get(str(t.get("id")), {})} for t in tasks]
         running_count = sum(1 for t in tasks if t.get("status") == "running")
         payload: Dict[str, Any] = {**_bound_task_list(tasks), "running_count": running_count}
         if _all_still_running(tasks):
@@ -2753,6 +2767,8 @@ def create_builtin_tools_server(
             return _task_not_found(tid, session_id)
 
         out: Dict[str, Any] = {"task": _task_for_reader(record) if record is not None else None}
+        if record is not None and record.get("status") == "running":
+            out["task"].update((await _running_activity(lookup_session, [record])).get(tid, {}))
         if relation == "lineage":
             out["owner_session_id"] = owner_session_id
         # Enrich with live process detail for Monitor shell tasks.

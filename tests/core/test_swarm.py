@@ -52,7 +52,7 @@ async def test_empty_roster_refuses_swarm_without_dispatch(bare_db, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_real_task_dispatch_producer_routes_only_aggregate_completion(agents, monkeypatch):
+async def test_real_task_dispatch_producer_reports_each_member_then_the_aggregate(agents, monkeypatch):
     from app.core import task_dispatch, provider_agent, turn_scheduler
     _mk_session(agents, "swarm-parent", "root-agent")
     events, calls = [], []
@@ -62,6 +62,8 @@ async def test_real_task_dispatch_producer_routes_only_aggregate_completion(agen
     monkeypatch.setattr(task_dispatch, "_await_worker_registration", AsyncMock(return_value=True))
     wake = AsyncMock()
     monkeypatch.setattr(turn_scheduler, "on_task_terminal", wake)
+    steer = AsyncMock(return_value=True)  # the parent's turn is still going
+    monkeypatch.setattr(turn_scheduler, "_try_steer_terminal_notification", steer)
     async def worker(**kwargs):
         wid = kwargs["worker_session_id"]
         calls.append(kwargs)
@@ -84,6 +86,38 @@ async def test_real_task_dispatch_producer_routes_only_aggregate_completion(agen
     wake.assert_awaited_once()
     assert wake.await_args.args[1]["task_id"] == key
     started.assert_awaited_once()
+    # "a" was reported while "b" ran; "b" was the last, so only the aggregate has it.
+    steer.assert_awaited_once()
+    prompt, [frame] = steer.await_args.args[1:3]
+    assert frame["task_id"] == calls[0]["worker_session_id"]
+    assert "a completed (1 of 2 ended). Still running: b." in prompt and "worker report" in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", [False, True])
+async def test_members_are_reported_as_they_end_even_without_a_worker(broken):
+    """A refused dispatch has no worker; a failing report never stops the swarm."""
+    from fluid.tools.registry import ToolOutcome
+
+    release, told = asyncio.Event(), []
+    async def dispatch(args, ctx):
+        if args["name"] == "slow":
+            await release.wait()
+        return ToolOutcome(text=args["name"] + " done", is_error=args["name"] == "refused")
+    async def member_ended(key, task_id):
+        rows = {t["id"]: t["status"] for t in coordinator.snapshot(key)["tasks"]}
+        told.append((task_id, rows["slow"]))
+        if len(told) == 2:
+            release.set()
+        if broken:
+            raise RuntimeError("no database")
+    coordinator = SwarmCoordinator("s", dispatch, AsyncMock(), AsyncMock(), AsyncMock(), member_ended=member_ended)
+    snapshot, _ = await coordinator.start({"tasks": [
+        {"id": name, "agent": "x", "prompt": "p"} for name in ("quick", "refused", "slow")]}, ToolCtx())
+    await asyncio.wait_for(coordinator.jobs[snapshot["id"]], 5)
+    assert sorted(told) == [("quick", "running"), ("refused", "running")]
+    assert coordinator.snapshot(snapshot["id"])["status"] == "failed"
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("preserve_session", [True, False])

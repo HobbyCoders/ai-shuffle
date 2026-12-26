@@ -534,8 +534,9 @@ _park_warned: set = set()
 # Sessions whose force was deferred because every task they are parked on is
 # a worker that is still progressing; logged once per session, like the warn.
 _park_deferred: set = set()
-# (session id, task id) of commands whose chat was already told they are still
-# running: one check-in per command, however long it goes on.
+# (session id, task id, start) of work whose chat was already told it still runs.
+# Work that shows progress gets one check-in, however long it goes on; an agent
+# that went quiet gets one each time its chat waits past the ceiling again.
 _park_checked_in: set = set()
 
 
@@ -572,9 +573,12 @@ async def sweep_stalled_parks(
       Its members are listed as tasks of the chat too, but the Swarm alone
       owns the chat's wake: while it progresses, a quiet member is left to it.
 
-      A command whose process is still alive is never marked stopped: its
-      result still counts and its own watcher delivers it. The chat gets one
-      check-in instead, so a command that hangs is noticed.
+      Work that still exists is never marked stopped, however quiet it is: a
+      command whose process is alive, an agent whose dispatch is still being
+      awaited, a Swarm whose coordinator runs, an agent another worker still
+      answers for (:func:`_still_here`). The chat that started it gets a
+      check-in saying what each one last did, and decides. Only work nothing
+      runs any more is settled.
 
     Runs on the resource monitor's 5-minute tick beside
     :func:`settle_stale_background_task_rows`. Returns the number of sessions
@@ -671,10 +675,14 @@ def _agent_evidence(
     if not worker_id:
         return None
     if remote:
+        from app.core.background_activity import remote_idle_beyond
         from app.db.remote_tasks import running_contact_within
 
-        return "running_on_another_device" if running_contact_within(
-            str(worker_id), window_seconds) else None
+        # Its device answering says that it exists, not that it gets anywhere.
+        if (not running_contact_within(str(worker_id), window_seconds)
+                or remote_idle_beyond(str(worker_id), window_seconds)):
+            return None
+        return "running_on_another_device"
     from app.db.background_tasks import worker_progress_evidence
 
     return worker_progress_evidence(str(worker_id), window_seconds)
@@ -737,6 +745,18 @@ def _swarm_evidence(snapshot: Optional[dict], window_seconds: int) -> Optional[s
     return None
 
 
+def _has_quiet_member(snapshot: Optional[dict], window_seconds: int) -> bool:
+    """Whether a running member of this Swarm shows no progress. Sync (DB).
+
+    The others keep the Swarm itself alive, so nothing else would tell of it.
+    """
+    return any(
+        member.get("status") == "running" and member.get("worker_session_id")
+        and not _agent_evidence(
+            member["worker_session_id"], window_seconds, remote=bool(member.get("worker")))
+        for member in (snapshot or {}).get("tasks") or [])
+
+
 def _within(stamp: Any, window_seconds: int) -> bool:
     """Whether an ISO timestamp is at most ``window_seconds`` old."""
     try:
@@ -784,46 +804,140 @@ def _live_command(row: Any) -> bool:
     return is_background_shell_running(str(_row_value(row, "task_id", 0) or ""))
 
 
-async def _check_in_on_commands(
-    session_id: str, rows: list, parked_seconds: int,
-) -> bool:
-    """Tell a chat, once per command, that what it waits on is still running.
+def _still_here(row: Any, session_id: str) -> bool:
+    """Whether this agent or Swarm still exists, however quiet it is. Sync (DB).
 
-    Nothing is settled: the command keeps running, stays listed, and its own
-    exit still wakes the chat. Returns True when a turn was queued.
+    A quiet agent is not a lost one. While its dispatch is awaited in this
+    process, its coordinator runs, or the worker it was sent to is still being
+    asked about it, its end will be reported; nothing may drop it before.
+    """
+    task_id = str(_row_value(row, "task_id", 0) or "")
+    if _is_swarm(row):
+        from app.core.swarm import _locally_owned
+
+        return _locally_owned(session_id, task_id)
+    if (_row_value(row, "kind", 5) or "") != "agent":
+        return False
+    if _row_value(row, "remote_device_id", 6):
+        from app.db.remote_tasks import get_dispatch
+
+        # An unreachable worker gets its own notice (remote_task.notice_offline).
+        dispatch = get_dispatch(task_id)
+        return bool(dispatch) and not dispatch.get("completion_id") and not dispatch.get("offline_notice_at")
+    from app.core.provider_agent_supervisor import find_worker
+
+    record = find_worker(task_id)
+    return record is not None and not record.torn_down
+
+
+def _last_step(entry: Optional[dict]) -> str:
+    """``last active 4 min ago; latest step: Bash: npm test``."""
+    from app.core.background_activity import idle_text
+
+    if not entry or not entry.get("last_active"):
+        return "no activity can be read from here"
+    text = f"last active {idle_text(entry['last_active'])}"
+    return f"{text}; latest step: {entry['doing']}" if entry.get("doing") else text
+
+
+def _describe_rows(session_id: str, rows: list) -> Dict[str, str]:
+    """What each of these agents and Swarms last did, by task id. Sync (DB)."""
+    from app.core.background_activity import describe_running
+
+    found = describe_running(session_id, [
+        {"id": _row_value(r, "task_id", 0), "status": "running", "kind": "agent"} for r in rows])
+    described = {}
+    for row in rows:
+        task_id = str(_row_value(row, "task_id", 0))
+        entry = found.get(task_id) or {}
+        if "members" not in entry:
+            described[task_id] = _last_step(entry)
+            continue
+        members = entry["members"]
+        ended = sum(m["status"] not in ("queued", "running") for m in members)
+        described[task_id] = f"{ended} of {len(members)} ended" + "".join(
+            f"\n  - {m['id']}: {_last_step(m)}" for m in members if m["status"] == "running")
+    return described
+
+
+async def _check_in(
+    session_id: str, commands: list, working: list, quiet: list, parked_seconds: int,
+) -> bool:
+    """Tell a chat what the work it waits on is doing.
+
+    Nothing is settled: all of it keeps running, stays listed, and its own end
+    still wakes the chat. A command or an agent at work is listed once, a quiet
+    agent every time. Returns True when a turn was queued.
+
+    It is an ``unpark`` wake: it asks for nothing, so what a waiting agent
+    already wrote stays part of its report (``provider_agent.closing_text``).
+    A result that arrives while it is queued takes its place.
     """
     from app.core import turn_scheduler
+    from app.core.task_registry import task_registry
     from fluid.tools.hardening import defang_harness_markers
 
-    due = [r for r in rows
-           if (session_id, _row_value(r, "task_id", 0)) not in _park_checked_in]
-    if not due:
+    def told_key(row: Any) -> tuple:
+        # A resumed agent keeps its id; its new assignment is news again.
+        task_id = _row_value(row, "task_id", 0)
+        return session_id, task_id, task_registry.task_incarnation(session_id, task_id)
+
+    def untold(group: list) -> list:
+        return [r for r in group if told_key(r) not in _park_checked_in]
+
+    commands, working = untold(commands), untold(working)
+    rows = commands + working + quiet
+    if not rows:
         return False
-    minutes = max(1, parked_seconds // 60)
-    listed = "\n".join(
-        f"- {_row_value(r, 'task_id', 0)}: "
-        + defang_harness_markers(" ".join(str(_row_value(r, "title", 3) or "command").split())[:200])
-        for r in due
-    )
+    try:
+        steps = await asyncio.to_thread(_describe_rows, session_id, working + quiet)
+    except Exception:  # noqa: BLE001 — the check-in matters more than its detail
+        logger.warning("Park watchdog: activity of %s unreadable", session_id, exc_info=True)
+        steps = {}
+
+    def listed(group: list) -> str:
+        lines = []
+        for row in group:
+            task_id = str(_row_value(row, "task_id", 0))
+            title = " ".join(str(_row_value(row, "title", 3) or "task").split())[:200]
+            lines.append(defang_harness_markers(
+                f"- {task_id}: {title}" + (f" ({steps[task_id]})" if task_id in steps else "")))
+        return "\n".join(lines)
+
+    parts = [
+        f"This chat has waited {max(1, parked_seconds // 60)} minutes for background work that is "
+        "STILL RUNNING. Nothing was stopped, and you are still woken when it ends."
+    ]
+    if quiet:
+        parts.append(
+            f"Agents with no recent activity, or a Swarm that has one:\n{listed(quiet)}\n"
+            "They may be in one long step, or stuck. Judge by the latest step; ask one with "
+            "SendMessage, or stop it with TaskStop and carry on without it. You are told again "
+            "if they stay quiet.")
+    if working:
+        parts.append(f"Agents at work:\n{listed(working)}")
+    if commands:
+        parts.append(
+            f"Commands:\n{listed(commands)}\n"
+            "Look at their output once with TaskOutput. If one is stuck, for example waiting "
+            "for something that already happened, stop it with TaskStop.")
+    parts.append("If nothing needs you, end your turn and keep waiting.")
+    body = "\n".join(parts)
     prompt = (
         "<system-reminder>\n"
-        f"This chat has waited {minutes} minutes for background commands that are "
-        f"STILL RUNNING:\n{listed}\n"
-        "Nothing was stopped, and you are still woken when they end. Look at "
-        "their output once with TaskOutput. If one is stuck, for example waiting "
-        "for something that already happened, stop it with TaskStop and carry on. "
-        "If they are working, end your turn and keep waiting. This is the only "
-        "check-in for these commands.\n"
+        f"{body}\n"
         "</system-reminder>"
     )
-    turn = await turn_scheduler._enqueue_context_wake(session_id, "wakeup", [], [], prompt)
+    async with turn_scheduler._terminal_delivery_lock(session_id):
+        turn = await turn_scheduler._enqueue_context_wake(session_id, "unpark", [], [], prompt)
     if not turn.get("id"):
         return False
-    _park_checked_in.update((session_id, _row_value(r, "task_id", 0)) for r in due)
+    _park_checked_in.update(told_key(r) for r in rows)
     turn_scheduler.kick(session_id)
     logger.info(
-        "Park watchdog: session %s parked %ss on %d command(s) still running; "
-        "queued check-in turn %s", session_id, parked_seconds, len(due), turn["id"],
+        "Park watchdog: session %s parked %ss on work still running (%d command(s), "
+        "%d agent(s) working, %d quiet); queued check-in turn %s",
+        session_id, parked_seconds, len(commands), len(working), len(quiet), turn["id"],
     )
     return True
 
@@ -835,9 +949,10 @@ async def _force_stalled_park(
     """Break one stalled park: settle its tasks, fire their frames, unstick it.
 
     Agents and Swarms still progressing within ``progress_window`` seconds are
-    skipped (#417), and so are commands whose process still runs. When nothing
-    else is left no task is touched and False is returned: the park is a long
-    wait, not a lost wake. Running commands get their check-in either way.
+    skipped (#417), and so is everything that still exists (:func:`_still_here`)
+    and every command whose process runs. When nothing else is left no task is
+    touched and False is returned: the park is a long wait, not a lost wake.
+    What is skipped is told to the chat either way (:func:`_check_in`).
     Returns True when the park was forced.
     """
     from app.core import turn_scheduler
@@ -860,11 +975,10 @@ async def _force_stalled_park(
     # A Task worker's report is still delivered if it finishes after all
     # (``rearm_wake`` below), so its frame must not promise otherwise.
     agent_summary = (
-        f"Stopped waiting: this work showed no progress for the last "
-        f"{progress_window}s after the session had been parked on it for "
-        f"{parked_seconds}s. The app settled its task so the session could "
-        "move on — it was not a failure. If it still finishes, its "
-        "report is delivered then."
+        f"Stopped waiting: this work is no longer running anywhere and showed "
+        f"no progress for the last {progress_window}s, after the session had "
+        f"been parked on it for {parked_seconds}s. It never sent a report. "
+        "Should one still arrive, it is delivered then."
     )
     try:
         rows = await asyncio.to_thread(
@@ -886,6 +1000,8 @@ async def _force_stalled_park(
             return False
     live: Dict[str, str] = {}
     commands: list = []
+    working: list = []
+    quiet: list = []
     stalled: list = []
     for row in rows:
         if _live_command(row):
@@ -897,36 +1013,46 @@ async def _force_stalled_park(
             evidence = await asyncio.to_thread(
                 _live_worker_evidence, row, progress_window, swarms
             )
-        except Exception:  # noqa: BLE001 — no evidence: original treatment
-            logger.debug("Park watchdog: progress check failed", exc_info=True)
-            evidence = None
-        if evidence:
-            live[_row_value(row, "task_id", 0)] = evidence
+            here = bool(evidence) or await asyncio.to_thread(_still_here, row, session_id)
+            silent = not evidence or (_is_swarm(row) and await asyncio.to_thread(
+                _has_quiet_member, swarms.get(str(_row_value(row, "task_id", 0))), progress_window))
+        except Exception:  # noqa: BLE001 — unknown is not gone: next tick decides
+            logger.warning("Park watchdog: progress check failed", exc_info=True)
+            evidence, here, silent = "unreadable", True, False
+        if here:
+            live[_row_value(row, "task_id", 0)] = evidence or "quiet"
+            (quiet if silent else working).append(row)
         else:
             stalled.append(row)
     # Settling a member of a Swarm that goes on would wake nobody and still end
     # the park, so nothing would check the Swarm again.
     owned = set().union(*(_member_ids(swarms[key]) for key in live if key in swarms))
     stalled = [row for row in stalled if str(_row_value(row, "task_id", 0)) not in owned]
+
+    def told_by_its_swarm(row: Any) -> bool:
+        return (str(_row_value(row, "task_id", 0)) in owned
+                or _in_another_chats_swarm(row, session_id))
+
+    working = [row for row in working if not told_by_its_swarm(row)]
+    quiet = [row for row in quiet if not told_by_its_swarm(row)]
     # A nested Swarm's members belong to the worker that launched it, which is
     # itself one of the rows here. Without it nothing else would end this park.
     own = [row for row in stalled if not _in_another_chats_swarm(row, session_id)]
     if own or live:
         stalled = own
-    if commands:
-        await _check_in_on_commands(session_id, commands, parked_seconds)
-        if not live and not stalled:
+    if not stalled and (commands or working or quiet):
+        await _check_in(session_id, commands, working, quiet, parked_seconds)
+        if not live:
             return False
     if live and not stalled:
-        # Every task this park waits on is a worker that is still working:
-        # keep waiting. Its own completion wakes the session; the next tick
-        # checks again, so a worker that goes quiet is reaped then.
+        # Every task this park waits on still exists: keep waiting. Its own
+        # completion wakes the session.
         if session_id not in _park_deferred:
             _park_deferred.add(session_id)
             logger.warning(
                 "Park watchdog: session %s parked %ss (turn %s) is past the "
-                "force ceiling but waits on %d worker(s) still progressing "
-                "(%s); not forcing", session_id, parked_seconds, turn_id,
+                "force ceiling but waits on %d worker(s) still running "
+                "(%s); not forcing",session_id, parked_seconds, turn_id,
                 len(live), ", ".join(f"{t}: {e}" for t, e in sorted(live.items())),
             )
         return False
@@ -937,6 +1063,12 @@ async def _force_stalled_park(
             "running: %s", session_id, len(live), ", ".join(sorted(live)),
         )
     rows = stalled
+    try:
+        last_steps = await asyncio.to_thread(
+            _describe_rows, session_id, [r for r in rows if _is_swarm(r) or _row_value(r, "kind", 5) == "agent"])
+    except Exception:  # noqa: BLE001 — the settle matters more than its detail
+        logger.warning("Park watchdog: activity of %s unreadable", session_id, exc_info=True)
+        last_steps = {}
 
     for row in rows:
         task_id = _row_value(row, "task_id", 0)
@@ -945,6 +1077,8 @@ async def _force_stalled_park(
             continue
         kind = "agent" if _is_swarm(row) else _row_value(row, "kind", 5) or "shell"
         row_summary = agent_summary if kind == "agent" else summary
+        if kind == "agent" and str(task_id) in last_steps:
+            row_summary += f" What is known of it: {last_steps[str(task_id)]}."
         try:
             await asyncio.to_thread(mark_background_task_killed, task_id, session_id)
             from app.core.task_persistence import broadcast_running_task_presence
@@ -1002,6 +1136,13 @@ async def _force_stalled_park(
         logger.debug(
             "Park watchdog: parked-marker clear failed", exc_info=True
         )
+
+    if commands or working or quiet:
+        # Only now: a result settled above would have replaced it in the queue.
+        try:
+            await _check_in(session_id, commands, working, quiet, parked_seconds)
+        except Exception:  # noqa: BLE001 — the settle above stands
+            logger.warning("Park watchdog: check-in for %s failed", session_id, exc_info=True)
 
     logger.warning(
         "Park watchdog: forced %d task frame(s) for session %s parked %ss "
