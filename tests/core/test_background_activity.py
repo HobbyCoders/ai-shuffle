@@ -1,0 +1,77 @@
+"""When a chat's running agents last did something (its running-tasks list)."""
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.core.background_activity import last_activity
+from app.core.task_registry import task_registry
+from app.db import database, session_events
+from app.db.base import get_db
+
+OLD = "2000-01-01T00:00:00+00:00"
+
+
+@pytest.fixture(autouse=True)
+def _registry():
+    task_registry.reset_all()
+    yield
+    task_registry.reset_all()
+
+
+def _writes(session_id, *stamps):
+    for stamp in stamps:
+        session_events.append_events(session_id, [
+            {"type": "message.assistant", "payload": {"text": "working"}}])
+        with get_db() as conn:
+            conn.cursor().execute(
+                "UPDATE session_events SET created_at=%s WHERE session_id=%s AND seq="
+                "(SELECT MAX(seq) FROM session_events WHERE session_id=%s)",
+                (stamp, session_id, session_id))
+
+
+def _chat():
+    for session_id in ("chat", "solo", "busy", "done"):
+        database.create_session(session_id=session_id, profile_id=None, title=session_id)
+    task_registry.start_task("chat", "solo", "agent", "solo")
+    task_registry.start_task("chat", "cmd", "shell", "npm test")
+    _writes("solo", OLD, "2026-01-02T00:00:00+00:00")
+    _writes("busy", "2026-01-03T00:00:00+00:00")
+    _writes("done", "2026-01-09T00:00:00+00:00")
+    member = {"id": "m", "worker_session_id": "busy", "status": "running"}
+    session_events.append_events("chat", [
+        {"type": "swarm.updated", "payload": {"swarm": swarm}} for swarm in (
+            {"id": "swarm_1", "status": "running", "updated_at": OLD, "tasks": [
+                member, {"id": "d", "worker_session_id": "done", "status": "completed"}]},
+            {"id": "swarm_over", "status": "completed", "updated_at": OLD, "tasks": [member]},
+        )])
+
+
+def _day(stamp):
+    return str(stamp)[:10]
+
+
+def test_each_running_agent_and_swarm_reports_its_newest_activity(mock_db):
+    _chat()
+
+    activity = last_activity("chat")
+
+    # The finished member's later write is not the running swarm's activity.
+    assert {key: _day(value) for key, value in activity.items()} == {
+        "solo": "2026-01-02", "busy": "2026-01-03", "swarm_1": "2026-01-03"}
+
+
+def test_the_endpoint_answers_for_the_chat_and_refuses_strangers(mock_db, monkeypatch):
+    from app.api import swarms
+    from app.api.auth import require_auth
+
+    _chat()
+    app = FastAPI()
+    app.include_router(swarms.router, prefix="/api/sessions")
+    app.dependency_overrides[require_auth] = lambda: "token"
+    client = TestClient(app)
+
+    body = client.get("/api/sessions/chat/background-activity").json()
+    assert _day(body["activity"]["swarm_1"]) == "2026-01-03"
+
+    monkeypatch.setattr(swarms, "get_api_user_from_request", lambda _request: {"id": "someone"})
+    assert client.get("/api/sessions/chat/background-activity").status_code == 403

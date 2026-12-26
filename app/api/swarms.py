@@ -1,4 +1,6 @@
 """Owner-authorized workflow snapshot and cancellation endpoints."""
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from app.api.auth import require_auth, get_api_user_from_request
 from app.api.sessions_helpers import check_transcript_access, require_session
@@ -21,6 +23,14 @@ async def list_swarms(session_id: str, request: Request, token: str = Depends(re
     # Snapshots carry task briefs and reports: the transcript rule (#1877).
     await check_transcript_access(request, await owned_session(request, session_id))
     return {"swarms": await swarm.snapshots(session_id)}
+
+@router.get("/{session_id}/background-activity")
+async def background_activity(session_id: str, request: Request, token: str = Depends(require_auth)):
+    """When each running agent or swarm of this chat last did something."""
+    await owned_session(request, session_id)
+    from app.core.background_activity import last_activity
+
+    return {"activity": await asyncio.to_thread(last_activity, session_id)}
 
 @router.post("/{session_id}/swarms/{swarm_id}/cancel")
 async def cancel_swarm(session_id: str, swarm_id: str, request: Request, token: str = Depends(require_auth)):

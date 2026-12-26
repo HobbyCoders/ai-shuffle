@@ -330,6 +330,45 @@ export function memberStateLabel(status: SwarmTask['status']): string {
 	return MEMBER_STATE[status] ?? status;
 }
 
+/** "just now", "5m ago", "1h ago". */
+export function formatAgo(at: number, now: number): string {
+	const mins = Math.round(Math.max(0, now - at) / 60_000);
+	if (mins < 1) return 'just now';
+	return mins < 60 ? `${mins}m ago` : `${Math.floor(mins / 60)}h ago`;
+}
+
+/** How long a row runs before its last activity is worth a line. */
+export const ACTIVITY_AFTER_MS = 10 * 60_000;
+/** Silence this long reads as a warning (the app's own first check, too). */
+export const QUIET_AFTER_MS = 30 * 60_000;
+
+/**
+ * The line that tells a long wait from a lost one, or null while it says
+ * nothing useful: a young row, a command, or no reading for it.
+ */
+export function activityNote(
+	row: RunRow,
+	activity: Readonly<Record<string, number>>,
+	now: number
+): { text: string; quiet: boolean } | null {
+	const at = activity[row.id];
+	if (row.state !== 'running' || row.type === 'chat' || at === undefined) return null;
+	if (row.startedAt === null || now - row.startedAt < ACTIVITY_AFTER_MS) return null;
+	const quiet = now - at >= QUIET_AFTER_MS;
+	return { text: quiet ? `No activity for ${formatElapsed(at, now)}` : `Last activity ${formatAgo(at, now)}`, quiet };
+}
+
+/** Members listed under a closed swarm row; the rest are counted. */
+const ENDED_SHOWN = 3;
+
+/** A swarm's ended members, newest first: what a closed row lists as they end. */
+export function endedMembers(row: SwarmRow): { shown: SwarmMemberRow[]; more: number } {
+	const ended = row.members
+		.filter((m) => m.endedAt !== null && m.status !== 'running' && m.status !== 'queued')
+		.sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
+	return { shown: ended.slice(0, ENDED_SHOWN), more: Math.max(0, ended.length - ENDED_SHOWN) };
+}
+
 // ── Watches (#371 step 3) ────────────────────────────────────────────────────
 // A chat lists the watches it created (`watchesForChat`). A watch whose
 // creating chat is gone, or not known, is listed in every chat instead, so it

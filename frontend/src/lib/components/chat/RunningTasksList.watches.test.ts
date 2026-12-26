@@ -59,6 +59,7 @@ vi.mock('$lib/stores/swarms', () => ({
 	swarms: { subscribe: mocks.swarmState.subscribe, hydrate: vi.fn(async () => {}), cancel: vi.fn(), receive: vi.fn(), refreshKnown: vi.fn() }
 }));
 vi.mock('$lib/stores/usage-target', () => ({ usageTargetDeviceName: mocks.deviceName }));
+vi.mock('$lib/api/background-activity', () => ({ backgroundActivity: vi.fn(async () => ({})) }));
 vi.mock('$lib/api/sessions', () => ({ stopSessionTask: mocks.stopSessionTask }));
 vi.mock('$lib/api/watches', () => ({
 	listWatches: mocks.listWatches,

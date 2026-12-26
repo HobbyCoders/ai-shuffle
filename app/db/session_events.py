@@ -917,6 +917,24 @@ def get_latest_task_updates(session_id: str) -> List[Dict[str, Any]]:
         return [_parse_payload(row["payload"]) for row in cursor.fetchall()]
 
 
+def newest_event_times(session_ids: list[str]) -> dict[str, str]:
+    """Each session's newest transcript event as an ISO time; absent when it has none."""
+    times: dict[str, str] = {}
+    with get_db() as conn:
+        cursor = conn.cursor()
+        for session_id in session_ids:
+            cursor.execute(
+                "SELECT created_at FROM session_events WHERE session_id = %s "
+                "ORDER BY seq DESC LIMIT 1",
+                (session_id,),
+            )
+            row = cursor.fetchone()
+            if row is not None and row["created_at"] is not None:
+                stamp = row["created_at"]
+                times[session_id] = stamp if isinstance(stamp, str) else stamp.isoformat()
+    return times
+
+
 def get_latest_swarm_snapshots(session_id: str) -> list[dict[str, Any]]:
     """Latest durable publication per workflow, without replaying the transcript.
 
