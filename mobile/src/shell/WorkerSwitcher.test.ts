@@ -21,6 +21,7 @@ vi.mock('$lib/services/voiceCall', async () => {
 import { get } from 'svelte/store';
 import { listInstalls } from '$lib/api/installs';
 import { refreshWorkerPresence, resetWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
+import { bindParkedDrafts } from '$lib/stores/session/parked-drafts';
 import WorkerSwitcher from './WorkerSwitcher.svelte';
 
 type TestWindow = Window & { shuffleShell?: unknown };
@@ -40,7 +41,8 @@ function inApp(capabilities: string[], bridge = true) {
 const tell = async (type: string, detail: unknown) => { window.dispatchEvent(new CustomEvent(type, { detail })); await tick(); };
 const appList = () => tell('shuffleworkers', { workers: [
 	{ id: 'w1', name: 'DesktopWorker', online: true, current: true, authorized: true, origin: null },
-	{ id: 'w2', name: 'ServerWorker', online: true, current: false, authorized: true, origin: 'https://nas.test' }
+	{ id: 'w2', name: 'ServerWorker', online: true, current: false, authorized: true, origin: 'https://nas.test' },
+	{ id: 'w3', name: 'Laptop', online: true, current: false, authorized: true, origin: null }
 ] });
 
 /** Mounted, with what it says to the shell. */
@@ -165,7 +167,7 @@ describe('switching in the app', () => {
 		const { said } = show(true);
 		await connected(said);
 		await appList();
-		expect(screen.getAllByRole('radio')).toHaveLength(2);
+		expect(screen.getAllByRole('radio')).toHaveLength(3);
 		await fireEvent.click(row('ServerWorker'));
 		expect(posted().at(-1)).toEqual({ type: 'connect', worker: 'w2' });
 		expect(row('ServerWorker').textContent).toContain('Connecting');
@@ -192,14 +194,46 @@ describe('switching in the app', () => {
 		expect(screen.getByRole('alert').textContent).toBe('Could not connect to ServerWorker');
 	});
 
+	it('hears only the answer to what it last asked', async () => {
+		inApp(['worker-list']);
+		// The directory comes after the tap: the row stays the one that was tapped.
+		let arrive!: (workers: ReturnType<typeof reply>) => void;
+		vi.mocked(listInstalls).mockReturnValue(new Promise((resolve) => { arrive = resolve; }));
+		const { said } = show(true);
+		await appList();
+		vi.useFakeTimers();
+		const answer = (worker: string, state: string) => tell('shuffleconnect', { worker, state, message: `about ${worker}` });
+		await fireEvent.click(row('ServerWorker'));
+		arrive(reply());
+		await vi.advanceTimersByTimeAsync(0);
+		expect(row('ServerWorker').textContent).toContain('Connecting');
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(screen.getByRole('alert').textContent).toBe('Could not connect to ServerWorker');
+		// Settled, and the sheet is closed: a late answer opens nothing.
+		said.open = false;
+		for (const state of ['connecting', 'refused']) await answer('w2', state);
+		expect([said.open, said.trouble]).toEqual([false, null]);
+		// Laptop is asked now: the first worker's answers are not about it.
+		await fireEvent.click(row('Laptop'));
+		for (const state of ['connecting', 'refused']) await answer('w2', state);
+		expect([said.name, said.trouble]).toEqual(['Laptop', 'connecting']);
+		await vi.advanceTimersByTimeAsync(4000);
+		await answer('w3', 'connecting');
+		await vi.advanceTimersByTimeAsync(29_000);
+		expect(said.trouble).toBe('connecting');
+		await answer('w3', 'refused');
+		expect(screen.getByRole('alert').textContent).toBe('about w3');
+	});
+
 	it('keeps what is typed for the way back', async () => {
 		inApp(['worker-list']);
+		bindParkedDrafts('admin:sam');
 		sessionStorage.setItem('__aihub_draft_new', 'half a thought');
 		const { said } = show(true);
 		await connected(said);
 		await appList();
 		await fireEvent.click(row('ServerWorker'));
-		expect(localStorage.getItem('ai-shuffle:parked-drafts')).toContain('half a thought');
+		expect(Object.entries({ ...localStorage }).find(([key]) => key.startsWith('ai-shuffle:parked-drafts:'))?.[1]).toContain('half a thought');
 	});
 
 	it('asks before a switch ends a voice call', async () => {
@@ -247,6 +281,19 @@ describe('switching without the app\'s list', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Add worker' }));
 		expect(posted().at(-1)).toEqual({ type: 'workers' });
 		expect(posted().some((m) => ['worker-list', 'connect', 'add-worker'].includes(m.type))).toBe(false);
+	});
+
+	it('goes quiet after a short wait when an older app stayed: that app says why itself', async () => {
+		inApp(['worker-switch']);
+		const { said } = show(true);
+		await connected(said);
+		vi.useFakeTimers();
+		await fireEvent.click(row('ServerWorker'));
+		expect(said.trouble).toBe('connecting');
+		said.open = false;
+		await vi.advanceTimersByTimeAsync(5000);
+		expect([said.trouble, said.open]).toEqual([null, false]);
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 
 	it('opens the other worker\'s own phone UI in a browser, with nothing to add', async () => {

@@ -25,9 +25,9 @@
 	import { sessions } from '$lib/stores/app-data.svelte';
 	import { streamingSessions } from '$lib/stores/active-session';
 	import { needsYou } from '$lib/stores/needs-you.svelte';
-	import { parkDrafts } from '$lib/stores/session/draft-persistence';
+	import { parkDrafts } from '$lib/stores/session/parked-drafts';
 	import { addNativeWorker, announceWorkerBar, connectNativeWorker, HANGUP_WAIT_MS, hasShellBridge, leaveCall, watchNativeConnect, watchNativeWorkers, type NativeWorker } from '$lib/api/native-shell';
-	import { connectionWorkers, mergeWorkers, switchRoute, workerState, WORKER_SWITCH_CAPABILITY, type ConnectionWorker, type SwitchRoute } from './worker-connection';
+	import { connectionWorkers, mergeWorkers, switchRoute, workerKey, workerState, WORKER_SWITCH_CAPABILITY, type ConnectionWorker, type SwitchRoute } from './worker-connection';
 
 	interface Props {
 		/** Id of the connection in words, for the chat title this describes. */
@@ -61,8 +61,11 @@
 	let loading = $state(false);
 	let loadError = $state(false);
 	let browserOnline = $state(true);
-	let connecting = $state<string | null>(null);
-	let refused = $state<{ id: string; reason: string } | null>(null);
+	/** The row that was tapped, by `workerKey`, and the name it had then. */
+	let connecting = $state.raw<{ key: string; name: string } | null>(null);
+	let refused = $state.raw<{ key: string; reason: string } | null>(null);
+	/** What the app was asked and has not settled. Any other answer is a late one. */
+	let asked: ConnectionWorker | null = null;
 	let mounted = false;
 	let connectTimer: ReturnType<typeof setTimeout> | undefined;
 	let statusTimer: ReturnType<typeof setTimeout> | undefined;
@@ -106,10 +109,9 @@
 		const timer = setInterval(refresh, STATUS_REFRESH_MS);
 		const stopList = watchNativeWorkers((list) => (appWorkers = list));
 		const stopConnect = watchNativeConnect(({ worker, state, message }) => {
-			const row = workers.find((w) => w.appId === worker);
-			if (!row || row.current) return;
-			if (state === 'refused') refuse(row, message);
-			else begin(row, CONNECT_MS);
+			if (!asked || asked.appId !== worker) return;
+			if (state === 'refused') refuse(asked, message);
+			else wait(asked, CONNECT_MS);
 		});
 		window.addEventListener('online', online);
 		window.addEventListener('offline', offline);
@@ -176,7 +178,7 @@
 		} catch { /* Only the first paint is poorer for it. */ }
 	}
 
-	const connectingName = $derived(connecting ? (workers.find((w) => w.id === connecting)?.name ?? 'worker') : null);
+	const connectingName = $derived(connecting?.name ?? null);
 	const lastName = remembered(NAME_KEY);
 	/** One worker in a browser leaves nothing to switch and nothing to add. */
 	const switchable = $derived(inApp || workers.length > 1);
@@ -206,20 +208,21 @@
 	}
 
 	// --- switching ---------------------------------------------------------------
-	function begin(worker: ConnectionWorker, wait: number) {
+	function wait(worker: ConnectionWorker, ms: number, over = () => refuse(worker, '')) {
 		refused = null;
-		connecting = worker.id;
+		connecting = { key: workerKey(worker), name: worker.name };
 		clearTimeout(connectTimer);
-		connectTimer = setTimeout(() => refuse(worker, ''), wait);
+		connectTimer = setTimeout(over, ms);
 	}
 	function stopConnecting() {
 		clearTimeout(connectTimer);
 		connecting = null;
+		asked = null;
 	}
 	/** Back to the list, with the reason on the row that was tapped. */
 	function refuse(worker: ConnectionWorker, reason: string) {
 		stopConnecting();
-		refused = { id: worker.id, reason: reason || `Could not connect to ${worker.name}` };
+		refused = { key: workerKey(worker), reason: reason || `Could not connect to ${worker.name}` };
 		open = true;
 	}
 
@@ -232,17 +235,24 @@
 		});
 		if (route.kind === 'current') return closeSheet();
 		if (route.kind === 'unavailable') return refuse(worker, route.reason);
-		begin(worker, HANGUP_WAIT_MS + ANSWER_MS);
+		wait(worker, HANGUP_WAIT_MS + ANSWER_MS);
 		if (!leaveCall(`Connecting to ${worker.name} ends the current voice call. Continue?`, () => go(worker, route))) stopConnecting();
 	}
 
 	function go(worker: ConnectionWorker, route: Exclude<SwitchRoute, { kind: 'current' | 'unavailable' }>) {
 		// The next page is another worker's: what is typed here waits on this phone.
 		parkDrafts();
-		// The app answers at once. Another worker's page takes as long as it takes.
-		begin(worker, route.kind === 'native' ? ANSWER_MS : CONNECT_MS);
-		if (route.kind !== 'native') window.location.assign(route.url);
-		else if (!connectNativeWorker(route.id)) refuse(worker, '');
+		if (route.kind === 'native') {
+			// The app answers at once. Another worker's page takes as long as it takes.
+			wait(worker, ANSWER_MS);
+			asked = worker;
+			if (!connectNativeWorker(route.id)) refuse(worker, '');
+			return;
+		}
+		// An app without the list says itself why it stayed, and tells the page nothing.
+		if (route.kind === 'app') wait(worker, ANSWER_MS, stopConnecting);
+		else wait(worker, CONNECT_MS);
+		window.location.assign(route.url);
 	}
 
 	function addWorker() {
@@ -267,10 +277,10 @@
 		{#if refused}<p class="sr-only" role="alert">{refused.reason}</p>{/if}
 		{#if workers.length}
 			<div class="workers" class:switching={!!connecting} role="radiogroup" aria-label="Connected to">
-				{#each workers as worker (worker.id)}
-					{@const going = connecting === worker.id}
+				{#each workers as worker (workerKey(worker))}
+					{@const going = connecting?.key === workerKey(worker)}
 					{@const state = going ? { line: 'working' as const, text: 'Connecting' } : workerState(worker)}
-					{@const reason = refused?.id === worker.id ? refused.reason : null}
+					{@const reason = refused?.key === workerKey(worker) ? refused.reason : null}
 					<button type="button" class="phone-sheet-row wk" class:going class:off={worker.online === false && !going} data-worker={worker.id}
 						role="radio" aria-checked={worker.current} aria-disabled={!!connecting} onclick={() => connect(worker)}>
 						<span class="wk-line">{#if state.line}<StateLine state={state.line} width={28} height={16} />{/if}</span>

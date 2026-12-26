@@ -1,8 +1,10 @@
 import { get, writable } from 'svelte/store';
 import { api } from '$lib/api/client';
+import { draftsChanged } from './draft-persistence';
 
 // The draft prefix makes account changes clear the note with other tab drafts.
-const key = '__aihub_draft_worktree-opening';
+export const OPENING_KEY = '__aihub_draft_worktree-opening';
+const key = OPENING_KEY;
 export interface Opening {
 	id: string; project: string; shared: string | null; generation: number;
 	prompt: string; paths?: string[]; dispatched?: boolean;
@@ -30,9 +32,11 @@ export function holdsDispatchedOpening(place: { sessionId: string | null; projec
 }
 export function keepOpening(note: Opening) {
 	try { sessionStorage.setItem(key, JSON.stringify(note)); } catch { /* storage unavailable */ }
+	draftsChanged();
 }
 export function finishOpening(id: string) {
 	try { if (pendingOpening()?.id === id) sessionStorage.removeItem(key); } catch { /* unavailable */ }
+	draftsChanged();
 }
 /** Query admission only. Never replay the create, even if the check fails. */
 export async function admittedOpening(note: Opening): Promise<string | null> {

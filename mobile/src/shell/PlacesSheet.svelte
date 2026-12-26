@@ -5,11 +5,12 @@
 	 * there is something to know (place-facts), and one this viewer cannot open is
 	 * left out. The connected worker's name is the title, and the way to switch.
 	 */
-	import { onMount, untrack } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
 	import { hasShellBridge, openNativeAppSettings, openPhoneSection } from '$lib/api/native-shell';
 	import { terminalAccess } from '$lib/terminal/gating';
 	import { terminals } from '$lib/stores/terminals.svelte';
+	import { sessionOwnerBoundary } from '$lib/stores/session-owner';
 	import { activeView, type ViewType } from '$lib/stores/layout.svelte';
 	import { preloadPanelForView } from '$lib/components/deck/lazy/panels';
 	import WorkerName from './WorkerName.svelte';
@@ -32,7 +33,11 @@
 	// The worker's own answer decides whether there is a terminal to open.
 	onMount(() => { if (isAdmin) void terminals.ensureCapability(); });
 	const terminalReady = $derived(isAdmin && terminalAccess(terminals.capability).kind === 'ready');
-	$effect(() => { if (open) untrack(() => loadPlaceFacts(isAdmin)); });
+	// Asked afresh each time the menu opens, and for each account.
+	$effect(() => {
+		void $sessionOwnerBoundary;
+		if (open) loadPlaceFacts(isAdmin);
+	});
 
 	const main = $derived<Place[]>([
 		{ id: 'project', label: 'Projects' },
@@ -63,8 +68,10 @@
 		onOpen(place.id, name);
 		onClose();
 	}
-	function switchWorker() {
+	/** The Workers sheet opens once this one has given up its Back step. */
+	async function switchWorker() {
 		onClose();
+		await tick();
 		worker.onOpen();
 	}
 </script>

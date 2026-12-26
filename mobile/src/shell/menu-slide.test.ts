@@ -7,18 +7,21 @@ let clock = 0, step = 0;
 let action: ReturnType<typeof slideToPlace>;
 const open = vi.fn(), close = vi.fn(), chosen = vi.fn();
 
-function touch(type: string, x: number, y: number, { fingers = 1, cancelable = true } = {}) {
+/** `finger` does it at x, y; `fingers` are on the glass, unless it lifts. */
+function touch(type: string, x: number, y: number, { fingers = 1, finger = 0, cancelable = true, on = button as HTMLElement } = {}) {
 	const event = new Event(type, { bubbles: true, cancelable }) as TouchEvent;
 	const lifted = type === 'touchend' || type === 'touchcancel';
-	Object.defineProperty(event, 'touches', { value: lifted ? [] : Array.from({ length: fingers }, (_, i) => ({ identifier: i, clientX: x, clientY: y })) });
+	const all = Array.from({ length: fingers }, (_, i) => ({ identifier: i, clientX: x, clientY: y }));
+	Object.defineProperty(event, 'touches', { value: lifted ? all.filter((t) => t.identifier !== finger) : all });
+	Object.defineProperty(event, 'changedTouches', { value: [all[finger]] });
 	Object.defineProperty(event, 'timeStamp', { value: (clock += step) });
-	button.dispatchEvent(event);
+	on.dispatchEvent(event);
 	return event;
 }
 function slide(points: [number, number][], end = 'touchend') {
 	touch('touchstart', 30, 800);
 	for (const [x, y] of points) touch('touchmove', x, y);
-	return touch(end, 0, 0);
+	return touch(end, ...points[points.length - 1]);
 }
 const UP: [number, number][] = [[32, 770], [40, 700], [60, 600]];
 
@@ -42,7 +45,7 @@ describe('press, slide, let go', () => {
 		for (const [x, y] of UP) touch('touchmove', x, y);
 		expect(open).toHaveBeenCalledOnce();
 		expect(place.hasAttribute('data-under')).toBe(true);
-		expect(touch('touchend', 0, 0).defaultPrevented).toBe(true);
+		expect(touch('touchend', 60, 600).defaultPrevented).toBe(true);
 		expect(chosen).toHaveBeenCalledOnce();
 		expect(place.hasAttribute('data-under')).toBe(false);
 		expect(close).not.toHaveBeenCalled();
@@ -87,12 +90,32 @@ describe('press, slide, let go', () => {
 		expect(document.documentElement.hasAttribute('data-menu-slide')).toBe(false);
 	});
 
-	it('gives up on a second finger', () => {
+	it('goes by where the finger is let go, also when the sheet came up under it while it held still', () => {
+		const sheetUp = document.elementFromPoint;
+		document.elementFromPoint = () => document.body;
 		touch('touchstart', 30, 800);
 		for (const [x, y] of UP) touch('touchmove', x, y);
-		touch('touchmove', 60, 600, { fingers: 2 });
+		document.elementFromPoint = sheetUp;
+		touch('touchend', 60, 600);
+		expect(chosen).toHaveBeenCalledOnce();
+		// And off the place again: nothing was chosen, whatever it passed.
+		touch('touchstart', 30, 800);
+		for (const [x, y] of UP) touch('touchmove', x, y);
+		touch('touchend', 60, 780);
+		expect(chosen).toHaveBeenCalledOnce();
 		expect(close).toHaveBeenCalledOnce();
-		touch('touchend', 0, 0);
+	});
+
+	it('gives up on a second finger, wherever it lands', () => {
+		for (const on of [button, place]) {
+			close.mockReset();
+			touch('touchstart', 30, 800);
+			for (const [x, y] of UP) touch('touchmove', x, y);
+			touch('touchstart', 60, 600, { fingers: 2, finger: 1, on });
+			expect(close).toHaveBeenCalledOnce();
+			touch('touchend', 60, 600, { fingers: 2 });
+			touch('touchend', 60, 600);
+		}
 		expect(chosen).not.toHaveBeenCalled();
 	});
 });

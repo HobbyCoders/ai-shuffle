@@ -16,6 +16,7 @@ import '$lib/stores/sessionMode.svelte';
 import '$lib/stores/browser-panel.svelte';
 import { getOrCreateDeviceId } from '$lib/stores/device-id';
 import { bindSessionOwner } from '$lib/stores/session-owner';
+import { bindParkedDrafts } from '$lib/stores/session/parked-drafts';
 import { promptStash } from '$lib/stores/session/prompt-stash';
 import { preferenceSync } from './preferences';
 import { RESOURCE_NAMES, resourceSync } from './resource-sync';
@@ -216,6 +217,7 @@ export function startLiveSync() {
   try { cachedOwner = localStorage.getItem('ai-shuffle-preferences-owner'); } catch { /* no cache */ }
   // Retire old editors and restores before resetting adapters can notify them.
   if (bindSessionOwner(owner, next, cachedOwner)) activeSession.resetForAccountChange();
+  if (bindParkedDrafts(next)) activeSession.expectTabRestore();
   const previous = owner; disconnect(!!previous); owner = next;
   // Reads sent since the page started already belong to the first owner.
   boundAt = previous === undefined ? startedAt : performance.now();

@@ -158,11 +158,22 @@ export function originOf(raw: unknown): string | null {
 	}
 }
 
-/** The workers in a `shuffleworkers` detail, each once, or null when it is not a list. */
+/** Of one worker listed twice: the connected entry, then the one that can connect. */
+function better(a: NativeWorker, b: NativeWorker): NativeWorker {
+	return !a.current && (b.current || (b.authorized && !a.authorized)) ? b : a;
+}
+
+/**
+ * The workers in a `shuffleworkers` detail, each id and each address once, or
+ * null when it is not a list. The id is what a tap connects to, so it decides
+ * who an entry is: one that gives an id a second address says nothing sure
+ * about either, and that worker is left without one.
+ */
 export function parseNativeWorkers(detail: unknown): NativeWorker[] | null {
 	const raw = (detail as { workers?: unknown } | null | undefined)?.workers;
 	if (!Array.isArray(raw)) return null;
-	const out: NativeWorker[] = [];
+	const byId = new Map<string, NativeWorker>();
+	const disputed = new Set<string>();
 	for (const entry of raw.slice(0, MAX_WORKERS)) {
 		if (!entry || typeof entry !== 'object') continue;
 		const { id, name, online, current, authorized, origin } = entry as Record<string, unknown>;
@@ -171,16 +182,23 @@ export function parseNativeWorkers(detail: unknown): NativeWorker[] | null {
 			id,
 			name: line(name, MAX_NAME) || 'Worker',
 			online: typeof online === 'boolean' ? online : null,
-			current: current === true && !out.some((w) => w.current),
+			current: current === true,
 			authorized: authorized !== false,
 			origin: originOf(origin)
 		};
-		const twin = out.findIndex((w) => w.id === id || (!!worker.origin && w.origin === worker.origin));
-		if (twin < 0) out.push(worker);
-		// The same worker twice: the connected entry, then the one that can connect.
-		else if (!out[twin].current && (worker.current || (worker.authorized && !out[twin].authorized))) out[twin] = worker;
+		const twin = byId.get(id);
+		if (twin?.origin && worker.origin && twin.origin !== worker.origin) disputed.add(id);
+		byId.set(id, twin ? { ...better(twin, worker), origin: twin.origin ?? worker.origin } : worker);
 	}
-	return out;
+	const out: NativeWorker[] = [];
+	for (const [id, worker] of byId) {
+		if (disputed.has(id)) worker.origin = null;
+		const twin = worker.origin ? out.findIndex((w) => w.origin === worker.origin) : -1;
+		if (twin < 0) out.push(worker);
+		else out[twin] = better(out[twin], worker);
+	}
+	const connected = out.find((w) => w.current);
+	return out.map((w) => (w.current && w !== connected ? { ...w, current: false } : w));
 }
 
 /** Ask the app for its workers and hear every change. Returns the way to stop. */

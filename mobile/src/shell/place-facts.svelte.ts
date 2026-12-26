@@ -1,31 +1,27 @@
 /**
  * The one short fact a place in the menu can carry, when there is something to
- * know. Read when the menu opens, never on a timer, and never waited for: a
- * place without its fact is still the place.
+ * know. Read each time the menu opens, never on a timer, and never waited for: a
+ * place without its fact is still the place. Nothing to say is better than
+ * something old, so a fact lasts until the next opening asks again. Both lists
+ * are the owner's alone (HTTP 403 for anyone else), so nobody else asks.
  */
 import { getAutomations } from '$lib/api/automations';
-import { prWatches } from '$lib/stores/pr-watches.svelte';
+import { listPrWatches } from '$lib/api/pr-watches';
 
-const FRESH_MS = 60_000;
-let failedAutomations = $state(0);
-let askedAt = 0;
+let facts = $state.raw<Record<string, string>>({});
+let opening = 0;
 
 export function loadPlaceFacts(isAdmin: boolean): void {
-	void prWatches.load().catch(() => {});
-	if (!isAdmin || Date.now() - askedAt < FRESH_MS) return;
-	askedAt = Date.now();
-	getAutomations().then(
-		(all) => { failedAutomations = all.filter((a) => a.is_enabled && a.status === 'error').length; },
-		// Nothing to say is better than something old.
-		() => { failedAutomations = 0; askedAt = 0; }
-	);
+	const mine = ++opening;
+	facts = {};
+	if (!isAdmin) return;
+	const say = (place: string, count: number, word: string) => {
+		if (mine === opening && count) facts = { ...facts, [place]: `${count} ${word}` };
+	};
+	getAutomations().then((all) => say('automations', all.filter((a) => a.is_enabled && a.status === 'error').length, 'failed'), () => {});
+	listPrWatches().then(({ watches }) => say('prs', watches.filter((w) => w.status === 'active' && w.needs_owner).length, 'waiting'), () => {});
 }
 
 export function placeFact(place: string): string | null {
-	if (place === 'automations') return failedAutomations ? `${failedAutomations} failed` : null;
-	if (place === 'prs') {
-		const waiting = Object.values(prWatches.byKey).filter((w) => w.status === 'active' && w.needs_owner).length;
-		return waiting ? `${waiting} waiting` : null;
-	}
-	return null;
+	return facts[place] ?? null;
 }

@@ -30,12 +30,14 @@
 	import OwnerAccessGate from '$lib/components/OwnerAccessGate.svelte';
 	import { ownerAccess } from '$lib/stores/owner-access.svelte';
 	import { parallelAuthProbesEnabled, prefetchAuthStatus } from '$lib/api/auth';
-	import { announceUiReady } from '$lib/api/native-shell';
+	import { announceUiReady, announceWorkerBar } from '$lib/api/native-shell';
 	import { notify } from '$lib/stores/notifications';
 	import { historyNotificationActions } from '$lib/services/error-actions';
 	import { installGlobalErrorHandlers } from '$lib/services/error-reporter';
 	import { bindVisualViewport } from '$lib/utils/visual-viewport';
 	import { startLiveSync } from '$lib/services/live-sync';
+	import { activeSession } from '$lib/stores/active-session';
+	import { takeParkedDrafts } from '$lib/stores/session/parked-drafts';
 	import { appData } from '$lib/stores/app-data.svelte';
 	import { initDesktop } from '$lib/services/desktop';
 	import { installFileLinkGuard } from '$lib/utils/file-link-guard';
@@ -66,10 +68,12 @@
 	function prepareSignedIn(): Promise<void> {
 		let deadline: ReturnType<typeof setTimeout> | undefined;
 		void Promise.resolve(notify.loadHistory()).catch(() => {});
-		return Promise.race([
+		const registry = Promise.race([
 			ensureModelRegistryHydrated().catch(() => {}),
 			new Promise((done) => { deadline = setTimeout(done, PREPARATION_DEADLINE_MS); })
-		]).then(() => { clearTimeout(deadline); prepared = true; });
+		]);
+		// A composer reads its draft when it mounts, so the drafts come first.
+		return Promise.all([registry, takeParkedDrafts().then((back) => { if (back) activeSession.expectTabRestore(); })]).then(() => { clearTimeout(deadline); prepared = true; });
 	}
 	// Notifications loaded after a reload get their buttons back
 	// ("Send report to support" on an error).
@@ -156,9 +160,13 @@
 	});
 
 	// The phone app covers this page until it has something to show: here, that
-	// it cannot get in (MobileAppLayout says so for everything after).
+	// it cannot get in (MobileAppLayout says so for everything after). Nothing
+	// here names the worker, so the app's own bar, with its way back in, stays.
 	$effect(() => {
-		if (mobileApp && !$auth.loading && ($auth.error ? !prepared : initialized && $auth.status?.authenticated === false)) announceUiReady();
+		if (mobileApp && !$auth.loading && ($auth.error ? !prepared : initialized && $auth.status?.authenticated === false)) {
+			announceWorkerBar(false);
+			announceUiReady();
+		}
 	});
 
 	async function refreshAuth() {

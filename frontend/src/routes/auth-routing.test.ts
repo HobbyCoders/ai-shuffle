@@ -353,6 +353,26 @@ it('loads the model registry and notifications once when the phone UI signs in a
 	expect(mocks.hydrate).toHaveBeenCalledOnce(); expect(mocks.history).toHaveBeenCalledOnce();
 });
 
+it.each([
+	['a check that fails', () => Promise.reject(new TypeError('Failed to fetch')), 'Could not verify your connection to this worker.'],
+	['an expired session', async () => Response.json(anonymous), 'Your session on this worker has expired.']
+])('keeps the phone app\'s own bar, its way back in, on %s', async (_, answer, said) => {
+	const postMessage = vi.fn();
+	Object.assign(window, { shuffleShell: { postMessage }, __SHUFFLE_MOBILE__: {
+		apiOrigin: 'https://pc.test', token: 'shc_test', native: { platform: 'android', bridge: 1, capabilities: ['worker-list'] } } });
+	try {
+		vi.stubGlobal('fetch', vi.fn((url: string) => url.endsWith('/auth/status') ? answer() : Promise.resolve(Response.json([]))));
+		const MobileHarness = (await import('$lib/test-stubs/MobileAuthHarness.svelte')).default;
+		const view = render(MobileHarness, { mounts: vi.fn() });
+		await waitFor(() => expect(view.getByText(said)).toBeTruthy());
+		await waitFor(() => expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw)))
+			.toEqual([{ type: 'worker-bar', shown: false }, { type: 'ui-ready' }]));
+	} finally {
+		delete (window as { shuffleShell?: unknown }).shuffleShell;
+		delete window.__SHUFFLE_MOBILE__;
+	}
+});
+
 it('mounts the phone UI page after a sign-in even if the model registry never answers', async () => {
 	const mounts = vi.fn();
 	statusRequests.mockResolvedValueOnce(Response.json(anonymous));
