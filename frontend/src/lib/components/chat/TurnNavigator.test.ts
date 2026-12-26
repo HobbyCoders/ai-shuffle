@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import TurnNavigator from './TurnNavigator.svelte';
+import { dockHeight } from './dock-height';
 import type { ChatMessage } from '$lib/stores/types';
 import { platform } from '$lib/stores/platform.svelte';
 import { deriveUserTurnNavigationItems } from '$lib/utils/transcript-navigation';
@@ -118,6 +119,16 @@ describe('TurnNavigator', () => {
 			expect(nav.style.top).toBe('150px');
 			await resizeTo(600);
 			expect(nav.style.top).toBe('250px');
+		});
+
+		it('counts what stands above the composer as height the transcript gave up', async () => {
+			const { container } = await mount(400, 100, 120);
+			expect(dockHeight(container)).toBe(120);
+			const prompts = container.insertBefore(document.createElement('div'), container.querySelector('.input-slot'));
+			prompts.className = 'prompt-stack';
+			Object.defineProperty(prompts, 'offsetTop', { value: 200 });
+			Object.defineProperty(container.querySelector('.input-slot'), 'offsetTop', { value: 330 });
+			expect(dockHeight(container)).toBe(250);
 		});
 
 		it('holds still while a draft grows and is sent, however far the transcript changes', async () => {

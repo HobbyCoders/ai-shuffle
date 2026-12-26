@@ -47,7 +47,7 @@
 			<div class="tool-row"><b>Grep</b><code>"linux" in desktop/</code></div>
 			<RunningTasksList sessionId={$activeSession.sessionId ?? null} />
 		</div>
-		<div class="input-slot input-wrapper">
+		<div class="prompt-stack">
 			<MobilePromptDock
 				sessionId={$activeSession.sessionId}
 				{permissions}
@@ -57,6 +57,8 @@
 				onPermission={(d) => { answers.push(d); setTimeout(() => (permissions = permissions.filter((p) => p.request_id !== d.request_id)), 1000); }}
 				onQuestion={(d) => { answers.push(d); setTimeout(() => (questions = questions.filter((q) => q.request_id !== d.request_id)), 1000); }}
 			/>
+		</div>
+		<div class="input-slot input-wrapper">
 			<ChatInput
 				compact
 				onBrowserToggle={() => (browserOpen = !browserOpen)}
@@ -83,5 +85,5 @@
 	.tool-row { display: flex; gap: 8px; font-size: 12.5px; color: var(--muted-foreground); }
 	.tool-row b { color: var(--foreground); font-weight: 550; }
 	.tool-row code { font-family: var(--font-mono); font-size: 12px; color: var(--foreground); }
-	.input-slot { flex-shrink: 0; }
+	.prompt-stack, .input-slot { flex-shrink: 0; }
 </style>

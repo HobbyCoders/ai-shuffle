@@ -727,9 +727,9 @@
 	:is(.word, .count, .fold, .review-btn, .q-opt, .q-send):focus-visible, .p-fold > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 	/* Typing with the keyboard up: keep the decision, drop to one line of context. */
-	:global(.input-slot:has(.ProseMirror-focused)) .prompt :is(.p-fold, .scope-word, .scope-row, .scope-hint, .p-note, .p-fine, .q-opts, .q-foot) { display: none; }
+	:global(.prompt-stack:has(+ .input-slot .ProseMirror-focused)) .prompt :is(.p-fold, .scope-word, .scope-row, .scope-hint, .p-note, .p-fine, .q-opts, .q-foot) { display: none; }
 	/* An input the headline could not say whole stays in view, two lines high. */
-	:global(.input-slot:has(.ProseMirror-focused)) .prompt { --cmd-lines: 2; }
+	:global(.prompt-stack:has(+ .input-slot .ProseMirror-focused)) .prompt { --cmd-lines: 2; }
 	@media (max-height: 720px) {
 		.prompt { --cmd-lines: 3; }
 		.prompt:has(.q-form) { max-height: 64dvh; }

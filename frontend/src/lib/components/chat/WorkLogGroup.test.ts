@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import type { ChatMessage } from '$lib/stores/types';
@@ -146,6 +146,32 @@ describe('WorkLogGroup', () => {
 			expect(screen.getByRole('button', { name: 'Show work details: Read 1 file' })).toBeTruthy();
 			expect(rowEl('read-a')).toBeNull();
 			expect(['finding', 'read-b'].map(shown)).toEqual([true, true]);
+		});
+
+		it('glides what stood under a row from where it was when the row folds, in the same task', async () => {
+			const [prompt, read] = turn;
+			const live = { ...read, toolStatus: 'running' as const, streaming: true };
+			// Each row on screen is 100px tall; jsdom has no layout.
+			const top = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+				return { top: 100 * [...document.querySelectorAll('.wlrow, .sequence-row:not([hidden])')].indexOf(this), height: 0 } as DOMRect;
+			});
+			const animate = vi.fn(function (this: Element, _frames: Keyframe[]) { return { cancel() {}, finished: Promise.resolve() }; });
+			Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate });
+			try {
+				const second = { ...live, id: 'second', content: 'Second' };
+				const view = render(WorkLogGroup, { ...logOf(true, [prompt, read, { ...live, id: 'first', content: 'First' }, second]), folds: createFoldState(memoryStorage()) });
+				const before = rowEl('second')!.closest('.sequence-row')!;
+				const from = before.getBoundingClientRect().top;
+				animate.mockClear();
+				await view.rerender(logOf(true, [prompt, read, { ...read, id: 'first', content: 'First' }, second]));
+				const moved = from - before.getBoundingClientRect().top;
+				expect(moved).toBe(100);
+				expect(animate.mock.contexts).toContain(before);
+				expect(animate.mock.calls[animate.mock.contexts.indexOf(before)][0]).toEqual([{ transform: `translateY(${moved}px)` }, { transform: 'none' }]);
+			} finally {
+				top.mockRestore();
+				delete (Element.prototype as { animate?: unknown }).animate;
+			}
 		});
 
 		it('opens the settled fold when the reader had an earlier run open, and keeps it through a reload', async () => {

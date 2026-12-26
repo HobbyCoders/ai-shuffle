@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { ChevronDown } from 'lucide-svelte';
+	import { dockHeight } from './dock-height';
 	import StateLine from '$lib/components/ui/StateLine.svelte';
 	import UserQuestion, { type UserQuestionData, type QuestionResponse } from '$lib/components/UserQuestion.svelte';
 
@@ -38,18 +39,20 @@
 	let starved = $state(false);
 	$effect(() => {
 		const body = content;
-		const slot = body?.closest('.input-slot');
 		const view = body?.closest('.chat-view');
-		if (!body || !slot || !view || typeof ResizeObserver === 'undefined') return;
+		const prompts = body?.closest('.prompt-stack');
+		const composer = view?.querySelector('.input-slot');
+		if (!body || !view || !prompts || !composer || typeof ResizeObserver === 'undefined') return;
 		const wide = window.matchMedia('(min-width: 640px)');
 		const measure = () => {
 			if (body.hidden) return;
-			room = Math.max(0, Math.floor(view.clientHeight - (slot.getBoundingClientRect().height - body.getBoundingClientRect().height)));
+			room = Math.max(0, Math.floor(view.clientHeight - (dockHeight(view) - body.getBoundingClientRect().height)));
 			starved = wide.matches && room === 0;
 		};
 		const observer = new ResizeObserver(measure);
 		observer.observe(view);
-		observer.observe(slot);
+		observer.observe(prompts);
+		observer.observe(composer);
 		measure();
 		return () => observer.disconnect();
 	});

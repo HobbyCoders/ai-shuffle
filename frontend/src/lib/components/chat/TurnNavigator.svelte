@@ -12,6 +12,7 @@
 	import type { UserTurnNavigationItem } from '$lib/utils/transcript-navigation';
 	import { resolveTurnNavigationIndex } from '$lib/utils/transcript-navigation';
 	import { platform } from '$lib/stores/platform.svelte';
+	import { dockHeight } from './dock-height';
 	import { tick as nextTick, untrack } from 'svelte';
 
 	interface Props {
@@ -145,7 +146,7 @@
 		if (!nav || !host || (scrubbing && !force)) return;
 		const available = host.clientHeight;
 		const height = restingHeight(nav);
-		const composer = nav.closest('.chat-view')?.querySelector('.input-slot')?.clientHeight ?? 0;
+		const composer = dockHeight(nav.closest('.chat-view'));
 		// A real change of window height ends the hold a tall draft left behind:
 		// measure against the composer as it rests, so the rail can centre again.
 		if (available + composer !== placedTotal) {

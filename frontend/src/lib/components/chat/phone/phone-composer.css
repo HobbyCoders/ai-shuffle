@@ -20,7 +20,7 @@ html:root .chat-input-wrapper.phone-composer {
 	background: var(--background);
 }
 /* What waits on the person is the card's upper half: no gap between the two. */
-html:root .input-slot:has(> .prompt-dock + .phone-composer) .phone-composer { padding-top: 0; }
+html:root .prompt-stack:has(> .prompt-dock:last-child) + .input-slot .phone-composer { padding-top: 0; }
 
 /* The card is painted by .composer-surface, so its edge can move alone. */
 html:root .phone-composer .chat-island {
@@ -57,8 +57,8 @@ html:root .phone-composer .textarea-wrapper {
 }
 /* An open question has its own place to type. With no draft in it, the message
    field steps aside for as long, so there is one place to write, not two. */
-html:root .input-slot:has(.prompt .q-body:not([hidden]) > .q-foot) .phone-composer:not(.has-draft):not(:has(.ProseMirror-focused)) .textarea-wrapper { display: none; }
-html:root .input-slot:has(.prompt .q-body:not([hidden]) > .q-foot) .phone-composer:not(.has-draft):not(:has(.ProseMirror-focused)) .input-area { grid-template-rows: 44px; }
+html:root .prompt-stack:has(.prompt .q-body:not([hidden]) > .q-foot) + .input-slot .phone-composer:not(.has-draft):not(:has(.ProseMirror-focused)) .textarea-wrapper { display: none; }
+html:root .prompt-stack:has(.prompt .q-body:not([hidden]) > .q-foot) + .input-slot .phone-composer:not(.has-draft):not(:has(.ProseMirror-focused)) .input-area { grid-template-rows: 44px; }
 
 html:root .phone-composer .composer-attach { grid-row: -2; grid-column: 1; }
 html:root .phone-composer .composer-context-line { grid-row: -2; grid-column: 2; }
