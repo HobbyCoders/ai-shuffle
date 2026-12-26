@@ -291,9 +291,10 @@ closes the page for the next worker's, so a pick in this sheet leaves one copy o
 the unsent drafts in `localStorage`, under the account (`handed-drafts.ts`). The
 next page on this worker takes it once, when that account's sign-in is confirmed.
 A switch that fails, or a page that is shown again, takes the copy back, and
-signing out or another account signing in removes it. A page a voice call keeps
-leaves none. Closing the page any other way keeps nothing, and a new chat's branch
-and worktree follow the account's defaults, as after a reload.
+signing out or another account signing in removes it. A pick waits for a message
+that is still being sent; closing the sheet or another pick replaces it. A page a
+voice call keeps leaves none. Closing the page any other way keeps nothing, and a
+new chat's branch and worktree follow the account's defaults, as after a reload.
 
 #### With `worker-list`
 

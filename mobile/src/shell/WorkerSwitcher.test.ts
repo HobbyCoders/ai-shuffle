@@ -21,6 +21,7 @@ vi.mock('$lib/services/voiceCall', async () => {
 import { get } from 'svelte/store';
 import { listInstalls } from '$lib/api/installs';
 import { refreshWorkerPresence, resetWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
+import { createMessageSender, trackSend } from '$lib/stores/session/message-sender';
 import WorkerSwitcher from './WorkerSwitcher.svelte';
 
 type TestWindow = Window & { shuffleShell?: unknown };
@@ -271,6 +272,64 @@ describe('switching in the app', () => {
 			sessionStorage.setItem('__aihub_draft_s1', 'typed meanwhile');
 			await hide('hidden');
 			expect(JSON.parse(handed()!)).toMatchObject({ newChat: null, chats: { __aihub_draft_s1: 'typed meanwhile' } });
+		});
+
+		/** Send as the composer does: the draft goes at once, and comes back when the send is refused. */
+		function sending() {
+			let settle!: (sent: boolean) => void;
+			const send = trackSend(() => new Promise<boolean>((resolve) => (settle = resolve)));
+			sessionStorage.removeItem('__aihub_draft_new');
+			void send.then((sent) => { if (!sent) sessionStorage.setItem('__aihub_draft_new', 'half a thought'); });
+			return settle;
+		}
+		const asked = () => posted().filter((m) => m.type === 'connect').map((m) => m.worker);
+
+		it.each([['sent', true], ['put back', false]])('wait for a message on its way out, until it is %s', async (_, sent) => {
+			await ready();
+			const settle = sending();
+			await fireEvent.click(row('ServerWorker'));
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(row('ServerWorker').textContent).toContain('Connecting');
+			expect([asked(), handed()]).toEqual([[], null]);
+			settle(sent);
+			await vi.advanceTimersByTimeAsync(100);
+			expect(asked()).toEqual(['w2']);
+			if (sent) expect(handed()).toBeNull();
+			else expect(JSON.parse(handed()!).newChat).toMatchObject({ draft: 'half a thought', project: 'garden' });
+		});
+
+		it('leave a worker that cannot be reached, with the message as a draft', async () => {
+			await ready();
+			const state = { sessionId: 's1', messages: [], queuedMessages: [], worktreeIntent: 'local', mode: 'code', title: 'Plan', project: 'garden' };
+			const sender = createMessageSender({
+				update: () => {}, getState: () => state, internal: {}, persistSession: () => {}, appData: {}, sessionEphemeralCache: { remove: () => {} },
+				wsConn: { isConnected: () => false, connect: () => {}, send: () => false, resetReconnectAttempts: () => {} },
+				stopTimeout: { get: () => null, set: () => {} }, getActiveSession: () => sender
+			} as never);
+			void sender.sendMessage('an answer').then((sent) => { if (!sent) sessionStorage.setItem('__aihub_draft_s1', 'an answer'); });
+			await fireEvent.click(row('ServerWorker'));
+			expect(asked()).toEqual([]);
+			await vi.advanceTimersByTimeAsync(3200);
+			expect(asked()).toEqual(['w2']);
+			expect(JSON.parse(handed()!).chats).toEqual({ __aihub_draft_s1: 'an answer' });
+		});
+
+		it('go with the last pick, or with none once the sheet is closed', async () => {
+			await ready();
+			let settle = sending();
+			await fireEvent.click(row('ServerWorker'));
+			expect(row('Laptop').getAttribute('aria-disabled')).toBe('false');
+			await fireEvent.click(row('Laptop'));
+			settle(true);
+			await vi.advanceTimersByTimeAsync(300);
+			expect(asked()).toEqual(['w3']);
+			await tell('shuffleconnect', { worker: 'w3', state: 'refused' });
+			settle = sending();
+			await fireEvent.click(row('ServerWorker'));
+			await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+			settle(true);
+			await vi.advanceTimersByTimeAsync(300);
+			expect(asked()).toEqual(['w3']);
 		});
 
 		it('stay with the page a voice call keeps', async () => {

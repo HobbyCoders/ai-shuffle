@@ -46,7 +46,7 @@ describe('unsent drafts on the way to another worker and back', () => {
 		holdPendingDraft(() => writeDraft(null, 'plan the beds')); // The last keystrokes.
 		handOverDrafts(compose);
 		newPage();
-		signIn(SAM);
+		expect(signIn(SAM)).toEqual({ draft: 'plan the beds', ...place });
 		expect(drafts()).toEqual(['plan the beds', 'in a chat']);
 		expect(JSON.parse(sessionStorage.getItem(SLOT)!)).toEqual({ sessionId: null, ...place });
 		newPage();

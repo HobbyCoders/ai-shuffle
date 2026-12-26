@@ -26,6 +26,7 @@
 	import { activeSession, streamingSessions } from '$lib/stores/active-session';
 	import { needsYou } from '$lib/stores/needs-you.svelte';
 	import { dropHandedDrafts, handOverDrafts } from '$lib/stores/session/handed-drafts';
+	import { pendingSendReason } from '$lib/stores/session/message-sender';
 	import { isCallActiveFor, voiceCallState } from '$lib/services/voiceCall';
 	import { addNativeWorker, announceWorkerBar, connectNativeWorker, HANGUP_WAIT_MS, hasShellBridge, leaveCall, watchNativeConnect, watchNativeWorkers, type NativeWorker } from '$lib/api/native-shell';
 	import { connectionWorkers, mergeWorkers, switchRoute, workerKey, workerState, WORKER_SWITCH_CAPABILITY, type ConnectionWorker, type SwitchRoute } from './worker-connection';
@@ -55,6 +56,7 @@
 	/** An app that does not answer at all, and a switch that began but never left this page. */
 	const ANSWER_MS = 5000;
 	const CONNECT_MS = 30000;
+	const SEND_CHECK_MS = 100;
 
 	let installs = $state<Install[]>([]);
 	let appWorkers = $state.raw<NativeWorker[] | null>(null);
@@ -69,6 +71,8 @@
 	let asked: ConnectionWorker | null = null;
 	/** Another worker's page was asked for: this one closes unless that fails. */
 	let leaving = false;
+	/** The pick waits for a message on its way out. Until it goes, it can be replaced. */
+	let holding = $state(false);
 	let mounted = false;
 	let connectTimer: ReturnType<typeof setTimeout> | undefined;
 	let statusTimer: ReturnType<typeof setTimeout> | undefined;
@@ -214,6 +218,7 @@
 	function closeSheet() {
 		open = false;
 		refused = null;
+		if (holding) stopConnecting();
 	}
 
 	// --- switching ---------------------------------------------------------------
@@ -228,6 +233,7 @@
 		connecting = null;
 		asked = null;
 		leaving = false;
+		holding = false;
 		dropHandedDrafts();
 	}
 	/** Back to the list, with the reason on the row that was tapped. */
@@ -238,7 +244,8 @@
 	}
 
 	function connect(worker: ConnectionWorker) {
-		if (connecting) return;
+		if (connecting && !holding) return;
+		holding = false;
 		const route = switchRoute(worker, {
 			inApp: isBundledMobile(),
 			canSwitch: nativeCapability(WORKER_SWITCH_CAPABILITY),
@@ -257,6 +264,14 @@
 	}
 
 	function go(worker: ConnectionWorker, route: Exclude<SwitchRoute, { kind: 'current' | 'unavailable' }>) {
+		// Its words are in no draft until it is sent or put back (a refused send does that before
+		// the next check). The waits before a send are bounded; a request under way may have arrived.
+		holding = !!pendingSendReason();
+		if (holding) {
+			clearTimeout(connectTimer);
+			connectTimer = setTimeout(() => go(worker, route), SEND_CHECK_MS);
+			return;
+		}
 		leaving = true;
 		handOver();
 		if (route.kind === 'native') {
@@ -299,7 +314,7 @@
 					{@const state = going ? { line: 'working' as const, text: 'Connecting' } : workerState(worker)}
 					{@const reason = refused?.key === workerKey(worker) ? refused.reason : null}
 					<button type="button" class="phone-sheet-row wk" class:going class:off={worker.online === false && !going} data-worker={worker.id}
-						role="radio" aria-checked={worker.current} aria-disabled={!!connecting} onclick={() => connect(worker)}>
+						role="radio" aria-checked={worker.current} aria-disabled={!!connecting && !holding} onclick={() => connect(worker)}>
 						<span class="wk-line">{#if state.line}<StateLine state={state.line} width={28} height={16} />{/if}</span>
 						<span class="wk-text">
 							<span class="wk-who"><span class="wk-name">{worker.name}</span>{#if worker.current}<Check size={18} strokeWidth={2.2} aria-hidden="true" />{/if}</span>

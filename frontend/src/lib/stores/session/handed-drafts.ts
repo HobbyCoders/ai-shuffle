@@ -62,7 +62,7 @@ export function discardHandedDrafts(): void {
 
 /**
  * An account is signed in, and no composer has read a draft yet. Returns the
- * new chat when a link opens another one first: "New chat" has to find it.
+ * new chat, for the store to hold before anything can start another.
  */
 export function takeHandedDrafts(owner: string): HandedNewChat | null {
 	if (!isBundledMobile()) return null;
@@ -77,9 +77,11 @@ export function takeHandedDrafts(owner: string): HandedNewChat | null {
 		if (!copy.newChat) return null;
 		const { draft, ...place }: HandedNewChat = copy.newChat;
 		sessionStorage.setItem(draftKey(null), draft);
-		if (new URLSearchParams(window.location.search).has('session')) return copy.newChat;
-		// What a reload of the page it was typed in finds.
-		sessionStorage.setItem(TAB_ACTIVE_SESSION_KEY, JSON.stringify({ sessionId: null, ...place }));
+		// What a reload of the page it was typed in finds, unless a link opens another chat.
+		if (!new URLSearchParams(window.location.search).has('session')) {
+			sessionStorage.setItem(TAB_ACTIVE_SESSION_KEY, JSON.stringify({ sessionId: null, ...place }));
+		}
+		return copy.newChat;
 	} catch { /* Unreadable or blocked: there is nothing to take. */ }
 	return null;
 }

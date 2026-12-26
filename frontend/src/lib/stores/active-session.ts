@@ -1182,10 +1182,15 @@ export const activeSession = {
 
 	init: async (options?: { deepLinkSessionId?: string | null }) => { await sessionInitModule.init(options); activeSession.applyComposerDefaults(); },
 	destroy: sessionInitModule.destroy,
-	/** The new chat handed over by this worker's last page (handed-drafts.ts), while a link opens another chat. */
+	/**
+	 * The new chat handed over by this worker's last page (handed-drafts.ts): the open
+	 * compose at once, words and project, so a "New chat" before init answers keeps both.
+	 * While a link opens another chat, "New chat" finds it.
+	 */
 	keepNewChat({ draft, ...place }: HandedNewChat) {
-		sessionEphemeralCache.save('__new_chat__', { ..._state, ...place, draft,
-			worktreeIntent: getPersistedWorktreeIntent(place.project, place.projectV2Id) });
+		const compose = { ...place, draft, worktreeIntent: getPersistedWorktreeIntent(place.project, place.projectV2Id) };
+		if (tabWillRestoreChat()) sessionEphemeralCache.save('__new_chat__', { ..._state, ...compose });
+		else _update(s => ({ ...s, ...compose, mode: place.project || place.projectV2Id ? 'code' : 'chat' }));
 	},
 
 	resetForAccountChange() {
