@@ -2,6 +2,7 @@ package com.hobbycoders.aishuffle.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -95,8 +96,8 @@ class ChatActivity : NativeScreen() {
     private lateinit var root: View
     private val opening = ChatOpening(::later)
     private val reveal = PageReveal(::later, look = { seen -> web.evaluateJavascript(MobileUi.HAS_CONTENT) { seen(it == "true") } },
-        blank = { cannotOpen("The worker answered, but its page stayed empty. Try again in a moment.") },
-        silent = { pageFailed(web, "Chat could not reach ${server.name}.", unreachable = true) }) { surface.lift() }
+        blank = { cannotOpen("The worker answered, but its page stayed empty. Try again in a moment."); updateBar() },
+        silent = { pageFailed(web, "Chat could not reach ${server.name}.", unreachable = true) }) { surface.lift(); updateBar() }
     private fun later(delay: Long, run: () -> Unit) { web.postDelayed({ if (!isDestroyed) run() }, delay) }
     /** Opened by the owner's own choice (a pick, a tapped notification) and not shown yet: never move on from it. */
     private var picked = false
@@ -198,7 +199,7 @@ class ChatActivity : NativeScreen() {
         }
         sessionOwner = ChatSessionOwner(this, server)
         if (!authorized()) { startOver(); return }
-        if (handToCall()) return
+        if (returnToCall(this, server.id, linkedSession(), linkedPost())) { leaving = true; return }
         ApiClient.warmUp(server)
         voiceCall = VoiceCallKeeper(this, server.id, server.name,
             visible = { lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) },
@@ -336,6 +337,8 @@ class ChatActivity : NativeScreen() {
                 listWanted = false; presence.stop()
                 if (!workerDocumentAllowed) { view.stopLoading(); return }
                 if (pageFailure != null) workerDocumentAllowed = false
+                // The page loaded itself again (its worker was updated): what the last document said is void.
+                else if (!reloadOnSession && reveal.document()) newDocument()
             }
             override fun onPageFinished(view: WebView, url: String) {
                 if (MobileUi.isUiUrl(server.baseUrl, url)) {
@@ -390,26 +393,13 @@ class ChatActivity : NativeScreen() {
         open += this
     }
     private fun closeOlderChats() = open.filter { it !== this && !it.isFinishing && !it.voiceCall.active }.forEach { it.finish() }
-    /**
-     * The worker of a live call, picked again or named by a notification: a second chat would take
-     * over its session and cut the call off. The page that has the call comes to the front instead,
-     * and shows the notification's chat.
-     */
-    private fun handToCall(): Boolean {
-        val call = open.firstOrNull { it !== this && it.server.id == server.id && it.voiceCall.active && it.validDocument() } ?: return false
-        leaving = true
-        finish()
-        closeOlderChats() // one above the call would be brought forward in its place
-        call.startActivity(Intent(call, ChatActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION))
-        linkedSession()?.let { call.tellPage(MobileUi.openSessionScript(it)) }
-        return true
-    }
     /** The chat a tapped notification names, when it is one of this worker's. */
     private fun linkedSession(): String? {
         val worker = intent.getStringExtra("push_worker_id") ?: return null
         return intent.getStringExtra("push_session_id")?.takeIf { com.hobbycoders.aishuffle.push.AttentionCommand.validId(it) &&
             com.hobbycoders.aishuffle.push.NeedsYouNotifications.server(this, worker)?.id == server.id }
     }
+    private fun linkedPost() = intent.getStringExtra(com.hobbycoders.aishuffle.push.NeedsYouNotifications.EXTRA_FOCUS)
     /** Replace a failed phone UI page with a blank document; the surface says why, or another worker opens. */
     private fun pageFailed(view: WebView, message: String, unreachable: Boolean) {
         val load = pageLoads
@@ -457,15 +447,15 @@ class ChatActivity : NativeScreen() {
         intent.getStringExtra(EXTRA_NOTICE)?.let { notice.show(it); intent.removeExtra(EXTRA_NOTICE) }
         askForNotifications()
     }
+    private fun newDocument() { pageLoads++; pageBar = null; pageReady = false }
     private fun loadUi() {
-        pageLoads++
+        newDocument()
         pageFailure = null
-        pageBar = null; pageReady = false
         opening.to(ChatOpening.Stage.LOADING)
         reveal.loading()
         updateBar()
         // Kept until the page shows, so another try after a failed load still opens that chat.
-        web.loadUrl(MobileUi.indexUrl(server.baseUrl) + pushQuery(linkedSession(), intent.getStringExtra(com.hobbycoders.aishuffle.push.NeedsYouNotifications.EXTRA_FOCUS)))
+        web.loadUrl(MobileUi.indexUrl(server.baseUrl) + pushQuery(linkedSession(), linkedPost()))
     }
     private fun blocked(message: String) = WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(message.toByteArray()))
     private fun appVersionName(): String? =
@@ -619,6 +609,8 @@ class ChatActivity : NativeScreen() {
         }
     }
     private fun updateBar() {
+        // A page loading itself again keeps the bar it had until the new document says.
+        if (pageBar == null && reveal.pending && !surface.showing) return
         val needed = pageBar?.not() ?: (!pageReady && !surface.showing)
         nativeBar?.visibility = if (needed) View.VISIBLE else View.GONE
     }
@@ -739,11 +731,11 @@ class ChatActivity : NativeScreen() {
                 com.hobbycoders.aishuffle.push.PushRegistration.schedule(this)
                 web.post {
                     if (!isFinishing && authorized()) {
+                        reveal.resumed()
                         when (opening.resumed(picked)) {
                             ChatOpening.Next.ASK -> startSession()
                             ChatOpening.Next.SEARCH -> failOver()
                             ChatOpening.Next.NOTHING -> {
-                                reveal.resumed()
                                 // A switch that was interrupted before the other chat opened.
                                 if (surface.opening && !reveal.pending && !leaving && pageLoaded()) surface.lift()
                             }
@@ -905,6 +897,22 @@ class ChatActivity : NativeScreen() {
         private const val PLACE_MS = 250L
         /** The chats that exist now, oldest first: one, or more above a live call ([replaceOlderChat]). */
         private val open = mutableListOf<ChatActivity>()
+        /**
+         * The one answer to "open [worker]" while it has a live call, asked by every way into chat
+         * before it starts or clears anything ([ShellNavigation.openChat], [onCreate]): a second chat
+         * would take over the call's session and cut it off, so the page that has the call comes to
+         * the front instead, and shows [chat] at [post] when a notification named one.
+         * False: no such call, so open the worker as usual.
+         */
+        internal fun returnToCall(from: Activity, worker: String, chat: String? = null, post: String? = null): Boolean {
+            val call = open.lastOrNull { it.voiceCall.active }?.takeIf { it !== from && it.server.id == worker && it.validDocument() } ?: return false
+            // Android picks the topmost chat, so none may be left above the call.
+            if (from is ChatActivity) from.finish()
+            call.closeOlderChats()
+            call.startActivity(Intent(call, ChatActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            if (chat != null) call.tellPage(MobileUi.openSessionScript(chat, post))
+            return true
+        }
         /**
          * The phone UI address query for a tapped notification: the chat, and
          * the agent post card to scroll to (#2261). Both are plain ids; a focus

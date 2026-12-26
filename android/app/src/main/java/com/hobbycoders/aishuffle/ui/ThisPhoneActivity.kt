@@ -114,7 +114,7 @@ class ThisPhoneActivity : NativeScreen() {
         row(if (worker.accountId != null) "Remove from account" else "Remove from this phone", danger = true) { remove(worker) }
     }
 
-    private fun open(worker: Server) { startActivity(ShellNavigation.chat(this, worker, picked = true)); finish() }
+    private fun open(worker: Server) { ShellNavigation.openChat(this, worker, picked = true); finish() }
 
     private fun remove(worker: Server) {
         val shared = worker.accountId != null

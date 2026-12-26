@@ -418,6 +418,11 @@ over the `shuffleShell` web-message bridge, which is scoped like
     message?}`. Every request gets one. After "connecting" the other worker opens
     or "refused" follows within 25 seconds, before the page's own 30 run out, and
     nothing opens after a "refused".
+  - A worker with a live call opens in the page that has the call, from every
+    native page and notification (`ChatActivity.returnToCall`). For a chat
+    notification that page gets an `open-session` event, `detail: {sessionId,
+    focus?}`, where `focus` is the agent post to scroll to. A page that does not
+    know `focus` opens the chat.
   - `{"type":"add-worker"}`: open the native link-a-worker page; success returns
     to chat on the new worker.
   - A page can only open native pages. Signing in or out, approving a device,
@@ -433,7 +438,8 @@ over the `shuffleShell` web-message bridge, which is scoped like
 A worker UI from before the page drew its own worker switcher sends nothing, so
 the app shows its own bar there. When the page fails to load or chat cannot
 open, the loading surface says why, with Try again, Open another worker and
-This phone. The page side is in `frontend/src/lib/api/native-shell.ts` and
+This phone. That also covers a page that loads itself again (after a worker
+update) and stays empty; an ordinary reload is not covered. The page side is in `frontend/src/lib/api/native-shell.ts` and
 `mobile/src/shell/worker-connection.ts`.
 
 Worker-hosted media on Android uses `WorkerAssetLoader` in the native WebView

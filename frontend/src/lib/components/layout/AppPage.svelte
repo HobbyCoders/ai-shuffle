@@ -71,7 +71,7 @@
 	import { openBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import { initGlobalStt } from '$lib/services/globalStt';
 	import { pendingDeepLink, deepLinkSessionId as deepLinkSessionIdFrom } from '$lib/stores/pending-deep-link';
-	import { pendingFocus, deepLinkFocus } from '$lib/stores/deep-link-focus';
+	import { pendingFocus, deepLinkFocus, validPostId } from '$lib/stores/deep-link-focus';
 
 	interface Props {
 		/** Renders the app shell (sidebar/top bar chrome) around MainPanel. */
@@ -160,16 +160,18 @@
 	/**
 	 * Open a session in response to the in-app notification bell's
 	 * `open-session` event. Skip the switch when the session is already on screen so
-	 * the click doesn't trigger a needless reload/flash.
+	 * the click doesn't trigger a needless reload/flash. `postId`: the Android app
+	 * names the agent post of a notification tapped during a call, as `&focus=` does.
 	 */
-	function handleNotificationOpenSession(sessionId: string | null | undefined) {
+	function handleNotificationOpenSession(sessionId: string | null | undefined, postId?: unknown) {
 		if (!sessionId) return;
 		const alreadyOpen = !phoneHome.open &&
 			$activeView?.type === 'session' &&
 			$activeView.sessionId === sessionId &&
 			$activeSession?.sessionId === sessionId;
-		if (alreadyOpen) return;
-		visitSession(sessionId);
+		if (!alreadyOpen) visitSession(sessionId);
+		// Once the open has bound the chat (a frame later when the sidebar closes first).
+		if (validPostId(postId)) requestAnimationFrame(() => pendingFocus.set({ sessionId, postId }));
 	}
 
 	/**
@@ -408,7 +410,8 @@
 
 		// The in-app notification bell opens the relevant session without a reload.
 		openSessionEventHandler = (event: Event) => {
-			handleNotificationOpenSession((event as CustomEvent).detail?.sessionId);
+			const detail = (event as CustomEvent).detail;
+			handleNotificationOpenSession(detail?.sessionId, detail?.focus);
 		};
 		window.addEventListener('open-session', openSessionEventHandler);
 

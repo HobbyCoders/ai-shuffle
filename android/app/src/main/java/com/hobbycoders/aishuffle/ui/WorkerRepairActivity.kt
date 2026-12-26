@@ -45,7 +45,7 @@ class WorkerRepairActivity : NativeScreen() {
                 val key = ManagedWorkerRepair.repair(snapshot, value)
                 snapshot.save(key)
                 code?.setText("")
-                startActivity(ShellNavigation.chat(this, snapshot.server, picked = true))
+                ShellNavigation.openChat(this, snapshot.server, picked = true)
                 finish()
             }
         }

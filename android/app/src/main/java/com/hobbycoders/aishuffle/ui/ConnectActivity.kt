@@ -79,7 +79,7 @@ class ConnectActivity : NativeScreen() {
     private fun open(worker: Server, picked: Boolean, notice: String? = null) {
         if (leaving) return
         leaving = true
-        val go = Runnable { if (!isDestroyed) startActivity(ShellNavigation.chat(this, worker, picked, notice)) }
+        val go = Runnable { if (!isDestroyed) ShellNavigation.openChat(this, worker, picked, notice) }
         // The words leave first; chat's loading line then stands alone on the same surface.
         if (!Look.motionAllowed()) go.run()
         else findViewById<android.view.View>(com.hobbycoders.aishuffle.R.id.screenScroll).animate().alpha(0f).setDuration(Look.QUICK_MS).withEndAction(go).start()

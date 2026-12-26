@@ -99,6 +99,28 @@ class PageRevealTest {
         assertEquals(1, blanks)
     }
 
+    @Test fun aPageThatLoadsItselfAgainIsWatchedLikeTheFirst() {
+        reveal.loading()
+        assertFalse("the document that was asked for", reveal.document())
+        reveal.willReport(); reveal.finished(); reveal.ready()
+        assertTrue("one nobody asked for", reveal.document())
+        assertTrue(reveal.pending); assertTrue(reveal.mustLook)
+        reveal.finished()
+        due(PageReveal.FINISHED_MS); looks.single()(false)
+        assertEquals(1, blanks)
+    }
+
+    @Test fun aPageThatLoadsItselfAgainOffScreenIsWatchedOnReturn() {
+        reveal.loading(); reveal.document(); reveal.finished(); reveal.ready()
+        reveal.hidden()
+        assertTrue(reveal.document()); reveal.finished()
+        due(PageReveal.LOAD_MS); due(PageReveal.FINISHED_MS)
+        assertTrue(looks.isEmpty())
+        reveal.resumed()
+        due(PageReveal.FINISHED_MS); looks.single()(false)
+        assertEquals(1, blanks)
+    }
+
     @Test fun aReportFromThePageBeingReplacedCannotUncoverTheNext() {
         reveal.loading(); reveal.finished()
         reveal.loading()

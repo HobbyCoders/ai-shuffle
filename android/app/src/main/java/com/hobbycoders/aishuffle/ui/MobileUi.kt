@@ -158,8 +158,12 @@ object MobileUi {
         JSONObject().put("worker", worker).put("state", if (refusal == null) "connecting" else "refused")
             .apply { if (refusal != null) put("message", refusal) })
 
-    /** Opens [session] in the page as it stands, as its own notification list does: no reload, so a call goes on. */
-    internal fun openSessionScript(session: String): String = event("open-session", JSONObject().put("sessionId", session))
+    /**
+     * Opens [session] in the page as it stands, as its own notification list does: no reload, so a
+     * call goes on. [post] is the agent post to scroll to; a page that does not know it opens the chat.
+     */
+    internal fun openSessionScript(session: String, post: String? = null): String = event("open-session", JSONObject().put("sessionId", session)
+        .apply { if (com.hobbycoders.aishuffle.push.AgentNotice.validFocus(post)) put("focus", post) })
 
     /** JSON is a JavaScript expression once these two line separators are escaped too. */
     private fun event(name: String, detail: JSONObject): String = "window.dispatchEvent(new CustomEvent(${JSONObject.quote(name)}, " +

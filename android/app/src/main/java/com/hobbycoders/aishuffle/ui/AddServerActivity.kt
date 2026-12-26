@@ -120,7 +120,7 @@ class AddServerActivity : NativeScreen() {
         } catch (e: Exception) { status.text = e.message }
     }
     /** Linked: on to the worker itself, in place of every page that led here. */
-    private fun open(worker: Server) { startActivity(ShellNavigation.chat(this, worker, picked = true)); finish() }
+    private fun open(worker: Server) { ShellNavigation.openChat(this, worker, picked = true); finish() }
     private suspend fun awaitWorker(id: String) {
         val repo = AccountRepository(this)
         var lastFailure: String? = null

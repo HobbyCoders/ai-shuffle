@@ -26,8 +26,13 @@ internal object ShellNavigation {
 
     fun addWorker(context: Context): Intent = Intent(context, AddServerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
+    /** Opens [server]'s chat in place of whatever is open, or returns to the page that has its live call. */
+    fun openChat(from: Activity, server: Server, picked: Boolean, notice: String? = null) {
+        if (!ChatActivity.returnToCall(from, server.id)) from.startActivity(chat(from, server, picked, notice))
+    }
+
     /**
-     * Chat on [server], replacing whatever is open. [picked]: the owner chose it by hand, so
+     * Chat on [server], replacing whatever is open; go through [openChat], which spares a live call. [picked]: the owner chose it by hand, so
      * chat never moves on to another worker by itself. [notice] is said once the page shows.
      */
     fun chat(context: Context, server: Server, picked: Boolean, notice: String? = null): Intent = Intent(context, ChatActivity::class.java)
@@ -40,7 +45,7 @@ internal object ShellNavigation {
      * the new one draws: a new task would put Android's empty starting window between them.
      */
     fun switchChat(from: Activity, server: Server, picked: Boolean, notice: String? = null) {
-        from.startActivity(chat(from, server, picked, notice).setFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        if (!ChatActivity.returnToCall(from, server.id)) from.startActivity(chat(from, server, picked, notice).setFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION))
         from.finish()
         @Suppress("DEPRECATION") from.overridePendingTransition(0, 0)
     }

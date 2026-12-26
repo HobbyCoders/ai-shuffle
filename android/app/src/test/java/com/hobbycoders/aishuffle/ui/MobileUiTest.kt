@@ -146,6 +146,8 @@ class MobileUiTest {
 
     @Test fun aChatOpensInThePageAsItStands() {
         assertEquals("chat-1", detail(MobileUi.openSessionScript("chat-1"), "open-session").getString("sessionId"))
+        assertEquals("task-progress:t.1", detail(MobileUi.openSessionScript("chat-1", "task-progress:t.1"), "open-session").getString("focus"))
+        assertFalse(detail(MobileUi.openSessionScript("chat-1", "<post>"), "open-session").has("focus"))
     }
 
     private fun detail(script: String, event: String): JSONObject {

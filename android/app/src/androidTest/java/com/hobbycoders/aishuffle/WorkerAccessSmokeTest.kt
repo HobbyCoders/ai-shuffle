@@ -9,6 +9,7 @@ import android.webkit.WebView
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withText
@@ -22,6 +23,7 @@ import com.hobbycoders.aishuffle.account.AccountStore
 import com.hobbycoders.aishuffle.data.ServerStore
 import com.hobbycoders.aishuffle.model.Server
 import com.hobbycoders.aishuffle.net.ApiClient
+import com.hobbycoders.aishuffle.push.AgentNotice
 import com.hobbycoders.aishuffle.push.AttentionCommand
 import com.hobbycoders.aishuffle.push.NeedsYouNotifications
 import com.hobbycoders.aishuffle.tools.DeviceToolsRuntime
@@ -29,6 +31,9 @@ import com.hobbycoders.aishuffle.tools.ToolsPreferences
 import com.hobbycoders.aishuffle.ui.ChatActivity
 import com.hobbycoders.aishuffle.ui.ConnectActivity
 import com.hobbycoders.aishuffle.ui.MobileUi
+import com.hobbycoders.aishuffle.ui.ShellNavigation
+import com.hobbycoders.aishuffle.ui.ThisPhoneActivity
+import com.hobbycoders.aishuffle.ui.VoiceCallService
 import com.hobbycoders.aishuffle.ui.VoiceCallKeeper
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
@@ -183,7 +188,7 @@ class WorkerAccessSmokeTest {
             // Another worker's notification opens its chat above the call.
             instrumentation.runOnMainSync { activity.startActivity(chat().putExtra(ChatActivity.EXTRA_SERVER_ID, laptop.id)) }
             waitFor("The other worker's chat did not open") { activity.lifecycle.currentState == Lifecycle.State.CREATED && resumed(ChatActivity::class.java) && sessions.get() == 2 }
-            instrumentation.runOnMainSync { activity.startActivity(chat(picked = true)) }
+            instrumentation.runOnMainSync { ShellNavigation.switchChat(front<ChatActivity>(), studio, picked = true) }
             waitFor("The call's own chat is in front") { activity.lifecycle.currentState == Lifecycle.State.RESUMED }
             assertTrue("the call goes on", call(activity).active)
             assertEquals("a second session would end the first one", 2, sessions.get())
@@ -191,8 +196,81 @@ class WorkerAccessSmokeTest {
         }
     }
 
+    /** Chat as the app itself opens it: at the root of the task. */
+    private fun onCall(): ChatActivity {
+        context.startActivity(ShellNavigation.chat(context, studio, picked = false))
+        val activity = awaitScreen(ChatActivity::class.java); shown(activity)
+        instrumentation.runOnMainSync { activity.handleShellMessage(MobileUi.ShellMessage.VoiceCall(true)) }
+        return activity
+    }
+    private fun returned(activity: ChatActivity, sessionsBefore: Int) {
+        waitFor("The call's own chat is in front") { activity.lifecycle.currentState == Lifecycle.State.RESUMED }
+        Thread.sleep(500)
+        assertEquals("nothing was put over it", Lifecycle.State.RESUMED, activity.lifecycle.currentState)
+        assertTrue("the call goes on", call(activity).active)
+        assertEquals("a second session would end the first one", sessionsBefore, sessions.get())
+    }
+    private inline fun <reified A : android.app.Activity> front(): A =
+        ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<A>().single()
+    private fun tapRow(activity: android.app.Activity, words: String) = instrumentation.runOnMainSync {
+        find(activity.window.decorView) { it.hasOnClickListeners() && find(it) { t -> (t as? android.widget.TextView)?.text?.toString() == words } != null }!!.performClick()
+    }
+
+    @Test fun theNativePickersReturnToTheCallInsteadOfReplacingIt() {
+        val activity = onCall()
+        instrumentation.runOnMainSync { activity.startActivity(ShellNavigation.thisPhone(activity)) }
+        tapRow(awaitScreen(ThisPhoneActivity::class.java), "Studio")
+        onDialogView(withText("Open chat")).perform(click())
+        returned(activity, 1)
+        instrumentation.runOnMainSync { activity.startActivity(ConnectActivity.intent(activity)) }
+        tapRow(awaitScreen(ConnectActivity::class.java), "Studio")
+        returned(activity, 1)
+    }
+
+    @Test fun theCallNotificationReturnsToTheCallFromUnderAnotherWorkersChat() {
+        ServerStore.get(context).add(laptop)
+        val activity = onCall()
+        instrumentation.runOnMainSync { activity.startActivity(chat().putExtra(ChatActivity.EXTRA_SERVER_ID, laptop.id)) }
+        waitFor("The other worker's chat did not open") { activity.lifecycle.currentState == Lifecycle.State.CREATED && resumed(ChatActivity::class.java) && sessions.get() == 2 }
+        val tap = VoiceCallService.notification(context, VoiceCallService.Call(studio.id, "Studio")).contentIntent
+        tap.send(); returned(activity, 2)
+        tap.send(); returned(activity, 2)
+    }
+
+    @Test fun aPostNotificationDuringACallNamesItsPostToThatPage() {
+        NeedsYouNotifications.bind(context, "dev_studio", studio)
+        val activity = onCall()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        NeedsYouNotifications.display(context, AttentionCommand("dev_studio", "chat-9", 1, "one", "alert", "A chat needs you",
+            System.currentTimeMillis() / 1000 + 600, true), studio, AgentNotice("Agent", "Done", "task-progress:t.1", "post"))
+        waitFor("The notification") { manager.activeNotifications.any { it.tag == "needs-you:chat-9" } }
+        manager.activeNotifications.single { it.tag == "needs-you:chat-9" }.notification.contentIntent.send()
+        waitFor("The page was not told which post") { evaluate(activity, "window.openedChat + ' ' + window.openedPost") == "\"chat-9 task-progress:t.1\"" }
+        returned(activity, 1)
+    }
+
+    @Test fun aPageThatLoadsItselfAgainIsCheckedLikeTheFirstButNotCovered() {
+        ActivityScenario.launch<ChatActivity>(chat()).use { scenario ->
+            val activity = scenario.activity(); shown(activity)
+            val reveal = ChatActivity::class.java.getDeclaredField("reveal").apply { isAccessible = true }.get(activity)
+            fun pending() = reveal.javaClass.getDeclaredMethod("getPending").invoke(reveal) as Boolean
+            evaluate(activity, "history.pushState({}, '', '/mobile/?session=x'); location.hash = 'y'")
+            Thread.sleep(500)
+            assertFalse("a move inside the page is not a new page", pending())
+            evaluate(activity, "window.before = true; location.reload()")
+            waitFor("The page did not load again") { assertFalse("an ordinary reload is not covered", covered(activity)); evaluate(activity, "!window.before && !!document.querySelector('h1')") == "true" }
+            waitFor("Its first screen was not noticed") { assertFalse("an ordinary reload is not covered", covered(activity)); !pending() }
+            page = EMPTY
+            evaluate(activity, "location.reload()")
+            waitFor("The empty page was left on screen") { text(activity, "Studio didn’t open") }
+            page = PAGE
+            tapRow(activity, "Try again")
+            shown(activity)
+        }
+    }
+
     @Test fun aPageThatNeverDrawsEndsOnTryAgainAndLoadsAfresh() {
-        page = "<!doctype html><html><body><div style='display: contents'></div><script type='module' src='/mobile/_app/gone.js'></script></body></html>"
+        page = EMPTY
         ActivityScenario.launch<ChatActivity>(chat()).use { scenario ->
             val activity = scenario.activity()
             waitFor("An empty page was shown as chat") { text(activity, "Studio didn’t open") }
@@ -258,6 +336,7 @@ class WorkerAccessSmokeTest {
     }
     private companion object {
         const val ICON = "com.hobbycoders.aishuffle.ui.ServerListActivity"
-        const val PAGE = "<!doctype html><html><body><h1>Chat fixture</h1><script>addEventListener('open-session', (e) => { window.openedChat = e.detail.sessionId; });</script></body></html>"
+        const val EMPTY = "<!doctype html><html><body><div style='display: contents'></div><script type='module' src='/mobile/_app/gone.js'></script></body></html>"
+        const val PAGE = "<!doctype html><html><body><h1>Chat fixture</h1><script>addEventListener('open-session', (e) => { window.openedChat = e.detail.sessionId; window.openedPost = e.detail.focus; });</script></body></html>"
     }
 }

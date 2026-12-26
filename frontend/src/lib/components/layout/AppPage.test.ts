@@ -422,3 +422,25 @@ describe('AppPage memory health answer (#1042)', () => {
   }
  });
 });
+
+describe('AppPage open-session event', () => {
+ // The Android app sends this for a notification tapped during a call, when it cannot reload the page.
+ const open = (detail: unknown) => window.dispatchEvent(new CustomEvent('open-session', { detail }));
+ const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+ it('shows the named post, once the chat is open and also when it already was', async () => {
+  const { pendingFocus } = await import('$lib/stores/deep-link-focus');
+  const chatAtFocus: unknown[] = [];
+  const stop = pendingFocus.subscribe(focus => { if (focus) chatAtFocus.push([focus.postId, get(active).sessionId]); });
+  try {
+   await boot();
+   open({ sessionId: 'agent-chat', focus: 'task-progress:t.1' }); await frame();
+   expect(mocks.openSession).toHaveBeenCalledExactlyOnceWith('agent-chat');
+   open({ sessionId: 'agent-chat', focus: 'post-2' }); await frame();
+   expect(mocks.openSession).toHaveBeenCalledOnce();
+   expect(chatAtFocus).toEqual([['task-progress:t.1', 'agent-chat'], ['post-2', 'agent-chat']]);
+   open({ sessionId: 'chat-b', focus: '<post>' }); open({ sessionId: 'chat-b' }); await frame();
+   expect(mocks.openSession).toHaveBeenLastCalledWith('chat-b');
+   expect(chatAtFocus).toHaveLength(2);
+  } finally { stop(); pendingFocus.set(null); }
+ });
+});

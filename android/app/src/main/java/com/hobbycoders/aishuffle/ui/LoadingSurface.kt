@@ -128,7 +128,9 @@ internal class LoadingSurface(context: Context) : FrameLayout(context) {
  * looks for its first screen, and a while after the load shows whatever the page has drawn.
  * One that has drawn nothing is not chat: it stays covered ([blank]), and still lifts if it
  * draws after all. Every load starts over, so a late report from the page being replaced
- * cannot uncover the next one. Time off screen does not count ([hidden]).
+ * cannot uncover the next one. A page may also load itself again, as it does after its worker
+ * was updated: [document] starts over for that too, and the surface comes up only if the new
+ * document turns out empty. Time off screen does not count ([hidden]).
  *
  * [look] asks the page whether it shows anything at all. [silent]: the page never came.
  */
@@ -138,6 +140,8 @@ internal class PageReveal(private val later: (Long, () -> Unit) -> Unit, private
     private var waiting = false
     private var reports = false
     private var loaded = false
+    private var begun = false
+    private var away = false
     private var clock = 0
     /** A load has started that is not in view yet. */
     val pending: Boolean get() = waiting
@@ -145,12 +149,19 @@ internal class PageReveal(private val later: (Long, () -> Unit) -> Unit, private
     val mustLook: Boolean get() = waiting && !reports
     fun loading() {
         load++
-        waiting = true; reports = false; loaded = false
+        waiting = true; reports = false; loaded = false; begun = false
         watch()
     }
+    /** A new document begins. True when it is not the one [loading] asked for, so everything said of the last one is void. */
+    fun document(): Boolean {
+        val asked = waiting && !begun
+        if (!asked) loading()
+        begun = true
+        return !asked
+    }
     fun stopped() { load++; clock++; waiting = false }
-    fun hidden() { clock++ }
-    fun resumed() { if (waiting) watch() }
+    fun hidden() { clock++; away = true }
+    fun resumed() { away = false; if (waiting) watch() }
     fun ready() = reveal(load)
     /** This page knows the contract, so its own report counts and not how it looks. */
     fun willReport() { reports = true }
@@ -170,7 +181,7 @@ internal class PageReveal(private val later: (Long, () -> Unit) -> Unit, private
     }
     private fun watch() {
         val mine = ++clock
-        later(if (loaded) FINISHED_MS else LOAD_MS) { judge(mine) }
+        if (!away) later(if (loaded) FINISHED_MS else LOAD_MS) { judge(mine) }
     }
     private fun reveal(mine: Int) { if (waiting && mine == load) { waiting = false; lift() } }
     /** Time is up: show what there is, or say that nothing came. A page too busy to answer has nothing to show either. */
