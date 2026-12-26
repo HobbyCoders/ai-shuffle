@@ -24,12 +24,19 @@ const resize = between(resizeStart, 'resizeObserver.observe(containerRef);');
 // The effect that re-measures once the reader follows again (shouldAutoScroll turns true).
 const followStart = '$effect(() => {\n\t\tif (!shouldAutoScroll) return;';
 const follow = between(followStart, '\t// A browser clamp belongs');
+// Scrollbar, scroll-key and middle-click input, with the document it listens on.
+const input = between('\tlet pointerScrolling = false;', '\tfunction handleScroll() {')
+	.replace('$effect(() => {', 'const listenForInput = (() => {');
 const code = transformSync([
+	between('\tfunction markProgrammaticScrollSettling() {', '\tfunction setProgrammaticScrollTop('),
+	between('\tfunction cancelCurrentTurnAnchor(', '\t// Queue/error controls share'),
+	input,
 	between('\tfunction tailControlsExtent(', '\t/**\n\t * Where a stopped turn'),
 	between("\tlet layoutBoundary = '';", '\t// Rendered geometry has one lifecycle'),
 	between("\t// Give a queue handoff's held slot back", '\t// Keep a freshly-sent pending bubble in view'),
 	between('\tfunction handleScroll() {', '\t/**\n\t * Release stick-to-bottom'),
 	between('\tlet placeBeforeTaller', '\t// Retained space is outside'),
+	between('\tfunction disengageAutoScroll() {', '\t// A reader-controlled disclosure'),
 	`const onMutation = () => {${observer.slice(observerStart.length, observer.lastIndexOf('});'))}};`,
 	`const onResize = (entries) => {${resize.slice(resizeStart.length, resize.lastIndexOf('});'))}};`,
 	`const onFollow = () => {${follow.slice('$effect(() => {'.length, follow.lastIndexOf('});'))}};`
@@ -46,14 +53,18 @@ type Session = { sessionId: string; messages: unknown[]; isStreaming: boolean; l
 	error: string | null; queuedMessages: { id: string }[]; stopRequestedTurnId?: string | null };
 
 function view(layout: Layout, anchored: boolean, isMobile = false) {
+	class Node { closest() { return null; } }
+	const listeners: Record<string, (e: unknown) => void> = {};
 	const store: Record<string, unknown> = {
 		...autoScroll, landedFromQueue, layout, anchored, platform: { isMobile },
 		handoffPainted: false, heldBlankPx: 0, handoffHold: 0, tailErrorBaselinePx: 0, tailErrorWidthPx: 0, tailErrorDockedPx: 0, tailErrorPaintedDockedPx: 0, tailErrorDockedAt: '', handoffExcessFreed: false, transcriptChangedSinceFrame: false,
 		// handleScroll's surroundings: a fully mounted window, no rail jump or selection.
 		scrollRafPending: false, lastScrollMetrics: null, anchorRounding: null, manualNavigationReleaseUntil: 0,
 		mountedStart: 0, mountedEnd: 0, displayItems: [], pinnedTranscriptRange: () => null, STREAM_DEBUG: false,
-		scrollPositionCache: new Map(), scrollTopPersist: { schedule: () => {} },
-		document: { getElementById: () => (layout.unmounted ? null : anchorEl) },
+		scrollPositionCache: new Map(), scrollTopPersist: { schedule: () => {} }, Node, HTMLElement: Node, listeners,
+		queuedPrompts: { releaseStopFollow: () => {} }, pendingScrollToBottom: false,
+		document: { getElementById: () => (layout.unmounted ? null : anchorEl),
+			addEventListener: (type: string, fn: (e: unknown) => void) => { listeners[type] = fn; } },
 		liveActiveSession: { clearError: () => {} },
 		getComputedStyle: () => ({ rowGap: String(ROW_GAP), marginTop: '0', marginBottom: '0', getPropertyValue: () => '0' }),
 	};
@@ -125,6 +136,8 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 			lastKnownScrollTop = containerRef.scrollTop;
 		}
 		${code}
+		listenForInput();
+		const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 		return {
 			/** One store update: the pre-render effects, the DOM commit, then the observer. */
 			async update(session, dom = () => {}) {
@@ -190,6 +203,27 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 				for (let i = 0; i < 8; i++) await Promise.resolve();
 				if (!was && shouldAutoScroll) onFollow();
 			},
+			/** Real input events, as the document sees them. */
+			press(button = 0) { listeners.pointerdown({ button, target: new Node(), pointerType: 'mouse', clientX: 100 }); },
+			key(key) { listeners.keydown({ key, target: new Node() }); },
+			/** One scroll event px higher, right after a streamed delta was followed. */
+			async stepUp(px) {
+				followGrowthNow();
+				layout.scrollTop -= px;
+				handleScroll();
+				await settle();
+			},
+			/** Content shrinks and clamps the view; the observer runs before the clamp's scroll event. */
+			async shrink(px) {
+				layout.proseEnd -= px;
+				clamp();
+				onMutation();
+				await settle();
+				commit();
+				handleScroll();
+				await settle();
+			},
+			savedTop: () => scrollPositionCache.get('chat'),
 			/** The banner's dismiss button. */
 			dismiss() { dismissTailError(); },
 			start(id) { startCurrentTurnAnchor(id, true); },
@@ -209,6 +243,11 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 		grownTo(height: number, scrollFirst: boolean): Promise<void>;
 		scroll(px: number): void;
 		drag(px: number): Promise<void>;
+		press(button?: number): void;
+		key(key: string): void;
+		stepUp(px: number): Promise<void>;
+		shrink(px: number): Promise<void>;
+		savedTop(): number | undefined;
 		dismiss(): void;
 		start(id: string): void;
 		place(): Promise<void>;
@@ -239,6 +278,53 @@ async function streamingTurn(clientHeight = 600, reply = 1000) {
 /** The next queued prompt's row lands in the same commit its bubble leaves. */
 const dequeue = (v: ReturnType<typeof view>, layout: Layout, messages: number, bubbles: number[]) =>
 	v.update(turn(messages, bubbles.length), () => { layout.proseEnd += 60; layout.bubbles = bubbles; });
+
+describe('a reader scrolling up while a reply streams', () => {
+	type View = ReturnType<typeof view>;
+	it.each<[string, (v: View) => void]>([
+		// The press is well inside the content: an overlay scrollbar has no gutter.
+		['scrollbar', v => v.press()],
+		['middle-click autoscroll', v => v.press(1)],
+		['scroll key', v => v.key('PageUp')]
+	])('%s: one scroll event releases following and saves the place', async (_label, input) => {
+		const { layout, v } = await streamingTurn();
+		layout.proseEnd += 40;
+		input(v);
+		await v.stepUp(8);
+		const { scrollTop } = v.read();
+		expect(v.read().following).toBe(false);
+		await v.frame();
+		expect(v.savedTop()).toBe(scrollTop);
+		// The next delta leaves the reader where they are.
+		await v.grow(200);
+		expect(v.read().scrollTop).toBe(scrollTop);
+	});
+
+	it('keeps following when no such input is in progress', async () => {
+		const { layout, v } = await streamingTurn();
+		layout.proseEnd += 40;
+		await v.stepUp(8);
+		expect(v.read().following).toBe(true);
+	});
+
+	it('does not take a fold that clamps the view for the reader, even while a button is held', async () => {
+		// The reserve grows back under the clamp before its scroll event arrives.
+		const layout: Layout = { clientHeight: 600, scrollTop: 984, proseEnd: 1400, anchorTop: 1000, bubbles: [], banner: 0 };
+		const v = view(layout, false);
+		await v.update(turn(4, 0));
+		await v.grow(0);
+		layout.scrollTop = 984;
+		await v.grow(0);
+		expect(v.read()).toMatchObject({ scrollTop: 984, padding: 184, following: true });
+		// Both scroll baselines hold the place before the fold.
+		await v.drag(0);
+		await v.frame();
+		v.press(1);
+		await v.shrink(100);
+		await v.frame();
+		expect(v.read().following).toBe(true);
+	});
+});
 
 describe('queue handoff hold geometry', () => {
 	it('gives each dequeue its freed blank back on the pass that measures it, with the slot still', async () => {

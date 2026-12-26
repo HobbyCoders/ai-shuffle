@@ -22,6 +22,8 @@ import {
 	type ScrollMetrics,
 	distanceFromBottom,
 	isNearBottom,
+	isReaderScrollUp,
+	isScrollUpKey,
 	isUserScrollUpGesture,
 	nextStickToBottom,
 	readingAnchorOf,
@@ -58,6 +60,28 @@ describe('isNearBottom', () => {
 
 	it('is false just past the threshold', () => {
 		expect(isNearBottom(metrics(BOTTOM - (NEAR_BOTTOM_THRESHOLD + 1)))).toBe(false);
+	});
+});
+
+describe('scrolling without a wheel or touch', () => {
+	it('names the keys that scroll up, but not while typing', () => {
+		for (const key of ['PageUp', 'ArrowUp', 'Home']) {
+			expect(isScrollUpKey({ key, shiftKey: false }, false)).toBe(true);
+			expect(isScrollUpKey({ key, shiftKey: false }, true)).toBe(false);
+		}
+		expect(isScrollUpKey({ key: ' ', shiftKey: true }, false)).toBe(true);
+		expect(isScrollUpKey({ key: ' ', shiftKey: false }, false)).toBe(false);
+		expect(isScrollUpKey({ key: 'PageDown', shiftKey: false }, false)).toBe(false);
+	});
+
+	it('counts any upward move, even while the reply grows', () => {
+		expect(isReaderScrollUp(BOTTOM, metrics(BOTTOM - 3))).toBe(true);
+		expect(isReaderScrollUp(BOTTOM, metrics(BOTTOM - 3, 2500))).toBe(true);
+	});
+
+	it('does not count a collapse that clamps the view to the new bottom, or a move down', () => {
+		expect(isReaderScrollUp(BOTTOM, metrics(BOTTOM - 300, 1700))).toBe(false);
+		expect(isReaderScrollUp(BOTTOM - 100, metrics(BOTTOM - 50))).toBe(false);
 	});
 });
 
