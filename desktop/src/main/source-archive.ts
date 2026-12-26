@@ -49,6 +49,8 @@ export async function extractSource(archive: string, destination: string, limits
             const hash = createHash('sha256');
             const digest = new Transform({ transform(chunk, _encoding, done) { hash.update(chunk); done(null, chunk); } });
             await pipeline(input, digest, createWriteStream(target, { flags: 'wx' }));
+            // The archive's executable bit and nothing else of its mode, as in docker/application_updates.py.
+            if ((entry.externalFileAttributes >>> 16) & 0o111) await fs.chmod(target, 0o755);
             files.push([parts.join('/'), hash.digest('hex')]);
           }
           zip.readEntry();

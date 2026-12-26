@@ -43,6 +43,7 @@ from app.core.hook_executor import (
     spawn_hook_shell,
     tool_matcher_matches,
 )
+from app.core.private_storage import service_files
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +156,18 @@ def _get_jq_shim_env(env: dict) -> dict:
     """
     # Get the path to the jq shim bin directory
     shim_dir = Path(__file__).parent / "jq_shim" / "bin"
+
+    # Updaters before #2249 dropped the executable bit, and the updater that
+    # unpacks a version is the one installed before it. Signed updates are
+    # verified by content, so setting the bit keeps the tree valid. Under Docker
+    # agent isolation the service account owns the tree.
+    shim = shim_dir / "jq"
+    if not os.access(shim, os.X_OK):
+        try:
+            with service_files():
+                shim.chmod(0o755)
+        except OSError as e:
+            logger.warning("Could not make the jq shim executable: %s", e)
 
     # Prepend to PATH (so our shim takes precedence over any system jq)
     current_path = env.get("PATH", "")
