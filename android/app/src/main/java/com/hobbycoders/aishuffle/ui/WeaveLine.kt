@@ -57,8 +57,10 @@ internal class WeaveLine(context: Context) : View(context) {
         paints.forEachIndexed { index, paint ->
             val full = Color.argb((255 * strands[index].alpha).toInt(), Color.red(accent), Color.green(accent), Color.blue(accent))
             val none = full and 0x00FFFFFF
-            paint.shader = LinearGradient(0f, 0f, width.toFloat(), 0f, intArrayOf(none, full, full, none),
-                floatArrayOf(0f, 0.22f, 0.78f, 1f), Shader.TileMode.CLAMP)
+            // One half, mirrored. With all four stops in one gradient, Android 14 looks them up in an array,
+            // and that read crashes the software GPU of its emulator.
+            paint.shader = LinearGradient(0f, 0f, width / 2f, 0f, intArrayOf(none, full, full),
+                floatArrayOf(0f, 0.44f, 1f), Shader.TileMode.MIRROR)
         }
     }
 
