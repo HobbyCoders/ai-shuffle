@@ -10,9 +10,8 @@ and two builds:
   overlay, drawers clamp to the viewport, rows wrap. It never turns into the
   mobile UI, and it carries no mobile-shell code or CSS at all.
 - **Mobile UI (`mobile/`) — the phone apps'.** A separate SvelteKit static
-  app, based on the former mobile shell (compact app bar, slide-in drawer,
-  collapsing composer with its controls sheet, fullscreen panels, touch-sized
-  rows), free to diverge from the web UI over time. Every worker serves it at
+  app (the chat list as its home screen, one bar at the thumb, its own
+  composer with a controls sheet, fullscreen panels, touch-sized rows), free to diverge from the web UI over time. Every worker serves it at
   `/mobile/`, beside the web UI, and the Android and iOS apps load it from the
   paired worker.
 
@@ -49,13 +48,13 @@ reached) is unchanged.
 | | `frontend/` (web UI) | `mobile/` (mobile UI) |
 |---|---|---|
 | Kind | SvelteKit static app served by the worker at `/` | SvelteKit static app served by the worker at `/mobile/` |
-| Shell | `src/lib/components/layout/AppLayout.svelte` (desktop) | `src/shell/MobileAppLayout.svelte` (one AppTopBar + drawer) |
+| Shell | `src/lib/components/layout/AppLayout.svelte` (desktop) | `src/shell/MobileAppLayout.svelte` (home, the chat list, under the chat or page) |
 | Shared code | `src/lib` | the same `src/lib`, via `kit.files.lib = '../frontend/src/lib'` (`$lib` resolves there) |
 | Page | `src/routes/+page.svelte` → shared `AppPage` with the desktop shell | `src/routes/+page.svelte` → the same `AppPage` with the mobile shell |
 | Root layout | `src/routes/+layout.svelte` → shared `RootLayout` | `src/routes/+layout.svelte` → `RootLayout` with `mobileApp` |
 | `<html data-platform>` | `desktop`, static in `src/app.html` | `mobile`, static in `src/app.html` |
 | Mobile CSS | none | `src/mobile.css` (global rules) |
-| Mobile-only modules | none | `src/shell/*` (AppTopBar, ConnectedWorkerBar, MobileComposerControlsSheet, mobile-composer-collapse) |
+| Mobile-only modules | none | `src/shell/*` (AppTopBar, ThumbBar, PlacesSheet, ConnectedWorkerBar, MobileComposerControlsSheet, mobile-composer-collapse) |
 | Build flag | `VITE_SHUFFLE_SHELL` unset → desktop | `VITE_SHUFFLE_SHELL=mobile` (set by `vite.config.js`) |
 | Dependencies | `node_modules` | linked to `../frontend/node_modules` (`npm run deps`) |
 
@@ -81,7 +80,8 @@ gets desktop no-op defaults, and `mobile/src/shell/register.ts` registers the
 real implementations at startup. The same registry carries `NewChatStart`, the
 recent projects and chats above the phone's new-chat question. `MainPanel` takes an optional `header`
 snippet so the mobile app can put its `AppTopBar` where the web UI renders
-`StudioTopBar`. The mobile title bar hosts the session breadcrumbs and navigation.
+`StudioTopBar`. In a chat that bar holds Back, the title (Chat actions), Git and
+New chat; on a page, the page's name and its own actions.
 Chats have a dedicated second action row: transcript download pinned to the left
 and the single Git dropdown pinned to the right. Other pages keep just the title
 bar. The action row does not use an overflow rail that could clip the Git panel.
@@ -262,13 +262,13 @@ The rules for changing the contract:
 
 ### Switching workers and the worker bar
 
-The phone UI's worker line (`mobile/src/shell/ConnectedWorkerBar.svelte`) sits
-on the second line of the one app bar (`AppTopBar.svelte`), under the page or
-chat title. It names the worker the app is connected to. On a page and on a new
-chat it is a button that opens the "Connected to" sheet, which lists the
-owner's other workers. In a chat the title, its chevron and the worker line are
-one button that opens Chat actions, whose worker row opens the same sheet. The
-component stays mounted across both, so the app's own bar never comes back.
+The phone UI's worker line (`mobile/src/shell/ConnectedWorkerBar.svelte`) is the
+last line of the home screen. It names the worker the app is connected to and
+opens the "Connected to" sheet, which lists the owner's other workers. In a chat
+the worker row in Chat actions opens the same sheet. The worker is named on home's
+headline and in a chat's bar only when there is something to say: it is out of
+reach, or it is not the first one this phone connected through. The component
+stays mounted under every chat and page, so the app's own bar never comes back.
 Tapping one in an Android build with `worker-switch` navigates the page to
 `/mobile/?connect=<worker origin>`. The app's WebView client catches that
 navigation and never loads it (`ui/WorkerSwitch.kt`):
@@ -305,8 +305,8 @@ Workers) until the page says it draws the worker switcher itself. The page
 says so over the `shuffleShell` web-message bridge, which is scoped like
 `shuffleFileSave` to the top-level phone UI page:
 
-- `{"type":"worker-bar","shown":true}` when the worker chip mounts in the app
-  bar, `false` when it goes. The app hides or restores its bar.
+- `{"type":"worker-bar","shown":true}` when the worker line mounts with the
+  shell, `false` when it goes. The app hides or restores its bar.
 - The sheet's manage-workers action opens the page's Settings > Devices.
   `{"type":"workers"}` opens the native Workers screen only as a fallback
   when no page connection is available; that screen also handles first setup
@@ -412,12 +412,23 @@ gesture, mobile CSS) lives in `mobile/src/shell/*.test.ts`, calls
 
 | | Desktop, wide | Desktop, narrow (≤1080px) | Mobile |
 |---|---|---|---|
-| Top bar | StudioTopBar in the main panel | StudioTopBar | AppTopBar (compact bar + drawer) |
-| Sidebar | Docked, resizable, collapse persisted | Overlay, starts collapsed, not persisted | Drawer inside AppTopBar |
-| Dismiss | Toggle in StudioTopBar | Scrim click or any navigation | Drawer close |
-| Places | Icon rail, Settings at its foot | Same | Chats, the first three shown places and More; an untouched rail starts as Projects, Agents, Settings (`phoneWorkspacePrefs`) |
-| Chat rows | State column, clock on line one | Same | No column: title, then state, facts, clock and provider on line two |
+| Top bar | StudioTopBar in the main panel | StudioTopBar | AppTopBar in a chat or page; home has none. ThumbBar at the bottom of home and of every page |
+| Sidebar | Docked, resizable, collapse persisted | Overlay, starts collapsed, not persisted | The home screen itself, full size, under every chat and page |
+| Dismiss | Toggle in StudioTopBar | Scrim click or any navigation | Opening a chat or page; Back or a right swipe returns |
+| Places | Icon rail, Settings at its foot | Same | `PlacesSheet`, from the menu in ThumbBar |
+| Chat rows | `StateLine` (one line that weaves, opens, breaks or lies flat), title and clock, then facts | Same | The same line, a large title and the time, then one plain sentence |
 | More, Filter, Snooze, Notifications | Popovers | Same | `PhoneSheet` |
+
+### Home and Back in the phone app
+
+Home is a place in history like a chat (`home` in an entry's state,
+`lib/navigation/phone-home.svelte.ts`) and the lowest one. A chat, page or new
+chat is an entry over it, and a layer over it on screen: `MobileAppLayout` keeps
+both mounted and shows one. Back closes the top-most sheet, then steps back
+through what is open, then shows home, then leaves the app. The app opens on
+home unless its address names a chat or a Settings page; Back from a linked chat
+is home too. A chat's own Back and the right swipe go straight home from any
+depth (`goHome`).
 
 ## Running each
 

@@ -819,7 +819,7 @@ html:root[data-platform='mobile'] .chat-waits::before {
 	rotate: 45deg;
 }
 html:root[data-platform='mobile'] .chat-waits.failed { color: var(--destructive); }
-/* The drawer's cross for a failed chat (SessionCard.svelte), so it never reads as one that asks. */
+/* A cross for a failed chat, so it never reads as one that asks. */
 html:root[data-platform='mobile'] .chat-waits.failed::before {
 	width: 9px;
 	height: 9px;

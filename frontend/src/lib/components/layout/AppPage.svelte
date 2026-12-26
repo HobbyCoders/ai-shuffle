@@ -6,7 +6,7 @@
 	 * shortcuts, deep links, the global modals — and a `shell` snippet that
 	 * decides which chrome wraps MainPanel. The worker web UI renders the
 	 * desktop AppLayout there; the mobile app (mobile/) renders its own
-	 * top-bar + drawer layout. Everything else on this page is shared.
+	 * layout with the chat list as its home. Everything else on this page is shared.
 	 *
 	 * Codex-style layout with:
 	 * - Collapsible sidebar with session list and navigation
@@ -39,6 +39,7 @@
 	import { hasComposerDraft } from '$lib/stores/session/composer-suggestion';
 	import { followChatHistory, openSession as handleOpenSession, openSessionFromList, pushNewChatHistory, visitSession } from '$lib/services/session-navigation';
 	import { followOverlays } from '$lib/navigation/app-history.svelte';
+	import { phoneHome } from '$lib/navigation/phone-home.svelte';
 	import { installOverlayHistory, openSettingsAddress } from '$lib/navigation/overlay-history.svelte';
 	import { appData, clusterCatalogIncomplete, clusterProjects, projectCatalogReady, projects, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
 
@@ -85,7 +86,7 @@
 	let showImportModal = $state(false);
 	let showTagManager = $state(false);
 	let showSpotlight = $state(false);
-	/** Closes what search was opened from (the phone's drawer) once a result is picked. */
+	/** Closes what search was opened from (a narrow window's sidebar) once a result is picked. */
 	let onSpotlightPicked: (() => void) | undefined;
 
 	// Tag state
@@ -150,7 +151,7 @@
 		}
 	}
 
-	/** A chat picked from the sidebar or the phone drawer: one Back step (#953), and during boot it outranks the address the app loaded on. */
+	/** A chat picked from the sidebar or the phone's home: one Back step (#953), and during boot it outranks the address the app loaded on. */
 	function handlePickSession(sessionId: string) {
 		navigationClaimed = true;
 		openSessionFromList(sessionId);
@@ -163,7 +164,7 @@
 	 */
 	function handleNotificationOpenSession(sessionId: string | null | undefined) {
 		if (!sessionId) return;
-		const alreadyOpen =
+		const alreadyOpen = !phoneHome.open &&
 			$activeView?.type === 'session' &&
 			$activeView.sessionId === sessionId &&
 			$activeSession?.sessionId === sessionId;
@@ -457,7 +458,10 @@
 				// Ctrl/Cmd+N types nothing, so it also works from the message
 				// editor, where the cursor usually is. Other fields keep it off.
 				allowInInput: isMessageEditorKey,
-				action: () => handleNewSession()
+				action: () => {
+					if (phoneHome.open) pushNewChatHistory();
+					handleNewSession();
+				}
 			}),
 			registerShortcut({
 				id: 'pick-project',
@@ -624,7 +628,7 @@
 	});
 	// The owner's agent (#2261): the pinned row, the start entry and the
 	// agent chat's greeting read it. Watched here, not in the sidebar, because
-	// the phone's drawer mounts the sidebar only while it is open. Signing out
+	// a narrow window mounts the sidebar only while it is open. Signing out
 	// or losing owner rights forgets it, and its actions with it (same cleanup
 	// rule as above): no email body or recipient outlives the session.
 	$effect(() => {

@@ -1,12 +1,12 @@
 <script lang="ts">
 	/**
-	 * "Connected to <worker>" (issue #1816): the worker chip on the second line
-	 * of the phone's one bar (AppTopBar). It names the worker this phone is
-	 * connected to and opens a sheet listing the owner's workers (online state,
-	 * running chats, the current one marked) to connect the app to another.
-	 * In a chat (`plain`) the line is only text over the title button, and the
-	 * sheet opens from Chat actions. It is one component for both, always
-	 * mounted, because the Android app hides its own bar while this one shows.
+	 * "Connected to <worker>" (issue #1816): the last line of the phone's home.
+	 * It names the worker this phone is connected to and opens a sheet listing
+	 * the owner's workers (online state, running chats, the current one marked)
+	 * to connect the app to another. `notable` says it out loud: the headline and
+	 * a chat's bar show a line only when the connection is lost or is not to the
+	 * worker this phone usually uses. It is always mounted, because the Android
+	 * app hides its own bar while this one shows.
 	 * This is never where a chat runs: moving one chat is "Runs on" in Chat
 	 * controls, and the sheet says so.
 	 *
@@ -31,18 +31,19 @@
 	import { announceWorkerBar, hasShellBridge, nativeAppSettingsRoute, openNativeAppSettings, openNativeWorkers } from '$lib/api/native-shell';
 
 	interface Props {
-		/** Text only: the button under it (the chat's title) takes the tap. */
-		plain?: boolean;
-		/** Id of the connection in words, for the button this line describes. */
+		/** Id of the connection in words, for the chat title this describes. */
 		labelId?: string;
 		open?: boolean;
 		/** Out: the connection in words ("Connected to <worker>"). */
 		label?: string;
+		/** Out: what is unusual about the connection, or null when nothing is. */
+		notable?: string | null;
 	}
-	let { plain = false, labelId, open = $bindable(false), label = $bindable('') }: Props = $props();
+	let { labelId, open = $bindable(false), label = $bindable(''), notable = $bindable(null) }: Props = $props();
 
 	/** How long "Connecting to" waits before giving the bar back (the app refused, or nothing happened). */
 	const CONNECT_TIMEOUT_MS = 5000;
+	const USUAL_KEY = 'ai-shuffle:usual-worker';
 	const STATUS_REFRESH_MS = 15000;
 	const STATUS_TIMEOUT_MS = 5000;
 
@@ -132,9 +133,27 @@
 			: currentOnline ? `Connected to ${currentName}`
 			: `${currentName} is offline`
 	);
+	// The first worker this phone connected through is its usual one.
+	let usual = $state<string | null>(null);
+	$effect(() => {
+		const id = current?.id;
+		if (!id || untrack(() => usual)) return;
+		try {
+			usual = localStorage.getItem(USUAL_KEY) ?? id;
+			localStorage.setItem(USUAL_KEY, usual);
+		} catch {
+			usual = id;
+		}
+	});
 	const connectingName = $derived(connecting ? (workers.find((w) => w.id === connecting)?.name ?? 'worker') : null);
 	$effect(() => {
 		label = connectingName ? `Connecting to ${connectingName}` : connectionLabel;
+		notable = connectingName ? `Connecting to ${connectingName}`
+			: !browserOnline || loadError ? `${current?.name ?? 'Worker'} out of reach`
+			: !loaded ? null
+			: !currentOnline ? `${currentName} is offline`
+			: usual && current && current.id !== usual ? `On ${currentName}`
+			: null;
 	});
 
 	// However it was opened (the chip, or Chat actions), the list is fresh.
@@ -173,35 +192,15 @@
 	}
 </script>
 
-{#snippet line()}
-	{#if connectingName}
-		<LoaderCircle size={11} class="conn-spin" aria-hidden="true" />
-		<b>{connectingName}</b>
-	{:else}
-		{#if !loaded && browserOnline}
-			<LoaderCircle size={11} class="conn-spin" aria-hidden="true" />
-		{:else}
-			<span class="dot" class:off={!currentOnline} aria-hidden="true"></span>
-		{/if}
-		<b>{currentName}</b>
-	{/if}
-{/snippet}
-
-{#if plain}
-	<span class="conn-chip plain" class:busy={!!connecting} aria-hidden="true">{@render line()}</span>
-	<span class="sr-only" id={labelId}>{label}</span>
-{:else}
-	<button
-		type="button"
-		class="conn-chip"
-		class:busy={!!connecting}
-		aria-haspopup="dialog"
-		aria-expanded={open}
-		aria-label={connectingName ? `Connecting to ${connectingName}` : `${connectionLabel}. Switch worker`}
-		title={connectionLabel}
-		onclick={() => (open = true)}
-	>{@render line()}</button>
-{/if}
+<button
+	type="button"
+	class="conn-chip"
+	aria-haspopup="dialog"
+	aria-expanded={open}
+	aria-label={connectingName ? `Connecting to ${connectingName}` : `${connectionLabel}. Switch worker`}
+	onclick={() => (open = true)}
+>{label}</button>
+<span class="sr-only" id={labelId}>{label}</span>
 
 <PhoneSheet {open} title="Connected to" marker="connectedWorkerSheet" initialFocus="[aria-checked='true']" onClose={closeSheet}>
 	<p class="sub">The worker this phone connects through. Pick one to switch now.</p>
@@ -249,41 +248,25 @@
 </PhoneSheet>
 
 <style>
-	/* A 44px-tall tap target whose dot + name ride on the bar's second line
-	   (text at the bottom, 7px above the bar's edge). */
 	.conn-chip {
-		/* Keeps its own width (up to 40% of the line); the chat trail after it
-		   gives way first, so the worker name stays readable. */
-		flex: 0 0 auto;
-		min-width: 44px;
-		max-width: 40%;
-		/* 44px tall (a full tap target); the text rides on its bottom edge, so
-		   the top 28px reach up beside the title line without moving it. */
-		height: 44px;
-		display: flex;
-		align-items: flex-end;
-		gap: 5px;
-		padding: 0 2px 7px 0;
+		display: block;
+		width: 100%;
+		min-height: 52px;
+		padding: 0 24px;
 		border: 0;
-		border-radius: 6px;
 		background: transparent;
 		color: var(--muted-foreground);
 		font: inherit;
-		font-size: 11.5px;
-		line-height: 16px;
+		font-size: 15px;
+		text-align: left;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		cursor: pointer;
 		-webkit-tap-highlight-color: transparent;
-		transition: color 120ms ease;
 	}
-	/* In a chat: words over the title button, which takes the tap. */
-	.conn-chip.plain { flex: 0 1 auto; max-width: 100%; height: auto; cursor: inherit; }
-	.conn-chip:hover, .conn-chip[aria-expanded='true'] { color: var(--foreground); }
+	.conn-chip:active { background: var(--row-hover); }
 	.conn-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-	/* Centred on the 16px text line. */
-	.conn-chip .dot { margin-bottom: 5px; }
-	.conn-chip :global(.conn-spin) { flex: none; margin-bottom: 2.5px; color: var(--warning); }
-	.conn-chip.busy b { color: var(--warning); }
-	.conn-chip b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 	.dot { display: inline-block; flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--success, var(--primary)); }
 	/* A hollow dot distinguishes unknown/offline without relying on color. */
 	.dot.off { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted-foreground); }
@@ -307,6 +290,5 @@
 	@keyframes conn-spin { to { transform: rotate(360deg); } }
 	@media (prefers-reduced-motion: reduce) {
 		:global(.conn-spin) { animation: none; }
-		.conn-chip { transition: none; }
 	}
 </style>

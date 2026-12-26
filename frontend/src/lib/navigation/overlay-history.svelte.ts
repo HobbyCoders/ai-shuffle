@@ -141,7 +141,8 @@ function placeSettings(search: string, claimed: boolean): void {
 		if (!restored) layout.openFeaturePage('settings');
 		return;
 	}
-	void appHistory.replace(() => (platform.isMobile ? placeUnderSettings() : {}));
+	if (platform.isMobile) placeUnderSettings();
+	else void appHistory.replace(() => ({}));
 	// The entry Settings opens with names the linked page from its first write.
 	if (target && target !== 'index') settingsNav.preset(target, { link: true });
 	// The index's own address opens the index, not the page this tab last had

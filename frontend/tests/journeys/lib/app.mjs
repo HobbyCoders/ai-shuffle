@@ -98,12 +98,55 @@ export async function waitChat(page, want, { timeout = 60_000 } = {}) {
 	}
 }
 
-/** Load the app (unrecorded) and wait for the chat surface to exist. */
-export async function gotoApp(page, status, path = '/') {
-	await page.goto(new URL(path, status.urls.ui).toString());
-	await page.locator(CHAT).waitFor({ timeout: 90_000 });
+/** Wait for the app's first screen: a chat with its model named, or the phone app's home. */
+export async function waitApp(page) {
+	const home = page.locator('[data-home-title]');
+	await page.locator(CHAT).or(home).filter({ visible: true }).first().waitFor({ timeout: 90_000 });
+	if (await home.isVisible()) return;
 	// The model chip appears once providers have loaded: the app is hydrated.
 	await page.getByRole('button', { name: /^Model: / }).first().waitFor({ timeout: 60_000 });
+}
+
+/** Load the app (unrecorded) and wait for its first screen. */
+export async function gotoApp(page, status, path = '/') {
+	await page.goto(new URL(path, status.urls.ui).toString());
+	await waitApp(page);
+}
+
+/** The phone app (/mobile/, `--mobile-shell`): its home is the chat list, and its pages open from the menu there. */
+export const inPhoneApp = (page) => new URL(page.url()).pathname.startsWith('/mobile/');
+
+/** Phone app: go to the chat list from a chat or a page, by the Back on screen. */
+export async function showPhoneHome(page) {
+	const chats = page.getByRole('complementary', { name: 'Chats' });
+	const back = page.getByRole('button', { name: /^Back\b/ });
+	await chats.or(back).filter({ visible: true }).first().waitFor({ timeout: 90_000 });
+	for (let step = 0; step < 6 && !(await chats.isVisible()); step++) {
+		await back.filter({ visible: true }).first().click();
+		await page.waitForTimeout(400);
+	}
+	await chats.waitFor({ timeout: 10_000 });
+	return chats;
+}
+
+/** Phone app: open a page from the menu at the thumb, which is on home and on every page. */
+export async function openPhonePlace(page, label) {
+	const menu = page.getByRole('button', { name: 'Open menu', exact: true }).filter({ visible: true }).first();
+	if (!(await menu.isVisible())) await showPhoneHome(page);
+	await menu.click();
+	const sheet = page.getByRole('dialog').filter({ visible: true });
+	const place = sheet.getByRole('button', { name: label, exact: true });
+	const more = sheet.getByRole('button', { name: 'More', exact: true });
+	await place.or(more).first().waitFor({ timeout: 10_000 });
+	if (!(await place.isVisible())) await more.click();
+	await place.click();
+}
+
+/** Phone app: "Ask anything" on home, which opens a new chat. */
+export async function startPhoneChat(page) {
+	await showPhoneHome(page);
+	await page.locator('[data-thumb-bar="home"] .ask').click();
+	await waitApp(page);
 }
 
 /**
@@ -137,8 +180,7 @@ export async function settleServiceWorker(page, status) {
 		.catch(() => true);
 	if (!controlled) return;
 	await page.reload();
-	await page.locator(CHAT).waitFor({ timeout: 90_000 });
-	await page.getByRole('button', { name: /^Model: / }).first().waitFor({ timeout: 60_000 });
+	await waitApp(page);
 }
 
 /**
@@ -460,8 +502,9 @@ export async function typeAndSend(page, text) {
 /** Whether this variant is a touch phone (the sidebar is an overlay drawer there). */
 export const isPhone = (variant) => variant.viewport !== 'desktop' && variant.viewport !== 'fold-inner';
 
-/** Show the sessions sidebar when it is hidden (always on a phone). */
+/** Show the chat list when it is hidden: the sidebar, or the phone app's home. */
 export async function showSidebar(page) {
+	if (inPhoneApp(page)) return showPhoneHome(page);
 	const sessions = page.getByRole('complementary', { name: 'Chats' });
 	if (await sessions.isVisible()) return sessions;
 	await page.getByRole('button', { name: /^(Show sidebar|Chats)\b/ }).click();
@@ -494,9 +537,10 @@ export async function openFromSidebar(page, title) {
  * Open a rail destination (Settings, Projects…) from the visible Workspace nav.
  * The phone's tab row seats only the rail's first few places, so the rest are
  * under More there; this taps the tab when it has one and goes through More
- * when it does not.
+ * when it does not. The phone app has a menu instead.
  */
 export async function openRailPlace(page, label) {
+	if (inPhoneApp(page)) return openPhonePlace(page, label);
 	const nav = page.getByRole('navigation', { name: 'Workspace', exact: true });
 	const tab = nav.getByRole('button', { name: label, exact: true });
 	if (await tab.count()) return tab.click();

@@ -67,7 +67,7 @@ node scripts/perf/chat-journeys.mjs --platform both --runs 1 --journeys scroll \
 * **Warm**: load the long chat, visit small, dispatch the cached long return in
   the same page. This separates transcript cost from sidebar input handling.
 * **Switch**: open small, click unvisited long (and optional other), then cached
-  small/long. Desktop sidebar clicks and phone **Open menu** drawer clicks are
+  small/long. Desktop sidebar clicks and phone taps on the home screen's rows are
   real. `--switches 20` repeats the cached bidirectional path.
 * **Older scroll**: scripted wheel + edge scroll through the production virtual
   window handler; ends after the range index changes and two animation frames.

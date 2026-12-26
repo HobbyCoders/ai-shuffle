@@ -67,7 +67,7 @@ export interface AgentConversationNeeds {
 
 /**
  * Whether the row says "Needs you", for the tab title: the page has no rows
- * to read a status from (on the phone the sidebar mounts only while its drawer
+ * to read a status from (in a narrow window the sidebar mounts only while its drawer
  * is open). `conversation` is null when the chat is not in the list. The rest
  * of what a row's status is derived from (a run, a pull request, a failure)
  * only tells the other states apart.

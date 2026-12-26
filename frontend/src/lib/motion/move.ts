@@ -75,13 +75,13 @@ export async function flyText(source: HTMLElement, target: () => HTMLElement | n
 		if (!to) return;
 		const spot = to.getBoundingClientRect();
 		const scale = parseFloat(getComputedStyle(to).fontSize) / parseFloat(style.fontSize) || 1;
-		const hidden = to.style.visibility;
-		to.style.visibility = 'hidden';
+		// An animation, not a style: two flights to one target cannot leave it hidden.
+		const veil = to.animate([{ opacity: 0 }, { opacity: 0 }], { duration: 10_000 });
 		await settled(play(ghost, [
 			{ transform: 'none' },
 			{ transform: `translate(${spot.left - from.left}px, ${spot.top - from.top}px) scale(${scale})` }
 		], { spring: springs.move, fill: 'both', ...options }));
-		to.style.visibility = hidden;
+		veil.cancel();
 	} finally {
 		ghost.remove();
 	}
