@@ -338,6 +338,18 @@ export async function pickAccess(page, mode) {
 	);
 }
 
+/** Approve in the phone app's docked prompt: slide the knob to the end, as a tap on the rail never answers. */
+export async function slideToApprove(prompt) {
+	const page = prompt.page();
+	const knob = await prompt.getByRole('slider').boundingBox();
+	const rail = await prompt.locator('.rail').boundingBox();
+	const y = knob.y + knob.height / 2;
+	await page.mouse.move(knob.x + knob.width / 2, y);
+	await page.mouse.down();
+	await page.mouse.move(rail.x + rail.width, y, { steps: 8 });
+	await page.mouse.up();
+}
+
 /** The project picker's item; the sidebar's project headers carry the same name. */
 export const projectPickerItem = (page, project = PROJECT) =>
 	page.locator('.picker-dropdown').getByRole('button', { name: project, exact: true });

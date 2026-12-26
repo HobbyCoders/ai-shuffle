@@ -33,7 +33,7 @@
 // same prompt is docked above the composer.
 import { runJourney, fakeAiTag } from './runner.mjs';
 import {
-	CHAT, api, chatIdByToken, expect, gotoApp, isPhone, openNewChat, pickAccess, seededChatId, typeAndSend, uniq, waitChatOpen, waitTurnSettled
+	CHAT, api, chatIdByToken, expect, gotoApp, isPhone, openNewChat, pickAccess, seededChatId, slideToApprove, typeAndSend, uniq, waitChatOpen, waitTurnSettled
 } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 import { callButton, callSession, endCall, fakeVoiceLog, spokenNotes, startCall, voiceBrowser } from './lib/voice.mjs';
@@ -158,7 +158,10 @@ async function checkPrompt(ctx, scope, agentWords) {
 async function approveAndList(ctx, settled) {
 	const { page, variant, mark, log } = ctx;
 	await mark('approve');
-	await prompt(page, variant).getByRole('button', { name: /^Approve/ }).click();
+	if (inMobileShell(variant)) {
+		await slideToApprove(prompt(page, variant));
+		await prompt(page, variant).waitFor({ state: 'detached', timeout: 30_000 });
+	} else await prompt(page, variant).getByRole('button', { name: /^Approve/ }).click();
 	if (inMobileShell(variant)) return null;  // The listing below reads the shared UI.
 	// The same chat then asks before ListWatches, unless its mode allows it.
 	await toolCard(page, 'ListWatches').or(page.getByText(settled)).first().waitFor({ timeout: 60_000 });
