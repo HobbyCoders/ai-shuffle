@@ -366,11 +366,14 @@ async def reclaim_finished_worker_checkout(worker_session_id: str, checkout: Opt
 
         had_directory = bool(path and await asyncio.to_thread(os.path.isdir, path))
         retired = False
-        if (os.name == "nt" and had_directory
-                and await asyncio.to_thread(_would_reclaim_untouched, worker_session_id, checkout)):
+        if os.name == "nt" and had_directory:
             # Windows will not delete a live process's cwd: Git would remove the
             # files and leave the empty folder and the branch (#1481). Retire
             # the pooled client first; a kept (dirty) checkout keeps its client.
+            # "Keep" is final: a recheck could pass where this check timed out,
+            # and would then remove the folder under a client still using it.
+            if not await asyncio.to_thread(_would_reclaim_untouched, worker_session_id, checkout):
+                return False
             await get_session_pool().remove(worker_session_id, preserve_session=True)
             retired = True
         reclaimed = await asyncio.to_thread(reclaim_untouched_worker_checkout, worker_session_id, checkout)

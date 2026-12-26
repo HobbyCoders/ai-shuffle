@@ -551,6 +551,45 @@ def test_failed_launch_with_only_ignored_files(repo, worker_runtime, monkeypatch
     _assert_ignored_outcome(parent, paths[0], "chore/task-unlaunched", kept, caplog)
 
 
+@pytest.mark.parametrize("first_scan_times_out", [True, False])
+async def test_windows_precheck_that_keeps_a_checkout_is_final(repo, monkeypatch, first_scan_times_out):
+    # Windows retires the pooled client between a pre-check and the removal
+    # (#1481). A later, successful scan must not remove what the pre-check kept.
+    import os
+    from types import SimpleNamespace
+
+    from app.core import worktree_report
+    from app.core.session_pool import get_session_pool
+
+    row, parent, *_ = repo
+    checkout = worker_checkout.prepare_worker_checkout(row, "windows", "coder")
+    path = Path(checkout.path)
+    (path / "node_modules" / "pkg").mkdir(parents=True)
+    (path / "node_modules" / "pkg" / "index.js").write_text("ignored")
+    run, scans, retired = worktree_report._git, [], []
+
+    def scan(cwd, *args, **kwargs):
+        if args[0] == "ls-files":
+            scans.append(args)
+            if first_scan_times_out and len(scans) == 1:
+                return None  # what _git answers after a timeout
+        return run(cwd, *args, **kwargs)
+
+    async def retire(session_id, *, preserve_session):
+        retired.append((session_id, preserve_session, path.is_dir()))
+
+    monkeypatch.setattr(worktree_report, "_git", scan)
+    monkeypatch.setattr(get_session_pool(), "remove", retire)
+    monkeypatch.setattr(worker_checkout, "os", SimpleNamespace(name="nt", path=os.path))
+    reclaimed = await worker_checkout.reclaim_finished_worker_checkout("windows", checkout)
+    assert reclaimed is not first_scan_times_out
+    assert path.is_dir() is first_scan_times_out
+    assert bool(git(parent, "branch", "--list", checkout.branch)) is first_scan_times_out
+    # Without a timeout: retired once, while the folder still existed, then rechecked.
+    assert retired == ([] if first_scan_times_out else [("windows", True, True)])
+    assert len(scans) == (1 if first_scan_times_out else 2)
+
+
 def test_reclaimed_checkout_is_restored_for_a_resumed_worker(repo, worker_runtime, monkeypatch):
     row, parent, _, tip = repo
     outcome = dispatch(worker="resumable")
