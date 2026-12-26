@@ -8,7 +8,6 @@ import android.os.Bundle
 import android.text.InputType
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import com.hobbycoders.aishuffle.R
 import com.hobbycoders.aishuffle.account.AccountRepository
 import com.hobbycoders.aishuffle.account.PairingInput
 import com.hobbycoders.aishuffle.account.WorkerEnrollment
@@ -16,7 +15,7 @@ import com.hobbycoders.aishuffle.data.ServerStore
 import com.hobbycoders.aishuffle.model.Server
 import com.hobbycoders.aishuffle.net.ApiClient
 import com.hobbycoders.aishuffle.net.ApiResult
-import com.google.android.material.textfield.TextInputEditText
+import android.widget.EditText
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.CancellationException
@@ -24,8 +23,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 class AddServerActivity : NativeScreen() {
-    private var url: TextInputEditText? = null
-    private lateinit var code: TextInputEditText
+    private var url: EditText? = null
+    private lateinit var code: EditText
     private var direct = false
     private var approvedId: String? = null
     private val scan = registerForActivityResult(ScanContract()) { result ->
@@ -58,7 +57,7 @@ class AddServerActivity : NativeScreen() {
         render(savedInstanceState?.getBoolean("direct") ?: false)
         url?.setText(savedInstanceState?.getString("worker_url").orEmpty())
         approvedId = savedInstanceState?.getString("approved_worker_id")
-        if (approvedId != null) status.text = "Worker approved. Tap Continue to reconnect, or return to Workers and refresh. No new code is needed."
+        if (approvedId != null) status.text = "Worker approved. Tap Continue to finish connecting. No new code is needed."
         receiveWorkerCode()
     }
     override fun onNewIntent(intent: Intent) {
@@ -75,12 +74,8 @@ class AddServerActivity : NativeScreen() {
     }
     private fun render(useUrl: Boolean) {
         direct = useUrl; url = null; approvedId = null
-        navigation("Workers")
-        navigationAction(R.drawable.ic_qr, "Scan worker QR code") { scanWorker() }
-        heading("Add worker", if (direct) "Use a worker’s HTTPS address and pairing code."
-            else "On your worker, open Settings → Providers → Devices and choose Sign in.")
-        button("Scan QR code") { scanWorker() }
-        gap(12)
+        heading("Link a worker", if (direct) "On your worker, open Settings → Devices and choose Add device. Pick Phone or browser, then Create code."
+            else "On your worker, open Settings → Devices → Shuffle account. Choose Sign in, then Use my phone instead.")
         if (direct) {
             url = input("Worker URL").apply {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
@@ -88,12 +83,13 @@ class AddServerActivity : NativeScreen() {
             }
         }
         code = input("Pairing code", true)
-        text(if (direct) "You can also paste a direct pairing link in Worker URL."
-            else "Enter its 12-character code. Shuffle sets up remote access automatically.", 13f).setTextColor(color(R.color.slate))
-        button(if (direct) "Connect worker" else "Continue", primary = true) {
+        note(if (direct) "The worker needs an HTTPS address. You can also paste its pairing link in Worker URL."
+            else "Scan the QR code it shows, or enter the 12-character code beside it. Shuffle sets up remote access.")
+        button(if (direct) "Connect worker" else "Continue") {
             if (direct) submitDirect() else submitAccount()
         }
-        link(if (direct) "Use an account connection code" else "Use a worker URL") { render(!direct) }
+        row("Scan QR code") { scanWorker() }
+        row(if (direct) "Use an account connection code" else "Use a worker URL") { render(!direct) }
     }
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -123,6 +119,8 @@ class AddServerActivity : NativeScreen() {
             }
         } catch (e: Exception) { status.text = e.message }
     }
+    /** Linked: on to the worker itself, in place of every page that led here. */
+    private fun open(worker: Server) { startActivity(ShellNavigation.chat(this, worker, picked = true)); finish() }
     private suspend fun awaitWorker(id: String) {
         val repo = AccountRepository(this)
         var lastFailure: String? = null
@@ -147,9 +145,10 @@ class AddServerActivity : NativeScreen() {
             }
             false
         }
-        if (connected == true) { setResult(RESULT_OK); finish(); return }
+        val worker = ServerStore.get(this).getAll().firstOrNull { it.hubServerId == id && !it.needsAccountAuthorization }
+        if (connected == true && worker != null) { open(worker); return }
         status.text = listOfNotNull(lastFailure,
-            "Worker approved. Keep Shuffle running on it. Tap Continue to retry, or go back and refresh Workers. No new code is needed.").joinToString("\n\n")
+            "Worker approved. Keep Shuffle running on it. Tap Continue to try again. No new code is needed.").joinToString("\n\n")
     }
     private fun submitDirect() {
         try {
@@ -162,8 +161,9 @@ class AddServerActivity : NativeScreen() {
                 runWork {
                     when (val result = ApiClient.registerDevice(server.baseUrl, "${Build.MANUFACTURER} ${Build.MODEL}", server.deviceId, null, null, pair.code)) {
                         is ApiResult.Success -> {
-                            ServerStore.get(this@AddServerActivity).add(server.copy(apiKey = result.data.apiKey, deviceId = result.data.deviceId))
-                            code.setText(""); setResult(RESULT_OK); finish()
+                            val linked = server.copy(apiKey = result.data.apiKey, deviceId = result.data.deviceId)
+                            ServerStore.get(this@AddServerActivity).add(linked)
+                            code.setText(""); open(linked)
                         }
                         is ApiResult.NeedsCfAccess -> status.text = "This address has a separate Cloudflare login gate. Use the worker’s Shuffle account connection."
                         is ApiResult.Failure -> status.text = result.message

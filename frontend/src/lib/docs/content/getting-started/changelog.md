@@ -26,6 +26,8 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - What you typed in a new chat on the phone is still there after you switch workers and come back.
 - The phone menu shows every place at once, and says when a pull request waits for you or an automation failed. Hold the menu button, slide up to a place and let go to open it in one movement.
 - The phone composer names the effort beside the model, for example **Sonnet 5.5 · Medium**.
+- The Android app opens straight on your chats, on the worker you used last. If that worker does not answer, it opens another one that does and says so. The old worker list and app settings screens are gone: signing in, linking a worker and **This phone** now look like the rest of the app.
+- The Android app no longer shows a worker as **Status unavailable** while it is online.
 - In the Android app, phone Settings has a **This phone** group for your account and devices, the workers on this phone and the phone tools.
 - On the phone, every other menu opens with one large choice and at most three more. **More** shows the rest in place, and Back closes it. Model, effort, permission, agent, project and usage are all in **Setup**.
 - On the phone, **Bypass** asks once more before it turns on.

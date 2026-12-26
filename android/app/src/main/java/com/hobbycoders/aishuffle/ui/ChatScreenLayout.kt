@@ -8,28 +8,45 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * The chat screen's view tree: toolbar, repair button and WebView in a column, with the
- * status floating over the top of the chat viewport (#1946). Status messages take no layout
- * space, so nothing in the page moves when one appears or goes. Every view passed in must be
- * detached; each gets exactly one parent here.
+ * The chat screen's view tree: the fallback bar and the WebView in a column, the status
+ * floating above the page's bottom bar (#1946), and the loading surface over all of it.
+ * Neither takes layout space, so nothing in the page moves when one appears or goes.
+ * Every view passed in must be detached; each gets exactly one parent here.
  */
 internal object ChatScreenLayout {
-    fun build(context: Context, toolbar: View, status: TextView, repairButton: View, web: View, background: Int): FrameLayout {
+    fun build(context: Context, toolbar: View, status: TextView, web: View, surface: View, background: Int): FrameLayout {
         val density = context.resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
         val shell = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL; setBackgroundColor(background)
+            orientation = LinearLayout.VERTICAL
             addView(toolbar, LinearLayout.LayoutParams(-1, dp(56)))
-            addView(repairButton, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(16); marginEnd = dp(16) })
             addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         val root = FrameLayout(context).apply {
+            setBackgroundColor(background)
             addView(shell, FrameLayout.LayoutParams(-1, -1))
-            addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(dp(8), dp(8), dp(8), 0) })
+            addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(GAP_DP), 0, dp(GAP_DP), 0) })
+            addView(surface, FrameLayout.LayoutParams(-1, -1))
         }
-        // Pin the overlay to the top of the WebView, below whichever bars are shown. A
-        // translation, so it never relayouts the shell.
-        shell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> status.translationY = web.top.toFloat() }
+        place(status, web, null)
         return root
     }
+
+    /**
+     * Rests the status just above what the page has at the bottom: [taken] of the page's height,
+     * or the height of its usual bar when the page could not say. The page's answer is only a
+     * number, and one that would push the status off the top is not believed. A translation, so
+     * nothing is laid out again.
+     */
+    fun place(status: TextView, web: View, taken: Double?) {
+        val density = status.resources.displayMetrics.density
+        val room = (web.height - status.measuredHeight - 2 * GAP_DP * density).coerceAtLeast(0f)
+        val bottom = taken?.takeIf { it.isFinite() && it >= 0 }?.let { (it * web.height).toFloat() }?.takeIf { it <= room } ?: (BAR_DP * density)
+        status.translationY = -(bottom + GAP_DP * density)
+    }
+
+    /** The space between the status and what is around it. */
+    const val GAP_DP = 10
+    /** The phone UI's bar (56) and the margin under it (10): mobile/src/shell/ThumbBar.svelte. */
+    private const val BAR_DP = 66
 }

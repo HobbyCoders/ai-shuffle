@@ -6,14 +6,12 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.text.InputType
+import android.widget.EditText
 import android.widget.ImageView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.textfield.TextInputEditText
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.MultiFormatWriter
-import com.hobbycoders.aishuffle.R
 import com.hobbycoders.aishuffle.account.*
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -22,10 +20,14 @@ import org.json.JSONObject
 import java.time.Instant
 import net.openid.appauth.AuthorizationService
 
+/**
+ * One account task at a time, always by hand: signing in, the username, trusted devices,
+ * deleting the account. Done, it returns to This phone, or to chat after a sign-in.
+ */
 class AccountActivity : NativeScreen() {
     private lateinit var repo: AccountRepository
-    private lateinit var pairCode: TextInputEditText
-    private var profileUsername: TextInputEditText? = null
+    private lateinit var pairCode: EditText
+    private var profileUsername: EditText? = null
     private var profileDraft: String? = null
     private var mode = "login"
     /** Set once the deletion page was opened, so returning to the app checks the result. */
@@ -56,9 +58,10 @@ class AccountActivity : NativeScreen() {
         mode = savedInstanceState?.getString("account_mode") ?: intent.getStringExtra("mode") ?: "login"
         profileDraft = savedInstanceState?.getString("profile_username")
         deletionOpened = savedInstanceState?.getBoolean("deletion_opened") ?: false
-        navigation("Account")
         when {
-            mode == "manage" && repo.store.session() != null -> manage()
+            mode == "devices" && repo.store.session() != null -> openDevices()
+            // A code is made once, when asked for: not again by each rotation of this screen.
+            mode == "grant" && repo.store.session() != null -> openGrant(create = savedInstanceState == null)
             mode == "delete" && repo.store.session() != null -> deleteAccount()
             mode == "delete" -> deletionFinished()
             mode == "profile_sync" || (mode == "profile_setup" && repo.store.session()?.profileComplete == true) -> {
@@ -89,22 +92,19 @@ class AccountActivity : NativeScreen() {
     }
     private fun form(selected: String, launchOAuth: Boolean = true) {
         mode = selected.takeIf { it in setOf("login", "create", "pair", "qr") } ?: "login"
-        navigation("Account")
         if (mode == "login" || mode == "create") {
             heading(if (mode == "create") "Create account" else "Sign in", "Finish in your browser, then return to Shuffle.")
-            button("Try again", primary = true) { openOAuth() }
-            row("Use another device", "Sign in with an account QR code or pairing code.", R.drawable.ic_qr) { form("pair") }
+            button("Open sign-in") { openOAuth() }
+            row("Use another device", "With an account QR code or pairing code") { form("pair") }
             // Recreating this screen while the browser is open must not replace its pending proof.
             if (launchOAuth) openOAuth()
             return
         }
         val pairing = mode == "pair" || mode == "qr"
-        heading("Use another device", "On a signed-in device, open Account and choose Add a trusted device.")
+        heading("Use another device", "On a signed-in phone, open This phone and choose Add a trusted device.")
         if (pairing) {
-            navigationAction(R.drawable.ic_qr, "Scan account QR code") { scan() }
-            button("Scan account QR") { scan() }
             pairCode = input("Account pairing code", true)
-            button("Request approval", primary = true) {
+            button("Request approval") {
                 try {
                     val origin = AccountStore.DEFAULT_HUB
                     val code = PairingInput.code(pairCode.text.toString())
@@ -125,7 +125,7 @@ class AccountActivity : NativeScreen() {
                     }
                 } catch (e: Exception) { status.text = e.message }
             }
-            return
+            row("Scan account QR") { scan() }
         }
     }
     private fun openOAuth() {
@@ -154,15 +154,13 @@ class AccountActivity : NativeScreen() {
     }
     private fun profileSyncScreen() {
         mode = "profile_sync"
-        navigation("Account")
         heading("Loading your workers", "")
-        button("Try again", primary = true) { runWork { syncAfterSignIn() } }
+        button("Try again") { runWork { syncAfterSignIn() } }
     }
     private fun profileLoading(onboarding: Boolean) {
         mode = if (onboarding) "profile_loading_setup" else "profile_loading_edit"
-        navigation("Account")
         heading("Loading your account", "")
-        button("Try again", primary = true) { loadProfile(onboarding) }
+        button("Try again") { loadProfile(onboarding) }
     }
     private fun loadProfile(onboarding: Boolean) {
         profileLoading(onboarding)
@@ -176,7 +174,6 @@ class AccountActivity : NativeScreen() {
         val session = repo.store.session() ?: return form("login")
         if (session.profileComplete == null) { loadProfile(onboarding); return }
         mode = if (onboarding) "profile_setup" else "profile_edit"
-        navigation("Account")
         heading(if (onboarding) "Choose your username" else "Edit username", "This is how your account appears in Shuffle.")
         val username = input("Username").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -184,15 +181,14 @@ class AccountActivity : NativeScreen() {
         }
         profileDraft = null
         profileUsername = username
-        text(AccountProfile.USERNAME_HINT, 13f).setTextColor(color(R.color.slate))
-        button(if (onboarding) "Save and continue" else "Save username", primary = true) {
+        note(AccountProfile.USERNAME_HINT)
+        button(if (onboarding) "Save and continue" else "Save username") {
             runWork {
                 AccountProfile(repo.store).saveUsername(username.text.toString())
                 if (onboarding) { profileSyncScreen(); syncAfterSignIn() }
-                else { manage(); status.text = "Username updated." }
+                else done("Username updated.")
             }
         }
-        if (!onboarding) link("Cancel") { manage() }
     }
     private suspend fun syncAfterSignIn() {
         intent.getStringExtra("worker_link_code")?.let { code ->
@@ -207,35 +203,16 @@ class AccountActivity : NativeScreen() {
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) {
             if (e is HubFailure && e.status == 401) throw e
-            message = "Signed in. Some workers could not load. Tap Refresh to retry."
+            message = "Signed in. Some workers could not load yet."
         }
-        startActivity(Intent(this, ServerListActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra("sync_message", message))
+        startActivity(ShellNavigation.restart(this, notice = message))
         finish()
     }
-    private fun manage() {
-        mode = "manage"
-        val session = repo.store.session() ?: return form("login")
-        navigation("Settings")
-        heading(session.username, "Your Shuffle account")
-        row("Edit username", "Choose how your account appears in Shuffle", R.drawable.ic_account) { loadProfile(onboarding = false) }
-        row("Trusted devices", "View devices and manage access", R.drawable.ic_phone) { runWork { devices(session) } }
-        row("Add a trusted device", "Create a sign-in QR code or pairing code", R.drawable.ic_qr) { runWork { grant(session) } }
-        row("Delete account", "Permanently delete your Shuffle account and its data", R.drawable.ic_account) { deleteAccount() }
-        gap(16)
-        button("Sign out") {
-            confirm("Sign out?", "This removes your account connections from this phone. Direct worker connections stay saved. If you’re offline, revoke this device from another trusted device too.") {
-                runWork {
-                    repo.clearLocal(forgetInstall = true)
-                    try { HubClient.call(session.hub, "/v1/sessions/current", "DELETE", token = session.token) }
-                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (_: Exception) { /* Local sign-out already completed. */ }
-                    startActivity(Intent(this@AccountActivity, ServerListActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-                    finish()
-                }
-            }
-        }
+    /** Back to This phone, which says [message]. */
+    private fun done(message: String? = null) {
+        startActivity(ShellNavigation.thisPhone(this, PhoneSection.ACCOUNT)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra(LaunchActivity.EXTRA_NOTICE, message))
+        finish()
     }
     /**
      * Google Play account deletion, started in the app. The hub's deletion
@@ -245,22 +222,20 @@ class AccountActivity : NativeScreen() {
     private fun deleteAccount() {
         val session = repo.store.session() ?: return deletionFinished()
         mode = "delete"
-        navigation("Delete account")
         heading("Delete ${session.username}", "Permanently delete your Shuffle account.")
-        section("WHAT IS DELETED")
-        text("Your Shuffle profile and sign-in identity, trusted devices, pairing codes and worker registrations.", 14f)
-        text("Hosted network membership, recovery information and sync records held by the account service.", 14f)
-        text("Remote-access tunnels and addresses created for your workers.", 14f)
-        section("WHAT STAYS")
-        text("Files, conversations and credentials on your own workers and devices, and anything your AI providers hold. Deletion is not a remote wipe. Your Google or other sign-in provider account is not deleted.", 14f)
-        section("HOW IT WORKS")
-        text("You sign in again on the account service's deletion page and type DELETE to confirm. It cannot be undone. When you come back, this phone checks the result and signs out.", 14f)
+        section("What is deleted")
+        note("Your Shuffle profile and sign-in identity, trusted devices, pairing codes and worker registrations.")
+        note("Hosted network membership, recovery information and sync records held by the account service.")
+        note("Remote-access tunnels and addresses created for your workers.")
+        section("What stays")
+        note("Files, conversations and credentials on your own workers and devices, and anything your AI providers hold. Deletion is not a remote wipe. Your Google or other sign-in provider account is not deleted.")
+        section("How it works")
+        note("You sign in again on the account service's deletion page and type DELETE to confirm. It cannot be undone. When you come back, this phone checks the result and signs out.")
         gap(8)
-        button(if (deletionOpened) "Open the deletion page again" else "Continue to delete", primary = true) {
-            confirm("Delete your account?", "You will sign in again in your browser and confirm there. Deletion cannot be undone.") { openDeletion(session) }
+        button(if (deletionOpened) "Open the deletion page again" else "Continue to delete", danger = true) {
+            confirm("Delete your account?", "You will sign in again in your browser and confirm there. Deletion cannot be undone.", danger = true) { openDeletion(session) }
         }
-        if (deletionOpened) button("Check again") { runWork { checkDeletion() } }
-        link("Cancel") { deletionOpened = false; manage() }
+        if (deletionOpened) row("Check again") { runWork { checkDeletion() } }
     }
     private fun openDeletion(session: AccountSession) {
         val url = try { AccountDeletion.pageFor(session.hub) } catch (e: IllegalArgumentException) { status.text = e.message; return }
@@ -286,36 +261,45 @@ class AccountActivity : NativeScreen() {
     private fun deletionFinished() {
         mode = "delete"
         deletionOpened = false
-        navigation("Account")
         heading("Account deleted", "The account service no longer accepts this phone, and your account connections on this phone were removed. Direct worker connections stay saved. If cleanup is still finishing, the deletion page in your browser shows its status.")
-        button("Done", primary = true) {
-            startActivity(Intent(this, ServerListActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        button("Done") {
+            startActivity(ShellNavigation.restart(this))
             finish()
         }
+    }
+    private fun openDevices() {
+        mode = "devices"
+        val session = repo.store.session() ?: return form("login")
+        heading("Trusted devices")
+        button("Try again") { openDevices() }
+        runWork("Loading…") { devices(session) }
     }
     private suspend fun devices(session: AccountSession) {
         val devices = HubClient.call(session.hub, "/v1/devices", token = session.token).getJSONArray("devices")
         check(repo.store.matches(session))
-        heading("Trusted devices", "Devices signed in to ${session.username}")
+        heading("Trusted devices", "Signed in to ${session.username}. Tap one to end its access.")
         for (i in 0 until devices.length()) {
             val d = devices.getJSONObject(i)
+            val name = d.getString("name")
             val current = d.getString("id") == session.deviceId
             val revoked = !d.isNull("revoked_at") && d.optString("revoked_at").isNotBlank()
-            group {
-                text(d.getString("name"), 18f)
-                text(if (current) "This phone" else if (revoked) "Access revoked" else d.optString("platform"), 13f).setTextColor(color(R.color.slate))
-                if (!revoked) button("Revoke ${d.getString("name")}") {
-                    confirm("Revoke this device?", "${d.getString("name")} will lose access to your account and workers.") {
-                        runWork {
-                            HubClient.call(session.hub, "/v1/devices/${HubClient.segment(d.getString("id"))}", "DELETE", token = session.token)
-                            if (current) { repo.clearLocal(forgetInstall = true); form("login", launchOAuth = false); status.text = "This device was revoked." }
-                            else { devices(session); status.text = "Device revoked." }
-                        }
+            row(name, d.optString("platform"), if (current) "This phone" else if (revoked) "Access revoked" else null, muted = revoked) {
+                if (!revoked) confirm("Revoke $name?", "$name will lose access to your account and workers.", "Revoke $name", danger = true) {
+                    runWork {
+                        HubClient.call(session.hub, "/v1/devices/${HubClient.segment(d.getString("id"))}", "DELETE", token = session.token)
+                        if (current) { repo.clearLocal(forgetInstall = true); form("login", launchOAuth = false); status.text = "This device was revoked." }
+                        else { devices(session); status.text = "Device revoked." }
                     }
                 }
             }
         }
-        link("Back to account") { manage() }
+    }
+    private fun openGrant(create: Boolean) {
+        mode = "grant"
+        val session = repo.store.session() ?: return form("login")
+        heading("Add a trusted device", "Makes a code the new device signs in with. It works once and expires quickly.")
+        button("Create a code") { runWork("Creating a code…") { grant(session) } }
+        if (create) runWork("Creating a code…") { grant(session) }
     }
     private suspend fun grant(session: AccountSession) {
         val grant = HubClient.call(session.hub, "/v1/pairing", "POST", token = session.token)
@@ -324,14 +308,15 @@ class AccountActivity : NativeScreen() {
         val pairing = PairingInput.parse(grant.getString("pairing_url"))
         require(pairing.origin == session.hub && pairing.code == code) { "Hub returned an invalid pairing link." }
         heading("Add a trusted device", "Expires ${grant.getString("expires_at")}\nScan or enter this code on the new device. The first device to use it is trusted right away; the code then stops working.")
-        text(code.chunked(6).joinToString("  "), 28f).typeface = android.graphics.Typeface.MONOSPACE
+        content.addView(Look.lead(this, code.chunked(6).joinToString("  ")).apply {
+            typeface = android.graphics.Typeface.MONOSPACE; letterSpacing = 0f; setPadding(0, 0, 0, dp(16))
+        })
         // Product QR contains only the short-lived code. It cannot choose an account server.
         require(session.hub == AccountStore.DEFAULT_HUB) { "Sign in to Shuffle again to pair another device." }
         val bits = MultiFormatWriter().encode(PairingInput.accountQr(code), BarcodeFormat.QR_CODE, 480, 480)
         val bitmap = Bitmap.createBitmap(480, 480, Bitmap.Config.RGB_565)
         for (y in 0 until 480) for (x in 0 until 480) bitmap.setPixel(x, y, if (bits[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
-        content.addView(ImageView(this).apply { setImageBitmap(bitmap); adjustViewBounds = true; contentDescription = "Account pairing QR. The same code is printed above." }, android.widget.LinearLayout.LayoutParams(-1, (260 * resources.displayMetrics.density).toInt()))
-        button("Back to account") { manage() }
+        content.addView(ImageView(this).apply { setImageBitmap(bitmap); adjustViewBounds = true; contentDescription = "Account pairing QR. The same code is printed above." }, android.widget.LinearLayout.LayoutParams(-1, dp(260)))
         status.text = "Waiting for the new device. Keep this screen open."
         while (Instant.now().isBefore(expiry)) {
             delay(2000)
@@ -341,7 +326,7 @@ class AccountActivity : NativeScreen() {
             // The hub trusts the first device that presents the code; show who it was.
             val trusted = all.firstOrNull { it.optString("status") == "approved" }
             if (trusted != null) {
-                manage(); status.text = "${trusted.getString("device_name")} is now a trusted device. The pairing code stopped working."
+                done("${trusted.getString("device_name")} is now a trusted device. The pairing code stopped working.")
                 return
             }
             val pending = all.filter { it.optString("status") == "pending" }
@@ -349,22 +334,21 @@ class AccountActivity : NativeScreen() {
                 heading("Review device request", "Code expires ${grant.getString("expires_at")}. Approve only a phone you are pairing now. Approval invalidates this code and other requests.")
                 for (request in pending) {
                     val deviceName = request.getString("device_name")
-                    text("$deviceName · ${request.optString("platform")}", 22f)
-                    button("Approve $deviceName") {
-                        confirm("Trust $deviceName?", "This device will receive account and shared-server access. Request expires ${grant.getString("expires_at")}. Approve only if this name matches your device.") {
+                    row("Approve $deviceName", request.optString("platform")) {
+                        confirm("Trust $deviceName?", "This device will receive account and shared-server access. Request expires ${grant.getString("expires_at")}. Approve only if this name matches your device.", "Trust $deviceName") {
                             runWork {
                                 check(Instant.now().isBefore(expiry)) { "Pairing expired. Create a new code." }
                                 HubClient.call(session.hub, "/v1/pairing/${HubClient.segment(grant.getString("id"))}/approve", "POST", JSONObject().put("request_id", request.getString("id")), session.token)
-                                manage(); status.text = "$deviceName approved. Pairing code invalidated."
+                                done("$deviceName approved. Pairing code invalidated.")
                             }
                         }
                     }
                 }
-                button("Do not approve · back to account") { manage() }
+                row("Do not approve") { done() }
                 status.text = "No access is granted until you approve."
                 return
             }
         }
-        manage(); status.text = "Pairing expired. Create a new code to try again."
+        openGrant(create = false); status.text = "Pairing expired. Create a new code to try again."
     }
 }

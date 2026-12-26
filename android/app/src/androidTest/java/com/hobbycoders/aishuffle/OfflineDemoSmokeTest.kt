@@ -7,25 +7,19 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
-import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.scrollTo
-import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
-import androidx.test.espresso.matcher.RootMatchers.withDecorView
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
-import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hobbycoders.aishuffle.account.AccountStore
 import com.hobbycoders.aishuffle.data.ServerStore
-import com.hobbycoders.aishuffle.model.Server
 import com.hobbycoders.aishuffle.tools.DeviceToolsRuntime
 import com.hobbycoders.aishuffle.tools.ToolsPreferences
+import com.hobbycoders.aishuffle.ui.LaunchActivity
 import com.hobbycoders.aishuffle.ui.OfflineDemoActivity
-import com.hobbycoders.aishuffle.ui.ServerListActivity
-import com.hobbycoders.aishuffle.ui.SettingsActivity
-import org.hamcrest.Matchers.sameInstance
+import com.hobbycoders.aishuffle.ui.WelcomeActivity
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -55,46 +49,27 @@ class OfflineDemoSmokeTest {
             while (evaluate(scenario, code) != "true") kotlinx.coroutines.delay(100)
         }
     }
-    /** Input delivery is not navigation completion: never let Espresso select the outgoing root. */
-    private inline fun <reified A : android.app.Activity> screenView(
-        matcher: org.hamcrest.Matcher<View>,
-    ): androidx.test.espresso.ViewInteraction {
-        val resumed = CountDownLatch(1)
-        val result = java.util.concurrent.atomic.AtomicReference<A>()
-        val monitor = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
-        val callback = androidx.test.runner.lifecycle.ActivityLifecycleCallback { activity, stage ->
-            if (activity is A && stage == androidx.test.runner.lifecycle.Stage.RESUMED) {
-                result.set(activity)
-                resumed.countDown()
-            }
-        }
-        // Registration and initial inspection share the main thread, so an
-        // already-resumed destination or a later resume cannot be missed.
+    /** A cleared install: the icon opens Welcome, and the demo is one tap from there with no account or worker. */
+    @Test fun launcherWithNothingSavedOpensWelcomeAndItsDemo() {
         instrumentation.runOnMainSync {
-            monitor.addLifecycleCallback(callback)
-            monitor.getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED)
-                .filterIsInstance<A>().singleOrNull()?.let { result.set(it); resumed.countDown() }
+            DeviceToolsRuntime.stop(); ToolsPreferences(context).setEnabled(false); AccountStore(context).clear()
+            ServerStore.get(context).apply { getAll().forEach { remove(it.id) } }
         }
-        try {
-            assertTrue("The single navigation action did not resume ${A::class.java.simpleName}",
-                resumed.await(8, TimeUnit.SECONDS))
-        } finally {
-            instrumentation.runOnMainSync { monitor.removeLifecycleCallback(callback) }
+        val icon = requireNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+        assertEquals(LaunchActivity::class.java.name, icon.component?.className)
+        ActivityScenario.launch<android.app.Activity>(icon).use {
+            screenView<WelcomeActivity>(withText("Welcome to Shuffle")).check(matches(isDisplayed()))
+            TestScreenshots.capture("welcome-portrait")
+            tapNative(screenView<WelcomeActivity>(withText("Try the offline demo")).perform(scrollTo()))
+            val demo = awaitScreen(OfflineDemoActivity::class.java)
+            instrumentation.runOnMainSync { demo.finish() }
+            val welcome = awaitScreen(WelcomeActivity::class.java)
+            instrumentation.runOnMainSync { welcome.finish() }
         }
-        val activity = requireNotNull(result.get())
-        awaitNativeWindow(activity)
-        android.util.Log.i("DemoNavigation", "Destination ${A::class.java.simpleName} resumed, focused and committed")
-        return onView(matcher).inRoot(withDecorView(sameInstance(activity.window.decorView)))
-    }
-    private fun openSettings() {
-        // Espresso's direct injector can beat WindowManager's input/surface
-        // transaction even after focus. Reuse its acknowledged platform barrier
-        // for one real tap, never a guessed quiet interval or a repeated gesture.
-        tapNative(screenView<ServerListActivity>(withContentDescription("Settings")))
     }
     @Test fun realBundleComposesResetsAndBlocksNetworkAcrossRotation() {
         val servers = ServerStore.get(context).getAll()
-        val account = AccountStore(context).session()
+        val account = AccountStore(context).session()?.json()?.toString()
         ActivityScenario.launch<OfflineDemoActivity>(Intent(context, OfflineDemoActivity::class.java)).use { scenario ->
             await(scenario, "document.body.innerText.includes('No account')")
             scenario.onActivity {
@@ -119,6 +94,6 @@ class OfflineDemoSmokeTest {
             await(scenario, "document.body.innerText.includes('No account')")
         }
         assertEquals(servers, ServerStore.get(context).getAll())
-        assertEquals(account, AccountStore(context).session())
+        assertEquals(account, AccountStore(context).session()?.json()?.toString())
     }
 }

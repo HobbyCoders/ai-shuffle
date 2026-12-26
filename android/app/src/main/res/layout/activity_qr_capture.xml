@@ -3,19 +3,14 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:orientation="vertical" android:background="@color/surface">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="56dp"
-        android:gravity="center_vertical" android:paddingStart="8dp" android:paddingEnd="16dp">
-        <Button android:id="@+id/scannerBack" android:layout_width="wrap_content"
-            android:layout_height="48dp" android:minWidth="80dp" android:text="Back"
-            android:textAllCaps="false" android:textColor="@color/ink"
-            android:backgroundTint="@color/card" android:drawableStart="@drawable/ic_back"
-            android:drawableTint="@color/ink" android:drawablePadding="4dp" />
-        <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:paddingStart="16dp" android:text="Scan QR code"
-            android:textSize="18sp" android:textColor="@color/ink" />
-    </LinearLayout>
+    <TextView android:id="@+id/scannerTitle" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:paddingStart="24dp" android:paddingEnd="24dp"
+        android:paddingTop="18dp" android:paddingBottom="16dp" android:text="Scan QR code"
+        android:accessibilityHeading="true" android:textSize="34sp" android:letterSpacing="-0.032"
+        android:textColor="@color/ink" />
     <com.journeyapps.barcodescanner.DecoratedBarcodeView
         android:id="@+id/zxing_barcode_scanner" android:layout_width="match_parent"
-        android:layout_height="0dp" android:layout_weight="1"
+        android:layout_height="0dp" android:layout_weight="1" android:layout_marginBottom="10dp"
         app:zxing_preview_scaling_strategy="centerCrop" app:zxing_use_texture_view="true" />
+    <include layout="@layout/view_thumb_bar" />
 </LinearLayout>

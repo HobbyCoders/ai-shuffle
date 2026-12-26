@@ -19,6 +19,7 @@ import com.hobbycoders.aishuffle.data.ServerStore
 import com.hobbycoders.aishuffle.model.Server
 import com.hobbycoders.aishuffle.ui.AccountActivity
 import com.hobbycoders.aishuffle.ui.AddServerActivity
+import com.hobbycoders.aishuffle.ui.ThisPhoneActivity
 import net.openid.appauth.AuthorizationRequest
 import net.openid.appauth.AuthorizationResponse
 import okhttp3.*
@@ -122,11 +123,11 @@ class AccountProfileSmokeTest {
         instrumentation.addMonitor(browser)
         try {
             withApi({ 200 to profile("disposable-user", true) }) {
-                ActivityScenario.launch<AccountActivity>(Intent(context, AccountActivity::class.java).putExtra("mode", "manage")).use {
+                ActivityScenario.launch<ThisPhoneActivity>(Intent(context, ThisPhoneActivity::class.java)).use {
                     onView(withText("Delete account")).perform(scrollTo()).check(matches(isDisplayed()))
                     TestScreenshots.capture("account-self-service-deletion-entry")
                     onView(withText("Delete account")).perform(click())
-                    onView(withText("Delete disposable-user")).check(matches(isDisplayed()))
+                    screenView<AccountActivity>(withText("Delete disposable-user")).check(matches(isDisplayed()))
                     assertNull("The review screen must not open a browser before confirmation", opened)
                     onView(withText("Continue to delete")).perform(scrollTo(), click())
                     onDialogView(withText("Delete your account?")).check(matches(isDisplayed()))
@@ -166,11 +167,11 @@ class AccountProfileSmokeTest {
             } }) {
                 ActivityScenario.launch<AccountActivity>(Intent(context, AccountActivity::class.java).putExtra("mode", "login")).use {
                     // OAuth finishes AccountActivity. Its detached decor can
-                    // linger in Espresso's roots while Workers is already shown;
+                    // linger in Espresso's roots while the next screen is already shown;
                     // select the displayed destination, not the dying login root.
-                    val workers = withDecorView(allOf(isDisplayed(), hasDescendant(withText("No workers yet"))))
-                    awaitText("No workers yet", rootMatcher = workers)
-                    onView(withText("Save and continue")).inRoot(workers).check(doesNotExist())
+                    val firstWorker = withDecorView(allOf(isDisplayed(), hasDescendant(withText("Link your first worker"))))
+                    awaitText("Link your first worker", rootMatcher = firstWorker)
+                    onView(withText("Save and continue")).inRoot(firstWorker).check(doesNotExist())
                     assertEquals(if (complete == null) 1 else 0, profileGets.get())
                     assertEquals(true, store.session()!!.profileComplete)
                 }
@@ -198,11 +199,10 @@ class AccountProfileSmokeTest {
                 else -> 200 to profile(body(request).getString("username"), true)
             }
         }) {
-            ActivityScenario.launch<AccountActivity>(Intent(context, AccountActivity::class.java).putExtra("mode", "manage")).use { scenario ->
+            ActivityScenario.launch<AccountActivity>(Intent(context, AccountActivity::class.java).putExtra("mode", "profile_edit")).use { scenario ->
                 val activity = scenario.nativeActivity()
                 awaitNativeWindow(activity)
-                tapNative(onView(withText("Edit username")).perform(scrollTo()))
-                try { awaitNativeState(activity, "Profile form after one Edit username tap") {
+                try { awaitNativeState(activity, "Profile form after opening Edit username") {
                     activity.findViewById<android.view.ViewGroup>(R.id.screenContent).let { content ->
                         (0 until content.childCount).any { index ->
                             (content.getChildAt(index) as? android.widget.TextView)?.text == "Save username"
@@ -212,15 +212,15 @@ class AccountProfileSmokeTest {
                 catch (failure: AssertionError) {
                     var focused = false
                     scenario.onActivity { focused = it.hasWindowFocus() }
-                    throw AssertionError("Single Edit username tap: profileGets=${profileGets.get()}, " +
+                    throw AssertionError("Opening Edit username: profileGets=${profileGets.get()}, " +
                         "state=${scenario.state}, focused=$focused; ${failure.message}", failure)
                 } finally {
-                    android.util.Log.i("ProfileTiming", "Single Edit username tap completed form wait: " +
+                    android.util.Log.i("ProfileTiming", "Opening Edit username completed form wait: " +
                         "profileGets=${profileGets.get()}, state=${scenario.state}")
                 }
-                android.util.Log.i("ProfileTiming", "Single Edit username tap reached Save username: " +
+                android.util.Log.i("ProfileTiming", "Opening Edit username reached Save username: " +
                     "profileGets=${profileGets.get()}, state=${scenario.state}")
-                assertEquals("One tap must produce one profile refresh", 1, profileGets.get())
+                assertEquals("Opening the form must refresh the profile once", 1, profileGets.get())
                 onView(withText("Save username")).check(matches(isDisplayed()))
                 onView(withHint("Username")).check(matches(withText(""))).perform(replaceText("my.name"), closeSoftKeyboard())
                 fun awaitStatus(expected: String) {
@@ -236,7 +236,7 @@ class AccountProfileSmokeTest {
                 awaitStatus("Could not save your username. Check your connection and try again.")
                 assertEquals(session.token, store.session()!!.token)
                 onView(withText("Save username")).perform(scrollTo(), click())
-                awaitStatus("Username updated.")
+                screenView<ThisPhoneActivity>(withText("Username updated.")).check(matches(isDisplayed()))
                 assertEquals("my.name", store.session()!!.username)
                 assertEquals(session.token, store.session()!!.token)
                 assertEquals(session.deviceId, store.session()!!.deviceId)
@@ -270,7 +270,7 @@ class AccountProfileSmokeTest {
                 onDialogView(withId(android.R.id.button1)).perform(click())
                 assertTrue(firstPoll.await(5, TimeUnit.SECONDS))
                 scenario.recreate()
-                awaitText("Worker approved. Tap Continue to reconnect, or return to Workers and refresh. No new code is needed.")
+                awaitText("Worker approved. Tap Continue to finish connecting. No new code is needed.")
                 onView(withHint("Pairing code")).check(matches(withText("")))
                 onView(withText("Continue")).perform(scrollTo(), click())
                 assertTrue(resumedPoll.await(5, TimeUnit.SECONDS))

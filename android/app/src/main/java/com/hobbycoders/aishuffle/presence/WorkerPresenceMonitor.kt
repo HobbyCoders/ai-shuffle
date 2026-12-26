@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.withPermit
 internal class WorkerPresenceMonitor(
     private val context: Context,
     private val scope: CoroutineScope,
+    private val everyMs: Long = 30_000,
     private val publish: (Server, WorkerPresence) -> Unit,
 ) {
     private class Entry(val server: Server, val presence: WorkerPresence = WorkerPresence())
@@ -86,7 +87,7 @@ internal class WorkerPresenceMonitor(
                         }
                     }
                 }
-                delay(30_000)
+                delay(everyMs)
             }
         }
         aging = scope.launch {
@@ -112,6 +113,7 @@ internal class WorkerPresenceMonitor(
     }
 
     companion object {
+        internal fun network(context: Context): NetworkState = networkReader(context)
         private val networkReader: (Context) -> NetworkState = { context -> runCatching {
             val manager = context.getSystemService(ConnectivityManager::class.java)
             val active = manager.activeNetwork

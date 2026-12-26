@@ -170,7 +170,7 @@ class NativeSmokeTest {
                 onView(withText("Welcome back")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist())
                 onView(withText("Continue to sign in")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist())
                 onView(withText("Continue to create account")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist())
-                onView(withText("Try again")).check(matches(isDisplayed()))
+                onView(withText("Open sign-in")).check(matches(isDisplayed()))
                 // A rotation/process restoration must not replace proof belonging to the browser.
                 val pending = JSONObject().put("request_id", "existing-browser-request").toString()
                 AccountStore(context).pendingOAuth = pending
@@ -178,7 +178,7 @@ class NativeSmokeTest {
                 awaitFocused(scenario)
                 Assert.assertEquals(before + 1, starts.get())
                 Assert.assertEquals(pending, AccountStore(context).pendingOAuth)
-                onView(withText("Try again")).perform(click())
+                onView(withText("Open sign-in")).perform(click())
                 awaitAccountStatus(scenario, "Sign-in cancelled. You can try again when you’re ready.")
                 Assert.assertEquals(before + 2, starts.get())
                 Assert.assertEquals(screen, requests.last().additionalParameters["screen"])
@@ -223,8 +223,8 @@ class NativeSmokeTest {
     @Test fun toolsDefaultOffAndCannotEnableWithoutASelectedServer() {
         ActivityScenario.launch(ToolSettingsActivity::class.java).use { scenario ->
             awaitFocused(scenario)
-            onView(withText("Standard tools are off")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("Turn on standard tools")).perform(scrollTo(), click())
+            onView(withId(R.id.screenStatus)).check(matches(withText("Choose a worker first.")))
             Assert.assertFalse(ToolsPreferences(context).enabled)
             onView(withText("Allow while using other apps")).perform(scrollTo(), click())
             Assert.assertFalse(ToolsPreferences(context).crossAppEnabled)

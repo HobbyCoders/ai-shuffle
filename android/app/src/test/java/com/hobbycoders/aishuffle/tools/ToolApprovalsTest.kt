@@ -1,7 +1,7 @@
 package com.hobbycoders.aishuffle.tools
 
 import android.app.Activity
-import androidx.appcompat.app.AlertDialog
+import android.view.View
 import com.hobbycoders.aishuffle.R
 import com.hobbycoders.aishuffle.ui.NativeScreen
 import kotlinx.coroutines.*
@@ -51,11 +51,11 @@ class ToolApprovalsTest {
                 try {
                     ShadowLooper.idleMainLooper()
                     assertNotNull(ToolApprovals.pending.value)
-                    val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+                    val dialog = ShadowDialog.getLatestDialog()
                     val info = ReflectionHelpers.getField<Any>(dialog.window!!.decorView, "mAttachInfo")
                     ReflectionHelpers.setField(info, "mHasWindowFocus", false)
                     if (expire) org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(21))
-                    dialog.getButton(if (deny) AlertDialog.BUTTON_NEGATIVE else AlertDialog.BUTTON_POSITIVE).performClick()
+                    dialog.findViewById<View>(if (deny) android.R.id.button2 else android.R.id.button1).performClick()
                     ShadowLooper.idleMainLooper()
                     if (deny || expire) {
                         assertTrue(answer.isCompleted)
@@ -67,7 +67,7 @@ class ToolApprovalsTest {
                         assertNotNull(ToolApprovals.pending.value)
                         assertFalse("An unfocused tap is neither approval nor denial", answer.isCompleted)
                         ReflectionHelpers.setField(info, "mHasWindowFocus", true)
-                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+                        dialog.findViewById<View>(android.R.id.button1).performClick()
                         ShadowLooper.idleMainLooper()
                         assertTrue(answer.isCompleted)
                         assertTrue(answer.await())

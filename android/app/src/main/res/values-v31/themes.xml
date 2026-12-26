@@ -1,0 +1,9 @@
+<resources>
+    <!-- Android 12+ draws its own splash first. Keep it the plain app surface, so the
+         icon tap, the splash and the loading line are one screen. -->
+    <style name="Theme.AIShuffle.Still">
+        <item name="android:windowAnimationStyle">@style/Motion.AIShuffle.None</item>
+        <item name="android:windowSplashScreenBackground">@color/surface</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
+    </style>
+</resources>

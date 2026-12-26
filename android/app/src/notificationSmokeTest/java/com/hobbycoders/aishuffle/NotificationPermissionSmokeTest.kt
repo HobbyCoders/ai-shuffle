@@ -24,7 +24,7 @@ import com.hobbycoders.aishuffle.data.ServerStore
 import com.hobbycoders.aishuffle.model.Server
 import com.hobbycoders.aishuffle.net.ApiClient
 import com.hobbycoders.aishuffle.ui.ChatActivity
-import com.hobbycoders.aishuffle.ui.ServerListActivity
+import com.hobbycoders.aishuffle.ui.LaunchActivity
 import com.hobbycoders.aishuffle.presence.WorkerPresenceProbe
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -108,8 +108,8 @@ class NotificationPermissionSmokeTest {
                 val label = nodes.firstOrNull { it.isEnabled && it.isVisibleToUser &&
                     (!permission || it.isClickable) &&
                     (permission || it.text?.toString() == text || it.contentDescription?.toString() == text) }
-                // PopupMenu exposes its label as a non-clickable TextView. Tap
-                // the enabled, visible clickable row, not a fake menu callback.
+                // A sheet's label is a non-clickable TextView. Tap the enabled,
+                // visible clickable row, not a fake callback.
                 var found = label?.let { AccessibilityNodeInfo.obtain(it) }
                 while (found != null && !found.isClickable) {
                     val parent = found.parent
@@ -120,25 +120,27 @@ class NotificationPermissionSmokeTest {
                     found?.recycle()
                     found = null
                 }
-                if (permission) {
-                    val candidate = found
-                    val fresh = candidate?.let { permissionBounds(it) }
-                    val geometry = fresh?.let { listOf(requireNotNull(candidate).windowId, it.left, it.top, it.right, it.bottom) }
-                    val now = SystemClock.uptimeMillis()
-                    if (geometry != stableGeometry) { stableGeometry = geometry; stableSince = now }
-                    // Readiness polling before ONE tap, never retry after input.
-                    if (geometry == null || now - stableSince < 100L) {
-                        candidate?.recycle()
-                        found = null
-                    } else targetBounds = fresh
-                }
+                // Both the system dialog and the app's sheets slide in: tap only where the control came to rest.
+                val candidate = found
+                val fresh = candidate?.let { node -> if (permission) permissionBounds(node)
+                    // A cached node keeps the bounds of the first frame and only looks still.
+                    else if (node.refresh()) Rect().also { node.getBoundsInScreen(it) } else null }
+                val geometry = fresh?.let { listOf(requireNotNull(candidate).windowId, it.left, it.top, it.right, it.bottom) }
+                val now = SystemClock.uptimeMillis()
+                if (geometry != stableGeometry) { stableGeometry = geometry; stableSince = now }
+                // Readiness polling before ONE tap, never retry after input.
+                // Longer than either window's own slide, during which Android reports positions late.
+                if (geometry == null || now - stableSince < 500L) {
+                    candidate?.recycle()
+                    found = null
+                } else targetBounds = fresh
                 target = found
                 nodes.forEach { it.recycle() }
                 found != null
             } finally { root.recycle() }
         }
         val node = requireNotNull(target)
-        val bounds = targetBounds ?: Rect().also { node.getBoundsInScreen(it) }
+        val bounds = requireNotNull(targetBounds)
         try {
             if (permission) println("NOTIFICATION_PERMISSION_CONTROLLER: package=${node.packageName}; button=${node.viewIdResourceName}; window=${node.windowId}; bounds=$bounds")
         } finally { node.recycle() }
@@ -158,14 +160,15 @@ class NotificationPermissionSmokeTest {
         return (0 until column.childCount).map { column.getChildAt(it) }.filterIsInstance<WebView>().single()
     }
 
-    private fun pageReady(token: String): Boolean {
+    private fun pageReady(token: String, focused: Boolean = true): Boolean {
         val done = CountDownLatch(1)
         var ready = false
         var queried = false
         instrumentation.runOnMainSync {
-            val activity = ActivityLifecycleMonitorRegistry.getInstance()
-                .getActivitiesInStage(Stage.RESUMED).filterIsInstance<ChatActivity>().singleOrNull()
-            if (activity != null && activity.hasWindowFocus()) {
+            // Android's permission dialog pauses the chat it is shown over.
+            val activity = (if (focused) listOf(Stage.RESUMED) else listOf(Stage.RESUMED, Stage.PAUSED))
+                .flatMap { ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(it) }.filterIsInstance<ChatActivity>().singleOrNull()
+            if (activity != null && (activity.hasWindowFocus() || !focused)) {
                 queried = true
                 web(activity).evaluateJavascript("document.readyState === 'complete' && window.__SHUFFLE_MOBILE__?.token === '$token'") {
                     ready = it == "true"; done.countDown()
@@ -203,10 +206,7 @@ class NotificationPermissionSmokeTest {
             val request = chain.request()
             check(request.url.host == "notification-fixture.example")
             val body = when (request.url.encodedPath) {
-                "/api/v1/health" -> {
-                    probes.incrementAndGet()
-                    """{"status":"healthy","service":"AI Shuffle","version":"fixture","authenticated":false}"""
-                }
+                "/api/v1/health" -> """{"status":"healthy","service":"AI Shuffle","version":"fixture","authenticated":false}"""
                 "/api/v1/mobile/key/renew" -> JSONObject().put("device_id", server.deviceId).put("api_key", server.apiKey)
                     .put("rotated", false).put("expires_at", Instant.now().plusSeconds(3600).toString()).toString()
                 "/api/v1/mobile/web-session/reservations" -> "{\"reservation\":\"wsm_${"a".repeat(43)}\",\"expires_in\":120,\"expires_at\":\"2099-01-01T00:00:00Z\"}"
@@ -218,7 +218,10 @@ class NotificationPermissionSmokeTest {
         }.build()
         instrumentation.runOnMainSync { ServerStore.get(context).add(server) }
         field.set(null, lazyOf(client))
-        presenceField.set(null, client)
+        // Counted here, not by path: chat opens its own connection to its one worker with the same request.
+        presenceField.set(null, client.newBuilder().apply {
+            interceptors().add(0, okhttp3.Interceptor { chain -> probes.incrementAndGet(); chain.proceed(chain.request()) })
+        }.build())
         // A worker page fixture, not a fake permission callback. The real shell
         // still reserves/mints a session, installs its bootstrap and handles taps.
         ChatActivity.uiFixture = {
@@ -233,14 +236,14 @@ class NotificationPermissionSmokeTest {
             }
             val intent = if (launcher) {
                 requireNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName)).also {
-                    assertEquals("Must exercise the manifest launcher", ServerListActivity::class.java.name, it.component?.className)
+                    assertEquals("Must exercise the manifest launcher", LaunchActivity::class.java.name, it.component?.className)
                     assertEquals(Intent.ACTION_MAIN, it.action)
                     assertTrue(it.hasCategory(Intent.CATEGORY_LAUNCHER))
                 }
             } else Intent(context, ChatActivity::class.java).putExtra(ChatActivity.EXTRA_SERVER_ID, server.id)
             ActivityScenario.launch<android.app.Activity>(intent).use {
                 tap(if (allow) "Allow" else "Don’t allow", permission = true) {
-                    if (launcher) assertEquals("Launcher connected before the real OS permission decision", 0, sessions.get())
+                    assertTrue("Asked over an empty screen: chat must be shown first", sessions.get() > 0 && pageReady("permission-${sessions.get()}", focused = false))
                 }
                 await("Permission result did not reach Android") {
                     context.getSharedPreferences("needs_you_permission", 0).getBoolean("asked", false) &&
@@ -251,7 +254,7 @@ class NotificationPermissionSmokeTest {
                 await("Chat did not initialize after the permission decision") {
                     sessions.get() > 0 && pageReady("permission-${sessions.get()}")
                 }
-                if (launcher) assertTrue("Launcher must probe then auto-connect without a worker-row tap", probes.get() > 0)
+                if (launcher) assertEquals("The launcher opens the last-used worker without asking the others first", 0, probes.get())
                 val before = sessions.get()
                 tap("More chat options")
                 tap("Refresh chat")

@@ -17,7 +17,6 @@ import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.google.android.material.button.MaterialButton
 import com.hobbycoders.aishuffle.account.AccountStore
 import com.hobbycoders.aishuffle.data.ServerStore
 import com.hobbycoders.aishuffle.model.Server
@@ -162,9 +161,6 @@ class ChatToolbarSmokeTest {
                         val shell = toolbar.parent as LinearLayout
                         val children = (0 until shell.childCount).map { shell.getChildAt(it) }
                         val web = children.filterIsInstance<WebView>().single()
-                        val repair = children.filterIsInstance<MaterialButton>().single()
-                        assertEquals("Reconnect this worker", repair.text.toString())
-                        assertEquals(View.GONE, repair.visibility)
                         assertEquals(View.GONE, status.visibility)
                         assertEquals(shell.height, web.bottom)
                         if (activity.pageRendersWorkerBar) {
@@ -182,11 +178,9 @@ class ChatToolbarSmokeTest {
                             assertEquals(name, title.text.toString())
                             assertEquals(1, title.lineCount)
                             assertTrue("Long worker name must ellipsize", title.layout.getEllipsisCount(0) > 0)
-                            for (label in listOf("Back", "More chat options")) {
-                                val action = (0 until toolbar.childCount).map { toolbar.getChildAt(it) }.single { it.contentDescription == label }
-                                assertTrue(action.isClickable && action.isFocusable)
-                                assertTrue(action.width >= (48 * density).toInt() && action.height >= (48 * density).toInt())
-                            }
+                            val action = (0 until toolbar.childCount).map { toolbar.getChildAt(it) }.single { it.contentDescription == "More chat options" }
+                            assertTrue(action.isClickable && action.isFocusable)
+                            assertTrue(action.width >= (48 * density).toInt() && action.height >= (48 * density).toInt())
                         }
                         assertEquals("Chat must allow user screenshots", 0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
                         assertEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
@@ -197,8 +191,8 @@ class ChatToolbarSmokeTest {
                     }
                 }
                 loaded(Configuration.ORIENTATION_PORTRAIT)
-                // The page draws its own bar: the native one goes. Until told, or once the page
-                // says it no longer does, the native bar stays (worker UIs without that bar).
+                // The page draws its own bar, so there is no native one. Only a page that says it
+                // has none (or never says, once it shows) gets the plain native bar.
                 announce(true); checkViewport()
                 TestScreenshots.capture("chat-page-worker-bar-portrait")
                 announce(false); checkViewport()
@@ -222,6 +216,21 @@ class ChatToolbarSmokeTest {
                 instrumentation.waitForIdleSync()
                 scenario.onActivity { assertEquals(View.VISIBLE, it.findViewById<TextView>(R.id.screenStatus).visibility) }
                 page { assertEquals(webBounds, listOf(it.top, it.height)) }
+                // It rests above the page's bottom bar, and above a headline standing right over that.
+                page { it.evaluateJavascript("""(() => { for (const [tag, bottom, height] of [['div', 0, 90], ['h1', 90, 40]]) {
+                    const e = document.createElement(tag); e.dataset.noticeProbe = ''; if (tag === 'div') e.dataset.thumbBar = ''; e.textContent = 'x';
+                    e.style.cssText = `position:fixed;z-index:99;left:0;right:0;margin:0;bottom:${'$'}{bottom}px;height:${'$'}{height}px`; document.body.append(e); } })()""", null) }
+                scenario.onActivity { it.findViewById<TextView>(R.id.screenStatus).text = "Connection interrupted again" }
+                waitFor("The notice did not move above the page's bottom bar") {
+                    var clear = false
+                    page { web ->
+                        val status = (web.context as android.app.Activity).findViewById<TextView>(R.id.screenStatus)
+                        val gap = web.bottom - (status.bottom + status.translationY)
+                        clear = status.alpha == 1f && kotlin.math.abs(gap - 140 * web.resources.displayMetrics.density) < 6
+                    }
+                    clear
+                }
+                page { it.evaluateJavascript("document.querySelectorAll('[data-notice-probe]').forEach((e) => e.remove())", null) }
                 // Tapping dismisses it.
                 scenario.onActivity { activity ->
                     val status = activity.findViewById<TextView>(R.id.screenStatus)
@@ -233,7 +242,7 @@ class ChatToolbarSmokeTest {
                 val beforeRefresh = sessions.get()
                 announce(false)
                 tapNative(onView(withContentDescription("More chat options")))
-                tapNative(onView(withText("Refresh chat")))
+                tapNative(onDialogView(withText("Refresh chat")))
                 waitFor("Overflow refresh did not renew the session") { sessions.get() == beforeRefresh + 1 }
                 loaded(Configuration.ORIENTATION_PORTRAIT)
                 // Voice is the page's own; the shell adds no native call button.
@@ -244,12 +253,34 @@ class ChatToolbarSmokeTest {
                 scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
                 loaded(Configuration.ORIENTATION_PORTRAIT); checkViewport()
                 announce(false)
-                // Focus and a WebView visual frame precede rotation input-window commits.
-                // UiAutomation waits for that platform barrier; never repeat a lost tap.
-                tapNative(onView(withContentDescription("Back")))
-                waitFor("Back did not finish the chat activity") {
-                    scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED
+                // An entry the page added itself (home under a chat opened by a link) is a Back step, also untouched.
+                fun entry(): String? {
+                    var state: String? = null
+                    val read = CountDownLatch(1)
+                    page { it.evaluateJavascript("history.state?.place ?? ''") { result -> state = result; read.countDown() } }
+                    assertTrue("Page history did not answer", read.await(5, TimeUnit.SECONDS))
+                    return state
                 }
+                page { it.evaluateJavascript("history.replaceState({place: 'home'}, ''); history.pushState({place: 'chat'}, '')", null) }
+                waitFor("The page did not add its entry") { entry() == "\"chat\"" }
+                androidx.test.espresso.Espresso.pressBackUnconditionally()
+                waitFor("Back did not step onto the page's own entry") { entry() == "\"home\"" }
+                assertEquals(androidx.lifecycle.Lifecycle.State.RESUMED, scenario.state)
+                // A tapped notification opens chat above this one, which must not stay under it with an ended session.
+                scenario.onActivity { it.startActivity(Intent(it, ChatActivity::class.java).putExtra(ChatActivity.EXTRA_SERVER_ID, server.id)) }
+                waitFor("The older chat stayed under the new one") { scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
+                fun shown(): ChatActivity? {
+                    var chat: ChatActivity? = null
+                    instrumentation.runOnMainSync {
+                        chat = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                            .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).filterIsInstance<ChatActivity>().singleOrNull()
+                    }
+                    return chat
+                }
+                waitFor("The new chat did not open") { shown() != null }
+                val newer = shown()!!
+                androidx.test.espresso.Espresso.pressBackUnconditionally()
+                waitFor("Back did not finish the chat activity") { newer.isDestroyed }
             }
         } finally {
             apiField.set(null, oldApi); PhoneUiFixture.clear()

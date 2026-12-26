@@ -22,7 +22,7 @@ Requirements
 - Android 8.0 or newer.
 - A running AI Shuffle worker with a secure connection, and a supported AI provider or local model configured there.
 
-You can try the offline demo from Settings without a worker or an account. The demo does not run live agents.
+You can try the offline demo from the first screen, without a worker or an account. The demo does not run live agents.
 
-Account deletion: Settings > Account > Delete account, or https://hobbycoders.com/delete-account.
+Account deletion: This phone > Delete account, or https://hobbycoders.com/delete-account.
 Privacy policy: https://hobbycoders.com/privacy.

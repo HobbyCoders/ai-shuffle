@@ -15,14 +15,6 @@ import androidx.core.view.doOnAttach
  */
 internal fun ComponentActivity.protectSystemInsets() {
     enableEdgeToEdge()
-    // Enforced transparent bars no longer inherit the themed bar background.
-    fun updateBarContrast() {
-        val light = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = light
-            isAppearanceLightNavigationBars = light
-        }
-    }
     updateBarContrast()
     val root = findViewById<View>(android.R.id.content)
     // Decor/theme initialization can replace the pre-attachment appearance.
@@ -41,4 +33,13 @@ internal fun ComponentActivity.protectSystemInsets() {
         WindowInsetsCompat.CONSUMED
     }
     ViewCompat.requestApplyInsets(root)
+}
+
+/** Dark icons on a light page, light ones on a dark page. Enforced transparent bars no longer inherit the themed bar background. */
+internal fun ComponentActivity.updateBarContrast() {
+    val light = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
+    WindowCompat.getInsetsController(window, window.decorView).apply {
+        isAppearanceLightStatusBars = light
+        isAppearanceLightNavigationBars = light
+    }
 }

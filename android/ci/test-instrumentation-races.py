@@ -46,9 +46,9 @@ class InstrumentationRaceTest(unittest.TestCase):
         self.assertTrue("import androidx.test.espresso.action.ViewActions.click" not in source,
                         "Toolbar must use the platform input barrier")
         self.assertTrue(".perform(click())" not in source, "Do not bypass the input barrier")
-        for target in ('withContentDescription("More chat options")', 'withText("Refresh chat")',
-                       'withContentDescription("Back")'):
-            self.assertEqual(1, source.count("tapNative(onView(" + target + "))"))
+        for target in ('onView(withContentDescription("More chat options"))',
+                       'onDialogView(withText("Refresh chat"))'):
+            self.assertEqual(1, source.count("tapNative(" + target + ")"))
         self.assertIn("scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED", source)
         helper = (NATIVE / "NativeStateIdlingResource.kt").read_text().split("internal fun tapNative(", 1)[1].split("\ninternal fun ", 1)[0]
         for event in ("down", "up"):

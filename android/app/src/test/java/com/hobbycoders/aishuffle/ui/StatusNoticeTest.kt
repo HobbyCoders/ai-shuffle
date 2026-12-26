@@ -3,7 +3,9 @@ package com.hobbycoders.aishuffle.ui
 import android.os.Looper
 import android.widget.TextView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -27,10 +29,18 @@ class StatusNoticeTest {
         assertNull(notice.message)
     }
 
-    @Test fun stickyNoticeWaitsForASuccessfulLoad() {
-        notice.show(WorkerAssetLoader.AUTH_MESSAGE, sticky = true)
+    @Test fun aLongSentenceStaysLongEnoughToRead() {
+        assertEquals(StatusNotice.DURATION_MS, notice.duration("laptop.example isn’t answering. Opened studio.example."))
+        assertTrue(notice.duration(ChatTransfers.GOOGLE_SIGN_IN_MESSAGE) in 6_000L..9_000L)
+    }
+
+    @Test fun whatIsStillGoingOnWaitsForTheNextMessage() {
+        val saving = "Saving file…"
+        assertTrue(ChatTransfers.underWay(saving))
+        assertFalse(ChatTransfers.underWay(ChatTransfers.SAVED_MESSAGE))
+        notice.show(saving, sticky = true)
         advance(StatusNotice.DURATION_MS * 10)
-        assertEquals(WorkerAssetLoader.AUTH_MESSAGE, status.text.toString())
+        assertEquals(saving, status.text.toString())
         notice.clear()
         assertEquals("", status.text.toString())
     }

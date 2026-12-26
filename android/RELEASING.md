@@ -77,13 +77,12 @@ Leaving the variable unset keeps whatever the site Worker already has.
 Play requires apps that let people create an account to let them delete it
 both **inside the app** and from a **web page** that works without the app.
 
-- **In the app:** Settings > Delete account, or Settings > the account >
-  Delete account. The screen says what is deleted and what stays, then opens
+- **In the app:** This phone > Delete account. The screen says what is deleted and what stays, then opens
   the hub's deletion page in a Custom Tab. The hub asks for a fresh sign-in on
   its own origin and for `DELETE` to be typed before anything is deleted. When
   the user comes back, the app checks with the hub, and once the hub no longer
   accepts the phone it removes the account from the phone. Signed-out users
-  get the web page from the same Settings link. Code:
+  get the web page from the same row. Code:
   `app/src/main/java/com/hobbycoders/aishuffle/account/AccountDeletion.kt` and
   `ui/AccountActivity.kt`.
 - **On the web:** <https://hobbycoders.com/delete-account>. It is served by

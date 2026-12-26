@@ -32,9 +32,14 @@
         android:icon="@mipmap/ic_launcher" android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round" android:supportsRtl="true"
         android:usesCleartextTraffic="false" android:theme="@style/Theme.AIShuffle">
-        <activity android:name=".ui.ServerListActivity" android:exported="true">
+        <!-- Launch, chat and the choice of a worker hand over to each other on one plain
+             surface (Theme.AIShuffle.Still); every other page comes in from the side. -->
+        <activity android:name=".ui.LaunchActivity" android:exported="true" android:theme="@style/Theme.AIShuffle.Still"
+            android:noHistory="true">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
+        <activity android:name=".ui.WelcomeActivity" android:exported="false" android:theme="@style/Theme.AIShuffle.Still" />
+        <activity android:name=".ui.ConnectActivity" android:exported="false" android:theme="@style/Theme.AIShuffle.Still" />
         <activity android:name=".ui.AccountActivity" android:exported="false" />
         <activity android:name=".ui.AddServerActivity" android:exported="false" />
         <activity android:name=".ui.QrCaptureActivity" android:exported="false" android:stateNotNeeded="true" />
@@ -42,10 +47,10 @@
              Both pairing flows use our resizable AndroidX activity instead. -->
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity" tools:node="remove" />
         <activity android:name=".ui.ToolSettingsActivity" android:exported="false" />
-        <activity android:name=".ui.SettingsActivity" android:exported="false" />
+        <activity android:name=".ui.ThisPhoneActivity" android:exported="false" />
         <!-- Keep the live document (including voice sockets) when unlocking changes
              orientation, screen dimensions, keyboard visibility or system theme. -->
-        <activity android:name=".ui.ChatActivity" android:exported="false"
+        <activity android:name=".ui.ChatActivity" android:exported="false" android:theme="@style/Theme.AIShuffle.Still"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode" />
         <activity android:name=".ui.OfflineDemoActivity" android:exported="false" />
         <activity android:name=".ui.WorkerRepairActivity" android:exported="false" />

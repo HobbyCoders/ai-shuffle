@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ui/LoadingSurface.kt: why chat stopped, in words. -->
+    <item name="surfaceTitle" type="id" />
+    <item name="surfaceMessage" type="id" />
+    <!-- ui/WeaveLine.kt -->
+    <item name="weaveLine" type="id" />
+</resources>

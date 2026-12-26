@@ -26,7 +26,7 @@ class ServerStore private constructor(private val prefs: SharedPreferences) {
 
     fun getById(id: String): Server? = getAll().firstOrNull { it.id == id }
 
-    /** The worker most recently opened in chat; ServerListActivity tries it first on launch. */
+    /** The worker most recently opened in chat; a launch opens it straight away. */
     var lastUsedServerId: String?
         get() = prefs.getString(KEY_LAST_USED, null)
         set(value) { prefs.edit().putString(KEY_LAST_USED, value).apply() }

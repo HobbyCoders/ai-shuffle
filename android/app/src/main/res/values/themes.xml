@@ -1,16 +1,62 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <style name="Theme.AIShuffle" parent="Theme.Material3.DayNight.NoActionBar">
+    <!-- Shared by light and dark; the colours and bar icons differ per theme. -->
+    <style name="Base.Theme.AIShuffle" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/primary</item>
         <item name="colorOnPrimary">@color/on_primary</item>
-        <item name="colorPrimaryContainer">@color/container</item>
+        <item name="colorPrimaryContainer">@color/card</item>
         <item name="colorOnPrimaryContainer">@color/ink</item>
+        <item name="colorSecondary">@color/accent</item>
+        <item name="colorAccent">@color/accent</item>
+        <item name="colorControlActivated">@color/accent</item>
         <item name="colorSurface">@color/surface</item>
         <item name="colorOnSurface">@color/ink</item>
+        <item name="colorOnSurfaceVariant">@color/slate</item>
         <item name="android:colorBackground">@color/surface</item>
+        <item name="android:windowBackground">@color/surface</item>
         <item name="android:textColorPrimary">@color/ink</item>
         <item name="android:textColorSecondary">@color/slate</item>
-        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textColorHint">@color/slate</item>
+        <item name="fontFamily">@font/inter</item>
+        <item name="android:fontFamily">@font/inter</item>
+        <item name="android:windowAnimationStyle">@style/Motion.AIShuffle.Page</item>
+    </style>
+    <style name="Theme.AIShuffle" parent="Base.Theme.AIShuffle">
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
+    </style>
+    <!-- Launch, chat and the "no worker answered" state hand over to each other on one
+         plain surface: nothing slides, the loading line carries across. -->
+    <style name="Theme.AIShuffle.Still">
+        <item name="android:windowAnimationStyle">@style/Motion.AIShuffle.None</item>
+    </style>
+    <style name="Theme.AIShuffle.Sheet" parent="Theme.Material3.DayNight.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.AIShuffle.Sheet</item>
+        <item name="fontFamily">@font/inter</item>
+        <item name="android:fontFamily">@font/inter</item>
+        <item name="android:backgroundDimAmount">0.45</item>
+        <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <!-- The rounded panel is drawn by ui/Sheet.kt; the container is only the thing that moves. -->
+    <style name="Widget.AIShuffle.Sheet" parent="Widget.Material3.BottomSheet.Modal">
+        <item name="backgroundTint">@android:color/transparent</item>
+        <item name="android:background">@android:color/transparent</item>
+        <item name="android:elevation">0dp</item>
+        <item name="android:maxWidth">576dp</item>
+    </style>
+    <!-- A page comes in from the side and settles, as chats do in the phone UI. -->
+    <style name="Motion.AIShuffle.Page" parent="android:Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/page_enter</item>
+        <item name="android:activityOpenExitAnimation">@anim/page_rest</item>
+        <item name="android:activityCloseEnterAnimation">@anim/page_rest</item>
+        <item name="android:activityCloseExitAnimation">@anim/page_leave</item>
+    </style>
+    <style name="Motion.AIShuffle.None" parent="android:Animation">
+        <item name="android:activityOpenEnterAnimation">@null</item>
+        <item name="android:activityOpenExitAnimation">@null</item>
+        <item name="android:activityCloseEnterAnimation">@null</item>
+        <item name="android:activityCloseExitAnimation">@null</item>
+        <item name="android:taskOpenEnterAnimation">@null</item>
+        <item name="android:taskOpenExitAnimation">@null</item>
     </style>
 </resources>

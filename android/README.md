@@ -22,7 +22,21 @@ Locally, `./gradlew assembleRelease` produces `app/build/outputs/apk/release/app
 
 Chat shows the phone UI the paired worker serves at `https://<worker>/mobile/` (`mobile/` at the repository root, sharing `frontend/src/lib`; served by `app/mobile_ui.py`). A UI change therefore ships with a worker update; a new APK is needed only for native changes: phone tools, permissions, pairing, or a new native capability (`ui/MobileUi.kt` `CAPABILITIES`). See `docs/mobile-desktop-ui-split.md`.
 
-The APK bundles one copy of the phone UI for the offline demo only (Settings → offline demo, no worker). Run `bash scripts/sync-offline-demo.sh` before assembling: it builds `mobile/` and copies it to `app/src/main/assets/offline-demo/` (git-ignored). Gradle's `checkOfflineDemo` task refuses to assemble without it.
+The APK bundles one copy of the phone UI for the offline demo only (Welcome, or This phone → Offline demo; no worker). Run `bash scripts/sync-offline-demo.sh` before assembling: it builds `mobile/` and copies it to `app/src/main/assets/offline-demo/` (git-ignored). Gradle's `checkOfflineDemo` task refuses to assemble without it.
+
+## Screens
+
+The app is one UI: the worker's phone page, with native pages only for what a page must not do. There is no start screen.
+
+- `LaunchActivity` (the icon) shows nothing itself. It opens the last-used worker in chat, or Welcome when no worker is saved.
+- `ChatActivity` shows the worker's page. `LoadingSurface` covers it until it has drawn, also while switching workers.
+- `ConnectActivity` appears only when no saved worker answers, or to choose another one.
+- `WelcomeActivity`, `AccountActivity`, `AddServerActivity` and `QrCaptureActivity` sign in and link workers.
+- `ThisPhoneActivity` holds account, trusted devices, workers, phone tools (`ToolSettingsActivity`), the offline demo, version, account deletion and sign out.
+
+Native pages share `NativeScreen`, `Look` (type, colours, motion) and `Sheet` (bottom sheets instead of alert dialogs). Their values come from `mobile/src/mobile.css` and the theme tokens; change both together. The typeface is the web UI's Inter (Latin subset, `res/font/inter_variable.ttf`, licence in `assets/licenses/`).
+
+Text that names a page in the worker's UI must use that page's own labels. To link a worker to an account: **Settings → Devices → Shuffle account → Sign in**, then **Use my phone instead** for the QR and 12-character code. To pair one phone directly: **Settings → Devices → Add device**, pick **Phone or browser**, then **Create code**.
 
 ## Firebase setup for Needs you push
 
@@ -31,7 +45,7 @@ Push is optional and free; no Firebase resources are created by this repository.
 1. Create/select a Firebase project, enable **Firebase Cloud Messaging API (HTTP v1)**, and register an Android app with package **`com.hobbycoders.aishuffle`**. For FCM alone, **no SHA-1 or SHA-256 certificate fingerprints are required**. Do not change the existing Play signing key; if another Firebase feature later needs fingerprints, use the Play App Signing certificate (and debug certificate for debug builds), not an arbitrary replacement key.
 2. Download that Android app's `google-services.json`. Store its complete JSON as the **repository Actions secret `GOOGLE_SERVICES_JSON`**. The signed owner-authorized Android publication builds and Play build workflow write it to `android/app/google-services.json` when available; unsigned Android CI deliberately tests the no-config build. It is git-ignored. Gradle applies the Google Services plugin only if this file exists; without it the app still builds with `PUSH_ENABLED=false` and does not register or receive push.
 3. The HobbyCoders account-hub relay holds the publisher’s FCM sender credential. It is **not** the Android client `google-services.json` or the Play publishing credential, and must never be installed on a worker. Workers authenticate to the relay with their existing account link.
-4. Sign in to a HobbyCoders account and link each worker in **Settings → Devices → Shuffle account**. Install the Firebase-configured Android build and pair each linked worker you want to receive from. Android asks for system notification permission once at app start, without an extra explanation dialog. Unlinked workers get no push; local use and the in-app bell are unaffected. On a real phone, exercise one question/answer and verify one alert, silent additions, cancellation and tap routing. Real FCM/device delivery requires the configured relay and a phone.
+4. Sign in to a HobbyCoders account and link each worker in **Settings → Devices → Shuffle account**. Install the Firebase-configured Android build and pair each linked worker you want to receive from. Android asks for system notification permission once, after chat is first on screen, without an extra explanation dialog. Unlinked workers get no push; local use and the in-app bell are unaffected. On a real phone, exercise one question/answer and verify one alert, silent additions, cancellation and tap routing. Real FCM/device delivery requires the configured relay and a phone.
 
 There is one high-importance **Needs you** channel, no push foreground service and no ongoing push notification. Device registrations are authenticated and worker-local. The server's owner-attention outbox plus Android's persisted per-session receipts deduplicate retries, reconnects and worker mirrors. Only the executing chat owner worker may send. User settings and Android can still suppress display; FCM acceptance never claims the owner saw the notification.
 

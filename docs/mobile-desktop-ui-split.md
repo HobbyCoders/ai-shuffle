@@ -176,7 +176,7 @@ When you add mobile-specific styling to a shared component, add it to
    the worker, then refresh chat." A connection failure says the worker could
    not be reached.
 7. **Offline demo.** The APK still bundles one copy of the phone UI, only for
-   Settings → offline demo, which has no worker.
+   Welcome and This phone → Offline demo, which has no worker.
    `android/scripts/sync-offline-demo.sh` copies `mobile/build` to
    `android/app/src/main/assets/offline-demo/` (git-ignored), and Gradle's
    `checkOfflineDemo` task fails an APK build without it. The demo is served
@@ -248,7 +248,8 @@ true only when the app showing the page offers `name`:
 | `worker-switch` | yes | no | the app connects to another paired worker when the page navigates to `/mobile/?connect=<origin>` |
 | `voice-routing` | yes | no | the app follows headset routes while the page reports a call (`voice-call` over `shuffleShell`) |
 | `voice-call-controls` | yes | no | the app keeps a call running with the phone locked, with an ongoing notification; the page reports `voice-call-state` and answers its Mute/Hang up as a `shufflevoicecall` window event |
-| `app-settings` | yes | no | the app opens its own Settings screen (account, sign out, trusted devices, phone tools, delete account) on `{"type":"app-settings"}` over `shuffleShell` |
+| `app-settings` | yes | no | the app opens its own This phone page (account, sign out, trusted devices, workers, phone tools, delete account) on `{"type":"app-settings"}` over `shuffleShell` |
+| `worker-list` | yes | no | the app sends the page this phone's workers, connects to one by id, opens the native link-a-worker page, and lifts its loading surface on `ui-ready` (messages below) |
 
 Both are false on the web UI and in app builds from before the descriptor.
 Those builds bundle their own UI, so they never show a worker page anyway.
@@ -326,44 +327,82 @@ navigation and never loads it (`ui/WorkerSwitch.kt`):
 - It must equal, after normalisation, the saved origin of a worker this phone
   is already paired with (local pairings and the signed-in account's).
 
-The Android app automatically opens the most recently used reachable worker
-at startup, falling through the other saved workers in last-used order. Only
-workers this phone already has authorization for are eligible; an account's
-worker listing alone is not authorization. A failed session bootstrap or
-main-frame load automatically tries the next reachable authorized worker and
-shows a short notice after its page loads. Failed origins are backed off for
-one minute, doubling on repeated outages up to five minutes, across activity
-hand-offs. A working connection is never moved just because a preferred worker
-comes back. With no reachable worker, the existing connection error and native
-Workers screen remain available for retrying or adding a worker.
+The Android launcher (`ui/LaunchActivity`) has no screen of its own. With a
+saved worker it opens the last-used one in chat at once, without checking the
+others first; with none it opens Welcome. Until the page has drawn, one plain
+surface in the app's background colour covers it (`ui/LoadingSurface.kt`). It
+lifts on `ui-ready`, or for an older page once the page has visibly drawn (or
+after eight seconds, if neither happens), and the same surface carries a switch
+from one worker to another.
+
+What the app says over the page (a file saved or not, another worker opened, a
+switch refused) rests just above the page's bottom bar or composer, whose place
+it reads from `[data-thumb-bar]` and `.input-slot`, and above a headline standing
+right over those. It is announced once and leaves after about five seconds or on
+a tap; "Saving file…" stays until the save ends. Keep those two hooks when the
+page's bottom changes: without them the app leaves room for the usual bar.
+
+If the last-used worker does not answer promptly, or its session bootstrap or
+main-frame load fails, the app checks the others in parallel, opens the most
+recently used one that answers and says so in a short notice after its page
+loads. Only workers this phone already has authorization for are eligible; an
+account's worker listing alone is not authorization. Failed origins are backed
+off for one minute, doubling on repeated outages up to five minutes, across
+activity hand-offs. A working connection is never moved just because a
+preferred worker comes back. A worker the owner has just picked by hand, or
+reached by tapping its notification, is never replaced by another: the app says
+it is not answering and offers the choice. With no reachable worker, "No worker
+is answering" (`ui/ConnectActivity`) lists the saved workers with their status,
+keeps asking, and opens chat as soon as one answers.
 
 A manual switch opens the selected worker's chat list. A paired account worker
-this phone holds no key for opens native Workers with a prompt to authorize it.
-Tapping that worker runs its account enrollment, saves this phone's per-worker
-key, then opens chat. This native authorization hand-off remains available even
-while another worker is reachable; automatic failover still skips keyless workers.
-The URL never carries credentials, and this path never pairs a new worker. The current worker's chip status uses live request evidence
-when available, otherwise its directory status, never an unconditional online
-state.
+this phone holds no key for is authorized through its account enrollment first,
+which saves this phone's per-worker key, then opens; automatic failover skips
+keyless workers. The URL and the messages never carry credentials, and neither
+path pairs a new worker. The current worker's chip status uses live request
+evidence when available, otherwise its directory status, never an unconditional
+online state.
 
-The app draws its own bar (back, worker name, menu with Refresh chat and
-Workers) until the page says it draws the worker switcher itself. The page
-says so over the `shuffleShell` web-message bridge, which is scoped like
+The app has a plain bar of its own (worker name, menu with Refresh chat, Open
+another worker and This phone) for a page that never reports a worker switcher.
+It stays hidden until that is certain, so it never flashes. The page reports
+over the `shuffleShell` web-message bridge, which is scoped like
 `shuffleFileSave` to the top-level phone UI page:
 
 - `{"type":"worker-bar","shown":true}` when the worker line mounts with the
-  shell, `false` when it goes. The app hides or restores its bar.
-- The app's own pages open from phone Settings, in the group "This phone":
-  Account and devices, Workers on this phone, Phone tools. A browser does not
-  have the group. A viewer without Settings has "This phone" in the menu.
-- A build without `worker-list` has older pages in that group. `{"type":"workers"}`
-  opens its native Workers screen, which is also what "Add worker" does there.
-  `{"type":"app-settings"}` opens its Settings screen (account, sign out, trusted
-  devices, phone tools, delete account) above chat, in builds with the
-  `app-settings` capability. The Workers screen has a Settings button for builds
-  without it. Its CLEAR_TOP navigation cannot preserve chat's Back stack.
-  Removing or hiding that fallback still waits for an enforced minimum app build
-  with direct settings support (#964).
+  shell, `false` when it goes. The app hides or shows its bar.
+- The app's own page, This phone (`ui/ThisPhoneActivity`: account, sign out,
+  trusted devices, workers, phone tools, delete account), opens above chat from
+  phone Settings, in the group "This phone": Account and devices, Workers on this
+  phone, Phone tools. They send `{"type":"app-settings"}` with a `"section"` of
+  `"account"`, `"workers"` or `"tools"`; no section, or any other value, opens
+  the top. A browser does not have the group. A viewer without Settings has
+  "This phone" in the menu. The intent uses SINGLE_TOP, so repeated messages do
+  not stack the same screen.
+- `{"type":"workers"}`, from older pages, opens This phone at Workers.
+- App builds without `worker-list` have older pages in that group: `workers`
+  opens their native Workers screen, which is also what "Add worker" does there,
+  and `app-settings`, in builds with that capability, their Settings screen. The
+  Workers screen has a Settings button for builds without it. Removing that
+  fallback still waits for an enforced minimum app build with direct settings
+  support (#964).
+- With `worker-list`:
+  - `{"type":"ui-ready"}`: the page has drawn; the app lifts its loading surface.
+  - `{"type":"worker-list"}`: the app answers with a `shuffleworkers` window
+    event, `detail: {workers: [{id, name, online, current, authorized,
+    origin}]}`, most recently used first, and sends it again whenever it
+    changes while this page is shown. `online` is `null` until known. `origin`
+    is filled only for workers of the signed-in account; for a directly paired
+    worker it is `null`. No key, device id or account id is ever sent.
+  - `{"type":"connect","worker":"<id>"}`: connect to that saved worker. The id
+    is only matched against workers this install may open. The answer is a
+    `shuffleconnect` event, `detail: {worker, state: "connecting" | "refused",
+    message?}`.
+  - `{"type":"add-worker"}`: open the native link-a-worker page; success returns
+    to chat on the new worker.
+  - A page can only open native pages. Signing in or out, approving a device,
+    deleting the account, turning on phone tools and removing a pairing are
+    done by the person on the native page, never by a message.
 - `{"type":"voice-call","active":…}` and `{"type":"voice-call-state",…}`
   from the voice call (`frontend/src/lib/services/voiceCall.ts` and
   `voiceCallNative.ts`): the app follows headset routes and keeps the call
@@ -371,10 +410,11 @@ says so over the `shuffleShell` web-message bridge, which is scoped like
   Hang up buttons come back as a `shufflevoicecall` window event. Details in
   `android/docs/native-chat-capabilities.md`.
 
-A worker UI from before the page drew its own worker switcher sends nothing, so the app keeps
-its own bar there. The app also restores its bar when the page fails to load
-or chat cannot open, so Refresh chat stays reachable. The page side is in
-`frontend/src/lib/api/native-shell.ts` and `mobile/src/shell/worker-connection.ts`.
+A worker UI from before the page drew its own worker switcher sends nothing, so
+the app shows its own bar there. When the page fails to load or chat cannot
+open, the loading surface says why, with Try again, Open another worker and
+This phone. The page side is in `frontend/src/lib/api/native-shell.ts` and
+`mobile/src/shell/worker-connection.ts`.
 
 Worker-hosted media on Android uses `WorkerAssetLoader` in the native WebView
 client. It intercepts approved file/media URLs and supplies the paired Bearer

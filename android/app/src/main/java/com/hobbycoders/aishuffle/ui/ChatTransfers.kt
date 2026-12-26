@@ -40,6 +40,10 @@ internal class ChatTransfers(
 
     companion object {
         const val SAVED_MESSAGE = "File saved."
+        private const val CHOOSE_MESSAGE = "Choose where to save the file."
+        private const val SAVING_MESSAGE = "Saving file…"
+        /** What is still going on, as opposed to how it ended. */
+        fun underWay(message: String) = message == CHOOSE_MESSAGE || message == SAVING_MESSAGE
         /** The agent's Google sign-in link, tapped on the phone: Google's consent never opens in the WebView. */
         const val GOOGLE_SIGN_IN_MESSAGE =
             "Sign in to Google on a computer: open your agent conversation in a browser over HTTPS or in the AI Shuffle desktop app."
@@ -164,7 +168,7 @@ internal class ChatTransfers(
         transfer.timeout = scope.launch { delay(CHOOSE_MS); if (active === transfer) end("Download expired. Try again.") }
         try {
             chooserOpen = true
-            status("Choose where to save the file.")
+            status(CHOOSE_MESSAGE)
             pickDestination(name, mime)
         } catch (_: Exception) { chooserOpen = false; end("No file picker is available to save this file.") }
     }
@@ -197,7 +201,7 @@ internal class ChatTransfers(
 
     private suspend fun saveUrl(transfer: Transfer) {
         val streamer = streamer()
-        status("Saving file…")
+        status(SAVING_MESSAGE)
         // A large worker file can outlast the window for choosing a destination. Once
         // streaming starts, the save ends on cancellation (navigation, closing chat,
         // account change), on OkHttp's read timeout, or when no chunk has moved for

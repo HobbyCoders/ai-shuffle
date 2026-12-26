@@ -5,6 +5,7 @@ import com.hobbycoders.aishuffle.model.Server
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -20,7 +21,10 @@ import kotlin.coroutines.resume
 /** Public, origin-bound probes. Neither an account token nor a worker/device key is sent. */
 internal object WorkerPresenceProbe {
     private const val MAX_BODY = 8_192L
+    // Each probe opens its own connection: a pooled one that the worker has since closed fails, and
+    // a worker that is up would read as unavailable until the next sweep.
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
         .cookieJar(CookieJar.NO_COOKIES).cache(null).retryOnConnectionFailure(false)
         .connectTimeout(6, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).callTimeout(6, TimeUnit.SECONDS).build()
 

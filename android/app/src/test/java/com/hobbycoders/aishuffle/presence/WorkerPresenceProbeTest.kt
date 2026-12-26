@@ -3,6 +3,9 @@ package com.hobbycoders.aishuffle.presence
 import com.hobbycoders.aishuffle.model.Server
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
 import org.junit.Test
 import java.net.ConnectException
@@ -25,6 +28,17 @@ class WorkerPresenceProbeTest {
         assertFalse(client.followRedirects); assertFalse(client.followSslRedirects)
         assertSame(CookieJar.NO_COOKIES, client.cookieJar); assertNull(client.cache)
         assertEquals(6_000, client.callTimeoutMillis)
+    }
+    @Test fun everyProbeOpensItsOwnConnection() {
+        val field = WorkerPresenceProbe::class.java.getDeclaredField("client").apply { isAccessible = true }
+        val client = field.get(null) as OkHttpClient
+        MockWebServer().use { worker ->
+            repeat(2) {
+                worker.enqueue(MockResponse().setBody("{}"))
+                client.newCall(Request.Builder().url(worker.url("/api/v1/health")).build()).execute().use { it.body!!.string() }
+                assertEquals("a kept connection may already be closed by the worker", 0, worker.takeRequest().sequenceNumber)
+            }
+        }
     }
     @Test fun managedProbeVerifiesActualWorkerNotViewingPhoneOrHubListing() {
         assertEquals(ProbeResult.ONLINE, WorkerPresenceProbe.parse(account, 200, ready))

@@ -7,6 +7,10 @@ import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hobbycoders.aishuffle.account.AccountSession
@@ -17,6 +21,7 @@ import com.hobbycoders.aishuffle.net.ApiClient
 import com.hobbycoders.aishuffle.tools.DeviceToolsRuntime
 import com.hobbycoders.aishuffle.tools.ToolsPreferences
 import com.hobbycoders.aishuffle.ui.ChatActivity
+import com.hobbycoders.aishuffle.ui.ConnectActivity
 import com.hobbycoders.aishuffle.ui.MobileUi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
@@ -28,6 +33,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.json.JSONObject
+import org.hamcrest.Matchers.containsString
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -203,7 +209,16 @@ class WebSessionReservationSmokeTest {
                     commits.incrementAndGet(); committed(request, tokenB)
                 }
             }) {
-                launched().use { scenario ->
+                if (code == 503) {
+                    // Not reachable, and neither is the other worker: chat gives way to the native choice of workers.
+                    launched().use {
+                        screenView<ConnectActivity>(withText("No worker is answering")).check(matches(isDisplayed()))
+                        assertEquals(0, commits.get())
+                        unchanged()
+                        val choice = awaitScreen(ConnectActivity::class.java)
+                        instrumentation.runOnMainSync { choice.finish() }
+                    }
+                } else launched().use { scenario ->
                     val legacy = code == 404 && mime == "application/json"
                     waitFor("Bootstrap did not complete") {
                         var done = false
@@ -238,7 +253,7 @@ class WebSessionReservationSmokeTest {
                     if (conflicts == 1) waitFor("Successful retry did not open chat") { pageToken(scenario) == tokenB }
                     else {
                         assertFalse(pageLoaded(scenario))
-                        scenario.onActivity { assertTrue(it.findViewById<TextView>(R.id.screenStatus).text.contains("Another connection replaced")) }
+                        onView(withText(containsString("Another connection replaced"))).check(matches(isDisplayed()))
                     }
                     unchanged()
                 }

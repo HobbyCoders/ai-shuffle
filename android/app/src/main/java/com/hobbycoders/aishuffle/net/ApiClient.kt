@@ -2,7 +2,9 @@ package com.hobbycoders.aishuffle.net
 
 import com.hobbycoders.aishuffle.model.Server
 import com.hobbycoders.aishuffle.account.PairingInput
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -123,6 +125,15 @@ object ApiClient {
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
+    }
+
+    /**
+     * Opens a connection to a worker that chat is about to call, while the WebView is still
+     * starting. It carries no credential and its answer is not read: chat's own calls decide.
+     */
+    internal fun warmUp(server: Server) {
+        val request = Request.Builder().url("${PairingInput.origin(server.baseUrl)}/api/v1/health").build()
+        CoroutineScope(Dispatchers.IO).launch { runCatching { client.newCall(request).execute().close() } }
     }
 
     /**
@@ -248,7 +259,7 @@ object ApiClient {
                 if (source.buffer.size > 8192) return@withContext ApiResult.Failure("The worker returned an invalid session reservation.", response.code)
                 parseWebReservation(response.code, response.header("Content-Type"), source.buffer.readUtf8(), startedAt, deviceId = current.deviceId)
             }
-        } catch (_: IOException) { ApiResult.Failure("Cannot reach this server. Check your HTTPS address and connection, then retry.") }
+        } catch (_: IOException) { ApiResult.Failure("Cannot reach this worker. Check its HTTPS address and connection, then retry.") }
         catch (_: Exception) { ApiResult.Failure("The worker returned an invalid session reservation.") }
     } }
 
@@ -345,7 +356,7 @@ object ApiClient {
                 // A 200 carrying HTML means a proxy/login page slipped through.
                 if (raw.trimStart().startsWith("<")) {
                     return ApiResult.Failure(
-                        "The server returned a web page instead of data. It may be " +
+                        "The worker returned a web page instead of data. It may be " +
                             "behind a login or proxy.",
                     )
                 }
@@ -353,9 +364,9 @@ object ApiClient {
                 ApiResult.Success(parse(json))
             }
         } catch (e: IOException) {
-            ApiResult.Failure("Cannot reach this server. Check your HTTPS address and connection, then retry.")
+            ApiResult.Failure("Cannot reach this worker. Check its HTTPS address and connection, then retry.")
         } catch (e: Exception) {
-            ApiResult.Failure("The server returned an unsupported response. Update the server and retry.")
+            ApiResult.Failure("The worker returned an unsupported response. Update the worker and retry.")
         }
     }
 
@@ -373,9 +384,9 @@ object ApiClient {
         return when (code) {
             401 -> "Authorization expired or was revoked. Pair this phone again."
             403 -> "Pairing was refused. Check the code and this device’s access."
-            404, 405 -> "This server does not support this mobile action. Check the address and update the server."
+            404, 405 -> "This worker does not support this mobile action. Check the address and update the worker."
             409, 410 -> "This pairing code was used or expired. Generate a new code."
-            else -> "The server could not complete this request (HTTP $code). Try again."
+            else -> "The worker could not complete this request (HTTP $code). Try again."
         }
     }
 }

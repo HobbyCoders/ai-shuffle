@@ -4,10 +4,9 @@ import android.app.Activity
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
-import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.hobbycoders.aishuffle.ui.Sheet
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,7 +28,7 @@ object ToolApprovals {
     private var host = WeakReference<Activity>(null)
     private var answer: CompletableDeferred<Boolean>? = null
     private var collector: Job? = null
-    private var dialog: AlertDialog? = null
+    private var dialog: android.app.Dialog? = null
 
     internal fun attach(activity: Activity) {
         if (host.get() === activity) return
@@ -39,33 +38,26 @@ object ToolApprovals {
             pending.collect { request ->
                 dialog?.setOnDismissListener(null); dialog?.dismiss(); dialog = null
                 if (request == null) return@collect
-                val shown = MaterialAlertDialogBuilder(activity)
-                    .setTitle(request.title).setMessage(request.detail)
-                    .setPositiveButton("Allow once", null).setNegativeButton("Deny", null)
-                    .create()
+                val sheet = Sheet(activity).question(request.title)
+                val shown = sheet.dialog
+                val detail = sheet.note(request.detail)
                 dialog = shown
                 shown.setCanceledOnTouchOutside(false)
                 shown.setOnDismissListener { resolve(activity, request.id, false) }
-                shown.setOnShowListener {
-                    for ((which, approved) in listOf(AlertDialog.BUTTON_POSITIVE to true, AlertDialog.BUTTON_NEGATIVE to false)) {
-                        shown.getButton(which).apply {
-                            guardConsentTouch(this)
-                            setOnClickListener {
-                                // An early Allow tap is not a denial. Wait for focus (or expiry)
-                                // rather than dismissing and letting onDismiss resolve false.
-                                if (resolve(activity, request.id, approved) ||
-                                    request.remainingMillis(System.currentTimeMillis(), SystemClock.elapsedRealtime()) == 0L) {
-                                    shown.dismiss()
-                                }
-                            }
-                        }
-                    }
+                fun answer(approved: Boolean) {
+                    // An early Allow tap is not a denial. Wait for focus (or expiry)
+                    // rather than dismissing and letting onDismiss resolve false.
+                    if (resolve(activity, request.id, approved) ||
+                        request.remainingMillis(System.currentTimeMillis(), SystemClock.elapsedRealtime()) == 0L) shown.dismiss()
                 }
-                shown.show()
+                // Both are guarded against obscured touches (Look.pressable).
+                sheet.primary("Allow once") { answer(true) }
+                sheet.secondary("Deny") { answer(false) }
+                sheet.show()
                 launch {
                     while (pending.value?.id == request.id && shown.isShowing) {
                         val remaining = (request.remainingMillis(System.currentTimeMillis(), SystemClock.elapsedRealtime()) + 999) / 1000
-                        shown.setMessage("${request.detail}\n\nExpires in $remaining seconds. Allow authorizes this request only.")
+                        detail.text = "${request.detail}\n\nExpires in $remaining seconds. Allow authorizes this request only."
                         delay(250)
                     }
                 }

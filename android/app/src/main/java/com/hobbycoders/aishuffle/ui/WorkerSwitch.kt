@@ -23,7 +23,8 @@ internal object WorkerSwitch {
     private const val MAX_VALUE = 512
 
     const val MALFORMED = "Could not switch workers: that address is not valid."
-    const val UNKNOWN = "That worker is not paired with this phone. Connect it in Settings > Devices first."
+    const val UNKNOWN = "That worker is not paired with this phone. Add it here first."
+    const val CURRENT = "This phone is already connected to that worker."
 
     sealed class Decision {
         /** Not a switch request: the navigation is handled as before. */
@@ -32,10 +33,8 @@ internal object WorkerSwitch {
         data class Reject(val message: String) : Decision()
         /** The target is the worker already shown. */
         object AlreadyConnected : Decision()
-        /** A paired account worker without this phone's key: native Workers must enroll it first. */
-        data class NeedsAuthorization(val server: Server) : Decision() {
-            val message: String get() = "Tap ${server.name} to authorize it on this phone, then open chat."
-        }
+        /** A worker of this phone's account that has not given it a key yet: the account sync enrolls it first. */
+        data class NeedsAuthorization(val server: Server) : Decision()
         /** Open chat on this paired worker. */
         data class Open(val server: Server) : Decision()
     }
@@ -82,8 +81,16 @@ internal object WorkerSwitch {
         val matches = paired.filter { originOf(it.baseUrl) == target }
         val server = matches.firstOrNull { !it.needsAccountAuthorization } ?: matches.firstOrNull()
             ?: return Decision.Reject(UNKNOWN)
-        return if (server.needsAccountAuthorization) Decision.NeedsAuthorization(server) else Decision.Open(server)
+        return open(server)
     }
+
+    /** The same for the page's `connect` message: [id] only ever selects one of [paired]. */
+    fun decideId(currentId: String, id: String, paired: List<Server>): Decision {
+        if (id == currentId) return Decision.AlreadyConnected
+        return open(paired.firstOrNull { it.id == id } ?: return Decision.Reject(UNKNOWN))
+    }
+
+    private fun open(server: Server) = if (server.needsAccountAuthorization) Decision.NeedsAuthorization(server) else Decision.Open(server)
 
     private fun originOf(raw: String): String? = runCatching { PairingInput.origin(raw) }.getOrNull()
 }
