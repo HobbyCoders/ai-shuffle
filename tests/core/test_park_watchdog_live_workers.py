@@ -715,6 +715,41 @@ async def test_a_later_check_in_leaves_out_work_it_already_told_of(mock_db, monk
     assert "nl-quiet" in second and "nl-busy" not in second and "nl-cmd" not in second
 
 
+async def test_a_quiet_member_is_reported_while_its_swarm_goes_on(mock_db):
+    """The busy one keeps the Swarm alive; it must not hide the stuck one."""
+    swarm_id, _ = _swarm("qm-chat", [_member("qm-stuck"), _member("qm-busy")])
+    _worker_writes("qm-stuck")
+    _worker_writes("qm-busy")
+
+    with patch("app.core.turn_scheduler.kick"), patch("app.core.turn_scheduler.on_task_terminal") as wake:
+        for _ in range(2):  # healthy: told once
+            await sr._force_stalled_park("qm-chat", "t", 7200, progress_window=60)
+        assert len(turns_db.get_queued_turns("qm-chat")) == 1
+        with get_db() as conn:
+            conn.cursor().execute(
+                "UPDATE session_events SET created_at=%s WHERE session_id='qm-stuck'", (_OLD_TS,))
+        for _ in range(2):  # one stuck: told every time
+            await sr._force_stalled_park("qm-chat", "t", 7200, progress_window=60)
+
+    wake.assert_not_called()
+    healthy, *stuck = [t["prompt"] for t in turns_db.get_queued_turns("qm-chat")]
+    assert "Agents at work" in healthy and len(stuck) == 2
+    for prompt in stuck:
+        assert "no recent activity" in prompt and swarm_id in prompt and "- qm-stuck: last active" in prompt
+
+
+async def test_a_resumed_agent_is_told_of_again(mock_db):
+    _coordinator("ra-chat", [("ra-agent", "tu-ra")])
+    _worker_writes("ra-agent")
+
+    with patch("app.core.turn_scheduler.kick"):
+        for started_at in ("2026-01-01T00:00:00+00:00", "2026-01-02T00:00:00+00:00"):
+            task_registry._tasks["ra-chat"]["ra-agent"]["started_at"] = started_at
+            for _ in range(2):
+                await sr._force_stalled_park("ra-chat", "t", 7200, progress_window=60)
+    assert len(turns_db.get_queued_turns("ra-chat")) == 2
+
+
 async def test_a_check_in_keeps_what_a_waiting_agent_already_found(mock_db):
     """An agent that reports, waits on its own agents and is checked in on
     still sends the whole report."""

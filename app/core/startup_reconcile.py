@@ -534,7 +534,7 @@ _park_warned: set = set()
 # Sessions whose force was deferred because every task they are parked on is
 # a worker that is still progressing; logged once per session, like the warn.
 _park_deferred: set = set()
-# (session id, task id) of work whose chat was already told it is still running.
+# (session id, task id, start) of work whose chat was already told it still runs.
 # Work that shows progress gets one check-in, however long it goes on; an agent
 # that went quiet gets one each time its chat waits past the ceiling again.
 _park_checked_in: set = set()
@@ -745,6 +745,18 @@ def _swarm_evidence(snapshot: Optional[dict], window_seconds: int) -> Optional[s
     return None
 
 
+def _has_quiet_member(snapshot: Optional[dict], window_seconds: int) -> bool:
+    """Whether a running member of this Swarm shows no progress. Sync (DB).
+
+    The others keep the Swarm itself alive, so nothing else would tell of it.
+    """
+    return any(
+        member.get("status") == "running" and member.get("worker_session_id")
+        and not _agent_evidence(
+            member["worker_session_id"], window_seconds, remote=bool(member.get("worker")))
+        for member in (snapshot or {}).get("tasks") or [])
+
+
 def _within(stamp: Any, window_seconds: int) -> bool:
     """Whether an ISO timestamp is at most ``window_seconds`` old."""
     try:
@@ -862,10 +874,16 @@ async def _check_in(
     A result that arrives while it is queued takes its place.
     """
     from app.core import turn_scheduler
+    from app.core.task_registry import task_registry
     from fluid.tools.hardening import defang_harness_markers
 
+    def told_key(row: Any) -> tuple:
+        # A resumed agent keeps its id; its new assignment is news again.
+        task_id = _row_value(row, "task_id", 0)
+        return session_id, task_id, task_registry.task_incarnation(session_id, task_id)
+
     def untold(group: list) -> list:
-        return [r for r in group if (session_id, _row_value(r, "task_id", 0)) not in _park_checked_in]
+        return [r for r in group if told_key(r) not in _park_checked_in]
 
     commands, working = untold(commands), untold(working)
     rows = commands + working + quiet
@@ -892,7 +910,7 @@ async def _check_in(
     ]
     if quiet:
         parts.append(
-            f"Agents with no recent activity:\n{listed(quiet)}\n"
+            f"Agents with no recent activity, or a Swarm that has one:\n{listed(quiet)}\n"
             "They may be in one long step, or stuck. Judge by the latest step; ask one with "
             "SendMessage, or stop it with TaskStop and carry on without it. You are told again "
             "if they stay quiet.")
@@ -914,7 +932,7 @@ async def _check_in(
         turn = await turn_scheduler._enqueue_context_wake(session_id, "unpark", [], [], prompt)
     if not turn.get("id"):
         return False
-    _park_checked_in.update((session_id, _row_value(r, "task_id", 0)) for r in rows)
+    _park_checked_in.update(told_key(r) for r in rows)
     turn_scheduler.kick(session_id)
     logger.info(
         "Park watchdog: session %s parked %ss on work still running (%d command(s), "
@@ -996,12 +1014,14 @@ async def _force_stalled_park(
                 _live_worker_evidence, row, progress_window, swarms
             )
             here = bool(evidence) or await asyncio.to_thread(_still_here, row, session_id)
+            silent = not evidence or (_is_swarm(row) and await asyncio.to_thread(
+                _has_quiet_member, swarms.get(str(_row_value(row, "task_id", 0))), progress_window))
         except Exception:  # noqa: BLE001 — unknown is not gone: next tick decides
             logger.warning("Park watchdog: progress check failed", exc_info=True)
-            evidence, here = "unreadable", True
+            evidence, here, silent = "unreadable", True, False
         if here:
             live[_row_value(row, "task_id", 0)] = evidence or "quiet"
-            (working if evidence else quiet).append(row)
+            (quiet if silent else working).append(row)
         else:
             stalled.append(row)
     # Settling a member of a Swarm that goes on would wake nobody and still end

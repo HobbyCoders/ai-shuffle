@@ -972,8 +972,8 @@ async def _notify_dead_wake(session_id: str, settled: Dict[str, Any]) -> None:
             severity="error",
             title="Session stalled",
             message=(
-                "A background task finished, but the session could not be woken "
-                "to read its report. Send a message to pick it back up."
+                "There was news of a background task, but the session could not be "
+                "woken to read it. Send a message to pick it back up."
                 + (f" Reason: {settled['error']}" if settled.get("error") else "")
             ),
             category="wake_failed",

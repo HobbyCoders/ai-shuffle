@@ -760,8 +760,8 @@ _GENERIC_TURN_ERROR = "The turn ended with a provider error before finishing."
 #: Extra line on a wake turn — the user did not type anything, so without it
 #: the row reads as an error against a prompt they never sent.
 _WAKE_ERROR_NOTE = (
-    " This turn was started automatically to deliver a finished background "
-    "task's result."
+    " This turn was started automatically to give the chat news of its "
+    "background tasks."
 )
 
 

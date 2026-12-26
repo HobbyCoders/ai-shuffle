@@ -151,6 +151,11 @@ def test_a_live_turns_text_is_the_latest_step(mock_db):
     doing = agent_activity(["solo"])["solo"]["doing"]
     assert len(doing) == 160 and doing.startswith("…") and doing.endswith("Now the docs.")
 
+    session_events.append_events("solo", [
+        {"type": "message.user", "payload": {"content": "Again."}},
+        {"type": "assistant.text_delta", "payload": {"text": "Second answer."}}])
+    assert agent_activity(["solo"])["solo"]["doing"] == "Second answer."
+
 
 def test_the_newer_of_the_copied_transcript_and_the_answer_counts(mock_db, monkeypatch):
     from app.core import background_activity

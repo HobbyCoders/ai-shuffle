@@ -557,7 +557,8 @@ def latest_worker_steps(worker_session_ids: List[str]) -> Dict[str, Tuple[str, D
     """Each worker's newest tool call or message, as ``(event type, payload)``.
 
     Reasoning is skipped: it is not addressed to anyone. A live turn records a
-    message only as text deltas; the newest ones are joined into one.
+    message only as text deltas; the newest ones since the last input are
+    joined into one.
     """
     from app.db.session_events import _parse_payload
 
@@ -568,7 +569,8 @@ def latest_worker_steps(worker_session_ids: List[str]) -> Dict[str, Tuple[str, D
             cursor.execute(
                 """SELECT event_type, payload FROM session_events
                     WHERE session_id = %s
-                      AND event_type IN ('tool.use', 'message.assistant', 'assistant.text_delta')
+                      AND event_type IN ('tool.use', 'message.assistant', 'assistant.text_delta',
+                                         'message.user', 'turn.started')
                     ORDER BY seq DESC LIMIT 20""",
                 (worker_id,),
             )
@@ -579,7 +581,8 @@ def latest_worker_steps(worker_session_ids: List[str]) -> Dict[str, Tuple[str, D
                     written = str(payload.get("text") or payload.get("delta") or "") + written
                 elif written.strip():
                     break
-                elif payload.get("kind") != "thinking":
+                elif (row["event_type"] in ("tool.use", "message.assistant")
+                      and payload.get("kind") != "thinking"):
                     steps[worker_id] = (row["event_type"], payload)
                     break
             if written.strip():
