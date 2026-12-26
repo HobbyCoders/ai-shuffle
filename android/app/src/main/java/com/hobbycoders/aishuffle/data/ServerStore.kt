@@ -56,6 +56,16 @@ class ServerStore private constructor(private val prefs: SharedPreferences) {
         set(value) { prefs.edit().putString("selected_tools_server", value).commit() }
     fun selectedToolsServer(): Server? = selectedToolsServerId?.let(::getById)?.takeUnless { it.needsAccountAuthorization }
 
+    /**
+     * What a worker calls itself, learned when its chat opens. Kept beside the saved entry: that
+     * holds the name this app shows, and a changed entry would read as a changed worker.
+     */
+    fun workerName(id: String): String? = prefs.getString(KEY_NAME + id, null)
+    @Synchronized
+    fun setWorkerName(id: String, name: String?) {
+        if (getById(id) != null) prefs.edit().putString(KEY_NAME + id, name).apply()
+    }
+
     /** Adds a server (or replaces one with the same id). */
     @Synchronized
     fun add(server: Server) {
@@ -74,6 +84,7 @@ class ServerStore private constructor(private val prefs: SharedPreferences) {
     @Synchronized
     fun remove(id: String) {
         save(getAll().filterNot { it.id == id })
+        prefs.edit().remove(KEY_NAME + id).apply()
         if (lastUsedServerId == id) lastUsedServerId = null
         if (selectedToolsServerId == id) selectedToolsServerId = null
     }
@@ -118,6 +129,7 @@ class ServerStore private constructor(private val prefs: SharedPreferences) {
         private const val KEY_SERVERS = "servers"
         private const val KEY_LAST_USED = "last_used_server"
         private const val KEY_RECENT = "recently_used_servers"
+        private const val KEY_NAME = "worker_name:"
 
         @Volatile
         private var instance: ServerStore? = null

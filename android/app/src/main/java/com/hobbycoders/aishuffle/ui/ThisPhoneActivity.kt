@@ -1,13 +1,11 @@
 package com.hobbycoders.aishuffle.ui
 
-import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.widget.ScrollView
+import androidx.activity.OnBackPressedCallback
 import com.hobbycoders.aishuffle.R
-import com.hobbycoders.aishuffle.account.AccountDeletion
 import com.hobbycoders.aishuffle.account.AccountRepository
 import com.hobbycoders.aishuffle.account.AccountSession
 import com.hobbycoders.aishuffle.account.HubClient
@@ -31,6 +29,13 @@ class ThisPhoneActivity : NativeScreen() {
         super.onCreate(savedInstanceState)
         repo = AccountRepository(this)
         if (savedInstanceState == null) receive(intent)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                // The chat under this page closed with its worker: on to another one, or Welcome.
+                if (isTaskRoot) startActivity(ShellNavigation.restart(this@ThisPhoneActivity))
+                finish()
+            }
+        })
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); receive(intent) }
     private fun receive(intent: Intent) { target = PhoneSection.of(intent.getStringExtra(EXTRA_SECTION)) }
@@ -80,7 +85,7 @@ class ThisPhoneActivity : NativeScreen() {
         }
         // Google Play requires a way to delete the account here, and a public page when signed out.
         row("Delete account") {
-            if (session != null) account("delete") else openLink(AccountDeletion.PUBLIC_URL, "Install a browser to open the account deletion page.")
+            if (session != null) account("delete") else openAccountDeletion()
         }
         if (session != null) row("Sign out", danger = true) { signOut(session) }
     }
@@ -143,11 +148,6 @@ class ThisPhoneActivity : NativeScreen() {
     }
 
     private fun account(mode: String) { startActivity(Intent(this, AccountActivity::class.java).putExtra("mode", mode)) }
-
-    private fun openLink(url: String, noBrowser: String) {
-        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-        catch (_: ActivityNotFoundException) { status.text = noBrowser }
-    }
 
     companion object { const val EXTRA_SECTION = "section" }
 }

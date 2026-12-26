@@ -51,7 +51,7 @@ class ConnectActivity : NativeScreen() {
         })
         else heading("Choose a worker", if (saved.all { it.needsAccountAuthorization })
             "Tap a worker to authorize this phone and open chat there." else "")
-        workers.show(saved) { worker -> row(worker.name) { choose(worker) } }
+        workers.show(saved) { worker -> row(worker.name, WorkerRows.apart(worker, saved)) { choose(worker) } }
         if (searching) button("Try again") { lookAgain() } else gap(20)
         row("Add worker") { startActivity(ShellNavigation.addWorker(this)) }
         row("This phone") { startActivity(ShellNavigation.thisPhone(this)) }

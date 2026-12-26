@@ -117,6 +117,7 @@ class WebSessionReservationSmokeTest {
         }
         apiField.set(null, lazyOf(OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
+            if (request.url.encodedPath == PresenceFixture.DIRECTORY) return@addInterceptor PresenceFixture.directory(request)
             check(request.url.host == "reservation-fixture.example" && request.method == "POST")
             check(request.header("Authorization") == "Bearer ${server.apiKey}" && request.header("Cookie") == null)
             if (request.url.encodedPath == "/api/v1/mobile/key/renew")

@@ -33,6 +33,7 @@ internal class WorkerRows(private val screen: NativeScreen, everyMs: Long = 30_0
     private fun update(server: Server, observed: WorkerPresence) {
         val shown = rows[server.id]?.takeIf { it.server == server } ?: return
         shown.online = observed.state == PresenceState.ONLINE
+        if (shown.online) WorkerConnections.answers(server)
         // Seen here to stop answering and then to answer: it is back, whatever failed before.
         if (shown.online && shown.missed) { shown.missed = false; WorkerConnections.recovered(server) }
         else if (!shown.online && observed.observed) shown.missed = true
@@ -46,8 +47,11 @@ internal class WorkerRows(private val screen: NativeScreen, everyMs: Long = 30_0
 
     companion object {
         const val ONLINE = "Online"
-        /** The address, unless the worker is only known by it. */
-        fun address(server: Server): String? = server.host.takeIf { it.substringBefore(':') != server.name }
+        /** The address, unless it is the very name shown. Two workers on one host differ only in the port. */
+        fun address(server: Server): String? = server.host.takeIf { it != server.name }
+        /** The address of a worker that shares its name with another of [workers], where names alone are listed. */
+        fun apart(server: Server, workers: List<Server>): String? =
+            address(server)?.takeIf { workers.count { it.name == server.name } > 1 }
         fun label(server: Server, observed: WorkerPresence): String = when {
             server.needsAccountAuthorization -> "Not authorized"
             observed.state == PresenceState.ONLINE -> ONLINE

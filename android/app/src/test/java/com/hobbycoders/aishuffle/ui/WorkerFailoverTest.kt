@@ -71,6 +71,14 @@ class WorkerFailoverTest {
         assertEquals(nas, policy.select(recent, online, 1))
     }
 
+    @Test fun aSilentWorkerThatAnswersNowIsNotHeldBackButOneWhoseChatFailedIs() {
+        val policy = WorkerFailover()
+        policy.failed(pc, 0, silent = true); policy.failed(nas, 0)
+        assertEquals(laptop, policy.select(recent, online, 1))
+        policy.answers(pc); policy.answers(nas)
+        assertEquals(listOf(pc, laptop), policy.candidates(recent, 1))
+    }
+
     @Test fun onlyTransportAndGatewayFailuresAutomaticallySwitchNotAuthOrOldWorkers() {
         for (status in listOf(null, 502, 503, 504, 521, 522, 523, 524, 530)) assertTrue(WorkerFailover.unreachableHttp(status))
         for (status in listOf(200, 301, 401, 403, 404, 409, 429, 500)) assertFalse(WorkerFailover.unreachableHttp(status))

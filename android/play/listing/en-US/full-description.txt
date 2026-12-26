@@ -24,5 +24,5 @@ Requirements
 
 You can try the offline demo from the first screen, without a worker or an account. The demo does not run live agents.
 
-Account deletion: This phone > Delete account, or https://hobbycoders.com/delete-account.
+Account deletion: This phone > Delete account, Delete account on the welcome screen when signed out, or https://hobbycoders.com/delete-account.
 Privacy policy: https://hobbycoders.com/privacy.

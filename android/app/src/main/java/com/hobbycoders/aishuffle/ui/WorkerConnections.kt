@@ -26,6 +26,10 @@ internal object WorkerConnections {
     private const val ANSWER_MS = 2_500L
     /** Once one worker answers, how long a more recently used one may still take. */
     private const val PREFER_MS = 1_500L
+    /** A search ends by then, whoever is still silent. */
+    private const val SEARCH_MS = 8_000L
+    /** Getting a key, start to finish. The page gives up on a switch after 30 seconds (WorkerSwitcher.svelte), and must hear first. */
+    const val AUTHORIZE_MS = 25_000L
 
     fun paired(context: Context): List<Server> {
         val store = ServerStore.get(context)
@@ -44,6 +48,8 @@ internal object WorkerConnections {
     fun forgetFailures() = policy.forget()
     /** [worker] stopped answering and answers again. */
     fun recovered(worker: Server) = policy.recovered(worker)
+    /** [worker] answers now. */
+    fun answers(worker: Server) = policy.answers(worker)
 
     /** The most recently used of [online] that may be opened now; null while each is backed off. */
     fun openable(context: Context, online: Collection<Server>, only: Server? = null): Server? {
@@ -57,21 +63,42 @@ internal object WorkerConnections {
         return search(context, failed)
     }
 
-    /**
-     * [slow] has not answered chat yet. Ask it and the others at the same time: null when it
-     * does answer (it is only slow), otherwise the worker to open instead, if there is one.
-     */
-    suspend fun insteadOf(context: Context, slow: Server): Server? = coroutineScope {
-        val others = async { search(context, slow) }
-        val answer = withTimeoutOrNull(ANSWER_MS) { WorkerPresenceProbe.check(slow) } ?: ProbeResult.UNREACHABLE
-        if (answer != ProbeResult.UNREACHABLE) { others.cancel(); return@coroutineScope null }
-        others.await()?.also { policy.failed(slow, now(context)) }
+    /** What a worker that has not opened chat yet turned out to be. */
+    sealed class Slow {
+        /** It answers, so it is only slow. */
+        object Answers : Slow()
+        /** It does not, and this one does. */
+        data class Instead(val server: Server) : Slow()
+        /** Nobody does. */
+        object NobodyAnswers : Slow()
     }
 
-    /** Gets this phone its key for a worker of the signed-in account that has not issued one yet. */
-    suspend fun authorize(context: Context, worker: Server): Server {
-        try { AccountRepository(context).sync(worker.hubServerId) } catch (_: AccountWorkerSyncFailure) { /* Said below, about this worker. */ }
-        return paired(context).firstOrNull { it.id == worker.id && !it.needsAccountAuthorization }
+    /** [slow] has not answered chat yet. Ask it and the others at the same time. */
+    suspend fun insteadOf(context: Context, slow: Server): Slow =
+        slowOrGone({ WorkerPresenceProbe.check(slow) }) { search(context, slow) }
+            .also { if (it != Slow.Answers) policy.failed(slow, now(context), silent = true) }
+
+    /** Another worker that answers is worth leaving for after [ANSWER_MS]; giving up on all of them takes the whole [SEARCH_MS]. */
+    internal suspend fun slowOrGone(ask: suspend () -> ProbeResult, search: suspend () -> Server?): Slow = coroutineScope {
+        val own = async { withTimeoutOrNull(SEARCH_MS) { ask() } ?: ProbeResult.UNREACHABLE }
+        val others = async { search() }
+        try {
+            val answer = withTimeoutOrNull(ANSWER_MS) { own.await() }
+            if (answer != null && answer != ProbeResult.UNREACHABLE) return@coroutineScope Slow.Answers
+            others.await()?.let { return@coroutineScope Slow.Instead(it) }
+            if (own.await() == ProbeResult.UNREACHABLE) Slow.NobodyAnswers else Slow.Answers
+        } finally { coroutineContext.cancelChildren() }
+    }
+
+    /** Gets this phone its key for a worker of the signed-in account that has not issued one yet, within [AUTHORIZE_MS]. */
+    suspend fun authorize(context: Context, worker: Server): Server =
+        enrolled(worker, { AccountRepository(context).sync(worker.hubServerId) }) { paired(context) }
+
+    internal suspend fun enrolled(worker: Server, enroll: suspend () -> Unit, saved: () -> List<Server>): Server {
+        withTimeoutOrNull(AUTHORIZE_MS) {
+            try { enroll() } catch (_: AccountWorkerSyncFailure) { /* Said below, about this worker. */ }
+        }
+        return saved().firstOrNull { it.id == worker.id && !it.needsAccountAuthorization }
             ?: error("${worker.name} did not authorize this phone. Check that it is running, then try again.")
     }
 
@@ -81,7 +108,7 @@ internal object WorkerConnections {
             val answered = CompletableDeferred<Unit>()
             val probes = candidates.map { candidate ->
                 candidate to async {
-                    (withTimeoutOrNull(8_000) { WorkerPresenceProbe.check(candidate) } ?: ProbeResult.UNREACHABLE)
+                    (withTimeoutOrNull(SEARCH_MS) { WorkerPresenceProbe.check(candidate) } ?: ProbeResult.UNREACHABLE)
                         .also { if (it == ProbeResult.ONLINE) answered.complete(Unit) }
                 }
             }
@@ -90,7 +117,7 @@ internal object WorkerConnections {
             for ((candidate, probe) in probes) {
                 val result = select<ProbeResult?> { probe.onAwait { it }; enough.onAwait { null } } ?: continue
                 if (result == ProbeResult.ONLINE) { found = candidate; break }
-                policy.failed(candidate, now(context))
+                policy.failed(candidate, now(context), silent = true)
             }
             coroutineContext.cancelChildren()
             found

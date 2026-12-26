@@ -125,19 +125,32 @@ internal class LoadingSurface(context: Context) : FrameLayout(context) {
 /**
  * When the surface may lift off a loading page. A page that knows the contract says so
  * (`ui-ready`). An older one only reports its own worker bar, or nothing at all: the app
- * looks for its first screen, and gives up looking a while after the load. Every load starts
- * over, so a late report from the page being replaced cannot uncover the next one.
+ * looks for its first screen, and a while after the load shows whatever the page has drawn.
+ * One that has drawn nothing is not chat: it stays covered ([blank]), and still lifts if it
+ * draws after all. Every load starts over, so a late report from the page being replaced
+ * cannot uncover the next one. Time off screen does not count ([hidden]).
+ *
+ * [look] asks the page whether it shows anything at all. [silent]: the page never came.
  */
-internal class PageReveal(private val later: (Long, () -> Unit) -> Unit, private val lift: () -> Unit) {
+internal class PageReveal(private val later: (Long, () -> Unit) -> Unit, private val look: ((Boolean) -> Unit) -> Unit,
+                          private val blank: () -> Unit, private val silent: () -> Unit, private val lift: () -> Unit) {
     private var load = 0
     private var waiting = false
     private var reports = false
+    private var loaded = false
+    private var clock = 0
     /** A load has started that is not in view yet. */
     val pending: Boolean get() = waiting
     /** Nobody has said whether this page has drawn, or that it will say so: look. */
     val mustLook: Boolean get() = waiting && !reports
-    fun loading() { load++; waiting = true; reports = false }
-    fun stopped() { load++; waiting = false }
+    fun loading() {
+        load++
+        waiting = true; reports = false; loaded = false
+        watch()
+    }
+    fun stopped() { load++; clock++; waiting = false }
+    fun hidden() { clock++ }
+    fun resumed() { if (waiting) watch() }
     fun ready() = reveal(load)
     /** This page knows the contract, so its own report counts and not how it looks. */
     fun willReport() { reports = true }
@@ -151,16 +164,36 @@ internal class PageReveal(private val later: (Long, () -> Unit) -> Unit, private
     }
     /** The document has loaded, but its scripts may still be asking the worker who this is. */
     fun finished() {
-        val mine = load
-        later(FINISHED_MS) { reveal(mine) }
+        if (loaded) return
+        loaded = true
+        watch()
+    }
+    private fun watch() {
+        val mine = ++clock
+        later(if (loaded) FINISHED_MS else LOAD_MS) { judge(mine) }
     }
     private fun reveal(mine: Int) { if (waiting && mine == load) { waiting = false; lift() } }
+    /** Time is up: show what there is, or say that nothing came. A page too busy to answer has nothing to show either. */
+    private fun judge(mine: Int) {
+        var judged = false
+        fun verdict(drawn: Boolean) {
+            if (judged || !waiting || mine != clock) return
+            judged = true
+            if (drawn) reveal(load) else if (loaded) blank() else silent()
+        }
+        if (!waiting || mine != clock) return
+        later(ANSWER_MS) { verdict(false) }
+        look(::verdict)
+    }
 
     companion object {
         const val BAR_MS = 500L
         const val LOOK_MS = 100L
         const val DREW_MS = 150L
-        /** Nothing said or seen by now: show the page as it is, before the way out appears. */
+        /** Nothing said or seen by now: show the page as it is, if it is anything, before the way out appears. */
         const val FINISHED_MS = 8_000L
+        /** How long the page itself may take to load. */
+        const val LOAD_MS = 30_000L
+        const val ANSWER_MS = 1_000L
     }
 }

@@ -15,9 +15,10 @@ internal class NetworkReturn(context: Context, private val changed: () -> Unit) 
     private var known: String? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
 
-    fun start() {
+    /** [since]: the network in use when the wait began. */
+    fun start(since: String? = WorkerPresenceMonitor.network(app).id) {
         if (callback != null) return
-        known = WorkerPresenceMonitor.network(app).id
+        known = since
         val listener = object : ConnectivityManager.NetworkCallback() {
             // Registering reports the network already in use once; that is not news.
             override fun onAvailable(network: Network) {

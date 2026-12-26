@@ -42,6 +42,13 @@ internal class PresenceFixture(validatedNetwork: Boolean? = null, handler: (Requ
             return response(request, 200, receipt.toString()).newBuilder().header("Content-Type", "application/json").build()
         }
 
+        /** A worker's own directory, which names it (read once chat has its session). */
+        const val DIRECTORY = "/api/v1/cluster/installs"
+        fun directory(request: Request, name: String = "Fixture worker"): Response {
+            check(request.method == "GET" && request.header("Authorization").orEmpty().startsWith("Bearer "))
+            return response(request, 200, JSONObject().put("installs", org.json.JSONArray().put(JSONObject().put("is_self", true).put("device_name", name))).toString())
+        }
+
         fun response(request: Request, code: Int, body: String): Response = Response.Builder().request(request)
             .protocol(Protocol.HTTP_1_1).code(code).message("Synthetic presence fixture")
             .body(body.toResponseBody("application/json".toMediaType())).build()

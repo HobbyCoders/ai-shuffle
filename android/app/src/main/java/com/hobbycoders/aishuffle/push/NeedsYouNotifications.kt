@@ -58,8 +58,9 @@ internal object NeedsYouNotifications {
     /**
      * Not synchronized: the text is fetched outside the lock, so a slow worker
      * never holds up another chat's push. [display] orders them by version.
-     * A version already shown (a push-state resync) asks the worker nothing;
-     * [display] still makes the binding check under its lock.
+     * A version already shown (a push-state resync) asks the worker nothing.
+     * The worker may be removed or signed out meanwhile: the binding is checked
+     * again under the lock [prune] takes, so nothing is shown after that.
      * [fetch] stays the last parameter, so a trailing lambda is always the fetch.
      */
     fun receive(context: Context, data: Map<String, String>,
@@ -69,7 +70,9 @@ internal object NeedsYouNotifications {
         if (AttentionPolicy.apply(receipt(context, command.session), command) == null) return
         val server = serverFor(context, command.worker) ?: return
         val notice = if (command.action == "clear") null else fetch(server, command)
-        display(context, command, server, notice)
+        synchronized(this) {
+            if (serverFor(context, command.worker)?.id == server.id) display(context, command, server, notice)
+        }
     }
     private fun receipt(context: Context, session: String): AttentionReceipt {
         val old = runCatching { JSONObject(prefs(context).getString("receipt:$session", "{}")!!) }.getOrDefault(JSONObject())
@@ -119,6 +122,7 @@ internal object NeedsYouNotifications {
             if (receipt?.optString("worker") == worker && session !in sessions) manager.cancel(it.tag, it.id)
         }
     }
+    @Synchronized
     fun prune(context: Context) {
         val prefs = prefs(context)
         prefs.all.keys.filter { it.startsWith("worker:") }.forEach {

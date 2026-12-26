@@ -20,6 +20,14 @@ class LaunchRouteTest {
             assertEquals(LaunchRoute.Chat(laptop), LaunchRoute.decide(signedIn, listOf(laptop, studio)))
     }
 
+    @Test fun anAddressTheAppMayNotUseNeverTrapsTheLaunch() {
+        for (url in listOf("http://laptop.example", "not a URL", "https://laptop.example/path")) {
+            val old = laptop.copy(baseUrl = url)
+            assertEquals(url, LaunchRoute.Chat(studio), LaunchRoute.decide(signedIn = false, workers = listOf(old, studio)))
+            assertEquals(url, LaunchRoute.Choose, LaunchRoute.decide(signedIn = false, workers = listOf(old)))
+        }
+    }
+
     @Test fun aWorkerWithoutAKeyIsSkippedAndNeverOpenedByItself() {
         assertEquals(LaunchRoute.Chat(studio), LaunchRoute.decide(signedIn = true, workers = listOf(listed, studio)))
         assertEquals(LaunchRoute.Choose, LaunchRoute.decide(signedIn = true, workers = listOf(listed)))

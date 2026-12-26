@@ -90,6 +90,11 @@ class WorkerSwitchTest {
             assertEquals(id, WorkerSwitch.Decision.Reject(WorkerSwitch.UNKNOWN), WorkerSwitch.decideId("pc", id, paired))
     }
 
+    @Test fun aSavedAddressTheAppMayNotUseIsRefusedAndNotOpened() {
+        val old = worker("old", "http://old.example")
+        assertEquals(WorkerSwitch.Decision.Reject(WorkerSwitch.INSECURE), WorkerSwitch.decideId("pc", "old", paired + old))
+    }
+
     @Test fun mostRecentlyUsedEntryWinsForTheSameOrigin() {
         val again = worker("laptop-2", "https://laptop.example")
         assertEquals(WorkerSwitch.Decision.Open(again), WorkerSwitch.decide(base, request("https://laptop.example"), listOf(again, laptop)))

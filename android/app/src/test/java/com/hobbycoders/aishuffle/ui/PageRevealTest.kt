@@ -5,11 +5,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** When the loading surface lifts off a page: at once when the page says so, later for one that cannot. */
+/** When the loading surface lifts off a page: at once when the page says so, later for one that cannot, never off an empty one. */
 class PageRevealTest {
     private val waiting = mutableListOf<Pair<Long, () -> Unit>>()
+    private val looks = mutableListOf<(Boolean) -> Unit>()
     private var lifts = 0
-    private val reveal = PageReveal({ delay, run -> waiting += delay to run }) { lifts++ }
+    private var blanks = 0
+    private var silences = 0
+    private val reveal = PageReveal({ delay, run -> waiting += delay to run }, { looks += it }, { blanks++ }, { silences++ }) { lifts++ }
+    private fun due(delay: Long) = waiting.filter { it.first == delay }.also { waiting -= it.toSet() }.forEach { it.second() }
 
     @Test fun aPageThatReportsReadyLiftsAtOnceAndOnce() {
         reveal.loading()
@@ -21,11 +25,10 @@ class PageRevealTest {
         assertEquals(1, lifts)
     }
 
-    @Test fun anOlderPageLiftsAMomentAfterItsBarOrItsLoad() {
+    @Test fun anOlderPageLiftsAMomentAfterItsBar() {
         reveal.loading(); reveal.finished(); reveal.drewWorkerBar()
-        assertEquals(listOf(PageReveal.FINISHED_MS, PageReveal.BAR_MS), waiting.map { it.first })
         assertEquals(0, lifts)
-        waiting[1].second()
+        due(PageReveal.BAR_MS)
         assertEquals(1, lifts)
     }
 
@@ -33,8 +36,7 @@ class PageRevealTest {
         reveal.loading(); reveal.finished()
         assertTrue(reveal.mustLook)
         reveal.drew()
-        assertEquals(PageReveal.DREW_MS, waiting[1].first)
-        waiting[1].second()
+        due(PageReveal.DREW_MS)
         assertEquals(1, lifts)
         assertFalse(reveal.mustLook)
     }
@@ -43,7 +45,7 @@ class PageRevealTest {
         reveal.loading(); reveal.drew(); reveal.drewWorkerBar()
         reveal.willReport()
         assertFalse(reveal.mustLook)
-        waiting.forEach { it.second() }
+        due(PageReveal.DREW_MS); due(PageReveal.BAR_MS)
         assertEquals("a slow list must not show an empty page first", 0, lifts)
         reveal.ready()
         assertEquals(1, lifts)
@@ -51,17 +53,57 @@ class PageRevealTest {
         assertTrue("the next page is looked at again", reveal.mustLook)
     }
 
-    @Test fun aPageThatNeverSaysAnythingIsShownBeforeTheWayOutAppears() {
+    @Test fun aRenderedPageThatNeverSaysAnythingIsShownBeforeTheWayOutAppears() {
+        assertTrue(PageReveal.FINISHED_MS + PageReveal.ANSWER_MS < LoadingSurface.WAY_OUT_MS)
         reveal.loading(); reveal.willReport(); reveal.finished()
-        assertTrue(waiting.single().first in 5_000 until LoadingSurface.WAY_OUT_MS)
-        waiting.single().second()
+        due(PageReveal.FINISHED_MS)
+        assertEquals("only once it is known to show something", 0, lifts)
+        looks.single()(true)
         assertEquals(1, lifts)
+        due(PageReveal.ANSWER_MS)
+        assertEquals(1, lifts); assertEquals(0, blanks)
+    }
+
+    @Test fun aPageThatNeverDrewAnythingStaysCoveredAndSaysSoOnce() {
+        reveal.loading(); reveal.finished()
+        due(PageReveal.FINISHED_MS)
+        looks.single()(false)
+        due(PageReveal.ANSWER_MS)
+        assertEquals(0, lifts); assertEquals(1, blanks); assertEquals(0, silences)
+        reveal.ready()
+        assertEquals("it drew after all", 1, lifts)
+    }
+
+    @Test fun aPageTooBusyToAnswerCountsAsEmpty() {
+        reveal.loading(); reveal.finished()
+        due(PageReveal.FINISHED_MS); due(PageReveal.ANSWER_MS)
+        assertEquals(1, blanks)
+        looks.single()(true)
+        assertEquals("the verdict stands", 0, lifts)
+    }
+
+    @Test fun aPageThatNeverCameIsNotTheSameAsAnEmptyOne() {
+        reveal.loading()
+        due(PageReveal.LOAD_MS); due(PageReveal.ANSWER_MS)
+        assertEquals(1, silences); assertEquals(0, blanks); assertEquals(0, lifts)
+    }
+
+    @Test fun timeOffScreenDoesNotRunOut() {
+        reveal.loading(); reveal.finished()
+        reveal.hidden()
+        due(PageReveal.FINISHED_MS)
+        assertTrue(looks.isEmpty())
+        reveal.resumed()
+        due(PageReveal.FINISHED_MS)
+        looks.single()(false)
+        assertEquals(1, blanks)
     }
 
     @Test fun aReportFromThePageBeingReplacedCannotUncoverTheNext() {
         reveal.loading(); reveal.finished()
         reveal.loading()
-        waiting.single().second()
+        due(PageReveal.FINISHED_MS)
+        assertTrue(looks.isEmpty())
         assertEquals(0, lifts)
         reveal.stopped()
         reveal.ready()
