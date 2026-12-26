@@ -699,6 +699,21 @@ def _member_ids(snapshot: dict) -> set:
     }
 
 
+def _in_another_chats_swarm(row: Any, session_id: str) -> bool:
+    """Whether this row mirrors a member of an unfinished Swarm run elsewhere.
+
+    A worker's own Swarm members are listed on the root chat too, for display;
+    the worker that launched them is the one that waits for them.
+    """
+    from app.core.swarm import TERMINAL_STATUSES, workers
+
+    launch = workers.get(str(_row_value(row, "task_id", 0) or ""))
+    if launch is None or launch.coordinator.session_id == session_id:
+        return False
+    snapshot = launch.coordinator.swarms.get(launch.swarm_id)
+    return snapshot is not None and snapshot.get("status") not in TERMINAL_STATUSES
+
+
 def _swarm_evidence(snapshot: Optional[dict], window_seconds: int) -> Optional[str]:
     """Progress evidence for a Swarm, or None. Sync (DB).
 
@@ -893,6 +908,11 @@ async def _force_stalled_park(
     # the park, so nothing would check the Swarm again.
     owned = set().union(*(_member_ids(swarms[key]) for key in live if key in swarms))
     stalled = [row for row in stalled if str(_row_value(row, "task_id", 0)) not in owned]
+    # A nested Swarm's members belong to the worker that launched it, which is
+    # itself one of the rows here. Without it nothing else would end this park.
+    own = [row for row in stalled if not _in_another_chats_swarm(row, session_id)]
+    if own or live:
+        stalled = own
     if commands:
         await _check_in_on_commands(session_id, commands, parked_seconds)
         if not live and not stalled:

@@ -597,3 +597,37 @@ async def test_running_command_is_kept_and_checked_in_on_once(mock_db):
         started = await _wait_for_starts(engine, 2)
     assert len(started) == 2
     assert "all 12 passed" in started[1]["prompt"]
+
+
+@pytest.mark.parametrize("launcher_works", [True, False])
+async def test_a_nested_swarms_quiet_member_is_left_to_its_launcher(mock_db, launcher_works):
+    """The root lists a worker's Swarm members too, but never dispatched them."""
+    from types import SimpleNamespace
+
+    from app.core import swarm
+
+    _coordinator("ns-root", [("ns-lead", "tu-lead"), ("ns-quiet", "tu-quiet")])
+    _worker_writes("ns-lead", old=not launcher_works)
+    _worker_writes("ns-quiet", old=True)
+    launch = SimpleNamespace(swarm_id="swarm_ns", coordinator=SimpleNamespace(
+        session_id="ns-lead", swarms={"swarm_ns": {"status": "running"}}))
+
+    with patch.dict(swarm.workers, {"ns-quiet": launch}), \
+            patch("app.core.turn_scheduler.on_task_terminal") as wake:
+        forced = await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120)
+
+    assert forced == (0 if launcher_works else 1)
+    assert [c.args[1]["task_id"] for c in wake.call_args_list] == ([] if launcher_works else ["ns-lead"])
+    assert get_background_task("ns-quiet", "ns-root")["status"] == "running"
+
+
+@pytest.mark.parametrize("reason,delivered", [(sr.PARK_WATCHDOG_REASON, 0), ("reaped", 1)])
+async def test_the_chats_terminal_surface_does_not_repeat_a_forced_frame(mock_db, reason, delivered):
+    """The repeat arrived after the rearm and used up the genuine report's wake."""
+    from app.api.chat_ws_handler import _surface_terminal_notification
+
+    database.create_session(session_id="sf-chat", profile_id=None, title="c")
+    with patch("app.core.turn_scheduler.on_task_terminal") as wake:
+        await _surface_terminal_notification("sf-chat", {
+            "id": "sf-task", "status": "killed", "reason": reason, "kind": "agent", "title": "t"})
+    assert wake.await_count == delivered
