@@ -180,6 +180,68 @@ def test_rename_renames_the_link_not_its_target(links, path, new_path, kind):
     assert (workspace / "real" / "keep.txt").read_text() == "keep"
 
 
+@pytest.mark.parametrize("operation", ["delete", "rename"])
+@pytest.mark.parametrize("path", ["broken/../alias", "missing/../alias", "broken/../chain"])
+def test_link_reached_past_a_missing_folder_is_not_followed(links, path, operation):
+    """The OS cannot probe such a path as written, though it resolves."""
+    client, workspace, _ = links
+    (workspace / "broken").symlink_to(workspace / "gone")
+    (workspace / "chain").symlink_to("alias", target_is_directory=True)
+    if operation == "delete":
+        response = client.delete(f"{PREFIX}/files", params={"path": path})
+    else:
+        response = client.put(f"{PREFIX}/files/rename", params={"path": path}, json={"new_name": "renamed"})
+    assert response.status_code == 200
+    assert (workspace / "real" / "keep.txt").read_text() == "keep"
+    assert not (workspace / path.rpartition("/")[2]).is_symlink()
+    assert (workspace / "renamed").is_symlink() == (operation == "rename")
+
+
+def test_link_that_disappears_midway_never_selects_its_target(links, monkeypatch):
+    """A link probe that misses must not hand back what the link pointed to."""
+    _, workspace, _ = links
+    import app.api.workspace_files as mod
+    monkeypatch.setattr(mod, "is_link", lambda path: False)
+    assert mod.validate_workspace_entry("alias") == workspace / "alias"
+
+
+def test_plain_names_dotdot_and_loops(links):
+    """Entries that are not links, spelled in ways that once resolved to something else."""
+    client, workspace, _ = links
+    (workspace / "docs" / "sub").mkdir()
+    (workspace / "docs" / "sub" / "a.txt").write_text("a")
+    assert client.delete(f"{PREFIX}/files", params={"path": "docs/sub/../readme.md"}).status_code == 200
+    assert not (workspace / "docs" / "readme.md").exists()
+    assert client.delete(f"{PREFIX}/files", params={"path": "docs/sub/"}).status_code == 200
+    assert not (workspace / "docs" / "sub").exists() and (workspace / "docs").is_dir()
+    for path in ("alias/..", "docs/../../workspace", str(workspace)):
+        assert client.delete(f"{PREFIX}/files", params={"path": path}).status_code == 400, path
+    assert (workspace / "real" / "keep.txt").read_text() == "keep"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Win32 name aliases")
+@pytest.mark.parametrize("path", ["...", "docs.", "docs ", "docs/...", "docs::$INDEX_ALLOCATION"])
+def test_windows_name_aliases_are_refused(ws, path):
+    """Windows strips trailing dots and spaces, so ``...`` is the workspace itself."""
+    client, workspace, _ = ws
+    assert client.delete(f"{PREFIX}/files", params={"path": path}).status_code == 400
+    assert client.put(f"{PREFIX}/files/rename", params={"path": path},
+                      json={"new_name": "taken"}).status_code == 400
+    assert (workspace / "docs" / "readme.md").read_text() == "hello"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="case-insensitive names")
+def test_windows_case_differences_reach_the_same_entry(links):
+    client, workspace, _ = links
+    assert client.delete(f"{PREFIX}/files", params={"path": "ALIAS"}).status_code == 200
+    assert not (workspace / "alias").is_symlink()
+    assert (workspace / "real" / "keep.txt").read_text() == "keep"
+    assert client.delete(f"{PREFIX}/files", params={"path": "DOCS/README.MD"}).status_code == 200
+    assert not (workspace / "docs" / "readme.md").exists()
+    assert client.delete(f"{PREFIX}/files", params={"path": str(workspace).upper()}).status_code == 400
+    assert (workspace / "docs").is_dir()
+
+
 def test_paths_through_a_linked_folder_still_reach_the_real_entry(links):
     client, workspace, _ = links
     assert client.delete(f"{PREFIX}/files", params={"path": "alias/keep.txt"}).status_code == 200

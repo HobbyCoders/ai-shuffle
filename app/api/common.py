@@ -8,6 +8,7 @@ projects, github, git, project_agents, mcp, project_plugins, hooks).
 
 import logging
 import re
+import sys
 from contextlib import asynccontextmanager, contextmanager
 from functools import wraps
 from pathlib import Path
@@ -44,6 +45,17 @@ def is_path_safe(file_path: Path, base_path: Path) -> bool:
         return resolved_file.is_relative_to(resolved_base)
     except (ValueError, RuntimeError):
         return False
+
+
+def refuse_windows_name_alias(name: str) -> None:
+    """400 for a last path component that Windows reads as a different entry.
+
+    Win32 drops trailing dots and spaces, so ``docs.`` is ``docs`` and ``...``
+    is the containing folder itself, and a colon names a stream. Delete and
+    rename keep the last component as written, so they must refuse these.
+    """
+    if sys.platform == "win32" and (":" in name or name.rstrip(" .") != name):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid name")
 
 
 # ---------------------------------------------------------------------------

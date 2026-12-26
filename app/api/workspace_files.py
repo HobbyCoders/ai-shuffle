@@ -22,7 +22,7 @@ from app.core.claude_cli_home import is_link
 from app.core.config import settings
 from app.db.async_database import run_sync
 from app.api.auth import require_auth
-from app.api.common import require_file_access
+from app.api.common import refuse_windows_name_alias, require_file_access
 from app.network import tokens
 # The size cap comes from the project upload rather than being restated here:
 # the composer's attach button posts to one endpoint or the other depending on
@@ -98,18 +98,21 @@ def validate_workspace_path(path: str) -> Path:
 
 
 def validate_workspace_entry(path: str) -> Path:
-    """``validate_workspace_path`` for delete and rename: a link is never followed.
+    """``validate_workspace_path`` for delete and rename: the last name is never followed.
 
-    The path must still resolve inside the workspace, but when its last
-    component is a symlink or a Windows junction the returned path is the link
-    itself, in its resolved parent directory, which must be inside as well.
+    Returns the entry itself in its resolved parent directory, so a symlink or
+    a Windows junction is the link, not its target. Both that directory and
+    what the entry resolves to must be inside the workspace.
     """
-    full_path = validate_workspace_path(path)
-    lexical = settings.effective_workspace_dir.resolve() / path
-    if (lexical.name in ("", "..") or _is_windows_reserved_name(lexical.name)
-            or not is_link(lexical)):
-        return full_path
-    return validate_workspace_path(str(lexical.parent)) / lexical.name
+    workspace = settings.effective_workspace_dir.resolve()
+    lexical = workspace / path
+    if lexical == workspace or lexical.name == "..":  # a folder, not a named entry
+        return validate_workspace_path(path)
+    if not _is_windows_reserved_name(lexical.name):
+        refuse_windows_name_alias(lexical.name)
+    entry = validate_workspace_path(str(lexical.parent)) / lexical.name
+    validate_workspace_path(str(entry))
+    return entry
 
 
 async def authorize_workspace_path(request: Request, full_path: Path) -> None:

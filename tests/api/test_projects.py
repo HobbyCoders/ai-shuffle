@@ -939,6 +939,48 @@ class TestProjectFileRoutesStayInProject:
         assert (alias / "real" / "keep.txt").read_text() == "keep"
         assert not (alias / "real" / new_name).exists()
 
+    @pytest.mark.parametrize("operation", ["delete", "rename"])
+    @pytest.mark.parametrize("path", ["broken/../alias", "missing/../alias"])
+    def test_link_reached_past_a_missing_folder_is_not_followed(self, client, alias, path, operation):
+        """The OS cannot probe such a path as written, though it resolves."""
+        (alias / "broken").symlink_to(alias / "gone")
+        url = "/api/v1/projects/test-project/files"
+
+        if operation == "delete":
+            response = client.delete(url, params={"path": path})
+        else:
+            response = client.put(f"{url}/rename", params={"path": path}, json={"new_name": "renamed"})
+
+        assert response.status_code == 200
+        assert (alias / "real" / "keep.txt").read_text() == "keep"
+        assert not (alias / "alias").is_symlink()
+        assert (alias / "renamed").is_symlink() == (operation == "rename")
+
+    @pytest.mark.parametrize("operation", ["delete", "rename"])
+    def test_link_out_of_the_project_is_refused(self, client, alias, layout, operation):
+        _, other = layout
+        (alias / "escape").symlink_to(other, target_is_directory=True)
+        url = "/api/v1/projects/test-project/files"
+
+        if operation == "delete":
+            response = client.delete(url, params={"path": "escape"})
+        else:
+            response = client.put(f"{url}/rename", params={"path": "escape"}, json={"new_name": "taken"})
+
+        assert response.status_code == 400
+        assert (alias / "escape").is_symlink() and (other / "secret.txt").exists()
+
+    @pytest.mark.skipif(os.name != "nt", reason="Win32 name aliases")
+    @pytest.mark.parametrize("path", ["...", "sub.", "sub ", "sub::$INDEX_ALLOCATION"])
+    def test_windows_name_aliases_are_refused(self, client, layout, path):
+        """Windows strips trailing dots and spaces, so ``...`` is the project itself."""
+        project_dir, _ = layout
+        url = "/api/v1/projects/test-project/files"
+
+        assert client.delete(url, params={"path": path}).status_code == 400
+        assert client.put(f"{url}/rename", params={"path": path}, json={"new_name": "taken"}).status_code == 400
+        assert (project_dir / "sub").is_dir()
+
     def test_rename_does_not_replace_a_dangling_symlink(self, client, alias):
         (alias / "real" / "taken.txt").symlink_to(alias / "gone")
 

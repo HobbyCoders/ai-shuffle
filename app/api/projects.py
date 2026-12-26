@@ -24,7 +24,7 @@ from app.core import project_removal
 from app.db import database
 from app.db.async_database import run_sync
 from app.api.auth import require_auth, require_admin, get_api_user_from_request
-from app.api.common import check_project_access, format_file_size, get_file_extension, api_error_handler, is_path_safe, require_origin_access
+from app.api.common import check_project_access, format_file_size, get_file_extension, api_error_handler, is_path_safe, refuse_windows_name_alias, require_origin_access
 from app.api.sessions_helpers import check_session_access_for_api_user
 from app.api import session_files
 from app.network import control
@@ -738,25 +738,28 @@ def _resolve_in_project(project: dict, rel: str) -> tuple[Path, Path]:
 
 
 def _resolve_leaf_in_project(project: dict, rel: str) -> tuple[Path, Path]:
-    """``_resolve_in_project`` for delete and rename: a symlink is never followed.
+    """``_resolve_in_project`` for delete and rename: the last name is never followed.
 
-    The path must still resolve inside the project, but when its last component
-    is a symlink or a Windows junction the returned path is the link itself (in
-    its resolved parent directory), so deleting or renaming ``alias -> real``
-    acts on ``alias``.
+    Returns the entry itself in its resolved parent directory, so deleting or
+    renaming ``alias -> real`` (a symlink or a Windows junction) acts on
+    ``alias``. Both that directory and what the entry resolves to must be
+    inside the project.
     """
-    full_path, base_path = _resolve_in_project(project, rel)
-    rel = rel.lstrip("/\\")
-    lexical = base_path / rel
-    if not rel or lexical.name in ("", ".", "..") or not is_link(lexical):
-        return full_path, base_path
-    parent = lexical.parent.resolve()
-    if not is_path_safe(parent, base_path):
+    base_path = get_project_working_dir_as_path(project).resolve()
+    lexical = base_path / rel.lstrip("/\\")
+    if lexical == base_path or lexical.name == "..":  # a folder, not a named entry
+        return _resolve_in_project(project, rel)
+    refuse_windows_name_alias(lexical.name)
+    entry = lexical.parent.resolve() / lexical.name
+    if not is_path_safe(entry.parent, base_path) or not is_path_safe(entry, base_path):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Path escapes project directory"
         )
-    return parent / lexical.name, base_path
+    if not is_link(entry):
+        # A Windows 8.3 short name can still spell .git.
+        _refuse_git_metadata(entry.resolve().relative_to(base_path).as_posix())
+    return entry, base_path
 
 
 def _refuse_git_metadata(*paths: str) -> None:
