@@ -540,7 +540,7 @@ checked-in benchmark polls catch-up every 500 ms, too coarse for 1,000 events.
 | 10,000 events | 10500 / 10683 / 15275 | 5440 / 5581 / 5802 | 9 |
 | Six chats streamed meanwhile (`--streamed-catchup 6`) | 762 / 927 / 1685 | 606 / 963 / 1350 | 9 |
 
-The streamed ranges overlap: treat that row as no worse, not as a gain.
+The streamed ranges overlap: that row shows neither a gain nor a regression.
 
 - **One delivery.** Both the peer's pull and our push carried the same backlog.
   Our push now skips what the peer just pulled and stands down while it drains
@@ -550,8 +550,9 @@ The streamed ranges overlap: treat that row as no worse, not as a gain.
   lock, on up to four threads, and up to 256 events share a commit instead of
   64. On 2,048 bulk events the lock was held 17.5-22 ms per transaction before
   and 24-28 ms after (p50 of three runs), but 9 times instead of 33: about 0.2 s
-  in all instead of 0.6 s. Events never share a transaction with other records:
-  abandoning such a chunk would leave membership changes in memory.
+  in all instead of 0.6 s. Events a peer delivers directly are not mixed with other
+  records in one transaction: abandoning such a chunk would leave membership
+  changes in memory.
 - **No false outage.** A resuming peer closes the idle connection a request is
   waiting on. That counted as an outage, and nothing woke the loop when the
   backoff ended, so the retry waited for an idle pass. The original code failed
@@ -561,9 +562,9 @@ The streamed ranges overlap: treat that row as no worse, not as a gain.
   loop wakes when a backoff ends.
 
 Single edits did not change (step timings, not only totals): they wait mostly
-for publication. The
-pause is a stopped process on one host. A sleeping PC, a real network and
-Windows were not measured, nor was the launch scan overlap in `startup_sync.py`.
+for publication. The pause is a stopped process on one host. A sleeping PC, a
+real network and Windows were not measured, nor was the launch scan overlap in
+`startup_sync.py`.
 
 ### Ranked follow-up candidates (baseline estimates; project item now implemented)
 
