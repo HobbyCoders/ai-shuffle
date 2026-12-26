@@ -264,7 +264,7 @@
 			</div>
 		{:else}
 			<div class="question-footer">
-				<span>{written[active]?.trim() && current.options?.length ? 'Your written answer will be sent.' : questions.length > 1 ? 'Answer or skip each question before sending.' : 'You can keep using the conversation.'}</span>
+				<span>{written[active]?.trim() && current.options?.length ? 'Your written answer will be sent.' : questions.length > 1 ? 'Answer or skip each question before sending.' : 'You can keep using the chat.'}</span>
 				{@render skipButton()}
 			</div>
 		{/if}
@@ -318,6 +318,18 @@
 		.not-now, .picker-submit { flex: 1 1 0; }
 	}
 	@media (max-width: 480px) { .choices label { flex-basis: 100%; } .question-footer { align-items: flex-start; } }
+
+	/* The desktop tray: the question large, its answers as plain rows. */
+	.question-form:not(.touch) { padding: 0 1.25rem 1rem; }
+	.question-form:not(.touch) h3 { font-size: 1.3rem; line-height: 1.3; letter-spacing: -0.015em; }
+	.question-form:not(.touch) .choices { flex-direction: column; gap: 2px; margin: 0 -0.75rem; }
+	.question-form:not(.touch) .choices label { flex: none; min-height: 44px; padding: 0.625rem 0.75rem; border: 0; border-radius: var(--radius, 10px); font-size: 0.9375rem; }
+	.question-form:not(.touch) .choices label:hover { background: var(--hover-overlay); }
+	.question-form:not(.touch) .choices label.selected { background: var(--muted); }
+	.question-form:not(.touch) .choices input { margin-top: 3px; }
+	.question-form:not(.touch) textarea { min-height: 44px; padding: 0.625rem 0.75rem; border-color: transparent; border-radius: var(--radius, 10px); background: var(--muted); }
+	.question-form:not(.touch) .submit-btn { min-height: 44px; padding: 0 1rem; border: 0; border-radius: calc(var(--radius-composer) * 0.7); background: var(--action); color: var(--action-foreground); font-size: 0.9375rem; font-weight: 600; }
+	.question-form:not(.touch) .skip { min-height: 32px; font-size: 0.8125rem; }
 
 	/* The phone's prompt dock: the dock already insets its content, so the form
 	   adds none, and every control is big enough for a thumb. */

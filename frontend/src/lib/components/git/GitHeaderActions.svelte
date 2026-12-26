@@ -37,11 +37,13 @@
 	import { computeShowShipIt } from '$lib/stores/derived/ship-it-visibility';
 	import { isCurrentHeadMerged } from '$lib/stores/derived/merged-pr';
 	import { computePrimaryAction, mergeBlockedByMergeability, type PrimaryGitAction } from '$lib/stores/derived/git-primary-action';
-	import { computeCompactBadge, computeHeaderSummary, computePipeline, computeUncommittedChanges, computeUnreadableCheckoutSummary } from '$lib/stores/derived/git-header-summary';
+	import { computeCompactBadge, computeHeaderSummary, computeOperationLabel, computePipeline, computeUncommittedChanges, computeUnreadableCheckoutSummary } from '$lib/stores/derived/git-header-summary';
 	import { gitWritesBlocked, shouldShowGitPanelTrigger } from '$lib/components/layout/git-header-visibility';
 	import GitActionOptionsDropdown, { editorTitles } from './GitActionOptionsDropdown.svelte';
 	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
+	import RollingText from '$lib/components/ui/RollingText.svelte';
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
 	import { computeShipItSteps, pendingPrNotice } from '$lib/stores/derived/git-action-options';
 	import type {
@@ -179,6 +181,8 @@
 	// with submit blocked until a read answers. Everything else shows Retry.
 	const editorHeld = $derived(!!error && !refusal && !!activeEditor && (isGitRepo || isWorktreeMode));
 	const progressActive = $derived($gitOperationState.active);
+	/** The button says how the operation goes, whether or not its panel is open. */
+	const doing = $derived(compact ? null : computeOperationLabel($gitOperationState));
 	// Open the panel when an operation STARTS while this header is mounted, so
 	// its progress is visible. Never on mount: a failed operation stays active
 	// until Dismiss, and a resumed Ship It is active before mount, so opening on
@@ -973,12 +977,13 @@
 		class:compact-btn={compact}
 		class:stale={snapshotPending}
 		class:open={panelOpen}
+		class:op-failed={doing?.state === 'failed'}
 		bind:this={triggerRef}
 		onclick={togglePanel}
 		aria-expanded={panelOpen}
 		aria-haspopup="dialog"
-		aria-label="Git actions: {summary.summary}{lastKnownSuffix}"
-		title="{summary.summary}{lastKnownSuffix}"
+		aria-label="Git actions: {doing?.label ?? summary.summary + lastKnownSuffix}"
+		title={doing?.label ?? summary.summary + lastKnownSuffix}
 	>
 		{#if compact}
 			<span class="cg-glyph">
@@ -992,19 +997,20 @@
 				{#if prIsLastKnown}<span class="last-known-dot cg-last-known" aria-hidden="true"></span>{/if}
 			</span>
 		{:else}
-		{#if summary.icon === 'alert'}<TriangleAlert size={14} strokeWidth={1.6} />
+		{#if doing}<StateIcon state={doing.state} size={14} />
+		{:else if summary.icon === 'alert'}<TriangleAlert size={14} strokeWidth={1.6} />
 		{:else if summary.icon === 'pull'}<ArrowDownToLine size={14} strokeWidth={1.6} />
 		{:else if summary.icon === 'push'}<ArrowUpFromLine size={14} strokeWidth={1.6} />
 		{:else if summary.icon === 'pr'}<GitPullRequest size={14} strokeWidth={1.6} />
 		{:else}<GitBranch size={14} strokeWidth={1.6} />{/if}
-		{#if summary.tone === 'changes' && (additions > 0 || deletions > 0)}
+		{#if !doing && summary.tone === 'changes' && (additions > 0 || deletions > 0)}
 			<span class="stat-line">
 				{#if additions > 0}<span class="stat additions">+{additions}</span>{/if}
 				{#if deletions > 0}<span class="stat deletions">−{deletions}</span>{/if}
 			</span>
 		{/if}
-		{#if summary.label}<span class="btn-label" class:branch-label={!isGitRepo}>{summary.label}</span>{/if}
-		{#if summary.detail}<span class="btn-detail">{summary.detail}</span>{/if}
+		{#if doing || summary.label}<span class="btn-label" class:branch-label={!isGitRepo && !doing}><RollingText text={doing?.label ?? summary.label ?? ''} /></span>{/if}
+		{#if !doing && summary.detail}<span class="btn-detail">{summary.detail}</span>{/if}
 		{#if prIsLastKnown}
 			<span class="last-known-dot" aria-label="Last known PR state — {forgeName} unreachable"></span>
 		{/if}
@@ -1180,6 +1186,7 @@
 		}
 	}
 
+	.trigger.op-failed { color: var(--destructive); }
 	.trigger.open {
 		background: var(--accent);
 		color: var(--foreground);
@@ -1249,12 +1256,13 @@
 		box-shadow: var(--ui-dialog-shadow);
 		z-index: 150;
 		text-align: left;
-		animation: panel-in 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
+		animation: panel-in var(--dur-move) var(--spring-move);
 		transform-origin: top right;
 	}
 
 	@keyframes panel-in {
-		from { opacity: 0; transform: translateY(-4px) scale(0.985); }
+		from { opacity: 0; transform: translateY(-10px) scale(0.92); }
+		40% { opacity: 1; }
 		to { opacity: 1; transform: none; }
 	}
 

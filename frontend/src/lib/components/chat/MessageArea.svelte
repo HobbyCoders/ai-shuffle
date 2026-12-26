@@ -36,6 +36,7 @@
 	 * - Scroll position is restored on component mount (not on every tab prop change)
 	 * - This prevents scroll jumping when switching between cards
 	 */
+	import { arrive } from './send-flight';
 	import { tick, untrack, onMount, onDestroy, getContext } from 'svelte';
 	import { X } from 'lucide-svelte';
 	import { derived as derivedStore, get } from 'svelte/store';
@@ -2047,6 +2048,34 @@
 		if (shouldAutoScroll) followedViewportEnd = Math.min(followedViewportEnd, containerRef.scrollTop + containerRef.clientHeight);
 	}
 
+	/**
+	 * Desktop: an approval or a question took room under the transcript, or gave
+	 * it back. A follower keeps their view in this same frame, so the glide that
+	 * plays it (layout/prompt-motion.ts) starts from where the rows end up.
+	 */
+	function followPaneHeight(): boolean {
+		const before = lastScrollMetrics;
+		if (platform.isMobile || !containerRef || !before?.clientHeight || !shouldAutoScroll) return false;
+		const height = containerRef.clientHeight;
+		if (height && height < before.clientHeight) {
+			followGrowthNow();
+			// The room below was owed to the taller view: cut it to this one.
+			followedViewportEnd = Math.min(followedViewportEnd, containerRef.scrollTop + height);
+			lastScrollMetrics = readScrollMetrics();
+			return false;
+		}
+		// The taller pane needs a larger reserve; without it the browser moved the
+		// reader up. That scroll event comes before the pane's own resize.
+		if (height <= before.clientHeight || before.scrollTop - containerRef.scrollTop <= 1) return false;
+		lastScrollMetrics = { ...before, clientHeight: height };
+		if (currentTurnAnchorId) void maintainCurrentTurnAnchor(false, before.scrollTop);
+		else {
+			refreshLatestTurnTailReserve();
+			void tick().then(() => { if (shouldAutoScroll) setProgrammaticScrollTop(before.scrollTop); });
+		}
+		return true;
+	}
+
 	// Retained space is outside the mounted history. Reader paging approaches
 	// that content edge, not document zero; use it for scroll and intent fallbacks.
 	function olderEdgeDistance(scrollTop: number) {
@@ -2058,6 +2087,7 @@
 		if (anchorRounding && containerRef.scrollTop !== anchorRounding.scrollTop) anchorRounding = null;
 		notePlaceBeforeTaller();
 		scheduleReadingAnchorCapture();
+		if (followPaneHeight()) return;
 		if (programmaticScrollDepth > 0) {
 			// Scroll event triggered by (or racing with) a programmatic scroll or a
 			// resize-induced scrollTop clamp. Make no auto-scroll decision, but keep
@@ -2550,6 +2580,7 @@
 			const height = entries[0]?.contentRect.height;
 			if (typeof height === 'number' && Math.abs(height - viewportHeight) >= 1) {
 				keepPlaceAcrossPaneHeight(viewportHeight, height);
+				followPaneHeight();
 				viewportHeight = height;
 			}
 			updateCurrentTurnIndex();
@@ -3172,6 +3203,7 @@
 					data-transcript-key={displayItemKey(item)}
 					data-ui-row={item.kind === 'message' ? item.message.id || undefined : displayItemKey(item)}
 					use:observeTurnAnchor
+					use:arrive={item.kind === 'message' && item.message.role === 'user' ? item.message.content : null}
 					id={item.kind === 'message' && item.message.id && isNavigableUserTurn(item.message) ? turnAnchorId(item.message.id) : undefined}
 					data-user-turn-id={item.kind === 'message' && item.message.id && isNavigableUserTurn(item.message) ? item.message.id : undefined}
 				>

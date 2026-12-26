@@ -6,7 +6,7 @@
 	 * Routes between ChatView, SettingsView, and other feature pages
 	 * based on the layout store's activeView state.
 	 */
-	import { onDestroy, untrack, type Snippet } from 'svelte';
+	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
 	import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { activeView, settingsTargetForView } from '$lib/stores/layout.svelte';
@@ -48,8 +48,9 @@
 	import { pullConflicts, pullNotification, resolveConflictsPrompt, resolveWithAgentReason } from './git-pull-notification';
 	import { createResolveWithAgent, RESOLVE_AGENT_ACTION } from './git-resolve-with-agent';
 	import { browserPanel } from '$lib/stores/browser-panel.svelte';
-	import { sidePanel, sessionPanelKey } from '$lib/stores/side-panel.svelte';
+	import { sidePanel, sessionPanelKey, type SidePanelView } from '$lib/stores/side-panel.svelte';
 	import SessionSidePanel from './SessionSidePanel.svelte';
+	import { panelSpot, slidePanel } from './shell-motion';
 	import ComputerUsePanel from '../ComputerUsePanel.svelte';
 	import { computerUse } from '$lib/stores/computerUse.svelte';
 	import { workerInstalls } from '$lib/stores/worker-presence';
@@ -414,6 +415,24 @@
 	const panelScope = $derived(activeTab?.sessionId ? sessionPanelKey(activeTab.sessionId)
 		: activeProject ? `draft:${JSON.stringify([activeProject, selectedWorkerTarget, activeWorktreeId])}` : null);
 	const activeSidePanel = $derived(sidePanel.forScope(panelScope));
+	/** The panel beside the chat. Changes needs a repository to compare. */
+	const shownPanel = $derived(activeSidePanel.active && !(activeSidePanel.active === 'changes' && !activeWorktreeId && !activeWorktreeBranch && !$git.error && $git.hydrated && ($gitStatus?.is_git_repo === false || !!$gitStatus?.enclosing_repository_root))
+		? activeSidePanel.active : null);
+	// Its edge slides in and out, and the chat reflows once, as it starts. Only
+	// opening and closing in the chat on screen move: a chat switch, a full-width
+	// panel and the phone show the end state at once.
+	let contentEl = $state<HTMLDivElement>();
+	let panelWas: { scope: string | null; open: boolean; full: boolean } | null = null;
+	$effect.pre(() => {
+		const now = { scope: panelScope, open: !!shownPanel, full: panelOverlay || activeSidePanel.expanded };
+		untrack(() => {
+			const was = panelWas;
+			panelWas = now;
+			if (!was || (was.scope === now.scope && was.open === now.open)) return;
+			const spot = was.scope === now.scope && !was.full && !now.full && contentEl ? panelSpot(contentEl) : null;
+			void tick().then(() => { if (contentEl) slidePanel(contentEl, spot); });
+		});
+	});
 	const activeArtifact = $derived(htmlArtifactPanel.forSession(activeTab?.sessionId));
 
 	// The composer's Terminal toggle (#1945). The worker's probe is the only
@@ -1047,7 +1066,7 @@
 	{/if}
 {/snippet}
 
-<div class="main-panel">
+<div class="main-panel" class:no-bar={!header && hideTopBar}>
 	{#if header}
 		<!-- The mobile shell owns its header: one bar with these actions on its right. -->
 		{@render header({
@@ -1075,7 +1094,7 @@
 		</StudioTopBar>
 	{/if}
 
-	<div class="main-content">
+	<div class="main-content" bind:this={contentEl}>
 		<div class="main-surface" inert={!!activeSidePanel.active && (activeSidePanel.expanded || panelOverlay)} bind:clientWidth={chatColumnWidth}>
 		<!--
 			One mount site for the chat, whether it is the default landing (no
@@ -1146,25 +1165,25 @@
 			{/each}
 		{/if}
 		</div>
-		{#if activeSidePanel.active && !(activeSidePanel.active === 'changes' && !activeWorktreeId && !activeWorktreeBranch && !$git.error && $git.hydrated && ($gitStatus?.is_git_repo === false || !!$gitStatus?.enclosing_repository_root))}
+		{#if shownPanel}
 			<!-- On the phone the panel is a Back step of the chat it covers: one per chat. -->
 			{#key platform.isMobile ? panelScope : null}
-			<SessionSidePanel active={activeSidePanel.active} expanded={activeSidePanel.expanded}
+			<SessionSidePanel active={shownPanel} expanded={activeSidePanel.expanded}
 				width={browserPanel.current.width} mobile={panelOverlay}
 				onClose={closeSidePanel}
 				onResize={(width) => browserPanel.setWidth(width)}
 				onExpand={() => sidePanel.setExpanded(panelScope, !activeSidePanel.expanded)}>
 				{#snippet children(panelActions)}
-				{#key `${panelScope}:${activeSidePanel.active}`}
-					{#if activeSidePanel.active === 'computer' && activeTab?.sessionId}
+				{#key `${panelScope}:${shownPanel}`}
+					{#if shownPanel === 'computer' && activeTab?.sessionId}
 						<ComputerUsePanel sessionId={activeTab.sessionId} {panelActions} />
-					{:else if activeSidePanel.active === 'browser' && activeTab?.sessionId}
+					{:else if shownPanel === 'browser' && activeTab?.sessionId}
 						<LazyPanel handle={BrowserSidePanel} props={{ sessionId: activeTab.sessionId, embedded: true, panelActions }} label="the live browser" fallbackActions={panelActions} />
-					{:else if activeSidePanel.active === 'terminal' && activeTab?.sessionId}
+					{:else if shownPanel === 'terminal' && activeTab?.sessionId}
 						<LazyPanel handle={TerminalSidePanel} props={{ sessionId: activeTab.sessionId, panelActions, mobile: panelOverlay }} label="the terminal" fallbackActions={panelActions} />
-					{:else if activeSidePanel.active === 'artifact' && activeTab?.sessionId && activeArtifact}
+					{:else if shownPanel === 'artifact' && activeTab?.sessionId && activeArtifact}
 						<HtmlArtifactPanel href={activeArtifact.href} filename={activeArtifact.filename} sessionId={activeTab.sessionId} {panelActions} mobile={panelOverlay} />
-					{:else if activeSidePanel.active === 'changes' && activeProject}
+					{:else if shownPanel === 'changes' && activeProject}
 						<LazyPanel handle={ChangedFilesPanelLazy} label="changed files" fallbackActions={panelActions}
 							props={{ projectId: activeProject, open: true, reviewMode: true, embedded: true,
 								onClose: closeSidePanel, onViewDiff: () => {}, panelActions,

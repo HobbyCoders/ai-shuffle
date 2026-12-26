@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { ChevronDown, CircleHelp } from 'lucide-svelte';
+	import { ChevronDown } from 'lucide-svelte';
+	import StateLine from '$lib/components/ui/StateLine.svelte';
 	import UserQuestion, { type UserQuestionData, type QuestionResponse } from '$lib/components/UserQuestion.svelte';
 
 	interface Props {
@@ -56,9 +57,10 @@
 
 {#if requests.length > 0}
 	<div class="question-tray-dock" hidden={open.length === 0}>
+		<div class="tray-line"><StateLine state="needs" width="100%" height={10} gap={2.5} /></div>
 		<section class="question-tray" aria-label="Questions for you">
 			<button type="button" class="tray-toggle" aria-expanded={expanded} aria-controls={`${id}-content`} onclick={() => expanded = !expanded}>
-				<CircleHelp size={14} /><span class="title">Questions for you</span><span class="count">{count}</span>
+				<span class="title">Questions for you</span>{#if count > 1}<span class="count">{count}</span>{/if}
 				<span class="status">{status}</span><ChevronDown size={14} class={expanded ? 'expanded' : ''} />
 			</button>
 			<!-- Hide rather than unmount: collapse and request switching retain drafts. -->
@@ -85,15 +87,15 @@
 <style>
 	.question-tray-dock { padding: 0 0.75rem 0.625rem; }
 	:global(html[data-platform='desktop']) .question-tray-dock { padding-right: 1.5rem; padding-left: 1.5rem; }
-	.question-tray { max-width: var(--column-width); margin: 0 auto; border: 1px solid var(--border); border-radius: var(--radius, 10px); background: var(--card); color: var(--foreground); overflow: hidden; }
-	.tray-toggle { width: 100%; display: flex; align-items: center; gap: 0.5rem; min-height: 38px; padding: 0.625rem 0.75rem; border: 0; background: none; color: var(--muted-foreground); cursor: pointer; text-align: left; font: inherit; font-size: 0.6875rem; }
-	.tray-toggle:hover { background: var(--muted); }
-	.title { font-weight: 500; color: var(--foreground); }
-	.count { padding: 1px 5px; border-radius: 4px; background: var(--muted); color: var(--foreground); font-size: 0.625rem; }
-	.status { margin-left: auto; font-size: 0.625rem; }
+	.question-tray { max-width: var(--column-width); margin: 0 auto; border: 1px solid var(--composer-border, var(--border)); border-radius: var(--radius-composer); background: var(--composer-bg, var(--card)); box-shadow: var(--composer-shadow, var(--shadow-s)); color: var(--foreground); overflow: hidden; }
+	.tray-line { max-width: calc(var(--column-width) - 2 * var(--radius-composer)); margin: 0 auto 6px; }
+	.tray-toggle { width: 100%; display: flex; align-items: center; gap: 0.5rem; min-height: 40px; padding: 0.625rem 1rem 0.375rem 1.25rem; border: 0; background: none; color: var(--muted-foreground); cursor: pointer; text-align: left; font: inherit; font-size: 0.8125rem; }
+	.tray-toggle:hover { color: var(--foreground); }
+	.count { font-variant-numeric: tabular-nums; }
+	.status { margin-left: auto; }
 	.tray-toggle :global(svg) { flex-shrink: 0; }
 	.tray-toggle :global(.expanded) { transform: rotate(180deg); }
-	.tray-content { border-top: 1px solid var(--border); max-height: min(40dvh, 22rem); overflow-y: auto; overscroll-behavior: contain; }
+	.tray-content { max-height: min(40dvh, 22rem); overflow-y: auto; overscroll-behavior: contain; }
 	/* A desktop-sized window shows the whole question, with no fixed cap. It
 	   only stops where it would push the composer out of the chat (the
 	   measured room, see the script); the header folds it away to read the
@@ -102,7 +104,7 @@
 		.tray-content { max-height: var(--tray-room, max(8rem, calc(var(--chat-surface-height, 100dvh) - 14rem))); }
 	}
 	[hidden] { display: none !important; }
-	.request-tabs { display: flex; gap: 6px; padding: 0.625rem 0.75rem 0; flex-wrap: wrap; }
+	.request-tabs { display: flex; gap: 6px; padding: 0 1rem; flex-wrap: wrap; }
 	.request-tabs button { border: 1px solid transparent; border-radius: 4px; padding: 4px 7px; background: none; color: var(--muted-foreground); font: inherit; font-size: 0.6875rem; cursor: pointer; }
 	.request-tabs button[aria-pressed='true'] { border-color: var(--border); background: var(--muted); color: var(--foreground); }
 	button:focus-visible { outline: 2px solid var(--ring, var(--foreground)); outline-offset: -2px; }

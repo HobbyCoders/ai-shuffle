@@ -10,3 +10,5 @@ html[data-reveal]::view-transition-new(root) {
 	animation: none;
 	mix-blend-mode: normal;
 }
+/* The new page is shown finished: no colour fades of its own inside the circle. */
+html[data-reveal] *, html[data-reveal] *::before, html[data-reveal] *::after { transition: none !important; }

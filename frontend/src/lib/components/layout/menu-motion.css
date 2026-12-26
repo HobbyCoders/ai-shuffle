@@ -1,0 +1,23 @@
+/* Desktop: a menu opens out of the control that opened it. One rule for the
+   menus of the chat, its composer and its title; loaded by the desktop shell
+   only, so the phone keeps its sheets. `scale` leaves a menu that is placed
+   with `transform` where it is. Closing is instant. */
+@media (min-width: 768px) {
+	:root body :is(.dock-menu, .branch-dropdown, .selector-dropdown, .workspace-dropdown, .usage-popover:not(.inline), .msg-menu, .title-menu, .menu[role='menu'], .pr-pop, .git-panel) {
+		animation: menu-open var(--dur-move) var(--spring-move);
+	}
+	/* Above the composer they grow upwards from their button... */
+	:root body :is(.dock-menu, .branch-dropdown, .selector-dropdown, .workspace-dropdown) { transform-origin: left bottom; }
+	:root body :is(.model-menu, .effort-menu, .usage-popover) { transform-origin: right bottom; }
+	/* ...and everything else, or a menu that was placed under its button, downwards. */
+	:root body :is(.title-menu, .menu[role='menu'], .pr-pop) { transform-origin: left top; }
+	:root body [data-placement='bottom'] { transform-origin: left top; }
+	:root body [data-placement='top'] { transform-origin: left bottom; }
+}
+@keyframes menu-open {
+	from { opacity: 0; scale: 0.92; }
+	45% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+	:root body :is(.dock-menu, .branch-dropdown, .selector-dropdown, .workspace-dropdown, .usage-popover, .msg-menu, .title-menu, .menu[role='menu'], .pr-pop, .git-panel) { animation: none; }
+}
