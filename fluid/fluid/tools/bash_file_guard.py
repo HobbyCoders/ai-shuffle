@@ -194,7 +194,12 @@ def guard_input(name, arguments, registry, ctx, tool_filter=None, permissions=No
     # This is only a dry permission decision: no execution, prompts or doom-
     # loop mutations. Respect the same cwd-normalized path rules as dispatch.
     if permissions is not None:
-        path = os.path.normpath(os.path.join(ctx.cwd, found.cwd, found.path))
+        from fluid.tools.shell import shell_cwd
+
+        start = shell_cwd(arguments.get("cwd"), ctx.cwd)
+        if start is None:
+            return None
+        path = os.path.normpath(os.path.join(start, found.cwd, found.path))
         key = "file_path" if found.tool in ("Read", "Write", "Edit") else "path"
         if permissions.decide(spec, {key: path}, cwd=ctx.cwd).decision == "deny":
             return None

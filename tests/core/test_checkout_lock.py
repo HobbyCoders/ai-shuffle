@@ -6,6 +6,7 @@ starts a peer with StartSession, and the peer runs ``git checkout -b`` in the
 first chat's folder.
 """
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -236,6 +237,25 @@ def test_non_shell_tools_and_unbound_sessions_are_ignored(project):
     assert checkout_lock.tool_denial(None, "Bash", bash("git switch main"), str(parent)) is None
     assert checkout_lock.tool_denial("other", "mcp__builtins__Monitor",
                                      {"command": "git switch main", "cwd": str(parent)}, None)
+
+
+def test_a_relative_call_cwd_is_checked_where_the_command_runs(project, tmp_path, monkeypatch, requires_symlinks):
+    """The lock reads the folder the shell tools start in (#2336)."""
+    pv2, base, parent = project
+    chat("other", pv2)
+    monkeypatch.chdir(tmp_path)
+
+    def denial(cwd, session_cwd):
+        return checkout_lock.tool_denial("other", "Monitor", {"command": "git switch main", "cwd": cwd},
+                                         str(session_cwd))
+
+    assert "Refused" in denial(os.path.relpath(parent, base), base)
+    assert denial(os.path.relpath(base, parent), parent) is None
+    # ``link/..`` is the target's parent, which is what the kernel opens.
+    inside = parent / "inside"
+    inside.mkdir()
+    (base / "link").symlink_to(inside, target_is_directory=True)
+    assert "Refused" in denial("link/..", base)
 
 
 def test_delegated_policy_refuses_with_the_cli_shell_directory(project):

@@ -461,11 +461,9 @@ def pending_changes(tool_name: str, tool_input: Any, cwd: Optional[str]) -> List
     command = shell_command(tool_name, tool_input)
     if not command:
         return []
-    base = tool_input.get("cwd") if isinstance(tool_input.get("cwd"), str) else None
-    start = base or cwd
-    if start and base and not os.path.isabs(base) and cwd:
-        start = _join(cwd, base)
-    return branch_changes(command, start or os.getcwd())
+    from fluid.tools.shell import shell_cwd
+
+    return branch_changes(command, shell_cwd(tool_input.get("cwd"), cwd) or os.getcwd())
 
 
 def tool_denial(session_id: Optional[str], tool_name: str, tool_input: Any,

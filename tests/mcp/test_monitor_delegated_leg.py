@@ -82,6 +82,21 @@ def test_an_explicit_cwd_still_wins(mock_db, fake_shell):
     assert fake_shell.cwd == "/elsewhere"
 
 
+def test_a_relative_cwd_starts_from_the_session_folder(mock_db, fake_shell, tmp_path, monkeypatch):
+    checkout, install = tmp_path / "checkout", tmp_path / "install"
+    (checkout / "frontend").mkdir(parents=True)
+    (install / "only-in-install").mkdir(parents=True)
+    monkeypatch.chdir(install)
+    monitor = _builtin_tools(cwd=str(checkout))["Monitor"]
+
+    body = tool_result_json(asyncio.run(monitor.handler({"command": "npm ci", "cwd": "only-in-install"})))
+    assert body["success"] is False and "Nothing was run" in body["error"]
+    assert fake_shell.cwd is None
+
+    asyncio.run(monitor.handler({"command": "npm ci", "cwd": "frontend"}))
+    assert fake_shell.cwd == str(checkout / "frontend")
+
+
 # ─── wait_seconds ────────────────────────────────────────────────────────────
 
 

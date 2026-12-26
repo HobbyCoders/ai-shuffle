@@ -87,7 +87,8 @@ never went through the bus, or a row written before the field existed.
 The `Monitor` builtin uses the same lifecycle for plain processes the agent
 wants to supervise — a CI run, a frontend build, a log watcher. The host
 injects an async spawner as `ToolCtx.extra["monitor_spawn"]`; it receives
-`(input, ctx)` where `input` carries `command`, optional `cwd` and optional
+`(input, ctx)` where `input` carries `command`, optional `cwd` (resolve it with
+`fluid.tools.shell.shell_cwd(input.get("cwd"), ctx.cwd)`) and optional
 `serves`, and returns the same receipt shapes as a background Task (a
 `BackgroundTaskReceipt`, an `Outcome` carrying one, or a mapping with
 `task_id`). The spawner must run the command detached from the turn and buffer

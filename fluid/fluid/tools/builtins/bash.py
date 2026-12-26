@@ -34,7 +34,7 @@ from fluid.tools.registry import (
     current_call_in_cell,
     current_call_time_left,
 )
-from fluid.tools.shell import pipeline_argv, resolve_shell
+from fluid.tools.shell import cwd_problem, pipeline_argv, resolve_shell, shell_cwd
 
 DEFAULT_TIMEOUT_S = 120.0
 MIN_TIMEOUT_S = 1.0
@@ -317,7 +317,9 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
                 f" (cut from {timeout:g}s to fit the time left on this cell's "
                 "per-call ceiling; a longer run belongs outside the cell)")
             timeout = room
-    cwd = input.get("cwd") or ctx.cwd
+    cwd = shell_cwd(input.get("cwd"), ctx.cwd)
+    if problem := cwd_problem(input.get("cwd"), cwd):
+        return ToolOutcome(text=problem, is_error=True)
     # The settings stack's ``env`` (ctx.extra["settings_env"], set by the
     # loader) rides on top of the process environment for the child only;
     # os.environ itself is never changed. The inherited part is scrubbed of

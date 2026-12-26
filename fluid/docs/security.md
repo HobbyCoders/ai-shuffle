@@ -146,8 +146,11 @@ model *reads* framing tokens even when they can't structurally escape.
   is ignored (`.ENV` opens `.env` on Windows and macOS), a relative operand
   is also read from the folder the shell starts in (the call's own `cwd`,
   else the session's working folder: `cat credentials` in `~/.aws`), and a
-  `..` after a named folder asks, in an operand or in `cwd`, because that
-  folder can be a link. The same holds for the process environment, which carries the
+  `..` after a named folder asks, in an operand or in an absolute `cwd`,
+  because that folder can be a link. A relative `cwd` starts from the
+  session's working folder, for this check and for the command alike, with
+  links followed when it contains `..`; the command is refused when that
+  folder does not exist. The same holds for the process environment, which carries the
   provider keys and `GH_TOKEN` on purpose: bare `env` and `printenv`,
   `printenv GH_TOKEN`, `/proc/<pid>/environ` (by any spelling or `cwd`, and
   any glob that can select a process folder), awk's `ENVIRON` and jq's `env`
