@@ -100,6 +100,9 @@ class ChatToolbarSmokeTest {
         }
         try {
             ActivityScenario.launch<ChatActivity>(Intent(context, ChatActivity::class.java).putExtra(ChatActivity.EXTRA_SERVER_ID, server.id)).use { scenario ->
+                // Chat shows once the loading surface has lifted, a moment after the document is there.
+                // Until then the shell rightly draws no bar of its own.
+                val surface = ChatActivity::class.java.getDeclaredField("surface").apply { isAccessible = true }
                 fun loaded(orientation: Int) = waitFor("Chat did not load in the expected viewport") {
                     var ready = false
                     var documentReady = false
@@ -109,7 +112,8 @@ class ChatToolbarSmokeTest {
                         val shell = activity.findViewById<LinearLayout>(R.id.screenToolbar).parent as LinearLayout
                         val web = (0 until shell.childCount).map { shell.getChildAt(it) }.filterIsInstance<WebView>().single()
                         ready = activity.hasWindowFocus() && activity.resources.configuration.orientation == orientation &&
-                            status.visibility == View.GONE && MobileUi.isUiUrl(server.baseUrl, web.url) && web.height > 0
+                            status.visibility == View.GONE && MobileUi.isUiUrl(server.baseUrl, web.url) && web.height > 0 &&
+                            (surface.get(activity) as View).visibility == View.GONE
                         if (ready) web.evaluateJavascript("""
                             document.readyState === 'complete' && typeof window.fixtureWorkerBar === 'function' &&
                             document.querySelector('h1')?.textContent === 'Chat toolbar fixture'
