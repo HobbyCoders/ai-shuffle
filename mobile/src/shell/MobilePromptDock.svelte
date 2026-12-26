@@ -385,7 +385,7 @@
 					<div class="p-slide">
 						{#if !connected}<p class="p-tool" role="status">Reconnect to answer</p>{/if}
 						{#key currentId}
-							<SlideToAnswer bind:travelled approveLabel={guardrail.continueLabel} denyLabel="Stop" disabled={answered || !connected} {armed}
+							<SlideToAnswer bind:travelled approveLabel={guardrail.continueLabel} denyLabel="Stop" disabled={answered || !connected} offline={!connected} {armed}
 								onApprove={() => answerPermission(request, 'allow')}
 								onDeny={() => answerPermission(request, 'deny')} />
 						{/key}
@@ -462,7 +462,7 @@
 				{/if}
 				{#if !connected}<p class="p-tool" role="status">Reconnect to answer</p>{/if}
 				{#key currentId}
-					<SlideToAnswer bind:travelled approveLabel={labels.allow} denyLabel={labels.deny} disabled={answered || !connected} {armed}
+					<SlideToAnswer bind:travelled approveLabel={labels.allow} denyLabel={labels.deny} disabled={answered || !connected} offline={!connected} {armed}
 						onApprove={() => answerPermission(request, 'allow')}
 						onDeny={() => answerPermission(request, 'deny')} />
 				{/key}

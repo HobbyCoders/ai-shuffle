@@ -19,6 +19,8 @@
 		approveLabel?: string;
 		denyLabel?: string;
 		disabled?: boolean;
+		/** Off because the chat is disconnected, so it looks off. A sent answer does not. */
+		offline?: boolean;
 		armed?: boolean;
 		/** How far the knob is along the rail, 0 to 1. */
 		travelled?: number;
@@ -26,7 +28,7 @@
 		onDeny: () => void;
 	}
 
-	let { approveLabel = 'Approve', denyLabel = 'Deny', disabled = false, armed = true, travelled = $bindable(0), onApprove, onDeny }: Props = $props();
+	let { approveLabel = 'Approve', denyLabel = 'Deny', disabled = false, offline = false, armed = true, travelled = $bindable(0), onApprove, onDeny }: Props = $props();
 
 	let railRef = $state<HTMLElement | null>(null);
 	let knobRef = $state<HTMLElement | null>(null);
@@ -100,7 +102,7 @@
 	}
 </script>
 
-<div class="answer" role="group" aria-label={`${approveLabel} or ${denyLabel.toLowerCase()}`} data-no-drawer-swipe>
+<div class="answer" class:offline role="group" aria-label={`${approveLabel} or ${denyLabel.toLowerCase()}`} data-no-drawer-swipe>
 	<button type="button" class="rail-end deny" {disabled} onclick={() => tap(onDeny)}>{denyLabel}</button>
 	<!-- A tap here only shows how it works; the knob and the button inside answer. -->
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -132,6 +134,7 @@
 
 <style>
 	.answer { display: flex; align-items: center; gap: 8px; }
+	.answer.offline { opacity: 0.5; }
 	.rail-end {
 		border: 0;
 		background: transparent;
