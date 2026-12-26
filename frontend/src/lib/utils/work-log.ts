@@ -1073,7 +1073,7 @@ const isPromptRow = (entry: Positioned) => entry.message.role === 'user' && !age
  * nothing above the reply folds away when the wake ends. The row itself folds
  * into the turn's work like any other task notice.
  */
-function isTaskWake(message: ChatMessage): boolean {
+export function isTaskWake(message: ChatMessage): boolean {
 	return isTaskResult(message) && message.metadata?.task_wake === true;
 }
 

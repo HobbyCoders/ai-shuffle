@@ -1797,6 +1797,7 @@
 	/* No tooltip on a phone: the whole text shows, on a second line if it must. */
 	.inline .usage-meta { height: auto; min-height: 44px; line-height: 20px; }
 	.inline .usage-meta-text { white-space: normal; }
+	.inline .provider-dashboard-link { min-height: 44px; }
 	.inline .ctx-chevron { width: 16px; height: 16px; }
 
 	/* ===== Context section ===== */
