@@ -40,7 +40,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import groupby
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 from uuid import uuid4
 
 from app.core import encryption, gemini_provider, native_providers
@@ -3147,14 +3147,14 @@ def _merge_result(into: ApplyResult, part: ApplyResult) -> None:
     into._pending_drains.update(part._pending_drains)
 
 
-def _append_run(cursor, chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, **kwargs) -> Optional[ApplyResult]:
+def _append_pending(cursor, chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext) -> Optional[ApplyResult]:
     """Use the existing validated append path, or retry under per-op savepoints."""
     part = ApplyResult()
     _savepoint(cursor, "SAVEPOINT pending_append")
     try:
-        appended = _apply_event_append(cursor, chunk, ctx, part, **kwargs)
+        appended = _apply_event_append(cursor, chunk, ctx, part, _from_pending=True)
     except Exception as exc:  # noqa: BLE001 - a failed batch must not poison good predecessors
-        logger.debug("Bulk append failed; falling back to per-op apply", exc_info=True)
+        logger.debug("Buffered bulk append failed; falling back to per-op apply", exc_info=True)
         if not type(cursor).__module__.startswith("psycopg2"):
             # The shim has no savepoints: roll back the whole attempt first.
             raise _ChunkAbandoned() from exc
@@ -3163,10 +3163,6 @@ def _append_run(cursor, chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext,
         return None
     _savepoint(cursor, "RELEASE SAVEPOINT pending_append")
     return part if appended else None
-
-
-def _append_pending(cursor, chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext) -> Optional[ApplyResult]:
-    return _append_run(cursor, chunk, ctx, _from_pending=True)
 
 
 PENDING_RETRY_BASE = 30.0
@@ -3297,14 +3293,6 @@ def _apply_pending_chunk(origin: str, incarnation: int, ctx: NetworkContext,
 
 class _ChunkAbandoned(Exception):
     """Roll back a batch attempt before retrying through the general per-op path."""
-
-
-class _ChunkTooCoarse(Exception):
-    """Events that cannot append in bulk: apply this chunk in ``APPLY_CHUNK`` pieces.
-
-    The per-op path holds the state lock much longer for each envelope, so a
-    chunk sized for bulk appends must not go through it in one transaction.
-    """
 
 
 def _apply_one(data: Mapping[str, Any], ctx: NetworkContext, result: ApplyResult) -> None:
@@ -3598,69 +3586,6 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
     return True
 
 
-def _event_runs(items: Sequence[Mapping[str, Any]]) -> List[Tuple[bool, List[Mapping[str, Any]]]]:
-    """``items`` in order, split where transcript events and other records meet."""
-    return [(events, list(run)) for events, run in groupby(items, key=_is_event_upsert)]
-
-
-def _apply_chunks(items: Sequence[Mapping[str, Any]]) -> Iterator[List[Mapping[str, Any]]]:
-    """Split a batch, in wire order, into what one transaction applies.
-
-    A chat that ran interleaves its events with chat and turn records. Runs
-    share a transaction, up to ``EVENT_APPLY_CHUNK`` events or ``APPLY_CHUNK``
-    other records (or a mix of the same weight).
-    """
-    weight = max(1, EVENT_APPLY_CHUNK // APPLY_CHUNK)
-    chunk: List[Mapping[str, Any]] = []
-    used = 0
-    for data in items:
-        cost = 1 if _is_event_upsert(data) else weight
-        if chunk and used + cost > EVENT_APPLY_CHUNK:
-            yield chunk
-            chunk, used = [], 0
-        chunk.append(data)
-        used += cost
-    if chunk:
-        yield chunk
-
-
-def _reserve_chunk(cursor, chunk: Sequence[Mapping[str, Any]]) -> None:
-    """Take the locks the per-op path needs, for every envelope of ``chunk`` at once."""
-    _lock_deleted_session_handoffs(cursor, chunk)
-    _lock_deleted_connectors(cursor, chunk)
-    _lock_mirror_event_counters(cursor, (data.get("record_id") for data in chunk
-                                        if isinstance(data, Mapping)
-                                        and data.get("collection") == "session_events"))
-
-
-def _apply_singly(cursor, chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, part: ApplyResult, *,
-                  savepoints: bool) -> None:
-    """Apply envelopes one by one inside the caller's transaction, each under its own savepoint."""
-    for data in chunk:
-        if savepoints:
-            _savepoint(cursor, "SAVEPOINT apply_envelope")
-        try:
-            outcome = apply_envelope(cursor, data, ctx=ctx, result=part)
-        except Exception as exc:  # noqa: BLE001 - classified below
-            if not savepoints:
-                raise _ChunkAbandoned() from exc
-            _savepoint(cursor, "ROLLBACK TO SAVEPOINT apply_envelope")
-            _savepoint(cursor, "RELEASE SAVEPOINT apply_envelope")
-            if isinstance(exc, TransientApplyError):
-                part.retry_operation(data, str(exc))
-            elif isinstance(exc, ApplyError):
-                part.rejected += 1
-                part.reasons.append(str(exc))
-            else:
-                logger.warning("Applying an operation failed: %s", exc, exc_info=True)
-                part.retry_operation(data, "apply failed")
-            continue
-        if savepoints:
-            # A "rejected" outcome may have moved the watermark: keep it.
-            _savepoint(cursor, "RELEASE SAVEPOINT apply_envelope")
-        _count_outcome(part, outcome)
-
-
 def _apply_chunk(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result: ApplyResult, *, _ignored=()) -> bool:
     """Bulk-apply fresh appends or buffer gaps; otherwise use per-op savepoints.
 
@@ -3668,15 +3593,10 @@ def _apply_chunk(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result
     goes on, as if each had its own transaction. Without savepoints (the
     SQLite test shim, see ``_savepoint``) any refusal abandons the chunk.
     Returns False when nothing was committed: the caller then applies the
-    chunk one envelope per transaction. Raises ``_ChunkTooCoarse``, also with
-    nothing committed, when it must be applied in smaller pieces instead.
+    chunk in smaller pieces, or one envelope per transaction.
     """
-    prepared: Dict[int, _PreparedEvent] = {}
-    position = 0
-    for events, run in _event_runs(chunk):
-        ready = _prepare_events(run, ctx) if events and len(run) > 1 else None
-        prepared.update(enumerate(ready or (), position))
-        position += len(run)
+    # Before the transaction: this holds no lock.
+    prepared = _prepare_events(chunk, ctx) if all(map(_is_event_upsert, chunk)) else None
     part = ApplyResult()
     box = [0]
     _deferred_clock.box = box
@@ -3695,6 +3615,7 @@ def _apply_chunk(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result
             savepoints = type(cursor).__module__.startswith("psycopg2")
             # Before the chunk's clock: see _sign_unscanned (#1605).
             clears = _BatchClears(_ignored)
+            original_chunk = chunk
             locked = _sign_unscanned(cursor, ctx, chunk, locked=False, clears=clears)
             observed = 0
             if not locked:
@@ -3707,50 +3628,62 @@ def _apply_chunk(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result
                     store.lock_state(cursor)
             bulk_pending = os.environ.get("AI_SHUFFLE_PERF_BULK_PENDING", "").strip().lower() not in (
                 "0", "false", "off", "no")
-            runs = _event_runs(chunk)
-            reserved = len(runs) > 1
-            if reserved:
-                # Several runs: reserve for the whole transaction before any
-                # of them writes, as the buffered drain does.
-                _reserve_chunk(cursor, chunk)
-            position = 0
-            for events, run in runs:
-                ready = [prepared.get(index) for index in range(position, position + len(run))]
-                position += len(run)
-                stream = _wire_stream(cursor, run, ctx) if bulk_pending else None
-                skipped = _duplicate_prefix(run, ctx, stream) if stream is not None else 0
-                if skipped:
-                    part.duplicate += skipped
-                    # Duplicates must still request the normal post-commit pending
-                    # readiness check, even when this locked snapshot has no buffer.
-                    part._pending_drains.add((stream.origin, stream.incarnation))
-                    run, ready = run[skipped:], ready[skipped:]
-                    stream = _WireStream(stream.origin, stream.incarnation,
-                                         stream.first_seq + skipped, stream.highest,
-                                         stream.watermark, stream.pending)
-                if not run or (stream is not None and _buffer_pending_chunk(cursor, run, ctx, part, stream)):
+            stream = _wire_stream(cursor, chunk, ctx) if bulk_pending else None
+            skipped = _duplicate_prefix(chunk, ctx, stream) if stream is not None else 0
+            if skipped:
+                part.duplicate += skipped
+                # Duplicates must still request the normal post-commit pending
+                # readiness check, even when this locked snapshot has no buffer.
+                part._pending_drains.add((stream.origin, stream.incarnation))
+                chunk = chunk[skipped:]
+                prepared = prepared and prepared[skipped:]
+                stream = _WireStream(stream.origin, stream.incarnation,
+                                     stream.first_seq + skipped, stream.highest,
+                                     stream.watermark, stream.pending)
+            appended = not chunk or (stream is not None and _buffer_pending_chunk(cursor, chunk, ctx, part, stream))
+            if not appended:
+                # Fast append reserves the whole chunk itself. Pure gap
+                # buffering needs no C; only the per-op fallback reserves here.
+                appended = _apply_event_append(cursor, chunk, ctx, part, _stream=stream, _prepared=prepared)
+                if not appended:
+                    if len(chunk) > APPLY_CHUNK:
+                        # The per-op path holds the state lock much longer for
+                        # each envelope: not this many in one transaction.
+                        raise _ChunkAbandoned()
+                    _lock_deleted_session_handoffs(cursor, chunk)
+                    _lock_deleted_connectors(cursor, chunk)
+                    _lock_mirror_event_counters(cursor, (data.get("record_id") for data in chunk
+                                                        if isinstance(data, Mapping)
+                                                        and data.get("collection") == "session_events"))
+            for data in (() if appended else chunk):
+                if savepoints:
+                    _savepoint(cursor, "SAVEPOINT apply_envelope")
+                try:
+                    outcome = apply_envelope(cursor, data, ctx=ctx, result=part)
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    if not savepoints:
+                        raise _ChunkAbandoned() from exc
+                    _savepoint(cursor, "ROLLBACK TO SAVEPOINT apply_envelope")
+                    _savepoint(cursor, "RELEASE SAVEPOINT apply_envelope")
+                    if isinstance(exc, TransientApplyError):
+                        part.retry_operation(data, str(exc))
+                    elif isinstance(exc, ApplyError):
+                        part.rejected += 1
+                        part.reasons.append(str(exc))
+                    else:
+                        logger.warning("Applying an operation failed: %s", exc, exc_info=True)
+                        part.retry_operation(data, "apply failed")
                     continue
-                if events and len(run) > 1:
-                    # Fast append reserves its run itself. Pure gap buffering
-                    # needs no C; only the per-op fallback reserves here.
-                    appended = _append_run(cursor, run, ctx, _stream=stream,
-                                           _prepared=ready if all(ready) else None)
-                    if appended is not None:
-                        _merge_result(part, appended)
-                        continue
-                    if len(run) > APPLY_CHUNK:
-                        raise _ChunkTooCoarse()
-                if not reserved:
-                    _reserve_chunk(cursor, run)
-                _apply_singly(cursor, run, ctx, part, savepoints=savepoints)
+                if savepoints:
+                    # A "rejected" outcome may have moved the watermark: keep it.
+                    _savepoint(cursor, "RELEASE SAVEPOINT apply_envelope")
+                _count_outcome(part, outcome)
             _deferred_clock.box = None
             clears.verify(part)
             if max(seen, box[0]) > observed:
                 store.observe_clock(cursor, max(seen, box[0]))
     except _UnappliedProjection as missing:
-        return _apply_chunk(chunk, ctx, result, _ignored=missing.args[0])
-    except _ChunkTooCoarse:
-        raise
+        return _apply_chunk(original_chunk, ctx, result, _ignored=missing.args[0])
     except _ChunkAbandoned:
         return False
     except Exception:  # noqa: BLE001 - e.g. the commit failed; nothing of the chunk landed
@@ -3830,18 +3763,24 @@ def resume_pending() -> ApplyResult:
     return result
 
 
-def _apply_chunk_or_each(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result: ApplyResult) -> None:
-    if len(chunk) > 1 and _apply_chunk(chunk, ctx, result):
-        return
-    for data in chunk:
-        _apply_one(data, ctx, result)
+def _apply_run(run: Sequence[Mapping[str, Any]], ctx: NetworkContext, result: ApplyResult, *, size: int) -> None:
+    """Apply ``run`` in chunks of ``size``; one that cannot commit goes again in smaller pieces."""
+    for start in range(0, len(run), size):
+        chunk = run[start:start + size]
+        if len(chunk) > 1 and _apply_chunk(chunk, ctx, result):
+            continue
+        if len(chunk) > APPLY_CHUNK:
+            _apply_run(chunk, ctx, result, size=APPLY_CHUNK)
+            continue
+        for data in chunk:
+            _apply_one(data, ctx, result)
 
 
 def _apply_batch(envelopes: Iterable[Mapping[str, Any]], *,
                  ctx: NetworkContext | None = None,
                  _pending_streams: Sequence[Tuple[str, int]] = (),
                  _pending_chunk_limit: int = INBOUND_PENDING_CHUNKS) -> ApplyResult:
-    """Apply a batch, a chunk (``_apply_chunks``) per transaction.
+    """Apply a batch in chunks of one kind (``_apply_run``), each in its own transaction.
 
     One bad op cannot poison the rest: each envelope applies under its own
     savepoint, and a chunk that cannot commit is applied again one
@@ -3856,14 +3795,10 @@ def _apply_batch(envelopes: Iterable[Mapping[str, Any]], *,
     }
     _own_ahead_batch.found = _own_ahead_proof(items, ctx)
     try:
-        # Keep wire order. Within a chunk a session header does not force the
-        # event tail behind it onto the per-envelope path (``_event_runs``).
-        for chunk in _apply_chunks(items):
-            try:
-                _apply_chunk_or_each(chunk, ctx, result)
-            except _ChunkTooCoarse:
-                for start in range(0, len(chunk), APPLY_CHUNK):
-                    _apply_chunk_or_each(chunk[start:start + APPLY_CHUNK], ctx, result)
+        # Keep wire order, but do not let a session header force the event
+        # tail behind it onto the per-envelope path.
+        for events, run in groupby(items, key=_is_event_upsert):
+            _apply_run(list(run), ctx, result, size=EVENT_APPLY_CHUNK if events else APPLY_CHUNK)
         chunks = 0
         # Budget only request-side continuation, not the incoming wire batch.
         # Finish any started transaction; never cancel it while holding the lock.

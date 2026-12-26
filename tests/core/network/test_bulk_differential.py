@@ -150,7 +150,7 @@ def _wire(ops, scenario, a):
 @pytest.mark.parametrize("shape", ["pure", "mixed", "compact"])
 @pytest.mark.parametrize("use_postgres", [False, True], ids=["shim", "pg"])
 def test_wire_batches_match_one_transaction_per_op(request, monkeypatch, shape, scenario, use_postgres):
-    """Runs that share a transaction, prepared before the lock, change nothing but the speed."""
+    """Larger event chunks, prepared before the lock, change nothing but the speed."""
     factory = request.getfixturevalue("pg_workers" if use_postgres else "workers")
     a, bulk, perop = factory("publisher"), factory("bulk"), factory("perop")
     with a.active():
@@ -172,17 +172,23 @@ def test_wire_batches_match_one_transaction_per_op(request, monkeypatch, shape, 
     with a.active():
         ops = store.ops_since(marks, limit=100000, exclude_origin=bulk.device_id)
     wire = _wire(ops, scenario, a)
-    commits, results = [], {}
-    chunked = engine._apply_chunk
+    commits, refused, per_op, results = [], [], [], {}
+    chunked, reserve = engine._apply_chunk, engine._lock_deleted_connectors
 
     def counted(chunk, *args, **kwargs):
         done = chunked(chunk, *args, **kwargs)
-        commits.append(len(chunk))
+        (commits if done else refused).append(len(chunk))
         return done
+
+    def reserved(cursor, chunk):  # only the per-op path of a chunk takes these locks
+        per_op.append(len(chunk))
+        return reserve(cursor, chunk)
 
     for w, single in ((bulk, False), (perop, True)):
         with w.active(), monkeypatch.context() as patch:
             patch.setattr(engine, "_apply_chunk", (lambda *a_, **k_: False) if single else counted)
+            if not single:
+                patch.setattr(engine, "_lock_deleted_connectors", reserved)
             result = engine.apply_batch(wire)
             while result._pending_more:
                 part = engine.resume_pending()
@@ -198,7 +204,8 @@ def test_wire_batches_match_one_transaction_per_op(request, monkeypatch, shape, 
         assert left[key] == right[key], key
     if scenario == "clean":
         assert results["bulk"]["applied"] + results["bulk"]["lost"] == len(ops)
-        if shape == "mixed" and use_postgres:
-            assert commits == [len(ops)], "interleaved runs no longer share a transaction"
         if shape == "pure" and use_postgres:
             assert max(commits) >= engine.EVENT_APPLY_CHUNK, commits
+    if scenario == "unordered" and shape == "pure":
+        # Never that many through the slower per-op path in one transaction.
+        assert set(refused) <= {engine.EVENT_APPLY_CHUNK} and max(per_op, default=0) <= engine.APPLY_CHUNK
