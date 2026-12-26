@@ -17,7 +17,6 @@ from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
-
 from fluid.cli.host import CliHost
 from fluid.permissions.engine import PermissionEngine
 from fluid.permissions.rules import Rule

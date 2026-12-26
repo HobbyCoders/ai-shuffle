@@ -524,6 +524,7 @@ def two_trees(tmp_path, monkeypatch):
 async def test_a_real_shell_starts_in_the_sessions_folder_not_the_servers(two_trees, mock_db, cwd):
     """#2336: a relative cwd started from the server's install folder."""
     import sys
+
     from app.mcp import builtin_tools as bt
 
     checkout, _install = two_trees
