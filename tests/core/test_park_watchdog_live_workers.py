@@ -160,6 +160,8 @@ async def test_a_late_watchdog_kill_joins_the_wake_of_the_real_report(
     provider_agent_supervisor.register_worker(provider_agent_supervisor.WorkerRecord(
         parent_session_id="fq-coord", worker_session_id="fq-worker", task_id="fq-worker",
         tool_use_id="fq-worker", background=True))
+    # A live record is never settled; this one is about a settle that happened.
+    monkeypatch.setattr(sr, "_still_here", lambda *_: False)
 
     settling, settle = asyncio.Event(), asyncio.Event()
     writing, write = threading.Event(), threading.Event()
@@ -229,27 +231,25 @@ async def test_progressing_worker_is_not_forced_and_its_report_wakes_once(mock_d
     engine = _Engine()
 
     with patch.object(session_runtime, "execute", new=engine), _read_no_output_file():
-        forced = await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120)
+        assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 0
+        # The chat is told what it is doing, once; nothing is settled.
+        started = await _wait_for_starts(engine, 1)
+        assert [t["source"] for t in started] == ["wakeup"]
+        assert "Agents at work:\n- lw-worker: fix (last active under a minute ago" in started[0]["prompt"]
         # Past the ceiling on the next tick too: still waiting, not forced.
-        forced += await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120)
-
-        assert forced == 0
-        # The park IS past the ceiling: only the worker's progress spared it.
-        assert [r["session_id"] for r in turns_db.list_stalled_parked_turns(120)] == ["lw-coord"]
+        assert not await sr._force_stalled_park("lw-coord", parked["id"], 999, progress_window=60)
+        assert len(await _wait_for_starts(engine, 1)) == 1
         assert get_background_task("lw-worker", "lw-coord")["status"] == "running"
         assert task_registry.get_task("lw-coord", "lw-worker")["status"] == "running"
-        assert _turn_state(parked["id"]) == "parked"
-        assert engine.started == []
 
         # The worker finishes; a duplicate delivery must not wake twice.
         await _report("lw-coord", "lw-worker", "tu-lw", "PR #9 green")
         await _report("lw-coord", "lw-worker", "tu-lw", "PR #9 green")
-        started = await _wait_for_starts(engine, 1)
+        started = await _wait_for_starts(engine, 2)
 
-    assert len(started) == 1, "the worker's report must wake the parent exactly once"
-    wake = started[0]
+    assert len(started) == 2, "the worker's report must wake the parent exactly once"
+    wake = started[1]
     assert wake["source"] == "unpark"
-    assert wake["parent_turn_id"] == parked["id"]
     assert "<task-id>lw-worker</task-id>" in wake["prompt"]
     assert "PR #9 green" in wake["prompt"]
 
@@ -455,7 +455,8 @@ async def test_a_hung_member_waits_for_its_swarm_then_both_are_settled(mock_db):
     engine = _Engine()
 
     with patch.object(session_runtime, "execute", new=engine), _read_no_output_file():
-        assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 0
+        with patch.object(sr, "_check_in"):  # its turn would end this park
+            assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 0
         assert get_background_task("mx-hung", "sw-mixed")["status"] == "running"
         assert _turn_state(parked["id"]) == "parked"
 
@@ -546,7 +547,8 @@ async def test_a_serving_process_gets_no_check_in(mock_db):
     with patch("app.mcp.builtin_tools.is_background_shell_running", return_value=True), \
             patch("app.core.turn_scheduler.kick"):
         assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 0
-    assert turns_db.get_queued_turns("sv-coord") == []
+    [check_in] = turns_db.get_queued_turns("sv-coord")  # about the worker only
+    assert "sv-worker" in check_in["prompt"] and "sv-server" not in check_in["prompt"]
     assert get_background_task("sv-server", "sv-coord")["status"] == "running"
 
 
@@ -619,6 +621,88 @@ async def test_a_nested_swarms_quiet_member_is_left_to_its_launcher(mock_db, lau
     assert forced == (0 if launcher_works else 1)
     assert [c.args[1]["task_id"] for c in wake.call_args_list] == ([] if launcher_works else ["ns-lead"])
     assert get_background_task("ns-quiet", "ns-root")["status"] == "running"
+
+
+# =============================================================================
+# An agent that still exists is never lost, however quiet it is
+# =============================================================================
+
+def _live_agent(worker_id, monkeypatch):
+    from app.core import provider_agent_supervisor as supervisor
+
+    _coordinator("nl-chat", [(worker_id, worker_id)])
+    supervisor.register_worker(supervisor.WorkerRecord(
+        parent_session_id="nl-chat", worker_session_id=worker_id, task_id=worker_id,
+        tool_use_id=worker_id, background=True))
+    return worker_id
+
+
+def _live_swarm(worker_id, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core import swarm
+
+    swarm_id, _ = _swarm("nl-chat", [_member(worker_id), _member("nl-next", "queued")])
+    monkeypatch.setitem(swarm.coordinators, "nl-chat", SimpleNamespace(
+        jobs={swarm_id: SimpleNamespace(done=lambda: False)}, swarms={}))
+    return swarm_id
+
+
+def _live_elsewhere(worker_id, monkeypatch):
+    from app.core import background_activity
+    from app.db import remote_tasks
+
+    database.create_session(session_id="nl-chat", profile_id=None, title="chat")
+    remote_tasks.record_dispatch(
+        worker_session_id=worker_id, target_device_id="dev-b", owner_session_id="nl-chat",
+        root_session_id="nl-chat", tool_use_id="tu", mode="background", label="far", agent="a")
+    upsert_background_task({
+        "task_id": worker_id, "session_id": "nl-chat", "kind": "agent", "remote_device_id": "dev-b",
+        "tool_use_id": "tu", "title": "far", "status": "running",
+        "started_at": _OLD_TS, "updated_at": _OLD_TS,
+    })
+    monkeypatch.setattr(background_activity, "_remote", {
+        worker_id: {"last_active": _OLD_TS, "doing": "Bash: npm test"}})
+    _park("nl-chat", [worker_id])
+    return worker_id
+
+
+@pytest.mark.parametrize("launch", [_live_agent, _live_swarm, _live_elsewhere])
+async def test_a_quiet_agent_that_still_exists_is_kept_and_reported_every_time(
+    mock_db, monkeypatch, launch,
+):
+    task_id = launch("nl-worker", monkeypatch)
+    if launch is not _live_elsewhere:
+        session_events.append_events("nl-worker", [{"type": "tool.use", "payload": {
+            "tool_use_id": "t", "name": "Bash", "input": {"command": "npm test"}}}])
+        _worker_writes("nl-worker", old=True)
+        with get_db() as conn:
+            conn.cursor().execute(
+                "DELETE FROM session_events WHERE session_id='nl-worker' AND event_type='message.assistant'")
+
+    with patch("app.core.turn_scheduler.kick"), \
+            patch("app.core.turn_scheduler.on_task_terminal") as wake:
+        assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 0
+        # Another hour of silence: told again, still not settled.
+        assert not await sr._force_stalled_park("nl-chat", "t", 7200, progress_window=60)
+
+    wake.assert_not_called()
+    assert get_background_task(task_id, "nl-chat")["status"] == "running"
+    prompts = [t["prompt"] for t in turns_db.get_queued_turns("nl-chat") if t["source"] == "wakeup"]
+    assert len(prompts) == 2
+    for prompt in prompts:
+        assert "Agents with no recent activity" in prompt and task_id in prompt
+        assert "latest step: Bash: npm test" in prompt
+
+
+async def test_an_agent_that_is_gone_is_reported_with_its_last_step(mock_db):
+    _coordinator("gone-chat", [("gone-worker", "tu-gone")])
+    _worker_writes("gone-worker", old=True)
+
+    with patch("app.core.turn_scheduler.on_task_terminal") as wake:
+        assert await sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120) == 1
+    summary = wake.call_args.args[1]["summary"]
+    assert "no longer running anywhere" in summary and "last active" in summary
 
 
 @pytest.mark.parametrize("reason,delivered", [(sr.PARK_WATCHDOG_REASON, 0), ("reaped", 1)])

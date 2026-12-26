@@ -3122,6 +3122,18 @@ async def on_remote_task_terminal(
                                               steer=steer, admit=admit)
 
 
+@_reports(here=_own_task_here, stored=_own_task_stored)  # The Swarm is the chat's own task.
+async def on_swarm_member_terminal(session_id: str, frame: Dict[str, Any]) -> str:
+    """One member of a Swarm this session started ended; the Swarm goes on.
+
+    A member that never got a worker has no registry row, so it is admitted to
+    the OWN lane like a started session. ``agent_message_turn_id`` keeps it
+    apart from the Swarm's own completion, which still wakes the session.
+    """
+    async with _terminal_delivery_lock(session_id):
+        return await _on_task_terminal_locked(session_id, frame, started_session=True)
+
+
 @_reports(here=_access_answer_here)
 async def on_access_outcome(session_id: str, frame: Dict[str, Any]) -> None:
     """The owner answered a Vault card this chat asked for (#1420).

@@ -2103,8 +2103,9 @@ async def _ask_status(target_device_id: str, ids: List[str],
     for their reports. ``unconfirmed`` (a subset of ``ids``) asks the target to
     make its ``unknown`` final for those starts; one that did answers
     :data:`CHILD_NEVER_STARTED` for them. A target of an earlier release
-    ignores the field.
+    ignores the field, and sends no ``activity`` (what the child is doing).
     """
+    from app.core import background_activity
     from app.network import control
 
     body: Dict[str, Any] = {"version": WIRE_VERSION, "worker_session_ids": ids}
@@ -2125,6 +2126,8 @@ async def _ask_status(target_device_id: str, ids: List[str],
         if state == CHILD_UNKNOWN and entry.get("never_started") is True and worker_id in (unconfirmed or ()):
             state = CHILD_NEVER_STARTED
         states[worker_id] = state if isinstance(state, str) and len(state) <= 40 else None
+        if isinstance(entry, dict):
+            background_activity.note_remote(worker_id, entry.get("activity"))
     return states
 
 
@@ -2171,6 +2174,7 @@ async def check_targets(now: Optional[Any] = None) -> int:
     """
     from datetime import datetime, timezone
 
+    from app.core import background_activity
     from app.core.task_registry import task_registry
     from app.db import remote_tasks
 
@@ -2180,6 +2184,7 @@ async def check_targets(now: Optional[Any] = None) -> int:
         _tracking_started = now
     await finish_never_started_all()
     rows = await asyncio.to_thread(remote_tasks.tracked_dispatches)
+    background_activity.forget_remote(row["worker_session_id"] for row in rows)
     by_target: Dict[str, List[Dict[str, Any]]] = {}
     for row in rows:
         if row["worker_session_id"] in _starting:
@@ -2447,6 +2452,7 @@ def answer_task_status(body: Mapping[str, Any], from_device: str) -> Dict[str, A
 
     Raises ``PermissionError`` / ``ValueError`` (a named refusal).
     """
+    from app.core import background_activity
     from app.db import remote_tasks
 
     _require_worker_member(from_device)
@@ -2458,8 +2464,13 @@ def answer_task_status(body: Mapping[str, Any], from_device: str) -> Dict[str, A
         raise ValueError(f"worker_session_ids must list 1 to {MAX_STATUS_IDS} ids")
     ids = list(dict.fromkeys(ids))
     rows = remote_tasks.children_for(ids, from_device)
+    # Only for children this worker started for the asking one. Its session may
+    # say what they do; an earlier release ignores the field.
+    activity = background_activity.activity_answer(
+        i for i in ids if i in rows and rows[i]["state"] == remote_tasks.RUNNING)
     return {"children": {
-        worker_id: {"state": rows[worker_id]["state"] if worker_id in rows else CHILD_UNKNOWN}
+        worker_id: {"state": rows[worker_id]["state"] if worker_id in rows else CHILD_UNKNOWN,
+                    **({"activity": activity[worker_id]} if worker_id in activity else {})}
         for worker_id in ids
     }}
 

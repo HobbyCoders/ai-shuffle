@@ -25,7 +25,7 @@ def describe(tools: frozenset[str] | None = None, *, park_in_prompt: bool = Fals
         + ("Same checkout rules as Task. " if has("Task")
            else SUBAGENT_WORKTREE_GUIDANCE + " ") +
         "Successors get bounded results of their dependencies, not shared context; a failed task "
-        "blocks its successors; one completion wake covers the whole workflow. status groups task "
+        "blocks its successors; you are told as each task ends, then woken with all the results. status groups task "
         "progress; cancel stops the group and its queued successors. Give each task a "
         "self-contained brief, expected output and distinct file ownership for concurrent edits; "
         "depends_on only for real prerequisites; each worker keeps the normal dispatch and "

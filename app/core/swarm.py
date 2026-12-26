@@ -770,6 +770,44 @@ def make_recovery(supplier):
         return ops
     return recovery
 
+#: Characters of one member's result in its own notice; the Swarm's final
+#: report carries it again with everyone else's.
+_MEMBER_RESULT_LIMIT = 4000
+
+
+async def _report_member(session_id, snapshot, task_id):
+    """Tell the chat that one member ended while the rest of its Swarm goes on."""
+    from app.core import turn_scheduler
+    from app.core.task_registry import task_registry
+
+    tasks = snapshot["tasks"]
+    member = next(t for t in tasks if t["id"] == task_id)
+    worker_id = _worker_id(member)
+    record = (task_registry.get_task(session_id, worker_id) or {}) if worker_id else {}
+
+    def names(status):
+        return ", ".join(t["id"] for t in tasks if t["status"] == status) or "none"
+
+    ended = sum(t["status"] in TERMINAL for t in tasks)
+    ok = member["status"] == "completed"
+    text = member.get("result" if ok else "error") or "No result was given."
+    await turn_scheduler.on_swarm_member_terminal(session_id, {
+        "task_id": worker_id or f"{snapshot['id']}:{task_id}",
+        # Its own completion: it neither spends the wake of a later message
+        # to this worker nor stands in for the Swarm's final report.
+        "agent_message_turn_id": f"{snapshot['id']}:{task_id}",
+        "tool_use_id": snapshot["id"],
+        "status": "completed" if ok else "error",
+        "summary": (
+            f"Swarm \"{snapshot['title']}\": {task_id} {member['status']} ({ended} of {len(tasks)} ended). "
+            f"Still running: {names('running')}. Queued: {names('queued')}. Blocked: {names('blocked')}. "
+            f"The swarm goes on and wakes you again. Unless this changes the plan, end your turn.\n\n"
+            + bound_result(str(text), _MEMBER_RESULT_LIMIT)),
+        **({"report_path": record["reportPath"], "report_chars": record.get("reportChars")}
+           if record.get("reportPath") else {}),
+    })
+
+
 def make_handler(session_id_supplier):
     async def handler(data, ctx):
         session_id = session_id_supplier()
@@ -823,8 +861,12 @@ def make_handler(session_id_supplier):
                             from app.core.turn_finalize import settle_stopped_monitor_parks
                             await turn_scheduler.retire_task_terminals(session_id, [{**frame, "kind": "agent"}])
                             await settle_stopped_monitor_parks(session_id)
+                    async def member_ended(key, task_id):
+                        if not stopped_by_scope(session_id, key):
+                            await _report_member(session_id, coordinator.snapshot(key), task_id)
                     coordinator = SwarmCoordinator(
                         session_id, ctx.extra["task_dispatch"], cancel_worker, publish, finished,
+                        member_ended=member_ended,
                         # The turn each workflow starts under, which a Stop's
                         # ``input_cutoff`` places (``latch_started_by``).
                         origin=lambda: _queued_turn_order(session_id))

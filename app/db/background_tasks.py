@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
 from app.db.base import get_db, rows_to_list
@@ -551,6 +551,31 @@ def worker_progress_evidence(
         if cursor.fetchone() is not None:
             return "parked_on_own_work"
     return None
+
+
+def latest_worker_steps(worker_session_ids: List[str]) -> Dict[str, Tuple[str, Dict[str, Any]]]:
+    """Each worker's newest tool call or message, as ``(event type, payload)``.
+
+    Reasoning is skipped: it is not addressed to anyone.
+    """
+    from app.db.session_events import _parse_payload
+
+    steps: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    with get_db() as conn:
+        cursor = conn.cursor()
+        for worker_id in worker_session_ids:
+            cursor.execute(
+                """SELECT event_type, payload FROM session_events
+                    WHERE session_id = %s AND event_type IN ('tool.use', 'message.assistant')
+                    ORDER BY seq DESC LIMIT 5""",
+                (worker_id,),
+            )
+            for row in cursor.fetchall():
+                payload = _parse_payload(row["payload"])
+                if payload.get("kind") != "thinking":
+                    steps[worker_id] = (row["event_type"], payload)
+                    break
+    return steps
 
 
 def get_background_task(task_id: str, session_id: str) -> Optional[Dict[str, Any]]:

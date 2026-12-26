@@ -1,12 +1,131 @@
-"""When a chat's running agents last did something, for its running-tasks list.
+"""What a chat's running agents are doing, and when they last did something.
 
 A long wait and a lost one look the same from outside. The newest transcript
 event of each running agent tells them apart: every model message, tool call
-and tool result is one.
+and tool result is one. The running-tasks list shows the time; the chat's own
+model gets both (TaskList, TaskGet and the park watchdog's check-in).
 """
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterable
+
+#: What the worker running an agent last answered about it (``task-status``).
+#: Asked again every minute, so it is not kept across a restart.
+_remote: dict[str, dict[str, str]] = {}
+
+_DOING_CHARS = 160
+#: The input field that says most about a call, best first.
+_TELLING_INPUTS = ("description", "command", "file_path", "path", "pattern", "query", "url", "label", "title")
+
+
+def _doing(event_type: str, payload: dict[str, Any]) -> str:
+    if event_type == "tool.use":
+        given = payload.get("input") if isinstance(payload.get("input"), dict) else {}
+        detail = next((given[k] for k in _TELLING_INPUTS if isinstance(given.get(k), str) and given[k].strip()), "")
+        text = f"{payload.get('name') or 'tool'}: {detail}" if detail else str(payload.get("name") or "tool")
+    else:
+        text = str(payload.get("content") or "")
+    text = " ".join(text.split())
+    return text if len(text) <= _DOING_CHARS else text[:_DOING_CHARS - 1] + "…"
+
+
+def agent_activity(worker_ids: Iterable[str]) -> dict[str, dict[str, str]]:
+    """``{worker session id: {"last_active": ISO time, "doing": last step}}``.
+
+    An agent running on another worker is described by that worker's last
+    answer. One nothing is known about is absent. Blocking DB reads.
+    """
+    from app.db.background_tasks import latest_worker_steps
+    from app.db.session_events import newest_event_times
+
+    ids = sorted({str(i) for i in worker_ids if i})
+    times, steps = newest_event_times(ids), latest_worker_steps(ids)
+    found: dict[str, dict[str, str]] = {}
+    for worker_id in ids:
+        if worker_id in times:
+            found[worker_id] = {"last_active": times[worker_id]}
+            doing = _doing(*steps[worker_id]) if worker_id in steps else ""
+            if doing:
+                found[worker_id]["doing"] = doing
+        elif worker_id in _remote:
+            found[worker_id] = dict(_remote[worker_id])
+    return found
+
+
+def activity_answer(worker_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """:func:`agent_activity` for another worker: an age, as clocks differ."""
+    now = datetime.now(timezone.utc).timestamp()
+    return {
+        worker_id: {"idle_seconds": max(0, int(now - _instant(entry["last_active"]))),
+                    "doing": entry.get("doing", "")}
+        for worker_id, entry in agent_activity(worker_ids).items()
+    }
+
+
+def note_remote(worker_id: str, answer: Any) -> None:
+    """Keep what the worker running this agent said about it. Never raises."""
+    idle = answer.get("idle_seconds") if isinstance(answer, dict) else None
+    if type(idle) is not int or not 0 <= idle <= 10 ** 8:
+        return
+    entry = {"last_active": (datetime.now(timezone.utc) - timedelta(seconds=idle)).isoformat()}
+    doing = answer.get("doing")
+    if isinstance(doing, str) and doing.strip():
+        entry["doing"] = " ".join(doing.split())[:_DOING_CHARS]
+    _remote[worker_id] = entry
+
+
+def forget_remote(keep: Iterable[str]) -> None:
+    """Drop the answers about agents that are no longer tracked."""
+    kept = set(keep)
+    for worker_id in [i for i in _remote if i not in kept]:
+        del _remote[worker_id]
+
+
+def idle_text(stamp: str) -> str:
+    """How long ago ``stamp`` was, in words."""
+    minutes = max(0, int(datetime.now(timezone.utc).timestamp() - _instant(stamp))) // 60
+    if minutes < 1:
+        return "under a minute ago"
+    if minutes < 120:
+        return f"{minutes} min ago"
+    return f"{minutes // 60} h ago"
+
+
+def running_swarms(session_id: str) -> dict[str, list[dict[str, Any]]]:
+    """Each unfinished Swarm's members by the Swarm's task id. Blocking."""
+    from app.core.swarm import TERMINAL_STATUSES
+    from app.db.session_events import get_latest_swarm_snapshots
+
+    return {
+        str(s["id"]): list(s.get("tasks") or []) for s in get_latest_swarm_snapshots(session_id)
+        if s.get("id") and s.get("status") not in TERMINAL_STATUSES
+    }
+
+
+def describe_running(session_id: str, tasks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """What to add to each running agent or Swarm in ``tasks`` (registry wire
+    dicts), by task id: its activity, and for a Swarm each member's. Blocking."""
+    ids = [str(t.get("id") or "") for t in tasks if t.get("status") == "running"]
+    swarms = running_swarms(session_id) if any(i.startswith("swarm_") for i in ids) else {}
+    members = {
+        str(m.get("worker_session_id")) for i in ids for m in swarms.get(i, [])
+        if m.get("status") == "running" and m.get("worker_session_id")
+    }
+    agents = {
+        str(t["id"]) for t in tasks
+        if t.get("id") and t.get("status") == "running" and t.get("kind") == "agent"
+    }
+    activity = agent_activity((agents | members) - set(swarms))
+    found: dict[str, dict[str, Any]] = {i: dict(activity[i]) for i in ids if i in activity}
+    for key in ids:
+        if key in swarms:
+            found[key] = {"members": [
+                {"id": m.get("id"), "status": m.get("status"),
+                 **(activity.get(str(m.get("worker_session_id")), {}) if m.get("status") == "running" else {})}
+                for m in swarms[key]
+            ]}
+    return found
 
 
 def last_activity(session_id: str) -> dict[str, str]:
@@ -44,7 +163,9 @@ def last_activity(session_id: str) -> dict[str, str]:
             for member in snapshot.get("tasks") or [] if member.get("status") == "running"
         ]
     members = {worker for workers in swarms.values() for worker in workers if worker}
-    newest = newest_event_times(sorted((agents | members) - set(swarms)))
+    wanted = (agents | members) - set(swarms)
+    newest = {i: _remote[i]["last_active"] for i in wanted if i in _remote}
+    newest.update(newest_event_times(sorted(wanted)))
     result = dict(newest)
     for key, workers in swarms.items():
         if any(worker not in newest for worker in workers):
@@ -56,7 +177,5 @@ def last_activity(session_id: str) -> dict[str, str]:
 
 
 def _instant(stamp: str) -> float:
-    from datetime import datetime, timezone
-
     parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()

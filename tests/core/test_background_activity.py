@@ -88,6 +88,40 @@ def test_a_mirrored_chats_agents_are_found_without_a_registry(mock_db):
     assert set(last_activity("chat")) == {"solo", "busy", "swarm_1"}
 
 
+async def test_the_task_list_says_what_each_running_agent_is_doing(mock_db, monkeypatch):
+    """The chat's model reads this; the swarm shows its members."""
+    import json
+
+    from app.core import background_activity
+    from app.mcp.builtin_tools import _running_activity
+
+    _chat()
+    task_registry.start_task("chat", "swarm_1", "agent", "batch")
+    session_events.append_events("solo", [
+        {"type": "tool.use", "payload": {"tool_use_id": "t", "name": "Bash", "input": {
+            "command": "npm test", "description": "Run the tests"}}},
+        {"type": "message.assistant", "payload": {"kind": "thinking", "content": "hmm"}}])
+    monkeypatch.setattr(background_activity, "_remote", {})
+    # The worker running "far" is asked every minute; its clock is its own.
+    answer = json.loads(json.dumps(background_activity.activity_answer(["solo", "unknown"])))
+    assert set(answer) == {"solo"}
+    background_activity.note_remote("far", answer["solo"])
+    background_activity.note_remote("odd", {"idle_seconds": "soon"})
+    task_registry.start_task("chat", "far", "agent", "far")
+
+    found = await _running_activity("chat", task_registry.get_active("chat"))
+
+    assert found["solo"]["doing"] == found["far"]["doing"] == "Bash: Run the tests"
+    assert "cmd" not in found
+    member, done = found["swarm_1"]["members"]
+    assert (member["id"], _day(member["last_active"])) == ("m", "2026-01-03")
+    assert done == {"id": "d", "status": "completed"}
+    assert "far" in last_activity("chat")
+
+    background_activity.forget_remote([])
+    assert background_activity._remote == {}
+
+
 @pytest.mark.parametrize("unseen", ["elsewhere", None])
 def test_a_swarm_with_a_member_it_cannot_see_reports_nothing(mock_db, unseen):
     """Its own old publication would read as silence while that member works."""
