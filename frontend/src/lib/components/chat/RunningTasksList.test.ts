@@ -45,7 +45,8 @@ const mocks = vi.hoisted(() => {
 		openSession: vi.fn(),
 		notifyError: vi.fn(),
 		notifyBanner: vi.fn(),
-		savePreference: vi.fn()
+		savePreference: vi.fn(),
+		backgroundActivity: vi.fn(async (): Promise<Record<string, number>> => ({}))
 	};
 });
 
@@ -68,6 +69,7 @@ vi.mock('$lib/stores/swarms', () => ({
 }));
 vi.mock('$lib/stores/usage-target', () => ({ usageTargetDeviceName: mocks.deviceName }));
 vi.mock('$lib/api/sessions', () => ({ stopSessionTask: mocks.stopSessionTask, stopSession: mocks.stopSession }));
+vi.mock('$lib/api/background-activity', () => ({ backgroundActivity: mocks.backgroundActivity }));
 vi.mock('$lib/api/limit-resume', () => ({ cancelLimitResume: mocks.cancelLimitResume }));
 // No watches here (RunningTasksList.watches.test.ts covers them).
 vi.mock('$lib/api/watches', () => ({
@@ -124,6 +126,7 @@ const rowOf = (name: string) => screen.getByText(name).closest('li.row') as HTML
 
 beforeEach(() => {
 	mocks.mobile = false;
+	mocks.backgroundActivity.mockResolvedValue({});
 	runningTasksOpen.set(true);
 	mocks.savePreference.mockReset();
 	setTasks([]);
@@ -435,7 +438,74 @@ describe('RunningTasksList swarms', () => {
 		expect(mocks.cancel).not.toHaveBeenCalled();
 	});
 
+	it('names members as they end while the swarm row is closed', async () => {
+		const ago = (min: number) => new Date(Date.now() - min * 60_000 - 5_000).toISOString();
+		const ended = (id: string, status: string, min: number) =>
+			({ id, title: `Part ${id}`, agent: 'Writer', depends_on: [], status, finished_at: ago(min) });
+		render(RunningTasksList, { props: { sessionId: 's1' } });
+		expect(screen.queryByRole('list', { name: 'Ended in Release review' })).toBeNull();
+		// Already there and empty, so the first one to end is announced.
+		const announced = rowOf('Release review').querySelector('[role="status"]');
+		expect(announced?.textContent).toBe('');
+
+		setSwarms([{ ...swarm, tasks: [
+			swarm.tasks[0], ended('a', 'completed', 40), ended('b', 'completed', 30),
+			ended('c', 'failed', 20), ended('d', 'blocked', 5)
+		] } as SwarmSnapshot]);
+		await tick();
+		const items = within(screen.getByRole('list', { name: 'Ended in Release review' })).getAllByRole('listitem');
+		expect(items.map((li) => li.querySelector('.name-text')?.textContent ?? li.textContent)).toEqual(
+			['Part d', 'Part c', 'Part b', 'and 1 more']);
+		expect(items[0].textContent).toContain('Blocked 5m ago');
+		expect(items[1].textContent).toContain('Failed 20m ago');
+		expect(announced?.textContent).toBe('Part d: Blocked');
+
+		await fireEvent.click(screen.getByRole('button', { name: /^Swarm Release review/ }));
+		expect(screen.queryByRole('list', { name: 'Ended in Release review' })).toBeNull();
+	});
+
+	it('shows when a long-running agent or swarm last did something', async () => {
+		const min = 60_000;
+		setSwarms([{ ...swarm, id: 'swarm_1', created_at: new Date(Date.now() - 70 * min).toISOString() } as SwarmSnapshot]);
+		setTasks([
+			task('quiet', { subject: 'Quiet one', startedAt: new Date(Date.now() - 50 * min).toISOString() }),
+			task('young', { subject: 'Young one' })
+		]);
+		mocks.backgroundActivity.mockResolvedValue({
+			swarm_1: Date.now() - 2 * min - 5_000, quiet: Date.now() - 34 * min - 5_000, young: Date.now()
+		});
+		render(RunningTasksList, { props: { sessionId: 's1' } });
+		await waitFor(() => expect(rowOf('Release review').textContent).toContain('Last activity 2m ago'));
+		const quiet = rowOf('Quiet one').querySelector('.activity-note');
+		expect(quiet?.textContent).toContain('No activity for 34m');
+		expect(quiet?.classList.contains('quiet')).toBe(true);
+		expect(rowOf('Young one').querySelector('.activity-note')).toBeNull();
+	});
+
+	it('never warns of silence it did not read, and keeps the last reading while reads fail', async () => {
+		vi.useFakeTimers({ now: new Date('2026-01-01T12:00:00Z') });
+		try {
+			const min = 60_000;
+			setSwarms([]);
+			setTasks([task('solo', { subject: 'Solo', startedAt: new Date(Date.now() - 50 * min).toISOString() })]);
+			mocks.backgroundActivity.mockResolvedValueOnce({ solo: Date.now() - 28 * min });
+			mocks.backgroundActivity.mockRejectedValue(new Error('offline'));
+			render(RunningTasksList, { props: { sessionId: 's1' } });
+			await vi.advanceTimersByTimeAsync(5 * min);
+			const note = rowOf('Solo').querySelector('.activity-note');
+			expect(mocks.backgroundActivity.mock.calls.length).toBeGreaterThan(3);
+			expect(note?.textContent).toMatch(/Last activity 3[23]m ago/);
+			expect(note?.classList.contains('quiet')).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('stops the whole swarm after a confirm', async () => {
+		// A blocked member has ended: its dependency failed.
+		setSwarms([{ ...swarm, tasks: [...swarm.tasks,
+			{ id: 'late', title: 'Publish', agent: 'Writer', depends_on: ['gone'], status: 'blocked', finished_at: new Date().toISOString() }
+		] } as SwarmSnapshot]);
 		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
 		await fireEvent.click(screen.getByRole('button', { name: 'Stop swarm: Release review' }));
 		const confirm = screen.getByRole('alertdialog', { name: 'Stop swarm Release review' });
