@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { loginItemControl } from '../dist/main/login-item.js';
-import { exerciseWindowsStartup } from './helpers/windows-startup.mjs';
+import { exerciseWindowsStartup, installerProgress, runReported } from './helpers/windows-startup.mjs';
 
 const win = {
 	platform: 'win32', packaged: false, preview: false,
@@ -104,6 +107,25 @@ test('only supported installed apps get the native capability; none writes at st
 	assert.ok(loginItemControl(app, mac));
 });
 
+test('a failed fixture command says whether it exited or ran out of time, and how far a killed installer got', async t => {
+	const plugins = path.join(os.tmpdir(), `ns-${process.pid}.tmp`);
+	t.after(() => fs.rm(plugins, { recursive: true, force: true }));
+	const run = (script, timeout) => runReported(process.execPath, ['-e', script], { timeout }, async started => {
+		await fs.mkdir(plugins);
+		await fs.writeFile(path.join(plugins, 'nsExec.dll'), '');
+		return installerProgress(started, path.join(plugins, 'missing'));
+	});
+	assert.equal((await run('console.log("done")', 20_000)).stdout.trim(), 'done');
+	await assert.rejects(run('process.exit(2)', 20_000), error => {
+		assert.match(error.message, /\ncode 2, signal null, killed false, after \d+ ms \(limit 20000 ms\)$/);
+		return error.code === 2 && !error.killed; // the rollback check reads these
+	});
+	await assert.rejects(run('setInterval(() => {}, 1000)', 500), error => {
+		assert.match(error.message, /\ncode null, signal SIGTERM, killed true, after \d+ ms \(limit 500 ms\)\n.*missing: ENOENT\n/);
+		assert.ok(error.message.includes(`\n${path.basename(plugins)}: nsExec.dll`), error.message);
+		return true;
+	});
+});
 
 // This writes only unique fixture values in a disposable runner's HKCU.
 test('Windows desktop writer and compiled installer serialize startup across rollback, upgrades and removal', {
