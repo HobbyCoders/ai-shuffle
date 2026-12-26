@@ -20,6 +20,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Tool calls, agents, plans, swarms, git steps and chats share one set of state icons, and each draws itself in when its state changes.
 - The effort picker is one filled bar with the level's name over the thumb, in a shorter card. **Auto** is gone: the picker shows the level that runs, which is the model's default until you pick one.
 - Switches, checkboxes, choices, sliders and number fields have one new look and snap into place.
+- A renamed chat keeps its new name. Renaming a chat that another worker runs now renames it on that worker, or says why it could not (both workers need this update), and an open or reopened chat no longer shows the old name at the top.
 
 ### Agents and providers
 

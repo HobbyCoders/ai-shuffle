@@ -1611,6 +1611,17 @@ export const activeSession = {
 		persistSession();
 	},
 
+	/**
+	 * The open chat was renamed on another worker. Only that worker's own
+	 * clients get the push; here the refreshed row is what tells. The row
+	 * already carries a rename made in this tab, saved or still on its way.
+	 */
+	adoptSavedTitle(sessionsList: { id: string; title?: string | null }[]): void {
+		const sessionId = _state.sessionId;
+		const title = sessionId ? sessionsList.find(s => s.id === sessionId)?.title : null;
+		if (sessionId && title && title !== _state.title) activeSession.setTitle(sessionId, title);
+	},
+
 	// ── Session Run Binding ─────────────────────────────────────────
 	//
 	// The model / effort / permission mode this session runs on. Picked when

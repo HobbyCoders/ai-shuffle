@@ -1660,6 +1660,15 @@ async def update_session(
         except PermissionError as exc:  # the agent's conversation (#2261)
             raise HTTPException(409, str(exc)) from exc
         session_status = "active"
+    if title is not None:
+        from app.network import control
+        from app.network.session_title import rename_on_owner
+        try:
+            await rename_on_owner(existing, title)
+        except control.RunnerUnreachable as exc:  # maybe-applied: renaming it again is harmless
+            raise HTTPException(503, str(exc)) from exc
+        except control.ControlRefused as exc:
+            raise HTTPException(409, str(exc)) from exc
     return client_view(await write_title_and_status(existing, title, session_status))
 
 
@@ -1669,7 +1678,9 @@ async def write_title_and_status(existing: dict, title: Optional[str],
 
     ``PATCH /sessions/{id}`` and renaming the always-on agent by talking
     (``app.core.agent_settings``) both land here, so other tabs, devices and
-    a mirrored copy follow either one the same way.
+    a mirrored copy follow either one the same way. For a chat another worker
+    runs, the route renames it there first (``app.network.session_title``);
+    this then only brings the copy here up to date.
     """
     session_id = existing["id"]
     # Sync title rename to Claude SDK session if available. Only a Claude CLI

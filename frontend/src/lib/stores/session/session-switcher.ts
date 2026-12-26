@@ -444,10 +444,10 @@ async function loadSelectionFromBackend(): Promise<{ selectedProfile: string; se
  * snapshot may only fill groups the feed does not own yet.
  *
  *   - usage/context totals: owned the moment the feed folds any `turn.usage`.
- *   - title: owned by any source that already replaced the placeholder — the
- *     sessions row, a WS `session_updated`, an inline rename. The snapshot
- *     may only fill in a title that is still the 'New Chat' placeholder
- *     (which is exactly the deep-link / notification-open case it exists for).
+ *   - title: the snapshot is newer than what the chat opened with (a reload
+ *     restores this tab's saved copy, which a rename made elsewhere leaves
+ *     behind), but older than a title set while it was on its way: an inline
+ *     rename, a WS `session_updated`, a refreshed row.
  *   - worktree/cloud fields: the feed never carries them, so the snapshot is
  *     authoritative and they always apply.
  *   - activeTasks: the feed owns the strip as soon as it has painted anything
@@ -462,7 +462,7 @@ async function loadSelectionFromBackend(): Promise<{ selectedProfile: string; se
  */
 export function gateSnapshotPatch(
 	patch: Partial<ActiveSessionState>,
-	context: { feedOwnsUsage: boolean; feedIsWindowed?: boolean; currentTitle: string; currentTaskCount?: number }
+	context: { feedOwnsUsage: boolean; feedIsWindowed?: boolean; titleSetSinceAsked: boolean; currentTaskCount?: number }
 ): Partial<ActiveSessionState> {
 	const gated: Partial<ActiveSessionState> = { ...patch };
 	if (context.feedOwnsUsage) {
@@ -473,7 +473,7 @@ export function gateSnapshotPatch(
 		delete gated.totalCacheReadTokens;
 		delete gated.contextUsed;
 	}
-	if (context.currentTitle && context.currentTitle !== 'New Chat') {
+	if (context.titleSetSinceAsked) {
 		delete gated.title;
 	}
 	if ((context.currentTaskCount ?? 0) > 0) {
@@ -989,6 +989,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 	}
 
 	async function applyMetadataSnapshot(sessionId: string, generation: number, revisionClaim: number | null = null) {
+		const initialTitle = getState().title;
 		const initialProject = getState().project;
 		const initialProjectV2Id = getState().projectV2Id;
 		const initialFolders = getState().workspaceProjectIds;
@@ -1190,7 +1191,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			const gated = gateSnapshotPatch(patch, {
 				feedOwnsUsage: feedController.hasAppliedUsage(sessionId),
 				feedIsWindowed: feedController.isWindowed?.(sessionId),
-				currentTitle: s.title,
+				titleSetSinceAsked: s.title !== initialTitle,
 				currentTaskCount: (s.activeTasks ?? []).length,
 			});
 			return Object.keys(gated).length > 0 ? { ...s, ...gated } : s;

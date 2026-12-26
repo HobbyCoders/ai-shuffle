@@ -530,6 +530,18 @@ describe('the open chat\'s agent changed by a send from another worker', () => {
 	});
 });
 
+describe('the open chat renamed on another worker', () => {
+	afterEach(() => { Object.assign(activeSession.current, { sessionId: null, title: 'New Chat' }); });
+
+	it('takes its row\'s name; a row without one, or of another chat, changes nothing', () => {
+		Object.assign(activeSession.current, { sessionId: 'renamed-chat', title: 'Old name' });
+		activeSession.adoptSavedTitle([{ id: 'other', title: 'Other' }, { id: 'renamed-chat', title: null }]);
+		expect(activeSession.current.title).toBe('Old name');
+		activeSession.adoptSavedTitle([{ id: 'renamed-chat', title: 'New name' }]);
+		expect(activeSession.current.title).toBe('New name');
+	});
+});
+
 // #1659. Who runs the open chat can change while the page stays open (a
 // hand-off) or first become known from a row loaded after a reload. The legacy
 // id counts only on a chat this worker runs; never decided by comparing ids.

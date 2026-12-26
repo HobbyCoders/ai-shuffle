@@ -807,6 +807,11 @@ def _away_mode_handler():
     return handle_away_mode
 
 
+def _session_title_handler():
+    from app.network.session_title import handle
+    return handle
+
+
 def _vault_access_handler():
     from app.network.vault_routing import handle
     return handle
@@ -888,6 +893,7 @@ _LAZY_HANDLERS = {
     "permission-mode": _permission_mode_handler,
     "attach-project": _attach_project_handler,
     "away-mode": _away_mode_handler,
+    "session-title": _session_title_handler,
     "session-active": _session_active_handler,
     "session-delete": _session_delete_handler,
     "session-settle-dismiss": _session_settle_dismiss_handler,
