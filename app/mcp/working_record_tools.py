@@ -48,7 +48,7 @@ def build_tools(tool: Any, *, is_admin: bool, session_id: str,
             elif action == "resolve":
                 if not isinstance(args.get("item_id"), str) or not args["item_id"].strip():
                     raise ValueError("item_id is required")
-                result = {"resolved": await run_sync(store.resolve, args["item_id"])}
+                result = {"resolved": await run_sync(working_record.resolve, session_id, args["item_id"])}
             else:
                 raise ValueError("action must be list, get, add or resolve")
             return {"content": [{"type": "text", "text": working_record.dumps(result)}]}
