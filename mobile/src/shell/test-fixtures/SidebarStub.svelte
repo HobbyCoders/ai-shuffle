@@ -6,14 +6,12 @@
 		onNewSession,
 		onOpenSession,
 		homeBar,
-		homeNote,
-		homeFoot
+		homeNote
 	}: {
 		onNewSession: () => void;
 		onOpenSession: (sessionId: string) => void;
 		homeBar?: Snippet<[{ ask: () => void; askLabel: string }]>;
 		homeNote?: Snippet;
-		homeFoot?: Snippet;
 	} = $props();
 </script>
 
@@ -21,6 +19,5 @@
 	<h1 tabindex="-1" data-home-title>All quiet</h1>
 	{@render homeNote?.()}
 	<button type="button" data-session-card="s-1" onclick={() => onOpenSession('s-1')}><span class="title">Fix login</span></button>
-	{@render homeFoot?.()}
 	{@render homeBar?.({ ask: onNewSession, askLabel: 'Ask anything' })}
 </div>

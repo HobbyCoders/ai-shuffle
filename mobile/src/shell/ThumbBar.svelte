@@ -4,13 +4,16 @@
 	 *
 	 * Home: the menu (places), "Ask anything" (a new chat with the keyboard up)
 	 * and search. A page: Back and the menu. A chat has none, because its
-	 * composer takes the place. After something that can be undone the bar says
+	 * composer takes the place. Pressing the menu and sliding up picks a place in
+	 * one movement (menu-slide). After something that can be undone the bar says
 	 * so and offers Undo until the notice runs out.
 	 */
 	import { ChevronLeft, Search } from 'lucide-svelte';
+	import { slideToPlace } from './menu-slide';
 
 	interface Props {
 		onMenu: () => void;
+		onMenuClose?: () => void;
 		menuOpen?: boolean;
 		/** Home: what "Ask anything" reads, and does. */
 		ask?: { label: string; go: () => void };
@@ -20,11 +23,12 @@
 		notice?: { text: string; undo: () => void } | null;
 	}
 
-	let { onMenu, menuOpen = false, ask, onSearch, back, notice = null }: Props = $props();
+	let { onMenu, onMenuClose = () => {}, menuOpen = false, ask, onSearch, back, notice = null }: Props = $props();
 </script>
 
 {#snippet menu()}
-	<button type="button" class="tool" aria-label="Open menu" aria-haspopup="dialog" aria-expanded={menuOpen} onclick={onMenu}>
+	<button type="button" class="tool" aria-label="Open menu" aria-haspopup="dialog" aria-expanded={menuOpen} data-no-drawer-swipe onclick={onMenu}
+		use:slideToPlace={{ open: onMenu, close: onMenuClose }}>
 		<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
 			<path d="M4 9h16M4 15.5h10" />
 		</svg>
@@ -80,6 +84,7 @@
 	}
 	button:active { background: color-mix(in oklab, currentColor 9%, transparent); }
 	button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+	button[aria-haspopup] { touch-action: none; }
 	.tool { flex: none; justify-content: center; width: 44px; }
 	.ask { flex: 1; min-width: 0; padding: 0 8px; color: var(--muted-foreground); text-align: left; white-space: nowrap; overflow: hidden; }
 	.back { flex: 1; min-width: 0; gap: 6px; padding: 0 10px; }

@@ -170,8 +170,150 @@ const overPage = (label, what, trigger, layer) => ({
 /** The Pull requests page asks for the inbox, which needs a sign-in the dev instance does not have. */
 const NO_GITHUB = { kind: 'failed_requests', status: 401, url: /\/github\/inbox(\?|$)/, reason: 'the dev instance has no GitHub sign-in' };
 
+/**
+ * Stand in for the Android app: its bridge, its workers and its answers. This
+ * proves the page's side only. The made-up session token is dropped again, so
+ * the dev instance keeps seeing the journey's own sign-in.
+ */
+async function fakeApp(page, workers) {
+	await page.addInitScript((list) => {
+		// The app opens each worker in a page of its own, which starts with no tab storage (the recorder's own notes stay).
+		for (const key of Object.keys(sessionStorage)) if (!key.startsWith('__flightRecorder:')) sessionStorage.removeItem(key);
+		window.__SHUFFLE_MOBILE__ = { apiOrigin: location.origin, token: 'shc_journey', sendCookies: true, native: { platform: 'android', bridge: 1, capabilities: ['worker-switch', 'app-settings', 'worker-list'] } };
+		window.appHeard = [];
+		window.appSays = (type, detail) => window.dispatchEvent(new CustomEvent(type, { detail }));
+		window.shuffleShell = { postMessage(raw) {
+			const message = JSON.parse(raw);
+			window.appHeard.push(message);
+			if (message.type === 'worker-list') setTimeout(() => window.appSays('shuffleworkers', { workers: list }));
+		} };
+		const Socket = window.WebSocket;
+		window.WebSocket = class extends Socket {
+			constructor(url, protocols) {
+				const bare = new URL(url);
+				bare.searchParams.delete('token');
+				super(bare.href, protocols);
+			}
+		};
+	}, workers);
+	await page.route(/\/api\//, (route) => {
+		const { authorization, ...headers } = route.request().headers();
+		return route.continue({ headers });
+	});
+}
+const APP_WORKERS = [
+	{ id: 'w1', name: 'Home server', online: true, current: true, authorized: true, origin: null },
+	{ id: 'w2', name: 'Workstation', online: true, current: false, authorized: true, origin: null },
+	{ id: 'w3', name: 'Laptop', online: false, current: false, authorized: true, origin: null }
+];
+const appHeard = (page, type) => page.evaluate((t) => window.appHeard.filter((m) => m.type === t), type);
+
+/** Press at `from`, slide to `to` and let go, as one finger does. */
+async function slide(page, from, to) {
+	const cdp = await page.context().newCDPSession(page);
+	const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] });
+	await touch('touchStart', from.x, from.y);
+	for (let i = 1; i <= 14; i++) {
+		await touch('touchMove', from.x + ((to.x - from.x) * i) / 14, from.y + ((to.y - from.y) * i) / 14);
+		await page.waitForTimeout(25);
+	}
+	await touch('touchEnd');
+	await cdp.detach();
+}
+const middle = async (locator) => {
+	const box = await locator.boundingBox();
+	return { x: box.x + Math.min(40, box.width / 2), y: box.y + box.height / 2 };
+};
+
 /** Phone app only. */
 const phoneCases = !mobileShell ? [] : [{
+	name: 'phone-switch-worker-refused-then-back-with-the-draft',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await fakeApp(page, APP_WORKERS);
+		await load(page, status);
+		await settleServiceWorker(page, status);
+	},
+	async act({ page, mark }) {
+		const name = page.getByRole('button', { name: /Switch worker$/ }).filter({ visible: true }).first();
+		const sheet = page.getByRole('dialog', { name: 'Workers', exact: true });
+		await name.waitFor({ timeout: 30_000 });
+		await page.waitForFunction(() => window.appHeard.some((m) => m.type === 'ui-ready'), null, { timeout: 10_000 });
+		expect((await name.innerText()).trim() === 'Home server', 'home names the connected worker as the app does');
+
+		await mark('type a new chat and leave it');
+		await startPhoneChat(page);
+		await page.locator('[data-message-editor] [contenteditable="true"]').filter({ visible: true }).first().tap();
+		await page.keyboard.type('plan the garden beds');
+		await back(page, new URL(page.url()).origin, () => {}, 'the new chat');
+		await expectPhoneShows(page, 'home', 'Back');
+
+		await mark('two taps switch');
+		await name.tap();
+		await sheet.waitFor({ timeout: 5000 });
+		const rows = (await sheet.getByRole('radio').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+		expect(JSON.stringify(rows.map((r) => r.replace(/ (Idle|\d+ working|Needs you|\d+ need you)$/, ''))) === JSON.stringify(['Home server', 'Workstation Online', 'Laptop Offline']), `the list is in order and says how each stands (got ${JSON.stringify(rows)})`);
+		await sheet.getByRole('radio', { name: /^Workstation/ }).tap();
+		expect(JSON.stringify(await appHeard(page, 'connect')) === JSON.stringify([{ type: 'connect', worker: 'w2' }]), 'the app is asked once');
+		expect(/Connecting/.test(await sheet.getByRole('radio', { name: /^Workstation/ }).innerText()), 'the tapped row answers at once');
+
+		await mark('the app refuses');
+		await page.evaluate(() => window.appSays('shuffleconnect', { worker: 'w2', state: 'connecting' }));
+		await page.evaluate(() => window.appSays('shuffleconnect', { worker: 'w2', state: 'refused', message: 'Workstation did not answer' }));
+		await sheet.getByRole('radio', { name: /Workstation did not answer/ }).waitFor({ timeout: 5000 });
+		expect((await name.innerText()).trim() === 'Home server', 'home still names the connected worker');
+
+		await mark('the app opens a new page on this worker');
+		await sheet.getByRole('radio', { name: /^Workstation/ }).tap();
+		// The new document's first paint ends the reload's step (as in settings-address).
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+		await mark('the draft is in the new chat');
+		await name.waitFor({ timeout: 30_000 });
+		await startPhoneChat(page);
+		await page.getByText('plan the garden beds').filter({ visible: true }).first().waitFor({ timeout: 10_000 })
+			.catch(() => { throw new Error('the draft did not come back after the switch'); });
+	}
+}, {
+	name: 'phone-menu-press-slide-let-go',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		const menu = () => page.getByRole('button', { name: 'Open menu', exact: true }).filter({ visible: true }).first();
+		const places = page.getByRole('navigation', { name: 'Places', exact: true });
+		await mark('a tap opens every place at once');
+		await menu().tap();
+		await places.waitFor({ timeout: 5000 });
+		await page.waitForTimeout(600);
+		for (const label of PHONE_PAGES) expect(await places.getByRole('button', { name: new RegExp(`^${label}`) }).isVisible(), `${label} is one tap away`);
+		const files = await middle(places.getByRole('button', { name: 'Files' }));
+		const notes = await middle(places.getByRole('button', { name: 'Notes' }));
+		await back(page, origin, log, 'the menu');
+		await places.waitFor({ state: 'hidden', timeout: 5000 });
+
+		await mark('slide to Notes');
+		await slide(page, await middle(menu()), notes);
+		await expectPhoneShows(page, 'Notes', 'letting go on Notes');
+		// A page has the menu at the right, so this one goes across the whole sheet.
+		await mark('from a page, slide to Files');
+		await page.waitForTimeout(500);
+		await slide(page, await middle(menu()), files);
+		await expectPhoneShows(page, 'Files', 'letting go on Files');
+		await mark('let go over nothing');
+		await page.waitForTimeout(500);
+		await slide(page, await middle(menu()), { x: 200, y: 160 });
+		await places.waitFor({ state: 'hidden', timeout: 5000 });
+		await expectPhoneShows(page, 'Files', 'letting go elsewhere');
+		await mark('Back walks the pages as if they were tapped');
+		await backTo(page, origin, log, 'Files', 'Notes');
+		await backTo(page, origin, log, 'Notes', 'home');
+	}
+}, {
 	// Each of these closed the app: a page opened from the menu added no entry.
 	name: 'phone-pages-back-returns-home',
 	viewports: ['phone'],

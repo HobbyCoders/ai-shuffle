@@ -571,7 +571,7 @@
 	);
 	// The phone's Setup button reads these out (ComposerContextLine).
 	$effect(() => {
-		onSetupChange?.({ model: modelButtonLabel, access: permissionPending ? '' : permissionLabel, bypass: !permissionPending && permissionValue === 'bypassPermissions', away });
+		onSetupChange?.({ model: modelButtonLabel, effort: hasModelRoute && showEffort ? effortLabel : '', access: permissionPending ? '' : permissionLabel, bypass: !permissionPending && permissionValue === 'bypassPermissions', away });
 	});
 </script>
 

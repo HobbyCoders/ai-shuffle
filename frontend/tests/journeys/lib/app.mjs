@@ -138,11 +138,8 @@ export async function openPhonePlace(page, label) {
 	if (!(await menu.isVisible())) await showPhoneHome(page);
 	await menu.click();
 	const sheet = page.getByRole('dialog').filter({ visible: true });
-	const place = sheet.getByRole('button', { name: label, exact: true });
-	const more = sheet.getByRole('button', { name: 'More', exact: true });
-	await place.or(more).first().waitFor({ timeout: 10_000 });
-	if (!(await place.isVisible())) await more.click();
-	await place.click();
+	// A place can say a fact after its name ("Automations 1 failed").
+	await sheet.getByRole('button', { name: new RegExp(`^${label}( \\d.*)?$`) }).click({ timeout: 10_000 });
 }
 
 /** Phone app: "Ask anything" on home, which opens a new chat. */

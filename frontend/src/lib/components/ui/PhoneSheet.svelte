@@ -33,6 +33,10 @@
 		label?: string;
 		/** Quiet, after the title on its line: which chat, branch or project it acts on. */
 		subtitle?: string;
+		/** In the title's place, for a sheet that needs none: something to use, or null for no line at all. */
+		heading?: Snippet | null;
+		/** Grows out of the bar at the thumb (ThumbBar) and goes back into it. */
+		fromBar?: boolean;
 		/** Names this sheet's history entry. Two sheets that can be open together need different ones. */
 		marker: string;
 		role?: 'dialog' | 'menu';
@@ -45,7 +49,7 @@
 		children: Snippet;
 	}
 
-	let { open, title, label = title, subtitle, marker, role = 'dialog', tall = false, initialFocus, onBack, onClose, children }: Props = $props();
+	let { open, title, label = title, subtitle, heading, fromBar = false, marker, role = 'dialog', tall = false, initialFocus, onBack, onClose, children }: Props = $props();
 
 	const LEAVE_MS = 220;
 	let rendered = $state(false);
@@ -178,6 +182,7 @@
 			class:tall
 			class:dragging
 			class:leaving
+			class:from-bar={fromBar}
 			{role}
 			aria-modal={role === 'dialog' ? 'true' : undefined}
 			aria-label={label}
@@ -189,14 +194,15 @@
 			use:pullToClose
 			use:growsWithContent
 		>
-			<header class="phone-sheet-head">
+			<header class="phone-sheet-head" class:bare={heading === null}>
 				<span class="phone-sheet-grab" aria-hidden="true"></span>
 				<div class="phone-sheet-bar">
 					{#if onBack}
 						<button type="button" class="phone-sheet-btn back" aria-label="Back" onclick={onBack}><ChevronLeft size={20} strokeWidth={1.8} aria-hidden="true" /></button>
 					{/if}
 					<div class="phone-sheet-titles">
-						<h2 class="phone-sheet-title">{title}{#if subtitle}<span class="phone-sheet-subtitle">{subtitle}</span>{/if}</h2>
+						{#if heading}{@render heading()}
+						{:else if heading === undefined}<h2 class="phone-sheet-title">{title}{#if subtitle}<span class="phone-sheet-subtitle">{subtitle}</span>{/if}</h2>{/if}
 					</div>
 					<button type="button" class="phone-sheet-btn close" aria-label="Close" onclick={onClose}><X size={20} strokeWidth={1.8} aria-hidden="true" /></button>
 				</div>

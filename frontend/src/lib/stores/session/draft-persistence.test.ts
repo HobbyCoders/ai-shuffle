@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { readDraft, writeDraft } from './draft-persistence';
+import { parkDrafts, readDraft, takeParkedDrafts, writeDraft } from './draft-persistence';
 
 /**
  * Composer draft persistence — per-tab sessionStorage mirror of the debounced
@@ -10,6 +10,8 @@ import { readDraft, writeDraft } from './draft-persistence';
 
 beforeEach(() => {
 	sessionStorage.clear();
+	localStorage.clear();
+	delete window.__SHUFFLE_MOBILE__;
 });
 
 afterEach(() => {
@@ -60,5 +62,44 @@ describe('draft-persistence · storage failures are silent no-ops', () => {
 			throw new DOMException('QuotaExceededError');
 		});
 		expect(() => writeDraft('sess-6', 'x')).not.toThrow();
+	});
+});
+
+describe('draft-persistence · the phone app opens a new page for each worker', () => {
+	const inApp = () => { window.__SHUFFLE_MOBILE__ = { apiOrigin: 'https://pc.test', token: 'shc_test' }; };
+	/** The app closes the page, and later opens another on the same worker. */
+	const newPage = () => sessionStorage.clear();
+
+	it('gives the drafts back once, and never over one typed since', () => {
+		inApp();
+		writeDraft('s1', 'in a chat');
+		writeDraft(null, 'a new chat');
+		parkDrafts();
+		newPage();
+		writeDraft('s1', 'typed since');
+		takeParkedDrafts();
+		expect([readDraft(null), readDraft('s1')]).toEqual(['a new chat', 'typed since']);
+		newPage();
+		takeParkedDrafts();
+		expect(readDraft(null)).toBeNull();
+	});
+
+	it('forgets an old one, and ignores what is not a draft', () => {
+		inApp();
+		const key = 'ai-shuffle:parked-drafts';
+		for (const raw of [
+			JSON.stringify({ at: Date.now() - 8 * 24 * 3600 * 1000, drafts: { __aihub_draft_new: 'old' } }),
+			JSON.stringify({ at: Date.now(), drafts: { __aihub_draft_new: 5, other: 'x' } }), '{broken', 'null'
+		]) {
+			localStorage.setItem(key, raw);
+			expect(() => takeParkedDrafts()).not.toThrow();
+			expect([readDraft(null), sessionStorage.getItem('other')]).toEqual([null, null]);
+		}
+	});
+
+	it('leaves a browser alone: its tabs keep their own', () => {
+		writeDraft(null, 'in this tab');
+		parkDrafts();
+		expect(localStorage.length).toBe(0);
 	});
 });

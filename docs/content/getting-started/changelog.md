@@ -21,7 +21,12 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Switches, checkboxes, choices, sliders and number fields have one new look and snap into place.
 - The phone app opens on your chats: how many need you and how many work in large type, then every chat with what it is doing. A bar at your thumb holds the menu, **Ask anything** and search. Swipe right in a chat, or go back, to return.
 - One line beside each chat says how it stands: it weaves while the agent works, opens when it needs you, breaks when it failed and lies flat when done. A chat that moves in the list glides to its new place.
-- On the phone, every menu opens with one large choice and at most three more. **More** shows the rest in place, and Back closes it. Model, effort, permission, agent, project and usage are all in **Setup**.
+- On the phone, the worker you are connected to is named under the headline. Tap the name, then a worker, to switch. The list says which worker needs you, how many chats each one works on, and which are offline. In the Android app its last row adds a worker.
+- What you typed in a new chat on the phone is still there after you switch workers and come back.
+- The phone menu shows every place at once, and says when a pull request waits for you or an automation failed. Hold the menu button, slide up to a place and let go to open it in one movement.
+- The phone composer names the effort beside the model, for example **Sonnet 5.5 · Medium**.
+- In the Android app, phone Settings has a **This phone** group for your account and devices, the workers on this phone and the phone tools.
+- On the phone, every other menu opens with one large choice and at most three more. **More** shows the rest in place, and Back closes it. Model, effort, permission, agent, project and usage are all in **Setup**.
 - On the phone, **Bypass** asks once more before it turns on.
 - Approvals wait while a chat is disconnected: the buttons are off and say **Reconnect to answer**, so an answer that never arrived is not shown as approved.
 

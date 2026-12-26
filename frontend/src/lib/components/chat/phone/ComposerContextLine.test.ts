@@ -61,6 +61,34 @@ describe('Setup says what runs the chat', () => {
 		expect(marks({ away: true })).toEqual([false, true]);
 	});
 });
+describe('the words on Setup', () => {
+	/** A row this wide, with 60px of tools, and 8px for each letter of the words. */
+	async function words(width: number, patch: Record<string, unknown> = {}) {
+		vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width);
+		vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
+			return 60 + 8 * [...this.querySelectorAll('.ccl-word')].reduce((n, el) => n + el.textContent!.length, 0);
+		});
+		const { container } = render(ComposerContextLine, { newChat: false, sheetOpen: false, onOpenSheet: vi.fn(), setup: { ...setup, model: 'Sonnet 5.5', effort: 'Medium', ...patch } } as any);
+		await new Promise((resolve) => setTimeout(resolve));
+		const said = [...container.querySelectorAll('.ccl-word')].map((el) => el.textContent);
+		const name = container.querySelector('[data-controls-trigger]')!.getAttribute('aria-label');
+		cleanup();
+		vi.restoreAllMocks();
+		return { said, name };
+	}
+	it('are the model and its effort, and lose the effort first, then the model', async () => {
+		expect((await words(200)).said).toEqual(['Sonnet 5.5', 'Medium']);
+		expect((await words(150)).said).toEqual(['Sonnet 5.5']);
+		expect((await words(100)).said).toEqual([]);
+		// Whatever fits, a screen reader hears it all.
+		expect((await words(100)).name).toContain('Setup: Sonnet 5.5, Medium effort, Asks first');
+	});
+	it('are the model alone when it has no effort levels', async () => {
+		const { said, name } = await words(200, { effort: '' });
+		expect(said).toEqual(['Sonnet 5.5']);
+		expect(name).not.toContain('effort');
+	});
+});
 describe('the chat tools', () => {
 	const vault = (over: Record<string, unknown> = {}) => ({ sessionId: 'saved', pending: 0, active: 0, saved: 1, error: false, manageable: true, panelId: 'vault-panel', open: vi.fn(), toggle: vi.fn(), ...over });
 	it('puts the tools first and Setup last; Tasks joins them only while something runs', () => {

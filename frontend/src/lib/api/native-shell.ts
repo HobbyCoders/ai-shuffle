@@ -4,12 +4,15 @@
  * `SHELL_BRIDGE`), scoped like `shuffleFileSave` to the top-level phone UI
  * page on the paired worker.
  *
- * The app draws its own worker-name bar until the page says it draws the
- * "Connected to" bar itself, so a worker UI from before that bar keeps the
- * app's. The bar's sheet then reaches the app's Workers screen (pair,
- * rename, remove) through `openNativeWorkers`, which the app's bar menu
- * used to offer, and the app's own Settings (account, sign out, phone tools)
- * through `openNativeAppSettings`.
+ * The app draws its own worker-name bar until the page says it names the
+ * worker itself, so a worker UI from before that keeps the app's.
+ *
+ * With the `worker-list` capability the app tells the page which workers this
+ * phone knows (`shuffleworkers`), connects to one by id, says how that went
+ * (`shuffleconnect`), and opens its own pages by section. What it sends is
+ * untrusted input: read here, checked, and only ever shown as text. Older app
+ * builds have a Workers screen and maybe their own Settings instead
+ * (`openNativeWorkers`, `openNativeAppSettings`).
  *
  * The bridge object exists only in app builds that install the listener;
  * everywhere else these calls do nothing and report false.
@@ -44,42 +47,51 @@ export function hasShellBridge(): boolean {
 	return shellBridge() !== null;
 }
 
-/** Tell the app whether this page shows its own "Connected to" bar. */
+/** Tell the app whether this page names the connected worker itself. */
 export function announceWorkerBar(shown: boolean): boolean {
 	return post({ type: 'worker-bar', shown });
 }
 
+/** Longest wait for a hangup before leaving anyway. */
+export const HANGUP_WAIT_MS = 3000;
+
+let leaving = false;
+
+/**
+ * Do something that closes this page. A live voice call ends with it, so that
+ * is asked first; the hangup reaches the worker before the page goes, but a
+ * slow or failing one never blocks the way out. False when the user declined.
+ */
+export function leaveCall(question: string, go: () => void): boolean {
+	// A tap while a hangup is still settling joins that one: the call already
+	// reads as ended, so it would otherwise go at once.
+	if (leaving) return true;
+	const call = get(voiceCallState);
+	if (!isCallActiveFor(call.sessionId)) {
+		go();
+		return true;
+	}
+	if (!window.confirm(question)) return false;
+	const settled = Promise.resolve(hangup('user')).catch(() => undefined);
+	const capped = new Promise((resolve) => setTimeout(resolve, HANGUP_WAIT_MS));
+	leaving = true;
+	void Promise.race([settled, capped]).then(() => {
+		leaving = false;
+		go();
+	});
+	return true;
+}
+
 /**
  * Open the app's native Workers screen. The app opens it with CLEAR_TOP, which
- * closes the chat screen and with it any voice call, so a live call is ended
- * only after the user agrees. Returns true when handled (opened or declined).
+ * closes the chat screen and with it any voice call. Returns true when handled
+ * (opened or declined).
  */
 export function openNativeWorkers(): boolean {
 	if (!hasShellBridge()) return false;
-	// A tap while a hangup is still settling joins that one opening: the call
-	// already reads as ended, so it would otherwise post at once.
-	if (workersPending) return true;
-	const call = get(voiceCallState);
-	if (isCallActiveFor(call.sessionId)) {
-		if (!window.confirm('Opening Workers ends the current voice call. Continue?')) return true;
-		// Let the hangup reach the worker before the app tears the page down,
-		// but never leave Workers unreachable behind a slow or failing hangup.
-		const settled = Promise.resolve(hangup('user')).catch(() => undefined);
-		const capped = new Promise((resolve) => setTimeout(resolve, HANGUP_WAIT_MS));
-		workersPending = true;
-		void Promise.race([settled, capped]).then(() => {
-			workersPending = false;
-			post({ type: 'workers' });
-		});
-		return true;
-	}
-	return post({ type: 'workers' });
+	leaveCall('Opening Workers ends the current voice call. Continue?', () => post({ type: 'workers' }));
+	return true;
 }
-
-let workersPending = false;
-
-/** Longest wait for a hangup before opening Workers anyway. */
-export const HANGUP_WAIT_MS = 3000;
 
 /** The app opens its own Settings (account, sign out, phone tools) on `{"type":"app-settings"}`. */
 export const APP_SETTINGS_CAPABILITY = 'app-settings';
@@ -100,4 +112,136 @@ export function nativeAppSettingsRoute(): 'settings' | 'workers' | null {
 export function openNativeAppSettings(): boolean {
 	const route = nativeAppSettingsRoute();
 	return route === 'settings' ? post({ type: 'app-settings' }) : route === 'workers' ? openNativeWorkers() : false;
+}
+
+// --- The app's own list of workers -----------------------------------------------
+
+/** The app lists its workers, connects by id and opens its pages by section. */
+export const WORKER_LIST_CAPABILITY = 'worker-list';
+
+export function hasWorkerList(): boolean {
+	return hasShellBridge() && nativeCapability(WORKER_LIST_CAPABILITY);
+}
+
+/** One worker this phone knows, as the app tells it. */
+export interface NativeWorker {
+	id: string;
+	name: string;
+	/** null: the app has not found out. */
+	online: boolean | null;
+	current: boolean;
+	/** False: the owner has to sign in to it on this phone first. */
+	authorized: boolean;
+	/** Null for a worker paired directly with the phone. */
+	origin: string | null;
+}
+
+const MAX_WORKERS = 50;
+const MAX_ID = 128;
+const MAX_NAME = 80;
+const MAX_REASON = 200;
+
+/** One line of plain text, or '' for anything else. */
+function line(raw: unknown, max: number): string {
+	// eslint-disable-next-line no-control-regex
+	return typeof raw === 'string' ? raw.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]+/g, ' ').trim().slice(0, max) : '';
+}
+
+/** The http(s) origin of a URL, or null. */
+export function originOf(raw: unknown): string | null {
+	if (typeof raw !== 'string') return null;
+	try {
+		const url = new URL(raw);
+		return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : null;
+	} catch {
+		return null;
+	}
+}
+
+/** The workers in a `shuffleworkers` detail, each once, or null when it is not a list. */
+export function parseNativeWorkers(detail: unknown): NativeWorker[] | null {
+	const raw = (detail as { workers?: unknown } | null | undefined)?.workers;
+	if (!Array.isArray(raw)) return null;
+	const out: NativeWorker[] = [];
+	for (const entry of raw.slice(0, MAX_WORKERS)) {
+		if (!entry || typeof entry !== 'object') continue;
+		const { id, name, online, current, authorized, origin } = entry as Record<string, unknown>;
+		if (typeof id !== 'string' || !id || id.length > MAX_ID) continue;
+		const worker: NativeWorker = {
+			id,
+			name: line(name, MAX_NAME) || 'Worker',
+			online: typeof online === 'boolean' ? online : null,
+			current: current === true && !out.some((w) => w.current),
+			authorized: authorized !== false,
+			origin: originOf(origin)
+		};
+		const twin = out.findIndex((w) => w.id === id || (!!worker.origin && w.origin === worker.origin));
+		if (twin < 0) out.push(worker);
+		// The same worker twice: the connected entry, then the one that can connect.
+		else if (!out[twin].current && (worker.current || (worker.authorized && !out[twin].authorized))) out[twin] = worker;
+	}
+	return out;
+}
+
+/** Ask the app for its workers and hear every change. Returns the way to stop. */
+export function watchNativeWorkers(onList: (workers: NativeWorker[]) => void): () => void {
+	if (!hasWorkerList()) return () => {};
+	const heard = (event: Event) => {
+		const workers = parseNativeWorkers((event as CustomEvent).detail);
+		if (workers) onList(workers);
+	};
+	window.addEventListener('shuffleworkers', heard);
+	post({ type: 'worker-list' });
+	return () => window.removeEventListener('shuffleworkers', heard);
+}
+
+export interface NativeConnect {
+	worker: string;
+	state: 'connecting' | 'refused';
+	message: string;
+}
+
+/** Hear how a connection the page asked for goes. */
+export function watchNativeConnect(onState: (state: NativeConnect) => void): () => void {
+	if (!hasWorkerList()) return () => {};
+	const heard = (event: Event) => {
+		const detail = (event as CustomEvent).detail as Record<string, unknown> | null | undefined;
+		if (!detail || typeof detail.worker !== 'string') return;
+		if (detail.state !== 'connecting' && detail.state !== 'refused') return;
+		onState({ worker: detail.worker, state: detail.state, message: line(detail.message, MAX_REASON) });
+	};
+	window.addEventListener('shuffleconnect', heard);
+	return () => window.removeEventListener('shuffleconnect', heard);
+}
+
+/** Connect the app to one of its workers. The answer comes through `watchNativeConnect`. */
+export function connectNativeWorker(id: string): boolean {
+	return hasWorkerList() && post({ type: 'connect', worker: id });
+}
+
+/** Open the app's page for linking another worker; its Workers screen on older builds. */
+export function addNativeWorker(): boolean {
+	return hasWorkerList() ? post({ type: 'add-worker' }) : openNativeWorkers();
+}
+
+export type PhoneSection = 'account' | 'workers' | 'tools';
+
+/** Open the app's "This phone" page at a section. */
+export function openPhoneSection(section: PhoneSection): boolean {
+	return hasWorkerList() && post({ type: 'app-settings', section });
+}
+
+let readySent = false;
+
+/**
+ * Tell the app the first useful screen is on the glass, so it can take its
+ * loading surface away. Call it when that screen is in the DOM: it waits for
+ * the paint and says so once per page.
+ */
+export function announceUiReady(): void {
+	if (readySent || !hasWorkerList()) return;
+	readySent = true;
+	const say = () => { if (!post({ type: 'ui-ready' })) readySent = false; };
+	// The second frame starts after the first was painted.
+	requestAnimationFrame(() => requestAnimationFrame(say));
 }

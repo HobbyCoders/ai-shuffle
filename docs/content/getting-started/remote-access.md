@@ -36,7 +36,7 @@ This is the easiest way to use AI Shuffle from the Android app, from any network
 
 1. On the worker, open **Settings → Devices** and sign in to (or create) your free HobbyCoders account.
 2. Install the [Android app](https://play.google.com/store/apps/details?id=com.hobbycoders.aishuffle) and sign in with the same account.
-3. Open the worker from your list of workers.
+3. The app opens on your chats. With more than one worker, tap the worker's name under the headline to switch.
 
 Your account sign-in gives your phone access to your linked workers, so keep your HobbyCoders account secure. Each phone or browser shows up under **Settings → Devices**, where you can remove it at any time.
 

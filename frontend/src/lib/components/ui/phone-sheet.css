@@ -39,10 +39,16 @@
 .phone-sheet.tall { height: calc(100dvh - var(--sheet-bottom) - env(safe-area-inset-top, 0px) - 60px); max-height: none; }
 .phone-sheet.dragging { transition: none; user-select: none; -webkit-user-select: none; }
 .phone-sheet.leaving { translate: 0 calc(100% + 40px); transition: translate 0.22s cubic-bezier(0.4, 0, 1, 1); }
+/* The bar at the thumb is 56px high, 10px off the edges; the sheet is 8px off. */
+.phone-sheet.from-bar { --bar: inset(calc(100% - 58px) 2px 2px round 28px); animation-name: phone-sheet-grow; }
+.phone-sheet.from-bar.leaving { translate: none; clip-path: var(--bar); opacity: 0; transition: clip-path 0.22s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.12s ease 0.1s; }
 
 .phone-sheet-head { flex: none; padding: 8px 10px 0 24px; }
 .phone-sheet-grab { display: block; width: 32px; height: 4px; margin: 0 auto; translate: -7px 0; border-radius: 2px; background: var(--border-strong); }
 .phone-sheet-bar { display: flex; align-items: center; min-height: 48px; }
+/* No title: the first row starts at the top and Close stands beside it. */
+.phone-sheet-head.bare { position: relative; z-index: 1; padding-bottom: 14px; }
+.phone-sheet-head.bare .phone-sheet-bar { position: absolute; top: 16px; right: 10px; min-height: 0; }
 .phone-sheet-titles { flex: 1; min-width: 0; }
 .phone-sheet-title { margin: 0; overflow: hidden; font-size: 16px; font-weight: 600; line-height: 22px; letter-spacing: -0.01em; text-overflow: ellipsis; white-space: nowrap; }
 /* The same line, quiet: which chat or tool the sheet is about. */
@@ -183,6 +189,7 @@
 .phone-sheet-action:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 @keyframes phone-sheet-up { from { transform: translateY(calc(100% + 40px)); } }
+@keyframes phone-sheet-grow { from { clip-path: var(--bar); background: var(--muted); } to { clip-path: inset(-40px round 68px); } }
 @keyframes phone-sheet-fade { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
 	.phone-sheet, .phone-sheet-scrim, .phone-menu-extra, .phone-sheet-row, .phone-menu-lead { animation: none; transition: none; }

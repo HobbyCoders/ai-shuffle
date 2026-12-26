@@ -37,7 +37,7 @@ vi.mock('$lib/stores/active-session', async () => {
 });
 vi.mock('$lib/stores/app-data.svelte', async () => {
 	const { writable } = await import('svelte/store');
-	return { appData: { current: { sessions: [] } }, projects: writable([]), sessions: writable([]) };
+	return { appData: { current: { sessions: [] } }, projects: writable([]), sessions: writable([]), sessionListStatus: writable('loading') };
 });
 // Going home changes the screen at once; the history walk behind it is tested in lib/navigation.
 vi.mock('$lib/services/session-navigation', async () => {
@@ -53,6 +53,7 @@ import { platform } from '$lib/stores/platform.svelte';
 import { phoneHome } from '$lib/navigation/phone-home.svelte';
 import { goHome, stepBack } from '$lib/services/session-navigation';
 import { notify } from '$lib/stores/notifications';
+import * as appData from '$lib/stores/app-data.svelte';
 import * as layoutStore from '$lib/stores/layout.svelte';
 import MobileAppLayout from './MobileAppLayout.svelte';
 
@@ -197,17 +198,36 @@ describe('the phone shell in the Android app', () => {
 		(window as TestWindow).shuffleShell = { postMessage };
 		const posted = () => postMessage.mock.calls.map(([raw]) => JSON.parse(raw));
 		const { unmount } = renderShell();
-		await screen.findByRole('button', { name: 'Connected to DesktopWorker. Switch worker' });
+		// Home names it even when there is only one: the way to add another.
+		const named = await screen.findByRole('button', { name: 'Connected to DesktopWorker. Switch worker' });
+		expect(named.textContent?.trim()).toBe('DesktopWorker');
 		phoneHome.open = false;
 		await tick();
 		const described = screen.getByRole('button', { name: 'Chat actions' }).getAttribute('aria-describedby')!;
 		expect(document.getElementById(described)?.textContent).toBe('Connected to DesktopWorker');
 		await fireEvent.click(screen.getByRole('button', { name: 'Connected to DesktopWorker', hidden: false }));
-		expect(await screen.findByRole('dialog', { name: 'Connected to' })).toBeTruthy();
+		expect(await screen.findByRole('dialog', { name: 'Workers' })).toBeTruthy();
 		activeView.set({ type: 'notes' });
 		await tick();
 		expect(posted()).toEqual([{ type: 'worker-bar', shown: true }]);
 		unmount();
 		expect(posted().at(-1)).toEqual({ type: 'worker-bar', shown: false });
+	});
+
+	it('says the page is ready once, when home has its list and not before', async () => {
+		window.__SHUFFLE_MOBILE__ = { apiOrigin: 'https://pc.test', token: 'shc_test', native: { platform: 'android', bridge: 1, capabilities: ['worker-list'] } };
+		(window as TestWindow).shuffleShell = { postMessage };
+		const ready = () => postMessage.mock.calls.filter(([raw]) => JSON.parse(raw).type === 'ui-ready').length;
+		const { sessionListStatus } = appData as unknown as { sessionListStatus: Writable<string> };
+		renderShell();
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		expect(ready()).toBe(0);
+		sessionListStatus.set('ready');
+		await waitFor(() => expect(ready()).toBe(1));
+		sessionListStatus.set('loading');
+		await tick();
+		sessionListStatus.set('ready');
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		expect(ready()).toBe(1);
 	});
 });

@@ -194,10 +194,8 @@
 		drawerOpen?: boolean;
 		/** Phone: the bar at the thumb. `ask` starts a chat, in the project the list is filtered to. */
 		homeBar?: Snippet<[{ ask: () => void; askLabel: string }]>;
-		/** Phone: one line under the headline (the worker, when it is not the usual one). */
+		/** Phone: one line under the headline (the connected worker). */
 		homeNote?: Snippet;
-		/** Phone: the last line of the list. */
-		homeFoot?: Snippet;
 		/** Explicit desktop opt-in: the phone's home must never receive a page panel. */
 		panelHost?: boolean;
 	}
@@ -213,7 +211,6 @@
 		drawerOpen = true,
 		homeBar,
 		homeNote,
-		homeFoot,
 		panelHost = false
 	}: Props = $props();
 
@@ -1944,7 +1941,6 @@
 				{@render nothingActive()}
 			{/if}
 			<div class="home-quiet">{@render quietLanes()}</div>
-			{@render homeFoot?.()}
 		</div>
 
 		<p class="sr-only" aria-live="polite">{moveSaid}</p>

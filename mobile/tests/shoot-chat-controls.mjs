@@ -99,7 +99,7 @@ const scenarios = {
 		const page = await open(`?theme=${theme}&prompt=none`);
 		await page.getByRole('button', { name: /^Connected to/ }).click();
 		await page.waitForTimeout(500);
-		await shot(page, `${theme}-17-connected-to`);
+		await shot(page, `${theme}-17-workers`);
 		await page.close();
 	},
 	// Dragging a sheet's header down closes it.

@@ -6,7 +6,8 @@
 	import { activeSession } from '../../frontend/src/lib/stores/active-session';
 	import type { PermissionRequestData } from '../../frontend/src/lib/components/PermissionRequest.svelte';
 	import type { UserQuestionData } from '../../frontend/src/lib/components/UserQuestion.svelte';
-	import ConnectedWorkerBar from '../src/shell/ConnectedWorkerBar.svelte';
+	import WorkerName from '../src/shell/WorkerName.svelte';
+	import WorkerSwitcher from '../src/shell/WorkerSwitcher.svelte';
 	import MobilePromptDock from '../src/shell/MobilePromptDock.svelte';
 
 	let { permissions: initialPermissions, questions: initialQuestions, title, terminal = false }: {
@@ -19,6 +20,9 @@
 	// svelte-ignore state_referenced_locally
 	let questions = $state(initialQuestions);
 	let browserOpen = $state(false);
+	let workerOpen = $state(false);
+	let workerLabel = $state('');
+	let workerName = $state<string | null>(null);
 	let terminalOpen = $state(false);
 	const answers: unknown[] = [];
 	(window as unknown as { fixtureAnswers: unknown[] }).fixtureAnswers = answers;
@@ -27,7 +31,8 @@
 <BannerHost />
 
 <div class="app-shell">
-	<ConnectedWorkerBar />
+	<WorkerSwitcher bind:open={workerOpen} bind:label={workerLabel} bind:name={workerName} />
+	{#if workerName}<WorkerName worker={{ name: workerName, trouble: null, label: workerLabel, onOpen: () => (workerOpen = true) }} />{/if}
 	<header class="topbar">
 		<button type="button" class="icon-btn" aria-label="Open menu"><Menu size={22} /></button>
 		<div class="title"><strong>{title}</strong><span>ai-shuffle</span></div>

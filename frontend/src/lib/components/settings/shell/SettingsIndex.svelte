@@ -2,9 +2,11 @@
 	/**
 	 * SettingsIndex: title, search, then the ten categories in three groups.
 	 * A category with something to look at shows a dot and count (the
-	 * module's `attention()`). Up/Down move between categories.
+	 * module's `attention()`). Up/Down move between categories. Inside the phone
+	 * app a last group, "This phone", opens the app's own pages.
 	 */
-	import { ChevronLeft, ChevronRight } from 'lucide-svelte';
+	import { ChevronLeft, ChevronRight, MonitorSmartphone, Smartphone, UserRound, Wrench } from 'lucide-svelte';
+	import { addNativeWorker, hasShellBridge, hasWorkerList, nativeAppSettingsRoute, openNativeAppSettings, openPhoneSection } from '$lib/api/native-shell';
 	import { CATEGORIES, CATEGORY_GROUPS } from '$lib/settings/categories';
 	import { MODULES } from '$lib/settings/registry';
 	import { settingsNav } from '$lib/settings/navigation.svelte';
@@ -34,6 +36,19 @@
 		}
 		return out;
 	});
+
+	// The app's own pages. A build from before they had sections has its Workers
+	// screen, and maybe one Settings screen.
+	const phonePages = !hasShellBridge() ? []
+		: hasWorkerList() ? [
+			{ label: 'Account and devices', icon: UserRound, open: () => openPhoneSection('account') },
+			{ label: 'Workers on this phone', icon: MonitorSmartphone, open: () => openPhoneSection('workers') },
+			{ label: 'Phone tools', icon: Wrench, open: () => openPhoneSection('tools') }
+		]
+		: [
+			...(nativeAppSettingsRoute() === 'settings' ? [{ label: 'App settings', icon: Smartphone, open: openNativeAppSettings }] : []),
+			{ label: 'Workers on this phone', icon: MonitorSmartphone, open: addNativeWorker }
+		];
 
 	function isCurrent(id: CategoryId): boolean {
 		return settingsNav.category === id && !(settingsNav.stacked && settingsNav.view === 'index');
@@ -97,6 +112,20 @@
 				{/each}
 			</ul>
 		{/each}
+		{#if phonePages.length}
+			<div class="st-nav-g" id="st-nav-g-this-phone">This phone</div>
+			<ul class="st-nav" aria-labelledby="st-nav-g-this-phone">
+				{#each phonePages as entry (entry.label)}
+					<li>
+						<button type="button" class="st-nav-item" onclick={entry.open} {onkeydown}>
+							<entry.icon />
+							<span class="lbl">{entry.label}</span>
+							<span class="st-go" aria-hidden="true"><ChevronRight /></span>
+						</button>
+					</li>
+				{/each}
+			</ul>
+		{/if}
 	{/if}
 	</nav>
 </ViewPanel>

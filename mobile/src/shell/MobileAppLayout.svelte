@@ -16,9 +16,11 @@
 	 * composer has its place.
 	 */
 	import { flushSync, onMount, tick, untrack } from 'svelte';
-	import { layout, activeView, viewOwnsPanel } from '$lib/stores/layout.svelte';
+	import { layout, activeView, viewOwnsPanel, type ViewType } from '$lib/stores/layout.svelte';
 	import type { AppShellProps } from '$lib/components/layout/app-shell';
 	import { activeSession } from '$lib/stores/active-session';
+	import { sessionListStatus, sessions } from '$lib/stores/app-data.svelte';
+	import { announceUiReady } from '$lib/api/native-shell';
 	import { liveBanners, notify } from '$lib/stores/notifications';
 	import { phoneHome } from '$lib/navigation/phone-home.svelte';
 	import { goHome, pushNewChatHistory, stepBack } from '$lib/services/session-navigation';
@@ -31,9 +33,10 @@
 	import NotificationDock from '$lib/components/NotificationDock.svelte';
 	import CredentialStorageBanner from '$lib/components/CredentialStorageBanner.svelte';
 	import AppTopBar from './AppTopBar.svelte';
-	import ConnectedWorkerBar from './ConnectedWorkerBar.svelte';
 	import PlacesSheet from './PlacesSheet.svelte';
 	import ThumbBar from './ThumbBar.svelte';
+	import WorkerName from './WorkerName.svelte';
+	import WorkerSwitcher from './WorkerSwitcher.svelte';
 	import { canStartSwipe, completes, dragOffset, lockAxis } from './home-swipe';
 
 	let {
@@ -60,7 +63,22 @@
 	let workerOpen = $state(false);
 	let workerLabel = $state('');
 	let workerNotable = $state<string | null>(null);
-	const worker = $derived({ label: workerLabel, notable: workerNotable, labelId: workerLabelId, onOpen: () => (workerOpen = true) });
+	let workerName = $state<string | null>(null);
+	let workerTrouble = $state<string | null>(null);
+	const worker = $derived({ name: workerName, trouble: workerTrouble, label: workerLabel, notable: workerNotable, labelId: workerLabelId, onOpen: () => (workerOpen = true) });
+
+	// --- the app's loading surface ---------------------------------------------------
+	// It covers this page until there is something to use: the list, or a chat's
+	// words. A chat that takes its time is worth seeing as it is.
+	const CHAT_WAIT_MS = 2500;
+	let waited = $state(false);
+	onMount(() => {
+		const timer = setTimeout(() => (waited = true), CHAT_WAIT_MS);
+		return () => clearTimeout(timer);
+	});
+	const useful = $derived(home ? $sessionListStatus !== 'loading' || $sessions.length > 0
+		: onPage || waited || !($activeSession.isRestoringSession || $activeSession.isLoadingSession));
+	$effect(() => { if (useful) announceUiReady(); });
 
 	// --- places -----------------------------------------------------------------
 	/** New chat over home or an open chat: Back returns there. */
@@ -74,6 +92,16 @@
 		start();
 		flushSync();
 		void tick().then(() => pageRef?.querySelector<HTMLElement>('[data-message-editor] [contenteditable="true"]')?.focus({ preventScroll: true }));
+	}
+
+	/** A place from the menu: its name goes on to be the page's title. */
+	function openPlace(feature: ViewType, name: HTMLElement) {
+		onOpenFeature(feature);
+		void flyText(name, () => {
+			const title = pageRef?.querySelector<HTMLElement>('.tb-title:not(.sr-only)');
+			return title?.textContent === name.textContent ? title : null;
+		});
+		lift(name);
 	}
 
 	const back = $derived(phoneBack.onclick
@@ -290,6 +318,7 @@
 				{#snippet homeBar({ ask: start, askLabel }: { ask: () => void; askLabel: string })}
 					<ThumbBar
 						onMenu={() => (placesOpen = true)}
+						onMenuClose={() => (placesOpen = false)}
 						menuOpen={placesOpen}
 						ask={{ label: askLabel, go: () => ask(start) }}
 						onSearch={() => onOpenSpotlight()}
@@ -297,12 +326,7 @@
 					/>
 				{/snippet}
 				{#snippet homeNote()}
-					{#if workerNotable}
-						<button type="button" class="worker-note" aria-haspopup="dialog" onclick={worker.onOpen}>{workerNotable}</button>
-					{/if}
-				{/snippet}
-				{#snippet homeFoot()}
-					<ConnectedWorkerBar labelId={workerLabelId} bind:open={workerOpen} bind:label={workerLabel} bind:notable={workerNotable} />
+					{#if worker.name}<div class="worker-line"><WorkerName {worker} /></div>{/if}
 				{/snippet}
 			</Sidebar>
 			{#if home}<div class="home-alerts"><NotificationDock omit={undoable?.id} /></div>{/if}
@@ -332,12 +356,13 @@
 				{/snippet}
 			</MainPanel>
 			{#if onPage && !typing}
-				<div class="page-dock"><ThumbBar onMenu={() => (placesOpen = true)} menuOpen={placesOpen} {back} /></div>
+				<div class="page-dock"><ThumbBar onMenu={() => (placesOpen = true)} onMenuClose={() => (placesOpen = false)} menuOpen={placesOpen} {back} /></div>
 			{/if}
 		</div>
 	</div>
 </div>
-<PlacesSheet open={placesOpen} {isAdmin} onClose={() => (placesOpen = false)} {onOpenFeature} />
+<WorkerSwitcher labelId={workerLabelId} bind:open={workerOpen} bind:label={workerLabel} bind:notable={workerNotable} bind:name={workerName} bind:trouble={workerTrouble} />
+<PlacesSheet open={placesOpen} {isAdmin} {worker} onClose={() => (placesOpen = false)} onOpen={openPlace} />
 
 <style>
 	.app-shell {
@@ -368,5 +393,5 @@
 	.page-layer.dragging { box-shadow: 0 0 40px color-mix(in oklab, black 18%, transparent); }
 	.page-dock { flex: none; padding-top: 8px; background: var(--background); }
 	.home-alerts { position: absolute; inset: env(safe-area-inset-top, 0px) 0 0; z-index: 9; pointer-events: none; }
-	.worker-note { display: block; min-height: 44px; margin: 4px 0 -14px; padding: 0; border: 0; background: none; color: var(--foreground); font: inherit; font-size: 15px; text-align: left; }
+	.worker-line { margin: 4px 0 -14px; }
 </style>

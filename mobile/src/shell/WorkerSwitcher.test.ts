@@ -1,0 +1,273 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import type { Install } from '$lib/api/installs';
+
+vi.mock('$lib/api/installs', () => ({ listInstalls: vi.fn() }));
+vi.mock('$lib/stores/app-data.svelte', async () => {
+	const { writable } = await import('svelte/store');
+	return { sessions: writable([]) };
+});
+vi.mock('$lib/stores/active-session', async () => {
+	const { writable } = await import('svelte/store');
+	return { streamingSessions: writable(new Map()) };
+});
+const call = vi.hoisted(() => ({ active: false }));
+vi.mock('$lib/services/voiceCall', async () => {
+	const { writable } = await import('svelte/store');
+	return { voiceCallState: writable({ sessionId: 's1' }), isCallActiveFor: () => call.active, hangup: vi.fn(async () => {}) };
+});
+
+import { get } from 'svelte/store';
+import { listInstalls } from '$lib/api/installs';
+import { refreshWorkerPresence, resetWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
+import WorkerSwitcher from './WorkerSwitcher.svelte';
+
+type TestWindow = Window & { shuffleShell?: unknown };
+const realLocation = window.location;
+const postMessage = vi.fn();
+const posted = () => postMessage.mock.calls.map(([raw]) => JSON.parse(raw));
+const installs: Install[] = [
+	{ id: 'pc', device_name: 'DesktopWorker', base_url: 'https://pc.test', platform: null, version: null, capabilities: {}, last_seen: null, online: true, is_self: true },
+	{ id: 'nas', device_name: 'ServerWorker', base_url: 'https://nas.test', platform: null, version: null, capabilities: {}, last_seen: null, online: true, is_self: false }
+];
+const reply = (count = 2) => ({ installs: installs.slice(0, count).map((worker) => ({ ...worker })), self_instance_id: 'pc' });
+
+function inApp(capabilities: string[], bridge = true) {
+	window.__SHUFFLE_MOBILE__ = { apiOrigin: 'https://pc.test', token: 'shc_test', native: { platform: 'android', bridge: 1, capabilities } };
+	if (bridge) (window as TestWindow).shuffleShell = { postMessage };
+}
+const tell = async (type: string, detail: unknown) => { window.dispatchEvent(new CustomEvent(type, { detail })); await tick(); };
+const appList = () => tell('shuffleworkers', { workers: [
+	{ id: 'w1', name: 'DesktopWorker', online: true, current: true, authorized: true, origin: null },
+	{ id: 'w2', name: 'ServerWorker', online: true, current: false, authorized: true, origin: 'https://nas.test' }
+] });
+
+/** Mounted, with what it says to the shell. */
+function show(open = false) {
+	const said = { open, name: null as string | null, trouble: null as string | null, label: '', notable: null as string | null };
+	const props = {};
+	for (const key of Object.keys(said) as (keyof typeof said)[]) {
+		Object.defineProperty(props, key, { enumerable: true, get: () => said[key], set: (v) => { (said[key] as unknown) = v; } });
+	}
+	return { said, ...render(WorkerSwitcher, { props }) };
+}
+const connected = (said: { label: string }) => waitFor(() => expect(said.label).toBe('Connected to DesktopWorker'));
+const row = (name: string) => screen.getByRole('radio', { name: new RegExp(name) });
+
+beforeEach(() => {
+	postMessage.mockReset();
+	vi.mocked(listInstalls).mockReset().mockResolvedValue(reply());
+});
+
+afterEach(() => {
+	cleanup();
+	resetWorkerPresence();
+	call.active = false;
+	localStorage.clear();
+	sessionStorage.clear();
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+	Object.defineProperty(window, 'location', { configurable: true, value: realLocation });
+	delete window.__SHUFFLE_MOBILE__;
+	delete (window as TestWindow).shuffleShell;
+});
+
+describe('the worker line', () => {
+	it('is there with two workers, or in the app, and not for one worker in a browser', async () => {
+		let { said } = show();
+		await connected(said);
+		expect(said.name).toBe('DesktopWorker');
+		cleanup();
+		localStorage.clear();
+		vi.mocked(listInstalls).mockResolvedValue(reply(1));
+		({ said } = show());
+		await connected(said);
+		expect(said.name).toBeNull();
+		cleanup();
+		inApp(['worker-switch']);
+		({ said } = show());
+		await connected(said);
+		expect(said.name).toBe('DesktopWorker');
+	});
+
+	it('is named from the first paint once it was known', async () => {
+		const { said } = show();
+		await connected(said);
+		cleanup();
+		vi.mocked(listInstalls).mockReturnValue(new Promise(() => {}));
+		const next = show();
+		await tick();
+		expect(next.said.name).toBe('DesktopWorker');
+	});
+
+	it('uses the fresh current-worker request instead of an old offline registry heartbeat', async () => {
+		const workers = reply();
+		workers.installs[0].online = false;
+		vi.mocked(listInstalls).mockResolvedValue(workers);
+		const { said } = show();
+		await connected(said);
+		expect(said.trouble).toBeNull();
+	});
+
+	it('is worth saying in a chat only when offline or not the usual worker', async () => {
+		let { said } = show();
+		await connected(said);
+		expect(said.notable).toBeNull();
+		await fireEvent(window, new Event('offline'));
+		expect([said.notable, said.trouble]).toEqual(['DesktopWorker out of reach', 'out of reach']);
+		await fireEvent(window, new Event('online'));
+		await connected(said);
+		expect(listInstalls).toHaveBeenCalledTimes(2);
+		cleanup();
+		localStorage.setItem('ai-shuffle:usual-worker', 'another');
+		({ said } = show());
+		await waitFor(() => expect(said.notable).toBe('On DesktopWorker'));
+	});
+
+	it('asks for the worker list once together with the composer', async () => {
+		const { said } = show();
+		void refreshWorkerPresence();
+		await connected(said);
+		expect(listInstalls).toHaveBeenCalledTimes(1);
+		expect(get(workerInstalls)).toHaveLength(2);
+	});
+
+	it('cancels a pending status request when it unmounts', async () => {
+		const signals: AbortSignal[] = [];
+		vi.mocked(listInstalls).mockImplementationOnce((options) => new Promise((_, reject) => {
+			const signal = options!.signal!;
+			signals.push(signal);
+			signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+		}));
+		const { unmount } = show();
+		await tick();
+		expect(signals[0].aborted).toBe(false);
+		unmount();
+		expect(signals[0].aborted).toBe(true);
+	});
+});
+
+describe('switching in the app', () => {
+	it('names the worker itself for as long as it is there, and asks for the list', async () => {
+		inApp(['worker-list']);
+		const { said, unmount } = show();
+		await connected(said);
+		expect(posted()).toContainEqual({ type: 'worker-bar', shown: true });
+		expect(posted()).toContainEqual({ type: 'worker-list' });
+		expect(posted()).not.toContainEqual({ type: 'worker-bar', shown: false });
+		unmount();
+		expect(posted().at(-1)).toEqual({ type: 'worker-bar', shown: false });
+	});
+
+	it('answers the tap at once, asks the app by its id, and comes back with the reason when refused', async () => {
+		inApp(['worker-list']);
+		const { said } = show(true);
+		await connected(said);
+		await appList();
+		expect(screen.getAllByRole('radio')).toHaveLength(2);
+		await fireEvent.click(row('ServerWorker'));
+		expect(posted().at(-1)).toEqual({ type: 'connect', worker: 'w2' });
+		expect(row('ServerWorker').textContent).toContain('Connecting');
+		expect([said.name, said.trouble]).toEqual(['ServerWorker', 'connecting']);
+		// One switch at a time.
+		await fireEvent.click(row('ServerWorker'));
+		expect(posted().filter((m) => m.type === 'connect')).toHaveLength(1);
+		await tell('shuffleconnect', { worker: 'w2', state: 'connecting' });
+		await tell('shuffleconnect', { worker: 'w2', state: 'refused', message: '<b>No answer</b>' });
+		expect(screen.getByRole('alert').textContent).toBe('<b>No answer</b>');
+		// On the row, and part of what it is called.
+		expect(row('No answer')).toBe(row('ServerWorker'));
+		expect([said.name, said.trouble, said.open]).toEqual(['DesktopWorker', null, true]);
+	});
+
+	it('does not wait for ever for an app that says nothing', async () => {
+		inApp(['worker-list']);
+		const { said } = show(true);
+		await connected(said);
+		await appList();
+		vi.useFakeTimers();
+		await fireEvent.click(row('ServerWorker'));
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(screen.getByRole('alert').textContent).toBe('Could not connect to ServerWorker');
+	});
+
+	it('keeps what is typed for the way back', async () => {
+		inApp(['worker-list']);
+		sessionStorage.setItem('__aihub_draft_new', 'half a thought');
+		const { said } = show(true);
+		await connected(said);
+		await appList();
+		await fireEvent.click(row('ServerWorker'));
+		expect(localStorage.getItem('ai-shuffle:parked-drafts')).toContain('half a thought');
+	});
+
+	it('asks before a switch ends a voice call', async () => {
+		inApp(['worker-list']);
+		const { said } = show(true);
+		await connected(said);
+		await appList();
+		call.active = true;
+		const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+		await fireEvent.click(row('ServerWorker'));
+		expect(posted().some((m) => m.type === 'connect')).toBe(false);
+		expect(said.trouble).toBeNull();
+		await fireEvent.click(row('ServerWorker'));
+		await waitFor(() => expect(posted().at(-1)).toEqual({ type: 'connect', worker: 'w2' }));
+		expect(confirm).toHaveBeenCalledTimes(2);
+	});
+
+	it('adds a worker from the last row, also when this one is out of reach', async () => {
+		inApp(['worker-list']);
+		vi.mocked(listInstalls).mockRejectedValue(new TypeError('Failed to fetch'));
+		const { said } = show(true);
+		await waitFor(() => expect(said.trouble).toBe('out of reach'));
+		expect(screen.getAllByRole('button').at(-1)!.textContent).toContain('Add worker');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add worker' }));
+		expect(posted().at(-1)).toEqual({ type: 'add-worker' });
+		expect(said.open).toBe(false);
+	});
+});
+
+describe('switching without the app\'s list', () => {
+	const assign = vi.fn();
+	beforeEach(() => {
+		assign.mockReset();
+		Object.defineProperty(window, 'location', { configurable: true, value: { href: 'https://pc.test/mobile/', origin: 'https://pc.test', assign } });
+	});
+
+	it('uses ?connect= in an older app, and its Workers screen to add one', async () => {
+		inApp(['worker-switch']);
+		const { said } = show(true);
+		await connected(said);
+		await fireEvent.click(row('ServerWorker'));
+		expect(assign).toHaveBeenCalledWith('https://pc.test/mobile/?connect=https%3A%2F%2Fnas.test');
+		cleanup();
+		await connected(show(true).said);
+		await fireEvent.click(screen.getByRole('button', { name: 'Add worker' }));
+		expect(posted().at(-1)).toEqual({ type: 'workers' });
+		expect(posted().some((m) => ['worker-list', 'connect', 'add-worker'].includes(m.type))).toBe(false);
+	});
+
+	it('opens the other worker\'s own phone UI in a browser, with nothing to add', async () => {
+		const { said } = show(true);
+		await connected(said);
+		expect(screen.queryByRole('button', { name: 'Add worker' })).toBeNull();
+		await fireEvent.click(row('ServerWorker'));
+		expect(assign).toHaveBeenCalledWith('https://nas.test/mobile/');
+	});
+});
+
+describe('the sheet', () => {
+	it('says this worker is out of reach, and retries', async () => {
+		vi.mocked(listInstalls).mockRejectedValue(new TypeError('Failed to fetch'));
+		const { said } = show(true);
+		expect((await screen.findByRole('alert')).textContent).toBe('This worker is out of reach.');
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' }).hasAttribute('disabled')).toBe(false));
+		vi.mocked(listInstalls).mockResolvedValue(reply());
+		await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+		await connected(said);
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(row('DesktopWorker').getAttribute('aria-checked')).toBe('true');
+	});
+});

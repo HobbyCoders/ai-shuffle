@@ -9,7 +9,8 @@
 	 * the chat has a request, access or a saved sign-in), and Tasks opens the list
 	 * of running tasks and watches while there are any.
 	 *
-	 * Setup reads as the model that runs, when the name fits, else as its icon.
+	 * Setup reads as the model that runs and its effort ("Sonnet 5.5 · Medium").
+	 * Beside too many tools the effort goes first, then the name for an icon.
 	 * Its accessible name also carries the agent, worker, project, branch and
 	 * permission; its sheet changes them all. Bypass and Away change what happens
 	 * without the person, so they mark the button.
@@ -103,6 +104,7 @@
 	const setupLabel = $derived(
 		[
 			`Setup: ${setup?.model || 'model loading'}`,
+			setup?.effort ? `${setup.effort} effort` : '',
 			setup?.access ?? '',
 			setup?.away ? 'Away mode on' : '',
 			agentName ?? agentNeeded ?? 'no agent',
@@ -117,20 +119,24 @@
 		if (!$workerInstalls) void refreshWorkerPresence().catch(() => {});
 	});
 
-	/** The model name does not fit beside the tools: Setup shows its icon. */
-	let tight = $state(false);
+	/** What of Setup's words fits beside the tools: model and effort, the model, or its icon. */
+	let fit = $state<'all' | 'model' | 'icon'>('all');
+	const tight = $derived(fit === 'icon');
 	let rowRef = $state<HTMLElement | null>(null);
 	let fitRun = 0;
 	async function measureFit() {
 		const row = rowRef;
 		if (!row) return;
 		const run = ++fitRun;
-		tight = false;
-		await tick();
-		if (run === fitRun && row.scrollWidth > row.clientWidth + 0.5) tight = true;
+		for (const next of setup?.effort ? (['all', 'model'] as const) : (['model'] as const)) {
+			fit = next;
+			await tick();
+			if (run !== fitRun || row.scrollWidth <= row.clientWidth + 0.5) return;
+		}
+		fit = 'icon';
 	}
 	$effect(() => {
-		void [setup?.model, setup?.bypass, setup?.away, tasks?.shown, !!onBrowserToggle, !!terminal, vaultShown];
+		void [setup?.model, setup?.effort, setup?.bypass, setup?.away, tasks?.shown, !!onBrowserToggle, !!terminal, vaultShown];
 		untrack(() => void measureFit());
 	});
 	$effect(() => {
@@ -242,7 +248,7 @@
 			{#if setup?.bypass}<span class="ccl-mark danger" data-bypass-badge aria-hidden="true"><ShieldOff size={named ? 15 : 20} strokeWidth={1.75} /></span>
 			{:else if setup?.away}<span class="ccl-mark" data-away-badge aria-hidden="true"><Moon size={named ? 14 : 20} strokeWidth={1.75} /></span>
 			{:else if !named}<span class="ccl-mark" aria-hidden="true"><SlidersHorizontal size={20} strokeWidth={1.75} /></span>{/if}
-			{#if named}<span class="ccl-word">{setup?.model}</span>{/if}
+			{#if named}<span class="ccl-word">{setup?.model}</span>{#if fit === 'all' && setup?.effort}<span class="ccl-word ccl-effort">{setup.effort}</span>{/if}{/if}
 		</button>
 	{/if}
 </div>
@@ -327,6 +333,7 @@
 	.ccl-setup.named { padding: 0 8px 0 10px; }
 	.ccl-setup:active { opacity: 0.6; }
 	.ccl-word { font-size: 0.9375rem; line-height: 1.2; white-space: nowrap; }
+	.ccl-effort::before { content: '·'; margin-right: 5px; }
 	.ccl-mark { display: grid; place-items: center; }
 	.ccl-mark.danger { color: var(--destructive); }
 

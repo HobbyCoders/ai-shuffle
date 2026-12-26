@@ -45,7 +45,7 @@ Left to right, always on one line, every target 44 px tall:
    - **Browser** and **Terminal** open or close their panel. The button of an open panel is lit (`aria-pressed`). When the terminal cannot open on this worker the button is muted, still answers a tap, and a screen reader hears why (`disabledReason`).
    - **Vault** shows for a chat under way whose Vault has a request, access or a saved sign-in. Waiting requests show as a count in the warning colour; otherwise a dot marks active access or an error.
    - **Tasks** opens the task and watch list and carries the count of running tasks.
-3. **Setup**, a word at the right: the model that runs. It opens the Setup sheet, where every other setting is. Bypass and Away mode are said on it as well, because they change what the chat may do; Bypass is never shown while the chat's own setting is still loading. When the row runs out of room the word becomes the sliders icon. Its accessible name always carries every value.
+3. **Setup**, words at the right: the model that runs and its effort ("Sonnet 5.5 · Medium"), or the model alone when it has no effort levels. It opens the Setup sheet, where every other setting is. Bypass and Away mode are said on it as well, because they change what the chat may do; Bypass is never shown while the chat's own setting is still loading. When the row runs out of room the effort goes first, then the model becomes the sliders icon. Its accessible name always carries every value.
 4. **The mic**.
 5. **One circle**, the only filled button.
 
@@ -88,6 +88,8 @@ An approval, a Vault request or a question does not open a second card. The comp
 Rewritten 2026-12-25, after the owner called the first version's submenus too cluttered. The rule is the same for every phone sheet, in the composer and elsewhere (chat actions, Git, notifications, the browser menu, places, the worker sheet), and one component draws it (`ui/PhoneMenu.svelte` inside `ui/PhoneSheet.svelte`):
 
 > **A sheet opens with one large thing and at most three more. The rest is behind "More".**
+
+The menu of places is the exception: it has no More. Every place is one tap, the four used most large on the left and the rest small beside them. A place says one short fact only when there is something to know, and the connected worker's name is the title. Pressing the menu button, sliding up to a place and letting go is one movement (`mobile/src/shell/menu-slide.ts`).
 
 - **One large line** (28 px) is what the person most likely wants. The rows under it are 52 px high with 17 px text, no icons, no dividers and no section headings.
 - **One value per row**, at the right, and no sentence under it. A row that can do nothing now is not shown.
@@ -146,7 +148,7 @@ Every label is one the app already uses, with two exceptions: the Tool access li
 
 Removed wording: "Chat controls", "Controls", "All chat controls", "Quick controls. Pull up for all controls." (the bar's accessible name becomes "Quick controls").
 
-Accessible names carry the value: "Model: Opus 5.5, reasoning effort High", "Permission mode: Bypass, Away mode on", "Context and usage — 52% of context window used", "Setup: Engineer, runs on Dev sandbox, storefront, branch main", "3 tasks running: 2 agents · 1 shell. Open the list".
+Accessible names carry the value: "Model: Opus 5.5, reasoning effort High", "Permission mode: Bypass, Away mode on", "Context and usage — 52% of context window used", "Setup: Sonnet 5.5, Medium effort, Engineer, runs on Dev sandbox, storefront, branch main", "3 tasks running: 2 agents · 1 shell. Open the list".
 
 ## Tokens
 

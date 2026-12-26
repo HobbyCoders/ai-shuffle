@@ -7,6 +7,7 @@ import { activeSession } from '$lib/stores/active-session';
 import { hydrateModelRegistry } from '$lib/constants/models';
 import ControlsDock from '$lib/components/chat/ControlsDock.svelte';
 import '$lib/test-stubs/composer-dom';
+import type { ComposerSetupState } from '$lib/components/chat/composer-shell';
 import { installMobileShell } from './register';
 
 // Both surfaces render here; the mobile one needs the registered controls sheet.
@@ -54,6 +55,20 @@ const pickLevel = async (index: number) => {
 afterEach(() => document.querySelectorAll('.mcp-portal').forEach((n) => n.remove()));
 
 describe('ControlsDock dynamic effort', () => {
+ it('names no effort on the phone composer until there is a model to run it on', async () => {
+  mocks.get.mockResolvedValue(payload);
+  await hydrateModelRegistry();
+  activeSession.newChat();
+  activeSession.setModelOverride('opus');
+  let setup: ComposerSetupState | null = null;
+  render(ControlsDock, { props: { onSetupChange: (state: ComposerSetupState) => { setup = state; } } });
+  await tick();
+  expect(setup).toMatchObject({ model: 'Select model', effort: '' });
+  activeSession.setModelOverride('prov:codex:gpt-5.6-sol');
+  await tick();
+  expect(setup!.model).not.toBe('Select model');
+  expect(setup!.effort).toBe('Low');
+ });
  // The desktop case passed only when an earlier test in this file had run first; it failed alone.
  it.each(['mobile'])('remembers fast mode per model on %s and restores it after an unsupported model', async (surface) => {
   mocks.get.mockResolvedValue(payload);

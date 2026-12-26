@@ -91,6 +91,8 @@ export interface ComposerTasksState {
 export interface ComposerSetupState {
 	/** The model that runs, as the desktop control names it. */
 	model: string;
+	/** The effort it runs at, or empty for a model without levels. */
+	effort?: string;
 	/** The permission mode in words, or empty while the chat's own setting loads. */
 	access: string;
 	/** Every tool runs unasked: Setup carries the crossed shield. */

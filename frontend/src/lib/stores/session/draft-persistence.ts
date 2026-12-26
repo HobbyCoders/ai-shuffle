@@ -15,6 +15,7 @@
  * privacy modes where storage is disabled), and a persistence failure must
  * never break the composer — all helpers degrade to silent no-ops.
  */
+import { isBundledMobile } from '$lib/api/runtime';
 
 const PREFIX = '__aihub_draft_';
 /** Slot used before a real session id exists (the "new chat" composer). */
@@ -80,4 +81,64 @@ export function flushPendingDraft(): void {
 	const save = pendingSave;
 	pendingSave = null;
 	save?.();
+}
+
+/**
+ * Drafts that outlive the page (the phone app only).
+ *
+ * The app shows one worker at a time and opens a new page to show another, and
+ * with that page this tab's storage is gone. There are no other tabs to leak
+ * into, so the drafts wait in localStorage, which is per worker, and the next
+ * page on this worker takes them back.
+ */
+const PARKED_KEY = 'ai-shuffle:parked-drafts';
+const PARKED_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function parkAll(): void {
+	const drafts: Record<string, string> = {};
+	for (const key of Object.keys(sessionStorage)) {
+		if (key.startsWith(PREFIX)) drafts[key] = sessionStorage.getItem(key) ?? '';
+	}
+	if (Object.keys(drafts).length) localStorage.setItem(PARKED_KEY, JSON.stringify({ at: Date.now(), drafts }));
+	else localStorage.removeItem(PARKED_KEY);
+}
+
+/** Keep what is typed: this page is about to go. */
+export function parkDrafts(): void {
+	flushPendingDraft();
+	if (!isBundledMobile()) return;
+	try {
+		parkAll();
+	} catch {
+		// See writeDraft.
+	}
+}
+
+/** Take back what an earlier page on this worker parked. A draft of this page wins. */
+export function takeParkedDrafts(): void {
+	if (!isBundledMobile()) return;
+	try {
+		const raw = localStorage.getItem(PARKED_KEY);
+		localStorage.removeItem(PARKED_KEY);
+		const parked = JSON.parse(raw ?? 'null') as { at?: unknown; drafts?: unknown } | null;
+		if (!parked || typeof parked.at !== 'number' || Date.now() - parked.at > PARKED_MAX_AGE_MS) return;
+		for (const [key, draft] of Object.entries(parked.drafts ?? {})) {
+			if (key.startsWith(PREFIX) && typeof draft === 'string' && sessionStorage.getItem(key) === null) sessionStorage.setItem(key, draft);
+		}
+	} catch {
+		// See writeDraft.
+	}
+}
+
+/**
+ * The app can also close this page without telling it (its own Workers page, or
+ * Android reclaiming memory): park whenever it leaves the screen.
+ */
+export function keepDraftsAcrossPages(): void {
+	if (!isBundledMobile()) return;
+	takeParkedDrafts();
+	document.addEventListener('visibilitychange', () => {
+		if (document.visibilityState === 'hidden') parkDrafts();
+		else try { localStorage.removeItem(PARKED_KEY); } catch { /* See writeDraft. */ }
+	});
 }
