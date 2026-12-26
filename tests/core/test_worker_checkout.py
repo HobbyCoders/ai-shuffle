@@ -458,6 +458,138 @@ def test_worker_checkout_with_work_is_retained_for_review(repo, worker_runtime, 
     assert project_resolver.resolve_existing_cwd(worker) == worker["worktree_path"]
 
 
+def test_untracked_work_is_kept_when_the_repository_hides_it(repo, worker_runtime):
+    # Git's own refusal to remove a dirty worktree follows this setting too.
+    row, parent, base, _ = repo
+    git(base, "config", "status.showUntrackedFiles", "no")
+
+    def work(path):
+        (path / "notes.txt").write_text("uncommitted findings")
+        assert git(path, "status", "--porcelain") == ""
+
+    worker_runtime.work["hidden"] = work
+    outcome = dispatch(worker="hidden")
+    assert outcome.ok, outcome.error
+    path = Path(database.get_session("hidden")["worktree_path"])
+    assert path.is_dir()
+    assert (path / "notes.txt").read_text() == "uncommitted findings"
+    assert git(parent, "branch", "--list", "chore/task-hidden")
+
+
+def _leave_ignored(path, kept):
+    """Ignored files only, so ``git status`` stays empty: dependencies and tool
+    caches, plus (``kept``) results that exist nowhere else."""
+    names = ["node_modules/pkg/index.js", "app/__pycache__/mod.pyc"]
+    names += [".env", "app/static/report.txt"] if kept else []
+    for name in names:
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text("ignored")
+    assert git(path, "status", "--porcelain", "--untracked-files=all") == ""
+
+
+def _assert_ignored_outcome(parent, path, branch, kept, caplog):
+    logged = [r.getMessage() for r in caplog.records if "worker_checkout: kept" in r.getMessage()]
+    assert path.exists() is kept
+    assert bool(git(parent, "branch", "--list", branch)) is kept
+    if kept:
+        assert (path / ".env").read_text() == (path / "app/static/report.txt").read_text() == "ignored"
+        assert logged and str(path) in logged[0]
+        assert "holds ignored files: .env, app/static/ (1 file)" in logged[0]
+    else:
+        assert not logged
+
+
+@pytest.mark.parametrize("kept", [True, False])
+@pytest.mark.parametrize("head", ["own-branch", "pushed-review"])
+def test_finished_worker_with_only_ignored_files(repo, worker_runtime, caplog, head, kept):
+    # #2397: neither git status nor an unforced worktree remove sees ignored files.
+    row, parent, base, _ = repo
+    git(base, "config", "core.excludesFile", str(base.parent / "ignore"))
+    (base.parent / "ignore").write_text("__pycache__/\n")
+    published = git(base, "rev-parse", "refs/remotes/origin/parent-branch")
+
+    def work(path):
+        if head == "pushed-review":
+            git(path, "checkout", "--detach", published)
+        _leave_ignored(path, kept)
+
+    worker_runtime.work["ignored"] = work
+    with caplog.at_level("INFO", logger=worker_checkout.logger.name):
+        outcome = dispatch(worker="ignored")
+    assert outcome.ok, outcome.error
+    path = Path(database.get_session("ignored")["worktree_path"])
+    _assert_ignored_outcome(parent, path, "chore/task-ignored", kept, caplog)
+
+
+@pytest.mark.parametrize("kept", [True, False])
+@pytest.mark.parametrize("stage", ["provisioning", "session"])
+def test_failed_launch_with_only_ignored_files(repo, worker_runtime, monkeypatch, caplog, stage, kept):
+    # A repository's own post-checkout hook can fill a checkout before launch.
+    row, parent, base, _ = repo
+    git(base, "config", "core.excludesFile", str(base.parent / "ignore"))
+    (base.parent / "ignore").write_text("__pycache__/\n")
+    paths = []
+    ensure = checkout_manager.ensure_checkout
+
+    def filled(*args, **kwargs):
+        paths.append(Path(ensure(*args, **kwargs)))
+        _leave_ignored(paths[0], kept)
+        if stage == "provisioning":
+            monkeypatch.setattr(checkout_manager, "_require_branch_binding", fail)
+        return str(paths[0])
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("launch failed")
+
+    monkeypatch.setattr(checkout_manager, "ensure_checkout", filled)
+    if stage == "session":
+        monkeypatch.setattr(database, "create_session", fail)
+    with caplog.at_level("INFO", logger=worker_checkout.logger.name):
+        outcome = dispatch(worker="unlaunched")
+    assert not outcome.ok and not worker_runtime
+    assert len(paths) == 1
+    _assert_ignored_outcome(parent, paths[0], "chore/task-unlaunched", kept, caplog)
+
+
+@pytest.mark.parametrize("first_scan_times_out", [True, False])
+async def test_windows_precheck_that_keeps_a_checkout_is_final(repo, monkeypatch, first_scan_times_out):
+    # Windows retires the pooled client between a pre-check and the removal
+    # (#1481). A later, successful scan must not remove what the pre-check kept.
+    import os
+    from types import SimpleNamespace
+
+    from app.core import worktree_report
+    from app.core.session_pool import get_session_pool
+
+    row, parent, *_ = repo
+    checkout = worker_checkout.prepare_worker_checkout(row, "windows", "coder")
+    path = Path(checkout.path)
+    (path / "node_modules" / "pkg").mkdir(parents=True)
+    (path / "node_modules" / "pkg" / "index.js").write_text("ignored")
+    run, scans, retired = worktree_report._git, [], []
+
+    def scan(cwd, *args, **kwargs):
+        if args[0] == "ls-files":
+            scans.append(args)
+            if first_scan_times_out and len(scans) == 1:
+                return None  # what _git answers after a timeout
+        return run(cwd, *args, **kwargs)
+
+    async def retire(session_id, *, preserve_session):
+        retired.append((session_id, preserve_session, path.is_dir()))
+
+    monkeypatch.setattr(worktree_report, "_git", scan)
+    monkeypatch.setattr(get_session_pool(), "remove", retire)
+    monkeypatch.setattr(worker_checkout, "os", SimpleNamespace(name="nt", path=os.path))
+    reclaimed = await worker_checkout.reclaim_finished_worker_checkout("windows", checkout)
+    assert reclaimed is not first_scan_times_out
+    assert path.is_dir() is first_scan_times_out
+    assert bool(git(parent, "branch", "--list", checkout.branch)) is first_scan_times_out
+    # Without a timeout: retired once, while the folder still existed, then rechecked.
+    assert retired == ([] if first_scan_times_out else [("windows", True, True)])
+    assert len(scans) == (1 if first_scan_times_out else 2)
+
+
 def test_reclaimed_checkout_is_restored_for_a_resumed_worker(repo, worker_runtime, monkeypatch):
     row, parent, _, tip = repo
     outcome = dispatch(worker="resumable")
