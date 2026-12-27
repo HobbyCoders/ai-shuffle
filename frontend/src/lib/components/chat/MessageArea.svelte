@@ -3465,7 +3465,18 @@
 			if (wasPending) {
 				// Session switch: use aggressive scroll that retries until DOM is stable.
 				// Large content (tables, code blocks) may take multiple frames to render.
-				tick().then(() => scrollToBottomUntilStable());
+				tick().then(async () => {
+					// A desktop prompt can shrink the pane before this row lands and
+					// before the pane's own resize is seen. The room below is still the
+					// taller pane's then, and its bottom is blank: fit it first.
+					if (!platform.isMobile) {
+						followPaneHeight();
+						if (currentTurnAnchorId) await maintainCurrentTurnAnchor();
+						else refreshLatestTurnTailReserve();
+						await tick();
+					}
+					scrollToBottomUntilStable();
+				});
 			} else if (newUserMessage) {
 				// The newly-sent prompt owns a stable top anchor. Its responsive tail
 				// reserve leaves the response room to grow beneath it.
