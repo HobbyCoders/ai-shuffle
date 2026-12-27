@@ -93,6 +93,11 @@ describe('media markdown in the chat render', () => {
 		expect(title(`[Fly High (Screamo)](${url})`)).toBe('Fly High (Screamo)');
 		expect(title(`![Fly High](${url})`)).toBe('Fly High');
 		expect(title(`[**Fly** & \`High\` <3](${url})`)).toBe('Fly & High <3');
+		expect(title(`[Rock &amp; Roll](${url})`)).toBe('Rock & Roll');
+		expect(title(`![Rock &amp; Roll](${url})`)).toBe('Rock & Roll');
+		expect(title(`[**mix of \`a.wav\`** \`&amp;\`](${url})`)).toBe('mix of a.wav &amp;');
+		expect(title(`[*see ![cover](/x.png)*](${url})`)).toBe('see cover');
+		expect(title(`[\\*Live\\* &lt;b&gt;](${url})`)).toBe('*Live* <b>');
 		// No label: the file name still tells two players apart.
 		expect(title(`![](${url})`)).toBe('fly high.mp3');
 	});

@@ -28,6 +28,7 @@
 	import { steerOutcome } from '$lib/utils/steer-outcome';
 	import { Download } from 'lucide-svelte';
 	import {
+		filenameFromMediaUrl,
 		mediaFileLabel,
 		mediaHtml,
 		resolveMediaUrl,
@@ -171,7 +172,9 @@
 				html: sanitizeHtml(mediaHtml(
 					item.kind as MediaKind,
 					item.url,
-					item.label ?? `Generated ${item.kind}${all.length > 1 ? ` ${i + 1}` : ''}`,
+					// A clip's title is its label, else its file name: two calls' clips look the same.
+					item.label ?? ((item.kind === 'audio' && (item.filename ?? filenameFromMediaUrl(item.url)))
+						|| `Generated ${item.kind}${all.length > 1 ? ` ${i + 1}` : ''}`),
 					item.filename
 				))
 			}))

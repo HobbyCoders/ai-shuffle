@@ -230,6 +230,12 @@ describe('ToolUseMessage — generated media results (#784)', () => {
 		expect(outside(c)?.querySelector('audio')).not.toBeNull();
 	});
 
+	it('titles an unnamed clip with its file name', () => {
+		const url = '/api/generated-audio/by-path?path=%2Fw%2Fintro.wav';
+		const c = row('mcp__ai-tools__generateAudio', unified({ success: true, audio_url: url, output_url: url, outputs: [{ url }] }));
+		expect(outside(c)?.querySelector('.generated-audio-title')?.textContent).toBe('intro.wav');
+	});
+
 	it('titles each clip of one result once', () => {
 		const c = row('mcp__ai-tools__generateAudio', unified({
 			success: true, audio_url: art('a'), output_url: art('a'), outputs: [{ url: art('a') }, { url: art('b') }]

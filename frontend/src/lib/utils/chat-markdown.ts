@@ -159,6 +159,27 @@ function isPlacedMedia(token: Token): boolean {
 	return !!embedKind(token.type, token.href) || (token.type === 'image' && !!_media?.hide?.has(token.href));
 }
 
+/**
+ * A player's label as the reader would see it: an audio player shows it as its
+ * title. Not marked's own text renderer, which keeps nested marks and entities.
+ */
+function plainLabel(tokens: Token[]): string {
+	return tokens.map((token) => {
+		if (token.type === 'br') return ' ';
+		// A tag stays as written: "<Unknown Artist>" parses as one.
+		if (token.type === 'codespan' || token.type === 'escape' || token.type === 'html') return token.text;
+		if ('tokens' in token && token.tokens?.length) return plainLabel(token.tokens);
+		return decodeEntities('text' in token ? token.text : token.raw);
+	}).join('');
+}
+
+function decodeEntities(text: string): string {
+	if (!text.includes('&')) return text;
+	const area = document.createElement('textarea');
+	area.innerHTML = text.replace(/</g, '&lt;');
+	return area.value;
+}
+
 const chatMarked = new Marked({
 	breaks: true,
 	gfm: true,
@@ -173,7 +194,7 @@ const chatMarked = new Marked({
 			if (!_media) return Renderer.prototype.image.call(this, token);
 			if (_media.hide?.has(token.href)) return '';
 			const kind = embedKind('image', token.href);
-			return kind ? mediaHtml(kind, token.href, token.text) : Renderer.prototype.image.call(this, token);
+			return kind ? mediaHtml(kind, token.href, plainLabel(token.tokens)) : Renderer.prototype.image.call(this, token);
 		},
 		link(this: Renderer, token: Tokens.Link): string {
 			// Untrusted text: only a plain web or mail address is a link, opened
@@ -187,8 +208,7 @@ const chatMarked = new Marked({
 			const kind = _media && embedKind('link', token.href);
 			if (!kind) return Renderer.prototype.link.call(this, token);
 			if (_media?.hide?.has(token.href)) return '';
-			// An audio player shows its label, so without the markdown around it.
-			return mediaHtml(kind, token.href, this.parser.parseInline(token.tokens, this.parser.textRenderer));
+			return mediaHtml(kind, token.href, plainLabel(token.tokens));
 		},
 		// A paragraph of players alone gets no <p>: a player is a block, and the
 		// browser would close the <p> before it and leave empty paragraphs.
