@@ -188,6 +188,20 @@ def _get_jq_shim_env(env: dict) -> dict:
     return env
 
 
+async def _hand_over(process: asyncio.subprocess.Process, data: bytes) -> tuple[bytes, bytes]:
+    """Give a hook its input and collect its output, even if it never reads.
+
+    A hook that ignores stdin can exit before the write. uvloop then raises
+    RuntimeError, which ``communicate(data)`` lets through, and the answer the
+    hook had already printed, a deny included, was lost.
+    """
+    try:
+        process.stdin.write(data)
+    except (OSError, RuntimeError):
+        pass
+    return await process.communicate()  # flushes and closes stdin
+
+
 async def execute_plugin_hook(
     hook_def: Dict[str, Any],
     hook_input: Dict[str, Any],
@@ -246,7 +260,7 @@ async def execute_plugin_hook(
         )
 
         stdout, stderr = await asyncio.wait_for(
-            process.communicate(stdin_data.encode()),
+            _hand_over(process, stdin_data.encode()),
             timeout=timeout
         )
 
@@ -667,7 +681,7 @@ async def _execute_db_bash_hook(
 
     try:
         stdout, stderr = await asyncio.wait_for(
-            process.communicate(stdin_data.encode()),
+            _hand_over(process, stdin_data.encode()),
             timeout=timeout_seconds,
         )
     except asyncio.TimeoutError:
