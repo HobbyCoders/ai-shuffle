@@ -171,8 +171,11 @@ const streaming = {
 		await mark('open the commands and a card, scroll into them, close them');
 		await press(page, openLog(region).first());
 		await press(page, card(region, 'seq 1 60'));
-		await wheel(page, 200);
+		// Not as far as the end, which follows again, and with the card still on
+		// screen: a click on one that is not jumps up to it, and that stops following.
+		await wheel(page, 100);
 		const pressedAt = await topOf(page, card(region, 'seq 1 60'));
+		expect(pressedAt >= 0, `the card is on screen before the click (${pressedAt}px)`);
 		await press(page, card(region, 'seq 1 60'));
 		await press(page, region.getByRole('button', { name: /^Hide work details/ }).first());
 		await waitChat(page, { streaming: 'true' });
@@ -191,7 +194,8 @@ const streaming = {
 		const closed = await read(page), under = closed.view - closed.contentEnd;
 		log(`closed under a long reply: ${JSON.stringify(closed)}`);
 		expect(under >= 0 && under <= 48, `the reader is still at the end of the reply (${under}px under it)`);
-		expect(Math.abs(closed.height - done.height) <= 1, `all the room is given back (${done.height} -> ${closed.height})`);
+		// Closing also gives back what the last turn held for its status line.
+		expect(closed.height <= done.height + 1, `all the room is given back (${done.height} -> ${closed.height})`);
 	}
 };
 
