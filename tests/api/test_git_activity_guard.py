@@ -462,3 +462,27 @@ def test_guard_sees_every_field_that_can_name_a_branch():
         model = hints.get('body')
         fields |= {key for key, field in getattr(model, 'model_fields', {}).items() if 'str' in str(field.annotation)}
         assert fields - harmless - {'branch_name', *git_owner._BRANCH_FIELDS} == set(), name
+
+
+@pytest.mark.asyncio
+async def test_discard_in_the_parent_keeps_a_busy_detached_checkout(left, from_base):
+    """The guard lets the parent change (#2409); discard must leave the checkout (#2437)."""
+    from app.api.schemas.git import DiscardRequest
+    from app.db import checkouts, database
+
+    experiment = left.base / 'experiment'  # an ordinary folder, not Git-ignored
+    _git(left.base, 'worktree', 'add', str(experiment), '-b', 'experiment')
+    checkouts.upsert_checkout(left.project, 'here', str(experiment), branch='experiment')
+    database.set_session_branch('worker', 'experiment', left.project)
+    _git(experiment, 'checkout', '--detach')
+    (experiment / 'unsaved').write_text('work')
+    (left.base / 'unrelated').write_text('x')
+    files = activity.git_service.get_status(str(left.base))['untracked']
+    assert sorted(files) == ['experiment/', 'unrelated']  # what "discard all" sends
+
+    result = await from_base('discard_changes', body=DiscardRequest(
+        files=files, file_statuses=dict.fromkeys(files, 'untracked')))
+    assert (experiment / 'unsaved').read_text() == 'work'
+    assert _git(experiment, 'rev-parse', '--show-toplevel') == str(experiment)
+    assert not (left.base / 'unrelated').exists()
+    assert not result.success
