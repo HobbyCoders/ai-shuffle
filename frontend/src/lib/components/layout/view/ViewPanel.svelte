@@ -126,7 +126,8 @@
 	.index { overflow-y: auto; scrollbar-gutter: stable; }
 	.index > :global(*) { box-sizing: border-box; flex: none; width: 100%; max-width: calc(1180px + 2 * var(--page-inset)); margin-inline: auto; padding-inline: var(--page-inset); }
 	.index { --page-inset: clamp(20px, 4.6cqi, 48px); }
-	.index .panel-header { height: auto; min-height: 72px; gap: 16px; padding-top: 34px; }
+	/* `.view-panel` too: over the title-bar height the desktop app gives a panel's header (app.css). */
+	.view-panel.index .panel-header { height: auto; min-height: 72px; gap: 16px; padding-top: 34px; }
 	.page-name { min-width: 0; }
 	.page-name h1 { font-size: 40px; font-weight: 640; line-height: 50px; letter-spacing: -0.036em; overflow-wrap: anywhere; }
 	.page-name p { min-height: 22px; margin: 2px 0 0; font-size: 15px; line-height: 22px; color: var(--st-mfg); }
@@ -141,7 +142,7 @@
 	.index .panel-footer { padding-block: 0 32px; }
 	@container view-panel (max-width: 560px) { .page-name h1 { font-size: 32px; line-height: 40px; } }
 	/* The column beside an open item: its name leads back to the page. */
-	.slim .panel-header { padding-left: 8px; height: 60px; }
+	.view-panel.slim .panel-header { padding-left: 8px; height: 60px; }
 	.slim .panel-header h1:not(:has(button)) { padding-left: 12px; }
 	.to-list { display: flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px 0 8px; border: 0; border-radius: 18px; background: none; color: inherit; font: inherit; }
 	.to-list :global(svg) { color: var(--st-mfg); }

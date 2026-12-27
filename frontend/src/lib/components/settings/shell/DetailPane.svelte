@@ -243,8 +243,8 @@
 	.st-dh:global(:has(> .st-identity > *)):has(> .st-dha) { grid-template-columns: auto minmax(0, 1fr) auto; }
 	/* The host bar names content-first pages on phone. Keep their semantic
 	   heading, but do not repeat that title in the shared detail header. */
-	:global(html[data-platform='mobile'] .view-shell[data-stacked][data-content-first]) .st-dh { padding-top: 12px; }
-	:global(html[data-platform='mobile'] .view-shell[data-stacked][data-content-first]) h2 {
+	:global(:where(html[data-platform='mobile']) .view-shell[data-stacked][data-content-first]) .st-dh { padding-top: 12px; }
+	:global(:where(html[data-platform='mobile']) .view-shell[data-stacked][data-content-first]) h2 {
 		position: absolute;
 		width: 1px;
 		height: 1px;

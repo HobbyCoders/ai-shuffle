@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Automation } from '$lib/api/automations';
-import { automationStanding, byStanding, nextCronRun } from './schedule';
+import { automationStanding, byStanding, nextCronRun, whenText } from './schedule';
 
 const at = (iso: string) => Date.parse(iso);
 const next = (cron: string, zone: string, from: string) => {
@@ -30,6 +30,15 @@ describe('nextCronRun', () => {
 		expect(next('nope', 'UTC', '2026-01-05T10:00:00Z')).toBeNull();
 		expect(next('0 9 last * *', 'UTC', '2026-01-05T10:00:00Z')).toBeNull();
 		expect(next('0 9 * * *', 'Nowhere/Land', '2026-01-05T10:00:00Z')).toBeNull();
+	});
+});
+
+describe('whenText', () => {
+	it('names the day as the chosen time zone has it', () => {
+		const run = at('2026-01-06T02:00:00Z'), now = at('2026-01-05T20:00:00Z');
+		expect(whenText(run, now, 'UTC')).toMatch(/^tomorrow at 2:00/);
+		expect(whenText(run, now, 'America/New_York')).toMatch(/^today at 9:00/);
+		expect(whenText(at('2026-01-09T12:00:00Z'), now, 'UTC')).toMatch(/^Friday at 12:00/);
 	});
 });
 

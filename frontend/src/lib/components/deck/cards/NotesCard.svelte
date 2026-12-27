@@ -463,7 +463,8 @@
 		isCreatingNew = false;
 		attachments = [];
 		closeAutocomplete();
-		loadData();
+		// Quietly: the list comes back at once, with the note's row still in it.
+		loadData(notes.length > 0);
 	}
 
 	// Save the current note (create or update)

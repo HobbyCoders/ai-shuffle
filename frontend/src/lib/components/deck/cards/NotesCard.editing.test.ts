@@ -62,6 +62,17 @@ describe('Notes create, rename and delete', () => {
 		expect(updateNote).not.toHaveBeenCalled();
 	});
 
+	it('going back keeps the rows on screen while the list is read again', async () => {
+		render(NotesCard);
+		await fireEvent.click(await screen.findByRole('button', { name: /Note B/ }));
+		await waitFor(() => expect(title().value).toBe('Note B'));
+		vi.mocked(getNotes).mockReturnValue(new Promise(() => {}));
+		await new Promise((done) => setTimeout(done));
+		await fireEvent.click(screen.getByRole('button', { name: 'Back to Notes' }));
+		await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Note title' })).toBeNull());
+		expect(screen.getByRole('button', { name: /Note B/ })).toBeTruthy();
+	});
+
 	it('closing an untitled draft asks first, and discarding it closes the editor without saving', async () => {
 		render(NotesCard);
 		await fireEvent.click(newNote());

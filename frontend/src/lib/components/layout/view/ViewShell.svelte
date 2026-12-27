@@ -128,7 +128,10 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 				const row = pressed;
 				const title = openFromList(shell, place, row);
 				if (row) void tick().then(() => {
-					if (!mainSlot?.contains(document.activeElement)) title()?.focus({ preventScroll: true });
+					if (mainSlot?.contains(document.activeElement)) return;
+					// Never into a title that is a field (a note's): the next key would edit it.
+					const name = title();
+					(name?.matches('input, textarea') ? mainSlot : name)?.focus({ preventScroll: true });
 				});
 			} else if (now === 'index') {
 				const held = shell.contains(document.activeElement) || document.activeElement === document.body;
@@ -225,7 +228,7 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 	<div class="inline-panel" hidden={noList} inert={noList} onclickcapture={notePress}>
 		{@render panel()}
 	</div>
-	<section class="view-main-slot st-scroll" class:settings-viewport={nestedPanes} class:st-dpane={!nestedPanes} aria-label="Details" bind:this={mainSlot} hidden={noDetail} inert={noDetail}>
+	<section class="view-main-slot st-scroll" class:settings-viewport={nestedPanes} class:st-dpane={!nestedPanes} aria-label="Details" tabindex="-1" bind:this={mainSlot} hidden={noDetail} inert={noDetail}>
 		<div class="view-titlebar" aria-hidden="true"></div>
 		{@render main(back)}
 	</section>
@@ -236,7 +239,7 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 	.view-shell[data-stacked], .view-shell:is([data-mode='index'], [data-mode='page']) { grid-template-columns: minmax(0, 1fr); }
 	/* --shell-top: the hidden side panel's control floats over the page's top left. */
 	.inline-panel { box-sizing: border-box; min-height: 0; min-width: 0; padding-top: var(--shell-top, 0px); border-right: 1px solid var(--border); }
-	.view-main-slot { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; container: st-detail / inline-size; }
+	.view-main-slot { outline: none; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; container: st-detail / inline-size; }
 	/* One stable, invisible window-drag band, including when no object is
 	   selected. Sticky so it stays at the top while the detail scrolls; the
 	   negative margin keeps it out of layout. It precedes the controls in
@@ -246,5 +249,6 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 	.inline-panel[hidden], .view-main-slot[hidden] { display: none; }
 	.view-shell:is([data-stacked], [data-mode='index']) .inline-panel { border-right: 0; }
 	.view-shell[data-stacked] .view-main-slot { box-sizing: border-box; padding-top: var(--shell-top, 0px); scrollbar-gutter: auto; }
+	.view-shell[data-mode='page'] .view-main-slot { box-sizing: border-box; padding-top: var(--shell-top, 0px); }
 	.view-shell[data-stacked][data-content-first] :global(.st-dtop .st-back) { display: none; }
 </style>

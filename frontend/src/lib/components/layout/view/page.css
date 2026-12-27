@@ -107,7 +107,8 @@ html[data-platform='desktop'] .settings-shell[data-stacked] .st-nav-g { padding:
 html[data-platform='desktop'] .settings-shell[data-stacked] .st-nav-item { width: calc(100% + 24px); height: 44px; gap: 12px; margin-inline: -12px; padding: 0 12px; color: var(--st-fg); font-weight: 500; }
 html[data-platform='desktop'] .settings-shell[data-stacked] .st-nav-item > svg:first-child { color: var(--st-mfg); }
 
-/* The way back from an item in a narrow card: on the text's edge, no rule under it. */
+/* An item in a narrow card starts on the page's own text edge, its way back too, with no rule under it. */
+html[data-platform='desktop'] .settings-shell[data-stacked] .st-dwrap { padding-inline: var(--st-gutter); }
 html[data-platform='desktop'] .settings-shell[data-stacked] .st-back-row { margin-bottom: 4px; padding-inline: calc(var(--st-gutter) - 8px); border-bottom: 0; }
 /* A Settings item that takes the page has its way back above its name. */
 html[data-platform='desktop'] .settings-shell:not([data-stacked]) .st-coll[data-replace='detail'] .st-dwrap { padding-top: 58px; }

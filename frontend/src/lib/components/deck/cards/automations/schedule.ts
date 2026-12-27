@@ -8,6 +8,7 @@
  */
 import type { Automation, TriggerItem } from '$lib/api/automations';
 import type { LineState } from '$lib/components/ui/StateLine.svelte';
+import { timezonePreference } from '$lib/stores/timezonePreference.svelte';
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -88,13 +89,14 @@ export function nextRun(a: Automation, now: number): number | null {
 	return times.length ? Math.min(...times) : null;
 }
 
-/** "today at 9:00 AM", "tomorrow at …", "Friday at …", "Jan 3 at …". */
-export function whenText(at: number, now: number): string {
-	const day = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
-	const time = new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+/** "today at 9:00 AM", "tomorrow at …", "Friday at …", "Jan 3 at …", in the time zone the app is set to. */
+export function whenText(at: number, now: number, timeZone = timezonePreference.resolveTimezone()): string {
+	// 'en-CA' writes a day as 2026-01-05, which reads back as that day in UTC.
+	const day = (ms: number) => Date.parse(new Date(ms).toLocaleDateString('en-CA', { timeZone }));
+	const time = new Date(at).toLocaleTimeString(undefined, { timeZone, hour: 'numeric', minute: '2-digit' });
 	const ahead = Math.round((day(at) - day(now)) / DAY);
 	const date = ahead === 0 ? 'today' : ahead === 1 ? 'tomorrow'
-		: new Date(at).toLocaleDateString(undefined, ahead < 7 ? { weekday: 'long' } : { month: 'short', day: 'numeric' });
+		: new Date(at).toLocaleDateString(undefined, ahead < 7 ? { timeZone, weekday: 'long' } : { timeZone, month: 'short', day: 'numeric' });
 	return `${date} at ${time}`;
 }
 

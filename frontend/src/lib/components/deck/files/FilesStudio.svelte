@@ -611,5 +611,10 @@
 	:global(html[data-platform='desktop']) .fs-crumbs { margin-left: -8px; }
 	:global(html[data-platform='desktop']) .fs-crumbs button { height: 24px; min-height: 24px; padding-inline: 8px; font-size: 14.5px; font-weight: 400; }
 	:global(html[data-platform='desktop']) .fs-droplay { border-radius: 14px; }
+	/* Beside the folders in a small window the name keeps the room; the open file says its size and date. */
+	@container st-detail (max-width: 560px) {
+		:global(html[data-platform='desktop']) .fs-row { grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-areas: "select name actions"; gap: 8px; }
+		:global(html[data-platform='desktop']) :is(.fs-sz, .fs-md, .fs-actions-head) { display: none; }
+	}
 	@media (prefers-reduced-motion: reduce) { :global(.fs-spin) { animation: none; } }
 </style>
