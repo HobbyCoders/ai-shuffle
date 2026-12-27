@@ -14,17 +14,14 @@
  * Line one is the title and a clock in one neutral tone. A chat that is
 	 * running shows how long this turn has run (only a row working right now ticks
 	 * seconds); a chat at rest shows how long ago it last did anything. The total
-	 * working time is in the clock's hover title. Line two starts with the state in
-	 * words (see `rowState`), so no state needs a hover, then one calm line of
-	 * facts: PR state, diffstat, then branch, the only segment that gives way. A
-	 * result that arrived while the chat was not on screen reads "New reply", with
-	 * a bar down the row's left edge and a heavier title, until the chat is opened.
-	 * The Settled lane is the same row, quieter: no word for how it ended, and
-	 * colour only on the PR.
+	 * working time is in the clock's hover title. Line two is one plain sentence:
+	 * what the chat wants or is doing (`saying`, for the open chat, whose prompts
+	 * and tools are here), else its state, project, pull request and worker. The
+	 * provider, the branch and the diff counts are in the chat and the hover tip.
+	 * A result that arrived while the chat was not on screen reads "New reply",
+	 * with a heavier title, until the chat is opened. No button here answers a chat.
 	 *
-	 * The phone app's row is the home screen's: the line, a large title, one plain
- * sentence about what is happening, and the time. The provider, the branch and
- * the diff counts are in the chat itself.
+	 * The phone app's row is the same one at the home screen's size.
  *
  * The state word and line two are hidden from screen readers; `.details` says
 	 * them once, in order, with the several-PR chip speaking for itself. The row's
@@ -58,11 +55,6 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { AlarmClock, AlarmClockOff, Check, Undo2 } from 'lucide-svelte';
 	import type { Session } from '$lib/api/client';
-	import { decodeProviderModel, getClaudeDisplay, getProviderDisplay, getProviders, NATIVE_PROVIDER_KEY } from '$lib/constants/models';
-	import ProviderGlyph, { providerGlyphKind } from '$lib/components/settings/ProviderGlyph.svelte';
-	import { classifyRow } from '$lib/components/settings/providers/providers-model';
-
-	const MARK_STROKE = 1.5;
 
 	import StateLine, { type LineState } from '$lib/components/ui/StateLine.svelte';
 	import { appData } from '$lib/stores/app-data.svelte';
@@ -117,6 +109,8 @@
 		/** Its conversation is being compacted right now (known for the open
 		 *  session only): the state mark and its word say so. */
 		compacting?: boolean;
+		/** What it asks for or is doing right now (known for the open session only). */
+		saying?: string | null;
 		/** Its result arrived while the chat was not on screen (see
 		 *  stores/session/unread-results): the row says "New reply" and stands out
 		 *  until the chat is opened. */
@@ -173,6 +167,7 @@
 		projectLabel,
 		active = false,
 		compacting = false,
+		saying = null,
 		unread = false,
 		now,
 		timestamp,
@@ -244,20 +239,6 @@
 	});
 	const title = $derived(session.title?.trim() || 'Untitled');
 	const device = $derived(deviceLabel(session));
-	const providerBadge = $derived.by(() => {
-		const id = session.provider_id || decodeProviderModel(session.model)?.providerId;
-		if (id === NATIVE_PROVIDER_KEY || (!id && session.provider_id === null)) {
-			return { name: getClaudeDisplay().name, kind: providerGlyphKind(NATIVE_PROVIDER_KEY) };
-		}
-		// Older session rows may omit the binding entirely; that's not native Claude.
-		if (!id) return null;
-		const entry = getProviders().find((provider) => provider.id === id);
-		if (!entry) return { name: 'Unknown provider', kind: providerGlyphKind(undefined) };
-		// Legacy ChatGPT/Grok sign-ins can have provider_type 'custom'.
-		const rowClass = classifyRow({ provider_type: entry.provider_type, auth_mode: entry.auth_mode ?? null });
-		const type = rowClass === 'custom' ? entry.provider_type : rowClass;
-		return { name: getProviderDisplay({ ...entry, provider_type: type }).name, kind: providerGlyphKind(type) };
-	});
 	const branch = $derived(branchLabel(session));
 	const statusWord = $derived(runtimeStatusWord(status, compacting));
 	// The word line two starts with. A settled or snoozed row is history: it
@@ -428,13 +409,11 @@
 		return until === null || until <= now ? null : snoozeLabel(until, now);
 	});
 	const remote = $derived(!!session.is_remote);
-	// The branch drops the prefix every branch carries; the hover tip keeps it whole.
-	const whereText = $derived(
-		[showProject ? projectLabel : null, branch ? shortBranch(branch) : null].filter(Boolean).join(' · ') || null
-	);
+	/** The row stands under no project header in a list that spans several. */
+	const whereText = $derived(phone || showProject ? projectLabel : null);
 	// Nothing to report, not even a state: the line holds the chat's working
 	// total, which the clock no longer shows. A chat that never worked has none.
-	const factless = $derived(!said && !showPr && !diff && !progressWord && !whereText && !snoozeText);
+	const factless = $derived(!said && !showPr && !diff && !progressWord && !(showProject || branch) && !snoozeText);
 	const workedText = $derived(factless && workMs >= 60_000 ? `Worked ${formatRowTime(workMs, false)}` : null);
 
 	// The row's whole story, for the hover tip. The clock speaks for itself.
@@ -454,16 +433,17 @@
 	// carries a time at all.
 	const showTimer = $derived(clockRuns || lastActivity > 0);
 
-	// The phone's line two: what is happening, in one plain sentence. The line
-	// beside it already says "working", so a working row names its project.
-	const PHONE_ASKS: Partial<Record<SessionCardStatus, string>> = {
+	// Line two: what is happening, in one plain sentence. The line beside it
+	// already says "working", so a working row names its project.
+	const ASKS: Partial<Record<SessionCardStatus, string>> = {
 		needs_permission: 'Wants your approval', has_question: 'Asked a question', await: 'Waiting for your reply', failed: 'Stopped with an error'
 	};
-	const phoneGit = $derived(showPr ? prText : (gitProgressWord(stage, !!gitStatus?.has_changes)?.toLowerCase() ?? null));
-	const phoneLine = $derived.by(() => {
-		const ask = PHONE_ASKS[status];
+	const gitWord = $derived(showPr ? prText : (gitProgressWord(stage, !!gitStatus?.has_changes)?.toLowerCase() ?? null));
+	const plainLine = $derived.by(() => {
+		const ask = saying ?? ASKS[status];
 		const state = compact || ask ? null : compacting && status === 'working' ? 'Compacting' : said && !['Working', 'Done'].includes(said.word) ? said.word : null;
-		return [ask, state, ask ? null : projectLabel, ask || multiPr ? null : phoneGit, snoozeText, remote ? `on ${device}` : null].filter(Boolean).join(', ');
+		const line = [ask, state, ask ? null : whereText, ask || multiPr ? null : gitWord, snoozeText, remote ? `on ${device}` : null].filter(Boolean).join(', ');
+		return phone ? line : line || workedText || said?.word || statusWord;
 	});
 
 	// Read with the sidebar's clock, so a row whose snooze has run out already
@@ -934,7 +914,7 @@
 	>
 		{#snippet stateMark()}
 			<span class="lead" aria-hidden="true" title={leadTip}>
-				<StateLine state={line} width={phone ? 30 : 18} height={phone ? 16 : 12} />
+				<StateLine state={line} width={phone ? 30 : 26} height={phone ? 16 : 14} />
 			</span>
 		{/snippet}
 
@@ -972,50 +952,8 @@
 
 			<!-- Always here, so a row keeps its height through every state. -->
 			<span class="l2">
-				{#if phone}
-					<span class="say {attention ? 'warn' : failed ? 'danger' : fresh ? 'fresh' : ''}" aria-hidden="true">{phoneLine}</span>
-					{#if multiPr}{@render multiPrChip()}{/if}
-				{:else}
-				<!-- First, and never dropped: what the chat is doing or how it ended. -->
-				{#if said}
-					<span class="st state {said.tone}" aria-hidden="true">{said.word}</span>
-				{/if}
-				{#if showPr}
-					{#if multiPr}
-						{@render multiPrChip()}
-					{:else}
-						<span class="st pr" aria-hidden="true" class:green={prTone === 'open'} class:purple={prTone === 'merged'} class:muted={prTone === 'closed'}>{prText}</span>
-					{/if}
-				{/if}
-				<!-- Whatever no longer fits drops whole, last first (see .rest). -->
-				<span class="rest">
-					{#if diff}
-						<span class="diff" aria-hidden="true"><span class="p">{diff.plus}</span> <span class="m">{diff.minus}</span></span>
-					{:else if progressWord}
-						<span class="st progress" class:uncommitted={!compact && stage === 'dirty'} aria-hidden="true">{progressWord}</span>
-					{/if}
-					{#if snoozeText}
-						<span class="snooze-until" aria-hidden="true"><AlarmClock size={11} strokeWidth={MARK_STROKE} />{snoozeText}</span>
-					{/if}
-					{#if whereText}
-						<span class="where" aria-hidden="true">{whereText}</span>
-					{:else if workedText}
-						<span class="where" aria-hidden="true">{workedText}</span>
-					{/if}
-				</span>
-				{#if providerBadge || remote}
-					<span class="row-marks">
-						<!-- Another worker's chat names it: with several machines, which
-						     one is half of what is going on. `.details` reads it out. -->
-						{#if remote}
-							<span class="worker" aria-hidden="true" title={`On ${device}`}>{device}</span>
-						{/if}
-						{#if providerBadge}
-							<span role="img" aria-label={`Provider: ${providerBadge.name}`} title={providerBadge.name}><ProviderGlyph kind={providerBadge.kind} size={12} /></span>
-						{/if}
-					</span>
-				{/if}
-				{/if}
+				<span class="say {attention ? 'warn' : failed ? 'danger' : fresh ? 'fresh' : ''}" aria-hidden="true">{plainLine}</span>
+				{#if multiPr}{@render multiPrChip()}{/if}
 			</span>
 
 			<span class="details sr-only">{rowSpeech}</span>
@@ -1064,7 +1002,7 @@
 	.scard-frame {
 		position: relative;
 		width: 100%;
-		border-radius: var(--radius-control);
+		border-radius: 12px;
 		overflow: hidden;
 		/* Vertical scroll stays native; a horizontal drag is the row's own. */
 		touch-action: pan-y;
@@ -1129,32 +1067,31 @@
 	/* ── The row itself ─────────────────────────────────────────────────
 	   Clear, so the sliding highlight shows under it. Both lines have a fixed height and
 	   line two is always rendered, so no status change can move the rows below.
-	   Active: 6 + 20 + 17 + 6 = 49, plus the list's 2px gap, a 51px pitch.
-	   Settled: 4 + 19 + 16 + 3 = 42, a 44px pitch. */
+	   10 + 22 + 21 + 10 = 63. Settled: 7 + 20 + 19 + 7 = 53. */
 	.scard {
 		position: relative;
 		z-index: 1;
 		display: grid;
 		grid-template-columns: var(--state-col) minmax(0, 1fr);
-		column-gap: 6px;
+		column-gap: 12px;
 		align-items: start;
 		width: 100%;
-		padding: 6px 8px;
+		padding: 10px 12px;
 		border: none;
-		border-radius: var(--radius-control);
+		border-radius: 12px;
 		background: transparent;
 		color: inherit;
 		text-align: left;
 		cursor: pointer;
 		transition: transform 300ms cubic-bezier(0.16, 1, 0.3, 1), background-color 120ms ease;
-		--state-col: 18px;
-		--line-1: 20px;
-		--line-2: 17px;
+		--state-col: 26px;
+		--line-1: 22px;
+		--line-2: 21px;
 	}
 	.scard.compact {
-		padding: 4px 8px 3px;
-		--line-1: 19px;
-		--line-2: 16px;
+		padding: 7px 12px;
+		--line-1: 20px;
+		--line-2: 19px;
 	}
 	/* Opaque while a lane is painted behind it. */
 	.scard-frame:is(.dragging, .sliding, .swiping) .scard { background: var(--sidebar); }
@@ -1197,28 +1134,18 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: 13.5px;
-		font-weight: 450;
+		font-size: 15.5px;
+		font-weight: 500;
+		letter-spacing: -0.01em;
 		color: var(--sidebar-foreground);
 	}
-	.scard.emphasized .title { font-weight: 500; }
-	/* A result nobody has opened yet: a bar down the row's left edge, a heavier
-	   title and the "New reply" word, so it never rests on colour alone. */
-	.scard.fresh .title { font-weight: 600; }
-	.scard.fresh::before {
-		content: '';
-		position: absolute;
-		top: 7px;
-		bottom: 7px;
-		left: 0;
-		width: 2px;
-		border-radius: 1px;
-		background: var(--primary);
-		forced-color-adjust: none;
-	}
+	.scard.emphasized .title { font-weight: 600; }
+	/* A result nobody has opened yet: a heavier title and the "New reply" word,
+	   so it never rests on colour alone. */
+	.scard.fresh .title { font-weight: 680; }
 	/* Settled answers "how did this end", in secondary text. */
 	.scard.compact .title {
-		font-size: 13px;
+		font-size: 14.5px;
 		color: var(--sidebar-muted);
 		transition: color 120ms ease;
 	}
@@ -1236,96 +1163,21 @@
 		white-space: nowrap;
 	}
 
-	/* Line two: one calm line of facts, in the order PR, diff, branch. It never
-	   wraps visibly and never shows half a number: the PR always stays, and `.rest` wraps onto a second line its fixed height hides, so a fact
-	   that no longer fits disappears whole. */
+	/* Line two: one sentence, cut with an ellipsis, and the several-PR chip. */
 	.l2 {
 		display: flex;
 		align-items: flex-start;
 		gap: 8px;
 		min-width: 0;
 		height: var(--line-2);
-		font-size: var(--fs-label);
+		font-size: 14px;
 		line-height: var(--line-2);
 		white-space: nowrap;
-		color: var(--subtle-foreground);
+		color: var(--muted-foreground);
 	}
-	.rest {
-		display: flex;
-		flex: 1 1 0;
-		flex-wrap: wrap;
-		align-content: flex-start;
-		align-items: flex-start;
-		column-gap: 8px;
-		min-width: 0;
-		height: var(--line-2);
-		overflow: hidden;
-	}
-	/* Holds the first line, so even the first fact wraps out of sight whole when
-	   it does not fit, instead of being cut mid-number. The margin cancels its gap. */
-	.rest::before {
-		content: '';
-		flex: none;
-		width: 0;
-		height: var(--line-2);
-		margin-right: -8px;
-	}
-	.st {
-		flex: none;
-		white-space: nowrap;
-	}
-	/* Always stays, but on a very narrow panel it ends in an ellipsis, not past
-	   the row. */
-	.st.pr {
-		flex: 0 1 auto;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	/* The state word takes its state's tone; a finished or stopped one stays in
-	   the line's own quiet tone. */
-	.st.state.live { color: var(--primary); }
-	.st.state.warn { color: var(--warning); }
-	.st.state.danger { color: var(--destructive); }
-	.st.state.fresh { color: var(--primary); font-weight: 600; }
-	.st.pr.green { color: var(--success); }
-	.st.pr.purple { color: var(--status-merged); }
-	.st.pr.muted { color: var(--subtle-foreground); }
-	.st.progress.uncommitted { color: var(--warning); }
-	.diff {
-		flex: none;
-		font-variant-numeric: tabular-nums;
-	}
-	.diff .p { color: var(--success); }
-	.diff .m { color: var(--destructive); }
-	/* The only fact that truncates, and not into a stump. */
-	.snooze-until {
-		display: inline-flex;
-		flex: none;
-		align-items: center;
-		gap: 3px;
-		font-variant-numeric: tabular-nums;
-	}
-	.where {
-		flex: 1 1 0;
-		min-width: 56px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	/* Keep the provider and remote worker marks together under the timer. */
-	.row-marks {
-		display: inline-flex;
-		flex: none;
-		align-self: center;
-		gap: 4px;
-	}
-	.row-marks > span { display: inline-flex; }
-	.row-marks > .worker {
-		display: block;
-		max-width: 76px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
+	.compact .l2 { font-size: 13px; }
+	/* What a chat asks is for the owner to read, so it is ink; the mark has the colour. */
+	.scard-frame:not(.phone) .say:is(.warn, .danger) { color: var(--foreground); }
 
 	/* Several PRs: each count keeps its state's tone; the chip opens the list.
 	   A button that reads as inline text: no box, no font or line-height of its
@@ -1380,7 +1232,6 @@
 	.scard-frame.phone .scard.compact .title { font-size: 17px; font-weight: 450; letter-spacing: -0.012em; color: var(--foreground); }
 	.scard-frame.phone .scard.emphasized:not(.compact) .title { font-weight: 550; }
 	.scard-frame.phone .scard.fresh .title { font-weight: 650; }
-	.scard-frame.phone .scard.fresh::before { content: none; }
 	/* The chat behind home is not "selected": nothing is open here. */
 	.scard-frame.phone .scard.active,
 	.scard-frame.phone:hover .scard { background: var(--background); }

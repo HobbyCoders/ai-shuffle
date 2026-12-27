@@ -9,7 +9,7 @@ async function stores() {
   await import('$lib/stores/chatPreferences.svelte'), await import('$lib/stores/hotkeyPreferences.svelte'),
   await import('$lib/stores/gitActionPreferences.svelte'), await import('$lib/stores/modelFavorites.svelte'),
   await import('$lib/stores/files.svelte'), await import('$lib/stores/groups.svelte'),
-  await import('$lib/stores/layout.svelte'), await import('$lib/stores/sidebar-prefs.svelte'), await import('$lib/stores/sessionMode.svelte'),
+  await import('$lib/stores/layout.svelte'), await import('$lib/stores/sessionMode.svelte'),
   await import('$lib/stores/browser-panel.svelte')
  ] as const;
 }
@@ -30,19 +30,19 @@ describe('persistent semantic preference inventory', () => {
   expect(save).toHaveBeenCalled();
  });
  it('registers every semantic preference, never navigation, auth, drafts, or device IDs', async () => {
-  const loaded = await stores(); expect(loaded.length).toBe(12); expect(bindings.size).toBe(13);
-  expect([...bindings.keys()].sort()).toEqual(['theme','timezone','timezone_resolved','chat_behavior','hotkey_settings','git_action_settings','model_favorites','files_preferences','groups','layout','sidebar_workspace','session_mode','browser_panel'].sort());
+  const loaded = await stores(); expect(loaded.length).toBe(11); expect(bindings.size).toBe(12);
+  expect([...bindings.keys()].sort()).toEqual(['theme','timezone','timezone_resolved','chat_behavior','hotkey_settings','git_action_settings','model_favorites','files_preferences','groups','layout','session_mode','browser_panel'].sort());
   expect(Object.keys(bindings.get('files_preferences')!.read() as object).sort()).toEqual(['showHidden','sortAsc','sortBy','viewMode']);
   expect(Object.keys(bindings.get('layout')!.read() as object).sort()).toEqual(['sidebarCollapsed','sidebarWidth']);
   expect(Object.keys(bindings.get('browser_panel')!.read() as object).sort()).toEqual(['autoOpen','defaultViewport','width']);
  });
  it('remote updates and resets notify reactive subscribers without any write', async () => {
-  const [theme,tz,chat,hotkeys,git,favorites,files,groups,layout,sidebar,mode] = await stores();
+  const [theme,tz,chat,hotkeys,git,favorites,files,groups,layout,mode] = await stores();
   const updates: Record<string,unknown> = {
    theme: {preference:'dark',presetId:null}, timezone:'Europe/Paris', chat_behavior:{showMessageTimestamps:true},
    hotkey_settings:{voiceSoundCues:false}, git_action_settings:{nextStep:'pr',futureFeature:42},
    model_favorites:['remote'], files_preferences:{viewMode:'grid'}, groups:{projects:{groups:[{name:'Shared',collapsed:true}],assignments:{}}},
-   layout:{sidebarCollapsed:true,sidebarWidth:310}, sidebar_workspace:{version:1,order:['notes'],shown:['notes']}, session_mode:'voice'
+   layout:{sidebarCollapsed:true,sidebarWidth:310}, session_mode:'voice'
   };
   const changed=vi.fn(); const stop=chat.chatPreferences.subscribe(changed);
   for (const [key,value] of Object.entries(updates)) bindings.get(key)!.apply(value);
@@ -51,7 +51,7 @@ describe('persistent semantic preference inventory', () => {
   expect(hotkeys.hotkeyPreferences.current.voiceSoundCues).toBe(false); expect((git.gitActionPreferences.current as unknown as Record<string,unknown>).futureFeature).toBe(42);
   expect(favorites.getFavoriteModels()).toEqual(['remote']); expect(files.files.current.viewMode).toBe('grid');
   expect(groups.groups.current.projects.groups[0].name).toBe('Shared'); expect(layout.layout.current.sidebarWidth).toBe(310);
-  expect(sidebar.sidebarWorkspace.isShown('notes')).toBe(true); expect(mode.appMode.current).toBe('chat'); // voice is a call, not a new-conversation lane
+  expect(mode.appMode.current).toBe('chat'); // voice is a call, not a new-conversation lane
   for (const adapter of bindings.values()) adapter.apply(undefined);
   expect(chat.chatPreferences.current.showMessageTimestamps).toBe(false); expect(favorites.getFavoriteModels()).toEqual([]);
   expect(groups.groups.current.projects.groups).toEqual([]); expect(mode.appMode.current).toBe('code');

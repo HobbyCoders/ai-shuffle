@@ -312,7 +312,7 @@ export class SettingsNavigation {
 		// Settings loads after the app does, so a reload writes this entry's
 		// address before the shell has measured; the shell's own rule says how
 		// it will lay out at this width.
-		const stacked = this.stacked || panesStack(typeof window === 'undefined' ? 0 : window.innerWidth);
+		const stacked = this.stacked || panesStack();
 		if (!stacked) {
 			const item = PAGE_TYPES[this.category] === 'collection' ? this.selected[this.category] : undefined;
 			return item ? { [SETTINGS_PARAM]: this.category, [SETTINGS_ITEM_PARAM]: item } : { [SETTINGS_PARAM]: this.category };
@@ -799,7 +799,7 @@ export class SettingsNavigation {
 		if (item) {
 			this.selected[category] = item;
 			if (tab) this.tabs[tabKey(category, item)] = tab;
-		} else if (PAGE_TYPES[category] === 'collection' && !panesStack(window.innerWidth)) {
+		} else if (PAGE_TYPES[category] === 'collection' && !panesStack()) {
 			// Side by side, an open item would put its id in the address too.
 			delete this.selected[category];
 		}

@@ -4,8 +4,7 @@
 	 * every worker. The same control is the switch while off and the indicator
 	 * while on, so whatever shows that it is on also turns it off.
 	 *
-	 * Homes: the desktop rail's foot (`rail`, on every screen from 768px and in
-	 * the opened sidebar below that) and the phone app's home (`drawer`).
+	 * Homes: the side panel's top row (`bar`) and the phone app's home (`drawer`).
 	 * The phone top bars leave it out: home is one tap away.
 	 *
 	 * The slot keeps its size in every state, including before the first answer
@@ -18,7 +17,7 @@
 	import { notify } from '$lib/stores/notifications';
 
 	interface Props {
-		variant: 'rail' | 'drawer';
+		variant: 'bar' | 'drawer';
 	}
 
 	let { variant }: Props = $props();
@@ -56,7 +55,7 @@
 				aria-label="Away for all chats"
 				aria-busy={busy || undefined}
 				aria-disabled={busy || undefined}
-				title={variant === 'rail' ? undefined : hint}
+				title={hint}
 				data-away-all-chats
 				onclick={toggle}
 			>
@@ -68,7 +67,6 @@
 					{/if}
 					{#if on}<span class="word">Away</span>{/if}
 				</span>
-				{#if variant === 'rail'}<span class="tip" aria-hidden="true">{hint}</span>{/if}
 			</button>
 		{/if}
 	</div>
@@ -81,7 +79,7 @@
 		display: grid;
 		place-items: center;
 	}
-	.slot.rail { width: 56px; height: 44px; }
+	.slot.bar { min-width: 36px; height: 36px; }
 	.slot.drawer { width: 44px; height: 44px; }
 
 	.away {
@@ -142,34 +140,12 @@
 	:global(.away-spin) { animation: away-spin 0.9s linear infinite; }
 	@keyframes away-spin { to { transform: rotate(360deg); } }
 
-	/* The rail's tooltip, its look copied from SidebarRail's. */
-	.tip {
-		position: absolute;
-		left: calc(100% + 2px);
-		bottom: 2px;
-		z-index: 9;
-		width: max-content;
-		max-width: 260px;
-		padding: 4px 8px;
-		border-radius: 6px;
-		border: 1px solid var(--border);
-		background: var(--popover);
-		color: var(--foreground);
-		font-size: var(--fs-label);
-		font-weight: 400;
-		line-height: 1.35;
-		text-align: left;
-		box-shadow: var(--shadow-m);
-		opacity: 0;
-		pointer-events: none;
-	}
-	.away:hover .tip,
-	.away:focus-visible .tip { opacity: 1; transition: opacity 0.1s ease 0.45s; }
-	.away:active .tip { opacity: 0; transition: none; }
-	@media (hover: none) { .tip { display: none; } }
+	/* In a row the word stands beside the moon. */
+	.bar .away.on .face { display: flex; gap: 5px; width: auto; height: 32px; padding: 0 10px; border-radius: 16px; }
+	.bar .word { font-size: var(--fs-label); line-height: 1; }
 
 	@media (prefers-reduced-motion: reduce) {
-		.away, .face, .tip { transition: none; }
+		.away, .face { transition: none; }
 		:global(.away-spin) { animation-duration: 2.4s; }
 	}
 </style>

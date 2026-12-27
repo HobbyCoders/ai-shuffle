@@ -3,28 +3,31 @@
 	 * AppLayout - the desktop app shell (Studio Noir)
 	 *
 	 * The worker-served web UI renders this shell in every browser, at any
-	 * window width: one base plane (`--sidebar`) carries the page rail and the
-	 * chat list, and the main panel is a card lying on it (from 768px; below
-	 * that the page is full-bleed). The main panel carries its own top
-	 * bar (StudioTopBar, rendered by MainPanel so it can host the existing git
-	 * actions). The sidebar collapses from that top bar and its collapsed state
-	 * persists via the layout store. In a narrow window (≤1080px) the same
-	 * shell stays, but the sidebar becomes an overlay that starts collapsed, so
-	 * the main panel keeps the full width.
+	 * window width: one base plane (`--sidebar`) carries the inbox (Sidebar), and
+	 * the main panel is a card lying on it (from 768px; below that the page is
+	 * full-bleed). The inbox is there on every page; pages open from the menu in
+	 * its Ask bar (DeskMenu) and keep their own lists inside the card (ViewShell).
+	 *
+	 * The side panel hides (Ctrl+B or its own button) and its collapsed state
+	 * persists via the layout store. The card then fills the window, and one small
+	 * control (PanelControl) brings the panel back. In a narrow window the panel is
+	 * an overlay that starts hidden, so the card keeps the full width.
 	 *
 	 * The mobile shell (compact app bar + slide-in drawer) is not part of this
 	 * build: it is the mobile app's own layout in `mobile/src/shell`, which
 	 * wraps the same MainPanel. See docs/mobile-desktop-ui-split.md.
 	 */
 	import { onMount, onDestroy, tick, untrack } from 'svelte';
-	import { activeView, layout, sidebarCollapsed, viewOwnsPanel, viewPanelTitles } from '$lib/stores/layout.svelte';
+	import { activeView, layout, sidebarCollapsed, viewOwnsPanel } from '$lib/stores/layout.svelte';
 	import type { ViewType } from '$lib/stores/layout.svelte';
-	import { PanelLeft } from 'lucide-svelte';
-	import { backToChats } from '$lib/services/session-navigation';
+	import { pageRoom } from '$lib/stores/view-panel.svelte';
+	import { encodeTarget } from '$lib/settings/navigation.svelte';
 	import { activeSession } from '$lib/stores/active-session';
 	import { showResult } from '$lib/stores/session/unread-results';
 	import MainPanel from './MainPanel.svelte';
 	import Sidebar from './Sidebar.svelte';
+	import PanelControl, { type PanelBadge } from './PanelControl.svelte';
+	import DeskMenu from './places/DeskMenu.svelte';
 	import './menu-motion.css';
 	import { cardSpot, slideCard, type CardSpot } from './shell-motion';
 	import { play, settled } from '$lib/motion/move';
@@ -54,15 +57,16 @@
 
 	/** Window is too narrow for a docked sidebar. */
 	let narrow = $state(false);
-	let rail = $state(false);
+	/** Wide enough for the card on its plane. */
+	let carded = $state(false);
 	let viewportWidth = $state(0);
 	let workspaceStart = $state<HTMLDivElement>();
 
 	// --- resizable sidebar ---------------------------------------------------
-	// Matches the layout store's clamp: the icon rail takes 56px of this.
+	// Matches the layout store's clamp.
 	const WIDTH_MIN = 280;
 	const WIDTH_MAX = 440;
-	const WIDTH_DEFAULT = 320;
+	const WIDTH_DEFAULT = 384;
 	let sidebarWidth = $state(layout.current.sidebarWidth);
 	let resizing = $state(false);
 	$effect(() => { if (!resizing) sidebarWidth = $layout.sidebarWidth; });
@@ -97,8 +101,8 @@
 	let overlayApplied: boolean | null = null;
 	function syncOverlay() {
 		viewportWidth = window.innerWidth;
-		rail = viewportWidth >= 768;
-		narrow = !rail || viewportWidth - sidebarWidth < 480;
+		carded = viewportWidth >= 768;
+		narrow = !carded || viewportWidth - sidebarWidth < 480;
 		if (narrow === overlayApplied) return;
 		overlayApplied = narrow;
 		layout.setSidebarOverlay(narrow);
@@ -112,6 +116,7 @@
 
 	onDestroy(() => {
 		showResult(null);
+		pageRoom.width = 0;
 		if (typeof window !== 'undefined') {
 			window.removeEventListener('resize', syncOverlay);
 		}
@@ -126,15 +131,21 @@
 		showResult(id && docVisible && !viewOwnsPanel($activeView?.type) ? id : null);
 	});
 
-	/** Every rail destination owns the same resizable column; Chats is preserved behind it. */
-	const panelOwned = $derived(rail && viewOwnsPanel($activeView?.type));
-	/** Names the hidden list on its reopen control, so a narrow window that
-	 *  opens straight on a detail still says where the list went. */
-	const panelTitle = $derived(panelOwned ? viewPanelTitles[$activeView!.type as keyof typeof viewPanelTitles] : '');
-	const showSidebar = $derived(rail || !$sidebarCollapsed);
+	/** A full page (Settings, Notes…) is in the card, not a chat. */
+	const onPage = $derived(viewOwnsPanel($activeView?.type));
+	const showSidebar = $derived(carded || !$sidebarCollapsed);
 	/** Narrow window: the open sidebar floats over the main panel. */
 	const sidebarFloating = $derived(!$sidebarCollapsed && narrow);
-	const slotWidth = $derived(rail && ($sidebarCollapsed || narrow) ? 56 : sidebarWidth);
+	const slotWidth = $derived($sidebarCollapsed || narrow ? 0 : sidebarWidth);
+	$effect(() => { if (viewportWidth) pageRoom.width = viewportWidth - slotWidth; });
+
+	// --- the page menu ---------------------------------------------------------
+	let menuAnchor = $state<HTMLElement | null>(null);
+	let sidebar = $state<{ checkForUpdates: () => void }>();
+	let canCheck = $state(false);
+	let badge = $state<PanelBadge | null>(null);
+	const openMenu = (button: HTMLElement) => { menuAnchor = button; };
+	const closeMenu = () => { menuAnchor = null; };
 
 	// "Message all active chats" lives in the sidebar: show it when the
 	// command palette asks for the dialog while the sidebar is collapsed.
@@ -144,24 +155,31 @@
 
 	// --- opening and closing the list ------------------------------------------
 	// Docked: the card's edge slides over the list. Narrow window: the list
-	// slides out from behind the rail. The list stays painted while it leaves;
+	// slides in from the window's edge. The list stays painted while it leaves;
 	// nothing waits for that.
 	let listLeaving = $state(false);
-	let listWas: { collapsed: boolean; narrow: boolean; rail: boolean } | null = null;
+	let listWas: { collapsed: boolean; narrow: boolean; carded: boolean } | null = null;
 	let cardBefore: CardSpot | null = null;
 	let listMove = 0;
 	$effect.pre(() => {
-		const now = { collapsed: $sidebarCollapsed, narrow, rail };
+		const now = { collapsed: $sidebarCollapsed, narrow, carded };
 		untrack(() => {
 			const was = listWas;
 			listWas = now;
 			cardBefore = null;
-			if (!was || !was.rail || !now.rail || was.narrow !== now.narrow || was.collapsed === now.collapsed) return;
+			if (was && was.collapsed !== now.collapsed) keepFocus(now.collapsed);
+			if (!was || !was.carded || !now.carded || was.narrow !== now.narrow || was.collapsed === now.collapsed) return;
 			cardBefore = cardSpot(bodyEl);
 			listLeaving = now.collapsed;
 			void tick().then(() => moveList(now.narrow, now.collapsed));
 		});
 	});
+	/** The button that hid or showed the panel goes with it: its counterpart takes the focus. */
+	function keepFocus(hiding: boolean) {
+		const held = document.activeElement;
+		if (!held || !bodyEl?.querySelector(hiding ? '.sidebar-slot' : '[data-panel-control]')?.contains(held)) return;
+		void tick().then(() => bodyEl?.querySelector<HTMLElement>(hiding ? '[data-show-panel]' : '[data-hide-panel]')?.focus({ preventScroll: true }));
+	}
 	async function moveList(floats: boolean, leaving: boolean) {
 		const move = ++listMove;
 		if (!bodyEl) return;
@@ -178,7 +196,7 @@
 	}
 
 	// --- skip link -------------------------------------------------------------
-	// The first Tab stop: jumps past the rail and every sidebar row to the chat
+	// The first Tab stop: jumps past every sidebar row to the chat
 	// composer, or to the main panel when a page other than the chat is open.
 	let bodyEl = $state<HTMLDivElement>();
 	async function skipToMain(e: MouseEvent) {
@@ -203,14 +221,14 @@
 		onNewSession: () => { onNewSession(); closeFloatingSidebar(); },
 		onSettledOpenSession: () => { onSettledOpenSession(); closeFloatingSidebar(); },
 		onOpenSession: (id: string) => { onOpenSession(id); closeFloatingSidebar(); },
-		onOpenFeature: (type: ViewType, itemId?: string | null) => { onOpenFeature(type, itemId); if (rail) layout.setSidebarCollapsed(false); else closeFloatingSidebar(); },
+		onOpenFeature: (type: ViewType, itemId?: string | null) => { onOpenFeature(type, itemId); closeFloatingSidebar(); },
 		onOpenSpotlight: onOpenSpotlight ? () => { onOpenSpotlight?.(); closeFloatingSidebar(); } : undefined
 	});
 </script>
 
 <svelte:document onvisibilitychange={() => (docVisible = document.visibilityState === 'visible')} />
 
-<div class="app-shell" class:narrow class:with-rail={rail}>
+<div class="app-shell" class:narrow class:carded class:panel-hidden={!sidebarFloating && $sidebarCollapsed}>
 	<a class="skip-link" href="#main-content" onclick={skipToMain}>Skip to main content</a>
 	<CredentialStorageBanner />
 	<ClaudeReloginBanner />
@@ -226,22 +244,24 @@
 		{#if showSidebar}
 			<div
 				class="sidebar-slot"
-				class:floating={sidebarFloating && !rail}
-				class:rail-only={rail && $sidebarCollapsed}
+				class:floating={narrow}
+				class:tucked={$sidebarCollapsed}
 				class:leaving={listLeaving}
-				class:panel-overlay={rail && narrow}
-				style:--panel-width={`${sidebarWidth - 56}px`}
+				style:--panel-width={`${sidebarWidth}px`}
 				style:width={`${slotWidth}px`}
 			>
 				<Sidebar
+					bind:this={sidebar}
+					bind:badge
+					bind:canCheck
 					{isAdmin}
-					panelHost={rail}
-					onBackToChats={() => { backToChats(); if (rail) layout.setSidebarCollapsed(false); else closeFloatingSidebar(); }}
 					onNewSession={sidebarNav.onNewSession}
 					onSettledOpenSession={sidebarNav.onSettledOpenSession}
 					onOpenSession={sidebarNav.onOpenSession}
-					onOpenFeature={sidebarNav.onOpenFeature}
 					onOpenSpotlight={sidebarNav.onOpenSpotlight}
+					menuOpen={menuAnchor !== null}
+					onMenu={openMenu}
+					onMenuClose={closeMenu}
 				/>
 				{#if !sidebarFloating && !$sidebarCollapsed}
 					<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -259,20 +279,32 @@
 			</div>
 		{/if}
 
-		{#if panelOwned && !sidebarFloating}
+		{#if onPage && !sidebarFloating}
 			<!-- A page without a top bar: the desktop window drags by its blank strip. Before
-			     the reopen button, since the later region wins (app.css); gone while the
-			     list floats over it. -->
+			     the page's own controls, since the later region wins (app.css); gone while
+			     the list floats over it. -->
 			<div class="drag-strip" aria-hidden="true" style:left={`${slotWidth + 1}px`}></div>
 		{/if}
-		{#if panelOwned && $sidebarCollapsed}
-			<button class="reopen-panel" type="button" aria-label={`Show sidebar, ${panelTitle} list`} title="Show sidebar" onclick={() => layout.setSidebarCollapsed(false)}><PanelLeft size={17} aria-hidden="true" /><span>{panelTitle}</span></button>
+		<MainPanel {onOpenSession} hideTopBar={onPage} />
+		{#if $sidebarCollapsed}
+			<!-- After the main panel: its top bar drags the desktop window, and the later region wins. -->
+			<PanelControl
+				badge={carded ? badge : null}
+				menuOpen={menuAnchor !== null}
+				onShow={() => layout.setSidebarCollapsed(false)}
+				onMenu={openMenu}
+				onMenuClose={closeMenu}
+				onNew={sidebarNav.onNewSession}
+				onSearch={sidebarNav.onOpenSpotlight}
+			/>
 		{/if}
-		<MainPanel
-			{onOpenSession}
-			hideTopBar={panelOwned}
-			sidebarCollapsed={$sidebarCollapsed}
-			onToggleSidebar={() => layout.toggleSidebar()}
+		<DeskMenu
+			anchor={menuAnchor}
+			{isAdmin}
+			onClose={closeMenu}
+			onOpen={(type) => sidebarNav.onOpenFeature(type)}
+			onWorkers={() => sidebarNav.onOpenFeature('settings', encodeTarget({ category: 'devices' }))}
+			onCheckUpdates={isAdmin && canCheck ? () => sidebar?.checkForUpdates() : null}
 		/>
 	</div>
 	<!-- The minimized transcript chip takes its own space below the chat controls. -->
@@ -294,33 +326,35 @@
 
 	/* From 768px: one base plane fills the window and the main panel is a card
 	   on it. Banners lie on the base above and below the card. */
-	.app-shell.with-rail {
+	.app-shell.carded {
 		--card-gap: 8px;
 		--card-radius: min(14px, calc(var(--radius) * 1.7));
 		--card-edge: var(--float-edge), 0 1px 3px color-mix(in oklch, black 5%, transparent);
 		background: var(--sidebar);
 	}
-	.with-rail > .app-body > :global(.main-panel) {
+	.carded > .app-body > :global(.main-panel) {
 		height: auto;
 		/* The hairline lies outside the box. 1px keeps its left side clear of the
-		   rail, which would cover all of it but the corners; the right side gives
-		   the pixel back, so a centred column stays on whole pixels. */
+		   side panel, which would cover all of it but the corners; the right side
+		   gives the pixel back, so a centred column stays on whole pixels. */
 		margin: var(--card-gap) calc(var(--card-gap) - 1px) var(--card-gap) 1px;
 		border-radius: var(--card-radius);
 		box-shadow: var(--card-edge);
 	}
-	.with-rail .sidebar-slot { --rail-seam: transparent; border-right: 0; }
+	.carded .sidebar-slot { border-right: 0; }
+	/* No panel beside it: the card has the plane's margin on every side. */
+	.carded > .app-body > .sidebar-slot:is(.tucked, .floating) ~ :global(.main-panel) { margin-left: var(--card-gap); }
 	/* In the desktop app the OS paints its window buttons as an opaque block in
 	   the window's top right corner. The card runs to the window's edges, so that
 	   block (desktop.ts gives it the card's colour) lies on the card and not across
-	   its corner; with the list away, the rail meets it in one straight edge. */
-	:global(html.desktop) .with-rail > .app-body > :global(.main-panel) { margin: 0 -1px 0 1px; border-radius: var(--card-radius) 0 0 var(--card-radius); }
-	:global(html.desktop) .with-rail > .app-body > .sidebar-slot:is(.rail-only, .panel-overlay) ~ :global(.main-panel) { border-radius: 0; }
-	:global(html.desktop) .with-rail > .app-body > :global(.main-panel.no-bar)::before { content: ''; flex: none; height: var(--titlebar-height); }
+	   its corner; with the list away, the card is the window. */
+	:global(html.desktop) .carded > .app-body > :global(.main-panel) { margin: 0 -1px 0 1px; border-radius: var(--card-radius) 0 0 var(--card-radius); }
+	:global(html.desktop) .carded > .app-body > .sidebar-slot:is(.tucked, .floating) ~ :global(.main-panel) { margin-left: 0; border-radius: 0; }
+	:global(html.desktop) .carded > .app-body > :global(.main-panel.no-bar)::before { content: ''; flex: none; height: var(--titlebar-height); }
 	:global(html.desktop) .drag-strip { position: absolute; top: 0; right: 0; height: var(--titlebar-height); pointer-events: none; -webkit-app-region: drag; }
 
 	/* While the edge slides, the skin is the card's surface and the card is
-	   clipped to it (shell-motion.ts). The rail (10) stays above both. */
+	   clipped to it (shell-motion.ts). */
 	.app-body > :global(.card-skin) { position: absolute; z-index: 1; background: var(--background); box-shadow: var(--card-edge); pointer-events: none; }
 	/* The top bar's rule, for the part of the card the bar does not reach while the list opens. */
 	.app-body > :global(.card-skin.ruled)::before { content: ''; position: absolute; inset: 51px 0 auto; height: 1px; background: var(--border); }
@@ -357,40 +391,36 @@
 		overflow: hidden;
 	}
 
-	.sidebar-slot {
-		position: relative;
-		flex: none;
-		min-height: 0;
-		border-right: 1px solid var(--sidebar-border);
-	}
+	/* The panel keeps its width whatever its slot has, so nothing in it reflows
+	   while it leaves, and the card slides over it. */
+	.sidebar-slot { position: relative; flex: none; min-height: 0; border-right: 1px solid var(--sidebar-border); }
+	.sidebar-slot > :global(.sidebar) { position: absolute; inset: 0 auto 0 0; width: var(--panel-width); max-width: 100vw; }
+	.sidebar-slot.tucked { border-right: 0; }
+	.sidebar-slot.tucked:not(.leaving) > :global(.sidebar) { width: 0; }
+	.sidebar-slot.tucked:not(.leaving) :global(.panel-plane > .col) { display: none; }
 
-	/* Narrow window: the sidebar floats over the main panel instead of
-	   squeezing it, and never grows past the viewport. */
+	/* Narrow window: the panel floats over the main panel instead of squeezing it. */
 	.sidebar-slot.floating {
 		position: absolute;
 		inset: 0 auto 0 0;
 		/* Above the top bar (40), below modal dialogs (50). */
 		z-index: 42;
-		max-width: min(100%, 100vw);
-		background: var(--sidebar);
-		box-shadow: 8px 0 32px color-mix(in oklch, black 45%, transparent);
+		border-right: 0;
 	}
+	.sidebar-slot.floating > :global(.sidebar) { background: none; }
+	.sidebar-slot.floating :global(.panel-plane) { background: var(--sidebar); }
+	.carded .sidebar-slot.floating :global(.panel-plane) { border-radius: 0 var(--card-radius) var(--card-radius) 0; }
+	.sidebar-slot.floating:is(:not(.tucked), .leaving) :global(.panel-plane) { box-shadow: var(--float-edge), var(--float-shadow); }
 
-	/* The rail owns More even while the list is collapsed. Hide only columns,
-	   not the plane containing its overlays. */
-	.sidebar-slot.rail-only :global(.panel-plane) { position: absolute; left: 56px; top: 0; width: var(--panel-width); height: 100%; pointer-events: none; }
-	.sidebar-slot.rail-only:not(.leaving) :global(.panel-plane > .col) { display: none; }
-	.sidebar-slot.panel-overlay { z-index: 42; }
-	/* Rail and list together are one solid panel over the page: one surface,
-	   one edge, one shadow. */
-	.sidebar-slot.panel-overlay:is(:not(.rail-only), .leaving) :global(.panel-plane) { position: absolute; left: 56px; top: 0; width: var(--panel-width); height: 100%; background: var(--sidebar); border-radius: 0 var(--card-radius) var(--card-radius) 0; box-shadow: 1px 0 0 color-mix(in oklab, var(--foreground) 11%, transparent), 12px 0 32px -8px color-mix(in oklch, black 28%, transparent); }
-	.with-rail .sidebar-scrim { left: 56px; }
-	/* Icon where the bare toggle sat (x 71.5), then the list's name. */
-	.reopen-panel { position: absolute; top: 10px; left: 66px; z-index: 40; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px 0 5.5px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--muted-foreground); font: inherit; font-size: var(--fs-small); font-weight: 500; white-space: nowrap; cursor: pointer; }
-	.reopen-panel :global(svg) { flex: none; }
-	.reopen-panel:hover { background: var(--accent); color: var(--foreground); }
-	.reopen-panel:active { background: var(--row-selected); }
-	.reopen-panel:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+	/* The hidden panel's control: over the card's corner, with the page's own
+	   header kept clear of it. */
+	.app-shell { --shell-left: 8px; }
+	.app-shell.panel-hidden { --shell-lead: calc(var(--shell-left) + 152px); --shell-top: 56px; }
+	.app-body > :global(.panel-control) { top: 8px; left: var(--shell-left); }
+	.carded > .app-body > :global(.panel-control) { top: calc(var(--card-gap) + 6px); left: calc(var(--card-gap) + var(--shell-left)); }
+	:global(html.desktop) .carded > .app-body > :global(.panel-control) { top: 6px; left: var(--shell-left); }
+	.panel-hidden :global(.main-panel > .topbar) { padding-left: var(--shell-lead); }
+
 	.sidebar-scrim {
 		position: absolute;
 		inset: 0;

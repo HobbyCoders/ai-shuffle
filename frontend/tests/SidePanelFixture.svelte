@@ -17,7 +17,7 @@
 			onNewSession={() => record('new session')}
 			onSettledOpenSession={() => record('settled-open')}
 			onOpenSession={(id: string) => record(`open session ${id}`)}
-			onOpenFeature={(id: string) => record(`open feature ${id}`)}
+			onMenu={() => record('menu')}
 			onOpenSpotlight={() => record('spotlight')}
 		/>
 	</aside>
