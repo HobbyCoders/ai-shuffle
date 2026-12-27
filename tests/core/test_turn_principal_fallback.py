@@ -309,6 +309,7 @@ async def test_voice_follow_up_to_a_worker_runs_as_the_key(seeded, monkeypatch):
     captured = _capture_submit(monkeypatch)
     bridge = object.__new__(vb.VoiceBridge)
     bridge.session_id = KEY_SESSION
+    bridge._api_user_id = None  # No key attached the call.
     bridge._start_watcher = lambda *a, **k: None
     bridge._ensure_approval_poller = lambda: None
 
