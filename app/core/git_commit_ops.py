@@ -7,6 +7,7 @@ commit, push, pull, stash, and conflict detection.
 
 import logging
 import os
+import subprocess
 import unicodedata
 from typing import Dict, List, Optional, Tuple
 
@@ -104,6 +105,44 @@ def _untracked_discard_target(
     return target
 
 
+def _link_or_checkout(root: str, path: str, clear: Optional[set] = None) -> Optional[str]:
+    """The first part of *path* below *root* that is a link or another checkout.
+
+    Discard stops there: a link is only ever removed itself, and a folder with
+    its own ``.git`` (a linked worktree, a clone, a submodule) holds work this
+    repository's status never listed. Any ``.git`` entry counts, so a worktree
+    whose registration is broken is still one. *clear* remembers folders already
+    found to be neither, for callers that check many paths.
+    """
+    current = root
+    for part in os.path.relpath(path, root).split(os.sep):
+        current = os.path.join(current, part)
+        if clear is not None and current in clear:
+            continue
+        if _is_link_like(current) or os.path.lexists(os.path.join(current, ".git")):
+            return current
+        if clear is not None:
+            clear.add(current)
+    return None
+
+
+def _remove_if_only_empty_folders(path: str) -> None:
+    """Remove folder *path* if it holds nothing but empty folders."""
+    for folder, dirs, files in os.walk(path):
+        if files or any(_is_link_like(os.path.join(folder, name)) for name in dirs):
+            return
+    for folder, _dirs, _files in os.walk(path, topdown=False):
+        os.rmdir(folder)
+
+
+def _separate_checkout(paths: List[str]) -> str:
+    """Tell the user that the checkouts at *paths* were left alone."""
+    names = ", ".join(paths[:3]) + (f" and {len(paths) - 3} more" if len(paths) > 3 else "")
+    if len(paths) == 1:
+        return f"{names} is a separate Git checkout, so its files were not touched."
+    return f"{names} are separate Git checkouts, so their files were not touched."
+
+
 _REFNAME_FORBIDDEN = frozenset(" ~^:?*[\\")
 
 
@@ -194,19 +233,127 @@ class GitCommitMixin:
             logger.error(f"Error unstaging files: {e}")
             return False
 
+    def _discard_untracked(self, root: str, target: str) -> Optional[str]:
+        """Delete untracked *target*; return why something was kept, if it was.
+
+        Status lists a new folder as one entry even when ignored files or other
+        checkouts sit inside it, so only the files Git itself lists as new are
+        deleted, then the folders that leaves empty.
+        """
+        def shown(path: str) -> str:
+            return os.path.relpath(path, root).replace(os.sep, "/")
+
+        stop = _link_or_checkout(root, target)
+        if stop is not None:
+            if _is_link_like(stop):
+                _remove_link(stop)
+                return None
+            return _separate_checkout([shown(stop)])
+        if not os.path.isdir(target):
+            if os.path.exists(target):
+                os.remove(target)
+            return None
+
+        try:
+            listed = self._run_git(
+                root,
+                ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard",
+                 "-z", "--", shown(target)],
+                timeout=30,
+            )
+        except (subprocess.SubprocessError, OSError) as e:
+            logger.warning(f"Listing untracked files in {target} failed: {e}")
+            listed = None
+        if listed is None or listed.returncode != 0:
+            return f"Git could not list the new files in {shown(target)}, so nothing in it was deleted."
+
+        checkouts: Dict[str, None] = {}
+        undeleted: List[str] = []
+        clear: set = set()
+        paths = [p for p in listed.stdout.split("\0") if p]
+        for path in paths:
+            full = os.path.join(root, os.path.normpath(path))
+            stop = _link_or_checkout(root, full, clear)
+            try:
+                if stop is None:
+                    os.remove(full)
+                elif _is_link_like(stop):
+                    # Git can list files through a Windows junction: remove the
+                    # junction, never what it leads to.
+                    full = stop
+                    _remove_link(stop)
+                else:
+                    checkouts[shown(stop)] = None
+                    continue
+            except FileNotFoundError:
+                if "\ufffd" in path:  # a name that is not UTF-8: still there
+                    undeleted.append(path)
+                continue
+            except OSError as e:
+                logger.warning(f"Failed to delete untracked file {path}: {e}")
+                undeleted.append(path)
+                continue
+            parent = os.path.dirname(full)
+            while parent == target or parent.startswith(target + os.sep):
+                try:
+                    os.rmdir(parent)
+                except OSError:
+                    break
+                parent = os.path.dirname(parent)
+
+        if os.path.isdir(target):
+            _remove_if_only_empty_folders(target)
+        reasons = []
+        if undeleted:
+            more = f" and {len(undeleted) - 3} more" if len(undeleted) > 3 else ""
+            reasons.append(f"Could not delete {', '.join(undeleted[:3])}{more}.")
+        if checkouts:
+            reasons.append(_separate_checkout(list(checkouts)))
+        if not paths and os.path.isdir(target):
+            reasons.append(f"{shown(target)} has no new files, only ones Git ignores or tracks.")
+        return " ".join(reasons) or None
+
+    def _restore_refusal(self, root: str, file: str, staged: bool) -> Optional[str]:
+        """Why ``git checkout -- file`` must not run, or None.
+
+        Git writes through another checkout that now occupies a tracked folder,
+        and to restore a file it deletes a folder that took the file's place,
+        with everything in it. A submodule is a tracked folder and is left to Git.
+        """
+        full = os.path.normpath(os.path.join(root, file))
+        name = os.path.relpath(full, root).replace(os.sep, "/")
+        stop = _link_or_checkout(root, full) if full != root else None
+        if stop is not None and _is_link_like(stop):
+            return None
+        if stop is not None and stop != full:
+            return _separate_checkout([os.path.relpath(stop, root).replace(os.sep, "/")])
+        if not os.path.isdir(full):
+            return None
+        source = ["ls-tree", "-z", "HEAD"] if staged else ["ls-files", "-s", "-z"]
+        entry = self._run_git(root, ["--literal-pathspecs", *source, "--", name]).stdout
+        if entry.startswith("160000 ") and entry.endswith(f"\t{name}\0"):
+            return None
+        if stop is not None:
+            return _separate_checkout([name])
+        return f"{name} is a folder, and restoring it could delete files in it, so it was not touched."
+
     def discard_changes(
         self,
         working_dir: str,
         files: List[str],
         file_statuses: Optional[Dict[str, str]] = None,
-    ) -> Tuple[bool, List[str]]:
+    ) -> Tuple[bool, List[str], Dict[str, str]]:
         """
         Discard changes for specific files.
 
         Routes to the appropriate git command based on file status:
         - modified (tracked, unstaged): git checkout -- <file>
         - staged: git reset HEAD -- <file>, then git checkout -- <file>
-        - untracked: delete the file from disk
+        - untracked: delete the file from disk; of a folder, only the files Git
+          lists as new. Ignored files stay.
+
+        Another checkout (a chat's worktree, a clone) is never touched, whether
+        it is the entry itself, inside it or around it.
 
         Args:
             working_dir: Repository directory
@@ -215,9 +362,11 @@ class GitCommitMixin:
                           If not provided, auto-detects from git status.
 
         Returns:
-            Tuple of (overall_success, list_of_failed_files)
+            Tuple of (overall_success, list_of_failed_files, reasons), where
+            reasons maps a failed file to a sentence for the user, if there is one
         """
         failed: List[str] = []
+        reasons: Dict[str, str] = {}
         real_working_dir = os.path.realpath(working_dir)
 
         # Auto-detect statuses if not provided
@@ -238,6 +387,16 @@ class GitCommitMixin:
         untracked = [f for f in files if file_statuses.get(f) == "untracked"]
 
         try:
+            # Checked before the reset, so a refused file keeps its staged state
+            for group, is_staged in ((staged, True), (modified, False)):
+                for f in list(group):
+                    reason = self._restore_refusal(real_working_dir, f, is_staged)
+                    if reason:
+                        logger.warning(f"Refusing to restore {f}: {reason}")
+                        failed.append(f)
+                        reasons[f] = reason
+                        group.remove(f)
+
             # Unstage staged files first, then restore
             if staged:
                 result = self._run_git(
@@ -251,7 +410,7 @@ class GitCommitMixin:
                 # Checkout the successfully reset files
                 if staged:
                     result = self._run_git(
-                        working_dir, ["checkout", "--"] + staged, timeout=30
+                        working_dir, ["--literal-pathspecs", "checkout", "--"] + staged, timeout=30
                     )
                     if result.returncode != 0:
                         logger.warning(f"Failed to checkout staged files: {result.stderr}")
@@ -260,7 +419,7 @@ class GitCommitMixin:
             # Checkout modified files
             if modified:
                 result = self._run_git(
-                    working_dir, ["checkout", "--"] + modified, timeout=30
+                    working_dir, ["--literal-pathspecs", "checkout", "--"] + modified, timeout=30
                 )
                 if result.returncode != 0:
                     logger.warning(f"Failed to checkout modified files: {result.stderr}")
@@ -274,13 +433,11 @@ class GitCommitMixin:
                     failed.append(f)
                     continue
                 try:
-                    if _is_link_like(full_path):
-                        _remove_link(full_path)
-                    elif os.path.isdir(full_path):
-                        import shutil
-                        shutil.rmtree(full_path)
-                    elif os.path.exists(full_path):
-                        os.remove(full_path)
+                    reason = self._discard_untracked(real_working_dir, full_path)
+                    if reason:
+                        logger.warning(f"Kept part of {f}: {reason}")
+                        failed.append(f)
+                        reasons[f] = reason
                 except OSError as e:
                     logger.warning(f"Failed to delete untracked file {f}: {e}")
                     failed.append(f)
@@ -290,7 +447,7 @@ class GitCommitMixin:
             failed.extend(files)
 
         self.invalidate_status_cache(working_dir)
-        return (len(failed) == 0, failed)
+        return (len(failed) == 0, failed, reasons)
 
     def commit(
         self,

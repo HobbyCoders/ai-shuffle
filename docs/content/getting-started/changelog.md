@@ -49,6 +49,10 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Editing, animating and image-to-3D work with many more fal.ai models (Kling 3 and 4, Seedance and other reference-to-video models, Hunyuan3D, Rodin, Ideogram remix), and always run the model you picked. A model that needs a second file, such as a mask or a sound, says which.
 - A finished fal.ai run is never lost: a file that cannot be saved is given as fal's own link. A paired worker must be updated before it runs fal.ai models for another one.
 
+### Git
+
+- Discarding a new folder in **Review changes** no longer deletes other checkouts inside it, such as the working copies of your chats, or files Git ignores. A folder that is itself another checkout is kept and the panel says so. To delete one on purpose, use **Files**.
+
 ### Search
 
 - An agent's search through past chats puts the right chat first more often, and no longer fails when a large history takes too long to search: it returns the best matches found so far and says they are partial.

@@ -557,6 +557,31 @@ def test_discard_cannot_delete_checkout_or_git_dir(api):
     assert body["status"]["is_git_repo"] is True
 
 
+def test_discarding_every_listed_file_keeps_another_checkout(api):
+    """The Changes panel sends back the rows of ``changed-files``. A checkout in
+    an ordinary folder of this one is such a row, and was deleted whole."""
+    client, repo, _ = api
+    other = repo / "experiment"
+    git(repo, "worktree", "add", "-q", "--detach", "experiment")
+    write(other / "unsaved.txt", "unsaved\n")
+    write(repo / "loose.txt", "l\n")
+    write(repo / "notes/a.txt", "n\n")
+
+    rows = client.get(f"{BASE}/changed-files").json()["files"]
+    listed = {row["file"]: row["category"] for row in rows}
+    assert listed == {
+        "experiment/": "untracked", "loose.txt": "untracked", "notes/a.txt": "untracked"}
+    body = client.post(
+        f"{BASE}/discard", json={"files": list(listed), "file_statuses": listed}).json()
+
+    assert body["success"] is False
+    assert body["message"] == (
+        "experiment is a separate Git checkout, so its files were not touched.")
+    assert body["status"]["untracked"] == ["experiment/"]
+    assert (other / "unsaved.txt").read_text() == "unsaved\n"
+    assert git(other, "status", "--porcelain") == "?? unsaved.txt"
+
+
 def test_commit_endpoint(api):
     client, repo, _ = api
     nothing = client.post(f"{BASE}/commit", json={"message": "x", "include_unstaged": False})

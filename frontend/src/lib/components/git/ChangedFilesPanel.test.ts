@@ -168,6 +168,20 @@ describe('ChangedFilesPanel — Git write gate', () => {
 		expect(mocks.discardChanges).not.toHaveBeenCalled();
 	});
 
+	it('names a nested checkout in the question and shows why it was kept', async () => {
+		mocks.reviewPick = 'vendor/clone/';
+		mocks.changedFiles.set([{ ...files[2], file: 'vendor/clone/' }]);
+		mocks.discardChanges.mockRejectedValue(new Error('vendor/clone is a separate Git checkout, so its files were not touched.'));
+		render(ChangedFilesPanel, { projectId: 'p1', open: true, reviewMode: true, embedded: true, onClose: vi.fn(), onViewDiff: vi.fn() });
+		await tick();
+		await Promise.resolve();
+		await tick();
+		await fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
+		expect(await screen.findByText(/Discard all changes to clone\/\?/)).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+		expect((await screen.findByRole('alert')).textContent).toContain('vendor/clone is a separate Git checkout');
+	});
+
 	it('runs the review Accept once Git answers', async () => {
 		mocks.reviewPick = 'src/modified.ts';
 		render(ChangedFilesPanel, { projectId: 'p1', open: true, reviewMode: true, embedded: true, onClose: vi.fn(), onViewDiff: vi.fn() });

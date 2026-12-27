@@ -148,7 +148,7 @@ def test_discard_modified_staged_and_untracked(svc, repo):
     untracked = svc.get_status(str(repo))["untracked"]
     assert set(untracked) in ({"junk.txt", "junkdir/"}, {"junk.txt", "junkdir/x.txt"})
 
-    ok, failed = svc.discard_changes(str(repo), ["a.txt", "src/app.py", *untracked])
+    ok, failed, _ = svc.discard_changes(str(repo), ["a.txt", "src/app.py", *untracked])
 
     assert (ok, failed) == (True, [])
     assert (repo / "a.txt").read_text() == "a\n"
@@ -166,7 +166,7 @@ def _assert_discard_cannot_escape(svc, repo, tmp_path):
     _link_directory(repo / "src", repo / "src-link")  # untracked directory link
     victims = [".", ".git", ".git/config", "../outside.txt", str(outside), "src-link"]
 
-    ok, failed = svc.discard_changes(
+    ok, failed, _ = svc.discard_changes(
         str(repo), victims, {v: "untracked" for v in victims}
     )
 
@@ -227,7 +227,7 @@ def test_discard_refuses_an_alias_that_resolves_to_the_git_dir(svc, repo, monkey
         return real(path, *args, **kwargs)
 
     monkeypatch.setattr(os.path, "realpath", ntfs_realpath)
-    ok, failed = svc.discard_changes(str(repo), ["ALIAS"], {"ALIAS": "untracked"})
+    ok, failed, _ = svc.discard_changes(str(repo), ["ALIAS"], {"ALIAS": "untracked"})
 
     assert (ok, failed) == (False, ["ALIAS"])
     assert (alias / "HEAD").read_text() == "keep\n"
@@ -250,11 +250,175 @@ def test_discard_removes_an_untracked_junction_as_a_link(svc, repo, monkeypatch)
         os.path, "isjunction", lambda p: os.fspath(p) == str(junction), raising=False
     )
     monkeypatch.setattr(shutil, "rmtree", refusing_rmtree)
-    ok, failed = svc.discard_changes(str(repo), ["junc"], {"junc": "untracked"})
+    ok, failed, _ = svc.discard_changes(str(repo), ["junc"], {"junc": "untracked"})
 
     assert (ok, failed) == (True, [])
     assert rmtree_calls == []
     assert not os.path.lexists(junction)
+
+
+def _linked_worktree(repo, rel, name="child"):
+    git(repo, "worktree", "add", "-q", "-b", name, rel)
+    write(repo / rel / "unsaved.txt", "unsaved\n")
+    return repo / rel
+
+
+def test_discard_keeps_chat_checkouts_under_a_new_fluid_entry(svc, repo):
+    """#2437: Git lists `.fluid/` as one new entry; the ignored checkouts in it
+    were deleted with the new skill, unsaved work included."""
+    write(repo / ".git/info/exclude", ".fluid/worktrees/\n")
+    child = _linked_worktree(repo, ".fluid/worktrees/child")
+    write(repo / ".fluid/skills/demo/SKILL.md", "demo\n")
+    assert svc.get_status(str(repo))["untracked"] == [".fluid/"]
+
+    assert svc.discard_changes(str(repo), [".fluid/"]) == (True, [], {})
+
+    assert (child / "unsaved.txt").read_text() == "unsaved\n"
+    assert git(child, "status", "--porcelain") == "?? unsaved.txt"
+    assert not (repo / ".fluid/skills").exists()
+    assert svc.get_status(str(repo))["is_clean"] is True
+
+
+def _nested_worktree(repo):
+    _linked_worktree(repo, "new/child")
+
+
+def _nested_clone(repo):
+    init_repo(repo / "new/child", {"unsaved.txt": "unsaved\n"})
+
+
+def _nested_worktree_with_lost_registration(repo):
+    """Git no longer sees a checkout here and lists its files as ordinary new ones."""
+    import shutil
+    _nested_worktree(repo)
+    shutil.rmtree(repo / ".git/worktrees/child")
+
+
+@pytest.mark.parametrize(
+    "nest", [_nested_worktree, _nested_clone, _nested_worktree_with_lost_registration])
+@pytest.mark.parametrize("entry", ["new/", "new/child/", "new/child", "new/child/unsaved.txt"])
+def test_discard_never_deletes_another_checkout(svc, repo, nest, entry):
+    nest(repo)
+    write(repo / "new/note.txt", "n\n")
+    write(repo / "loose.txt", "l\n")
+
+    ok, failed, reasons = svc.discard_changes(
+        str(repo), [entry, "loose.txt"], {entry: "untracked", "loose.txt": "untracked"})
+
+    assert (ok, failed) == (False, [entry])
+    assert reasons == {
+        entry: "new/child is a separate Git checkout, so its files were not touched."}
+    assert (repo / "new/child/unsaved.txt").read_text() == "unsaved\n"
+    assert (repo / "new/child/.git").exists()
+    assert not (repo / "loose.txt").exists()
+    assert (repo / "new/note.txt").exists() is (entry != "new/")
+
+
+def test_discard_of_a_folder_keeps_ignored_files_and_removes_empty_folders(svc, repo):
+    write(repo / ".git/info/exclude", "*.env\n")
+    write(repo / "new/a/b.txt", "b\n")
+    write(repo / "new/keep/.env", "secret\n")
+    write(repo / "[ab]/x.txt", "x\n")   # a name that is also a glob for "a/"
+    write(repo / "a/x.txt", "x\n")
+    write(repo / "gone/x.txt", "x\n")
+    (repo / "gone/empty/deeper").mkdir(parents=True)
+
+    entries = ["new/", "[ab]/", "gone/"]
+    result = svc.discard_changes(str(repo), entries, dict.fromkeys(entries, "untracked"))
+
+    assert result == (True, [], {})
+    assert (repo / "new/keep/.env").read_text() == "secret\n"
+    assert not (repo / "new/a").exists()
+    assert not (repo / "[ab]").exists() and (repo / "a/x.txt").exists()
+    assert not (repo / "gone").exists()
+
+    ok, failed, reasons = svc.discard_changes(str(repo), ["new"], {"new": "untracked"})
+    assert (ok, failed) == (False, ["new"])  # only the ignored file is left
+    assert reasons["new"] == "new has no new files, only ones Git ignores or tracks."
+    assert (repo / "new/keep/.env").exists()
+
+
+def test_discard_of_a_folder_deletes_nothing_when_git_cannot_list_it(svc, repo, monkeypatch):
+    write(repo / "new/a.txt", "a\n")
+    run = svc._run_git
+
+    def failing(working_dir, args, **kwargs):
+        if "ls-files" in args:
+            raise subprocess.TimeoutExpired("git", 30)
+        return run(working_dir, args, **kwargs)
+
+    monkeypatch.setattr(svc, "_run_git", failing)
+    ok, failed, reasons = svc.discard_changes(str(repo), ["new/"], {"new/": "untracked"})
+
+    assert (ok, failed) == (False, ["new/"])
+    assert "could not list" in reasons["new/"]
+    assert (repo / "new/a.txt").exists()
+
+
+def test_discard_of_a_folder_removes_a_link_in_it_and_never_its_target(svc, repo, tmp_path):
+    from app.core.checkout_manager import _link_directory
+    outside = init_repo(tmp_path / "outside", {"keep.txt": "keep\n"})
+    write(repo / "new/a.txt", "a\n")
+    _link_directory(outside, repo / "new/link")
+
+    assert svc.discard_changes(str(repo), ["new/"], {"new/": "untracked"}) == (True, [], {})
+
+    assert not (repo / "new").exists()
+    assert (outside / "keep.txt").read_text() == "keep\n" and (outside / ".git").is_dir()
+
+
+def test_discard_stops_at_a_junction_git_listed_through(svc, repo, monkeypatch):
+    """Git for Windows can list files through a junction; those are not ours."""
+    junction = repo / "new" / "junc"
+    write(junction / "keep.txt", "keep\n")
+    removed = []
+    monkeypatch.setattr(
+        os.path, "isjunction", lambda p: os.fspath(p) == str(junction), raising=False)
+    monkeypatch.setattr(git_commit_ops, "_remove_link", removed.append)
+
+    svc.discard_changes(str(repo), ["new/"], {"new/": "untracked"})
+
+    assert removed == [str(junction)]
+    assert (junction / "keep.txt").read_text() == "keep\n"
+
+
+@pytest.mark.parametrize("category", ["modified", "staged"])
+def test_restoring_a_tracked_path_never_touches_a_checkout_in_its_place(svc, repo, category):
+    """`git checkout -- <file>` writes through a checkout that occupies the
+    folder, and deletes one that took the file's own place."""
+    import shutil
+    shutil.rmtree(repo / "src")
+    (repo / "a.txt").unlink()
+    if category == "staged":
+        git(repo, "add", "-A")
+    folder = _linked_worktree(repo, "src", "one")
+    write(folder / "app.py", "other checkout\n")
+    in_place = _linked_worktree(repo, "a.txt", "two")
+    before = git(repo, "diff", "--cached", "--name-status")
+
+    ok, failed, reasons = svc.discard_changes(
+        str(repo), ["src/app.py", "a.txt"], {"src/app.py": category, "a.txt": category})
+
+    assert (ok, failed) == (False, ["src/app.py", "a.txt"])
+    assert reasons["src/app.py"].startswith("src is a separate Git checkout")
+    assert reasons["a.txt"].startswith("a.txt is a separate Git checkout")
+    assert (folder / "app.py").read_text() == "other checkout\n"
+    assert (in_place / "unsaved.txt").read_text() == "unsaved\n"
+    assert git(repo, "diff", "--cached", "--name-status") == before
+
+
+def test_discard_still_handles_a_submodule_entry(svc, repo):
+    sub = init_repo(repo / "sub", {"f.txt": "1\n"})
+    git(repo, "add", "sub")
+    git(repo, "commit", "-q", "-m", "add sub")
+    pinned = git(repo, "rev-parse", "HEAD:sub")
+    commit_file(sub, "f.txt", "2\n", "move")
+    git(repo, "add", "sub")
+
+    assert svc.discard_changes(str(repo), ["sub"], {"sub": "staged"}) == (True, [], {})
+    assert git(repo, "rev-parse", ":sub") == pinned          # the staged move is undone
+    assert svc.discard_changes(str(repo), ["sub"], {"sub": "modified"}) == (True, [], {})
+    assert (sub / "f.txt").read_text() == "2\n"
 
 
 # =============================================================================
