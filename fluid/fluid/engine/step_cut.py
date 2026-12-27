@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(eq=False)
@@ -15,13 +15,17 @@ class StepCut:
     """
 
     # When the step was told to stop (``time.monotonic``). None while the cut
-    # waits for something that finishes by itself: a compaction, or a
-    # synchronous Task on its way to the background.
+    # waits for something that finishes by itself: a compaction, a synchronous
+    # Task on its way to the background, or the next model call (``outgrown``).
     stopping_since: float | None = None
     # Delegated engine: the CLI was asked to end its turn, so the ``result``
     # that follows ends the step and not this turn.
     interrupt_sent: bool = False
     ended: bool = False
+    # Delegated engine: the ids of the messages the user pressed it on, and
+    # whether one of them did not fit the answer that could have carried it.
+    wanted: set[str] = field(default_factory=set)
+    outgrown: bool = False
 
     def stopping(self) -> None:
         if self.stopping_since is None:

@@ -8,6 +8,7 @@ projects, github, git, project_agents, mcp, project_plugins, hooks).
 
 import logging
 import re
+import sys
 from contextlib import asynccontextmanager, contextmanager
 from functools import wraps
 from pathlib import Path
@@ -44,6 +45,20 @@ def is_path_safe(file_path: Path, base_path: Path) -> bool:
         return resolved_file.is_relative_to(resolved_base)
     except (ValueError, RuntimeError):
         return False
+
+
+def refuse_indirect_name(name: str) -> None:
+    """400 for a last path component that stands for some other entry.
+
+    Delete and rename act on the last component as written. ``..`` is whatever
+    folder the rest resolves to, which can be a link's target. Win32 drops
+    trailing dots and spaces, so there ``docs.`` is ``docs`` and ``...`` is the
+    containing folder itself, and a colon names a stream.
+    """
+    if name == "..":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail='Path cannot end in ".."')
+    if sys.platform == "win32" and (":" in name or name.rstrip(" .") != name):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid name")
 
 
 # ---------------------------------------------------------------------------

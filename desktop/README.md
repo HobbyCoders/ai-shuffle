@@ -178,10 +178,11 @@ hosted public downloads or GitHub download permissions.
   strip is the drag handle and keeps clear of the buttons through the Window
   Controls Overlay API; see the `html.desktop` rules in `frontend/src/app.css`
   and `frontend/src/lib/services/desktop.ts`.
-- One unified strip inside the app: brand, search and bell on the left;
-  sidebar toggle, breadcrumb, the current page's actions and the account badge
-  on the right. Feature pages lend their header actions to the strip through
-  `$lib/stores/page-header.svelte`.
+- One unified strip inside the app: the sidebar's header on the left, and on
+  the right the page's top bar, which is part of the page's card (the window
+  buttons take the card's colour): sidebar toggle, breadcrumb, the current
+  page's actions and the account badge. Feature pages lend their header actions
+  to the strip through `$lib/stores/page-header.svelte`.
 - Native menu with the usual accelerators, native notifications, and window
   placement that survives restarts. Windows installs take signed source
   updates from the **stable** channel (tagged releases); macOS and Linux check

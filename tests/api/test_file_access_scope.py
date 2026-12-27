@@ -138,6 +138,25 @@ def test_workspace_browser_routes_stay_inside_the_scoped_project(scoped_workspac
     assert not (other / "planted").exists() and not (other / "planted.txt").exists()
 
 
+def test_scoped_key_needs_both_the_link_and_its_target_inside_its_project(
+    scoped_workspace_files, requires_symlinks
+):
+    client, _, own, other = scoped_workspace_files
+    url = "/api/v1/workspace/files"
+    (own / "mine").symlink_to(own / "secret.txt")
+    (own / "theirs").symlink_to(other / "secret.txt")
+    (other / "alias").symlink_to(own / "secret.txt")
+    (own.parent / "top").symlink_to(own, target_is_directory=True)
+    for path in ("own/theirs", "other/alias", "top"):
+        assert client.delete(url, params={"path": path}).status_code == 403, path
+        assert client.put(f"{url}/rename", params={"path": path}, json={"new_name": "taken"}).status_code == 403, path
+        assert (own.parent / path).is_symlink(), path
+    assert client.put(f"{url}/rename", params={"path": "own/mine"}, json={"new_name": "still-mine"}).status_code == 200
+    assert client.delete(url, params={"path": "own/still-mine"}).status_code == 200
+    assert not (own / "still-mine").is_symlink()
+    assert (own / "secret.txt").exists() and (other / "secret.txt").exists()
+
+
 def test_workspace_browser_keeps_whole_workspace_for_unscoped_callers(scoped_workspace_files):
     from app.api.auth import require_auth
     client, app, _, other = scoped_workspace_files

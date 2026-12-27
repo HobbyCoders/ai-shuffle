@@ -127,7 +127,7 @@ export interface ShuffleDesktopBridge {
 		install(): Promise<void>;
 	};
 	/**
-	 * The away call bar in its own small always-on-top window, so the call
+	 * The voice island's call controls in their own small always-on-top window, so the call
 	 * controls stay visible over other apps. This page keeps the call and its
 	 * audio; the window only shows `DesktopCallState` and sends commands back.
 	 * Older shells lack it.
@@ -268,7 +268,8 @@ function syncTitleBarTheme(): void {
 	if (!desktop) return;
 	const styles = getComputedStyle(document.documentElement);
 	const dark = document.documentElement.classList.contains('dark');
-	const background = resolveHex(styles.getPropertyValue('--sidebar').trim() || (dark ? '#000000' : '#ffffff'), dark ? '#000000' : '#ffffff');
+	// The buttons lie on the page's top bar, not on the sidebar's plane.
+	const background = resolveHex(styles.getPropertyValue('--background').trim() || (dark ? '#000000' : '#ffffff'), dark ? '#000000' : '#ffffff');
 	const symbol = resolveHex(styles.getPropertyValue('--foreground').trim() || (dark ? '#e9e9ec' : '#1d1d1f'), dark ? '#e9e9ec' : '#1d1d1f');
 	desktop.window.setTitleBarTheme({ background, symbol });
 }

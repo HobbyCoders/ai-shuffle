@@ -38,7 +38,37 @@ This is the easiest way to use AI Shuffle from the Android app, from any network
 2. Install the [Android app](https://play.google.com/store/apps/details?id=com.hobbycoders.aishuffle) and sign in with the same account.
 3. The app opens on your chats. With more than one worker, tap the worker's name under the headline to switch.
 
-Your account sign-in gives your phone access to your linked workers, so keep your HobbyCoders account secure. Each phone or browser shows up under **Settings → Devices**, where you can remove it at any time.
+Your HobbyCoders account gives access to your linked workers, so keep it secure. Each phone or browser shows up under **Settings → Devices**, where you can remove it at any time.
+
+### Use a browser away from home
+
+Any browser can sign in as the owner at your worker's remote access address, including Safari on an iPhone. It takes your HobbyCoders account and one approval from a place where you are already the owner. The owner password does not work there. A Docker worker needs an owner password before any browser can sign in this way: set it on your home network, in the first-run wizard or under **Settings → Security**.
+
+1. Open your worker's remote access address in the new browser. You find it under **Settings → Devices → Shuffle account**.
+2. Choose **Sign in with HobbyCoders** and sign in with the account the worker is linked to. If the page does not continue by itself, copy the one-time code from the account page and choose **Paste a code instead**.
+3. The browser now shows a short code and waits. It can read and do nothing yet.
+4. Where you are already the owner (a browser on your home network, the desktop app, or a browser you approved before), open **Settings → Devices**. The notification bell tells you too. Open the request, compare the code, and choose **Allow**. Choose **Deny** if you did not start it or the codes differ. A browser that **Trusted LAN** lets in without the password cannot approve.
+5. The new browser signs in within a few seconds.
+
+One network can have three unfinished sign-ins at a time; if you started several, finish one or wait up to 10 minutes. A request ends after 15 minutes. The browser stays signed in for up to 90 days. You can end its access at once, and signing in again then needs a new approval:
+
+- in that browser, choose **Settings → Devices → Shuffle account → Sign out browser**;
+- from any other device where you are the owner, open the browser under **Settings → Devices** and choose **Revoke**.
+
+The plain **Sign out** on that page does something else: it disconnects the whole worker from your account, and remote access stops for all your phones and browsers.
+
+An approved browser is the owner, with the Vault and all settings, so never approve one on a computer you share.
+
+**No second browser at home?** Approve from the machine that runs the worker, or from any device on your home network or Tailscale, signed in with the owner password.
+
+#### Connect a browser with a code instead
+
+A pairing code gives a browser limited access, without an account:
+
+1. In a browser already signed in as the owner, open **Settings → Devices → Add device** and set **Kind** to **Phone or browser**. The code works once and expires after five minutes.
+2. In the other browser, open your worker's remote access address, shown under **Settings → Devices → Shuffle account**, and choose **connect with a code**. Enter the code.
+
+That browser is not the owner. It can start chats and carry on with the ones it started. It sees the titles of your other chats but cannot open them, the Vault or owner settings, and nothing you approve later changes that. To make it the owner, end the pairing first: on a device where you are the owner, open that browser under **Settings → Devices** and choose **Revoke**. Then open the remote access address in it again and sign in with your HobbyCoders account as described above.
 
 ### What passes through HobbyCoders
 
@@ -77,10 +107,15 @@ Lock-screen text is fixed: “AI Shuffle” and “A chat needs you”. Chat tit
 When an agent asks for a folder, a machine or a web service, a Vault card appears above the message box and you enter the sign-in there: a password or private key for a machine, an API token or a username and password for a service. The agent never sees the password, key or token. A username is not hidden the same way: a web service can show it to the agent by repeating it in a response. The **Vault** button next to the message box shows what the chat can reach right now, and **Settings › Vault** is where you add, change and remove saved sign-ins. For your safety, the card and that Settings page only work on:
 
 - the AI Shuffle desktop app window;
-- your worker's remote access address, from the Android app or a remote browser;
-- a browser on the same computer, when the worker runs without Docker and without the desktop app.
+- the Android app, signed in to the same HobbyCoders account as the worker;
+- any browser at your worker's remote access address, [signed in with that account and approved](#use-a-browser-away-from-home), Safari on an iPhone included;
+- a browser on the same computer, at `localhost`, when the worker runs without Docker and without the desktop app.
 
-Anywhere else, you see "The Vault is not available on this connection". Open the chat or Settings in the desktop app or at the remote access address instead.
+Anywhere else the Vault stays closed. A browser on your home network or Tailscale over `http://` shows "The Vault is not available on this connection", even when it is signed in as the owner. A phone or browser connected with a pairing code cannot open it either.
+
+**With only a Docker worker,** open its remote access address in a browser, at home too, and sign in with your HobbyCoders account. Approve that browser from one signed in with the owner password. After that you can use **Settings › Vault** and answer Vault cards there. No other computer has to be on.
+
+**Without a HobbyCoders account,** use the desktop app on another computer: install it (see [Installation](/docs/getting-started/installation)) and join it to the Docker worker's [worker network](/docs/features/worker-network) with an invite. Sign-ins you add there under **Settings › Vault** sync to the Docker worker. When an agent asks for access, open that chat in the desktop app and answer the card with a saved sign-in. That computer must be on when you answer.
 
 ## What not to do
 

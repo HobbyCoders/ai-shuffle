@@ -57,10 +57,18 @@ cannot add an entry of its own.
 The delegated Claude Code path stages `claude_output_guard` independently
 of the optional guidance mod. Its `session.append` function hook applies
 the same marker replacements inside CLI-owned `tool_result.content`, for
-built-in and MCP tools, successes and failures. Host-authored deliveries
-remain unchanged. If the guard cannot run, the selected compatibility
-policy keeps tools running with a one-time visible warning and ERROR log;
-pre-existing tool deny policies still apply.
+built-in and MCP tools, successes and failures. The guard makes no
+exceptions: a denial's reason is a tool result too, so the host never puts a
+delivery there. What the user or another agent wrote reaches the model as hook
+context beside the result (`additionalContext` on the answer for that call, or
+on the end of its batch for a denied permission request), which the guard does
+not touch and no tool output can reach. A configured hook's own text travels
+there too and may quote a file or a command, so the host defangs it first.
+A marker quoted inside the user's own message is defanged, so it cannot end
+the genuine one early.
+If the guard cannot run, the selected compatibility policy keeps tools
+running with a one-time visible warning and ERROR log; pre-existing tool
+deny policies still apply.
 
 **4. Prompt-bound file screening** (`fluid/context/screening.py`).
 Instruction files (AGENTS.md chain, nested files, the identity file) and
@@ -146,8 +154,11 @@ model *reads* framing tokens even when they can't structurally escape.
   is ignored (`.ENV` opens `.env` on Windows and macOS), a relative operand
   is also read from the folder the shell starts in (the call's own `cwd`,
   else the session's working folder: `cat credentials` in `~/.aws`), and a
-  `..` after a named folder asks, in an operand or in `cwd`, because that
-  folder can be a link. The same holds for the process environment, which carries the
+  `..` after a named folder asks, in an operand or in an absolute `cwd`,
+  because that folder can be a link. A relative `cwd` starts from the
+  session's working folder, for this check and for the command alike, with
+  links followed when it contains `..`; the command is refused when any
+  part of it is not an existing folder. The same holds for the process environment, which carries the
   provider keys and `GH_TOKEN` on purpose: bare `env` and `printenv`,
   `printenv GH_TOKEN`, `/proc/<pid>/environ` (by any spelling or `cwd`, and
   any glob that can select a process folder), awk's `ENVIRON` and jq's `env`

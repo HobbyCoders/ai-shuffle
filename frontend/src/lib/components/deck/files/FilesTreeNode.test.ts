@@ -125,4 +125,82 @@ describe('FilesTreeNode', () => {
 		await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(4));
 		expect(screen.getByText('gamma')).toBeTruthy();
 	});
+
+	it('closes a folder the page is in, and stays closed until the page moves', async () => {
+		fetchMock.mockResolvedValue(dirs(['alpha/one', 'alpha/two']));
+		const props = { name: 'alpha', path: 'alpha', depth: 0, currentPath: 'alpha', showHidden: false, onNavigate: vi.fn() };
+		const { rerender } = render(FilesTreeNode, { props });
+		await waitFor(() => expect(screen.getByText('one')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Collapse' }));
+		expect(screen.queryByText('one')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Expand' })).toBeTruthy();
+
+		await rerender({ ...props, currentPath: 'alpha/one' });
+		await waitFor(() => expect(screen.getByText('one')).toBeTruthy());
+	});
+
+	it('picks with the box, Ctrl and Shift, and opens on a plain click', async () => {
+		const onNavigate = vi.fn();
+		const onPick = vi.fn();
+		fetchMock.mockResolvedValue(dirs([]));
+		render(FilesTreeNode, { props: { name: 'alpha', path: 'alpha', depth: 0, currentPath: '', showHidden: false, onNavigate, onPick } });
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Select folder alpha' }));
+		await fireEvent.click(screen.getByText('alpha'), { ctrlKey: true });
+		await fireEvent.click(screen.getByText('alpha'), { shiftKey: true });
+		expect(onPick.mock.calls).toEqual([['alpha', false], ['alpha', false], ['alpha', true]]);
+		expect(onNavigate).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByText('alpha'));
+		expect(onNavigate).toHaveBeenCalledWith('alpha');
+	});
+
+	it('picks from the keyboard with Ctrl or Shift and Space', async () => {
+		const onNavigate = vi.fn();
+		const onPick = vi.fn();
+		render(FilesTreeNode, { props: { name: 'alpha', path: 'alpha', depth: 0, currentPath: '', showHidden: false, onNavigate, onPick } });
+		const row = screen.getByTitle('alpha');
+		await fireEvent.keyDown(row, { key: ' ', ctrlKey: true });
+		await fireEvent.keyDown(row, { key: ' ', shiftKey: true });
+		expect(onPick.mock.calls).toEqual([['alpha', false], ['alpha', true]]);
+		expect(onNavigate).not.toHaveBeenCalled();
+	});
+
+	it('on a phone a short tap, on the caret or the row, picks nothing later', async () => {
+		vi.useFakeTimers();
+		try {
+			fetchMock.mockResolvedValue(dirs([]));
+			const onPick = vi.fn();
+			render(FilesTreeNode, { props: { name: 'alpha', path: 'alpha', depth: 0, currentPath: '', showHidden: false, onNavigate: vi.fn(), onPick, touch: true } });
+			for (const target of [screen.getByRole('button', { name: 'Expand' }), screen.getByTitle('alpha')]) {
+				await fireEvent.pointerDown(target, { pointerType: 'touch' });
+				await fireEvent.pointerUp(target, { pointerType: 'touch' });
+				await fireEvent.click(target);
+				vi.advanceTimersByTime(1000);
+			}
+			expect(onPick).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('on a phone a hold picks without opening, and a tap picks while selecting', async () => {
+		vi.useFakeTimers();
+		try {
+			const onNavigate = vi.fn();
+			const onPick = vi.fn();
+			const props = { name: 'alpha', path: 'alpha', depth: 0, currentPath: '', showHidden: false, onNavigate, onPick, touch: true, selecting: false };
+			const { rerender } = render(FilesTreeNode, { props });
+			const row = screen.getByTitle('alpha');
+			await fireEvent.pointerDown(row, { pointerType: 'touch' });
+			vi.advanceTimersByTime(500);
+			await fireEvent.click(row);
+			expect(onPick).toHaveBeenCalledTimes(1);
+			await rerender({ ...props, selecting: true });
+			await fireEvent.click(row);
+			expect(onPick).toHaveBeenCalledTimes(2);
+			expect(onNavigate).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

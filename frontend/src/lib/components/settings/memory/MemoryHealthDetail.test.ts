@@ -54,7 +54,7 @@ describe('Settings > Memory > Memory health', () => {
 		memoryHealth = Object.assign(new Error('Owner access required'), { status: 403 });
 		render(MemoryHealthDetail);
 		const row = screen.getByTestId('memory-health');
-		await waitFor(() => expect(row.textContent).toContain('Available after approval'));
+		await waitFor(() => expect(row.textContent).toContain('Only available to the owner'));
 		expect(screen.queryByText('Nothing needs attention')).toBeNull();
 		expect(screen.queryByRole('alert')).toBeNull();
 	});

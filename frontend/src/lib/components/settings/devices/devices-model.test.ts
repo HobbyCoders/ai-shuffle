@@ -197,6 +197,26 @@ it('revokes a paired client through the client API and drops it', async () => {
 	expect(appData.dropDeviceSessions).not.toHaveBeenCalled();
 });
 
+it('ends a browser\'s access here first, even while the account service is down (#2264)', async () => {
+	await started();
+	model.clients = [client('web', { platform: 'browser', device_id: 'local-web' })];
+	model.account.profile = {
+		account: { id: 'a', username: 'owner', profile_complete: true },
+		servers: [],
+		devices: [{ id: 'hub-web', name: 'Safari on iPhone', platform: 'browser', local_device_id: 'local-web' }]
+	};
+	api.delete.mockImplementation(async (path: string) => {
+		if (path.includes('/hub/account/')) throw new Error('Account hub unavailable');
+	});
+	expect(await model.revoke('client:web', 'Safari on iPhone')).toBe(false);
+	expect(api.delete.mock.calls.map(([path]) => path)).toEqual([
+		'/pairing/clients/web',
+		'/mobile/hub/account/devices/hub-web'
+	]);
+	expect(model.clients).toEqual([]);
+	expect(model.error).toContain('has no access here any more');
+});
+
 it('keeps legacy shared-database installs with allow, revoke, rename and remove', async () => {
 	installs.push(install('pending', { device_name: 'Old runner', approved: false }));
 	api.put.mockImplementation(async (_path: string, body: { approved: boolean }) =>
@@ -236,7 +256,7 @@ it.each(['/cluster/installs', '/pairing/clients'])(
 	}
 );
 
-it('treats refused reads (unapproved device) as forbidden, not errors', async () => {
+it('treats refused reads (not the owner) as forbidden, not errors', async () => {
 	api.get.mockImplementation(async (path: string) => {
 		if (['/network/status', '/cluster/installs', '/pairing/clients'].includes(path))
 			throw { status: 403, detail: 'Admin only' };

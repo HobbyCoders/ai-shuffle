@@ -231,3 +231,28 @@ def worker_refusal(api_user_id: Optional[str], profile_id: str) -> Optional[str]
     if allowed and profile_id not in allowed:
         return f"This API key is not allowed to use agent '{profile_id}'."
     return None
+
+
+def attached_refusal(api_user_id: Optional[str], session: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """Why a voice call that ``api_user_id`` attached may no longer act in
+    ``session``, its conversation; ``None`` = allowed.
+
+    ``api_user_id`` is the key the call authenticated with (``None`` = the
+    owner), not the session's: deleting a key sets ``sessions.api_user_id`` to
+    NULL, which reads as the owner.
+    """
+    if not api_user_id:
+        return None
+    from fastapi import HTTPException
+
+    from app.api.sessions_helpers import check_session_access_for_api_user
+    from app.db import database
+
+    user = database.get_api_user(api_user_id)
+    if not user or not user.get("is_active", True):
+        return "this call's API key no longer has access."
+    try:
+        check_session_access_for_api_user(dict(user), dict(session or {}))
+    except HTTPException:
+        return "this call's API key may not answer requests or start work in this conversation."
+    return None

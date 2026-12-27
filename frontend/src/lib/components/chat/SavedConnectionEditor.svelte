@@ -132,7 +132,7 @@
 {/snippet}
 
 <form class="pa-edit" onsubmit={submit} autocomplete="off" aria-label="Edit {saved.label}">
-	{#if !secureContext}<p class="pa-error" role="alert">Open the desktop app or an HTTPS connection before editing private details.</p>{/if}
+	{#if !secureContext}<p class="pa-error" role="alert">Open the desktop app, the Android app signed in to the worker's HobbyCoders account, or this worker's remote access address in a browser signed in with that account, before editing private details.</p>{/if}
 	{#if error}<p class="pa-error" role="alert">{error}</p>{/if}
 	<label class="pa-field"><span>Name</span><input class="card-form-input" required maxlength="80" bind:this={nameInput} bind:value={label} /></label>
 	{#if service}

@@ -20,7 +20,7 @@
 	 *   field.
 	 * - Stacked mode (phone app, or 600px or narrower) shows one pane at a time;
 	 *   each step pushes a history entry so Android Back pops one level.
-	 * - Read-only (unapproved device): banner on top, controls disabled.
+	 * - Read-only (not the owner): banner on top, controls disabled.
 	 */
 	import { getContext, onDestroy, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
@@ -41,7 +41,7 @@
 	} from '../pages/index';
 	import SettingsIndex from './SettingsIndex.svelte';
 	import ViewShell from '../../layout/view/ViewShell.svelte';
-	import ApprovalBanner from './ApprovalBanner.svelte';
+	import ReadOnlyBanner from './ReadOnlyBanner.svelte';
 	import './settings.css';
 
 	interface Props {
@@ -298,7 +298,7 @@
 		{#snippet panel()}<SettingsIndex {onkeydown} onCategorySelected={() => indexSelection++} />{/snippet}
 		{#snippet main()}
 	<div class="st-content">
-		{#if settingsAccess.readOnly}<ApprovalBanner />{/if}
+		{#if settingsAccess.readOnly}<ReadOnlyBanner />{/if}
 		{#if PreferenceComponent}
 			<PreferenceComponent />
 		{:else if ReadyCollection}

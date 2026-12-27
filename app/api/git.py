@@ -26,6 +26,7 @@ from fastapi import APIRouter, HTTPException, Depends, Request, status
 
 from app.core.config import settings
 from app.core.detached_tasks import spawn_detached
+from app.core.git_commit_ops import StashRefused
 from app.core.git_service import classify_clone_url, git_service
 from app.core.git_base_diff import BaseReviewUnavailable
 from app.core.git_diff_ops import diff_totals
@@ -720,9 +721,14 @@ async def checkout_branch(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Cannot checkout: you have uncommitted changes. Commit or stash them first."
             )
-        stashed = await run_git(
-            git_service.stash_push, working_dir, f"auto-stash before checkout {body.ref}"
-        )
+        try:
+            stashed = await run_git(
+                git_service.stash_push, working_dir, f"auto-stash before checkout {body.ref}"
+            )
+        except StashRefused as e:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=f"Cannot checkout: {e}"
+            ) from e
         if not stashed:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -1116,18 +1122,24 @@ async def discard_changes(
     Routes to appropriate git command based on file status:
     - modified: git checkout -- <file>
     - staged: git reset + git checkout
-    - untracked: delete from disk
+    - untracked: delete from disk (ignored files and other checkouts stay)
     """
     check_project_access(request, project_id)
     working_dir = await get_working_dir_async(project_id, worktree_id, session_id)
 
-    success, failed = await run_git(
+    success, failed, reasons = await run_git(
         git_service.discard_changes,
         working_dir, body.files, body.file_statuses,
     )
 
     if not success:
-        msg = f"Failed to discard some files: {', '.join(failed)}"
+        told = list(dict.fromkeys(reasons.values()))
+        if len(told) > 3:
+            told = told[:3] + [f"{len(told) - 3} more entries were kept too."]
+        unexplained = [f for f in failed if f not in reasons]
+        if unexplained:
+            told.insert(0, f"Failed to discard some files: {', '.join(unexplained)}" + ("." if told else ""))
+        msg = " ".join(told)
     else:
         msg = f"Discarded changes in {len(body.files)} file(s)"
 

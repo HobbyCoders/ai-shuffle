@@ -64,7 +64,7 @@
 					onConfirm: () => flow.signOut(),
 					disabled: flow.busy
 				},
-				...(flow.browserViaAccount
+				...(flow.browserSignedIn
 					? [
 							{
 								label: 'Sign this browser out',
@@ -217,9 +217,14 @@
 					tone="fg"
 				/>
 			</SettingRow>
-			{#if flow.browserViaAccount}
+			{#if c.url}
+				<SettingRow label="Address">
+					<span class="address">{c.url}</span>
+				</SettingRow>
+			{/if}
+			{#if flow.browserSignedIn}
 				<SettingRow label="This browser">
-					<ValueText value="Signed in through the account" />
+					<ValueText value="Signed in" />
 				</SettingRow>
 			{/if}
 		</RowGroup>
@@ -267,6 +272,13 @@
 	.rh {
 		font-size: 12.5px;
 		color: var(--st-mfg);
+	}
+	.address {
+		font-family: var(--st-mono);
+		font-size: 12.5px;
+		user-select: all;
+		overflow-wrap: anywhere;
+		white-space: normal;
 	}
 	.err {
 		font-size: 12.5px;

@@ -28,7 +28,7 @@ GPT Live includes the nine additional API voices Nuri, Juni, Flitz, Brise, Silla
 
 The **Dictation** settings on the same page, including the **Voice input hotkey**, are for speaking into the message box. They do not affect calls.
 
-While you dictate, dots in your theme's accent colour along the bottom of the message box rise with your voice. Press the check mark to finish, or **Escape** to discard. The dots sweep from side to side while your words are transcribed.
+While you dictate, dots in your theme's accent colour along the bottom of the message box rise with your voice. Press the check mark to finish, or **Escape** to discard. The dots sweep from side to side while your words are transcribed. If you open another chat while you dictate, the words still go to the chat you started in, and the [voice island](#the-voice-island) shows how it is going.
 
 ## Start a call
 
@@ -46,7 +46,7 @@ The dots along the bottom of the card rise when the call hears you or the assist
 
 You can still type messages and attach files during a call. They go to the same chat.
 
-If you open another chat or page during a call, a small call bar keeps the controls in reach. Drag it by its handle to anywhere in the window, or focus the handle and use the arrow keys. It stays where you put it on that device. Double-click the handle, press Escape on it, or use its put-back button to return it to its usual place. In the desktop app, the pop-out button moves the call bar into a small window that stays on top of other apps; its put-back button returns it to the app.
+If you open another chat or page during a call, the [voice island](#the-voice-island) keeps the controls in reach.
 
 In the Android app, a call keeps running when you lock the phone or switch to another app. While it runs, an ongoing **Voice call** notification shows the chat's name and how long the call has run, with **Mute** (or **Unmute**) and **Hang up** buttons; tap it to return to the call. Hanging up from the notification ends the call the same way the in-app button does. The lock screen shows the controls but not the chat's name. The first time a call starts, Android 13 and later ask whether the app may show notifications. If you say no, the call still keeps running in the background, but without the notification or its buttons, and the call screen says so. Turn notifications on again in Android's settings for AI Shuffle. This needs an app version with call notifications; an older app ends the call when the phone locks.
 
@@ -54,11 +54,24 @@ In the Android app, a call keeps running when you lock the phone or switch to an
 
 Hanging up ends the audio. Work already handed to the chat keeps running. Stop it separately if you want to cancel it.
 
+### The voice island
+
+While you dictate or talk and look at another chat or page, a small pill sits at the top. It shows one word, such as **Listening**, **Talking**, **Muted**, **No mic** or **Failed**, with the time. Dictation you start with the hotkey uses it too.
+
+Tap the pill to open it. Tap it again, tap outside it or press **Escape** to close it. Nothing stops when it closes.
+
+- **Dictation** shows your words, the check mark to finish, **Open chat** and **Discard**. With the island closed, **Escape** discards the dictation. An error opens the island by itself.
+- **Hotkey dictation** you start in a chat never goes into another chat. If you have left that chat, or there is no text field and the browser refuses the clipboard, the island keeps your words until you press **Copy** or **Discard**. It also keeps a follow-up you dictate into a new chat if you leave before that chat has been created.
+- **A call** shows mute, end call, **Open chat** and **Speaker**. In the desktop app, **Pop out** moves the controls into a small window that stays on top of other apps, and **Bring call controls back** returns them.
+- **Both at once** share one island. The pill shows the dictation with a small phone beside it, and the open island shows the call underneath.
+
+Drag the island anywhere in the window, or focus it and use the arrow keys. It stays where you put it on that device. **Put back** in the open island, or the **Home** key, returns it to the top.
+
 ## Share a camera or screen while you talk
 
 Choose **GPT-Live-1.2** with an **OpenAI API key** in **Settings → Voice**, then start a new call. In a supported browser, choose **Camera** or **Share screen** in the call dock. Allow camera access or choose the screen, window or tab to share. The preview shows what you’re sharing. You can talk and interrupt as usual, or switch sources without starting a new call.
 
-Sharing starts off. It sends video to GPT-Live, not system sound, and doesn’t give the assistant control of your computer. Muting your microphone **doesn’t stop video**. Press **Stop** in the call dock or the call bar on another page to stop sharing and keep talking. Hanging up or reconnecting stops sharing too. You have to start it again yourself. Stopping prevents new frames from being sent; it doesn’t erase what was already shared.
+Sharing starts off. It sends video to GPT-Live, not system sound, and doesn’t give the assistant control of your computer. Muting your microphone **doesn’t stop video**. Press **Stop** in the call dock, or on the voice island on another page, to stop sharing and keep talking. The island shows **Stop** even while it is closed. Hanging up or reconnecting stops sharing too. You have to start it again yourself. Stopping prevents new frames from being sent; it doesn’t erase what was already shared.
 
 The desktop app supports **Camera** and asks for permission each time. To share a screen, use a supported web browser. The native phone apps don’t offer video.
 
@@ -116,7 +129,7 @@ Providers end their own voice sessions after a while (OpenAI and xAI after an ho
 
 Voice chats created with earlier versions may still use the **OpenAI Realtime** or **PersonaPlex** engines, and keep them.
 
-- **OpenAI Realtime** calls hand work to background agents instead of the chat. Only agents with a **Voice** model set in their **Models** section can take that work. The call dock shows an estimated cost.
+- **OpenAI Realtime** calls hand work to background agents instead of the chat. Each agent works on the model set in its **Models** section, or on your subagent default. To use another model in calls, or keep an agent out of them, change **Voice calls** there. The call dock shows an estimated cost.
 - **PersonaPlex** calls use your fal.ai key. They are spoken conversation only, with no tools or hand-offs, and only the assistant's side is saved as text.
 
 To control voice calls from your own code, see the [Voice API](/docs/api-reference/voice).

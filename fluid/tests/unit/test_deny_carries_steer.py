@@ -4,10 +4,13 @@ An owner chat answers a call that waits on the owner's approval with a "not
 run yet" deny when the owner sends another message, so that message reaches
 the model in the same turn. NativeLoop folds a steer into every tool result,
 a denied one included. DelegatedLoop holds a user steer for the next
-main-thread PostToolUse hook, which a denied call never reaches, so the deny
-itself (the ``can_use_tool`` reply, or a PreToolUse deny) carries it, but only
-a deny the host opts in (``DelegatedLoop.deny_carries_steers``): a deny caused
-by Stop, settle or a timeout carries nothing.
+main-thread PostToolUse hook, which a denied call never reaches. The CLI turns
+the deny's own words into the call's tool result, where the output guard
+rewrites every marker, so the message goes beside it as hook context: on the
+PreToolUse deny's answer, or on the end of the batch for a ``can_use_tool``
+reply. Only a deny the host opts in (``DelegatedLoop.deny_carries_steers``)
+does that: one caused by Stop, settle or a timeout carries nothing. What the
+real CLI shows the model is in test_steer_boundary_stock_cli.py.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from fluid.engine.delegated import DelegatedLoop
 from fluid.engine.delegated_proto import HookCallbackRequest
 from fluid.events import PermissionRequest, RespondPermission, SteerDelivered, ToolResult
 from fluid.events.ops import AgentMessage, Interrupt, Steer, UserTurn
+from fluid.messages.content import ToolResultBlock
 
 from tests.unit.test_delegated import _make_loop, _run_peer_boundary_turn, _user_frames
 from tests.unit.test_web_and_steering import _ScriptedProvider, _text_script, _tool_script
@@ -95,7 +99,7 @@ async def test_native_denied_call_result_carries_the_waiting_steer() -> None:
         await loop.aclose()
 
 
-# ─── DelegatedLoop: the can_use_tool reply ───────────────────────────────────
+# ─── DelegatedLoop: a denied can_use_tool request ─────────────────────────────
 
 
 def _permission_reply(frames: list[dict]) -> dict:
@@ -114,20 +118,44 @@ async def test_delegated_deny_carries_the_waiting_user_steer() -> None:
             request_id=event.request_id, decision="deny", message=PLACEHOLDER,
         ))
 
-    _loop, frames, events, seen = await _run_peer_boundary_turn(on_prompt)
+    loop, frames, events, seen = await _run_peer_boundary_turn(on_prompt)
 
     reply = _permission_reply(frames)
-    assert reply["behavior"] == "deny"
-    assert reply["message"].startswith(PLACEHOLDER)
-    assert reply["message"].count(OWNER_TEXT) == 1 and _marked(OWNER_TEXT) in reply["message"]
-    # Delivered once: the failed call's PostToolUse answer carries nothing more.
-    assert seen == {"sub": "", "main": ""}
+    # The reply becomes the call's tool result: it never holds the message.
+    assert reply["behavior"] == "deny" and reply["message"] == PLACEHOLDER
+    assert seen == {"sub": "", "main": "", "batch": _marked(OWNER_TEXT)}
     receipts = [e for e in events if isinstance(e, SteerDelivered)]
     assert [r.steers for r in receipts] == [
         [{"id": "q1", "text": OWNER_TEXT, "tool_use_id": "toolu_peer_1"}],
     ]
     # Never a stdin frame the CLI could treat as a human follow-up (#1786).
     assert len(_user_frames(frames)) == 1
+    # The result is stored after the batch's end, so it records the message.
+    nodes = await loop.store.load_path(loop.session_id)
+    [result] = [b for n in nodes for b in n.message.content if isinstance(b, ToolResultBlock)]
+    assert [s.id for s in result.delivered_steers] == ["q1"]
+    assert [n.parent_id for n in nodes[1:]] == [n.node_id for n in nodes[:-1]]
+
+
+async def test_delegated_message_taken_back_before_the_batch_ends_is_not_delivered() -> None:
+    async def on_prompt(loop: DelegatedLoop, event: PermissionRequest) -> None:
+        loop.deny_carries_steers = _placeholder_only
+        await loop.submit(Steer(text=OWNER_TEXT, id="q1"))
+        reply = loop._write_control_response
+
+        async def taken_back(*args: Any, **kwargs: Any) -> None:
+            await reply(*args, **kwargs)
+            assert await loop.cancel_steer("q1")
+
+        loop._write_control_response = taken_back
+        await loop.submit(RespondPermission(
+            request_id=event.request_id, decision="deny", message=PLACEHOLDER,
+        ))
+
+    _loop, _frames, events, seen = await _run_peer_boundary_turn(on_prompt)
+
+    assert seen == {"sub": "", "main": ""}
+    assert not any(isinstance(e, SteerDelivered) for e in events)
 
 
 async def test_delegated_allow_leaves_the_steer_for_the_tool_boundary() -> None:
@@ -172,12 +200,12 @@ async def test_delegated_cancel_or_timeout_deny_carries_nothing_before_the_stop(
                 request_id=event.request_id, decision="deny", message=message,
             ))
 
-        _loop, frames, _events, seen = await _run_peer_boundary_turn(on_prompt)
+        _loop, frames, events, seen = await _run_peer_boundary_turn(on_prompt)
 
-        # The deny carries only its own text. The steer stays waiting: in this
-        # scripted turn, which goes on, the next tool boundary takes it.
+        # The deny carries only its own text, and neither does its batch's end.
         assert _permission_reply(frames)["message"] == message
-        assert seen["main"].count(OWNER_TEXT) == 1
+        assert seen == {"sub": "", "main": ""}
+        assert not any(isinstance(e, SteerDelivered) for e in events)
 
 
 async def test_delegated_deny_carries_nothing_without_the_host_opt_in() -> None:
@@ -230,10 +258,11 @@ async def test_pre_tool_use_deny_carries_the_waiting_steer_and_peer_in_order() -
 
     carried = loop._pre_tool_use_deny_boundary(_pre_tool_use("toolu_main"), output, mapper)
 
-    reason = output["hookSpecificOutput"]["permissionDecisionReason"]
+    specific = output["hookSpecificOutput"]
+    context = specific["additionalContext"]
     assert carried == [steer, peer] and loop._pending_peers == []
-    assert reason.startswith(PLACEHOLDER)
-    assert reason.index(_marked(OWNER_TEXT)) < reason.index(f"{PEER_OPEN_PREFIX} from='reviewer'")
+    assert specific["permissionDecisionReason"] == PLACEHOLDER
+    assert context.index(_marked(OWNER_TEXT)) < context.index(f"{PEER_OPEN_PREFIX} from='reviewer'")
 
 
 async def test_pre_tool_use_carries_nothing_off_the_main_thread_or_on_an_allow() -> None:

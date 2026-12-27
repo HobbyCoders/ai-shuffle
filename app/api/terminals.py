@@ -34,6 +34,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from app.api.ws_key_watch import on_device_unpaired
 from app.core import terminals as service
 from app.core.terminals import TerminalError, registry
 from app.db.async_database import run_sync
@@ -689,20 +690,51 @@ async def _hold_authority(websocket: WebSocket, token: Optional[str], who: str,
     The same credential (the explicit token, else the session cookie, else
     the desktop's own loopback request) must still name the same owner; a
     check that cannot reach a verdict fails closed. ``lost`` is set before
-    the close so no input that arrives meanwhile reaches the shell.
+    the close so no input that arrives meanwhile reaches the shell. Revoking
+    the device runs the check at once (:func:`recheck_paired_client_terminals`).
     """
-    while True:
-        await asyncio.sleep(AUTH_RECHECK_SECONDS)
-        try:
-            current = await authenticate_terminal_socket(websocket, token)
-        except Exception:  # noqa: BLE001 — HTTPException from the hub, a DB error
-            lost.set()
-            await _close(websocket, 1013, "Authorization unavailable; retry later")
-            return
-        if current != who:
-            lost.set()
-            await _close(websocket, 4001, "Signed out")
-            return
+    wake = asyncio.Event()
+    entry = (asyncio.get_running_loop(), wake)
+    _authority_wakes.setdefault(who, set()).add(entry)
+    try:
+        while True:
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=AUTH_RECHECK_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+            wake.clear()
+            try:
+                current = await authenticate_terminal_socket(websocket, token)
+            except Exception:  # noqa: BLE001 — HTTPException from the hub, a DB error
+                lost.set()
+                await _close(websocket, 1013, "Authorization unavailable; retry later")
+                return
+            if current != who:
+                lost.set()
+                await _close(websocket, 4001, "Signed out")
+                return
+    finally:
+        entries = _authority_wakes.get(who)
+        if entries is not None:
+            entries.discard(entry)
+            if not entries:
+                _authority_wakes.pop(who, None)
+
+
+# Who holds each open terminal socket -> the event that re-runs its check.
+_authority_wakes: Dict[str, set] = {}
+
+
+def recheck_paired_client_terminals(client_id: str) -> int:
+    """Re-check every terminal socket of a paired device now. Safe from any thread."""
+    entries = list(_authority_wakes.get("paired:" + client_id, ()))
+    for loop, wake in entries:
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(wake.set)
+    return len(entries)
+
+
+on_device_unpaired(recheck_paired_client_terminals)
 
 
 async def _receive(websocket: WebSocket, terminal: service.Terminal, viewer: service.Viewer,

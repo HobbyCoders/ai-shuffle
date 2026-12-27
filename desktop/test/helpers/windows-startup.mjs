@@ -52,6 +52,48 @@ function session(exe, args, env) {
   };
 }
 
+// Node's "Command failed" does not say whether the process failed or ran out of
+// time. Keep its error object (callers check code and killed) and add that.
+export async function runReported(exe, args, options, evidence = async () => '') {
+  const started = Date.now();
+  try { return await execute(exe, args, options); }
+  catch (error) {
+    error.message += `\ncode ${error.code}, signal ${error.signal}, killed ${error.killed}, after ${Date.now() - started} ms (limit ${options.timeout} ms)`;
+    if (error.killed) error.message += await evidence().catch(reason => `\nevidence unavailable: ${reason.message}`);
+    throw error;
+  }
+}
+
+// How far a killed installer got. NSIS unpacks each plugin into %TEMP%\ns*.tmp
+// on first use: in a first install, nsExec.dll without app-64.7z means it was
+// still in the PowerShell check for a running app.
+export async function installerProgress(temp, folder) {
+  const list = async dir => `\n${dir}: ${(await fs.readdir(dir).catch(error => [error.code])).join(', ')}`;
+  const unpacked = (await fs.readdir(temp)).filter(name => /^ns.*\.tmp$/i.test(name));
+  return (await Promise.all([folder, ...unpacked.map(name => path.join(temp, name))].map(list))).join('');
+}
+
+// Before it installs, the 32-bit installer asks the 32-bit Windows PowerShell
+// up to three times, with no limit, whether the app is running. The first
+// PowerShell start on a fresh hosted runner can stall for most of a minute
+// (#2275). Take that start here, under its own name, so that the installer's
+// limit times the installer. This uses the same three cmdlets but does not
+// replay the installer's calls: those are separate, filter by folder, and fall
+// back to tasklist when PowerShell fails. So a failure here is only reported;
+// running out of time fails the test.
+export async function warmInstallerPowerShell(t, env, systemRoot = process.env.SystemRoot) {
+  const started = Date.now();
+  try {
+    await runReported(path.join(systemRoot, 'SysWOW64', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command',
+      "$ErrorActionPreference = 'Stop'; [void](Get-Command Get-CimInstance); [void](Get-ExecutionPolicy -Scope Process); [void](Get-CimInstance -ClassName Win32_Process)"
+    ], { env, windowsHide: true, timeout: 90_000 });
+    t.diagnostic(`The installer's PowerShell was ready after ${Date.now() - started} ms.`);
+  } catch (error) {
+    if (error.killed) throw error;
+    t.diagnostic(`The installer's PowerShell failed; the installer has a fallback. ${error.message}`);
+  }
+}
+
 async function compileInstaller(root, id, product) {
   // Compile the pinned assisted-installer template with the production NSIS
   // include/options, but only tiny inert payload files and a unique app identity.
@@ -81,7 +123,9 @@ export async function exerciseWindowsStartup(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shuffle startup '));
   const product = `shuffle-test-${randomUUID()}`;
   const id = `com.hobbycoders.${product}`;
-  const env = { ...process.env, FIXTURE_ROOT: root, FIXTURE_ID: id };
+  const temp = path.join(root, 'temp');
+  await fs.mkdir(temp);
+  const env = { ...process.env, FIXTURE_ROOT: root, FIXTURE_ID: id, TMP: temp, TEMP: temp };
   const sessions = [];
   const start = (exe, args, additions) => {
     const proc = session(exe, args, { ...env, ...additions });
@@ -118,23 +162,25 @@ export async function exerciseWindowsStartup(t) {
   const approval = [3,0,0,0,1,2,3,4,5,6,7,8];
   const external = { run: 'external-command', approval };
   const state = expected => read().then(actual => assert.deepEqual(actual, [expected, external]));
-  const runInstaller = (exe, args) => execute(exe, ['/S', '/currentuser', ...args], {
+  // The folder is the last argument, unquoted, as NSIS requires for /D= and _?=.
+  const runInstaller = (exe, args, folder) => runReported(exe, ['/S', '/currentuser', ...args], {
     env, windowsHide: true, windowsVerbatimArguments: true, timeout: 45_000
-  });
+  }, () => installerProgress(temp, folder));
   let uninstaller;
   let touchedRegistry = false;
+  let failed = false;
   try {
     const installer = await compileInstaller(root, id, product);
     const target = path.join(root, 'install one');
     const moved = path.join(root, 'install two');
-    const install = folder => runInstaller(installer, [`/D=${folder}`]);
+    const install = folder => runInstaller(installer, [`/D=${folder}`], folder);
     const copyUninstaller = async folder => {
       const name = (await fs.readdir(folder)).find(file => /^Uninstall.*\.exe$/i.test(file));
       assert.ok(name, 'the real installer produced an uninstaller');
       uninstaller = path.join(root, 'uninstaller-copy.exe');
       await fs.copyFile(path.join(folder, name), uninstaller);
     };
-    const remove = (folder, ...args) => runInstaller(uninstaller, ['/KEEP_APP_DATA', ...args, `_?=${folder}`]);
+    const remove = (folder, ...args) => runInstaller(uninstaller, ['/KEEP_APP_DATA', ...args, `_?=${folder}`], folder);
     const executable = folder => path.join(folder, `${product}.exe`);
     const harness = path.join(root, 'desktop-writer.cjs');
     await fs.writeFile(harness, `
@@ -189,7 +235,10 @@ export async function exerciseWindowsStartup(t) {
       };
     }
 
+    await warmInstallerPowerShell(t, env);
+    const installing = Date.now();
     await install(target);
+    t.diagnostic(`The first silent install took ${Date.now() - installing} ms.`);
     const original = await fs.readFile(stampPath(target));
     const command = `"${executable(target)}"`;
     const first = await writer(target);
@@ -278,9 +327,19 @@ export async function exerciseWindowsStartup(t) {
     t.diagnostic('Moving cleaned the old matching registration; uninstall did not touch a same-name foreign command or its approval.');
     await registry('clean');
     assert.deepEqual(await read(), [unregistered, unregistered], 'the disposable registry values are cleaned up');
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
     await Promise.all(sessions.map(s => s.stop()));
     try { if (touchedRegistry) await registry('clean'); }
-    finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+    finally {
+      // A child of a killed installer can still hold the folder. That must not
+      // replace the failure that says so.
+      await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(error => {
+        if (!failed) throw error;
+        t.diagnostic(`Cleanup failed too: ${error.message}`);
+      });
+    }
   }
 }

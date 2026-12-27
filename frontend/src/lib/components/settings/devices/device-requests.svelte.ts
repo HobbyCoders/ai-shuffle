@@ -1,7 +1,6 @@
 /**
  * Approval requests: devices that signed in through the Shuffle account and
- * ask this worker to approve them. Signing in to the account does not grant
- * access to this worker; it is approved here, from this worker's own
+ * ask this worker to approve them. A request is answered from this worker's own
  * browser or an already-approved device. A LAN connection alone cannot
  * approve.
  *
@@ -42,12 +41,24 @@ export function requestIdentity(device: WorkerDeviceConfirmation): string {
 }
 
 export function requestExpired(device: WorkerDeviceConfirmation, now = Date.now()): boolean {
+	// A browser can only be allowed during its own sign-in, by the code it shows.
+	if (isBrowserRequest(device) && device.confirmation === 'pending' && !device.browser_sign_in) return true;
 	return Boolean(device.api_key_expires_at && Date.parse(device.api_key_expires_at) <= now);
+}
+
+/** A browser that signed in with the account at the remote access address. */
+export function isBrowserRequest(device: WorkerDeviceConfirmation): boolean {
+	return device.platform === 'browser';
 }
 
 export function requestStatusText(device: WorkerDeviceConfirmation): string {
 	if (device.revoked_at) return 'Revoked';
-	if (device.confirmation === 'pending') return 'Wants to be approved';
+	if (device.confirmation === 'pending')
+		return device.browser_sign_in
+			? `Wants to sign in, code ${device.browser_sign_in.match_code}`
+			: isBrowserRequest(device)
+				? 'Sign-in ended'
+				: 'Wants to be approved';
 	return device.confirmation === 'approved' ? 'Approved' : 'Denied';
 }
 
@@ -60,6 +71,8 @@ export class DeviceRequests {
 	loaded = $state(false);
 	loading = $state(false);
 	error = $state('');
+	/** This viewer may not see requests here; another try only helps after signing in differently. */
+	refused = $state(false);
 	notice = $state('');
 	saving = $state(false);
 	/** The armed decision, with a snapshot of the device as it was seen. */
@@ -117,11 +130,14 @@ export class DeviceRequests {
 			this.devices = next;
 			this.loaded = true;
 			this.error = '';
+			this.refused = false;
 			// Never apply an armed decision to a replacement enrollment or credential.
 			const armed = this.armed;
 			if (armed && !next.some((d) => requestIdentity(d) === requestIdentity(armed.device))) this.armed = null;
 		} catch (e) {
-			if (!this.#stopped) this.error = getErrorMessage(e, 'Could not load approval requests');
+			if (this.#stopped) return;
+			this.error = getErrorMessage(e, 'Could not load approval requests');
+			this.refused = (e as { status?: number })?.status === 403;
 		} finally {
 			this.loading = false;
 		}
@@ -137,9 +153,14 @@ export class DeviceRequests {
 			await confirmWorkerDevice(selected.device, selected.approved);
 			if (this.#stopped) return;
 			this.armed = null;
-			this.notice = selected.approved
-				? 'Approved on this worker. Retry the connection on the device.'
-				: 'Denied on this worker. Pair a new identity to restore access.';
+			if (isBrowserRequest(selected.device))
+				this.notice = selected.approved
+					? 'Allowed. The browser signs in within a few seconds.'
+					: 'Not allowed. The browser has no access.';
+			else
+				this.notice = selected.approved
+					? 'Approved on this worker. Retry the connection on the device.'
+					: 'Denied on this worker. Pair a new identity to restore access.';
 		} catch (e) {
 			if (!this.#stopped) {
 				this.armed = null;

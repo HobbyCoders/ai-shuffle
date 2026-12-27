@@ -3,24 +3,32 @@
 Start Shuffle with its normal desktop launcher or Docker entrypoint. First-time
 setup asks how to start (clean install, sign in to a Shuffle account, or join
 another worker with its invite), then for the workspace and, optionally, model
-providers and GitHub. It does not create a username or password and does not
-require a Shuffle account.
+providers and GitHub. It creates an owner password (optional in the desktop
+app) and does not require a Shuffle account.
 
-The local listener (port 8000 by default) grants owner access to direct local/LAN
-requests. Tailscale counts as local: peers in 100.64.0.0/10 and MagicDNS names
-under `ts.net` are trusted like LAN addresses. Everyone allowed to reach that
-trusted interface on your LAN or tailnet can operate the installation. Existing
-Devices and scoped integration API keys continue to work; supplying an
-integration credential retains its restricted role. Public hostnames, public
-source addresses, forwarded proxy requests, and cross-site browser requests do
-not receive automatic local authority.
+On the local listener (port 8000 by default) a browser on your LAN signs in with
+the owner password. Tailscale counts as local: peers in 100.64.0.0/10 and
+MagicDNS names under `ts.net` are treated like LAN addresses. Three cases need no
+password:
 
-Shuffle is not hosted on the internet and never asks its owner to sign in: there
-is no login page, password, or browser account sign-in. For phone access, open
-**Devices → Remote access**, name the worker, and link it to your Shuffle account
-from the Android app. Shuffle configures its managed tunnel automatically. The
-remote listener accepts only devices paired that way; browsers must use the
-local listener.
+- The desktop app's window, and a browser opened with its **Open in Browser**
+  menu item. Any other browser that opens `localhost` on a desktop install gets
+  a `403`.
+- Loopback on a native worker started without the desktop app (never in Docker).
+- Other machines on your LAN or tailnet while **Trusted LAN, no login** is on
+  (off by default). Everyone who can reach that interface is then the owner.
+
+Paired devices and scoped integration API keys keep their own restricted roles.
+Public hostnames, public source addresses, forwarded proxy requests, and
+cross-site browser requests never get access without a password.
+
+The remote listener refuses the owner password. A browser there signs in with
+the worker's Shuffle account and then waits for an approval by someone who is
+already the owner (see "Browser sign-in at the remote address"). For phone access, sign in to your Shuffle account under **Settings →
+Devices** and in the Android app; Shuffle configures its managed tunnel
+automatically. A phone signed in to the account that this worker is linked to is
+the owner there. A phone or browser paired with a code is not: it can start
+chats, but cannot open the owner's chats, the Vault or owner settings.
 
 ## Listener boundary
 
@@ -41,6 +49,29 @@ The application identifies ingress using the actual server socket, with proxy
 header rewriting disabled. Headers cannot grant local authority. Use the normal
 desktop or Docker managed launcher so this boundary is installed;
 launching the bare ASGI app with a custom server does not grant local access.
+
+## Browser sign-in at the remote address
+
+`app/core/browser_signin.py` holds the flow, `app/api/browser_signin.py` its
+three public routes. This sign-in needs both of these:
+
+1. **The account that owns this worker.** The browser signs in on the account
+   service's own page, which hands it a one-time completion proof. The worker
+   redeems the proof over its own authenticated connection. The proof is useless
+   without the cookie of the browser that started the sign-in.
+2. **An approval on this worker.** The browser and Settings > Devices show the
+   same code. Each browser needs a decision by someone who is already the owner.
+
+Until the approved browser collects its session, no session exists. A waiting
+browser holds only the `__Host-` sign-in cookie, which no route, WebSocket or
+stream accepts. The worker stores its hash. The routes answer only when the
+request came through the managed tunnel's listener over HTTPS and its `Origin`
+is exactly the address the account service issued.
+
+The session belongs to a device record like a phone's, so the same live check
+with the account service, revocation and socket re-checks apply. Sign-out
+revokes the device and works while the account service is unreachable. While it
+is unreachable, no browser can start, be approved or collect a session.
 
 ## Agent-browser preview access
 
@@ -129,7 +160,8 @@ Keep the old backup/configuration matched to its old data generation. Do not
 launch an old application image against the migrated live database to test
 rollback. Test rollback and fresh installation with isolated copies first.
 
-Local access is the only way a browser operates the worker: with
-`SHUFFLE_LOCAL_ACCESS=false` the web UI is unavailable until it is enabled
-again. Credential-key recovery is separate and is described in the restore
-guide.
+`SHUFFLE_LOCAL_ACCESS=false` turns off passwordless loopback and Trusted LAN
+access, and stops a local browser that is not signed in from creating the first
+owner password. A browser on the local listener can still sign in with a
+password that is already set. Credential-key recovery is separate and is
+described in the restore guide.

@@ -6,8 +6,8 @@
 	 * actions, because the agent's conversation cannot be moved, settled,
 	 * snoozed, archived or deleted. A click opens the conversation, which
 	 * lives on the agent's home worker and opens here as a mirrored chat does
-	 * on any other worker. On the phone's home it is the first row, drawn like
-	 * the chats under it.
+	 * on any other worker. On the phone's home it is a panel above the lanes, so
+	 * it does not read as one more chat to settle or snooze.
 	 */
 	import type { AgentRowState } from './agent-row';
 	import StateLine, { type LineState } from '$lib/components/ui/StateLine.svelte';
@@ -23,10 +23,17 @@
 
 	let { name, state, active = false, phone = false, onOpen }: Props = $props();
 
-	const initial = $derived((name.trim().charAt(0) || 'A').toUpperCase());
+	const initial = $derived(([...name.trim()][0] ?? 'A').toUpperCase());
 	const line = $derived<LineState>(state.kind === 'working' ? 'working' : state.kind === 'needs' ? 'needs' : 'done');
 	const waitingLabel = $derived(
 		state.waiting === null ? '' : `, ${state.waiting} waiting for you`
+	);
+	// The phone's panel has no count badge, so its status line says what waits,
+	// also while the agent's worker is offline.
+	const phoneLabel = $derived(
+		state.waiting === null ? state.label
+			: state.kind === 'needs' ? `${state.waiting} waiting for you`
+				: `${state.label}, ${state.waiting} waiting for you`
 	);
 </script>
 
@@ -44,15 +51,17 @@
 	onclick={onOpen}
 >
 	{#if phone}
-		<StateLine state={line} width={30} height={16} />
+		<span class="face"><StateLine state={line} width={24} height={14} /></span>
 	{:else}
 		<span class="mark" aria-hidden="true">{initial}</span>
 	{/if}
 	<span class="body">
 		<span class="nm">{name}</span>
-		<span class="st {state.kind}">{#if !phone}<span class="dot {state.kind}" aria-hidden="true"></span>{/if}{state.label}</span>
+		<span class="st {state.kind}">{#if !phone}<span class="dot {state.kind}" aria-hidden="true"></span>{/if}{phone ? phoneLabel : state.label}</span>
 	</span>
-	{#if state.waiting !== null}
+	{#if phone}
+		<span class="talk" aria-hidden="true">Talk</span>
+	{:else if state.waiting !== null}
 		<span class="count" aria-hidden="true" title="Waiting for you">{state.waiting}</span>
 	{/if}
 </button>
@@ -136,11 +145,13 @@
 		text-align: center;
 	}
 
-	.agent-row.phone { grid-template-columns: 30px minmax(0, 1fr) auto; align-items: start; column-gap: 14px; margin: 0; padding: 11px 24px; border: 0; border-radius: 0; background: none; }
-	.agent-row.phone:active { background: var(--row-hover); }
-	.agent-row.phone > :global(.state-line) { margin-top: 4px; }
+	/* The panel: the thumb bar's surface, where a chat has none. Its left edge sits
+	   out from the chats' so their names still line up under the agent's. */
+	.agent-row.phone { grid-template-columns: 36px minmax(0, 1fr) auto; column-gap: 12px; width: calc(100% - 20px); margin: 0 10px 14px; padding: 12px 16px 12px 10px; border: 0; border-radius: 24px; background: var(--muted); color: var(--foreground); }
+	.agent-row.phone:active { background: color-mix(in oklab, var(--foreground) 7%, var(--muted)); }
+	.face { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--background); }
+	.talk { font-size: 15px; color: var(--muted-foreground); }
 	.agent-row.phone .nm { font-size: 17px; font-weight: 550; line-height: 1.41; letter-spacing: -0.012em; }
 	.agent-row.phone .st { font-size: 15px; line-height: 1.46; }
 	.agent-row.phone .st.needs { color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); }
-	.agent-row.phone .count { min-width: 0; height: auto; padding: 0; background: none; color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); font-size: 15px; line-height: 1.6; }
 </style>

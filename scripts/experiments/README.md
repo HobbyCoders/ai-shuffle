@@ -263,6 +263,9 @@ python scripts/experiments/e10_learner_yield.py --no-db --since 2026-09-24   # l
 python scripts/experiments/e10_learner_yield.py --dry-run --store peer=C:\path\to\memories.json --log peer=C:\path\to\peer-synthesis-log.jsonl   # offline: no Postgres, no app config
 ```
 
+Without `--no-db` or `--dry-run`, set `DATA_DIR` in the command to the data
+folder to read: a git checkout does not assume one.
+
 `--dry-run` reads only what the command line names (`--store`, `--log`,
 `--skills-root`); without `--skills-root` there is no local replica in the
 report.

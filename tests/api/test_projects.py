@@ -12,6 +12,9 @@ Tests cover:
 - Error handling and edge cases
 """
 
+import os
+import subprocess
+
 import pytest
 from io import BytesIO
 from pathlib import Path
@@ -935,6 +938,98 @@ class TestProjectFileRoutesStayInProject:
         assert response.json()["path"] == str(renamed.relative_to(alias))
         assert (alias / "real" / "keep.txt").read_text() == "keep"
         assert not (alias / "real" / new_name).exists()
+
+    @pytest.mark.parametrize("operation", ["delete", "rename"])
+    @pytest.mark.parametrize("path", ["broken/../alias", "missing/../alias"])
+    def test_link_reached_past_a_missing_folder_is_not_followed(self, client, alias, path, operation):
+        """The OS cannot probe such a path as written, though it resolves."""
+        (alias / "broken").symlink_to(alias / "gone")
+        url = "/api/v1/projects/test-project/files"
+
+        if operation == "delete":
+            response = client.delete(url, params={"path": path})
+        else:
+            response = client.put(f"{url}/rename", params={"path": path}, json={"new_name": "renamed"})
+
+        assert response.status_code == 200
+        assert (alias / "real" / "keep.txt").read_text() == "keep"
+        assert not (alias / "alias").is_symlink()
+        assert (alias / "renamed").is_symlink() == (operation == "rename")
+
+    @pytest.mark.parametrize("operation", ["delete", "rename"])
+    @pytest.mark.parametrize("path", [
+        "alias/sub/..", "alias/missing/..", "alias/..", "sub/..", "..", "alias/sub/../", "alias/sub/../.",
+    ])
+    def test_path_ending_in_dotdot_is_refused(self, client, alias, path, operation):
+        """It names whatever folder it resolves to, which can be a link's target."""
+        (alias / "real" / "sub").mkdir()
+        before = sorted(str(p) for p in alias.rglob("*"))
+        url = "/api/v1/projects/test-project/files"
+
+        if operation == "delete":
+            response = client.delete(url, params={"path": path})
+        else:
+            response = client.put(f"{url}/rename", params={"path": path}, json={"new_name": "taken"})
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == 'Path cannot end in ".."'
+        assert sorted(str(p) for p in alias.rglob("*")) == before
+
+    @pytest.mark.parametrize("operation", ["delete", "rename"])
+    def test_link_out_of_the_project_is_refused(self, client, alias, layout, operation):
+        _, other = layout
+        (alias / "escape").symlink_to(other, target_is_directory=True)
+        url = "/api/v1/projects/test-project/files"
+
+        if operation == "delete":
+            response = client.delete(url, params={"path": "escape"})
+        else:
+            response = client.put(f"{url}/rename", params={"path": "escape"}, json={"new_name": "taken"})
+
+        assert response.status_code == 400
+        assert (alias / "escape").is_symlink() and (other / "secret.txt").exists()
+
+    @pytest.mark.skipif(os.name != "nt", reason="Win32 name aliases")
+    @pytest.mark.parametrize("path", ["...", "sub.", "sub ", "sub::$INDEX_ALLOCATION"])
+    def test_windows_name_aliases_are_refused(self, client, layout, path):
+        """Windows strips trailing dots and spaces, so ``...`` is the project itself."""
+        project_dir, _ = layout
+        url = "/api/v1/projects/test-project/files"
+
+        assert client.delete(url, params={"path": path}).status_code == 400
+        assert client.put(f"{url}/rename", params={"path": path}, json={"new_name": "taken"}).status_code == 400
+        assert (project_dir / "sub").is_dir()
+
+    def test_rename_does_not_replace_a_dangling_symlink(self, client, alias):
+        (alias / "real" / "taken.txt").symlink_to(alias / "gone")
+
+        response = client.put(
+            "/api/v1/projects/test-project/files/rename",
+            params={"path": "real/keep.txt"}, json={"new_name": "taken.txt"},
+        )
+
+        assert response.status_code == 409
+        assert (alias / "real" / "taken.txt").is_symlink()
+        assert (alias / "real" / "keep.txt").read_text() == "keep"
+
+    @pytest.mark.skipif(os.name != "nt", reason="junctions are a Windows link")
+    def test_junction_is_renamed_and_deleted_as_a_link(self, client, layout):
+        project_dir, _ = layout
+        real = project_dir / "real"
+        real.mkdir()
+        (real / "keep.txt").write_text("keep")
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(project_dir / "alias"), str(real)],
+                       check=True, capture_output=True)
+
+        response = client.put(
+            "/api/v1/projects/test-project/files/rename", params={"path": "alias"}, json={"new_name": "renamed"}
+        )
+        assert response.status_code == 200
+        assert (real / "keep.txt").read_text() == "keep"
+        response = client.delete("/api/v1/projects/test-project/files", params={"path": "renamed"})
+        assert response.status_code == 200
+        assert not os.path.lexists(project_dir / "renamed")
+        assert (real / "keep.txt").read_text() == "keep"
 
     def test_delete_through_a_symlinked_directory_stays_confined(self, client, layout, temp_dir, requires_symlinks):
         project_dir, other = layout

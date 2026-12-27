@@ -79,7 +79,7 @@ from fluid.tools.child_env import shell_env
 from fluid.tools.priority import lower_process_group_priority, priority_creationflags
 from fluid.tools.process_tree import kill_tree, release_tree, spawn_tree
 from fluid.tools.registry import BackgroundTaskReceipt, ToolCtx, ToolOutcome
-from fluid.tools.shell import pipeline_argv
+from fluid.tools.shell import cwd_problem, pipeline_argv, shell_cwd
 
 log = logging.getLogger(__name__)
 
@@ -471,11 +471,15 @@ class CliHost:
 
     # ── Monitor ──
 
-    async def monitor_spawn(self, input: dict[str, Any], ctx: ToolCtx) -> BackgroundTaskReceipt:
+    async def monitor_spawn(
+        self, input: dict[str, Any], ctx: ToolCtx
+    ) -> BackgroundTaskReceipt | ToolOutcome:
         command = str(input.get("command") or "").strip()
         if not command:
             raise ValueError("Monitor needs a command")
-        cwd = input.get("cwd") or ctx.cwd or None
+        cwd = shell_cwd(input.get("cwd"), ctx.cwd or None)
+        if problem := cwd_problem(input.get("cwd"), cwd):
+            return ToolOutcome(text=problem, is_error=True)
         spawn_kwargs: dict[str, Any] = {}
         if sys.platform != "win32":
             spawn_kwargs["start_new_session"] = True  # own process group for cancel

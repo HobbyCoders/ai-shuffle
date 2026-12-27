@@ -387,34 +387,99 @@ async def test_a_typed_question_alerts_in_an_ordinary_chat_and_not_in_the_agents
     assert state(chat["id"])["needs"][0].startswith("prose:") and sent(relay) == ["alert", "alert"]
 
 
-def recorded(session_id: str) -> str:
-    return {row["session"]: row["state"] for row in working_record.live_sessions()}[session_id]
+def recorded(session_id: str) -> str | None:
+    """The state the working record shows other chats for ``session_id``, or None."""
+    return {row["session"]: row["state"] for row in working_record.live_sessions()}.get(session_id)
 
 
-async def test_the_working_record_follows_the_rule_here_and_after_a_retire(
+async def test_the_working_record_leaves_the_agent_out_until_it_retires(
     chat: dict[str, Any], owner: dict[str, Any],
 ) -> None:
     for sid in (chat["id"], owner["id"]):
         session_events.append_events(sid, QUESTION)
-    assert (recorded(chat["id"]), recorded(owner["id"])) == ("in_flight", "needs_owner")
+    assert (recorded(chat["id"]), recorded(owner["id"])) == (None, "needs_owner")
     card = interactions.create_interaction(chat["id"], "question", {"question": "Which one?"}, 120)
-    assert recorded(chat["id"]) == "needs_owner"  # A question card still is one.
+    assert recorded(chat["id"]) is None  # His sidebar and phone say so, not other chats.
     interactions.cancel_interaction(card["id"])
     assert (await owner_agent.retire_here())["retired"]
     assert recorded(chat["id"]) == "needs_owner"
 
 
-async def test_the_working_record_follows_the_rule_for_a_mirrored_agent_chat(
-    chat: dict[str, Any], owner: dict[str, Any], monkeypatch: MonkeyPatch,
-) -> None:
+def publish_as_remote_agent(session_id: str, monkeypatch: MonkeyPatch) -> None:
     """The agent lives on a paired worker: this one knows its chat by the published copy."""
-    session_events.append_events(owner["id"], QUESTION)
-    assert recorded(owner["id"]) == "needs_owner"
     database.set_system_setting(owner_agent.DIRECTORY_PREFIX + "dev_paired", json.dumps([{
-        "id": "agent-remote", "name": "Agent", "conversation_session_id": owner["id"],
+        "id": "agent-remote", "name": "Agent", "conversation_session_id": session_id,
         "created_at": "2026-12-01T00:00:00+00:00"}]))
     monkeypatch.setattr(owner_agent, "_member_ids", lambda: {"dev_paired"})
-    assert recorded(owner["id"]) == "in_flight"
+
+
+async def test_the_working_record_leaves_a_mirrored_agent_chat_out(
+    chat: dict[str, Any], owner: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    session_events.append_events(owner["id"], QUESTION)
+    assert recorded(owner["id"]) == "needs_owner"
+    publish_as_remote_agent(owner["id"], monkeypatch)
+    assert recorded(owner["id"]) is None
+
+
+async def record_tool(session_id: str, **args: Any) -> dict[str, Any]:
+    from app.mcp.inproc import tool
+    from app.mcp.working_record_tools import build_tools
+
+    [registered] = build_tools(tool, is_admin=True, session_id=session_id)
+    result = await registered.handler(args)
+    text = result["content"][0]["text"]
+    return {"error": text} if result.get("isError") else json.loads(text)
+
+
+@pytest.mark.parametrize("remote", [False, True])
+async def test_the_agents_replies_reach_no_other_chats_working_record(
+    chat: dict[str, Any], owner: dict[str, Any], monkeypatch: MonkeyPatch, remote: bool,
+) -> None:
+    """#2339: the record rides in every owner chat's turn, so the agent's chat id
+    and what it told the owner showed up in chats that may not discover it."""
+    reader, peer = "ordinary-chat", "peer-chat"
+    for sid in (reader, peer):
+        database.create_session(sid, owner["profile_id"], title=sid, mode="chat", is_active=True)
+    agent = chat["id"]
+    if remote:
+        agent = owner["id"]
+        publish_as_remote_agent(agent, monkeypatch)
+    for sid, words in ((agent, "PRIVATE-REPLY"), (peer, "PEER-REPLY")):
+        working_record.record_report(sid, {
+            "task_id": sid, "agent_message_turn_id": "turn-1", "status": "completed",
+            "summary": words, "title": sid, "needs_owner": [words + "-NEED"]})
+    # A chat the agent started reports as the ordinary chat it is.
+    working_record.record_report(agent, {
+        "task_id": "started-by-agent", "agent_message_turn_id": "turn-1",
+        "status": "completed", "summary": "STARTED-WORK"})
+    shared = (await record_tool(agent, action="add", kind="decision", content="SHARED-DECISION"))["item_id"]
+
+    page = await record_tool(reader, action="list", limit=100)
+    for text in (json.dumps(page), working_record.turn_note(reader)):
+        assert "PRIVATE-REPLY" not in text and agent not in text
+        for kept in ("PEER-REPLY", "PEER-REPLY-NEED", "STARTED-WORK", "SHARED-DECISION", peer):
+            assert kept in text
+    # One directory read serves the live sessions and the items alike.
+    lookup, reads = owner_agent.private_conversation_ids, []
+    monkeypatch.setattr(owner_agent, "private_conversation_ids", lambda: reads.append(1) or lookup())
+    working_record.summary(reader)
+    working_record.snapshot(reader)
+    assert len(reads) == 2
+    # Paging counts only what the reader can see.
+    first = await record_tool(reader, action="list", limit=len(page["items"]))
+    assert len(first["items"]) == len(page["items"]) and first["next_offset"] is None
+    detail = await record_tool(reader, action="get", item_id=shared)
+    assert (detail["content"], detail["session"], detail["turn"]) == ("SHARED-DECISION", None, None)
+
+    own = (await record_tool(agent, action="list", limit=100))["items"]
+    private = [item["id"] for item in own if "PRIVATE-REPLY" in item["text"]]
+    assert len(private) == 2  # The agent still has its own report and need.
+    for item_id in private:
+        assert "error" in await record_tool(reader, action="get", item_id=item_id)
+        assert await record_tool(reader, action="resolve", item_id=item_id) == {"resolved": False}
+        assert await record_tool(agent, action="resolve", item_id=item_id) == {"resolved": True}
+    assert await record_tool(reader, action="resolve", item_id=shared) == {"resolved": True}
 
 
 async def test_a_question_card_and_the_agents_own_notification_still_alert(

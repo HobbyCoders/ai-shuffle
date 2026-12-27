@@ -272,12 +272,17 @@ async def test_file_agent_uses_the_default_on_its_own_leg_else_the_session(lane)
         (None, "opus"), (None, "sonnet"), (None, "opus")]
 
 
-def test_voice_roster_ignores_the_default(lane):
-    db, _, _ = lane
-    subagent_default.write("sonnet")
+async def test_a_voice_call_runs_an_unpinned_agent_on_the_default(lane):
+    db, seen, _ = lane
+    db.update_model_provider("lane", auth_token="k")  # a call offers only what can run
+    subagent_default.write("prov:lane:sol")
     db.create_profile("voiced", "Voiced", None, {"provider_models": {"__voice__": "haiku"}})
-    roster = apm.available_voice_subagents()
-    assert [(t.id, t.model) for t in roster] == [("voiced", "haiku")]
+    roster = apm.available_voice_subagents(caller_profile_id="caller")
+    assert [(t.id, t.provider_id, t.model) for t in roster if t.id != "default"] == [
+        ("pinned", None, "haiku"), ("plain", "lane", "sol"), ("voiced", None, "haiku")]
+    result = await _task({"agent": "plain"}, roster=roster)
+    assert result["ok"], result
+    assert (seen[0]["provider_id"], seen[0]["model_id"]) == ("lane", "sol")
 
 
 # ---------------------------------------------------------------------------

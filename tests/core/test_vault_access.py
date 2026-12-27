@@ -1233,7 +1233,9 @@ async def test_vault_origins_through_real_ingress(monkeypatch, case, scheme, por
     assert error.value.status_code == 403, case
     # Actionable for the common case of a browser tab beside the desktop app.
     assert "desktop app window" in error.value.detail
-    assert "HTTPS remote access address" in error.value.detail
+    assert "Android app signed in to the worker's HobbyCoders account" in error.value.detail
+    # A browser signed in with the account is the owner there (#2264).
+    assert "any browser at this worker's remote access address" in error.value.detail
     api.require_session.assert_not_awaited()
 
 @pytest.mark.asyncio

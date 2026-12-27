@@ -53,9 +53,9 @@
 
 {#if sheet}
 	<button type="button" class="phone-sheet-row" disabled={disabled || !!pending || !sessionId} aria-busy={pending === 'sharing'}
-		aria-label="Export for sharing (.md)" title={sharingNote} onclick={() => download('sharing')}>Export to share<span class="value">{pending === 'sharing' ? 'Exporting' : 'Secrets removed'}</span></button>
+		aria-label="Export for sharing (.md)" title={sharingNote} onclick={() => download('sharing')}><FileDown size={20} strokeWidth={1.8} aria-hidden="true" />Export to share<span class="value">{pending === 'sharing' ? 'Exporting' : 'Redacted'}</span></button>
 	<button type="button" class="phone-sheet-row" disabled={disabled || !!pending || !sessionId} aria-busy={pending === 'backup'}
-		aria-label="Download private backup (.jsonl)" title={privateNote} onclick={() => download('backup')}>Private backup<span class="value">{pending === 'backup' ? 'Downloading' : 'May hold secrets'}</span></button>
+		aria-label="Download private backup (.jsonl)" title={privateNote} onclick={() => download('backup')}><Download size={20} strokeWidth={1.8} aria-hidden="true" />Private backup<span class="value">{pending === 'backup' ? 'Downloading' : 'Unredacted'}</span></button>
 {:else}
 <div class="exports" class:menu aria-label="Chat exports">
 	<button type="button" class="export-btn" role={menu ? 'menuitem' : undefined} disabled={disabled || !!pending || !sessionId} aria-busy={pending === 'backup'}

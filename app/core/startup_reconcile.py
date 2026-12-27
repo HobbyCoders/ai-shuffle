@@ -1368,6 +1368,16 @@ async def _boot_reap_and_kick_turns() -> int:
     return len(reaped)
 
 
+async def _close_abandoned_prompts() -> int:
+    """Close the permission prompts the previous process's calls left waiting:
+    no answer can reach them, and a requeued turn asks again beside them
+    (#2261). Returns the number closed."""
+    from app.core import provider_agent_approvals
+
+    return await provider_agent_approvals.close_prompts(
+        await asyncio.to_thread(provider_agent_approvals.abandoned_prompts))
+
+
 async def reconcile_from_durable_truth() -> Dict[str, int]:
     """Run every boot-time reconcile branch; never raises.
 
@@ -1377,6 +1387,7 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
     counts for logging.
     """
     counts = {
+        "abandoned_prompts_closed": 0,
         "parked_markers_cleared": 0,
         "statuses_reset": 0,
         "stray_cli_reaped": 0,
@@ -1387,6 +1398,19 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
         "swarms_settled": 0,
         "orphan_processes_reaped": 0,
     }
+
+    # Before any requeued turn can ask again.
+    try:
+        counts["abandoned_prompts_closed"] = await _close_abandoned_prompts()
+    except Exception as exc:  # noqa: BLE001 — reconcile must never block boot
+        logger.exception("Boot reconcile: closing abandoned permission prompts failed")
+        await run_sync(
+            record_error,
+            "backend",
+            f"Boot reconcile failed while closing abandoned permission prompts: {exc}",
+            detail=traceback.format_exc(),
+            context={"reconcile": "abandoned_prompts"},
+        )
 
     # V2 turns boot sweep: settle/requeue the previous process's dead-lease live
     # turns and kick affected sessions. Guarded independently.

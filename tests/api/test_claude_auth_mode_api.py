@@ -478,7 +478,9 @@ def test_put_off_turns_the_subscription_off_and_leaves_claude_api_on(authenticat
     assert integrations["claude_auth_mode"] == "off"
     assert integrations["claude_code_auth_method"] == "off"
     registry = authenticated_client.get("/api/v1/models").json()
-    assert registry["claude"] == {"auth_kind": None, "plan_type": None, "enabled": False}
+    assert registry["claude"] == {
+        "auth_kind": None, "plan_type": None, "enabled": False, "task_ready": False,
+    }
 
     with _probe(True):
         back_on = authenticated_client.put(ENDPOINT, json={"mode": "subscription"}).json()

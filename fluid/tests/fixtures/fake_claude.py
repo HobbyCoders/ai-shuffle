@@ -419,10 +419,31 @@ def post_tool_use_hook(sid: str, tid: str, args: dict, *, failed: bool, agent_id
     return str((output.get("hookSpecificOutput") or {}).get("additionalContext") or "")
 
 
+def post_tool_batch_hook(sid: str, tid: str, args: dict, response: str) -> str:
+    """Ask the PostToolBatch callback, as the real CLI does once every call of a
+    model message has printed its result; return its ``additionalContext``."""
+    callback_id = HOOK_CALLBACKS.get("PostToolBatch")
+    if callback_id is None:
+        return ""
+    emit({"type": "control_request", "request_id": f"cli_batch_{tid}", "request": {
+        "subtype": "hook_callback", "callback_id": callback_id, "tool_use_id": "hook-fixture",
+        "input": {
+            "hook_event_name": "PostToolBatch", "session_id": sid,
+            "transcript_path": "/tmp/fake-transcript.jsonl", "cwd": ".",
+            "tool_calls": [{"tool_name": "Bash", "tool_input": args, "tool_use_id": tid,
+                            "tool_response": response}],
+        },
+    }})
+    resp = wait_for("control_response") or {}
+    output = (resp.get("response") or {}).get("response") or {}
+    return str((output.get("hookSpecificOutput") or {}).get("additionalContext") or "")
+
+
 def turn_peer_boundary(sid: str) -> None:
-    """A Bash call parked on ``can_use_tool``, then a subagent's PostToolUse
-    and the main call's PostToolUse(Failure); the final text reports, as JSON,
-    the ``additionalContext`` each hook answer carried (what the model saw)."""
+    """A Bash call parked on ``can_use_tool``, then a subagent's PostToolUse,
+    the main call's PostToolUse (a denied call has none) and the end of the
+    batch; the final text reports, as JSON, the ``additionalContext`` each hook
+    answer carried (what the model saw)."""
     tid = "toolu_peer_1"
     args = {"command": "make test"}
     emit(assistant_frame(
@@ -445,12 +466,14 @@ def turn_peer_boundary(sid: str) -> None:
     sub_frame["parent_tool_use_id"] = tid
     emit(sub_frame)
     seen = {"sub": post_tool_use_hook(sid, sub, args, failed=False, agent_id="agent_sub_1")}
-    seen["main"] = post_tool_use_hook(sid, tid, args, failed=not allowed)
+    seen["main"] = post_tool_use_hook(sid, tid, args, failed=False) if allowed else ""
     emit({"type": "user", "session_id": sid, "message": {"role": "user", "content": [{
         "type": "tool_result", "tool_use_id": tid,
         "content": [{"type": "text", "text": "ok" if allowed else "denied"}],
         "is_error": not allowed,
     }]}})
+    if batch := post_tool_batch_hook(sid, tid, args, "ok" if allowed else "denied"):
+        seen["batch"] = batch
     emit(assistant_frame(sid, [{"type": "text", "text": json.dumps(seen)}], "end_turn"))
     emit(result_frame(sid))
 

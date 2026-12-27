@@ -11,6 +11,7 @@ No real Gmail account is involved.
 from __future__ import annotations
 
 import base64
+import contextlib
 import email
 import re
 import socket
@@ -474,6 +475,20 @@ async def test_a_reply_goes_in_the_thread_to_the_sender_worked_out_at_preparatio
         "\r\n"
         f"{body}\r\n"
     ).encode()
+
+
+async def test_a_reply_card_dates_the_message_it_answers(agent: dict[str, Any], gmail: Any) -> None:
+    """Two threads with one sender and subject read alike without it."""
+    service = gmail[1]
+    dates = {"m1": "Mon, 7 Dec 2026 09:00:00 +0000", "m2": "Tue, 8 Dec 2026 10:30:00 +0100", "m3": "Approved by Google"}
+    shown = {}
+    for mid, date in dates.items():
+        service.store[mid] = inbox_message(mid)
+        next(h for h in service.store[mid]["payload"]["headers"] if h["name"] == "Date")["value"] = date
+        row = await agent_actions.prepare(agent["id"], "mail.reply", {"message_id": mid, "body": "Hi"},
+                                          summary="Reply", why=None, idem_key=f"run:{mid}")
+        shown[mid] = agent_actions.card(row)["original_message_date"]
+    assert shown == {"m1": "Mon, 07 Dec 2026 09:00:00 +0000", "m2": "Tue, 08 Dec 2026 10:30:00 +0100", "m3": ""}
 
 
 async def test_a_reply_to_someone_other_than_the_sender_is_refused(agent: dict[str, Any], gmail: Any) -> None:
@@ -1031,8 +1046,9 @@ async def test_no_model_path_reaches_the_app_helpers(agent: dict[str, Any], gmai
 class HangsUpAfterThePost:
     """A local server that reads each request in full, then closes without answering."""
 
-    def __init__(self, answer: bool = False) -> None:
+    def __init__(self, answer: bool = False, then_refuses: bool = False) -> None:
         self.answer = answer  # True: answer 200 (and close) like a server that took the request.
+        self.then_refuses = then_refuses  # True: once it has the POST, no one can connect again.
         self.posts = 0
         self._sock = socket.socket()
         self._sock.bind(("127.0.0.1", 0))
@@ -1066,6 +1082,9 @@ class HangsUpAfterThePost:
                     body += chunk
                 if head.startswith(b"POST"):
                     self.posts += 1  # Gmail took it; the answer never comes back.
+                    if self.then_refuses:
+                        self._stop.set()
+                        self._sock.close()
                 if self.answer:
                     client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
 
@@ -1076,8 +1095,8 @@ class HangsUpAfterThePost:
 
 
 @pytest.fixture
-def hangs_up() -> Iterator[HangsUpAfterThePost]:
-    server = HangsUpAfterThePost()
+def hangs_up(request: pytest.FixtureRequest) -> Iterator[HangsUpAfterThePost]:
+    server = HangsUpAfterThePost(then_refuses=getattr(request, "param", False))
     yield server
     server.close()
 
@@ -1103,10 +1122,8 @@ def test_the_no_replay_transport_still_makes_a_new_request_after_an_answer() -> 
         server.close()
 
 
-async def test_the_approved_send_is_posted_once_when_gmail_hangs_up_unanswered(
-    hangs_up: HangsUpAfterThePost,
-) -> None:
-    # The real googleapiclient Gmail service, pointed at the local server.
+def hung_up_gmail(server: HangsUpAfterThePost) -> GmailConnector:
+    """The real googleapiclient Gmail service, pointed at the local server."""
     from googleapiclient.discovery import build
 
     creds = Credentials(token="test-token")
@@ -1115,8 +1132,16 @@ async def test_the_approved_send_is_posted_once_when_gmail_hangs_up_unanswered(
                           on_incoming_message=AsyncMock(), on_permission_response=AsyncMock())
     conn._credentials = creds
     conn._service = build("gmail", "v1", credentials=creds, static_discovery=True,
-                          client_options={"api_endpoint": hangs_up.url})
+                          client_options={"api_endpoint": server.url})
     conn._email_address = MAILBOX
+    return conn
+
+
+@pytest.mark.parametrize("hangs_up", [False, True], ids=["reachable", "then-refuses"], indirect=True)
+async def test_the_approved_send_is_posted_once_when_gmail_hangs_up_unanswered(
+    hangs_up: HangsUpAfterThePost,
+) -> None:
+    conn = hung_up_gmail(hangs_up)
     params = {"from": MAILBOX, "to": ["dana@example.com"], "cc": [], "bcc": [], "subject": "Hi",
               "body": "Hello", "message_id_header": "<aishuffle-transport-1@example.com>"}
     result = await conn.execute_action("app.send", params, context={gmail_actions.APP_CONTEXT_KEY: "transport-1"})
@@ -1126,15 +1151,73 @@ async def test_the_approved_send_is_posted_once_when_gmail_hangs_up_unanswered(
         action_executors._settle(result, "sent")
 
 
+@pytest.mark.parametrize("hangs_up", [False, True], ids=["reachable", "then-refuses"], indirect=True)
+@pytest.mark.parametrize("action,params", [
+    ("send_email", {"to": "dana@example.com", "subject": "Hi", "body": "Hello"}),
+    ("reply_email", {"message_id": "18c2f0a1b2c3d4e5", "body": "Hello"}),
+])
+async def test_a_chat_s_own_send_is_posted_once_when_gmail_hangs_up_unanswered(
+    hangs_up: HangsUpAfterThePost, monkeypatch: pytest.MonkeyPatch, action: str, params: dict[str, Any],
+) -> None:
+    call = gmail_actions._call
+
+    async def reads_answer(request: Any, **kwargs: Any) -> Any:
+        if request.method != "GET":
+            return await call(request, **kwargs)
+        return {"threadId": "t1", "payload": {"headers": [{"name": "From", "value": "dana@example.com"}]}}
+
+    monkeypatch.setattr(gmail_actions, "_call", reads_answer)
+    result = await hung_up_gmail(hangs_up).execute_action(action, params)
+    assert result["success"] is False and hangs_up.posts == 1
+    # What the model reads: it may have gone, and it must not try again.
+    for words in ("may have been sent", "check the Sent folder", "do not send it again"):
+        assert words in result["error"], result
+
+
+@pytest.mark.parametrize("status,uncertain", [(400, False), (403, False), (429, False), (503, True)])
+async def test_a_chat_s_own_send_says_it_may_have_gone_only_when_it_may(
+    monkeypatch: pytest.MonkeyPatch, hangs_up: HangsUpAfterThePost, status: int, uncertain: bool,
+) -> None:
+    async def answers(request: Any, **kwargs: Any) -> Any:
+        raise http_error(status)
+
+    monkeypatch.setattr(gmail_actions, "_call", answers)
+    result = await hung_up_gmail(hangs_up).execute_action(
+        "send_email", {"to": "dana@example.com", "subject": "Hi", "body": "Hello"})
+    assert result["success"] is False and ("may have been sent" in result["error"]) is uncertain
+    if not uncertain:  # A clear refusal reads as it always did.
+        assert result["error"].startswith("Action 'send_email' failed: ") and str(status) in result["error"]
+
+
+@pytest.mark.parametrize("action,params", [
+    ("send_email", {"to": "dana@example.com", "subject": "Hi", "body": "Hello"}),
+    ("reply_email", {"message_id": "18c2f0a1b2c3d4e5", "body": "Hello"}),
+])
+async def test_a_chat_s_own_send_that_never_left_does_not_say_it_may_have_gone(
+    monkeypatch: pytest.MonkeyPatch, hangs_up: HangsUpAfterThePost, action: str, params: dict[str, Any],
+) -> None:
+    async def unreachable(request: Any, **kwargs: Any) -> Any:
+        if action == "reply_email":  # The read before the send already fails.
+            assert request.method == "GET"
+            raise TimeoutError("timed out")
+        raise httplib2.ServerNotFoundError("Unable to find the server")
+
+    monkeypatch.setattr(gmail_actions, "_call", unreachable)
+    result = await hung_up_gmail(hangs_up).execute_action(action, params)
+    assert result["success"] is False and "may have been sent" not in result["error"]
+
+
 class AnswersFromAScript(HangsUpAfterThePost):
     """A local Gmail that answers each send POST with the next status in a script.
 
     It also serves the OAuth token endpoint, so a 401 runs google-auth's real
     refresh. ``events`` keeps the order: each send with the status it got,
-    and each token refresh.
+    and each token refresh. ``drops``: the request, "token" or "send", whose
+    answer breaks off (a token's before its first byte, a send's in its body).
     """
 
-    def __init__(self, statuses: list[int]) -> None:
+    def __init__(self, statuses: list[int], drops: str = "") -> None:
+        self.drops = drops
         self.statuses = list(statuses)
         self.events: list[str] = []
         self.auth: list[str] = []
@@ -1146,7 +1229,7 @@ class AnswersFromAScript(HangsUpAfterThePost):
                 client, _ = self._sock.accept()
             except OSError:
                 continue
-            with client:
+            with client, contextlib.suppress(TimeoutError):  # A reconnect that then says nothing.
                 client.settimeout(5)
                 data = b""
                 while b"\r\n\r\n" not in data:
@@ -1160,6 +1243,8 @@ class AnswersFromAScript(HangsUpAfterThePost):
                     body += client.recv(65536)
                 if b" /token " in head.split(b"\r\n")[0]:
                     self.events.append("token")
+                    if self.drops == "token":
+                        continue
                     status, reply = 200, b'{"access_token": "fresh-token", "expires_in": 3600}'
                 else:
                     status = self.statuses.pop(0) if self.statuses else 200
@@ -1169,8 +1254,34 @@ class AnswersFromAScript(HangsUpAfterThePost):
                     self.auth.append(auth.group(1).decode() if auth else "")
                     reply = (b'{"id": "g-1", "threadId": "t-1", "labelIds": ["SENT"]}' if status == 200 else
                              b'{"error": {"code": %d, "message": "no", "errors": []}}' % status)
+                sent = reply[:5] if self.drops == self.events[-1].split(":")[0] else reply
                 client.sendall(b"HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
-                               b"Connection: close\r\n\r\n%s" % (status, len(reply), reply))
+                               b"Connection: close\r\n\r\n%s" % (status, len(reply), sent))
+
+
+@pytest.mark.parametrize("expired, statuses, drops, events, uncertain", [
+    (True, [], "token", ["token"], False),  # The sign-in broke off: no mail was ever posted.
+    (False, [401], "token", ["send:401", "token"], False),  # Gmail had refused the only post.
+    (True, [200], "send", ["token", "send:200"], True),  # Same connection as the refresh, answer cut short.
+])
+async def test_a_chat_s_own_send_may_have_gone_only_once_its_post_began(
+    expired: bool, statuses: list[int], drops: str, events: list[str], uncertain: bool,
+) -> None:
+    from googleapiclient.discovery import build
+
+    server = AnswersFromAScript(statuses, drops)
+    try:
+        conn = hung_up_gmail(server)
+        conn._credentials = Credentials(
+            token="stale-token", refresh_token="r", client_id="cid", client_secret="s",
+            token_uri=server.url + "/token", expiry=datetime(2020, 1, 1) if expired else None)
+        conn._service = build("gmail", "v1", credentials=conn._credentials, static_discovery=True,
+                              client_options={"api_endpoint": server.url})
+        result = await conn.execute_action("send_email", {"to": "dana@example.com", "subject": "Hi", "body": "Hello"})
+        assert server.events == events and result["success"] is False
+        assert ("may have been sent" in result["error"]) is uncertain, result
+    finally:
+        server.close()
 
 
 @pytest.mark.parametrize("statuses, events, outcome", [

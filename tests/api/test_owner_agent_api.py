@@ -304,3 +304,35 @@ def test_a_preview_cookie_may_retire_the_agent_only_on_a_disposable_instance() -
     for disposable in (True, False):
         with patch("app.preview_run.disposable_preview_data", return_value=disposable):
             assert _preview_may_change_dev_data(request) == disposable
+
+
+def test_patch_renames_the_agent_owner_only(client: Any) -> None:
+    database.create_api_user("foreign", "Limited user", auth.hash_api_key("limited-key"))
+    path = "/api/v1/owner/agent"
+    missing = client.patch(path, json={"name": "Juno"})
+    assert missing.status_code == 409 and "no agent to rename" in missing.json()["detail"]
+    agent = client.post(path).json()
+    key = {"Authorization": "Bearer limited-key"}
+    assert client.patch(path, json={"name": "Juno"}, headers=key).status_code == 403
+    assert client.patch(path, json={"name": "Juno"}, headers={"Origin": "https://example.com"}).status_code == 403
+    for bad in ({"name": "  "}, {"name": "x" * 81}, {"name": "a\nb"}, {"name": None}, {}, {"name": "Juno", "id": "x"}):
+        assert client.patch(path, json=bad).status_code == 422
+    assert client.get(path).json()["name"] == "Agent"
+    renamed = client.patch(path, json={"name": "  Juno "})
+    assert renamed.status_code == 200 and renamed.json()["name"] == "Juno"
+    assert client.get(path).json()["name"] == "Juno"
+    assert database.get_session(agent["conversation_session_id"])["title"] == "Juno"
+
+
+def test_a_preview_cookie_may_rename_the_agent_only_on_a_disposable_instance() -> None:
+    from starlette.requests import Request
+
+    from app.api.auth import _preview_may_change_dev_data
+    from app.core.preview_access import mutation_allowed
+
+    path = "/api/v1/owner/agent"
+    request = Request({"type": "http", "method": "PATCH", "path": path, "headers": []})
+    assert mutation_allowed(path, "PATCH")
+    for disposable in (True, False):
+        with patch("app.preview_run.disposable_preview_data", return_value=disposable):
+            assert _preview_may_change_dev_data(request) == disposable

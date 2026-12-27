@@ -195,7 +195,7 @@
 					<p class="pa-note">{basic ? 'No password is needed yet.' : 'No token is needed yet.'} You can leave this and come back: your choices stay while this chat remains open. Reloading restores the original request, not your edits.</p>
 				{:else}
 					<div class="connection-review"><span>Access on {where}</span><strong>{saved?.label ?? label}</strong><code>{saved?.target ?? serviceUrl}</code><small>{(saved ? saved.writable : writable) ? 'Changes allowed under this session’s permission mode' : 'Read-only · GET and HEAD only'}</small></div>
-					{#if !secureContext}<p class="pa-error" role="alert">Open the desktop app or an HTTPS connection before entering private details.</p>{/if}
+					{#if !secureContext}<p class="pa-error" role="alert">Open the desktop app, the Android app signed in to the worker's HobbyCoders account, or this worker's remote access address in a browser signed in with that account, before entering private details.</p>{/if}
 					{#if saved}
 						{#if saved.fingerprint}<details class="pa-fingerprint"><summary>Certificate SHA-256 fingerprint</summary><code>{saved.fingerprint}</code></details>{/if}
 					{:else}

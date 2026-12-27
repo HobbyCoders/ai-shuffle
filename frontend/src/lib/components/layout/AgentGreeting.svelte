@@ -26,7 +26,7 @@
 
 	let { name, sessionId }: Props = $props();
 
-	const initial = $derived((name.trim().charAt(0) || 'A').toUpperCase());
+	const initial = $derived(([...name.trim()][0] || 'A').toUpperCase());
 </script>
 
 <div class="agent-greeting" data-agent-greeting>
@@ -52,6 +52,7 @@
 	}
 	.who { display: flex; align-items: center; gap: 9px; }
 	.mark {
+		flex: none;
 		display: grid;
 		place-items: center;
 		width: 28px;
@@ -62,10 +63,11 @@
 		font-size: 13px;
 		font-weight: 600;
 	}
-	.nm { font-size: 0.875rem; font-weight: 600; color: var(--foreground); }
+	.nm { min-width: 0; overflow-wrap: anywhere; font-size: 0.875rem; font-weight: 600; color: var(--foreground); }
 	.say {
 		margin: 0;
 		max-width: 60ch;
+		overflow-wrap: anywhere;
 		font-size: 0.9375rem;
 		line-height: 1.6;
 		color: var(--foreground);

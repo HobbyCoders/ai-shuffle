@@ -71,6 +71,8 @@ class DeviceConfirmation(BaseModel):
 @router.get('/devices/confirmations')
 def device_confirmations(_owner: Annotated[str, Depends(require_worker_approver)]):
     from fastapi.encoders import jsonable_encoder
+    from app.core import browser_signin
+    browser_signin.expire()
     return JSONResponse(jsonable_encoder(store.list_confirmations()), headers={'Cache-Control': 'no-store'})
 
 
@@ -86,9 +88,20 @@ def confirm_device(device_id: str, body: DeviceConfirmation, _owner: Annotated[s
     if body.approved:
         account_hub.require_active(owner)
     try:
+        from app.core import browser_signin
+        from app.db import browser_signins
+        if (body.approved and browser_signins.account_browser(device_id=device_id)
+                and browser_signin.needs_password()):
+            raise ValueError(browser_signin.APPROVE_PASSWORD_FIRST)
         decision = store.confirm_device(owner, body.approved, mobile_record_id=body.mobile_record_id)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
+    if decision == 'denied':
+        # Its open sockets close now, and a browser is revoked for good.
+        from app.api.ws_key_watch import close_paired_client_sockets
+        close_paired_client_sockets(owner['paired_client_id'])
+        if browser_signins.account_browser(device_id=device_id):
+            browser_signin.end_access(owner)
     return JSONResponse({'confirmation': decision}, headers={'Cache-Control': 'no-store'})
 
 
@@ -203,6 +216,8 @@ def _profile(result, server_id=None):
                'servers': servers}
     # Absence means an older hub, not that the account has no phones/browsers.
     if isinstance(result.get('devices'), list):
+        from app.db.browser_signins import waiting
+        requests = waiting()  # Listed as requests, not as devices.
         devices = []
         for item in result['devices']:
             if not isinstance(item, dict):
@@ -210,6 +225,8 @@ def _profile(result, server_id=None):
             try:
                 device_id = account_hub.identifier(item.get('id'))
             except ValueError:
+                continue
+            if server_id and store.local_device_id(server_id, device_id) in requests:
                 continue
             devices.append({'id': device_id, 'name': str(item.get('name') or '')[:80],
                             'platform': str(item.get('platform') or '')[:32]})

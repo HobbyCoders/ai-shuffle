@@ -30,7 +30,7 @@ import logging
 import re
 from email import policy
 from email.headerregistry import Address
-from email.utils import getaddresses, parseaddr
+from email.utils import format_datetime, getaddresses, parseaddr, parsedate_to_datetime
 from typing import Any, Literal
 
 from app.core import agent_actions
@@ -327,6 +327,14 @@ def _body(value: Any) -> str:
     return value
 
 
+def _date(value: Any) -> str:
+    """A Date header rewritten from what it parses to (the sender chose its text); "" when it isn't one."""
+    try:
+        return format_datetime(parsedate_to_datetime(str(value or "")))
+    except (ValueError, TypeError, IndexError, OverflowError):
+        return ""
+
+
 def _gmail_id(value: Any) -> str:
     text = str(value or "").strip()
     if not gmail_actions._GMAIL_ID.fullmatch(text):
@@ -436,7 +444,8 @@ async def _probe_mail(action: dict[str, Any]) -> Probe:
 # ---------------------------------------------------------------------------
 
 _SEND_KEYS = frozenset({"connector_id", "account", "from", "to", "cc", "bcc", "subject", "body"})
-_REPLY_KEYS = _SEND_KEYS | {"message_id", "thread_id", "in_reply_to", "references", "original"}
+_REPLY_KEYS = _SEND_KEYS | {"message_id", "thread_id", "in_reply_to", "references", "original",
+                            "original_message_date"}
 _TRASH_KEYS = frozenset({"connector_id", "account", "from", "message_id", "message"})
 
 
@@ -541,8 +550,12 @@ class _Reply(_Mail):
             "connector_id": connector_id, "account": account, "from": sender, "to": [recipient],
             "cc": cc, "bcc": bcc, "subject": _subject(subject),
             "body": _body(payload.get("body")), "message_id": message_id,
-            **threading, "original": original,
+            **threading, "original": original, "original_message_date": _date(facts.get("date")),
         })
+
+    def card(self, payload: dict[str, Any]) -> dict[str, Any]:
+        # Tells two threads with the same sender and subject apart; the UIs list it as a row.
+        return super().card(payload) | {"original_message_date": payload.get("original_message_date") or ""}
 
     def _params(self, action: dict[str, Any]) -> dict[str, Any]:
         payload = action["payload"]

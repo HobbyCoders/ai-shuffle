@@ -5,7 +5,8 @@ not inherit the host's own secrets: an app admin password, a lifecycle token,
 database connection settings or stray ``*_TOKEN`` / ``*_SECRET`` values. Those
 are dropped from the inherited environment. Worker interpreter settings
 (``PYTHONPATH``, ``PYTHONHOME``, ``VIRTUAL_ENV``) are also dropped: they describe
-the worker runtime, not the project a shell or Git hook is about to run.
+the worker runtime, not the project a shell or Git hook is about to run. So are
+the names of the app's own data folders (:data:`HOST_DATA_NAMES`).
 App-internal Python children may explicitly use ``preserve_python_env=True``;
 never use that exception for agent commands or Git. Everything a caller layers on top
 afterwards (settings ``env``, the provider keys a session injects on purpose)
@@ -27,6 +28,10 @@ import sys
 from collections.abc import Iterable, Iterator, Mapping
 
 PYTHON_ENV_NAMES = frozenset({"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"})
+# Where the running app keeps its own data: the folder its database connection
+# is read from, and the update state it writes. Not secrets, but a project's
+# script that reads one of these names would work on the live install (#2439).
+HOST_DATA_NAMES = frozenset({"DATA_DIR", "SHUFFLE_CONTAINER_UPDATES", "SHUFFLE_UPDATE_POLICY_FILE"})
 
 PASSTHROUGH_ENV = "FLUID_CHILD_ENV_PASSTHROUGH"
 # Set by a caller in the environment it hands over (never in the host's own):
@@ -129,17 +134,20 @@ def is_app_secret(name: str) -> bool:
 
 def scrub_child_env(environ: Mapping[str, str] | None = None, *,
                     preserve_python_env: bool = False) -> dict[str, str]:
-    """Copy inherited env without host secrets or worker Python settings.
+    """Copy inherited env without host secrets, worker Python settings or the
+    app's own data folders.
 
-    ``preserve_python_env`` is only for app-internal Python children. Neither
-    passthrough nor this exception bypasses secret filtering. Settings overlays
-    are applied afterwards and may deliberately supply their own Python env.
+    ``preserve_python_env`` is only for app-internal Python children, which
+    also keep the data folders. Neither passthrough nor this exception bypasses
+    secret filtering. Settings overlays are applied afterwards and may
+    deliberately supply their own Python env or data folder.
     """
     source = os.environ if environ is None else environ
     keep = _passthrough(source)
+    host_only = frozenset() if preserve_python_env else PYTHON_ENV_NAMES | (HOST_DATA_NAMES - keep)
     return {k: v for k, v in scrub_claude_auth_env(source).items()
             if k.upper() not in {PASSTHROUGH_ENV, UNSET_ENV}
-            and (preserve_python_env or k.upper() not in PYTHON_ENV_NAMES)
+            and k.upper() not in host_only
             and not is_host_secret(k, keep)}
 
 

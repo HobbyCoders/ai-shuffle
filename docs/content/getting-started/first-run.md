@@ -27,7 +27,7 @@ Create the password for the owner of this install. Type it twice and choose **Sa
 - The desktop app never asks for the password. It signs in by itself.
 - Until a password exists, any browser that can reach AI Shuffle can create it, so do this right after the first start.
 
-Phones and browsers linked through your HobbyCoders account sign in with their own device approval instead (see [Remote access](/docs/getting-started/remote-access)).
+Phones and browsers signed in to your HobbyCoders account, and browsers connected with a pairing code, do not use this password (see [Remote access](/docs/getting-started/remote-access)).
 
 To change the password later, open **Settings → Security → Owner password**.
 

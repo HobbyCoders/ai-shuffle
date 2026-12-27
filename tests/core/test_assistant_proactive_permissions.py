@@ -525,7 +525,7 @@ async def test_gateway_revalidates_the_work_grant_on_every_call(
     fake = _FakeGmail(GMAIL_IDS)
 
     async def resolve(session_id: Any, connector_type: Any, allow_global: Any, account: Any = "") -> Any:
-        return fake, {"bound_chat_id": ""}, None
+        return fake, {"connector_id": "conn-watch-mail", "bound_chat_id": ""}, None
 
     monkeypatch.setattr(gateway, "_resolve_gateway", resolve)
     monkeypatch.setattr(base, "validate_action_params", lambda action, params: None)
@@ -688,7 +688,7 @@ async def test_real_option_builder_gives_a_work_turn_exactly_its_ceiling(
     fake = _FakeGmail(GMAIL_IDS)
 
     async def resolve(session_id: Any, connector_type: Any, allow_global: Any, account: Any = "") -> Any:
-        return fake, {"bound_chat_id": ""}, None
+        return fake, {"connector_id": "conn-watch-mail", "bound_chat_id": ""}, None
 
     monkeypatch.setattr(gateway, "_resolve_gateway", resolve)
     monkeypatch.setattr(base, "validate_action_params", lambda action, params: None)
@@ -1165,7 +1165,7 @@ async def test_a_replicated_reserved_id_is_an_ordinary_chat(
     fake = _FakeGmail(GMAIL_IDS)
 
     async def resolve(session_id: Any, connector_type: Any, allow_global: Any, account: Any = "") -> Any:
-        return fake, {"bound_chat_id": ""}, None
+        return fake, {"connector_id": "conn-watch-mail", "bound_chat_id": ""}, None
 
     monkeypatch.setattr(gateway, "_resolve_gateway", resolve)
     monkeypatch.setattr(base, "validate_action_params", lambda action, params: None)
@@ -1480,7 +1480,7 @@ async def test_gmail_invoke_is_filtered_by_action_for_work_runs(
     fake = _FakeGmail(GMAIL_IDS)
 
     async def resolve(session_id: Any, connector_type: Any, allow_global: Any, account: Any = "") -> Any:
-        return fake, {"bound_chat_id": ""}, None
+        return fake, {"connector_id": "conn-watch-mail", "bound_chat_id": ""}, None
 
     monkeypatch.setattr(gateway, "_resolve_gateway", resolve)
     monkeypatch.setattr(base, "validate_action_params", lambda action, params: None)

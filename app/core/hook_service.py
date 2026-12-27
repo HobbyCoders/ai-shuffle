@@ -43,6 +43,7 @@ from app.core.hook_executor import (
     spawn_hook_shell,
     tool_matcher_matches,
 )
+from app.core.private_storage import service_files
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +136,10 @@ def _fix_python_command_for_windows(command: str) -> str:
     return command
 
 
+# jq shims this process has already warned it could not make executable.
+_unrepaired_jq_shims: set[Path] = set()
+
+
 def _get_jq_shim_env(env: dict) -> dict:
     """
     Add the self-contained Python jq shim to PATH.
@@ -156,6 +161,21 @@ def _get_jq_shim_env(env: dict) -> dict:
     # Get the path to the jq shim bin directory
     shim_dir = Path(__file__).parent / "jq_shim" / "bin"
 
+    # Updaters before #2249 dropped the executable bit, and the updater that
+    # unpacks a version is the one installed before it. Signed updates are
+    # verified by content, so setting the bit keeps the tree valid. Under Docker
+    # agent isolation the service account owns the tree.
+    shim = shim_dir / "jq"
+    if not os.access(shim, os.X_OK):
+        try:
+            with service_files():
+                shim.chmod(0o755)
+        except OSError as e:
+            # Every plugin command comes through here: retry each time, warn once.
+            if shim not in _unrepaired_jq_shims:
+                _unrepaired_jq_shims.add(shim)
+                logger.warning("Could not make the jq shim executable: %s", e)
+
     # Prepend to PATH (so our shim takes precedence over any system jq)
     current_path = env.get("PATH", "")
     env["PATH"] = str(shim_dir) + os.pathsep + current_path
@@ -166,6 +186,20 @@ def _get_jq_shim_env(env: dict) -> dict:
     env.setdefault("JQ_SHIM_PYTHON", sys.executable)
 
     return env
+
+
+async def _hand_over(process: asyncio.subprocess.Process, data: bytes) -> tuple[bytes, bytes]:
+    """Give a hook its input and collect its output, even if it never reads.
+
+    A hook that ignores stdin can exit before the write. uvloop then raises
+    RuntimeError, which ``communicate(data)`` lets through, and the answer the
+    hook had already printed, a deny included, was lost.
+    """
+    try:
+        process.stdin.write(data)
+    except (OSError, RuntimeError):
+        pass
+    return await process.communicate()  # flushes and closes stdin
 
 
 async def execute_plugin_hook(
@@ -226,7 +260,7 @@ async def execute_plugin_hook(
         )
 
         stdout, stderr = await asyncio.wait_for(
-            process.communicate(stdin_data.encode()),
+            _hand_over(process, stdin_data.encode()),
             timeout=timeout
         )
 
@@ -647,7 +681,7 @@ async def _execute_db_bash_hook(
 
     try:
         stdout, stderr = await asyncio.wait_for(
-            process.communicate(stdin_data.encode()),
+            _hand_over(process, stdin_data.encode()),
             timeout=timeout_seconds,
         )
     except asyncio.TimeoutError:

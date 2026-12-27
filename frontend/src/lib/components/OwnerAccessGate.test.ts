@@ -43,6 +43,41 @@ describe('OwnerAccessGate sign-in', () => {
 	});
 });
 
+describe('OwnerAccessGate notice', () => {
+	it('names every way in when this address has none', () => {
+		// Such as an address behind the owner's own proxy: a password exists, but not here.
+		const view = render(OwnerAccessGate, {
+			status: { ...base, login_available: false }, authenticated: false, onDone: vi.fn(), onRetry: vi.fn(),
+		});
+		expect(view.getByRole('status').textContent).toContain('cannot sign in to AI Shuffle at this address');
+		expect(view.queryByLabelText('Owner password')).toBeNull();
+		expect(view.getByRole('link', { name: 'Connect with a code' }).getAttribute('href')).toBe('/pair');
+		// "Add device" starts with a worker invite, which /pair refuses: name the kind that works.
+		expect(view.getByText(/Settings → Devices → Add device → Phone or browser\./)).toBeTruthy();
+		expect(view.getByText(/not open your other chats, the Vault or owner settings/)).toBeTruthy();
+		expect(view.getByText(/remote access address and sign in with its HobbyCoders account/)).toBeTruthy();
+		expect(view.queryByRole('button', { name: 'Sign in with HobbyCoders' })).toBeNull();
+	});
+});
+
+describe('OwnerAccessGate at the remote access address', () => {
+	it('asks for an owner password first: no account sign-in, but a code still connects', async () => {
+		const onRetry = vi.fn();
+		const view = render(OwnerAccessGate, {
+			status: { ...base, password_set: false, required: true, login_available: false, account_sign_in: false, account_sign_in_needs_password: true },
+			authenticated: false, onDone: vi.fn(), onRetry
+		});
+		expect(view.getByRole('heading', { name: 'Set an owner password first' })).toBeTruthy();
+		expect(view.getByRole('status').textContent).toContain('Open AI Shuffle on your home network');
+		expect(view.queryByRole('button', { name: 'Sign in with HobbyCoders' })).toBeNull();
+		// Limited pairing needs no owner password.
+		expect(view.getByRole('link', { name: 'connect with a code' }).getAttribute('href')).toBe('/pair');
+		expect(view.getByText(/not open your other chats, the Vault or owner settings/)).toBeTruthy();
+		await fireEvent.click(view.getByRole('button', { name: 'Try again' }));
+		expect(onRetry).toHaveBeenCalledOnce();
+	});
+});
+
 describe('OwnerAccessGate password creation', () => {
 	it('checks length and confirmation locally before saving, honouring the worker minimum', async () => {
 		const onDone = vi.fn();

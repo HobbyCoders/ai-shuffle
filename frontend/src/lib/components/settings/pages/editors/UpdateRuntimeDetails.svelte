@@ -42,7 +42,7 @@
 		{#if updates?.status === 'loading'}
 			<p class="st-msg" role="status"><span class="st-spin" aria-hidden="true"></span> Loading update details…</p>
 		{:else if updates?.status === 'error' || updates?.status === 'forbidden'}
-			<p class="st-msg">{updates?.status === 'forbidden' ? 'Update details are available after approval.' : 'Could not load update details.'}</p>
+			<p class="st-msg">{updates?.status === 'forbidden' ? 'Update details are only available to the owner.' : 'Could not load update details.'}</p>
 			{#if updates?.status === 'error'}<button type="button" class="st-btn" onclick={() => void updates?.refresh()}>Try again</button>{/if}
 		{:else}
 			<p class="ur-scope">{workerName ? 'This worker’s report' : 'Connected worker only'} · app and updater can run different revisions</p>

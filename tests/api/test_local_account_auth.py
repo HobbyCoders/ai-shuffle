@@ -13,7 +13,7 @@ from app.api import auth, ws_auth
 from app.core import owner_auth, encryption, account_hub, pairing
 from app.core.config import settings
 from app.core.models import DeviceCapabilities, DeviceInfo, ApiUserCreate, ApiUserUpdate
-from app.db import database, mobile_hub
+from app.db import browser_signins, database, mobile_hub
 from tests.api.helpers import Surface
 
 SERVER = '11111111-1111-1111-1111-111111111111'
@@ -144,13 +144,17 @@ def paired_browser(app, monkeypatch):
     """A remote browser the account hub authorized as this worker's owner (a paired controller)."""
     bind()
     hub_mock(monkeypatch)
-    token = pairing.generate_controller_session()
+    token, proof = pairing.generate_controller_session(), secrets.token_hex(32)
+    soon = owner_auth.now() + timedelta(minutes=10)
+    browser_signins.reserve(proof, SERVER, 'K7M-4PX', 'Web browser', '203.0.113.7', soon)
     mobile_hub.enroll({'account_id': ACCOUNT, 'device_id': DEVICE, 'server_id': SERVER, 'device_name': 'Web browser'},
                       SimpleNamespace(platform='browser', capabilities=DeviceCapabilities()),
-                      owner_auth.digest(secrets.token_hex(32)), owner_auth.now() + timedelta(days=7),
-                      ['controller', 'web:session'], session_token_hash=pairing.hash_controller_session(token),
-                      scoped=True)
-    mobile_hub.confirm_device(mobile_hub.ownership(mobile_hub.local_device_id(SERVER, DEVICE)), True)
+                      owner_auth.digest(secrets.token_hex(32)), soon,
+                      ['controller', 'web:session'], scoped=True, browser_signin=proof)
+    owner = mobile_hub.ownership(mobile_hub.local_device_id(SERVER, DEVICE))
+    mobile_hub.confirm_device(owner, True)
+    assert browser_signins.collect(proof, owner, pairing.hash_controller_session(token),
+                                   owner_auth.now() + timedelta(days=7))
     c = client(app, 'remote', '127.0.0.1', 'https://worker.example.com')
     c.cookies.set('session', token)
     return c

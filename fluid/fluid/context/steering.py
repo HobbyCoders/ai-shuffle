@@ -54,7 +54,9 @@ def cut_tool_text(partial: str = "") -> str:
 
 def format_steer(text: str) -> str:
     """Render one steer for appending to a tool result."""
-    return f"\n\n{STEER_OPEN}\n{text}\n{STEER_CLOSE}"
+    from fluid.tools.hardening import defang_steer_markers
+
+    return f"\n\n{STEER_OPEN}\n{defang_steer_markers(text)}\n{STEER_CLOSE}"
 
 
 def format_system_notice(text: str) -> str:

@@ -493,20 +493,76 @@ async def test_monitor_falls_back_to_the_session_cwd(spawner_harness):
     spawn = ms.make_fluid_monitor_spawner("s-spawn")
     await spawn({"command": "gh pr checks 7 --watch"}, _Ctx(cwd="/work/tree"))
 
-    # Fluid's Bash does `input.get("cwd") or ctx.cwd`; so does Monitor now.
+    # Fluid's Bash does the same (``fluid.tools.shell.shell_cwd``).
     assert task.cwd == "/work/tree"
 
 
 @pytest.mark.asyncio
 async def test_an_explicit_cwd_still_wins(spawner_harness):
     task, _frames = spawner_harness
+    elsewhere = os.path.abspath("/elsewhere")  # with its drive on Windows
 
     spawn = ms.make_fluid_monitor_spawner("s-spawn")
     await spawn(
-        {"command": "make ci", "cwd": "/elsewhere"}, _Ctx(cwd="/work/tree")
+        {"command": "make ci", "cwd": elsewhere}, _Ctx(cwd="/work/tree")
     )
 
-    assert task.cwd == "/elsewhere"
+    assert task.cwd == elsewhere
+
+
+@pytest.fixture
+def two_trees(tmp_path, monkeypatch):
+    """A session checkout, and the server's own folder with the same subfolder."""
+    checkout, install = tmp_path / "checkout", tmp_path / "install"
+    for root in (checkout, install):
+        (root / "frontend").mkdir(parents=True)
+    monkeypatch.chdir(install)
+    return checkout, install
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cwd", [None, "frontend", "absolute", ".."])
+async def test_a_real_shell_starts_in_the_sessions_folder_not_the_servers(two_trees, mock_db, cwd):
+    """#2336: a relative cwd started from the server's install folder."""
+    import sys
+
+    from app.mcp import builtin_tools as bt
+
+    checkout, _install = two_trees
+    session, expected = checkout, checkout / "frontend"
+    if cwd is None:
+        expected = checkout
+    elif cwd == "absolute":
+        cwd = str(checkout / "frontend")
+    elif cwd == "..":
+        session, expected = checkout / "frontend", checkout
+    call = {"command": f'"{sys.executable}" -c "import os; print(os.getcwd())"', "wait_seconds": 30}
+    outcome = await ms.make_fluid_monitor_spawner(None)(
+        call if cwd is None else {**call, "cwd": cwd}, _Ctx(cwd=str(session)))
+
+    task = bt._background_tasks.pop(outcome.ui["task_id"])
+    assert outcome.ui["exit_code"] == 0
+    assert os.path.realpath(outcome.ui["output"].strip()) == os.path.realpath(expected)
+    # What the task list shows is where it ran.
+    assert os.path.realpath(task.cwd) == os.path.realpath(expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_cwd, cwd", [
+    ("checkout", "only-in-install"), (None, "only-in-install"), ("checkout", "missing/.."), ("checkout", "notes.txt/.."),
+])
+async def test_a_relative_cwd_that_names_no_folder_starts_nothing(two_trees, spawner_harness, session_cwd, cwd):
+    checkout, install = two_trees
+    (install / "only-in-install").mkdir()
+    (checkout / "notes.txt").touch()
+    task, _frames = spawner_harness
+    outcome = await ms.make_fluid_monitor_spawner("s-spawn")(
+        {"command": "npm ci", "cwd": cwd},
+        _Ctx(cwd=str(checkout) if session_cwd else None))
+
+    assert outcome.is_error and outcome.background_task is None
+    assert "Nothing was run" in outcome.text
+    assert task.cwd is None  # the fake shell was never started
 
 
 # ---------------------------------------------------------------------------
