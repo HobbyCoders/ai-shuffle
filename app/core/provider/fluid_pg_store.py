@@ -650,35 +650,22 @@ _SEARCH_TEXTS_PER_SESSION = 3  # matched texts kept per session (tool trims too)
 _SEARCH_SESSION_CAP = 25       # sessions returned (``limit`` is a hint, not a promise)
 
 
-def _spoken(role: str, text: str) -> str:
-    """``text`` as another chat may read it: without the notes the harness added
-    to a user's message, which quote the owner's memory, other chats and (older
-    ones) his private Agent. Search still matches them: leaving them out of the
-    scoring means reading every message that holds one."""
-    from app.core.harness_reminders import search_visible_text
+def _shown(role: str, text: str, terms: Iterable[str] = ()) -> tuple:
+    """(role, text) as another chat may read it: without the working record the app
+    added to a user's message, which named the owner's private Agent and quoted it
+    (#2339). Says so where nothing else, or none of the search ``terms``, is left.
+    Scoring still counts the record: skipping it means reading every message with one."""
+    from app.core.harness_reminders import strip_working_record
 
-    shown = search_visible_text(text, open_fence_keeps=False) if role == "user" else text
-    return text if shown == text else shown.strip()
-
-
-# Stands in for a message, or a match, that is nothing but those notes.
-_NOTES_NOT_SHOWN = "(only notes the app added to this message; not shown)"
+    shown = strip_working_record(text) if role == "user" else text
+    if shown == text or (any(t in session_recall.searchable(shown) for t in terms) if terms else shown):
+        return role, shown
+    return HARNESS_NOTE_ROLE, "(only the working record the app added to this message; not shown)"
 
 
-def _spoken_message(message: RecallMessage) -> RecallMessage:
-    shown = _spoken(message.role, message.text)
-    if message.text and not shown and not message.tools:
-        message.role, shown = HARNESS_NOTE_ROLE, _NOTES_NOT_SHOWN
-    message.text = shown
+def _shown_message(message: RecallMessage) -> RecallMessage:
+    message.role, message.text = _shown(message.role, message.text)
     return message
-
-
-def _spoken_match(role: str, text: str, terms: List[str]) -> tuple:
-    """(role, text) to quote for a matched text: never one without a match in it."""
-    shown = _spoken(role, text)
-    if shown != text and not any(t in session_recall.searchable(shown) for t in terms):
-        return HARNESS_NOTE_ROLE, _NOTES_NOT_SHOWN
-    return role, shown
 
 
 def _sse_entry_texts(entry: Dict[str, Any]) -> List[str]:
@@ -903,7 +890,7 @@ def _fold_events(rows: List[Dict[str, Any]],
     ``parts_of`` receives, by ``id`` of each message with text, where the text of
     each row starts in it: (character, index in ``rows``).
     """
-    from app.core.harness_reminders import strip_harness_reminders
+    from app.core.harness_reminders import strip_harness_reminders, strip_working_record
     from app.db.session_events import _parse_payload
 
     out: List[RecallMessage] = []
@@ -918,7 +905,7 @@ def _fold_events(rows: List[Dict[str, Any]],
         if etype == "message.user":
             if payload.get("not_sent"):  # Stopped before it ran; the model never saw it.
                 continue
-            text = strip_harness_reminders(str(payload.get("content") or ""))
+            text = strip_working_record(strip_harness_reminders(str(payload.get("content") or "")))
             out.append(RecallMessage(role="user", text=text, ts=ts))
             if parts_of is not None:
                 parts_of[id(out[-1])] = [(0, index)]
@@ -2012,7 +1999,7 @@ def _run_search(terms: List[str], limit: int, exclude_session_id: Optional[str],
             session_id=sid,
             score=slot["score"],
             last_ts=slot["last_ts"],
-            texts=[_spoken_match(role, text, terms) for _n, role, text, _ts in slot["texts"]],
+            texts=[_shown(role, text, terms) for _n, role, text, _ts in slot["texts"]],
             text_times=[ts for _n, _role, _text, ts in slot["texts"]],
             best=best,
             spread=-minus_spread,
@@ -2128,7 +2115,7 @@ def _fluid_recall_rows(cur, session_id: str) -> Optional[List[RecallMessage]]:
         cursor_id = node["parent_id"]
     path.reverse()
     return [
-        _spoken_message(recall_message(_as_dict(r["message"]), ts=float(r["ts"] or 0.0)))
+        _shown_message(recall_message(_as_dict(r["message"]), ts=float(r["ts"] or 0.0)))
         for r in path
     ]
 
@@ -2147,7 +2134,7 @@ def _sse_recall_rows(cur, session_id: str) -> Optional[List[RecallMessage]]:
     for r in rows:
         msg = _sse_recall_message(_as_dict(r["entry"]), _entry_ts(r["created_at"]))
         if msg is not None:
-            out.append(_spoken_message(msg))
+            out.append(_shown_message(msg))
     return out
 
 

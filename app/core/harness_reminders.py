@@ -166,7 +166,7 @@ def _fence_after(state: tuple[str, int] | None, part: str) -> tuple[str, int] | 
     return state
 
 
-def search_visible_text(text: Any, *, open_fence_keeps: bool = True) -> Any:
+def search_visible_text(text: Any) -> Any:
     """What chat search matches and quotes in a user message's ``text``.
 
     :func:`strip_harness_reminders`' rule plus one more condition, so a
@@ -182,10 +182,6 @@ def search_visible_text(text: Any, *, open_fence_keeps: bool = True) -> Any:
     before reminders were stripped), so typed text is never dropped. Whitespace
     is not normalised; :func:`sql_search_visible_text` returns exactly the
     same string.
-
-    ``open_fence_keeps=False`` removes the blocks of that final run instead: for
-    a reader the notes must not reach, where a fence somebody forgot to close
-    may not reveal them. A closed fence's example is kept either way.
     """
     if not isinstance(text, str) or _OPEN not in text:
         return text
@@ -200,15 +196,39 @@ def search_visible_text(text: Any, *, open_fence_keeps: bool = True) -> Any:
     kept_to_end = False
     for i in range(1, len(parts)):
         part, close = parts[i], closes[i]
-        kept_to_end = kept_to_end or (open_fence_keeps and trailing[i] and fence is not None)
+        kept_to_end = kept_to_end or (trailing[i] and fence is not None)
         if (close != -1 and part.startswith(HARNESS_REMINDER_OPENERS)
-                and (fence is None or (trailing[i] and not open_fence_keeps)) and not kept_to_end):
+                and fence is None and not kept_to_end):
             pieces.append(part[close + len(_CLOSE_LINE):])
             removed = True
         else:
             pieces.append(_SEGMENT + part)
         fence = _fence_after(fence, part)
     return "".join(pieces)[1:] if removed else text
+
+
+# A working record as a stored prompt can hold it: the whole block, or the part of
+# one that a compaction split, between the lead, cut and split lines of
+# fluid.engine.compact_restore. The record has no blank line.
+_WORKING_RECORD_RE = re.compile(
+    r"^(?:<system-reminder>\nOwner working record \(|\[working_record, continued\]\n)(?:.+\n)*?"
+    r"(?:</system-reminder>|\[working_record (?:cut: it was longer than \d+ characters|continues in a later note)\])$", re.M)
+
+
+def strip_working_record(text: str) -> str:
+    """``text`` without the owner's working record. One pasted in a Markdown fence
+    is kept if the fence closes after it; what ends a text in an open one is not."""
+    kept: list[str] = []
+    cursor = 0
+    for record in _WORKING_RECORD_RE.finditer(text):
+        fence = _fence_after(None, text[:record.start()])
+        # Only typed text closes it: not the notes that follow, whole or split.
+        typed = re.split(r"(?m)^\[\w+, continued\]$", strip_harness_reminders(text[record.end():]))[0]
+        if fence and any(_fence_after(fence, line) is None for line in typed.split("\n")):
+            continue
+        kept.append(text[cursor:record.start()])
+        cursor = record.end()
+    return "".join([*kept, text[cursor:]]).strip() if kept else text
 
 
 def _sql_text(value: str) -> str:
