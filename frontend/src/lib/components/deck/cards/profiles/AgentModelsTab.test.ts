@@ -71,6 +71,11 @@ describe('with the subagent default', () => {
 		expect(choice(/Use the subagent default/).getAttribute('aria-checked')).toBe('true');
 	});
 
+	it('says a call cannot use an agent that has no model at all', () => {
+		setup({}, { model: null });
+		expect(screen.getByText('Not offered until this agent has a model.')).toBeTruthy();
+	});
+
 	it('has no list of models agents may choose from (#1830)', () => {
 		setup({});
 		expect(screen.queryByText(/Models agents may choose from/)).toBeNull();
@@ -84,7 +89,7 @@ describe('without the endpoint (404)', () => {
 		expect(screen.queryByRole('radiogroup', { name: 'Model for this agent' })).toBeNull();
 		expect(screen.queryByText(/Models agents may choose from/)).toBeNull();
 		expect(screen.getByText('Callers on native Claude.')).toBeTruthy();
-		expect(screen.getByText('When voice hands off.')).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Voice calls', description: /Same as this agent/ })).toBeTruthy();
 	});
 });
 

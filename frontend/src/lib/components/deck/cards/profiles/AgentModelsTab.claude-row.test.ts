@@ -93,6 +93,34 @@ async function pick(picker: string, option: RegExp) {
 	await fireEvent.click(list.getByRole('option', { name: option }));
 }
 
+describe('the voice calls row', () => {
+	const row = (value: RegExp) => screen.getByRole('button', { name: 'Voice calls', description: value });
+
+	it('names the model this agent runs on, and follows a change above at once', async () => {
+		const { saves } = live({});
+		expect(row(/Same as this agent \(Opus\)/)).toBeTruthy();
+		await fireEvent.click(choice(/Use one model/));
+		await pick('Model', /GPT 6\.1 Sol/);
+		expect(row(/Same as this agent \(GPT 6\.1 Sol\)/)).toBeTruthy();
+		expect(saves.at(-1)).not.toHaveProperty('__voice__');
+	});
+
+	it('keeps the agent out of calls, and goes back to its own model', async () => {
+		const { saves } = live({ __native__: 'opus' });
+		await pick('Voice calls', /Not in voice calls/);
+		expect(saves.at(-1)).toEqual({ __native__: 'opus', __voice__: 'prov:off' });
+		expect(row(/Not in voice calls/)).toBeTruthy();
+		await fireEvent.click(within(screen.getByRole('listbox', { name: 'Voice calls' })).getByRole('option', { name: /Same as this agent/ }));
+		// The editor drops blank entries when it saves.
+		expect(saves.at(-1)).toEqual({ __native__: 'opus', __voice__: '' });
+	});
+
+	it('shows a saved voice model as it is', () => {
+		live({ __native__: 'opus', __voice__: encodeProviderModel('chatgpt-row', 'gpt-6.1-sol') });
+		expect(row(/^GPT 6\.1 Sol/)).toBeTruthy();
+	});
+});
+
 describe('one model for this agent', () => {
 	const pins = { __native__: 'opus', __voice__: 'sonnet' };
 	const single = { __any__: encodeProviderModel('chatgpt-row', 'gpt-6.1-sol'), __voice__: 'sonnet' };
@@ -148,5 +176,50 @@ describe('one model for this agent', () => {
 		live({ __native__: 'opus', __any__: 'opus' });
 		expect(screen.getByRole('button', { name: 'Claude', description: /Opus/ })).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Any other provider', description: /Opus/ })).toBeTruthy();
+	});
+});
+
+// Last: these replace the registry the tests above share.
+describe('the voice calls row when an account cannot run', () => {
+	const row = (value: RegExp) => screen.getByRole('button', { name: 'Voice calls', description: value });
+	const provider = (id: string, model: string, extra: object = {}) => ({
+		id, name: id, provider_type: 'openrouter', models: [{ id: model, label: `Label ${model}` }], default_model: model, ...extra
+	});
+	const hydrate = async (claude: object, providers: object[], extra: object = {}) => {
+		mocks.get.mockResolvedValueOnce({
+			models: [{ value: 'opus', label: 'Opus', family: 'opus' }], default: 'opus', legacy_map: {}, claude, providers, ...extra
+		});
+		await hydrateModelRegistry();
+	};
+	const on = { auth_kind: 'subscription', plan_type: null };
+
+	it('names the model the switched-to account runs, as the server does', async () => {
+		await hydrate(on, [provider('gateway', 'b'), provider('new', 'a', { account_ids: ['old'] })]);
+		live({ __native__: encodeProviderModel('old', 'a'), gateway: 'b' });
+		expect(row(/Same as this agent \(Label a\)/)).toBeTruthy();
+		expect(screen.getByText('When a call hands it work.')).toBeTruthy();
+	});
+
+	// The server reads these as Claude whether or not the picker lists them (decode_subagent_binding).
+	it.each([
+		['sonnet', /\(Sonnet/],
+		['claude-sonnet-4-5-20250929', /\((Claude )?Sonnet|\(claude-sonnet/i],
+		['claude-later-9', /\(claude-later-9\)/]
+	])('reads %s under a provider as Claude while the picker hides it', async (pin, label) => {
+		await hydrate(on, [provider('gateway', 'b'), provider('other', 'c')], {
+			hidden_models: [{ value: 'sonnet', label: 'Sonnet', family: 'sonnet' }]
+		});
+		live({ gateway: pin, other: 'c' });
+		expect(row(label)).toBeTruthy();
+		expect(screen.getByText('When a call hands it work.')).toBeTruthy();
+	});
+
+	it('moves on from Claude while it is off, and says when nothing is left', async () => {
+		await hydrate({ auth_kind: null, plan_type: null, task_ready: false }, [provider('gateway', 'b')]);
+		const { view } = live({ __native__: 'opus', gateway: 'b' });
+		expect(row(/Same as this agent \(Label b\)/)).toBeTruthy();
+		await view.rerender({ providerModels: { __native__: 'opus' } });
+		expect(row(/Same as this agent \(Opus\)/)).toBeTruthy();
+		expect(screen.getByText("Not offered: this model can't run here now.")).toBeTruthy();
 	});
 });

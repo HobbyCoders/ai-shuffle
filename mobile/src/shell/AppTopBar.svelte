@@ -2,14 +2,15 @@
 	/**
 	 * AppTopBar - the phone's bar at the top of a chat or a page (56px).
 	 *
-	 *   chat: ‹ 2 | title ⌄ | parent | Git | new chat
+	 *   chat: ‹ 2 | title ⌄ | parent | Git
 	 *   page: Large title            | the page's own actions
 	 *
 	 * Rendered by MobileAppLayout; the mobile shell is selected by build
 	 * (VITE_SHUFFLE_SHELL), never a viewport width. Home has no bar: it is the
 	 * chat list with its own headline. A page's Back sits at the thumb
 	 * (ThumbBar), so only a chat has one here. The number beside it is how many
-	 * other chats wait on the reader; they are the first thing on home.
+	 * other chats wait on the reader; they are the first thing on home. A new chat
+	 * starts there too (owner, 2026-12-26), so the title gets the room.
 	 *
 	 * The title opens Chat actions (SessionTitleMenu variant="sheet"). Under it
 	 * a line names the worker only when there is something to say: the connection
@@ -18,7 +19,7 @@
 	 * button. The bar has no rule until something is scrolled under it.
 	 */
 	import type { Snippet } from 'svelte';
-	import { ChevronLeft, Mic, SquarePen } from 'lucide-svelte';
+	import { ChevronLeft, Mic } from 'lucide-svelte';
 	import { phonePanelActions } from '$lib/components/layout/view/ViewPanel.svelte';
 	import { phoneBack } from '$lib/components/settings/shell/BackRow.svelte';
 	import { settingsNav } from '$lib/settings/navigation.svelte';
@@ -34,8 +35,6 @@
 	import { chatHeaderTitle } from '$lib/components/layout/chat-empty-state';
 
 	interface Props {
-		/** New chat over the open one. */
-		onNewChat: () => void;
 		/** Back to the chat list. */
 		onHome: () => void;
 		hideGlobalStt?: boolean;
@@ -47,7 +46,7 @@
 		actions?: Snippet;
 	}
 
-	let { onNewChat, onHome, hideGlobalStt = false, ruled = false, worker, actions }: Props = $props();
+	let { onHome, hideGlobalStt = false, ruled = false, worker, actions }: Props = $props();
 
 	const phoneHost = Symbol('native-bar');
 	$effect(() => { phoneBack.host = phoneHost; return () => { if (phoneBack.host === phoneHost) phoneBack.host = null; }; });
@@ -86,9 +85,6 @@
 		$activeSession.project ? ($projects.find((p) => p.id === $activeSession.project)?.name ?? null) : 'No project'
 	);
 
-	/** An unstarted new chat, which offers no New chat of its own. */
-	const emptyNewChat = $derived(inChat && !boundChatId && !$activeSession.messages?.length);
-
 	const waiting = $derived(needsYouElsewhere(boundChatId).length);
 	const backLabel = $derived(waiting ? `Back to chats (${waiting === 1 ? '1 chat needs' : `${waiting} chats need`} you)` : 'Back to chats');
 </script>
@@ -110,7 +106,6 @@
 					{projectLabel}
 					worker={{ label: worker.label, onOpen: worker.onOpen }}
 					describedBy={worker.labelId}
-					onLeave={onHome}
 				/>
 			</div>
 			{#if worker.notable}<span class="tb-sub" aria-hidden="true">{worker.notable}</span>{/if}
@@ -135,11 +130,6 @@
 				onclick={triggerToggle}
 				aria-label={$globalSttState.isRecording ? 'Stop recording' : 'Start voice input'}>
 				<Mic size={20} strokeWidth={1.8} />
-			</button>
-		{/if}
-		{#if inChat && !emptyNewChat}
-			<button class="tb-btn" onclick={onNewChat} aria-label="New chat">
-				<SquarePen size={20} strokeWidth={1.8} />
 			</button>
 		{/if}
 	</div>

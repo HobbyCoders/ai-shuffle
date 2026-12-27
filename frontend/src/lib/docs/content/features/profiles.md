@@ -43,7 +43,7 @@ For unchanged agents that are retired, historical chats remain with the agent re
 - **Tools:** which tools the agent can use. See [Tool configuration](#tool-configuration).
 - **Subagents:** which other agents it can call: all of them, only the ones you select, or none.
 - **Plugins:** extra plugins loaded only for this agent, on top of the ones turned on for everyone.
-- **Models:** the model this agent runs on when another agent calls it, per provider.
+- **Models:** the model this agent runs on when another agent calls it, per provider. Voice calls use the same model unless you change **Voice calls** there.
 - **Memory:** notes the agent keeps for itself across chats.
 - **Working folder and extra folders:** where its chats start, and other folders it may use.
 - **Environment variables** for its chats.

@@ -48,7 +48,7 @@
 	import { shieldTaps } from '$lib/components/ui/tap-shield';
 	import { portal } from '$lib/components/ui/portal';
 	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
-	import { growsWithContent, provideSheetLayers } from '$lib/components/ui/sheet-layers';
+	import { growsWithContent, provideSheetLayers, swipesForMore } from '$lib/components/ui/sheet-layers';
 	import '$lib/components/ui/phone-sheet.css';
 	import { formatContextTokens, getModelContextControl } from '$lib/constants/model-context';
 	import type { PickerGroup } from '$lib/constants/model-picker';
@@ -218,6 +218,8 @@
 	/** "More" is open on the first page. */
 	let moreOpen = $state(false);
 	const layers = provideSheetLayers();
+	/** Setup stays mounted under its pages: a swipe over one must not reach its More. */
+	const swipeLayers = { more: () => (pageName === 'main' ? layers.more() : null) };
 	let backRef = $state<HTMLButtonElement | null>(null);
 	let closeRef = $state<HTMLButtonElement | null>(null);
 	/** The Agent and "Runs on" pages host the shared selectors' own menus. */
@@ -798,6 +800,7 @@
 		bind:this={panelRef}
 		use:obscuresTranscript={panelVisible || rendered}
 		use:growsWithContent
+		use:swipesForMore={swipeLayers}
 		class="mcp"
 		class:dragging={dragOffset !== null}
 		class:shown={panelVisible}

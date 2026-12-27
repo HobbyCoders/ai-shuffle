@@ -60,8 +60,8 @@
 		onTabOut
 	}: Props = $props();
 
-	// The always-on agent's conversation: no Rename (the agent is renamed by
-	// talking to it) and no Delete (the pinned row would open a dead chat).
+	// The always-on agent's conversation: Rename names the agent, and there is
+	// no Delete (the pinned row would open a dead chat).
 	const pinned = $derived(pinnedAgentChat(sessionId));
 
 	$effect(() => {
@@ -129,11 +129,16 @@
 			<button type="button" class="dropdown-item danger" role="menuitem" onclick={onDelete}>
 				<Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />Delete
 			</button>
-		{:else if onRetire}
+		{:else}
 			<div class="dropdown-divider" role="separator"></div>
-			<button type="button" class="dropdown-item danger" role="menuitem" onclick={onRetire}>
-				<Power size={16} strokeWidth={1.5} aria-hidden="true" />Retire agent…
+			<button type="button" class="dropdown-item" role="menuitem" onclick={onRename}>
+				<Pencil size={16} strokeWidth={1.5} aria-hidden="true" />Rename…
 			</button>
+			{#if onRetire}
+				<button type="button" class="dropdown-item danger" role="menuitem" onclick={onRetire}>
+					<Power size={16} strokeWidth={1.5} aria-hidden="true" />Retire agent…
+				</button>
+			{/if}
 		{/if}
 	{/if}
 </div>

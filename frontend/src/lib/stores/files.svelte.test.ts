@@ -135,7 +135,106 @@ describe('files store — rename / delete', () => {
 		expect(deletes).toEqual(['a.txt', 'b.txt', 'c.txt']);
 		expect(files.current.files.map((f) => f.name)).toEqual(['b.txt']);
 		expect(files.current.selectedFiles.size).toBe(0);
-		expect(files.current.error).toBe('b.txt is locked');
+		expect(files.current.error).toBe('Could not delete b.txt: b.txt is locked');
+	});
+
+	it('deleteSelected stays on the worker the files were selected on', async () => {
+		let release = () => {};
+		const held = new Promise<void>((resolve) => { release = resolve; });
+		route = async (_url, init) => {
+			if (init.method === 'DELETE') {
+				await held;
+				return new Response(null, { status: 204 });
+			}
+			return json({ files: [item('a'), item('b')] });
+		};
+		await files.loadFiles();
+		files.selectAll();
+		const here = files.base();
+		const done = files.deleteSelected();
+		files.setWorker('other-worker');
+		files.toggleSelection('b');
+		release();
+		await done;
+
+		const deletes = calls.filter((c) => c.method === 'DELETE');
+		expect(deletes).toHaveLength(2);
+		expect(deletes.every((c) => c.url.pathname === `${here}/files`)).toBe(true);
+		expect([...files.current.selectedFiles]).toEqual(['b']);
+	});
+
+	it('nothing on its way out can be picked, and a delete unpicks what it takes', async () => {
+		let release = () => {};
+		const held = new Promise<void>((resolve) => { release = resolve; });
+		let remaining = ['a', 'b', 'c'];
+		route = async (url, init) => {
+			if (init.method === 'DELETE') {
+				await held;
+				remaining = remaining.filter((name) => name !== url.searchParams.get('path'));
+				return new Response(null, { status: 204 });
+			}
+			return json({ files: remaining.map((name) => item(name)) });
+		};
+		await files.loadFiles();
+		files.selectPaths(['a', 'a/inner', 'ab', 'b']);
+		const done = files.delete('a');
+		expect([...files.current.selectedFiles]).toEqual(['ab', 'b']);
+
+		files.selectPaths(['a', 'a/inner', 'c']);
+		expect([...files.current.selectedFiles]).toEqual(['ab', 'b', 'c']);
+		files.selectAll();
+		expect([...files.current.selectedFiles]).toEqual(['b', 'c']);
+
+		release();
+		await done;
+		expect([...files.current.selectedFiles]).toEqual(['b', 'c']);
+		files.selectAll();
+		expect(await files.deleteSelected()).toBe(true);
+		const deletes = calls.filter((c) => c.method === 'DELETE').map((c) => c.url.searchParams.get('path'));
+		expect(deletes).toEqual(['a', 'b', 'c']);
+	});
+
+	it.each([
+		['refused', () => json({ detail: 'a is locked' }, 409), false],
+		['done', () => new Response(null, { status: 204 }), true]
+	])('a single delete %s after a switch says nothing about the worker now on screen', async (_how, answer, went) => {
+		let release = () => {};
+		const held = new Promise<void>((resolve) => { release = resolve; });
+		route = async (_url, init) => {
+			if (init.method === 'DELETE') {
+				await held;
+				return answer();
+			}
+			if (init.method === 'PUT') return json({ detail: 'far refusal' }, 409);
+			return json({ files: [item('a')] });
+		};
+		await files.loadFiles();
+		const done = files.delete('a');
+		files.setWorker('other-worker');
+		await vi.waitFor(() => expect(files.current.loading).toBe(false));
+		await files.rename('a', 'b');
+		const before = calls.length;
+
+		release();
+		expect(await done).toBe(went);
+		expect(files.current.error).toBe('far refusal');
+		expect(calls).toHaveLength(before);
+		expect(files.current.deleting).toEqual([]);
+	});
+
+	it('deleteSelected leaves a deleted folder even when another delete was refused', async () => {
+		route = (url, init) => {
+			if (init.method === 'DELETE') {
+				return url.searchParams.get('path') === 'b' ? json({ detail: 'busy' }, 409) : new Response(null, { status: 204 });
+			}
+			return json({ files: [] });
+		};
+		files.navigateTo('a/inner');
+		await vi.waitFor(() => expect(files.current.loading).toBe(false));
+		files.selectPaths(['a', 'b', 'ab']);
+		expect(await files.deleteSelected()).toBe(false);
+		expect(files.current.currentPath).toBe('');
+		expect(files.current.error).toBe('Could not delete b: busy');
 	});
 });
 

@@ -124,6 +124,24 @@ async function expectHome(page, home, what) {
 }
 
 /**
+ * Where the row is once it is at rest. A row that changes group glides to its
+ * new place, at first under that group's sticky header, and a finger there
+ * presses the header. The script is at the row about 100ms after the move,
+ * sooner than a person could aim at it.
+ */
+async function restingBox(page, id) {
+	const resting = await page.waitForFunction((selector) => {
+		const row = document.querySelector(selector);
+		if (!row || row.getAnimations().length > 0) return null;
+		const { x, y, width, height } = row.getBoundingClientRect();
+		return { x, y, width, height };
+	}, CARD(id), { timeout: 5_000 }).catch(() => {
+		throw new Error('the row never came to rest before the swipe');
+	});
+	return resting.jsonValue();
+}
+
+/**
  * A finger dragging across the row, 60% of its width (past the 40% commit
  * point), paced like a real swipe and held before lifting so it commits on
  * distance, not as a flick. `beforeLift` looks at the row mid-drag.
@@ -135,7 +153,7 @@ async function swipeRow(page, id, direction, beforeLift, { travel: fixed } = {})
 	const row = page.locator(CARD(id));
 	// Centred: the phone app's bar lies over the end of its list.
 	await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
-	const box = await row.boundingBox();
+	const box = await restingBox(page, id);
 	const y = box.y + box.height / 2;
 	// Start clear of the screen edges, where the system takes back swipes.
 	const from = direction > 0 ? box.x + 40 : box.x + box.width - 40;

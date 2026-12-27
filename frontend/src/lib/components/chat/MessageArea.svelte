@@ -70,7 +70,7 @@
 	import AssistantMessage from './AssistantMessage.svelte';
 	import TurnActivity from './TurnActivity.svelte';
 	import TurnNavigator from './TurnNavigator.svelte';
-	import { streamingAnchorId, shouldShowGapIndicator, shouldRenderAssistantText } from '$lib/stores/session/gap-indicator';
+	import { streamingAnchorId, thinkingBlockLive, workingLineShown, shouldRenderAssistantText } from '$lib/stores/session/gap-indicator';
 	import { visibleTurnError } from '$lib/stores/session/turn-error-banner';
 	import {
 		JUMP_TO_LATEST_DELAY_MS,
@@ -432,7 +432,7 @@
 	// synthetic phantom, re-appended by the WS-merge) is skipped so it can't
 	// steal the anchor from a real streaming message; with no real streaming
 	// message it returns -1, letting the phantom render invisibly and the bottom
-	// gap indicator take over. See gap-indicator.ts, and streamingAnchor below.
+	// working line say it. See gap-indicator.ts, and streamingAnchor below.
 
 	// Show the streaming indicator at the bottom of the conversation whenever the
 	// turn is still active (isStreaming) but nothing else is currently signaling
@@ -481,17 +481,12 @@
 	const assistantQuestion = $derived(currentAssistantQuestion($activeSession.pendingPermissions ?? []));
 	const activeApprovalId = $derived(assistantQuestion?.request.request_id ?? null);
 
-	// A request waiting on the owner stands in for the dots while it waits.
 	/** The inline tasks list is on screen: its rule is the line under the turn. */
 	let tasksListShown = $state(false);
-	const showGapIndicator = $derived(
-		!assistantQuestion
-		&& shouldShowGapIndicator(
-			notSentHold.messages,
-			$activeSession.isStreaming,
-			chatPrefs?.showThinkingBlocks !== false
-		)
+	const showWorkingLine = $derived(
+		workingLineShown(notSentHold.messages, $activeSession.isStreaming, !!assistantQuestion)
 	);
+	const thinkingRowLive = $derived(thinkingBlockLive(notSentHold.messages, chatPrefs?.showThinkingBlocks !== false));
 
 	// Launch tool_use ids of background tasks the registry reports as currently
 	// running (from the /live `activeTasks`). Passed to <SubagentMessage> so a
@@ -741,7 +736,7 @@
 	const openRow = $derived(openSessionId ? $sessions.find((s) => s.id === openSessionId) ?? null : null);
 	/** The turn's status line has something to say: working, queued or compacting. */
 	const turnStatusShown = $derived(
-		!!$activeSession.liveCompaction || showGapIndicator || !!openRow?.start_queued
+		!!$activeSession.liveCompaction || showWorkingLine || !!openRow?.start_queued
 	);
 	// Each hand-off renders as one row on its first record (handoff-episodes.ts);
 	// later records patch the episode, so only the anchor rows re-read this.
@@ -865,8 +860,7 @@
 	const earlierShown = $derived(mountedStart > 0 || !!$activeSession.olderHistory);
 	/** The turn that ends the transcript, when it is on screen and drawn as
 	 *  runs. It keeps its height while it is last, and the turn's status line
-	 *  ("Working for 12s") is drawn in its action slot, where the running call's
-	 *  row stands while a call runs. */
+	 *  ("Working for 12s") is drawn in its action slot, under its newest row. */
 	const tailWorkLogKey = $derived.by(() => {
 		if (mountedEnd < displayItems.length) return null;
 		const last = displayItems[displayItems.length - 1];
@@ -2905,24 +2899,13 @@
 		};
 	});
 
-	// Keep the bottom gap indicator in view when it appears.
-	//
-	// The gap dots render BELOW the last message, and they appear on transitions
-	// the content-scroll effect does NOT track as a "content change" — most often a
-	// tail tool flipping running→complete (its toolInput, the tracked signal, is
-	// unchanged; toolStatus is not tracked) or a trailing empty phantom clearing.
-	// So no scrollToBottom() fires for that transition and the freshly-shown dots
-	// land ~one indicator-height below the fold: they ARE in the DOM but sit just
-	// past the viewport bottom (captured live as ~30px short of true bottom). A
-	// page refresh re-pins to the true bottom, which is why "refresh brings the
-	// indicator back" — the dots were never missing, just off-screen.
-	//
-	// When the indicator is showing and we're still stuck to the bottom, pin across
-	// two frames (the activity pill can lay out a frame late) so its
-	// full height is revealed. Gated on shouldAutoScroll so a user who scrolled up
-	// to read is not yanked back down.
+	// Keep the working line in view when it appears. It stands below the last
+	// message and is no content change, so the content-scroll effect does not
+	// follow it and it would land just past the viewport's end. While following,
+	// pin across two frames: the pill can lay out a frame late. A reader who
+	// scrolled up is left where they are.
 	$effect(() => {
-		if (!showGapIndicator || !containerRef || !isMounted) return;
+		if (!showWorkingLine || !containerRef || !isMounted) return;
 		if (!shouldAutoScroll) return;
 		if (currentTurnAnchorId) {
 			tick().then(() => scheduleCurrentTurnAnchorMaintenance());
@@ -3317,17 +3300,16 @@
 
 			<!-- The turn's status line. It has one place at a time, and none of them
 			     comes and goes as a row of its own:
-			     - in the last turn's action slot, where the running call's row
-			       stands while a call runs;
+			     - in the last turn's action slot, under its newest row;
 			     - with no such turn on screen, above the tasks list's rule, in room
 			       the list keeps whether or not the line shows;
 			     - with neither, in the trailing breathing room, out of flow. -->
 			{#snippet workingLine()}
-				{#if showGapIndicator || openRow?.start_queued}
+				{#if showWorkingLine || openRow?.start_queued}
 					<TurnActivity
 						startedAt={liveTurnStartedAt}
 						queued={!!openRow?.start_queued}
-						thinking={$activeSession.liveThinking?.sessionId === $activeSession.sessionId ? $activeSession.liveThinking : null}					/>
+						thinking={!thinkingRowLive && $activeSession.liveThinking?.sessionId === $activeSession.sessionId ? $activeSession.liveThinking : null}					/>
 				{/if}
 			{/snippet}
 			{#snippet turnStatus()}
@@ -3335,19 +3317,17 @@
 					<TurnActivity
 						startedAt={liveTurnStartedAt}
 						compaction={$activeSession.liveCompaction ?? null}
-						working={showGapIndicator}					/>
+						working={showWorkingLine}					/>
 				{:else}
 					{@render workingLine()}
 				{/if}
 			{/snippet}
 
-			<!-- The gap predicate guarantees this does not duplicate a prose cursor,
-			     running-tool spinner, visible thinking state, or active subagent row. -->
 			{#if $activeSession.liveCompaction && !tailWorkLogKey}
 				<TurnActivity
 					startedAt={liveTurnStartedAt}
 					compaction={$activeSession.liveCompaction ?? null}
-					working={showGapIndicator}				/>
+					working={showWorkingLine}				/>
 			{/if}
 
 			<!-- In-flight background work pinned to the history tail: agents (swarms
@@ -3368,7 +3348,7 @@
 				bind:this={tailSpacerRef}
 				class="transcript-tail-spacer"
 			>
-				{#if (showGapIndicator || openRow?.start_queued) && !$activeSession.liveCompaction && !tasksListShown && !tailWorkLogKey}
+				{#if (showWorkingLine || openRow?.start_queued) && !$activeSession.liveCompaction && !tasksListShown && !tailWorkLogKey}
 					<!-- Working occupies existing trailing breathing room, not a
 					     new 30px row + 18px gap that disappears at completion. -->
 					<div class="tail-activity">{@render workingLine()}</div>
@@ -3511,7 +3491,7 @@
 		     post-tool think-gaps and while parked on a subagent; when it is not
 		     the streaming anchor it renders only a bare "Name • time" header —
 		     no body, no indicator — the confusing empty "Principal Engineer …"
-		     bubble. The single activity signal is the bottom gap dots or the
+		     bubble. The activity signal is the working line or the
 		     real streaming message's own inline cursor. -->
 		{#if shouldRenderAssistantText(message.content, isStreamAnchor)}
 			<AssistantMessage

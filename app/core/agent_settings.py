@@ -338,10 +338,10 @@ def _apply(session_id: str, values: dict[str, Any]) -> dict[str, Any] | None:
     return row
 
 
-async def _retitle_conversation(session_id: str, name: str) -> None:
+async def retitle_conversation(session_id: str, name: str) -> None:
     """Give the agent's conversation its new name as its title.
 
-    Rename chat is not offered there, so the title follows the agent's name
+    Renaming that chat renames the agent, so the title follows the agent's name
     through the app's own title write (other tabs, devices and the mirrored
     copy follow it as they follow any rename). The name is already saved, so
     a failure here is logged, not reported as a failed rename.
@@ -380,13 +380,16 @@ def _join(parts: list[str]) -> str:
 
 async def change(session_id: str, args: dict[str, Any]) -> dict[str, Any]:
     """Apply the requested changes."""
+    from app.core import owner_agent
+
     await run_sync(_agent_for, session_id)
     values = await run_sync(validate, args)
     row = await run_sync(_apply, session_id, values)
     if row is None:
         raise ValueError("The agent changed while saving; nothing was changed")
     if "name" in values:
-        await _retitle_conversation(session_id, row["name"])
+        await retitle_conversation(session_id, row["name"])
+        owner_agent.announce_change()
     if "quiet_start" in values or "quiet_end" in values:
         from app.core.watch_manager import watch_manager
 

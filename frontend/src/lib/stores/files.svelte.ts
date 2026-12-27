@@ -32,6 +32,15 @@ export interface FileItem {
 	createdAt: string;
 }
 
+/** A delete on its way: everything it covers, on the worker it was asked of. */
+export interface DeleteJob {
+	id: number;
+	base: string;
+	paths: string[];
+	/** How many of `paths` are through. */
+	done: number;
+}
+
 interface FilesState {
 	/**
 	 * The worker whose files are on screen: an owner device id, or null for
@@ -49,6 +58,8 @@ interface FilesState {
 	loadErrorStatus: number | null;
 	// Selection state
 	selectedFiles: Set<string>;
+	/** Deletes on their way. A big folder can take minutes. */
+	deleting: DeleteJob[];
 	// Upload state
 	uploading: boolean;
 	uploadProgress: number;
@@ -211,6 +222,7 @@ let _state = $state<FilesState>({
 	loadError: null,
 	loadErrorStatus: null,
 	selectedFiles: new Set(),
+	deleting: [],
 	uploading: false,
 	uploadProgress: 0,
 	viewMode: persisted?.viewMode || 'list',
@@ -232,6 +244,33 @@ const { subscribe, update: _update, notifySubscribers: _notifySubscribers, creat
 // ============================================================================
 // Exported Store
 // ============================================================================
+
+let deleteJobs = 0;
+/**
+ * Shows a delete as on its way until `end`; `step` marks one more path through.
+ * Nothing on its way out stays picked, or it could be deleted twice.
+ */
+function startDelete(base: string, paths: string[]) {
+	const id = ++deleteJobs;
+	_update((s) => {
+		const deleting = [...s.deleting, { id, base, paths, done: 0 }];
+		return { ...s, deleting, selectedFiles: new Set(staying(deleting, base, [...s.selectedFiles])) };
+	});
+	return {
+		step: () => _update((s) => ({ ...s, deleting: s.deleting.map((job) => (job.id === id ? { ...job, done: job.done + 1 } : job)) })),
+		end: () => _update((s) => ({ ...s, deleting: s.deleting.filter((job) => job.id !== id) }))
+	};
+}
+
+/** Is `path` going, by itself or with a folder around it? */
+export function isGoing(jobs: DeleteJob[], base: string, path: string): boolean {
+	return jobs.some((job) => job.base === base && job.paths.some((gone) => path === gone || path.startsWith(`${gone}/`)));
+}
+
+/** The paths no delete is taking: all that can be picked. */
+function staying(jobs: DeleteJob[], base: string, paths: string[]): string[] {
+	return paths.filter((path) => !isGoing(jobs, base, path));
+}
 
 export const files = {
 	get current() {
@@ -394,6 +433,7 @@ export const files = {
 
 	async delete(path: string): Promise<boolean> {
 		const base = files.base();
+		const job = startDelete(base, [path]);
 		try {
 			const params = new URLSearchParams({ path });
 
@@ -405,34 +445,68 @@ export const files = {
 				throw new Error(await errorDetail(response, 'Failed to delete'));
 			}
 
-			await files.loadFiles();
+			// Another worker's files may be on screen now; none of this is about them.
+			if (files.base() === base) await files.loadFiles();
 			return true;
 		} catch (e) {
 			const error = e instanceof Error ? e.message : 'Failed to delete';
-			_update((s) => ({ ...s, error }));
+			if (files.base() === base) _update((s) => ({ ...s, error }));
 			return false;
+		} finally {
+			// Kept until the list is read again, so nothing deleted looks like it stayed.
+			job.end();
 		}
 	},
 
+	/**
+	 * Delete everything selected, on the worker it was selected on. Goes on past
+	 * a refusal, leaves the open folder if it was deleted, and keeps the first
+	 * refusal as `error`. True when everything went.
+	 */
 	async deleteSelected(): Promise<boolean> {
-		if (_state.selectedFiles.size === 0) return false;
-
-		const paths = Array.from(_state.selectedFiles);
-		let success = true;
-		// A later successful delete reloads the listing, which clears `error`;
-		// keep the failure so the user still learns which delete was refused.
+		const all = _state.selectedFiles;
+		if (all.size === 0) return false;
+		// Captured once: switching worker meanwhile must not send the rest elsewhere.
+		const base = files.base();
+		// A picked folder takes what is inside it along; asking for those as well
+		// would only fail once it is gone.
+		const paths = Array.from(all).filter((path) => {
+			for (let at = path.lastIndexOf('/'); at > 0; at = path.lastIndexOf('/', at - 1)) {
+				if (all.has(path.slice(0, at))) return false;
+			}
+			return true;
+		});
+		const job = startDelete(base, paths);
+		const deleted: string[] = [];
 		let failure: string | null = null;
 
 		for (const path of paths) {
-			const result = await files.delete(path);
-			if (!result) {
-				success = false;
-				failure = _state.error;
+			try {
+				const response = await fetch(`${base}/files?${new URLSearchParams({ path })}`, withAuth({ method: 'DELETE' }));
+				if (!response.ok) throw new Error(await errorDetail(response, 'Failed to delete'));
+				deleted.push(path);
+			} catch (e) {
+				failure ??= `Could not delete ${path}: ${e instanceof Error ? e.message : 'Failed to delete'}`;
 			}
+			job.step();
 		}
 
-		_update((s) => ({ ...s, selectedFiles: new Set<string>(), ...(failure ? { error: failure } : {}) }));
-		return success;
+		// Another worker's files are on screen now; none of this is about them.
+		if (files.base() !== base) {
+			job.end();
+			return failure === null;
+		}
+		const open = _state.currentPath;
+		const gone = deleted.find((path) => open === path || open.startsWith(`${path}/`));
+		if (gone !== undefined) {
+			const parent = gone.includes('/') ? gone.slice(0, gone.lastIndexOf('/')) : '';
+			_update((s) => ({ ...s, currentPath: parent, selectedFiles: new Set<string>() }));
+		}
+		await files.loadFiles();
+		job.end();
+		// The reload clears `error`; the refusal must outlive it.
+		if (failure && files.base() === base) _update((s) => ({ ...s, error: failure }));
+		return failure === null;
 	},
 
 	// ========================================================================
@@ -535,10 +609,20 @@ export const files = {
 		});
 	},
 
+	/** The listed paths that can be picked: a row being deleted cannot. */
+	selectable(): string[] {
+		return staying(_state.deleting, files.base(), _state.files.map((f) => f.path));
+	},
+
+	/** Add several paths to the selection, but for those being deleted. */
+	selectPaths(paths: string[]): void {
+		_update((s) => ({ ...s, selectedFiles: new Set([...s.selectedFiles, ...staying(s.deleting, files.base(), paths)]) }));
+	},
+
 	selectAll(): void {
 		_update((s) => ({
 			...s,
-			selectedFiles: new Set(s.files.map((f) => f.path)),
+			selectedFiles: new Set(files.selectable()),
 		}));
 	},
 
@@ -596,6 +680,7 @@ export const files = {
 			loadError: null,
 			loadErrorStatus: null,
 			selectedFiles: new Set(),
+			deleting: [],
 			uploading: false,
 			uploadProgress: 0,
 			viewMode: 'list',

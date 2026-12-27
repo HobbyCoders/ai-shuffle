@@ -336,6 +336,20 @@ def matches_any(name: str, patterns: Iterable[str]) -> bool:
     return False
 
 
+def task_permitted(config: Optional[Dict[str, Any]]) -> bool:
+    """Whether this agent config may start other agents with Task.
+
+    Task is ``Task`` on the native leg and ``mcp__builtins__Task`` on the
+    delegated one; blocking either name counts, so a caller that is on neither
+    leg (a voice call) never gets more than a chat would.
+    """
+    access = resolve_tool_access(config)
+    names = ("Task", "mcp__builtins__Task")
+    return all(tool_permitted(name, None, access.disallowed) for name in names) and any(
+        tool_permitted(name, access.allowed) for name in names
+    )
+
+
 def intersect_tool_surfaces(
     first: Optional[Iterable[str]], second: Optional[Iterable[str]]
 ) -> Optional[List[str]]:

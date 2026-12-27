@@ -136,11 +136,15 @@ export const NATIVE_PROVIDER_KEY = '__native__';
 /**
  * The voice-mode leg of an agent's subagent map (`config.provider_models`).
  * Not a provider row: a voice call is funded by an OpenAI Realtime provider,
- * but the workers it dispatches run wherever this entry says — a bare native
- * model id, or a `prov:<providerId>:<modelId>` composite. Mirrors the backend's
- * `VOICE_PROVIDER_KEY` (app/core/agent_provider_models.py).
+ * but the workers it dispatches can run on any leg. Without this entry they run
+ * on the agent's own model; it names another one for calls only — a bare native
+ * model id, or a `prov:<providerId>:<modelId>` composite — or `VOICE_OFF`.
+ * Mirrors the backend's `VOICE_PROVIDER_KEY` (app/core/agent_provider_models.py).
  */
 export const VOICE_PROVIDER_KEY = '__voice__';
+
+/** The voice entry that keeps an agent out of calls: no model id. Mirrors the backend's `VOICE_OFF`. */
+export const VOICE_OFF = 'prov:off';
 
 /**
  * An agent's one subagent model for every calling provider. An entry for the
@@ -217,7 +221,8 @@ export function subagentPickerValue(
 	if (!value) return '';
 	if (isProviderModel(value)) return value;
 	if (key === NATIVE_PROVIDER_KEY || key === VOICE_PROVIDER_KEY || key === ANY_PROVIDER_KEY) return value;
-	if (isPresetModel(value)) return normalizeModel(value) || value;
+	// The server's `is_native_claude_model`: hidden from the picker is still Claude.
+	if (getModelFamily(value) || /^claude/i.test(value)) return normalizeModel(value) || value;
 	return encodeProviderModel(key, value);
 }
 
@@ -282,6 +287,10 @@ export interface ProviderEntry {
 	 * (`list_usable_model_providers`). Null/absent when unknown (older worker).
 	 */
 	usable?: boolean | null;
+	/** False when a subagent could not start on this row now (no credential, a lapsed sign-in). */
+	task_ready?: boolean;
+	/** Switched-off accounts of this provider: a saved pin that names one runs on this row. */
+	account_ids?: string[];
 }
 
 /**
@@ -298,6 +307,8 @@ export interface ClaudeAuthInfo {
 	auth_kind: ProviderAuthKind | null;
 	/** Subscription tier for account auth (e.g. `'max'`); null otherwise/unknown. */
 	plan_type: string | null;
+	/** False when a subagent could not start on Claude now (switched off, signed out). */
+	task_ready?: boolean;
 	/** When this worker's subscription CLI last reported its model list. */
 	cli_models?: { cli_version: string | null; captured_at: string | null } | null;
 }
@@ -891,6 +902,8 @@ interface RegistryProviderPayload {
 	plan_type?: string | null;
 	auth_mode?: string | null;
 	usable?: boolean | null;
+	task_ready?: boolean;
+	account_ids?: string[];
 	/** A ChatGPT row saved before speed tiers were stored: one capability refresh fetches them. */
 	speed_tiers_stale?: boolean;
 }
@@ -898,6 +911,7 @@ interface RegistryProviderPayload {
 interface RegistryClaudePayload {
 	auth_kind?: string | null;
 	plan_type?: string | null;
+	task_ready?: boolean;
 	cli_models?: { cli_version?: string | null; captured_at?: string | null } | null;
 }
 
@@ -950,7 +964,9 @@ function mapPayloadProvider(p: RegistryProviderPayload): ProviderEntry {
 		plan_type: p.plan_type ?? null,
 		// Additive: an older backend omits both, and the entry then omits them.
 		...(p.auth_mode != null ? { auth_mode: p.auth_mode } : {}),
-		...(typeof p.usable === 'boolean' ? { usable: p.usable } : {})
+		...(typeof p.usable === 'boolean' ? { usable: p.usable } : {}),
+		...(p.task_ready === false ? { task_ready: false } : {}),
+		...(p.account_ids?.length ? { account_ids: p.account_ids } : {})
 	};
 }
 
@@ -964,6 +980,7 @@ function mapPayloadClaude(c: RegistryClaudePayload | undefined): ClaudeAuthInfo 
 	return {
 		auth_kind: kind === 'api' || kind === 'subscription' ? kind : null,
 		plan_type: c?.plan_type ?? null,
+		...(c?.task_ready === false ? { task_ready: false } : {}),
 		...(c?.cli_models
 			? { cli_models: { cli_version: c.cli_models.cli_version ?? null, captured_at: c.cli_models.captured_at ?? null } }
 			: {})
