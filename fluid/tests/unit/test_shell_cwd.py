@@ -10,16 +10,19 @@ in another folder that has the same subfolders.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import ntpath
 import os
+import random
 import sys
+from dataclasses import replace
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
 from fluid.cli.host import CliHost
 from fluid.permissions.engine import PermissionEngine
-from fluid.permissions.rules import Rule
+from fluid.permissions.rules import Rule, evaluate_rules, pattern_matches
 from fluid.tools import bash_file_guard
 from fluid.tools import shell as shell_mod
 from fluid.tools.builtins import read
@@ -83,7 +86,7 @@ async def test_a_relative_folder_that_is_missing_runs_nothing(folders, run, cwd)
     (folders.install / "only-in-install").mkdir()
     out = await run("echo ran > proof.txt", folders.checkout, cwd)
     assert out.is_error
-    assert "Nothing was run" in out.text and os.path.join(str(folders.checkout), cwd) in out.text
+    assert "Nothing was run" in out.text and str(folders.checkout / cwd) in out.text
     assert list(folders.checkout.parent.rglob("proof.txt")) == []
 
 
@@ -123,14 +126,22 @@ async def test_a_relative_cwd_without_a_session_folder_is_refused(folders, run) 
 
 
 @TOOLS
-async def test_parent_of_a_link_is_the_folder_the_kernel_opens(folders, run, requires_symlinks) -> None:
-    """``link/..`` is the target's parent, not the folder holding the link."""
+async def test_parent_of_a_link_is_the_folder_the_system_opens(folders, run, requires_symlinks) -> None:
+    """``link/..`` is the target's parent on POSIX. Windows collapses it by
+    name first, so there it is the folder that holds the link."""
     target = folders.install / "elsewhere" / "deep"
     target.mkdir(parents=True)
     (folders.checkout / "link").symlink_to(target, target_is_directory=True)
+    expected = os.path.realpath(folders.checkout if os.name == "nt" else target.parent)
+    # What the system does with the same path, without this module's help.
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "import os; print(os.getcwd())",
+        cwd=os.path.join(folders.checkout, "link", ".."), stdout=asyncio.subprocess.PIPE)
+    opened = (await process.communicate())[0].decode().strip()
+    assert os.path.realpath(opened) == expected
     out = await run(PRINT_CWD, folders.checkout, "link/..")
-    assert out.text.strip() == os.path.realpath(target.parent)
-    assert shell_cwd("link/..", str(folders.checkout)) == os.path.realpath(target.parent)
+    assert os.path.realpath(out.text.strip()) == expected
+    assert shell_cwd("link/..", str(folders.checkout)) == expected
 
 
 def test_windows_paths_never_lean_on_the_process(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -169,6 +180,8 @@ def test_a_relative_cwd_is_rated_where_the_command_runs(folders, requires_symlin
     (folders.install / "conf").mkdir()
     assert _decision("cat credentials", "conf", folders.checkout) == "ask"
     assert _decision("cat credentials", "conf", folders.install) == "allow"
+    if os.name == "nt":
+        return  # Windows drops the padding below from the name itself
     # Padding is part of the name for the kernel, so it is for the check.
     (folders.checkout / "conf ").symlink_to(secrets, target_is_directory=True)
     (folders.checkout / "conf").unlink()
@@ -201,7 +214,8 @@ def test_the_file_guard_asks_the_rules_about_the_file_the_command_opens(folders)
 
 
 def test_the_file_guard_follows_a_linked_folder_before_its_parent(folders, requires_symlinks) -> None:
-    """``cat ../private.txt`` in a linked folder opens the target's neighbour."""
+    """``cat ../private.txt`` in a linked folder opens the target's neighbour,
+    or on Windows, as the Read it stands for does, the link's."""
     target = folders.install / "sub"
     target.mkdir()
     (folders.checkout / "link").symlink_to(target, target_is_directory=True)
@@ -215,7 +229,8 @@ def test_the_file_guard_follows_a_linked_folder_before_its_parent(folders, requi
         return bash_file_guard.guard_input(
             "Bash", {"command": "cat ../private.txt", "cwd": cwd}, registry, ctx, permissions=permissions)
 
-    opened = Path(os.path.realpath(folders.install)) / "private.txt"
+    holder = folders.checkout if os.name == "nt" else folders.install
+    opened = Path(os.path.realpath(holder)) / "private.txt"
     for cwd in ("link", str(folders.checkout / "link")):
         assert guard(opened, cwd) is None
         assert "Use Read" in guard(folders.install / "other.txt", cwd)
@@ -267,3 +282,93 @@ def test_a_denied_cwd_is_denied_by_its_relative_spelling(folders) -> None:
     for cwd, expected in ((str(folders.checkout / "frontend"), "deny"), ("frontend", "deny"), (".", "allow")):
         assert engine.decide(BASH_SPEC, {"command": "ls", "cwd": cwd},
                              cwd=str(folders.checkout)).decision == expected
+
+
+@pytest.mark.parametrize("tool", ["Bash", "Monitor"])
+def test_a_later_ask_loosens_a_deny_only_for_the_folder_it_names(folders, requires_symlinks, tool) -> None:
+    """``link/..`` reads like the session's folder but starts in another one, so
+    an ask written for the session's folder must not lift a broad deny there."""
+    target = folders.install / "sub"
+    target.mkdir()
+    session = folders.checkout
+    (session / "link").symlink_to(target, target_is_directory=True)
+    (session / "same").symlink_to(session / "frontend", target_is_directory=True)
+
+    def outcome(cwd: str, *rules: tuple[str, str | None]) -> str:
+        spec = replace(BASH_SPEC, name=tool)
+        return PermissionEngine("on_write", rules=[
+            Rule(tool=tool, decision=decision, input_globs={} if glob is None else {"cwd": glob})
+            for decision, glob in rules
+        ]).decide(spec, {"command": "ls", "cwd": cwd}, cwd=str(session)).decision
+
+    here, frontend, there = str(session), str(session / "frontend"), str(target)
+    # Another folder than the one the ask names.
+    for cwd in ("link", str(session / "link")):
+        assert outcome(cwd, ("deny", None), ("ask", here)) == "deny"
+        assert outcome(cwd, ("deny", None), ("ask", str(session / "link" / "x"))) == "deny"
+        assert outcome(cwd, ("ask", None), ("deny", there)) == "deny"
+    climbed = outcome("link/..", ("deny", None), ("ask", here))
+    assert climbed == ("ask" if os.name == "nt" else "deny")
+    if os.name != "nt":
+        assert outcome(f"{session}/link/..", ("deny", None), ("ask", here)) == "deny"
+        assert outcome("link/..", ("ask", None), ("deny", str(folders.install))) == "deny"
+        assert outcome("link/..", ("ask", None), ("deny", here)) == "ask"
+    # The same folder under another spelling: the last rule wins, as it does
+    # for the absolute path.
+    for cwd in ("frontend", "same", "frontend/../frontend", frontend):
+        assert outcome(cwd, ("deny", None), ("ask", frontend)) == "ask"
+        assert outcome(cwd, ("ask", None), ("deny", frontend)) == "deny"
+        assert outcome(cwd, ("ask", frontend), ("deny", None)) == "deny"
+        assert outcome(cwd, ("deny", frontend), ("ask", None)) == "ask"
+
+
+def test_no_spelling_is_judged_looser_than_the_folder_it_starts_in(folders, requires_symlinks) -> None:
+    """For any list of rules, a relative or linked ``cwd`` gets the decision of
+    the absolute path of the folder it really starts in, or a stricter one.
+    The one exception is a rule that matches the text as written, which rules
+    on ``cwd`` always did."""
+    session, other = folders.checkout, folders.install
+    for folder in (session / "a" / "b", other / "sub" / "deep"):
+        folder.mkdir(parents=True)
+    (session / "out").symlink_to(other / "sub", target_is_directory=True)
+    (session / "in").symlink_to(session / "a" / "b", target_is_directory=True)
+    (session / "a" / "up").symlink_to(session, target_is_directory=True)
+
+    calls: dict[str, str] = {}
+    for size in (1, 2, 3):
+        for parts in itertools.product(("a", "b", "out", "in", "up", "deep", "..", "."), repeat=size):
+            written = "/".join(parts)
+            try:
+                os.chdir(session / written if size == 1 else os.path.join(session, written))
+            except OSError:
+                continue
+            started = os.path.realpath(os.getcwd())
+            calls[written] = calls[os.path.join(session, written)] = started
+    os.chdir(other)
+    assert len(calls) > 100
+
+    globs = [None, "*", "a", "a/*", "a/b", "out", "in", "../*", "*/sub", "sub", "a:*"]
+    for folder in (session, session / "a", session / "a" / "b", session / "out", session / "a" / "up",
+                   other, other / "sub", other / "sub" / "deep"):
+        globs += [str(folder), f"{folder}/*", f"{folder}:*"]
+    strictness = {"allow": 0, "ask": 1, "deny": 2}
+    rng = random.Random(2336)
+    compared = 0
+    for _ in range(2000):
+        rules = [
+            Rule(tool="Bash", decision=rng.choice(tuple(strictness)), input_globs={} if glob is None else {"cwd": glob})
+            for glob in rng.choices(globs, k=rng.randint(1, 4))
+        ]
+        written, started = rng.choice(tuple(calls.items()))
+        if any(pattern_matches(written, glob) for rule in rules for glob in rule.input_globs.values()):
+            continue
+        compared += 1
+        engine = PermissionEngine("on_write", rules=rules)
+        calls_made = [{"command": "ls", "cwd": cwd} for cwd in (written, started)]
+        got, expected = (engine.decide(BASH_SPEC, call, cwd=str(session)).decision for call in calls_made)
+        assert strictness[got] >= strictness[expected], (written, started, rules)
+        if not any(rule.decision == "allow" for rule in rules):
+            # Nothing is stricter by accident either: the rules say the same.
+            got, expected = (evaluate_rules(rules, "Bash", call, cwd=str(session)) for call in calls_made)
+            assert got == expected, (written, started, rules)
+    assert compared > 700
