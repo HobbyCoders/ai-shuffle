@@ -230,6 +230,16 @@ describe('ToolUseMessage — generated media results (#784)', () => {
 		expect(outside(c)?.querySelector('audio')).not.toBeNull();
 	});
 
+	it('titles each clip of one result once', () => {
+		const c = row('mcp__ai-tools__generateAudio', unified({
+			success: true, audio_url: art('a'), output_url: art('a'), outputs: [{ url: art('a') }, { url: art('b') }]
+		}));
+		expect(outside(c)?.querySelectorAll('audio')).toHaveLength(2);
+		expect([...outside(c)!.querySelectorAll('.generated-audio-title')].map((title) => title.textContent))
+			.toEqual(['Generated audio 1', 'Generated audio 2']);
+		expect(outside(c)?.textContent?.match(/Generated audio 1/g)).toHaveLength(1);
+	});
+
 	it('shows a unified 3D result as a download link outside the body', () => {
 		const c = row('mcp__ai-tools__textTo3D', unified({ success: true, output_url: art('m'), outputs: [{ url: art('m') }] }));
 		const link = c.querySelector('.wl-item > .tool-files [data-testid="tool-media-file"]') as HTMLAnchorElement;

@@ -168,7 +168,8 @@ function overlayButtons(url: string, filename: string): string {
 
 /**
  * Build the inline player HTML for a single media item. `label` is used as alt
- * text / aria label; `filename` (optional) names the download.
+ * text, and is the visible title of an audio player, which has no picture to
+ * tell it apart; `filename` (optional) names the download.
  */
 export function mediaHtml(kind: MediaKind, rawUrl: string, label = '', filename?: string): string {
 	const url = resolveMediaUrl(rawUrl);
@@ -192,11 +193,15 @@ export function mediaHtml(kind: MediaKind, rawUrl: string, label = '', filename?
 		</div>`;
 	}
 
-	// audio — no lightbox; player + a download button beside it
+	// audio — no lightbox; a title over the player + a download button beside it
 	const f = escapeHtml(name);
-	return `<div class="generated-media-container generated-audio my-4 flex items-center gap-2 max-w-md rounded-lg border border-border bg-muted/30 px-3 py-2">
-		<audio src="${u}" controls preload="metadata" class="flex-1 min-w-0" title="${alt}"></audio>
-		<a href="${u}" download="${f}" class="media-download-btn shrink-0 p-1.5 rounded-sm text-muted-foreground hover:text-foreground transition-colors no-underline" title="Download audio" aria-label="Download audio">${DOWNLOAD_ICON}</a>
+	const title = escapeHtml(label.trim() || filename || filenameFromMediaUrl(url) || 'Generated audio');
+	return `<div class="generated-media-container generated-audio my-4 max-w-md rounded-lg border border-border bg-muted/30 px-3 py-2">
+		<div class="generated-audio-title mb-1.5 text-sm font-medium text-foreground line-clamp-2 break-words" title="${title}">${title}</div>
+		<div class="flex items-center gap-2">
+			<audio src="${u}" controls preload="metadata" class="flex-1 min-w-0" aria-label="${title}"></audio>
+			<a href="${u}" download="${f}" class="media-download-btn shrink-0 p-1.5 rounded-sm text-muted-foreground hover:text-foreground transition-colors no-underline" title="Download audio" aria-label="Download audio">${DOWNLOAD_ICON}</a>
+		</div>
 	</div>`;
 }
 

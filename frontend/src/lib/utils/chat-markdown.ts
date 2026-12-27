@@ -186,7 +186,9 @@ const chatMarked = new Marked({
 			}
 			const kind = _media && embedKind('link', token.href);
 			if (!kind) return Renderer.prototype.link.call(this, token);
-			return _media?.hide?.has(token.href) ? '' : mediaHtml(kind, token.href, token.text);
+			if (_media?.hide?.has(token.href)) return '';
+			// An audio player shows its label, so without the markdown around it.
+			return mediaHtml(kind, token.href, this.parser.parseInline(token.tokens, this.parser.textRenderer));
 		},
 		// A paragraph of players alone gets no <p>: a player is a block, and the
 		// browser would close the <p> before it and leave empty paragraphs.
