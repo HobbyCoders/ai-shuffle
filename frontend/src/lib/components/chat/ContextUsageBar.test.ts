@@ -1,10 +1,8 @@
 /**
- * ContextUsageBar — render + interaction behaviour for the MERGED pill.
- *
- * One glass pill (context-window ring only) opens ONE popover with two
- * sections: the always-shown context-window breakdown and the resolved
- * install's plan usage limits. The pill is ALWAYS visible; the limits section
- * shows the resolved bucket's windows, or "No usage data yet" when empty.
+ * ContextUsageBar — the ring, the readings behind it and the phone's page that
+ * draws every row of them: the context-window breakdown, the resolved
+ * install's plan usage limits and each provider's usage. The desktop popover
+ * draws the same readings; its layout is UsagePopover.test.ts.
  *
  * The `rateLimit` store is a singleton; each test resets it via
  * `__resetForTests` and clears localStorage between tests.
@@ -104,15 +102,16 @@ const GROUPS_OPEN = { 'group:subscriptions': true, 'group:api': true };
 const future = () => new Date(Date.now() + 3_600_000).toISOString();
 const past = () => new Date(Date.now() - 1_000).toISOString();
 
-function openPopover(container: HTMLElement) {
-	const pill = container.querySelector('.usage-indicator') as HTMLButtonElement;
-	return fireEvent.click(pill);
+/** The phone's page, mounted beside the ring as the phone mounts it, with the window's parts unfolded. */
+async function openPage(container: HTMLElement) {
+	const page = render(ContextUsageBar, { target: container, props: { inline: true } });
+	await fireEvent.click(container.querySelector('.ctx-header')!);
+	return page;
 }
 
 beforeEach(() => {
 	vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
 	localStorage.clear();
-	mocks.adapters.get('context_breakdown_open')!.apply(undefined);
 	mocks.adapters.get('context_usage_sections')!.apply(GROUPS_OPEN);
 	mocks.adapters.get('context_usage_hidden_providers')!.apply(undefined);
 	mocks.save.mockClear();
@@ -147,7 +146,7 @@ describe('ContextUsageBar — collapsed Claude row and passed resets', () => {
 	it('collapsed summary is the 5-hour window, not the lowest limit; expanded keeps all three', async () => {
 		threeLimits(new Date(Date.now() + 2 * 86_400_000).toISOString());
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		expect(rowFor(container, '5-hour limit')?.querySelector('.row-pct')?.textContent).toBe('90% left');
 		expect(rowFor(container, 'Weekly (all models)')?.querySelector('.row-pct')?.textContent).toBe('60% left');
 		expect(rowFor(container, 'Fable 5 limit')?.querySelector('.row-pct')?.textContent).toBe('19% left');
@@ -170,15 +169,15 @@ describe('ContextUsageBar — immediate usage numbers', () => {
 		});
 		snapshot(22.91);
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		const page = await openPage(container);
 		expect(container.textContent).toContain('24% left');
 		expect(container.textContent).toContain('$22.91 left');
 		expect(container.textContent).toContain('60% left');
-		await openPopover(container);
+		page.unmount();
 		snapshot(21.50);
 		snapshot(20.44, 50);
 		rateLimit.applyLiveEvent({ rate_limit_type: 'five_hour', utilization: 0.82, resets_at: future() });
-		await openPopover(container);
+		await openPage(container);
 		expect(container.textContent).toContain('18% left');
 		expect(container.textContent).toContain('$20.44 left');
 		expect(container.textContent).toContain('50% left');
@@ -197,21 +196,17 @@ describe('ContextUsageBar — immediate usage numbers', () => {
 	});
 });
 
-describe('ContextUsageBar — popover positioning', () => {
-	it('updates mounted expansion controls from remote preferences without closing the popover or echoing', async () => {
+describe('ContextUsageBar — expansion', () => {
+	it('updates mounted expansion controls from remote preferences without echoing', async () => {
 		rateLimit.applySnapshot({ available: true, windows: [] });
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
-		mocks.adapters.get('context_breakdown_open')!.apply(false);
+		await openPage(container);
 		mocks.adapters.get('context_usage_sections')!.apply({ ...GROUPS_OPEN, plan: false });
-		await waitFor(() => expect(container.querySelector('.ctx-header')?.getAttribute('aria-expanded')).toBe('false'));
+		await waitFor(() => expect(container.querySelector('.sec-header')?.getAttribute('aria-expanded')).toBe('false'));
 		expect(container.querySelector('.usage-popover')).not.toBeNull();
-		expect(container.querySelector('.sec-header')?.getAttribute('aria-expanded')).toBe('false');
 		expect(mocks.save).not.toHaveBeenCalled();
-		mocks.adapters.get('context_breakdown_open')!.apply(undefined);
 		mocks.adapters.get('context_usage_sections')!.apply(GROUPS_OPEN);
-		await waitFor(() => expect(container.querySelector('.ctx-header')?.getAttribute('aria-expanded')).toBe('true'));
-		expect(container.querySelector('.sec-header')?.getAttribute('aria-expanded')).toBe('true');
+		await waitFor(() => expect(container.querySelector('.sec-header')?.getAttribute('aria-expanded')).toBe('true'));
 	});
 });
 
@@ -266,15 +261,13 @@ describe('ContextUsageBar — the chat\'s picked context window', () => {
 	/** The phone page's large figure and what it is out of. */
 	const pageValue = (container: HTMLElement) =>
 		['.ctx-lead', '.ctx-of'].map((part) => container.querySelector(part)?.textContent?.trim()).join(' ');
-	const headerValue = (container: HTMLElement) =>
-		container.querySelector('.ctx-value')?.textContent?.replace(/\s+/g, ' ').trim();
 
 	it('shows a saved 200k window on a 1M-capable model as 200k everywhere', async () => {
 		mocks.activeSession.set({ ...mocks.DEFAULT, sessionId: 's1', modelOverride: 'fable', contextWindowChoice: 'standard' });
 		const { container } = render(ContextUsageBar);
 		expect(pillOf(container).getAttribute('title')).toContain('0 / 200k tokens');
-		await openPopover(container);
-		expect(headerValue(container)).toBe('0 / 200k (0%)');
+		await openPage(container);
+		expect(pageValue(container)).toBe('0% full 0 of 200k');
 		expect(container.textContent).not.toContain('1M');
 	});
 
@@ -301,8 +294,8 @@ describe('ContextUsageBar — the chat\'s picked context window', () => {
 		mocks.activeSession.set({ ...mocks.activeSession.current, contextWindowChoice: 'standard' });
 		await waitFor(() => expect(pillOf(container).getAttribute('title')).toContain('100k / 200k tokens'));
 		expect(pillOf(container).getAttribute('aria-label')).toMatch(/50% of context window used/);
-		await openPopover(container);
-		expect(headerValue(container)).toBe('100k / 200k (50%)');
+		await openPage(container);
+		expect(pageValue(container)).toBe('50% full 100k of 200k');
 		const free = Array.from(container.querySelectorAll('.breakdown-row')).find((row) =>
 			row.querySelector('.breakdown-label')?.textContent?.trim() === 'Free space');
 		expect(free?.querySelector('.breakdown-value')?.textContent).toContain('100k');
@@ -340,16 +333,16 @@ describe('ContextUsageBar — the chat\'s picked context window', () => {
 			isStreaming: true, liveContextUsage: report(300_000, 1_000_000),
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
-		await waitFor(() => expect(headerValue(container)).toBe('300k / 1M (30%)'));
+		await openPage(container);
+		await waitFor(() => expect(pageValue(container)).toBe('30% full 300k of 1M'));
 		expect(container.querySelector('.ctx-next')?.textContent).toBe('This turn uses 1M · 200k from the next turn');
 		expect(pillOf(container).getAttribute('title')).toContain('200k from the next turn');
 
 		// The turn ends: the next one runs at 200k, which 300k no longer fits.
 		mocks.activeSession.set({ ...mocks.activeSession.current, isStreaming: false });
-		await waitFor(() => expect(headerValue(container)).toBe('300k / 200k (over limit)'));
+		await waitFor(() => expect(pageValue(container)).toBe('Over the limit 300k of 200k'));
 		expect(container.querySelector('.ctx-next')).toBeNull();
-		expect(container.querySelector('.ctx-pct')?.classList.contains('danger')).toBe(true);
+		expect(container.querySelector('.ctx-lead')?.classList.contains('danger')).toBe(true);
 		expect(container.querySelector('svg.usage-ring')?.classList.contains('danger')).toBe(true);
 		expect(pillOf(container).getAttribute('aria-label')).toBe('Context and usage — over the limit, 300k / 200k tokens');
 	});
@@ -397,8 +390,8 @@ describe('ContextUsageBar — the chat\'s picked context window', () => {
 		await waitFor(() => expect(pillOf(container).getAttribute('title')).toContain('50k / 200k tokens'));
 		// A turn starts after the pick; no per-call snapshot yet.
 		mocks.activeSession.set({ ...mocks.activeSession.current, isStreaming: true });
-		await openPopover(container);
-		expect(headerValue(container)).toBe('50k / 200k (25%)');
+		await openPage(container);
+		expect(pageValue(container)).toBe('25% full 50k of 200k');
 		expect(container.querySelector('.ctx-next')).toBeNull();
 	});
 });
@@ -416,7 +409,7 @@ describe('ContextUsageBar — native vendor meters', () => {
 				last_error_kind: kind, last_attempt_at: Date.now() - 5 * 60_000 },
 		] });
 		const { container, getByRole } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		expect(container.querySelector('.usage-credits')?.textContent).toBe(credits);
 		expect(container.querySelector('.usage-meta-text')?.textContent).toBe(meta);
 		expect(container.textContent).not.toContain('Not checked yet');
@@ -434,7 +427,7 @@ describe('ContextUsageBar — native vendor meters', () => {
 				last_error_kind: kind, last_attempt_at: Date.now() - 5 * 60_000 },
 		] });
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		expect(container.querySelector('.usage-meta-text')?.textContent).toBe(meta);
 		expect(container.querySelector('.provider-status')).toBeNull();
 		expect(container.textContent).not.toContain('Not checked yet');
@@ -459,7 +452,7 @@ describe('ContextUsageBar — native vendor meters', () => {
 				credits: { balance_remaining: 7.25, currency: 'USD' } },
 		] });
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		expect(container.querySelector('.usage-credits')?.textContent).toBe('$7.25 left');
 		expect(container.querySelector('.usage-meta-text')?.textContent).toBe('Checked 3h ago');
 	});
@@ -477,7 +470,7 @@ describe('ContextUsageBar — context breakdown', () => {
 			totalCacheReadTokens: 50_000,
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		expect(container.querySelector('.ctx-header')?.getAttribute('aria-expanded')).toBe('true');
 
 		const segs = Array.from(container.querySelectorAll('.ctx-seg'));
@@ -514,11 +507,11 @@ describe('ContextUsageBar — context breakdown', () => {
 				percentage: 5, model: 'claude-x', isAutoCompactEnabled: true,
 			},
 		});
-		await openPopover(container);
+		await openPage(container);
 		await waitFor(() => expect(container.textContent).toContain('Retry messages'));
 		expect(mocks.getContextUsage).toHaveBeenCalledTimes(2);
 		await fireEvent.keyDown(document, { key: 'Escape' });
-		await openPopover(container);
+		await openPage(container);
 		expect(mocks.getContextUsage).toHaveBeenCalledTimes(2);
 	});
 
@@ -552,7 +545,7 @@ describe('ContextUsageBar — context breakdown', () => {
 
 		mocks.activeSession.set({ ...mocks.DEFAULT, sessionId: 's1' });
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 
 		// Switch sessions before the s1 fetch resolves — the effect aborts s1's
 		// in-flight controller and kicks off a fetch for s2.
@@ -638,7 +631,7 @@ describe('ContextUsageBar — context breakdown', () => {
 		// 10k used over sonnet's native 1M window (no reserve folded in).
 		expect(pill.getAttribute('aria-label')).toMatch(/1% of context window used/);
 
-		await openPopover(container);
+		await openPage(container);
 		const planPct = container.querySelector('.popover-row .row-pct') as HTMLElement;
 		expect(planPct.textContent).toBe('2% left');
 		expect(planPct.classList.contains('danger')).toBe(true);
@@ -654,16 +647,15 @@ describe('ContextUsageBar — plan usage limits', () => {
 				windows: [{ type: 'five_hour', utilization: 30, resets_at: future() }] },
 		] });
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		expect(container.querySelector('.ctx-header')).not.toBeNull();
 		expect(Array.from(container.querySelectorAll('.section-device'), e => e.textContent)).toEqual(['OpenAI']);
 		expect(container.textContent).toContain('70% left');
-		expect(container.querySelectorAll('.popover-divider')).toHaveLength(1);
 	});
 
 	it('updates Claude visibility when credentials become available or are removed', async () => {
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		rateLimit.applySnapshot({ available: true, windows: [] });
 		await waitFor(() => expect(container.querySelector('.section-device')?.textContent).toBe('Claude'));
 		rateLimit.applySnapshot({ available: false, windows: [] });
@@ -676,7 +668,7 @@ describe('ContextUsageBar — plan usage limits', () => {
 			windows: [{ type: 'five_hour', utilization: 9, resets_at: future() }],
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 
 		const pct = container.querySelector('.popover-row .row-pct') as HTMLElement;
 		expect(pct.textContent).toBe('9% left');
@@ -691,7 +683,7 @@ describe('ContextUsageBar — plan usage limits', () => {
 			resets_at: future(),
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		expect(container.querySelector('.popover-row .row-pct')?.textContent).toBe('75% left');
 	});
 
@@ -701,7 +693,7 @@ describe('ContextUsageBar — plan usage limits', () => {
 			windows: [{ type: 'five_hour', utilization: 42, resets_at: past(), observed_at: Date.now() }],
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		expect(container.querySelector('.popover-row .row-pct')?.textContent).toBe('100% left');
 		expect(container.textContent).not.toContain('resets in now');
 		expect(container.querySelector('.popover-row .row-reset-inline')?.textContent?.trim()).toBe(
@@ -716,7 +708,7 @@ describe('ContextUsageBar — plan usage limits', () => {
 				windows: [{ type: 'five_hour', utilization: 42, resets_at: future(), observed_at: Date.now() - 2 * 86_400_000 }] }],
 		});
 		const { container, getByRole } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		const header = getByRole('button', { name: /Plan usage limits/ });
 		expect(header.textContent).not.toMatch(/reported|Checked/i);
 		expect(container.querySelector('.usage-meta-text')?.textContent).toBe('Checked 2d ago');
@@ -741,7 +733,7 @@ describe('ContextUsageBar — plan usage limits', () => {
 		});
 		rateLimit.applyLiveEvent({ rate_limit_type: 'five_hour', utilization: 0.5, resets_at: future(), instance_id: 'self' });
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		// The weekly window is still two days old.
 		expect(container.querySelector('.usage-meta-text')?.textContent).toBe('Checked 2d ago');
 	});
@@ -758,7 +750,7 @@ describe('ContextUsageBar — plan usage limits', () => {
 				] }],
 		});
 		const { container, getByRole } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		const header = getByRole('button', { name: /Plan usage limits/ });
 		expect(header.textContent).not.toMatch(/unknown|Checked/);
 		expect(container.querySelector('.usage-meta-text')?.textContent).toBe('Check time unknown');
@@ -789,7 +781,7 @@ describe('ContextUsageBar — plan usage limits', () => {
 			],
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		// A single section + reported row for the resolved (self) install only.
 		expect(container.querySelectorAll('.popover-section').length).toBe(1);
 		expect(container.querySelectorAll('.popover-row:not(.placeholder)').length).toBe(1);
@@ -824,7 +816,7 @@ describe('ContextUsageBar — provider usage (non-Claude)', () => {
 			],
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 
 		// The Claude header always renders (self, empty windows → just "Claude").
 		// Both are subscriptions, so they sort alphabetically: Claude first.
@@ -857,7 +849,7 @@ describe('ContextUsageBar — provider usage (non-Claude)', () => {
               credits: { balance_remaining: 20.75 }, source: 'OpenRouter management API', scope: 'Account credit ledger (USD)', fetched_at: 2000 }
         ] });
         const { container } = render(ContextUsageBar);
-        await openPopover(container);
+        await openPage(container);
         // Key and account rows share the provider's name; only the balance row shows.
         expect(screen.getAllByRole('button', { name: 'OpenRouter usage — collapse' })).toHaveLength(1);
         expect(container.textContent).not.toContain('Source:');
@@ -912,7 +904,7 @@ describe('ContextUsageBar — provider usage (non-Claude)', () => {
 			]
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 
 		const labels = Array.from(container.querySelectorAll('.section-device')).map(
 			(e) => e.textContent
@@ -943,7 +935,7 @@ describe('ContextUsageBar — provider usage (non-Claude)', () => {
 			]
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		expect(container.textContent).not.toContain('$0.00');
 		expect(container.textContent).not.toContain('Credits: $');
 	});
@@ -963,7 +955,7 @@ describe('ContextUsageBar — provider usage (non-Claude)', () => {
 			],
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 
 		// [0] is the always-present Claude header; [1] is the OpenRouter provider.
 		const deviceLabels = Array.from(container.querySelectorAll('.section-device')).map(
@@ -995,7 +987,7 @@ describe('ContextUsageBar — provider usage (non-Claude)', () => {
 			],
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 
 		// No windows → no pct chip; the credits summary rides the collapsed header.
 		const chip = container.querySelector('.sec-credits');
@@ -1029,7 +1021,7 @@ describe('ContextUsageBar — provider usage (non-Claude)', () => {
 			],
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 
 		// Balance outranks the key-scoped usage/limit_remaining pair.
 		expect(container.textContent).toContain('$20.75 left');
@@ -1060,9 +1052,9 @@ describe('ContextUsageBar — live per-call breakdown', () => {
 			liveContextUsage: live(40_000),
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		await waitFor(() =>
-			expect(container.querySelector('.ctx-pct')?.textContent).toContain('20%')
+			expect(container.querySelector('.ctx-lead')?.textContent).toContain('20%')
 		);
 
 		mocks.activeSession.set({
@@ -1070,8 +1062,8 @@ describe('ContextUsageBar — live per-call breakdown', () => {
 			liveContextUsage: live(150_000),
 		});
 		await tick();
-		expect(container.querySelector('.ctx-pct')?.textContent).toBe('(75%)');
-		expect(container.querySelector('.ctx-pct')?.children).toHaveLength(0);
+		expect(container.querySelector('.ctx-lead')?.textContent).toBe('75% full');
+		expect(container.querySelector('.ctx-lead')?.children).toHaveLength(0);
 	});
 
 	it('the turn-end fetch overrides the pushed snapshot', async () => {
@@ -1085,9 +1077,9 @@ describe('ContextUsageBar — live per-call breakdown', () => {
 			liveContextUsage: live(20_000),
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		await waitFor(() =>
-			expect(container.querySelector('.ctx-pct')?.textContent).toContain('10%')
+			expect(container.querySelector('.ctx-lead')?.textContent).toContain('10%')
 		);
 
 		// Streaming → idle is what triggers the refresh fetch.
@@ -1098,7 +1090,7 @@ describe('ContextUsageBar — live per-call breakdown', () => {
 		});
 		mocks.activeSession.set({ ...mocks.activeSession.current, isStreaming: false });
 		await waitFor(() =>
-			expect(container.querySelector('.ctx-pct')?.textContent).toContain('90%')
+			expect(container.querySelector('.ctx-lead')?.textContent).toContain('90%')
 		);
 	});
 });
@@ -1148,8 +1140,8 @@ describe('ContextUsageBar — unknown context window (#2274)', () => {
 		unknownSession();
 		mocks.getContextUsage.mockResolvedValue({ available: true, source: 'persisted', usage: report(9_000, null) });
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
-		await waitFor(() => expect(container.querySelector('.ctx-value')?.textContent).toContain('9k used'));
+		await openPage(container);
+		await waitFor(() => expect(container.querySelector('.ctx-lead')?.textContent).toBe('9k used'));
 		expect(container.querySelector('.ctx-unknown')).not.toBeNull();
 	});
 
@@ -1157,9 +1149,9 @@ describe('ContextUsageBar — unknown context window (#2274)', () => {
 		unknownSession();
 		mocks.getContextUsage.mockResolvedValue({ available: true, source: 'persisted', usage: report(65_536, 131_072) });
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
-		await waitFor(() => expect(container.querySelector('.ctx-pct')?.textContent).toContain('50%'));
-		expect(container.querySelector('.ctx-value')?.textContent).toContain('65.5k / 131.1k');
+		await openPage(container);
+		await waitFor(() => expect(container.querySelector('.ctx-lead')?.textContent).toContain('50%'));
+		expect(container.querySelector('.ctx-of')?.textContent).toBe('65.5k of 131.1k');
 		expect(container.querySelector('.ctx-unknown')).toBeNull();
 		expect(container.querySelector('.ring-progress')).not.toBeNull();
 	});
@@ -1185,7 +1177,7 @@ describe('ContextUsageBar — usage source details', () => {
 				dashboard_url: 'https://claude.ai/settings/usage', unavailable: [] },
 		});
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		expect(container.textContent).not.toMatch(/Source:|Reports:|Last successful update:/);
 		expect(container.textContent).not.toContain('Unofficial');
 		expect(container.textContent).not.toContain('Last attempt');
@@ -1242,7 +1234,7 @@ describe('ContextUsageBar — collapsed Antigravity summary', () => {
 			{ type: 'antigravity_gemini-argon-wtu-weekly', label: 'Gemini 4 Argon, weekly', utilization: 100, resets_at: future() },
 		]);
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		const summary = antigravitySummary(container)!;
 		expect(summary.textContent).toBe('80% left');
 		expect(summary.classList.contains('row-pct')).toBe(true);
@@ -1260,7 +1252,7 @@ describe('ContextUsageBar — collapsed Antigravity summary', () => {
 			{ type: 'antigravity_3p-weekly', label: 'Claude and GPT models, weekly', utilization: 98, resets_at: future() },
 		]);
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		const summary = antigravitySummary(container)!;
 		expect(summary.textContent).toBe('25% left');
 		expect(summary.classList.contains('warning')).toBe(true);

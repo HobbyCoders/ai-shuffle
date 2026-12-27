@@ -1,11 +1,13 @@
 /**
- * ContextUsageBar — the Subscriptions / API keys groups. Each group starts
+ * ContextUsageBar — which accounts the chat uses, read on the phone's page:
+ * its Subscriptions / API keys groups. Each group starts
  * collapsed and remembers its open state. Collapsed, a group shows only what
  * the current chat uses: the plan it runs on (its weekly window), or the API
  * key it runs on, else the paid API its tools last billed. The account the
  * chat uses is tagged "in use" inside an open group.
  */
 import { render, cleanup, fireEvent, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ContextUsageBar from './ContextUsageBar.svelte';
 import { rateLimit, type ProviderUsageEntry, type ProviderUsageLinkEntry, type UsageSourceInfo } from '$lib/stores/rate-limit';
@@ -133,9 +135,10 @@ function falImage(): ChatMessage {
 	} as ChatMessage;
 }
 
+/** The phone's page, which draws the groups. */
 async function open() {
-	const view = render(ContextUsageBar);
-	await fireEvent.click(view.container.querySelector('.usage-indicator') as HTMLButtonElement);
+	const view = render(ContextUsageBar, { props: { inline: true } });
+	await tick();
 	return view.container;
 }
 
@@ -299,10 +302,8 @@ describe('usage groups', () => {
 		});
 		const subs = names.find((n) => n.startsWith('Subscriptions'));
 		const apis = names.find((n) => n.startsWith('API keys'));
-		expect(group(container, 'group:subscriptions').el.querySelectorAll('.group-count').length).toBe(1);
 		expect(subs).toMatch(/^Subscriptions 1 account(?!s)/);
 		expect(apis).toMatch(/^API keys 3 accounts/);
-		// The visible digit is not read a second time.
 		expect(subs!.match(/1/g)).toHaveLength(1);
 		expect(apis!.match(/3/g)).toHaveLength(1);
 	});

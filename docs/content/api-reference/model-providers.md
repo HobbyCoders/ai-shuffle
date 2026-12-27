@@ -97,7 +97,7 @@ hint, not an invalid key. Prefixes are not used as credential validation.
 `usage_meter_available` is `true` only where the vendor documents a usage
 endpoint the saved key can read: the Kimi API balance (`kimi:key`) and the
 MiniMax M Plan remaining quota (`minimax:subscription`). The other four have
-no meter. On the default endpoint each gets a usage popover section with one
+no meter. On the default endpoint each is listed in the usage popover with one
 line saying so ("No quota meter for this key" for the plans, "No balance meter
 for this key" for the pay-as-you-go keys) and a Dashboard link to the
 vendor's own page: Kimi Code on
@@ -169,7 +169,7 @@ documented provider-specific price exists. Kimi API keys (balance) and MiniMax
 M Plan keys (remaining quota) have usage meters, refreshed in the background like
 the other providers in [Usage Limits](/docs/api-reference/miscellaneous#usage-limits).
 Kimi Code, MiniMax API, OpenCode Go and OpenCode Console keys are never polled;
-the usage popover shows them a section with the no-meter line and the
+the usage popover lists them with the no-meter line and the
 vendor's dashboard link described above. OpenCode Console turns still record
 their per-turn cost from responses. These accounts can
 be selected for automations without warnings. Plan rows participate in interactive

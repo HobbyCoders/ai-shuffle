@@ -880,6 +880,8 @@
 				"scripts/devloop/fake_claude/cli.py",
 				"frontend/src/lib/stores/rate-limit.ts",
 				"frontend/src/lib/components/chat/ContextUsageBar.svelte",
+				"frontend/src/lib/components/chat/UsagePopover.svelte",
+				"frontend/src/lib/components/chat/usage-account.ts",
 				"frontend/src/lib/components/settings/pages/usage/ClaudeUsage.svelte"
 			]
 		},

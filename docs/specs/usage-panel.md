@@ -1,7 +1,9 @@
 # Usage panel: behavior spec
 
-The usage panel is the popover behind the composer's context ring
-(`frontend/src/lib/components/chat/ContextUsageBar.svelte`). About 12 past
+The usage panel is the popover behind the composer's context ring on the
+desktop (`frontend/src/lib/components/chat/UsagePopover.svelte`) and the
+**Context and usage** page on the phone (in `ContextUsageBar.svelte`, which owns
+the ring and builds the accounts both of them draw). About 12 past
 sessions changed it one detail at a time with no written target. This file is
 that target. **Where each figure comes from** (endpoints, credentials, polling
 intervals, failure caching) is specified in
@@ -18,12 +20,38 @@ place where the code currently differs.
 | Headline numbers are **remaining** ("62% left", "$14.20 left"), never used or spent. | A used figure next to remaining figures was read wrong (Fable at 83% used looked like 83% left). |
 | Usage stays visible in the app; the owner should never need a provider dashboard to know what is left. | Explicit owner requirement. Unofficial ChatGPT/Codex and SuperGrok polling stays on. |
 | One account per provider. No multi-account switching UI. | The owner runs one account each. |
-| Expanded rows show the windows/balances plus **only** a "Compare on the provider dashboard" link, no explanatory text blocks. | Long explanations were removed on request (2026-09-24). |
-| A stale reading is shown with "Last reported <age>", never silently as current. | Prevents trusting an old number. |
+| An account's details show the windows/balances, one line saying when they were checked (or what to do) and a link to the provider's dashboard, no explanatory text blocks. | Long explanations were removed on request (2026-09-24). |
+| On the desktop, a chat's context is never drawn as part of a provider's plan: its own surface, its own name ("This chat"), in every state. | An earlier design was rejected because the context looked like the provider's usage (2026-12-26). |
+| Every reading says when it was checked ("Checked <age>"), so an old one is never silently current. | Prevents trusting an old number. |
 | Nothing is estimated from this app's token costs. | Estimates live on the Stats card as "Estimated spend". |
 | A plan without a 5-hour window (Claude Ultra, every ChatGPT Pro tier: `pro`, `prolite`) shows **no 5-hour row**: no "not reported yet" placeholder, and a reported 5-hour window whose reset has passed is hidden too. A **live** 5-hour window (reset still ahead) is still shown, because provider data beats the plan rule. It goes as soon as Claude Code reports the weekly window without a 5-hour one (Max upgraded to Ultra), on every device of the account. | Anthropic's Ultra has "No 5-hour limit for verified accounts" (newer accounts keep a temporary one until verified) and OpenAI says "Pro plans currently have no five-hour limit" ([claude.com/pricing](https://claude.com/pricing), [learn.chatgpt.com/docs/pricing](https://learn.chatgpt.com/docs/pricing), 2026-11-01). A permanent empty or stale 5-hour row was wrong for those plans. The provider sections in Settings > Usage (whose clock ticks while open, so a window that resets drops out) and the GetUsage tool follow the same rule; the tool applies the Claude plan only when the CLI status cache already holds it (no probe), and never deletes the cached reading. |
 
-## Layout
+## Desktop layout
+
+The answer comes first. The main screen has two parts, each on its own surface,
+and everything else is one or two panes in.
+
+| Part of the main screen | Shows | Opens |
+| --- | --- | --- |
+| The plan or key this chat runs on, under the provider's name | The figure left, large, with its window and reset. The 5-hour window leads (weekly on a plan without one), unless the weekly one is running lower. An API key shows its balance | That account's details |
+| The other short window ("Week") | Its bar and figure | The same details |
+| All accounts | The other account that is almost out ("Grok 8%, +1 more"), else one that needs sign-in, else how many there are | The account list |
+| Context, "This chat", below on its own surface | How full it is and the tokens used of the window. When the next turn gets another window, a line says so | The parts of the window and the model |
+
+When there is no figure to lead with because the chat's model belongs to no
+listed account (or that account is hidden), the context leads and **All
+accounts** takes the lower surface, so the two still never share one.
+
+| Pane | Shows |
+| --- | --- |
+| Context | One segmented bar, a row per category with tokens and %, the model. An unknown window has tokens only and says where to set it |
+| All accounts | Subscriptions, a rule, then API keys, this chat's own first in each, with each account's headline figure. "In this chat" marks the accounts this chat uses. Hidden accounts are at the end, as "Show <name>" |
+| One account | Every reported window with its reset, the balance or extra credits, "Checked <age>", the dashboard link and **Hide** |
+
+The panel always opens on its main screen. It is at most 308px wide and 330px
+tall, and scrolls inside when the window leaves less.
+
+## Phone layout
 
 | Part | Collapsed | Expanded |
 | --- | --- | --- |
@@ -37,10 +65,10 @@ place where the code currently differs.
 
 ### Subscriptions and API keys groups
 
-Below the context window the rows sit in two collapsible groups,
+On the phone, below the context window, the rows sit in two collapsible groups,
 **Subscriptions** (plans: Claude, ChatGPT, SuperGrok, Kimi Code, ...) then
 **API keys** (pay as you go: Claude API, OpenAI, OpenRouter, fal.ai, ...).
-Each group header shows its name and how many accounts it holds. A group
+A group
 starts collapsed, and its open state is remembered like a row's.
 
 A collapsed group shows only what **the current chat** uses, so the panel stays
@@ -80,26 +108,25 @@ remaining.
 
 | Control | Desktop | Mobile |
 | --- | --- | --- |
-| Open panel | Click the ring | Tap the ring; tap outside closes |
-| Expand/collapse a group | Click the group header (chevron) | Tap the group header |
-| Expand/collapse a row | Click the row header (chevron) | Tap the row header |
-| Hide a provider row | Eye-off icon, shown on row hover | Eye-off icon always visible |
-| Restore hidden rows | "Hidden providers (n)" disclosure at the bottom | Same |
+| Open panel | Click the ring | Tap the ring |
+| Move around | Click a line to open its pane, the pane's title to go back. Focus follows, and returns to the line | Tap a group or row header to expand it |
+| Close | Escape (focus returns to the ring), or click outside | Leave the page |
+| Hide an account | **Hide** in its details | Eye-off icon on its row |
+| Restore a hidden account | "Show <name>" at the end of All accounts | "Hidden providers (n)" at the bottom |
 | Refresh | Opening the panel requests a refresh, rate-limited by the cooldowns in the sources doc | Same |
-| Number changes | Remembered last value animates to the new value on open | Same, reduced motion respected |
+| Motion | The panel grows from the ring, a pane slides in and the height follows; none with reduced motion | Bars move to a new value; none with reduced motion |
 
-Group and row expand state and hidden providers are account-synced preferences
-(`expansion-preferences`), so every device shows the same set.
+Hidden accounts, and what the phone's page has expanded, are account-synced
+preferences (`expansion-preferences`), so every device shows the same set.
 
 ## States
 
-| State | What the row shows |
+| State | What the account shows |
 | --- | --- |
-| Fresh reading | Values, no age |
-| Stale reading | Values + "Last reported <age>" |
-| Reset time has passed without a new report | Last value + "awaits a new report" (never assumes 100%) |
-| Source refused the credential | "Not available for this key" + dashboard link; retried only after the credential changes |
-| No data yet (Claude before the first run) | "No usage data yet" |
+| Any reading | Values + "Checked <age>" |
+| Reset time has passed without a new report | Claude: the last value; other providers: the window as full again. Both with "reset, waiting for a new report" (phone: "reset · awaiting next report") in place of a countdown |
+| Source refused the credential | "Key refused" in the list, "Balance unavailable for this key" in the details + dashboard link; retried only after the credential changes |
+| No data yet (Claude before the first run) | "No reading yet. Appears after the next Claude turn"; its windows as "not reported yet" |
 | Provider not configured | Row absent |
 
 ## Known gaps

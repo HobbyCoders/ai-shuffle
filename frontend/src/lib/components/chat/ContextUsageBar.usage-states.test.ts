@@ -6,6 +6,7 @@
  * and ageing are deterministic.
  */
 import { render, cleanup, fireEvent } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ContextUsageBar from './ContextUsageBar.svelte';
 import { rateLimit, type ProviderUsageEntry } from '$lib/stores/rate-limit';
@@ -127,9 +128,10 @@ function snapshot(providers: ProviderUsageEntry[] | null, extra: Record<string, 
 	rateLimit.applySnapshot({ available: false, windows: [], providers, ...extra });
 }
 
+/** The phone's page, which draws every account's rows. */
 async function open() {
-	const view = render(ContextUsageBar);
-	await fireEvent.click(view.container.querySelector('.usage-indicator') as HTMLButtonElement);
+	const view = render(ContextUsageBar, { props: { inline: true } });
+	await tick();
 	return view.container;
 }
 
@@ -151,7 +153,6 @@ beforeEach(() => {
 	// Reduced motion: usage numbers render without the flip animation.
 	vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
 	localStorage.clear();
-	mocks.adapters.get('context_breakdown_open')?.apply(undefined);
 	mocks.adapters.get('context_usage_sections')?.apply(GROUPS_OPEN);
 	mocks.adapters.get('context_usage_hidden_providers')?.apply(undefined);
 	usageSections.set(GROUPS_OPEN);
@@ -365,7 +366,6 @@ function skeleton(container: HTMLElement, name: string): string[] {
 		if (el.classList.contains('popover-row')) parts.push(`row:${el.querySelector('.row-label')?.textContent}`);
 		else if (el.classList.contains('usage-credits')) parts.push('credits');
 		else if (el.classList.contains('usage-meta')) parts.push(`meta:${el.querySelectorAll('.usage-meta-text').length}`);
-		else if (el.classList.contains('popover-divider')) break;
 		else parts.push(`other:${el.className}`);
 	}
 	return parts;
