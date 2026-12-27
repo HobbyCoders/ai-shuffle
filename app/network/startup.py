@@ -90,7 +90,6 @@ def initialize() -> Optional[engine.NetworkContext]:
         logger.warning("Could not redact stored sync conflicts", exc_info=True)
     _install_resource_hook()
     _install_session_write_hook()
-    _install_queue_hook()
     return ctx
 
 
@@ -244,13 +243,6 @@ def _install_session_write_hook() -> None:
     """Committed event appends, prompt and run changes wake the scanner."""
     from app.db import session_events
     session_events.set_session_write_hook(_on_session_write)
-
-
-def _install_queue_hook() -> None:
-    """A changed queue of waiting messages is announced to the other workers."""
-    from app.core import sync_engine
-    from app.network import queue_sync
-    sync_engine.set_queue_listener(queue_sync.announce_soon)
 
 
 def _on_session_write(session_id: str, collection: str) -> None:
@@ -655,8 +647,8 @@ def _on_applied(touched) -> None:
 
 
 async def start() -> List[asyncio.Task]:
-    from app.network import transport, enrollment, hub
-    from app.core import managed_connection
+    from app.network import transport, enrollment, hub, queue_sync
+    from app.core import managed_connection, sync_engine
     global _unsubscribe_applied, _refused_loop
     with _reconcile_guard:
         _refused_loop = None  # a stop() earlier in this process refused them
@@ -680,6 +672,8 @@ async def start() -> List[asyncio.Task]:
     except BaseException:
         _drop_applied_subscription()
         raise
+    # A changed queue of waiting messages is announced to the other workers.
+    sync_engine.set_queue_listener(queue_sync.announce_soon)
     try:
         _tasks.extend(hub.start())
     except Exception:  # noqa: BLE001
@@ -709,8 +703,11 @@ def _drop_applied_subscription() -> None:
 
 
 async def stop() -> None:
+    from app.core import sync_engine
     from app.network import queue_sync, transport, hub, startup_sync
     _drop_applied_subscription()
+    # First: a chat ending during shutdown must not start new announcements.
+    sync_engine.set_queue_listener(None)
     await queue_sync.stop()
     # Connector clients themselves stop in ``connector_manager.shutdown_all``
     # (app shutdown); this only ends the reconciles that hand out RUN/STOP.

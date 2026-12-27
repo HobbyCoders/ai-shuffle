@@ -81,3 +81,15 @@ async def test_failed_start_removes_its_subscription(lifecycle, monkeypatch):
     engine._notify(TOUCHED)
     assert lifecycle == [TOUCHED]
     await startup.stop()
+
+
+async def test_queue_changes_are_announced_only_between_start_and_stop(lifecycle, monkeypatch):
+    from app.core import sync_engine
+    from app.network import queue_sync
+
+    monkeypatch.setattr(sync_engine, "_queue_listener", None)
+    for _ in range(2):
+        await startup.start()
+        assert sync_engine._queue_listener is queue_sync.announce_soon
+        await startup.stop()
+        assert sync_engine._queue_listener is None

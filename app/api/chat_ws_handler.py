@@ -2017,6 +2017,8 @@ class ChatWebSocketHandler:
             # An outdated effort or window the owner dropped: this worker's
             # open composers show the saved one, as the owner's do (#1609).
             await control.announce_owner_settings(session_id, submitted)
+            if submitted.get("waiting"):
+                await self._v2_broadcast_queue(session_id, remote=True)
             if not client_message_id:
                 await self.send_json({"type": "query_queued", "session_id": session_id})
             return submitted
@@ -2896,22 +2898,19 @@ class ChatWebSocketHandler:
         and directly to THIS socket (which is unregistered from the sync engine
         while streaming, so the broadcast alone would not reach it). Same wire
         shape as the legacy ``queued_messages`` path — the frontend is unchanged.
+
+        ``remote``: another worker runs the chat. Its queue is read in the
+        background, so a slow or offline owner never holds up this socket.
         """
         # Also invalidate when this socket is not currently registered for sync.
         invalidate_queue_snapshot(session_id)
         if remote:
-            snapshot = await self._read_watch_queue(session_id)
-            if snapshot.get("queue_status") != "available":
-                await self.send_json({"type": "sync", "event_type": "queue_updated",
-                                      "session_id": session_id, "data": snapshot})
-                return
-            queue = snapshot["queued_messages"]
-            peer_queue = snapshot["pending_peer_messages"]
-        else:
-            queue = await run_sync(_v2_queue_view, session_id)
-            peer_queue = await run_sync(_v2_peer_queue_view, session_id)
-        await sync_engine.broadcast_queue_updated(
-            session_id, queue, pending_peer_messages=peer_queue, **({"relay": False} if remote else {}))
+            from app.network import queue_sync
+            queue_sync.refresh_soon(session_id, self.send_json)
+            return
+        queue = await run_sync(_v2_queue_view, session_id)
+        peer_queue = await run_sync(_v2_peer_queue_view, session_id)
+        await sync_engine.broadcast_queue_updated(session_id, queue, pending_peer_messages=peer_queue)
         await self.send_json({
             "type": "sync",
             "event_type": "queue_updated",
@@ -3234,6 +3233,19 @@ class ChatWebSocketHandler:
         if not session_id:
             return
         if not await self._may_act_on_session(session_id):
+            return
+
+        if await self._network_owner(session_id):
+            # Only the owner can clear its queue: withdraw each message there, as
+            # × on every chip does. This mirror's own table is always empty.
+            snapshot = await self._read_watch_queue(session_id)
+            for row in snapshot.get("queued_messages") or []:
+                command = row.get("client_message_id")
+                await self.handle_remove_queued_message({
+                    "session_id": session_id, "message_id": row.get("id"),
+                    "client_message_id": command if _valid_client_message_id(command) else None,
+                })
+            await self._v2_broadcast_queue(session_id, remote=True)
             return
 
         # v2 turns cutover: abort every user-visible queued turn (kept as

@@ -715,13 +715,8 @@ class SyncEngine:
         queued_messages: list,
         source_device_id: Optional[str] = None,
         pending_peer_messages: Optional[list] = None,
-        relay: bool = True,
     ):
-        """Broadcast snapshots without yielding before the connection enqueue.
-
-        ``relay=False`` stays on this worker: the snapshot was read from the
-        worker that runs the chat, so there is nobody else to tell.
-        """
+        """Broadcast snapshots without yielding before the connection enqueue."""
         data = {"queued_messages": queued_messages}
         if pending_peer_messages is not None:
             data["pending_peer_messages"] = pending_peer_messages
@@ -733,7 +728,7 @@ class SyncEngine:
         )
         # Send to ALL devices (including source) so everyone is in sync
         await self.broadcast_event(event, exclude_device_id=None)
-        if relay and _queue_listener is not None:
+        if _queue_listener is not None:
             try:
                 _queue_listener(session_id, not queued_messages and pending_peer_messages == [])
             except Exception:  # noqa: BLE001 - this worker's own devices have it already

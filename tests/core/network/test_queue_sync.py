@@ -138,8 +138,11 @@ async def test_a_malformed_announcement_is_refused(body):
         await queue_sync.handle_changed(body, "owner")
 
 
-async def test_a_change_during_a_read_is_read_again(monkeypatch, engine_with_listener):
-    """The last frame a page gets is never older than the last change announced."""
+@pytest.mark.parametrize("own_action_first", [False, True])
+async def test_a_change_during_a_read_is_read_again(monkeypatch, engine_with_listener, own_action_first):
+    """The last frame a page gets is never older than the last change, whether
+    this worker's own forwarded action or an announcement started the read."""
+    direct = AsyncMock()
     engine_with_listener.get_device_count = lambda _sid: 1
     engine_with_listener.broadcast_event = AsyncMock()
     reads = []
@@ -151,9 +154,14 @@ async def test_a_change_during_a_read_is_read_again(monkeypatch, engine_with_lis
         return {"queue_owner_device_id": "owner", "queued_messages": [len(reads)]}
 
     monkeypatch.setattr("app.api.chat_ws_handler.read_queue_snapshot", read)
-    await queue_sync.handle_changed({"session_ids": [SID]}, "owner")
+    if own_action_first:
+        queue_sync.refresh_soon(SID, direct)
+    else:
+        await queue_sync.handle_changed({"session_ids": [SID]}, "owner")
     await _settle()
     assert len(reads) == 2
+    if own_action_first:
+        assert direct.await_args.args[0]["data"]["queued_messages"] == [2]
     assert engine_with_listener.broadcast_event.await_args.args[0].data["queued_messages"] == [2]
 
 
@@ -174,6 +182,16 @@ async def test_an_empty_queue_is_announced_once_until_something_waits(announcing
         queue_sync.announce_soon(SID, empty)
         await _settle()
         assert announcing.await_count == calls
+
+
+async def test_an_empty_queue_is_announced_again_after_a_peer_read_a_message(announcing):
+    """The message was never announced, but a peer saw it: it must see it go."""
+    queue_sync.announce_soon(SID, True)
+    await _settle()
+    queue_sync.note_read(SID)
+    queue_sync.announce_soon(SID, True)
+    await _settle()
+    assert announcing.await_count == 2
 
 
 async def test_a_failed_announcement_is_repeated_then_dropped(announcing):

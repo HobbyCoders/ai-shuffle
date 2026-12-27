@@ -1217,9 +1217,25 @@ async def test_stop_forwarded_to_an_offline_worker_offers_a_fork(ws_env, monkeyp
     monkeypatch.setattr(
         cwh.ChatWebSocketHandler, "_network_owner", AsyncMock(return_value="owner-dev")
     )
+    monkeypatch.setattr(control, "owner_of", lambda _row: "owner-dev")
+    offline = asyncio.Event()
+
+    async def slow_to_fail(*_args, **_kwargs):
+        await offline.wait()
+        raise control.RunnerUnreachable("gone")
+
+    monkeypatch.setattr(control, "call", slow_to_fail)
     sid = _make_session("sess-fw")
     async with _connect(ws_env) as conn:
-        replies = await conn.roundtrip({"type": "stop", "session_id": sid})
+        # The next command is served while the queue read still waits on the
+        # offline worker.
+        replies = await conn.roundtrip({"type": "stop", "session_id": sid}, timeout=1)
+        assert len(replies) == 1
+        offline.set()
+        await conn.wait_for(lambda fs: any(f.get("event_type") == "queue_updated" for f in fs))
+        [queue] = [f for f in conn.frames() if f.get("event_type") == "queue_updated"]
+    # Unknown, never "empty": the page keeps its waiting messages.
+    assert queue["data"] == {"queue_status": "unavailable", "queue_owner_device_id": "owner-dev"}
     assert replies[0] == {
         "type": "error",
         "session_id": sid,
@@ -1227,8 +1243,32 @@ async def test_stop_forwarded_to_an_offline_worker_offers_a_fork(ws_env, monkeyp
                    "You can fork the transcript into a new session on this device.",
         "offer_fork": True,
     }
-    # The queue view is re-sent either way.
-    assert replies[1:] == [_queue_frame(sid, [])]
+
+
+async def test_clearing_a_mirrored_chat_withdraws_each_message_on_its_owner(ws_env, monkeypatch):
+    from app.network import control
+
+    monkeypatch.setattr(cwh.ChatWebSocketHandler, "_network_owner", AsyncMock(return_value="owner-dev"))
+    monkeypatch.setattr(control, "owner_of", lambda _row: "owner-dev")
+    waiting = [{"id": "turn-1", "client_message_id": "client-" + "a" * 32}, {"id": "turn-2"}]
+
+    async def owner(_device, action, body, **_kwargs):
+        if action == "queue-view":
+            return {"queue_status": "available", "queued_messages": list(waiting), "pending_peer_messages": []}
+        assert action == "queue-remove"
+        waiting[:] = [row for row in waiting if row["id"] != body["message_id"]]
+        return {"removal": {"type": "queued_message_removal", "session_id": body["session_id"],
+                            "message_id": body["message_id"], "outcome": "cancelled"}}
+
+    monkeypatch.setattr(control, "call", owner)
+    sid = _make_session("sess-clr-mirror")
+    async with _connect(ws_env) as conn:
+        await conn.roundtrip({"type": "clear_queued_messages", "session_id": sid})
+        await conn.wait_for(lambda fs: any(
+            f.get("event_type") == "queue_updated" and f["data"]["queued_messages"] == [] for f in fs))
+        removed = [f["message_id"] for f in conn.frames() if f.get("type") == "queued_message_removal"]
+    assert removed == ["turn-1", "turn-2"]
+    assert waiting == []
 
 
 @pytest.mark.parametrize("lost", [True, False])

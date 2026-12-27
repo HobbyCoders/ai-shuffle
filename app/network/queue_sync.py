@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any, Awaitable, Callable
 
 from app.network import control, engine, transport
 
@@ -41,6 +42,7 @@ _senders: dict[str, asyncio.Task] = {}
 _announced_empty: set[str] = set()
 _dirty: set[str] = set()
 _readers: dict[str, asyncio.Task] = {}
+_direct: dict[str, set[Callable[[dict[str, Any]], Awaitable[Any]]]] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -72,6 +74,11 @@ def announce_soon(session_id: str, empty: bool) -> None:
         if device_id not in _senders:
             # One sender per peer: a slow peer never holds up the others.
             _senders[device_id] = asyncio.create_task(_send(device_id), name="queue-changed")
+
+
+def note_read(session_id: str) -> None:
+    """A peer just read that something waits here: tell it when nothing does."""
+    _announced_empty.discard(session_id)
 
 
 async def _send(device_id: str) -> None:
@@ -120,38 +127,50 @@ async def handle_changed(body: dict, from_device: str) -> dict:
             or any(not isinstance(session_id, str) or not session_id for session_id in session_ids)):
         raise ValueError("session_ids must be a list of chat ids")
     for session_id in session_ids:
-        if not sync_engine.get_device_count(session_id):
-            continue
-        _dirty.add(session_id)
-        if session_id not in _readers:
-            _readers[session_id] = asyncio.create_task(_read(session_id), name="queue-changed-read")
+        if sync_engine.get_device_count(session_id):
+            refresh_soon(session_id)
     return {"ok": True}
 
 
-async def _read(session_id: str) -> None:
-    """Push the owner's queue to this worker's open copies of the chat.
+def refresh_soon(session_id: str, direct: Callable[[dict[str, Any]], Awaitable[Any]] | None = None) -> None:
+    """Read the owner's queue and push it to this worker's open copies; never waits.
 
-    One reader per chat, reading again when a change lands meanwhile, so the
-    last frame sent is never older than the last change announced.
+    ``direct`` also gets the frame: a socket that asked for the change while it
+    is not registered for the chat. One reader per chat serves announcements
+    and this worker's own forwarded actions alike, reading again when a change
+    lands meanwhile, so the last frame sent is never older than the last change.
     """
+    if direct is not None:
+        _direct.setdefault(session_id, set()).add(direct)
+    _dirty.add(session_id)
+    if session_id not in _readers:
+        _readers[session_id] = asyncio.create_task(_read(session_id), name="queue-changed-read")
+
+
+async def _read(session_id: str) -> None:
     from app.api.chat_ws_handler import read_queue_snapshot
     from app.core.sync_engine import SyncEvent, sync_engine
 
     try:
         while session_id in _dirty:
             _dirty.discard(session_id)
-            snapshot = await read_queue_snapshot(session_id)
-            if snapshot["queue_owner_device_id"] is None:
-                continue  # This worker runs it (or knows no such chat): its own broadcasts speak.
             # An unreadable queue is sent as such: the page keeps its bubbles,
             # marks them unconfirmed and asks again.
+            snapshot = await read_queue_snapshot(session_id)
             await sync_engine.broadcast_event(SyncEvent(
                 event_type="queue_updated", session_id=session_id, data=snapshot))
+            for send in list(_direct.get(session_id, ())):
+                try:
+                    await send({"type": "sync", "event_type": "queue_updated",
+                                "session_id": session_id, "data": snapshot})
+                except Exception:  # noqa: BLE001 - that socket is gone
+                    logger.debug("Queue of %s not sent to its socket", session_id, exc_info=True)
     except Exception:  # noqa: BLE001 - the page still reads the queue when it re-watches
         logger.warning("Could not refresh the queue of %s", session_id, exc_info=True)
     finally:
         _readers.pop(session_id, None)
         _dirty.discard(session_id)
+        _direct.pop(session_id, None)
 
 
 async def stop() -> None:
@@ -161,5 +180,5 @@ async def stop() -> None:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
     # A task cancelled before its first step never reached its own cleanup.
-    for state in (_senders, _readers, _waiting, _dirty, _announced_empty):
+    for state in (_senders, _readers, _waiting, _dirty, _direct, _announced_empty):
         state.clear()
