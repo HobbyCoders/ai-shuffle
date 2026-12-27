@@ -15,7 +15,7 @@ from app.api.auth import require_admin
 from app.core.request_identity import get_client_ip
 from app.core import pairing
 from app.core.config import settings
-from app.db import browser_signins, database
+from app.db import browser_signins, database, mobile_hub
 from app.db.async_database import run_sync
 
 
@@ -191,9 +191,9 @@ async def exchange_grant(
 @router.get("/clients")
 async def list_clients(_: str = Depends(require_admin)) -> Dict[str, Any]:
     clients = await run_sync(database.list_paired_clients, include_revoked=False)
-    # A browser still waiting for approval is a request, not a device yet.
-    waiting = await run_sync(browser_signins.waiting)
-    return {"clients": [_public_client(client) for client in clients if client["device_id"] not in waiting]}
+    # A browser or phone the owner has not allowed is a request, not a device yet.
+    hidden = {*await run_sync(browser_signins.waiting), *await run_sync(mobile_hub.devices_not_in_use_here)}
+    return {"clients": [_public_client(client) for client in clients if client["device_id"] not in hidden]}
 
 
 @router.patch("/clients/{client_id}")

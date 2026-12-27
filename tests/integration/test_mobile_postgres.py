@@ -452,41 +452,38 @@ def renewal(pg, monkeypatch):
 
 
 @pytest.mark.parametrize('legacy', [False, True])
-def test_account_authorization_accepts_original_credential_not_repair(pg, legacy):
+def test_upgrade_keeps_original_credential_not_repair(pg, legacy):
     pg.hub.bind('https://hub.example.com', 'server-one', 'test-encrypted-secret',
                 'managed:' + pg.config.settings.effective_instance_id)
     pg.hub.activate()
     local_id = enroll(pg)
     owner = pg.hub.ownership(local_id)
-    binding = pg.hub.get_binding()
     if legacy:
         with pg.transaction() as conn:
             conn.cursor().execute('DELETE FROM mobile_worker_confirmations')
-    assert pg.hub.confirm_device(owner, True, account_binding=binding) == 'approved'
+    with pg.transaction() as conn:
+        pg.hub.approve_phones_in_use(conn.cursor())
+    assert pg.hub.confirmation(owner) == 'approved'
     with pg.transaction() as conn:
         conn.cursor().execute("UPDATE mobile_devices SET id='replacement-record'")
-    with pytest.raises(ValueError, match='Confirm this device'):
-        pg.hub.confirm_device(owner, True, account_binding=binding)
+    with pg.transaction() as conn:
+        pg.hub.approve_phones_in_use(conn.cursor())
     assert pg.hub.confirmation(owner) == 'pending'
 
 
-def test_account_authorization_cannot_race_away_worker_denial(pg):
-    pg.hub.bind('https://hub.example.com', 'server-one', 'test-encrypted-secret',
-                'managed:' + pg.config.settings.effective_instance_id)
-    pg.hub.activate()
+def test_approval_cannot_race_away_worker_denial(pg):
     owner = pg.hub.ownership(enroll(pg))
-    binding = pg.hub.get_binding()
-    def automatic():
+    def approve():
         try:
-            return pg.hub.confirm_device(owner, True, account_binding=binding)
+            return pg.hub.confirm_device(owner, True)
         except ValueError:
             return 'refused'
-    results = pg.race(automatic, lambda: pg.hub.confirm_device(owner, False))
+    results = pg.race(approve, lambda: pg.hub.confirm_device(owner, False))
     assert results[0] in ('approved', 'refused')
     assert results[1] == 'denied'
     assert pg.hub.confirmation(owner) == 'denied'
     with pytest.raises(ValueError):
-        pg.hub.confirm_device(owner, True, account_binding=binding)
+        pg.hub.confirm_device(owner, True)
 
 
 def test_push_registration_rotation_and_unpair_do_not_restore_a_token(pg, renewal):

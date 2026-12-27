@@ -17,11 +17,14 @@ internal class DeviceKeyRenewal(
     private val replace: (Server, String) -> Server?,
     private val exchange: suspend (Server) -> ApiResult<RenewedDeviceKey>,
     private val now: () -> Long = ApiClient::monotonicMillis,
+    /** The same exchange, marked as one nobody at the phone started. */
+    private val inBackground: suspend (Server) -> ApiResult<RenewedDeviceKey> = exchange,
 ) {
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val checked = ConcurrentHashMap<String, Pair<String, Long>>()
 
-    suspend fun prepare(snapshot: Server): ApiResult<Server> = locks.getOrPut(snapshot.id) { Mutex() }.withLock {
+    /** [background]: this phone may be new to the worker, which then must not ask its owner about it. */
+    suspend fun prepare(snapshot: Server, background: Boolean = false): ApiResult<Server> = locks.getOrPut(snapshot.id) { Mutex() }.withLock {
         val current = runCatching { read(snapshot.id) }.getOrNull()
         if (current == null || !sameIdentity(current, snapshot))
             return@withLock ApiResult.Failure("The account or worker changed. Open this worker again.")
@@ -30,11 +33,12 @@ internal class DeviceKeyRenewal(
         val last = checked[current.id]
         if (last != null && last.first == current.apiKey && now() - last.second in 0 until CHECK_INTERVAL_MS)
             return@withLock ApiResult.Success(current)
-        val first = exchange(current)
+        val ask = if (background) inBackground else exchange
+        val first = ask(current)
         // Exactly one retry for an interrupted response/outage. Never retry a
         // pending, denied, expired or otherwise rejected credential here.
         val result = if (first is ApiResult.Failure && (first.statusCode == null || first.statusCode >= 500))
-            exchange(current) else first
+            ask(current) else first
         when (result) {
             is ApiResult.Success -> {
                 val replacement = result.data.value

@@ -8,6 +8,7 @@
 	import { settingsNav } from '$lib/settings/navigation.svelte';
 	import { flashSaved } from '$lib/settings/save-status.svelte';
 	import DetailPane from '../shell/DetailPane.svelte';
+	import HelpTip from '../rows/HelpTip.svelte';
 	import RowGroup from '../rows/RowGroup.svelte';
 	import SettingRow from '../rows/SettingRow.svelte';
 	import TextField from '../rows/TextField.svelte';
@@ -15,6 +16,9 @@
 	import InlineBanner from '../rows/InlineBanner.svelte';
 	import { groupCode, type AccountFlow } from './account-flow.svelte';
 	import { accountStatus, remoteShort } from './device-status';
+
+	const NEW_DEVICES_HELP =
+		'A phone or browser that signs in with this account waits here in Devices, under Requests. Allow it in the desktop app, in a browser signed in with the owner password, or on a phone or browser you allowed before. If a phone is your only device, open this worker’s home network address in its browser and sign in with the owner password.';
 
 	interface Props {
 		flow: AccountFlow;
@@ -210,6 +214,7 @@
 			{/if}
 		</RowGroup>
 		<RowGroup title="Remote access">
+			{#snippet actions()}<HelpTip text={NEW_DEVICES_HELP} about="New phones and browsers" />{/snippet}
 			<SettingRow label="Remote access" hint={refusal ? 'Over the limit: LAN only' : undefined}>
 				<ValueText
 					status={c.status === 'connected' ? 'ok' : refusal ? 'warn' : 'off'}
@@ -222,6 +227,9 @@
 					<span class="address">{c.url}</span>
 				</SettingRow>
 			{/if}
+			<SettingRow label="New phones and browsers" hint="Each waits under Requests until you allow it">
+				<ValueText value="One approval each" />
+			</SettingRow>
 			{#if flow.browserSignedIn}
 				<SettingRow label="This browser">
 					<ValueText value="Signed in" />

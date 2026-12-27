@@ -36,9 +36,20 @@ This is the easiest way to use AI Shuffle from the Android app, from any network
 
 1. On the worker, open **Settings → Devices** and sign in to (or create) your free HobbyCoders account.
 2. Install the [Android app](https://play.google.com/store/apps/details?id=com.hobbycoders.aishuffle) and sign in with the same account.
-3. The app opens on your chats. With more than one worker, tap the worker's name under the headline to switch.
+3. The phone waits for one approval on the worker, and can read and do nothing until then. Where you are already the owner, open **Settings → Devices**; the notification bell tells you too. Open the request, check that the phone shows the same code, and choose **Allow**. Choose **Deny** if you did not start it. An app that shows a device ID instead of a code needs an update to show one. If you cannot update it, compare every character with the **Device ID** in the request, and allow the phone only if it shows that ID for this same worker, right now.
+4. Tap **Try again** on the phone, or open the app again. It opens on your chats. With more than one worker, tap the worker's name under the headline to switch.
 
-Your HobbyCoders account gives access to your linked workers, so keep it secure. Each phone or browser shows up under **Settings → Devices**, where you can remove it at any time.
+You are already the owner in the desktop app, in a browser signed in with the owner password, and on any phone or browser you allowed before. A browser that **Trusted LAN** lets in without the password cannot approve (see below).
+
+Each worker decides for itself, so a new phone needs one approval on each worker it opens. Phones that already used a worker before this was introduced stay connected. A phone counts as new again after you remove it, reinstall the app, or sign out in the app and in again. A request ends 15 minutes after the phone last asked; try again on the phone to send a new one. At most three phones and browsers can wait at a time. While three others wait, a phone cannot ask: allow or deny them, then try again on the phone.
+
+If the request ends or changes while you look at it, **Allow** is refused and the page shows the current one. Compare the code again.
+
+**Is the phone your only device?** Open the worker's home network address in the phone's browser (see [On your home network](#on-your-home-network)) and sign in with the owner password. Then allow the app there, under **Settings → Devices**. A Docker worker needs an owner password before it can allow a phone: the first browser that opens it on your home network asks you to create one.
+
+With **Trusted LAN** on, that browser opens without asking for the password, so it cannot allow the phone yet. Open **Settings → Security** there and turn **Trusted LAN, no login** off. The sign-in page appears: enter the owner password, then allow the phone under **Settings → Devices**. You can turn Trusted LAN on again afterwards; this browser stays signed in. If the worker has no owner password yet, set one under **Settings → Security** instead. That signs the browser in too.
+
+Allow only your own phones: an allowed phone is the owner, with the Vault and all settings. Each phone or browser shows up under **Settings → Devices**, where you can remove it at any time. Keep your HobbyCoders account secure as well.
 
 ### Use a browser away from home
 
@@ -47,7 +58,7 @@ Any browser can sign in as the owner at your worker's remote access address, inc
 1. Open your worker's remote access address in the new browser. You find it under **Settings → Devices → Shuffle account**.
 2. Choose **Sign in with HobbyCoders** and sign in with the account the worker is linked to. If the page does not continue by itself, copy the one-time code from the account page and choose **Paste a code instead**.
 3. The browser now shows a short code and waits. It can read and do nothing yet.
-4. Where you are already the owner (a browser on your home network, the desktop app, or a browser you approved before), open **Settings → Devices**. The notification bell tells you too. Open the request, compare the code, and choose **Allow**. Choose **Deny** if you did not start it or the codes differ. A browser that **Trusted LAN** lets in without the password cannot approve.
+4. Where you are already the owner (a browser on your home network, the desktop app, or a phone or browser you approved before), open **Settings → Devices**. The notification bell tells you too. Open the request, compare the code, and choose **Allow**. Choose **Deny** if you did not start it or the codes differ. A browser that **Trusted LAN** lets in without the password cannot approve.
 5. The new browser signs in within a few seconds.
 
 One network can have three unfinished sign-ins at a time; if you started several, finish one or wait up to 10 minutes. A request ends after 15 minutes. The browser stays signed in for up to 90 days. You can end its access at once, and signing in again then needs a new approval:

@@ -5,6 +5,7 @@ managed HTTPS address and only to a page of this worker (exact Origin). See
 ``app.core.browser_signin`` for the two proofs a session needs.
 """
 import logging
+import unicodedata
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -82,7 +83,7 @@ async def poll(body: BrowserPoll, request: Request, response: Response):
     if reply['status'] == 'waiting':
         _set_proof(response, proof, reply['expires_at'])
         if reply.pop('new'):
-            await _tell_owner(reply['browser_name'])
+            await tell_owner('browser', reply['browser_name'])
     elif reply['status'] != 'signing_in' and proof:
         _clear_proof(response)
     return reply
@@ -98,11 +99,20 @@ async def cancel(request: Request, response: Response):
     return {'status': 'none'}
 
 
-async def _tell_owner(browser_name):
+async def tell_owner(kind, name):
     """The bell of every signed-in owner. It carries no code: the owner compares
-    the two codes in Settings, next to the buttons."""
+    the two codes in Settings, next to the buttons. The device chose its name,
+    so that comes last, in quotes, short and on one line."""
     from app.services.notification_service import emit_notification
     await emit_notification(
-        'admin', severity='warning', category='browser_sign_in', title='A browser wants to sign in',
-        message=f'{browser_name} signed in with your HobbyCoders account and waits for your approval. '
-                'Allow it in Settings > Devices only if you started this.')
+        'admin', severity='warning', category='browser_sign_in', title=f'A {kind} wants to sign in',
+        message=f'A {kind} signed in with your HobbyCoders account and waits for your approval. '
+                'Allow it in Settings > Devices only if you started this. '
+                f'It calls itself "{_quoted(name)}".')
+
+
+def _quoted(name, limit=40):
+    text = ''.join(' ' if c.isspace() else c for c in name
+                   if c.isspace() or not (c in '"“”„«»' or unicodedata.category(c).startswith('C')))
+    text = ' '.join(text.split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'

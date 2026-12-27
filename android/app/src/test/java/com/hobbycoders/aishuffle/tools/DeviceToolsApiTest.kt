@@ -1,5 +1,10 @@
 package com.hobbycoders.aishuffle.tools
 
+import com.hobbycoders.aishuffle.model.Server
+import com.hobbycoders.aishuffle.net.ApiClient
+import com.hobbycoders.aishuffle.net.ApiResult
+import com.hobbycoders.aishuffle.net.DeviceKeyRenewal
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -24,5 +29,21 @@ class DeviceToolsApiTest {
             catch (_: ToolsAuthorizationRevoked) { }
         }
         DeviceToolsApi.checkStatus("command/result", 200)
+    }
+    @Test fun onlyAPickedWorkerIsAskedInTheOwnersName() = runBlocking {
+        val server = Server("worker", "Worker", "https://worker.example", "aim_test", "phone")
+        val keys = ApiClient::class.java.getDeclaredField("deviceKeys").apply { isAccessible = true }
+        val before = keys.get(null)
+        val calls = mutableListOf<String>()
+        fun refuse(kind: String): ApiResult.Failure { calls += kind; return ApiResult.Failure("Reason for $kind", 403) }
+        keys.set(null, DeviceKeyRenewal({ server }, { _, _ -> null }, { refuse("opening") }, inBackground = { refuse("background") }))
+        try {
+            for ((background, kind) in listOf(true to "background", false to "opening")) {
+                try { DeviceToolsApi.request(server, "capabilities", background = background); fail("Refused") }
+                catch (e: ToolsAuthorizationRevoked) { assertEquals("Reason for $kind", e.message) }
+            }
+            try { DeviceToolsApi.request(server, "pending"); fail("Refused") } catch (_: ToolsAuthorizationRevoked) { }
+            assertEquals(listOf("background", "opening", "background"), calls)
+        } finally { keys.set(null, before) }
     }
 }

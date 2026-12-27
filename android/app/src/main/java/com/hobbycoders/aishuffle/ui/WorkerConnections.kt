@@ -95,11 +95,13 @@ internal object WorkerConnections {
         enrolled(worker, { AccountRepository(context).sync(worker.hubServerId) }) { paired(context) }
 
     internal suspend fun enrolled(worker: Server, enroll: suspend () -> Unit, saved: () -> List<Server>): Server {
+        var refused = false
         withTimeoutOrNull(AUTHORIZE_MS) {
-            try { enroll() } catch (_: AccountWorkerSyncFailure) { /* Said below, about this worker. */ }
+            try { enroll() } catch (e: AccountWorkerSyncFailure) { refused = e.refused /* Said below, about this worker. */ }
         }
         return saved().firstOrNull { it.id == worker.id && !it.needsAccountAuthorization }
-            ?: error("${worker.name} did not authorize this phone. Check that it is running, then try again.")
+            ?: error(if (refused) "${worker.name} did not accept this phone's earlier sign-in. Try again. ${AccountWorkerSyncFailure.SIGN_IN_AGAIN}"
+                else "${worker.name} did not authorize this phone. Check that it is running, then try again.")
     }
 
     private suspend fun search(context: Context, excluding: Server): Server? {

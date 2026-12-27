@@ -10,7 +10,9 @@ import com.hobbycoders.aishuffle.R
 import com.hobbycoders.aishuffle.data.ServerStore
 import com.hobbycoders.aishuffle.model.Server
 import com.hobbycoders.aishuffle.tools.DeviceToolsRuntime
+import com.hobbycoders.aishuffle.tools.ToolsAuthorizationRevoked
 import com.hobbycoders.aishuffle.tools.ToolsPreferences
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -73,6 +75,29 @@ class ToolSettingsTest {
             assertFalse(ToolsPreferences(context).enabled)
             tap(ShadowDialog.getLatestDialog().window!!.decorView, "Allow")
             assertTrue(ToolsPreferences(context).enabled)
+        }
+    }
+
+    @Test fun onlyChoosingAWorkerAsksIt() {
+        val laptop = Server.create("Laptop", "https://laptop.example", "test-only")
+        ServerStore.get(context).apply { add(server); add(laptop); selectedToolsServerId = server.id }
+        // The secure journal is missing here, so no call uses the choice up.
+        val picked = DeviceToolsRuntime::class.java.getDeclaredField("picked").apply { isAccessible = true }
+        open { root ->
+            assertFalse("Opening the screen asks nothing", picked.getBoolean(null))
+            tap(root, "Worker")
+            tap(ShadowDialog.getLatestDialog().window!!.decorView, "Laptop")
+            assertEquals(laptop.id, ServerStore.get(context).selectedToolsServerId)
+            assertTrue(picked.getBoolean(null))
+            runBlocking { DeviceToolsRuntime.announce(laptop) { throw ToolsAuthorizationRevoked("Waiting for approval. Code: K7M-4PX.") } }
+            ShadowLooper.idleMainLooper()
+            val shown = "Waiting for approval. Code: K7M-4PX. ${ToolSettingsActivity.PICK_AGAIN}"
+            assertTrue(texts(root).any { it.text.toString() == shown })
+        }
+        val fromWorker = android.content.Intent(context, ToolSettingsActivity::class.java).putExtra("server_id", server.id)
+        Robolectric.buildActivity(ToolSettingsActivity::class.java, fromWorker).also { it.get().setTheme(R.style.Theme_AIShuffle) }.setup().use {
+            assertEquals(server.id, ServerStore.get(context).selectedToolsServerId)
+            assertTrue("Phone tools under a worker is a choice too", picked.getBoolean(null))
         }
     }
 

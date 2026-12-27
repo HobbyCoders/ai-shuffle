@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Literal
 
 from fastapi import APIRouter, Body, HTTPException, Depends, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from app.core.models import (
@@ -20,6 +21,7 @@ from app.core.models import (
 from app.api.auth import require_admin, get_api_key, hash_api_key
 from app.core.config import settings
 from app.core import pairing
+from app.core.account_hub import NeedsApproval
 from app.db import database as db
 from app.db.mobile_hub import public_device_id
 from app.db.async_database import run_sync
@@ -102,8 +104,45 @@ def get_device_with_scope(request: Request, required_scope: str) -> dict:
     return device
 
 
+# An app sends it with calls nobody at the phone started, such as a push registration.
+BACKGROUND_HEADER = 'x-shuffle-background'
+
+
+async def _ask_owner(request: Request, refusal: NeedsApproval) -> JSONResponse:
+    """Refuse a phone nobody has allowed yet, and show its request to the owner.
+
+    For the calls an app makes when it opens a worker. Every app renews its key
+    first and stops there when that is refused. A background call asks nothing.
+    """
+    from app.core import browser_signin
+    from app.core.request_identity import get_client_ip
+    from app.db.browser_signins import SignInsFull
+    answer, waiting = {'detail': refusal.detail}, None
+    if BACKGROUND_HEADER not in request.headers:
+        try:
+            waiting = await run_sync(browser_signin.ask_for_phone, refusal.owner, get_client_ip(request))
+        except SignInsFull:
+            # There is no request to allow. Released apps read only ``detail``.
+            answer['waiting_list_full'] = True
+    if waiting:
+        row, tell = waiting
+        # For the phone to show; the owner compares it in Settings > Devices.
+        answer.update(match_code=row['match_code'], expires_at=row['expires_at'])
+        if tell:
+            from app.api.browser_signin import tell_owner
+            await tell_owner('phone', row['browser_name'])
+    return JSONResponse(answer, status_code=refusal.status_code, headers={'Cache-Control': 'no-store'})
+
+
 @router.post('/key/renew')
-def renew_device_key(request: Request):
+async def renew_device_key(request: Request):
+    try:
+        return await run_sync(_renew_device_key, request)
+    except NeedsApproval as refusal:
+        return await _ask_owner(request, refusal)
+
+
+def _renew_device_key(request: Request):
     from app.db.mobile import mobile_key_renewal_device, renew_mobile_key
     key = get_api_key(request)
     if not key or not key.startswith(MOBILE_API_KEY_PREFIX):
@@ -123,7 +162,6 @@ def renew_device_key(request: Request):
         raise HTTPException(401, str(exc)) from None
     except RuntimeError:
         raise HTTPException(503, 'Device key renewal unavailable; the existing key is unchanged') from None
-    from fastapi.responses import JSONResponse
     return JSONResponse({'api_key': replacement or key, 'device_id': public_device_id(device),
                          'expires_at': expiry.isoformat(), 'rotated': replacement is not None},
                         headers={'Cache-Control': 'no-store'})
@@ -219,7 +257,6 @@ async def register_device(request: MobileDeviceRegisterRequest):
         scopes=result["client"].get("scopes") or pairing.DEFAULT_MOBILE_SCOPES,
     )
     if repair is not None:
-        from fastapi.responses import JSONResponse
         return JSONResponse(registration.model_dump(mode='json'), headers={'Cache-Control': 'no-store'})
     return registration
 
@@ -236,7 +273,10 @@ WEB_RESERVATION_HEADER = 'x-shuffle-web-session-reservation'
 async def reserve_web_session(request: Request, response: Response):
     """Prepare a mint without invalidating the phone's existing web session."""
     from app.db.pairing import reserve_paired_client_web_session
-    device = await run_sync(get_device_with_scope, request, 'web:session')
+    try:
+        device = await run_sync(get_device_with_scope, request, 'web:session')
+    except NeedsApproval as refusal:
+        return await _ask_owner(request, refusal)
     client = await run_sync(db.ensure_paired_client_for_mobile, device)
     if client is None:
         raise HTTPException(401, 'Mobile device credential changed; pair this device again')
@@ -288,7 +328,10 @@ async def create_web_session(
                          or re.fullmatch(r'wsm_[A-Za-z0-9_-]{43}', reservations[0]) is None):
         raise HTTPException(422, 'Invalid web session reservation')
     # Validates expiry/revocation and bumps last_seen.
-    device = await run_sync(get_device_with_scope, request, "web:session")
+    try:
+        device = await run_sync(get_device_with_scope, request, "web:session")
+    except NeedsApproval as refusal:
+        return await _ask_owner(request, refusal)
 
     client = await run_sync(db.ensure_paired_client_for_mobile, device)
     if client is None:

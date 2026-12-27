@@ -1,8 +1,8 @@
 <script lang="ts">
 	/**
-	 * A device that signed in through the account and asks this worker to
-	 * approve it. Approve only after the ID matches the one on the device; for a
-	 * browser at the remote access address, after both show the same code.
+	 * A browser or phone that signed in through the account and asks this worker
+	 * to let it in. Allow it only after both show the same code. Phone apps from
+	 * before the code show their device ID instead.
 	 */
 	import { RefreshCw, ShieldQuestion } from 'lucide-svelte';
 	import type { WorkerDeviceConfirmation } from '$lib/api/worker-device-confirmations';
@@ -22,8 +22,8 @@
 
 	let { requests, device }: Props = $props();
 
-	const APPROVE_HELP =
-		'Only approve a request you started. Compare this device ID with the one shown on the device; names are not proof. A LAN connection alone cannot approve.';
+	const PHONE_HELP =
+		'Only allow a phone you are setting up yourself, right now, and only when both show the same code. An app that shows a device ID instead needs an update to show a code; without it, compare every character of the ID, and allow it only if the phone shows that ID for this same worker, right now. The phone gets full owner access, including the Vault. Its name comes from the phone and is not proof.';
 
 	const BROWSER_HELP =
 		'Only allow a browser you are signing in yourself, right now, and only when both show the same code. It gets full owner access, including the Vault. The name and address come from the browser and are not proof.';
@@ -59,15 +59,14 @@
 	{name}
 	icon={ShieldQuestion}
 	status={tone}
-	statusText={pending ? (expired ? (browser ? 'Request ended' : 'Key expired') : 'Awaiting your approval') : requestStatusText(device)}
+	statusText={pending ? (expired ? 'Request ended' : 'Awaiting your approval') : requestStatusText(device)}
 	badge="Access request"
-	subtitle={pending ? (browser ? 'Wants to sign in as the owner' : 'Wants to be approved') : undefined}
-	primary={pending && !browser ? approve : undefined}
+	subtitle={pending ? 'Wants to sign in as the owner' : undefined}
 	category="devices"
 	item={requestId(device)}
-	dangerRows={open && !(browser && pending) ? denyRow : undefined}
-	facts={browser && signIn ? [
-		{ label: 'Browser', value: name },
+	dangerRows={open && !pending ? denyRow : undefined}
+	facts={signIn ? [
+		{ label: browser ? 'Browser' : 'Phone', value: name },
 		{ label: 'Internet address', value: signIn.client_ip, mono: true },
 		{ label: 'Asked at', value: time(signIn.created_at) },
 		{ label: 'Ends at', value: time(signIn.expires_at) }
@@ -88,42 +87,48 @@
 		{/if}
 	{/snippet}
 
-	<RowGroup title={!browser ? 'Check the ID' : signIn ? 'Check the code' : 'Request'}>
-		{#snippet actions()}<HelpTip text={browser ? BROWSER_HELP : APPROVE_HELP} about="Approving devices" />{/snippet}
-		{#if browser}
-			{#if signIn}
-				<SettingRow label="Code shown in the browser" hint="Allow it only if both codes are the same">
-					<span class="match-code">{signIn.match_code}</span>
-				</SettingRow>
-			{/if}
-			{#if pending}
-				<!-- Under the code it depends on, and one question at a time. -->
-				<SettingRow
-					label={signIn ? 'Sign this browser in?' : 'This sign-in has ended'}
-					hint={signIn ? 'It becomes the owner here' : 'Start again in the browser'}
-				>
-					{#if !requests.isArmed(device, true)}
-						<InlineConfirm
-							label="Deny"
-							question="Deny it?"
-							disabled={blocked}
-							bind:armed={() => requests.isArmed(device, false), (v) => (v ? requests.arm(device, false) : requests.disarm())}
-							onConfirm={() => requests.decide()}
-						/>
-					{/if}
-					{#if signIn && !requests.isArmed(device, false)}{@render approve()}{/if}
-				</SettingRow>
-			{/if}
-		{:else}
-			<SettingRow label="ID shown on the device">
-				<ValueText value={device.hub_device_id || device.device_id} mono tone="fg" />
+	<RowGroup title={signIn ? 'Check the code' : 'Request'}>
+		{#snippet actions()}<HelpTip text={browser ? BROWSER_HELP : PHONE_HELP} about="Approving devices" />{/snippet}
+		{#if signIn}
+			<SettingRow
+				label={browser ? 'Code shown in the browser' : 'Code shown on the phone'}
+				hint="Allow it only if both codes are the same"
+			>
+				<span class="match-code">{signIn.match_code}</span>
 			</SettingRow>
-			<SettingRow label="Approve from" hint="LAN alone cannot approve">
-				<ValueText value="This worker or an approved device" />
+		{/if}
+		{#if signIn && !browser}
+			<SettingRow
+				label="Device ID"
+				hint="Only for an app that shows no code. Compare every character, and allow it only if the phone shows it for this same worker, right now. Or update the app"
+				wrapHint
+			>
+				<span class="device-id">{device.hub_device_id || device.device_id}</span>
+			</SettingRow>
+		{/if}
+		{#if pending}
+			<!-- Under the code it depends on, and one question at a time. -->
+			<SettingRow
+				label={signIn ? (browser ? 'Sign this browser in?' : 'Let this phone in?') : browser ? 'This sign-in has ended' : 'This request has ended'}
+				hint={signIn ? 'It becomes the owner here' : browser ? 'Start again in the browser' : 'Open this worker again on the phone'}
+			>
+				{#if !requests.isArmed(device, true)}
+					<InlineConfirm
+						label="Deny"
+						question="Deny it?"
+						disabled={blocked}
+						bind:armed={() => requests.isArmed(device, false), (v) => (v ? requests.arm(device, false) : requests.disarm())}
+						onConfirm={() => requests.decide()}
+					/>
+				{/if}
+				{#if signIn && !requests.isArmed(device, false)}{@render approve()}{/if}
 			</SettingRow>
 		{/if}
 		{#if device.confirmation === 'denied'}
-			<SettingRow label="Denied for good" hint={browser ? 'It can ask again with a new sign-in' : 'Pair a new identity'}>
+			<SettingRow
+				label="Denied for good"
+				hint={browser ? 'It can ask again with a new sign-in' : 'To ask again, sign out and in again in the phone app'}
+			>
 				<ValueText value="Cannot be approved again" />
 			</SettingRow>
 		{/if}
@@ -142,8 +147,8 @@
 
 {#snippet approve()}
 	<InlineConfirm
-		label={browser ? 'Allow' : 'Approve'}
-		question={browser ? 'Codes match?' : 'IDs match?'}
+		label="Allow"
+		question={browser ? 'Codes match?' : 'Same on the phone?'}
 		tone="primary"
 		variant="primary"
 		disabled={blocked || expired}
@@ -168,6 +173,13 @@
 {/snippet}
 
 <style>
+	/* Compared character by character, so it wraps and is never cut off. */
+	.device-id {
+		font-family: var(--font-mono, monospace);
+		font-size: 13px;
+		color: var(--st-fg);
+		overflow-wrap: anywhere;
+	}
 	.match-code {
 		font-family: var(--font-mono, monospace);
 		font-size: 20px;

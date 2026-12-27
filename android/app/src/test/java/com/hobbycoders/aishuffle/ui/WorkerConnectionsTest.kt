@@ -1,5 +1,6 @@
 package com.hobbycoders.aishuffle.ui
 
+import com.hobbycoders.aishuffle.account.AccountWorkerSyncFailure
 import com.hobbycoders.aishuffle.model.Server
 import com.hobbycoders.aishuffle.presence.ProbeResult
 import com.hobbycoders.aishuffle.ui.WorkerConnections.Slow
@@ -46,6 +47,13 @@ class WorkerConnectionsTest {
         assertTrue("before the page's 30 seconds: $currentTime", currentTime <= 28_000)
         testScheduler.advanceUntilIdle()
         assertEquals("the late request is over", pending, saved)
+    }
+
+    @Test fun aRefusedSignInSaysToSignInAgain() = runTest {
+        val outcome = runCatching {
+            WorkerConnections.enrolled(pending, { throw AccountWorkerSyncFailure(1, retryable = false, refused = true) }) { listOf(pending) }
+        }
+        assertTrue(outcome.exceptionOrNull()!!.message!!.contains("sign out of your account in this app and sign in again"))
     }
 
     @Test fun aKeyInTimeOpensTheWorker() = runTest {

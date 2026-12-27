@@ -18,6 +18,7 @@
 		Smartphone
 	} from 'lucide-svelte';
 	import { settingsNav } from '$lib/settings/navigation.svelte';
+	import { ownerAccess } from '$lib/stores/owner-access.svelte';
 	import { FORBIDDEN_TEXT } from '$lib/settings/access.svelte';
 	import type { SettingsIcon } from '$lib/settings/categories';
 	import type { StatusTone } from '$lib/settings/types';
@@ -243,6 +244,15 @@
 					{#if model.requests.refused}
 						This browser cannot show or answer approval requests. Use the desktop app, a browser signed in with the owner
 						password, or a phone or browser you already approved.
+						{#if ownerAccess.status?.trusted_lan}
+							Trusted LAN let this browser in without a sign-in.
+							{#if ownerAccess.status.password_set}
+								Turn it off under Settings > Security, sign in with the owner password when asked, and come back. You can
+								then turn it on again.
+							{:else}
+								Set an owner password under Settings > Security to sign this browser in, and come back.
+							{/if}
+						{/if}
 					{:else}
 						Approval requests: {model.requests.error}
 					{/if}

@@ -113,15 +113,17 @@ def wait_for_approval(client, hub):
 
 
 def _phone(app, hub):
-    """An Android app of the same account, enrolled and already in use."""
+    """An Android app of the same account, approved and already in use."""
     from types import SimpleNamespace
     from app.core.models import DeviceCapabilities
     hub_device, token = str(uuid.uuid4()), pairing.generate_controller_session()
     hub.devices[hub_device] = {'account_id': ACCOUNT, 'name': 'Phone', 'revoked': False}
-    hub_store.enroll({'account_id': ACCOUNT, 'device_id': hub_device, 'server_id': SERVER, 'device_name': 'Phone'},
-                     SimpleNamespace(platform='android', capabilities=DeviceCapabilities()),
-                     'k' * 64, datetime.now(timezone.utc) + timedelta(days=90), ['controller'], scoped=True,
-                     session_token_hash=pairing.hash_controller_session(token))
+    device = hub_store.enroll(
+        {'account_id': ACCOUNT, 'device_id': hub_device, 'server_id': SERVER, 'device_name': 'Phone'},
+        SimpleNamespace(platform='android', capabilities=DeviceCapabilities()),
+        'k' * 64, datetime.now(timezone.utc) + timedelta(days=90), ['controller'], scoped=True,
+        session_token_hash=pairing.hash_controller_session(token))
+    hub_store.confirm_device(hub_store.ownership(device), True)
     return browser(app, ip='198.51.100.77', agent='AIShuffle-Android', headers={'Authorization': 'Bearer ' + token})
 
 
@@ -132,7 +134,7 @@ def requests_seen(owner):
 def decide(owner, item, approved=True):
     return owner.post(f"/api/v1/mobile/hub/devices/{item['device_id']}/confirmation", json={
         'paired_client_id': item['paired_client_id'], 'mobile_record_id': item['mobile_record_id'],
-        'approved': approved})
+        'match_code': item.get('browser_sign_in', {}).get('match_code'), 'approved': approved})
 
 
 def signed_in_browser(app, hub, **kwargs):

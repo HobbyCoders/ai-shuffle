@@ -632,7 +632,9 @@ curl -X DELETE http://localhost:8000/api/v1/mobile/hub/account/devices/REGISTRAT
 
 ## Account device approval
 
-A phone signed in to the same Shuffle account as a managed worker normally connects without a manual approval: the worker confirms it once the account service has verified it. These endpoints are for devices that need manual confirmation: every browser that signs in at the remote access address, a revoked phone that enrols again, and denying a device.
+A phone or browser of the Shuffle account that is new to a worker needs one approval there. Until then its key opens nothing. Phones that were already on the worker when this was introduced keep their access. A phone that was removed and enrols again, or a reinstalled app, is new.
+
+A phone asks when it opens the worker: `POST /api/v1/mobile/key/renew`, `/api/v1/mobile/web-session/reservations` and `/api/v1/mobile/web-session` answer `403` with `{"detail": "Confirm this device on the worker before connecting", "match_code", "expires_at"}`. Asking again keeps the code and renews the 15 minutes. While three other phones or browsers wait there is no request: the answer has `"waiting_list_full": true` instead of a code, and the phone gets a request on its next try once a place is free. A call with the header `X-Shuffle-Background: 1`, which apps send when nobody opened the worker, is refused without asking. The owner is notified once per phone, and again after a day without a decision. A denied phone gets `403` with `This device was denied by the worker owner`.
 
 **Auth:** An owner session on this worker (owner token, the owner's signed-in browser, or local access from the worker's own machine), or an account device the owner already approved here. API-user keys and other paired devices get `403`.
 
@@ -645,19 +647,19 @@ curl http://localhost:8000/api/v1/mobile/hub/devices/confirmations \
   -H "Authorization: Bearer $OWNER_TOKEN"
 ```
 
-**Response:** an array of `{"device_id", "hub_device_id", "paired_client_id", "mobile_record_id", "device_name", "platform", "confirmation", "revoked_at", "api_key_expires_at"}`. `confirmation` is `pending`, `approved` or `denied`. A browser that waits for approval also has `browser_sign_in`: `{"match_code", "client_ip", "created_at", "expires_at"}`. Approve it only when the browser shows the same `match_code`.
+**Response:** an array of `{"device_id", "hub_device_id", "paired_client_id", "mobile_record_id", "device_name", "platform", "confirmation", "revoked_at", "api_key_expires_at"}`. `confirmation` is `pending`, `approved` or `denied`. A browser or phone that asks for approval now also has `browser_sign_in`: `{"match_code", "client_ip", "created_at", "expires_at"}`. Approve it only when the device shows the same `match_code`. Phone apps from before the code show their `hub_device_id` instead: compare every character.
 
 ### POST /api/v1/mobile/hub/devices/{device_id}/confirmation
 
-Approve or deny a device. Copy `paired_client_id` and `mobile_record_id` from the list entry. Denial is permanent: a denied device must pair again with a new identity. Denying a browser, waiting or already approved, revokes it and closes its connections.
+Approve or deny a device. Copy `paired_client_id`, `mobile_record_id` and `match_code` from the list entry. An approval answers `409` when that request has ended or changed since; read the list again and compare the code. Denial is permanent: a denied device must pair again with a new identity. Denying a browser, waiting or already approved, revokes it and closes its connections.
 
-JSON body: `paired_client_id` (required, max 128), `mobile_record_id` (required, max 128), `approved` (required boolean).
+JSON body: `paired_client_id` (required, max 128), `mobile_record_id` (required, max 128), `match_code` (from `browser_sign_in`; required to approve, max 16), `approved` (required boolean).
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/mobile/hub/devices/DEVICE_ID/confirmation \
   -H "Authorization: Bearer $OWNER_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"paired_client_id": "...", "mobile_record_id": "...", "approved": true}'
+  -d '{"paired_client_id": "...", "mobile_record_id": "...", "match_code": "...", "approved": true}'
 ```
 
-**Response:** `{"confirmation": "approved"}`. `409` when the device's authorization changed since it was listed, it was already denied, or its credential expired. A browser can be approved only while its own sign-in is open, and on a Docker worker only once an owner password is set.
+**Response:** `{"confirmation": "approved"}`. `409` when the device's authorization changed since it was listed, it was already denied, or its credential expired. A browser can be approved only while its own sign-in is open. A Docker worker approves a device only once an owner password is set.

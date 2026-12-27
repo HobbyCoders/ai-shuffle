@@ -340,7 +340,9 @@ def authorized_device_ids(session_id):
                                and owner['server_id'] == membership['server_id'])
             else:
                 allowed = owner is None and device.get('paired_client_id') == value['principal_id']
-            if allowed:
+            # A phone that waits or was denied is not usable, and must not
+            # take the owner's other phones away.
+            if allowed and (owner is None or mobile_hub.confirmation(owner) == 'approved'):
                 account_hub.mobile_hub_ownership(device)
                 result.append(device['device_id'])
         return result

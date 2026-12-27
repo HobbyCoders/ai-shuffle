@@ -30,8 +30,9 @@ internal object DeviceToolsApi {
         if ((status in setOf(404, 405) && !path.endsWith("/result")) || status == 501) throw ToolsUnsupported()
         if (status !in 200..299) throw ToolsHttpFailure(status)
     }
-    suspend fun request(server: Server, path: String, body: JSONObject? = null): JSONObject {
-        val current = when (val result = ApiClient.currentServer(server)) {
+    /** [background] is false only for the first call after someone picked this worker: a new phone then asks its owner. */
+    suspend fun request(server: Server, path: String, body: JSONObject? = null, background: Boolean = true): JSONObject {
+        val current = when (val result = ApiClient.currentServer(server, background)) {
             is ApiResult.Success -> result.data
             is ApiResult.Failure -> {
                 if (result.statusCode in setOf(401, 403)) throw ToolsAuthorizationRevoked(result.message)

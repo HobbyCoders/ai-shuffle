@@ -34,6 +34,8 @@ class DeviceKeyRenewalTest {
         assertEquals("Bearer ${original.apiKey}", request.header("Authorization"))
         assertEquals("no-store", request.header("Cache-Control"))
         assertNull(request.header("Cookie"))
+        assertNull(request.header("X-Shuffle-Background"))
+        assertEquals("1", ApiClient.keyRenewalRequest(original, background = true).header("X-Shuffle-Background"))
         assertEquals("fixture-cf", request.header("CF-Access-Client-Id"))
         assertThrows(IllegalArgumentException::class.java) { ApiClient.keyRenewalRequest(original.copy(baseUrl = "https://worker.example/elsewhere")) }
     }
@@ -137,6 +139,16 @@ class DeviceKeyRenewalTest {
         }
     }
 
+    @Test fun aBackgroundCheckSaysSoAndLeavesTheNextOpeningItsOwnRequest() = runBlocking {
+        val calls = mutableListOf<String>()
+        val manager = DeviceKeyRenewal({ original }, { _, _ -> fail("Must not persist a rejected credential"); null },
+            { calls += "opening"; ApiResult.Failure("Waiting", 403) },
+            inBackground = { calls += "background"; ApiResult.Failure("Waiting", 403) })
+        assertTrue(manager.prepare(original, background = true) is ApiResult.Failure)
+        assertTrue(manager.prepare(original) is ApiResult.Failure)
+        assertEquals(listOf("background", "opening"), calls)
+    }
+
     @Test fun outagesHaveOneRetryAndFeedbackDistinguishesPendingFromDenied() = runBlocking {
         var calls = 0
         val manager = DeviceKeyRenewal({ original }, { _, _ -> fail("Must not persist an outage"); null },
@@ -148,6 +160,14 @@ class DeviceKeyRenewalTest {
         assertTrue(pending.contains("Waiting for worker confirmation"))
         assertTrue(denied.contains("denied"))
         assertNotEquals(pending, denied)
+        fun waiting(code: String) = ApiClient.errorMessage(403, JSONObject()
+            .put("detail", "Confirm this device on the worker before connecting").put("match_code", code).toString())
+        assertTrue(waiting("K7M-4PX").contains("Code: K7M-4PX"))
+        val full = ApiClient.errorMessage(403, JSONObject().put("detail", "Confirm this device on the worker before connecting")
+            .put("waiting_list_full", true).toString(), "11111111-1111-1111-1111-111111111111")
+        assertTrue(full.contains("already waiting") && full.contains("try again"))
+        assertFalse(full.contains("Phone device ID"))
+        for (odd in listOf("", "K7M-4PX\nApprove", "<b>x</b>")) assertEquals(pending, waiting(odd))
         assertFalse(ApiClient.errorMessage(403, "<secret-from-proxy>").contains("secret-from-proxy"))
     }
 }

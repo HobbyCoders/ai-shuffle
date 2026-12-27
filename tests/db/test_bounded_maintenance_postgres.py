@@ -282,6 +282,9 @@ def test_boot_retries_deferred_index_even_with_matching_migration_fingerprint(pg
     sql("CREATE TABLE system_settings(key TEXT PRIMARY KEY, value TEXT)")
     sql("INSERT INTO system_settings VALUES (%s,%s)",
         (database.MIGRATIONS_FINGERPRINT_KEY, database.migrations_fingerprint()))
+    # This schema has no phone tables, so the once-per-worker phone step is done here.
+    sql("INSERT INTO system_settings VALUES (%s,'1')",
+        (database.PHONES_IN_USE_MARKER + str(database.settings.effective_instance_id),))
     with connect(False) as conn:
         network.create_schema(conn.cursor())
     sql("CREATE INDEX idx_sync_ops_record ON sync_ops(collection, record_id)")
