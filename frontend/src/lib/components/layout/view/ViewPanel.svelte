@@ -4,16 +4,29 @@
 	export const phonePanelActions = $state({ owner: null as symbol | null, label: '', visible: false, content: null as ActionSnippet | null });
 </script>
 <script lang="ts">
-	/** A page's list column (ViewShell's panel), with its own Settings token scope. */
+	/**
+	 * A page's list (ViewShell's panel), with its own Settings token scope. On the
+	 * desktop it is the page while nothing is open: a large name, one quiet line of
+	 * facts, the page's main action as the one filled button, then the rows. Beside
+	 * an open item it is a slim column whose name goes back to that page.
+	 */
 	import { getAllContexts, getContext, onMount, type Snippet } from 'svelte';
 	import { FEATURE_PANEL_CONTEXT, type FeaturePanelContext } from '../feature-panel-context';
+	import { ChevronLeft } from 'lucide-svelte';
+	import { VIEW_LAYOUT_CONTEXT, type ViewLayout } from './view-layout';
 	import PanelContext from './PanelContext.svelte';
+	import PanelIconButton from './PanelIconButton.svelte';
+	import type { SettingsIcon } from '$lib/settings/categories';
 	import { platform } from '$lib/stores/platform.svelte';
 	import '../../settings/shell/settings.css';
 	import ListEmptyScope from '../../settings/shell/ListEmptyScope.svelte';
 	interface Props {
 		title: string;
 		count?: string | number;
+		/** Desktop: the quiet line under the page's name. Only what is true now. */
+		facts?: string;
+		/** The page's main action: the one filled button there, an icon button in a column or the phone's bar. */
+		main?: { label: string; icon: SettingsIcon; onclick: () => void; disabled?: boolean };
 		actions?: Snippet;
 		search?: Snippet;
 		filters?: Snippet;
@@ -23,10 +36,12 @@
 		loading?: boolean;
 		onkeydown?: (event: KeyboardEvent) => void;
 	}
-	let { title, count, actions, search, filters, footer, children, listLabel,
+	let { title, count, facts, main, actions, search, filters, footer, children, listLabel,
 		loading = false, onkeydown }: Props = $props();
 	const contexts = getAllContexts();
 	const feature = getContext<FeaturePanelContext | undefined>(FEATURE_PANEL_CONTEXT);
+	const layout = getContext<ViewLayout | undefined>(VIEW_LAYOUT_CONTEXT);
+	const index = $derived(layout?.mode === 'index');
 	const owner = Symbol('phone-panel-actions');
 	let element: HTMLElement | undefined = $state();
 	let visible = $state(false);
@@ -55,13 +70,27 @@
 	});
 </script>
 
-{#snippet nativeActions()}<PanelContext {contexts}><div class="settings-shell native-panel-actions">{@render actions?.()}</div></PanelContext>{/snippet}
+{#snippet nativeActions()}<PanelContext {contexts}><div class="settings-shell native-panel-actions">{@render actions?.()}{@render mainIcon()}</div></PanelContext>{/snippet}
+{#snippet mainIcon()}{#if main}<PanelIconButton label={main.label} icon={main.icon} onclick={main.onclick} disabled={main.disabled} />{/if}{/snippet}
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<section bind:this={element} class="settings-shell view-panel" class:native={platform.isMobile} aria-label={title} aria-busy={loading || undefined} {onkeydown}>
+<section bind:this={element} class="settings-shell view-panel" class:native={platform.isMobile} class:index class:slim={layout?.mode === 'split'} aria-label={title} aria-busy={loading || undefined} {onkeydown}>
 	<header class="panel-header">
-		<h1>{title}</h1>
-		{#if count !== undefined}<span class="panel-count">{count}</span>{/if}
-		<div class="panel-actions">{#if !platform.isMobile}{@render actions?.()}{/if}</div>
+		{#if index}
+			<div class="page-name"><h1 data-page-title>{title}</h1><p>{facts}</p></div>
+		{:else if layout?.mode === 'split' && layout.back}
+			<h1><button type="button" class="to-list" aria-label={`Back to the ${title} list`} onclick={layout.back}><ChevronLeft aria-hidden="true" />{title}</button></h1>
+		{:else}
+			<h1>{title}</h1>
+			{#if count !== undefined}<span class="panel-count">{count}</span>{/if}
+		{/if}
+		<div class="panel-actions">
+			{#if !platform.isMobile}
+				{@render actions?.()}
+				{#if index && main}
+					<button type="button" class="st-btn primary page-main" onclick={main.onclick} disabled={main.disabled}>{main.label}</button>
+				{:else}{@render mainIcon()}{/if}
+			{/if}
+		</div>
 	</header>
 	{#if search}<div class="panel-search">{@render search()}</div>{/if}
 	{#if filters}<div class="panel-filters">{@render filters()}</div>{/if}
@@ -89,6 +118,29 @@
 	.view-panel:has(:global(.st-empty-detail)) .panel-search { padding-bottom: 0; }
 	.view-panel:has(:global(.st-empty-detail)) .panel-filters { display: none; }
 	.panel-footer { flex: none; padding: 8px; }
+	/* The page itself: it scrolls as one, its rows reach 16px past its text. */
+	.index { overflow-y: auto; scrollbar-gutter: stable; }
+	.index > :global(*) { box-sizing: border-box; flex: none; width: 100%; max-width: calc(1180px + 2 * var(--page-inset)); margin-inline: auto; padding-inline: var(--page-inset); }
+	.index { --page-inset: clamp(20px, 4.6cqi, 48px); }
+	.index .panel-header { height: auto; min-height: 72px; gap: 16px; padding-top: 34px; }
+	.page-name { min-width: 0; }
+	.page-name h1 { font-size: 40px; font-weight: 640; line-height: 50px; letter-spacing: -0.036em; overflow-wrap: anywhere; }
+	.page-name p { min-height: 22px; margin: 2px 0 0; font-size: 15px; line-height: 22px; color: var(--st-mfg); }
+	.index .panel-actions { gap: 8px; }
+	.page-main { height: 38px; padding: 0 18px; border-radius: 19px; font-size: 14px; font-weight: 600; }
+	.index .panel-search { width: 100%; padding-top: 22px; padding-bottom: 0; }
+	.index .panel-search > :global(*) { max-width: 340px; }
+	.index .panel-filters { padding-top: 12px; padding-bottom: 0; }
+	.index .panel-body { flex: 1 0 auto; display: block; overflow: visible; padding-top: 18px; padding-bottom: 56px; }
+	.index .panel-body:has(:global(.list-hero)) { display: flex; flex-direction: column; }
+	.index .panel-footer { padding-block: 0 32px; }
+	@container view-panel (max-width: 560px) { .page-name h1 { font-size: 32px; line-height: 40px; } }
+	/* The column beside an open item: its name leads back to the page. */
+	.slim .panel-header { padding-left: 8px; height: 60px; }
+	.slim .panel-header h1:not(:has(button)) { padding-left: 12px; }
+	.to-list { display: flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px 0 8px; border: 0; border-radius: 18px; background: none; color: inherit; font: inherit; }
+	.to-list :global(svg) { color: var(--st-mfg); }
+	.to-list:hover { background: var(--st-hover); }
 	/* The real phone shell already names the page in its app bar. Keep actions. */
 	.native .panel-header { display: none; }
 	.native-panel-actions { display: flex; align-items: center; gap: 2px; container: none; flex: none; width: max-content; min-width: 44px; height: auto; background: none; }

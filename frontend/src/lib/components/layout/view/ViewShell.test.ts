@@ -59,10 +59,27 @@ describe('ViewShell', () => {
 		expect(screen.getByRole('button', { name: 'Open detail' })).toBeTruthy();
 		expect(back).toHaveBeenCalledOnce();
 	});
+	it('gives the page to the list until an item opens, and to the list again on Back', async () => {
+		vi.stubGlobal('innerWidth', 1440);
+		pageRoom.width = 1000;
+		mocks.push.mockImplementation((_url, state) => { page.state = state; });
+		const view = render(ViewHarness);
+		await tick();
+		const mode = () => view.container.querySelector<HTMLElement>('.view-shell')?.dataset.mode;
+		expect(mode()).toBe('index');
+		await fireEvent.click(screen.getByRole('button', { name: 'Open detail' }));
+		expect(mode()).toBe('split');
+		await tick();
+		// Browser Back closes the item on a wide window as well.
+		page.state = {};
+		await tick();
+		expect(mode()).toBe('index');
+	});
 	it('drops history ownership popped while wide before re-entering stacked', async () => {
 		vi.stubGlobal('innerWidth', 1440);
 		mocks.push.mockImplementation((_url, state) => { page.state = state; });
-		const view = render(ViewHarness);
+		// A list that is always there takes no Back step while it is beside the detail.
+		const view = render(ViewHarness, { beside: true });
 		await tick();
 		await fireEvent.click(screen.getByRole('button', { name: 'Open detail' }));
 		await resize(390);

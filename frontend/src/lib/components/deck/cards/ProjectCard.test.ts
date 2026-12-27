@@ -7,7 +7,7 @@ vi.mock('$app/navigation', () => ({ pushState: vi.fn(), goto: vi.fn() }));
 vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
 vi.mock('$lib/stores/app-data.svelte', async () => {
  const { writable } = await import('svelte/store');
- return { projects: writable([]), appData: { deleteProject: vi.fn(), updateProject: vi.fn() } };
+ return { projects: writable([]), sessions: writable([]), clusterProjects: writable([]), projectCatalogReady: writable(true), clusterCatalogIncomplete: writable(false), appData: { deleteProject: vi.fn(), updateProject: vi.fn() } };
 });
 vi.mock('$lib/stores/projects-overview', async () => {
  const { writable } = await import('svelte/store');
@@ -41,12 +41,13 @@ vi.mock('$lib/api/project-workers', async (importOriginal) => ({ ...(await impor
 vi.mock('$lib/components/AddProjectModal.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 import ProjectCard from './ProjectCard.svelte';
 import ProjectWorkersTab from './ProjectWorkersTab.svelte';
-import { appData, projects } from '$lib/stores/app-data.svelte';
+import { appData, projects, sessions } from '$lib/stores/app-data.svelte';
 import { groups as groupsStore } from '$lib/stores/groups.svelte';
 import { activeView } from '$lib/stores/layout.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 import { projectsOverview, projectsOverviewSupported } from '$lib/stores/projects-overview';
 const list = projects as unknown as Writable<any[]>;
+const chats = sessions as unknown as Writable<any[]>;
 const view = activeView as unknown as Writable<any>;
 const overview = projectsOverview as Writable<any[]>;
 const supported = projectsOverviewSupported as Writable<boolean>;
@@ -61,15 +62,40 @@ beforeEach(() => {
  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
  Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+ chats.set([]);
  list.set([{ id: 'one', name: 'One', path: '/one', session_count: 2 }, { id: 'two', name: 'Two', path: '/two' }]);
  view.set({ type: 'project' }); overview.set([]); supported.set(false);
  groupState.set({ projects: { groups: [], assignments: {} } });
 });
 afterEach(() => { cleanup(); platform.set('desktop'); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+/** Open one project from the list; nothing is open until someone asks for it. */
+const open = async (name: string) => {
+ await tick();
+ await fireEvent.click(screen.getByRole('button', { name: new RegExp(`^Open ${name}`) }));
+ await screen.findByRole('heading', { level: 2, name });
+};
 describe('Projects master/detail', () => {
+ it('lists the projects with what is going on in each, and opens nothing by itself', async () => {
+  chats.set([
+   { id: 'a', title: 'Waits', project_id: 'one', is_active: true, status: 'idle', updated_at: '2026-01-01T00:00:00Z', pending_permissions: 1, attention: { permission: 1 } },
+   { id: 'b', title: 'Stopped', project_id: 'one', is_active: true, status: 'idle', last_turn_failed: true, updated_at: '2026-01-01T00:00:00Z' }
+  ]);
+  const { container } = render(ProjectCard);
+  await tick();
+  expect(screen.getByRole('heading', { level: 1, name: 'Projects' })).toBeTruthy();
+  expect(container.querySelector('.page-name p')?.textContent).toBe('2 projects');
+  expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Open One' }).querySelector('.note')?.textContent).toMatch(/need/);
+  expect(screen.getByRole('button', { name: 'Open Two' }).querySelector('.note')?.textContent).toBe('Nothing running');
+  await open('One');
+  expect(screen.getByRole('tab', { name: 'Chats' }).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('button', { name: /Stopped/ })).toBeTruthy();
+  // The list stays beside it, and its name leads back (ViewShell.test.ts).
+  expect(screen.getByRole('button', { name: 'Back to the Projects list' })).toBeTruthy();
+ });
  it('discards A’s dirty name when switching to B, but preserves same-project refreshes', async () => {
   render(ProjectCard);
-  await screen.findByRole('heading', { level: 2, name: 'One' });
+  await open('One');
   await openSettings();
   const name = screen.getByPlaceholderText('Project name');
   await fireEvent.input(name, { target: { value: 'Unsaved A' } });
@@ -99,7 +125,7 @@ describe('Projects master/detail', () => {
    { install_id: 'peer', device_name: 'Peer', is_self: false, online: true, state: 'ready' }
   ] }]);
   render(ProjectCard);
-  expect(await screen.findByRole('heading', { level: 2, name: 'Remote' })).toBeTruthy();
+  await open('Remote');
   expect(screen.getByRole('tab', { name: /^Workers/ }).getAttribute('aria-selected')).toBe('true');
   expect(screen.getByRole('tab', { name: /^Workers/ }).textContent).toContain('1 missing');
   expect(screen.queryByRole('tab', { name: 'General' })).toBeNull();
@@ -130,9 +156,11 @@ describe('Projects master/detail', () => {
   const workersTab = vi.mocked(ProjectWorkersTab as unknown as (...args: unknown[]) => unknown);
   workersTab.mockClear();
   render(ProjectCard);
-  await screen.findByRole('heading', { level: 2, name: 'One' });
+  await open('One');
+  await fireEvent.click(screen.getByRole('tab', { name: /^Workers/ }));
   expect((workersTab.mock.calls.at(-1)![1] as { expectLocalId?: string | null }).expectLocalId).toBeNull();
-  await fireEvent.click(screen.getByRole('button', { name: 'Open Two' }));
+  await open('Two');
+  await fireEvent.click(screen.getByRole('tab', { name: /^Workers/ }));
   const props = workersTab.mock.calls.at(-1)![1] as { projectRef: unknown; expectLocalId?: string | null; onUnavailable?: () => void };
   expect(props.projectRef).toEqual({ project_id: 'two' });
   // The worker list must name Two; the stub answers as the real tab does for One's list.
@@ -153,7 +181,7 @@ describe('Projects master/detail', () => {
    { install_id: 'self', device_name: 'Here', is_self: true, online: true, state: 'setting_up' }
   ] }]);
   render(ProjectCard);
-  expect(await screen.findByRole('heading', { level: 2, name: 'New clone' })).toBeTruthy();
+  await open('New clone');
   overview.set([]);
   await waitFor(() => expect(screen.queryByRole('heading', { level: 2, name: 'New clone' })).toBeNull());
  });
