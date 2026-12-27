@@ -638,8 +638,11 @@ class GitCommitMixin:
             if changed.returncode != 0:
                 return unlisted
             for name in filter(None, changed.stdout.split("\0")):
-                if "\ufffd" in name:  # not UTF-8, so the path cannot be checked
-                    return f"The name of {name} could not be read, so nothing was stashed."
+                # Not UTF-8, or a line break that _run_git may have changed from
+                # a carriage return: the path checked could be another one.
+                shown = name.replace("\n", "\ufffd")
+                if "\ufffd" in shown:
+                    return f"The name of {shown} could not be read, so nothing was stashed."
                 reason = self._restore_refusal(root, name, staged=True)
                 if reason:
                     return reason
@@ -832,7 +835,7 @@ class GitCommitMixin:
             logger.warning(f"Pull failed: {error_msg}")
             return False, error_msg, [], target
         except StashRefused as e:
-            return False, f"Pull stopped: {e} Nothing was changed.", [], target
+            return False, f"Pull stopped: {e} Your branch and files were not changed.", [], target
         except Exception as e:
             # Restore stash on any exception
             if stashed:

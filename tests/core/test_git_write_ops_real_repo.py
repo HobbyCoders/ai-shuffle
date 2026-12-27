@@ -851,6 +851,23 @@ def test_stash_refuses_a_checkout_deeper_in_a_replaced_file(svc, repo):
     assert git(repo, "stash", "list") == ""
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot hold control characters")
+@pytest.mark.parametrize("name", ["docs\r", "docs\n"])
+def test_stash_refuses_a_name_with_a_line_break(svc, repo, name):
+    """A carriage return is read back as a newline, which names another path."""
+    commit_file(repo, name, "tracked\n", "odd name")
+    git(repo, "rm", "-q", "--", name)
+    git(repo, "worktree", "add", "-q", "--detach", str(repo / name))
+    unsaved = write(repo / name / "unsaved.txt", "work in progress\n")
+
+    with pytest.raises(StashRefused) as refused:
+        svc.stash_push(str(repo))
+
+    assert str(refused.value) == "The name of docs\ufffd could not be read, so nothing was stashed."
+    assert unsaved.read_text() == "work in progress\n"
+    assert git(repo, "stash", "list") == ""
+
+
 def test_stash_leaves_a_moved_submodule_to_git(svc, repo):
     init_repo(repo / "sub")
     git(repo, "add", "sub")

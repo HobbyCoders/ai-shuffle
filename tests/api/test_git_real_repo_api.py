@@ -537,7 +537,7 @@ def _assert_auto_stash_refused(repo, response, reason):
         assert body["detail"] == f"Cannot checkout: {reason}"
     else:
         assert response.status_code == 200 and body["success"] is False
-        assert body["message"] == f"Pull stopped: {reason} Nothing was changed."
+        assert body["message"] == f"Pull stopped: {reason} Your branch and files were not changed."
     assert git(repo, "symbolic-ref", "--short", "HEAD") == "main"
     assert git(repo, "log", "-1", "--format=%s") == "a tracked file and a tracked link"
     assert git(repo, "stash", "list") == ""
