@@ -80,6 +80,7 @@ export function followCard({ island, surface, text, line, onPage, lineOnTop }: C
 		const view = lineOnTop?.() ? island.closest<HTMLElement>('.chat-view') : null;
 		view?.style.setProperty('--prompt-lift', `${held}px`);
 		view?.style.setProperty('--line-drop', `${held ? above : 0}px`);
+		island.toggleAttribute('data-holds-prompt', !!view && held > 0);
 		const next = own + lift;
 		surface.style.setProperty('--card-lift', `${lift - above}px`);
 		// The first size, and a size read while hidden, is where it starts.

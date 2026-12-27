@@ -25,6 +25,19 @@ html:root .desktop-composer .send-cluster { gap: 2px; }
 html:root .desktop-composer :is(.send-btn, .send-cluster .stop-btn, .send-cluster .call-circle) { width: 36px; height: 36px; }
 html:root .desktop-composer :is(.send-btn, .send-cluster .call-circle, .send-cluster .stop-btn) svg { width: 18px; height: 18px; }
 
+/* A prompt on the card stands where the status line was, on this box's top
+   strip: the box takes presses only below it, or it would cover the prompt's
+   own buttons (Approve, Deny, Skip). */
+html:root .desktop-composer [data-holds-prompt] .input-area { pointer-events: none; }
+:where(.desktop-composer [data-holds-prompt] .input-area > *) { pointer-events: auto; }
+html:root .desktop-composer [data-holds-prompt] .input-area::before {
+	content: '';
+	position: absolute;
+	inset: var(--line-drop, 0px) 0 0;
+	z-index: -1;
+	pointer-events: auto;
+}
+
 /* ── The status line ── */
 html:root .desktop-composer .composer-line { translate: 0 calc(-1 * var(--prompt-lift, 0px)); }
 html:root .desktop-composer .composer-line .word { min-height: 32px; font-size: 14px; border-radius: 10px; }
