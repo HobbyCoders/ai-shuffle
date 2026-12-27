@@ -149,6 +149,11 @@ class Gmail(FakeGoogle):
                     return self._reply(rpc, {"text": RAW_REFUSED}, error=True)
                 return self._reply(rpc, {"id": draft["id"], "raw": draft.get("raw") or _raw(draft)})
             return self._reply(rpc, {k: v for k, v in draft.items() if k not in RAW_ONLY})
+        if tool == "create_draft":
+            made = self.draft(f"made-{len(self.drafts) + 1}", toRecipients=args.get("to", []),
+                              ccRecipients=args.get("cc", []), bccRecipients=args.get("bcc", []),
+                              subject=args.get("subject", ""), plaintextBody=args.get("body", ""))
+            return self._reply(rpc, {"id": made["id"], "threadId": made["threadId"]})
         if tool == "send_message":
             assert request.url.path == "/mcp/v1" and set(args) == {"draftId"}
             if self.send_answer == "approval":
