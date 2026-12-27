@@ -1,6 +1,6 @@
 <script lang="ts">
 	/**
-	 * The panel behind the phone composer's tool button
+	 * The panel behind the composer's tool button
 	 * (docs/specs/phone-chat-controls.md). It springs out of the button and back
 	 * into it.
 	 *
@@ -13,7 +13,8 @@
 	 * A setting opens its own picker: a sheet, or the shared selector's menu on a
 	 * page of that sheet (picker-hosts). The panel stays under it, so a pick shows
 	 * in place. A tool closes the panel. So do the button, a tap elsewhere, Escape
-	 * and Android Back.
+	 * and Android Back. On a desktop it is wider and shorter, and each list floats
+	 * next to its tile (desktop-composer.css).
 	 */
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { Globe, ListChecks, Moon, RulerDimensionLine, Shield, ShieldOff, SquareTerminal, Vault } from 'lucide-svelte';
@@ -30,6 +31,7 @@
 	import type { ComposerSetupState, ComposerSheetKind, ComposerTasksState, ComposerUsageState, TerminalToggle } from '../composer-shell';
 	import { panelBack, panelOut, vaultTool } from './composer-tools';
 	import EffortControl from './EffortControl.svelte';
+	import { phoneLayout } from './phone-layout.svelte';
 	import { pickerHosts } from './picker-hosts.svelte';
 	import { ACCESS_LABEL } from './quick-controls';
 
@@ -70,6 +72,8 @@
 		onEffort, onToggleFast, onSelectSpeed, onToggleAway, tasks = null, browserOpen = false, onBrowserToggle, onBrowserPreload, terminal, sheetId, agentNeeded = null
 	}: Props = $props();
 	const uid = $props.id();
+	/** A desktop: the lists float next to their tiles. */
+	const floating = $derived(!phoneLayout.active);
 
 	// ── The tools ─────────────────────────────────────────────────────────
 	interface Tool {
@@ -207,7 +211,7 @@
 
 {#snippet permission()}
 	{#if setup}
-		<button type="button" class="tile" class:danger={setup.bypass} data-setting="permissions" aria-label={`Permission mode: ${ACCESS_LABEL[setup.accessMode ?? ''] ?? 'loading'}`} {...sheetProps('permissions')}>
+		<button type="button" class="tile" class:danger={setup.bypass} data-setting="permissions" aria-busy={!setup.accessMode || undefined} aria-label={`Permission mode: ${ACCESS_LABEL[setup.accessMode ?? ''] ?? 'loading'}`} {...sheetProps('permissions')}>
 			{#if setup.bypass}<ShieldOff size={20} strokeWidth={1.75} aria-hidden="true" />{:else}<Shield size={20} strokeWidth={1.75} aria-hidden="true" />{/if}
 			<span><small>Permission</small>{ACCESS_LABEL[setup.accessMode ?? ''] ?? 'Loading'}</span>
 		</button>
@@ -268,7 +272,7 @@
 					{#if agentNeeded}<p class="note needed" role="status" data-agent-requirement>{agentNeeded}</p>{/if}
 					<RunsOnPicker sheetMode menuHost={pickerHosts.runner} />
 				{:else}
-					<ContextPillBar sheetMode menuHosts={pickerHosts} />
+					<ContextPillBar sheetMode {floating} menuHosts={pickerHosts} />
 					{#if setup?.contextWindow}
 						<button type="button" class="tile" data-setting="context-window" {...sheetProps('model')} aria-label={`Context window: ${setup.contextWindow}`}>
 							<RulerDimensionLine size={20} strokeWidth={1.75} aria-hidden="true" /><span><small>Context window</small>{setup.contextWindow}</span>
@@ -276,7 +280,7 @@
 					{/if}
 				{/if}
 				{@render awayTile()}
-				{#if newChat && projectName}<WorkspaceFolderSelector sheetMode {projectName} />{/if}
+				{#if newChat && projectName}<WorkspaceFolderSelector sheetMode {floating} {projectName} />{/if}
 			</div>
 		</div>
 	</div>

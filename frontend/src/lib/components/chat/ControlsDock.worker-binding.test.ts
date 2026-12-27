@@ -12,8 +12,7 @@ import { get } from 'svelte/store';
 import { activeSession } from '$lib/stores/active-session';
 import { appData } from '$lib/stores/app-data.svelte';
 import { appMode } from '$lib/stores/sessionMode.svelte';
-import ControlsDock from './ControlsDock.svelte';
-import ProfileSelector from './ProfileSelector.svelte';
+import ComposerControls from '../../test-stubs/ComposerControls.svelte';
 import '../../test-stubs/composer-dom';
 import { api } from '$lib/api/client';
 import { sessionEphemeralCache } from '$lib/stores/session-cache';
@@ -66,8 +65,7 @@ afterEach(() => {
 afterAll(() => vi.unstubAllGlobals());
 
 function renderComposer() {
-	render(ProfileSelector);
-	render(ControlsDock, { props: {} });
+	render(ComposerControls);
 }
 
 async function openEffort() {

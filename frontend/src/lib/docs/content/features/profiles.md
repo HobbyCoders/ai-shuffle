@@ -66,7 +66,7 @@ A read-only reviewer, for example, uses **Allow** with only the read and search 
 
 ## Permission modes
 
-The permission mode decides when the agent asks you before using a tool. Pick it in the composer under **Tool access**. You can change it while the agent is working, and it applies at once.
+The permission mode decides when the agent asks you before using a tool. Pick it under **Permission** behind the button with the wrench beside the message box. You can change it while the agent is working, and it applies at once.
 
 | Mode | What happens |
 | --- | --- |
@@ -111,7 +111,7 @@ On a computer nobody works at, such as a virtual machine set aside for agents, y
 
 On models that support it, pick how hard the model thinks in the composer: **low**, **medium**, **high**, and on some models **xhigh** and **max**. Higher effort is slower and uses more tokens.
 
-Until you pick a level, the composer shows the one the model runs at by default. Drag the bar, or use the arrow keys, to change it.
+Until you pick a level, the composer shows the one the model runs at by default. Click the level on the line above the message box, then drag the bar, or use the arrow keys and press Enter, to change it.
 
 ## Text the app writes for you
 

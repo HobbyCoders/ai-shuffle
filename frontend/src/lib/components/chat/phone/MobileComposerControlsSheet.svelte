@@ -11,6 +11,9 @@
 	 * what is under it. Bypass asks once more before it is on. Prompts never
 	 * render here: they dock above the composer (MobilePromptDock).
 	 *
+	 * On a desktop (`floating`) the same lists float next to what opened them, with
+	 * no scrim, grip or history entry of their own, and a press elsewhere closes them.
+	 *
 	 * ControlsDock (shared $lib) computes every value and owns the open state;
 	 * this component only renders and reports intent.
 	 */
@@ -52,10 +55,12 @@
 	} from './quick-controls';
 	import type { ComposerSheetKind } from '$lib/components/chat/composer-shell';
 	import { pickerHosts } from './picker-hosts.svelte';
+	import { panelOut } from './composer-tools';
+	import { computeFloatingPosition } from '$lib/components/ui/floating-menu';
 	import type { UsagePane } from '$lib/components/chat/usage-account';
 
 	let {
-		open, sheet = null, onTasksChange, onUsageChange, onClose, onOpenSheet, panelId = 'mobile-composer-panel',
+		open, floating = false, sheet = null, onTasksChange, onUsageChange, onClose, onOpenSheet, panelId = 'mobile-composer-panel',
 		modelOptions, modelGroups, modelValue, modelLabel, modelNotice, onModelSelect, modelLocked = false,
 		contextChoice, onContextChoiceSelect, contextStandardTokens, onContextStandardChange,
 		showCodeControls = true, permissionOptions, permissionValue, permissionPending = false, permissionUpdating = false, onPermissionSelect,
@@ -77,6 +82,9 @@
 		runner: `${PANEL} :is(.ctx-chip.runner, .mode-trigger)`,
 		project: TOOLS
 	};
+	/** What the list belongs to: where a floating one stands, and where focus returns. */
+	const opener = () => (floating && kind === 'project' ? document.querySelector<HTMLElement>('.project-names [data-name="More"]') : null)
+		?? document.querySelector<HTMLElement>(KIND_OPENER[kind]) ?? document.querySelector<HTMLElement>(TOOLS);
 	// ── Derived state ─────────────────────────────────────────────────────
 	const railGroups = $derived.by<PickerGroup[]>(() => {
 		if (modelGroups?.length) return modelGroups;
@@ -204,7 +212,7 @@
 	let closingPanel = false;
 
 	function closePanel() {
-		if (open) shieldTaps();
+		if (open && !floating) shieldTaps();
 		closingPanel = true;
 		dismissHostedMenus();
 		onClose();
@@ -212,9 +220,52 @@
 
 	async function focusPanel() {
 		await tick();
+		if (floating) {
+			if (!open || !panelRef) return;
+			placeFloat();
+			panelOut(panelRef, opener());
+			// The model list has put the focus in its search already.
+			if (!panelRef.contains(document.activeElement)) {
+				(panelRef.querySelector<HTMLElement>('.mcp-page.active :is([aria-checked="true"], [aria-selected="true"])') ?? panelRef).focus({ preventScroll: true });
+			}
+			return;
+		}
 		// The sheet itself, not its Close: the keyboard may just have been in the
 		// message, and the browser would ring Close under a finger.
 		panelRef?.focus({ preventScroll: true });
+	}
+
+	// ── A desktop: next to what opened it ─────────────────────────────────
+	/** Its edge nearest the opener stays put while the list grows or shrinks. */
+	let spot = $state<{ left: number; room: number; top?: number; bottom?: number } | null>(null);
+	let side: 'top' | 'bottom' | undefined;
+	function placeFloat() {
+		const anchor = opener()?.getBoundingClientRect();
+		if (!panelRef || !anchor?.width) return;
+		const view = { width: document.documentElement.clientWidth, height: window.innerHeight };
+		// The natural height: what the list would take with the room to itself.
+		const pages = panelRef.querySelector<HTMLElement>('.mcp-page.active > *');
+		const natural = kind === 'model' ? 560 : panelRef.offsetHeight + Math.max(0, (pages?.scrollHeight ?? 0) - (pages?.clientHeight ?? 0));
+		const at = computeFloatingPosition(anchor, { width: panelRef.offsetWidth, height: natural }, view, { align: kind === 'usage' ? 'end' : 'start', gap: 8, margin: 12, placement: side });
+		side = at.placement;
+		spot = { left: Math.round(at.left), room: Math.floor(at.maxHeight), ...(side === 'top' ? { bottom: Math.round(view.height - anchor.top + 8) } : { top: Math.round(anchor.bottom + 8) }) };
+	}
+	$effect(() => {
+		if (!floating || !open || !panelRef) return;
+		void kind;
+		side = undefined;
+		untrack(placeFloat);
+		const place = () => placeFloat();
+		window.addEventListener('resize', place);
+		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+		observer?.observe(panelRef);
+		return () => { window.removeEventListener('resize', place); observer?.disconnect(); };
+	});
+	function pressElsewhere(event: PointerEvent) {
+		if (!floating || !open || !(event.target instanceof Element)) return;
+		// Its opener closes it by itself, and a dialog it opened is not elsewhere.
+		if (panelRef?.contains(event.target) || opener()?.contains(event.target) || event.target.closest('[aria-modal="true"]')) return;
+		closePanel();
 	}
 
 	/** What is open in place (the Bypass question) closes before the sheet. */
@@ -340,7 +391,7 @@
 				clearGhosts();
 				rendered = true;
 				void focusPanel();
-				if (!historyEntry) {
+				if (!historyEntry && !floating) {
 					releaseHold?.();
 					releaseHold = holdEntry(leaveForNavigation);
 					pushPanelEntry();
@@ -360,8 +411,7 @@
 				if (holds) {
 					// Focus goes back to the control that opened this sheet, or to the
 					// tool button once that one is gone (the panel was put away).
-					const opener = document.querySelector<HTMLElement>(KIND_OPENER[kind]) || document.querySelector<HTMLElement>(TOOLS);
-					opener?.focus({ preventScroll: true, ...(closedByBack ? { focusVisible: false } : {}) });
+					opener()?.focus({ preventScroll: true, ...(closedByBack ? { focusVisible: false } : {}) });
 				}
 				closedByBack = false;
 				if (historyEntry) {
@@ -493,7 +543,7 @@
 	// transcript list to load them (the store counts its users).
 	$effect(() => watches.track());
 
-	/** Bypass runs everything unasked, so its row only asks: the button under it turns it on. A double tap on the row must not. */
+	/** Bypass runs everything unasked, so its row only asks a finger: the button under it turns it on. A double tap on the row must not. */
 	let bypassAsked = $state(false);
 	$effect(() => {
 		if (!bypassAsked) return;
@@ -501,7 +551,7 @@
 	});
 	function pickAccess(value: string, confirmed = false) {
 		if (permissionUpdating) return;
-		if (value === BYPASS && accessValue !== BYPASS && !confirmed) {
+		if (!floating && value === BYPASS && accessValue !== BYPASS && !confirmed) {
 			bypassAsked = true;
 			// The button grows in under the finger: a double tap must not press it.
 			shieldTaps();
@@ -529,13 +579,13 @@
 	}
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydown={handleKeydown} onpointerdowncapture={pressElsewhere} />
 
 <!-- The sheet, portaled to <body>. -->
 <div class="mcp-portal" use:portal data-composer-owned-overlay="true" data-no-drawer-swipe>
 	<!-- Measures this chat's context in every chat, sheet open or not. -->
 	<div hidden><ContextUsageBar bind:percent={contextFull} bind:overLimit={contextOver} bind:unknownWindowUsed={contextUsed} bind:hasReading={contextRead} bind:planLow bind:planLeftText /></div>
-	{#if panelVisible || rendered}
+	{#if !floating && (panelVisible || rendered)}
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div class="mcp-scrim" class:live={panelVisible} class:dragging={dragOffset !== null} style:opacity={scrimOpacity} onclick={closePanel}></div>
@@ -543,22 +593,31 @@
 	<div
 		id={panelId}
 		bind:this={panelRef}
-		use:obscuresTranscript={panelVisible || rendered}
+		use:obscuresTranscript={!floating && (panelVisible || rendered)}
 		use:growsWithContent
 		class="mcp"
+		class:floating
 		class:dragging={dragOffset !== null}
 		class:shown={panelVisible}
 		class:tall
 		data-sheet={kind}
 		role="dialog"
-		aria-modal="true"
+		aria-modal={floating ? undefined : 'true'}
 		aria-label={title}
 		aria-hidden={!panelVisible}
 		inert={!open}
 		tabindex="-1"
 		onkeydown={(e) => { if (open && panelRef) wrapTabWithin(panelRef, e); }}
-		style:transform={`translateY(${panelShift})`}
+		style:transform={floating ? undefined : `translateY(${panelShift})`}
+		style:left={floating && spot ? `${spot.left}px` : undefined}
+		style:top={floating && spot?.top !== undefined ? `${spot.top}px` : undefined}
+		style:bottom={floating && spot?.bottom !== undefined ? `${spot.bottom}px` : undefined}
+		style:--float-room={floating && spot ? `${spot.room}px` : undefined}
 	>
+		{#if floating}
+			<!-- The model list and the usage name themselves. -->
+			{#if kind !== 'model' && kind !== 'usage'}<h2 class="float-title">{title}</h2>{/if}
+		{:else}
 		<!-- Grip and title: dragging either down closes the sheet from any page. -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<header class="phone-sheet-head mcp-head" onpointerdown={startHeadDrag}>
@@ -571,6 +630,7 @@
 				<button type="button" class="phone-sheet-btn close" aria-label="Close" onclick={closePanel}><X size={20} strokeWidth={1.8} aria-hidden="true" /></button>
 			</div>
 		</header>
+		{/if}
 
 		<div class="mcp-pages">
 			<section class="mcp-page" data-page="model" class:active={kind === 'model'} inert={kind !== 'model'} aria-label="Model">
@@ -581,8 +641,9 @@
 					{:else if mounted('model')}
 						<div class="mcp-model">
 							<ModelPickerPanel
-								sheet
-								scrollRoot={modelBody}
+								sheet={!floating}
+								focusSearchOnOpen={floating}
+								scrollRoot={floating ? undefined : modelBody}
 								groups={railGroups}
 								options={modelOptions}
 								value={modelValue}
@@ -622,7 +683,7 @@
 
 			<section class="mcp-page" data-page="usage" class:active={kind === 'usage'} inert={kind !== 'usage'} aria-label="Usage">
 				<div class="mcp-scroll phone-sheet-body">
-					{#if mounted('usage')}{#key opening}<ContextUsageBar inline bind:pane={openPane} />{/key}{/if}
+					{#if mounted('usage')}{#key opening}<ContextUsageBar inline {floating} bind:pane={openPane} />{/key}{/if}
 				</div>
 			</section>
 
@@ -759,11 +820,48 @@
 	.mcp-model { display: flex; align-items: flex-start; min-height: 100%; --mpp-width: 100%; --mpp-height: none; }
 	.mcp-model :global(.mpp) { flex: 1; min-width: 0; }
 
+	/* ── A desktop: a floating panel, sized for a mouse ────────────────── */
+	.mcp.floating {
+		inset: auto;
+		width: 300px;
+		max-width: calc(100vw - 24px);
+		height: auto;
+		max-height: var(--float-room, 60dvh);
+		margin: 0;
+		border-radius: var(--float-radius, 20px);
+		box-shadow: var(--float-edge, 0 0 0 1px var(--border)), var(--float-shadow, var(--shadow-l));
+		opacity: 0;
+		transition: opacity var(--dur-quick) ease, visibility 0s linear var(--dur-quick);
+	}
+	.mcp.floating.shown { opacity: 1; transition: none; }
+	.mcp.floating.tall { width: 380px; height: min(560px, var(--float-room, 60dvh)); }
+	.mcp.floating[data-sheet='usage'] { width: 340px; }
+	.mcp.floating[data-sheet='tasks'] { width: 380px; }
+	.float-title { flex: none; margin: 0; padding: 14px 16px 6px; font-size: 13px; font-weight: 400; line-height: 18px; color: var(--muted-foreground); }
+	.mcp.floating .mcp-scroll { padding: 0 8px 8px; }
+	.mcp.floating:is(.tall, [data-sheet='usage']) .mcp-scroll { display: flex; flex-direction: column; padding: 0; }
+	.mcp.floating .mcp-model { flex: 1; align-items: stretch; min-height: 0; --mpp-height: 100%; }
+	.mcp.floating .mcp-model :global(.mpp) { border-radius: inherit; }
+	.mcp.floating .phone-menu-lead, .mcp.floating .phone-menu-note { padding: 14px 16px 0; font-size: 14px; }
+	.mcp.floating .phone-menu-note { padding: 4px 16px 14px; color: var(--muted-foreground); }
+	.mcp.floating .mcp-mode { min-height: 48px; padding: 6px 10px; border-radius: 12px; font-size: 14px; line-height: 1.35; }
+	.mcp.floating .mcp-mode small { font-size: 12.5px; }
+	.mcp.floating .mcp-mode > :global(svg) { width: 16px; height: 16px; }
+	.mcp.floating .mcp-host :global(:is(.menu-item, .runner-item)) { gap: 10px; min-height: 36px; padding: 6px 10px; border-radius: 12px; font-size: 14px; }
+	.mcp.floating :is(.mcp-mode, .mcp-host :global(:is(.menu-item, .runner-item))):active:not(:disabled) { opacity: 1; }
+	.mcp.floating .mcp-host :global(.menu-item .item-desc), .mcp.floating .mcp-host :global(.worker-row-note), .mcp.floating .mcp-host :global(:is(.runner-busy, .runner-error, .runner-loading)) { font-size: 12.5px; }
+	.mcp.floating .mcp-host :global(:is(.runner-busy, .runner-error, .runner-loading)) { padding: 6px 10px; }
+	.mcp.floating .mcp-host :global(.panel-label) { padding: 8px 10px 2px; font-size: 12.5px; }
+	.mcp.floating .mcp-host :global(.menu-item .check-icon), .mcp.floating .mcp-host :global(.worker-row-check) { width: 16px; height: 16px; }
+	@media (hover: hover) {
+		.mcp.floating .mcp-mode:hover:not(:disabled), .mcp.floating .mcp-host :global(:is(.menu-item, .runner-item):hover:not(:disabled)) { background: var(--hover-overlay); }
+	}
+
 	:global(.mcc-spin) { animation: mcc-spin 0.9s linear infinite; }
 	@keyframes mcc-spin { to { transform: rotate(360deg); } }
 
 	@media (prefers-reduced-motion: reduce) {
-		.mcp, .mcp.shown, .mcp-scrim { transition: none; }
+		.mcp, .mcp.shown, .mcp.floating, .mcp-scrim { transition: none; }
 		:global(.mcc-spin) { animation-duration: 2.4s; }
 	}
 </style>

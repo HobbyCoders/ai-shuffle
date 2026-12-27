@@ -68,6 +68,8 @@
 	interface Props {
 		/** Render the selectors as stacked, full-width controls inside the mobile sheet. */
 		sheetMode?: boolean;
+		/** With `sheetMode`: a desktop's tiles. Their lists float, and "No project" is one of them. */
+		floating?: boolean;
 		/**
 		 * The phone sheet's pages: the Agent and "Runs on" menus open inside
 		 * these elements instead of under their rows (see menuHost).
@@ -75,7 +77,7 @@
 		menuHosts?: { agent?: HTMLElement | null; runner?: HTMLElement | null; project?: HTMLElement | null };
 	}
 
-	let { sheetMode = false, menuHosts }: Props = $props();
+	let { sheetMode = false, floating = false, menuHosts }: Props = $props();
 	/** The phone row's "Move to another worker" caption, read as the chip's description. */
 	const uid = $props.id();
 	const moveHintId = `${uid}-move-hint`;
@@ -554,6 +556,7 @@
 		<WorkspaceFolderSelector
 			{projectName}
 			{sheetMode}
+			{floating}
 			onClear={isEmptyState && sheetMode ? () => activeSession.clearProject({ user: true }) : undefined}
 		/>
 	{/if}
@@ -760,7 +763,7 @@
 		<!-- A running chat with no project: "No project" opens the one-way attach
 		     sheet (#371 step 4), and hides itself where attaching cannot apply.
 		     The phone sheet leaves it to the phone top bar. -->
-		{#if !sheetMode}
+		{#if !sheetMode || floating}
 			<NoProjectPill />
 		{/if}
 
@@ -772,6 +775,7 @@
 		{#if branchChangeable}
 			<BranchSelector
 				{sheetMode}
+				{floating}
 				projectName={sheetMode ? projectName : null}
 				onClickNewBranch={() => (showCreateBranchModal = true)}
 			/>

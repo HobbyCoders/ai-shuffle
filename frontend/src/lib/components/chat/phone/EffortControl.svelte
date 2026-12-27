@@ -1,6 +1,6 @@
 <script lang="ts">
 	/**
-	 * EffortControl: the phone's one effort control. The reasoning-effort bar
+	 * EffortControl: the composer's one effort control. The reasoning-effort bar
 	 * with the level in words before it and the speed's bolt after it, on the
 	 * composer's status line (ComposerLine) and in a new chat's panel
 	 * (ComposerPanel). What a speed costs, and when a change counts, is said
@@ -12,6 +12,7 @@
 	import { SPEED_NAMES, pickedSpeed, shownSpeed, ultrafastCost, type ComposerSpeed } from '../speed-tier';
 	import '../speed-energy.css';
 	import type { ComposerSetupState } from '../composer-shell';
+	import { phoneLayout } from './phone-layout.svelte';
 
 	interface Props {
 		setup: ComposerSetupState;
@@ -29,6 +30,8 @@
 	const effortAdjusts = $derived(!!onEffort && !setup.modelLocked && (setup.effortOptions?.length ?? 0) > 0);
 	const speed = $derived(setup.speed ?? null);
 	const speedAdjusts = $derived(!!speed && !setup.modelLocked);
+	/** The status line closes on a pick, so its arrow keys wait for Enter. A desktop's panel stays open. */
+	const deferred = $derived(phoneLayout.active || !notesInFlow);
 	/** The speed the next turn asks for. */
 	const lineSpeed = $derived(speed ? shownSpeed({ ...speed, fastSupported: true }) : 'standard');
 	/** The speed the bolt shows: the newest one asked for. */
@@ -53,7 +56,7 @@
 	class:fast-active={speedAdjusts && !!speed?.fastEnabled && !speed.fastPending} class:ultrafast-active={speedAdjusts && lineSpeed === 'ultrafast'}>
 	{#if effortAdjusts && setup.effortOptions && onEffort}
 		<span class="level" aria-hidden="true">{level?.text}</span>
-		<EffortBar options={setup.effortOptions} value={setup.effortValue} defaultValue={setup.effortDefault} deferred names={false} bind:level onSelect={onEffort} />
+		<EffortBar options={setup.effortOptions} value={setup.effortValue} defaultValue={setup.effortDefault} {deferred} names={false} bind:level onSelect={onEffort} />
 	{:else}
 		<span class="level alone">{[setup.effort, speed?.fastPending ? 'Speed' : SPEED_NAMES[speedNow]].filter(Boolean).join(', ')}</span>
 	{/if}
