@@ -497,10 +497,9 @@
 		try {
 			switch (action) {
 				case 'settle': {
-					// The phone's swipe says so and offers Undo, like the title sheet's Settle.
-					// The list stays as it is: settling never navigates there.
+					// On the phone the list stays as it is: settling never navigates there.
 					if (platform.isMobile) {
-						await moveChat(session, false, null);
+						await moveChat(id, false);
 						break;
 					}
 					// Read before the wait: the row leaves Active at once and this card
@@ -514,7 +513,8 @@
 				}
 				case 'activate':
 				case 'unsnooze':
-					await appData.setSessionActive(id, true);
+					if (platform.isMobile) await moveChat(id, true);
+					else await appData.setSessionActive(id, true);
 					break;
 				case 'snooze':
 					onSnooze?.(id);

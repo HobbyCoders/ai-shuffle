@@ -528,14 +528,15 @@ describe('SessionTitleMenu', () => {
 			expect(opened.textContent).not.toMatch(/Settle|Snooze|Move to Active/);
 		});
 
-		it('a settled chat moves back to Active and stays open', async () => {
+		it('a settled chat moves back to Active silently and stays open', async () => {
 			mocks.sessions.set([row({ is_active: false })]);
 			mocks.activeSession.set({ sessionId: 'session-a', title: 'Design review' });
 			renderMenu({ variant: 'sheet' });
 			await openSheet();
 			await fireEvent.click(screen.getByRole('button', { name: 'Move chat to Active' }));
-			await waitFor(() => expect(mocks.banner).toHaveBeenCalledWith('Chat moved to Active', expect.anything()));
-			expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', true, null);
+			expect(mocks.setSessionActive).toHaveBeenCalledExactlyOnceWith('session-a', true);
+			await waitFor(() => expect(sheet()).toBeNull());
+			expect(mocks.banner).not.toHaveBeenCalled();
 		});
 	});
 	describe('every bound chat', () => {

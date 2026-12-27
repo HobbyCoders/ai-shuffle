@@ -4,7 +4,7 @@
  * reports its own outcome as a toast, so either menu only has to close itself
  * and call it.
  */
-import { forkSession, getErrorMessage, type Session } from '$lib/api/client';
+import { forkSession, getErrorMessage } from '$lib/api/client';
 import { appData } from '$lib/stores/app-data.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { AGENT_NAME_MAX } from '$lib/api/owner-agent';
@@ -15,7 +15,6 @@ import { platform } from '$lib/stores/platform.svelte';
 import { copyText, COPY_ERROR_MESSAGE } from '$lib/utils/clipboard';
 import { codePoints } from '$lib/utils/code-points';
 import type { ForkTarget } from './fork-targets';
-import { isSnoozeDue, snoozeLabel } from './session-card-data';
 
 /**
  * The always-on agent's conversation (#2261): in both menus Rename renames the
@@ -76,37 +75,14 @@ export async function copySessionId(sessionId: string): Promise<void> {
 
 const NOTICE_MS = 8000;
 
-/**
- * Settle a chat, snooze it until `until`, or bring it back (`active`), as its
- * sidebar row does, and say so with an Undo that restores where it was.
- * False when the change was refused.
- */
-export async function moveChat(
-	chat: Pick<Session, 'id' | 'is_active' | 'snoozed_until' | 'status'>,
-	active: boolean,
-	until: Date | null = null
-): Promise<boolean> {
-	const wasActive = !!chat.is_active || isSnoozeDue(chat, Date.now());
-	const wokeAt = wasActive ? null : (chat.snoozed_until ?? null);
-	const apply = async (toActive: boolean, wakeAt: string | null) => {
-		try {
-			await appData.setSessionActive(chat.id, toActive, wakeAt);
-			return true;
-		} catch (e) {
-			// The server says why (owner offline, owner still syncing).
-			notify.banner(getErrorMessage(e, 'Failed to update the chat'), { severity: 'error', persist: false, duration_ms: NOTICE_MS });
-			return false;
-		}
-	};
-	if (!(await apply(active, until?.toISOString() ?? null))) return false;
-	const said = active ? 'Chat moved to Active' : until ? `Chat snoozed ${snoozeLabel(until.getTime(), Date.now())}` : 'Chat settled';
-	notify.banner(said, {
-		severity: 'success',
-		persist: false,
-		duration_ms: NOTICE_MS,
-		action: { label: 'Undo', onClick: () => { void apply(wasActive, wokeAt); } }
-	});
-	return true;
+/** Settle a chat or bring it back (`active`). The list shows the move; only a refusal says anything. */
+export async function moveChat(sessionId: string, active: boolean): Promise<void> {
+	try {
+		await appData.setSessionActive(sessionId, active);
+	} catch (e) {
+		// The server says why (owner offline, owner still syncing).
+		notify.banner(getErrorMessage(e, 'Failed to update the chat'), { severity: 'error', persist: false, duration_ms: NOTICE_MS });
+	}
 }
 
 /** The phone says "chat" everywhere. */

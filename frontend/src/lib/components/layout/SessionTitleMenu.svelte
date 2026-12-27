@@ -162,7 +162,7 @@
 	function bringBack() {
 		const chat = sessionRow;
 		closeSheet();
-		if (chat) void moveChat(chat, true);
+		if (chat) void moveChat(chat.id, true);
 	}
 
 	/** The worker sheet opens once this one has given up its Back step. */
