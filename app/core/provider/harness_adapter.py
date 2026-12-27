@@ -4710,13 +4710,13 @@ class HarnessAdapter:
         so asks only for a hook or the repeat guard. That goes to the owner in
         every mode, Bypass included.
         """
-        from app.core.background_permissions import writes_gmail_draft
+        from app.core.background_permissions import leaves_mail_unsent
 
         name = self._permission_tool_name(ev.name)
         if self._owner_needed(name, ev.input, getattr(ev, "risk", None)):
             return True
         extra = (self._options.extra or {}) if self._options is not None else {}
-        return (bool(extra.get("agent_conversation")) and writes_gmail_draft(name, ev.input)
+        return (bool(extra.get("agent_conversation")) and leaves_mail_unsent(name, ev.input)
                 and (not self._is_delegated or ev.reason_type in ("rule", "hook")))
 
     def _tool_source(self, tool_name: str) -> Optional[str]:
@@ -4746,45 +4746,32 @@ class HarnessAdapter:
         """Put a fenced call to the owner through the app's approver (which
         shows the fence card, past every mode and rule); None when approved.
         With no approver attached nobody can be asked, so it is denied."""
-        from app.core.background_permissions import fence_no_owner, fence_reason
+        from app.core.background_permissions import GOOGLE_FENCE_NO_OWNER, GOOGLE_FENCE_REASON
 
-        name = self._permission_tool_name(tool_name)
-        no_owner = fence_no_owner(name, tool_input)
         if self._can_use_tool is None:
-            return no_owner
+            return GOOGLE_FENCE_NO_OWNER
         try:
             result = await self._ask_app(
-                name, tool_input, agent_id=agent_id,
-                tool_source=source, decision_reason=fence_reason(name, tool_input),
+                self._permission_tool_name(tool_name), tool_input, agent_id=agent_id,
+                tool_source=source, decision_reason=GOOGLE_FENCE_REASON,
             )
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - a failed ask never turns into an allow
             logger.warning("[HarnessAdapter] fence approval failed for %s; denying", tool_name, exc_info=True)
-            return no_owner
+            return GOOGLE_FENCE_NO_OWNER
         if type(result).__name__ == "PermissionResultAllow":
             return None
         message = getattr(result, "message", None)
-        return message if isinstance(message, str) and message else no_owner
-
-    async def _dispatch_asks_first(self, ev: PermissionRequestEvent) -> bool:
-        """Whether this claude CLI prompt is about mail the owner agent sends
-        through this session's own registry. The dispatch guard
-        (``_guard_assistant_dispatch``) puts that to the owner whatever is
-        answered here, so a card for the prompt too would ask twice."""
-        from app.core.background_permissions import agent_sends_mail
-
-        if not self._is_delegated or self._tool_source(ev.name) not in ("builtin", "inproc"):
-            return False
-        session_id = await run_sync(self._resolve_app_session_id)
-        return await agent_sends_mail(self._permission_tool_name(ev.name), ev.input, session_id)
+        return message if isinstance(message, str) and message else GOOGLE_FENCE_NO_OWNER
 
     async def _ask_owner(self, tool_name: str, tool_input: Dict[str, Any], *,
-                         agent_id: Optional[str] = None) -> Optional[str]:
+                         agent_id: Optional[str] = None, reason: Optional[str] = None) -> Optional[str]:
         """Put a high-risk assistant call to the owner; None when approved.
 
-        ``agent_id`` names the CLI subagent making the call (None on the main
-        thread), so a subagent never spends the main chat's one-shot pass.
+        ``reason`` is what the prompt says when a hook asked. ``agent_id`` names
+        the CLI subagent making the call (None on the main thread), so a
+        subagent never spends the main chat's one-shot pass.
 
         The approver routes it to the assistant's conversation, where only
         the owner's approval on its prompt counts (``app.core.owner_confirm``).
@@ -4797,7 +4784,8 @@ class HarnessAdapter:
         try:
             result = await self._ask_app(
                 self._permission_tool_name(tool_name), tool_input, agent_id=agent_id,
-                assistant_owner=True, decision_reason=ASK_REASON,
+                assistant_owner=True, decision_reason=reason or ASK_REASON,
+                tool_source=self._tool_source(tool_name) if reason else None,
             )
         except asyncio.CancelledError:
             raise
@@ -4945,12 +4933,11 @@ class HarnessAdapter:
 
     async def _deny_fenced_without_approver(self, ev: PermissionRequestEvent) -> None:
         """Refuse a fenced call no approver can put to the owner."""
-        from app.core.background_permissions import fence_no_owner
+        from app.core.background_permissions import GOOGLE_FENCE_NO_OWNER
 
         logger.info("[HarnessAdapter] denying %s: Google fence with no approver", ev.name)
-        message = fence_no_owner(self._permission_tool_name(ev.name), ev.input)
         try:
-            await self.respond_to_permission(ev.tool_use_id, False, message=message)
+            await self.respond_to_permission(ev.tool_use_id, False, message=GOOGLE_FENCE_NO_OWNER)
         except Exception:
             logger.warning(
                 "[HarnessAdapter] failed to submit permission decision for %s",
@@ -5061,8 +5048,6 @@ class HarnessAdapter:
         """
         from types import SimpleNamespace
 
-        from app.core.agent_types import PermissionResultAllow
-
         allow = False
         message: Optional[str] = None
         updated_input: Optional[Dict[str, Any]] = None
@@ -5071,7 +5056,7 @@ class HarnessAdapter:
             # an ``and self._can_use_tool`` guard — non-None by construction.
             can_use_tool = cast(Any, self._can_use_tool)
             tool_name = self._permission_tool_name(ev.name)
-            result = PermissionResultAllow() if await self._dispatch_asks_first(ev) else await can_use_tool(
+            result = await can_use_tool(
                 tool_name,
                 ev.input,
                 # ``delegated`` lets the approver read the session's mode
@@ -7158,6 +7143,9 @@ class HarnessAdapter:
         # by _delegated_tool_policy.
         from app.core.checkout_lock import install_registry_guard
         install_registry_guard(registry, options.extra.get("app_session_id"), options.cwd)
+        if options.extra.get("agent_conversation"):
+            # Inside the guard below, whose bridged call id its own ask uses.
+            self._guard_draft_dispatch(registry)
         if _assistant_scope(options) is not None or (self._is_delegated and not _work_run(options)):
             # The claude CLI skips PreToolUse for the bundled app tools and
             # an external agent's leg has no permission engine, so the Google
@@ -7167,29 +7155,27 @@ class HarnessAdapter:
             # consent is enforced here for an owner chat, since the owner gate
             # no longer asks before it.
             self._guard_assistant_dispatch(registry, options, native=native)
-        if options.extra.get("agent_conversation"):
-            self._guard_draft_dispatch(registry)
         return registry
 
     def _guard_draft_dispatch(self, registry: ToolRegistry) -> None:
-        """A saved Deny on writing a Gmail draft or sending mail, in the owner
-        agent's conversation and its duties' runs. Nothing asks before a draft
-        there (``background_permissions.agent_may_draft``; a duty's ceiling),
-        and the claude CLI's leg and Bypass read no saved rules for an app tool
-        that did not ask, so the Deny is enforced here, on both legs and in
-        every mode. Sending asks past saved rules, so its Deny is read here
-        before the card; Bypass skips it, since the owner is asked anyway."""
+        """What the owner set about writing mail, in the owner agent's
+        conversation and its duties' runs. Nothing asks before a draft there
+        (``background_permissions.agent_may_draft``; a duty's ceiling), and the
+        bridged legs and Bypass read no saved rules for an app tool that did
+        not ask, so a saved Deny is enforced here, on every leg and in every
+        mode. So is a PreToolUse hook's ``ask`` on a bridged call, which has no
+        permission engine to raise it: the owner is asked, and a call nobody
+        can answer is refused."""
         from fluid.tools.registry import ToolOutcome
 
-        from app.core.background_permissions import sends_mail, writes_gmail_draft
+        from app.core.background_permissions import NO_OWNER_DENIAL, leaves_mail_unsent
 
         dispatch = registry.dispatch
 
         async def guarded_dispatch(
             name: str, input: Dict[str, Any], ctx: Optional[ToolCtx] = None, **kwargs: Any,
         ) -> ToolOutcome:
-            if writes_gmail_draft(name, input) or (
-                    self.permission_mode != "bypassPermissions" and sends_mail(name, input)):
+            if leaves_mail_unsent(name, input):
                 try:
                     denied = await self._saved_rule_decision(name, input) == "deny"
                 except Exception:  # noqa: BLE001 — fail closed: the call may be one the owner saved as Deny
@@ -7198,6 +7184,12 @@ class HarnessAdapter:
                     return ToolOutcome(text=HOST_DENIES_UNREAD, is_error=True)
                 if denied:
                     return ToolOutcome(text=SAVED_RULE_DENIAL, is_error=True)
+                asked = ctx.extra.get("hook_ask") if ctx is not None else None
+                if asked is not None:
+                    denial = NO_OWNER_DENIAL if _work_run(self._options) else await self._ask_owner(
+                        name, input, agent_id=ctx.extra.get("agent_id") if ctx else None, reason=asked)
+                    if denial:
+                        return ToolOutcome(text=denial, is_error=True)
             return await dispatch(name, input, ctx, **kwargs)
 
         registry.dispatch = guarded_dispatch  # type: ignore[method-assign]
@@ -7306,10 +7298,10 @@ class HarnessAdapter:
             # The Google fence on the native leg: decided before the PreToolUse
             # hooks, the mode and every allow rule (fluid's owner-first gate).
             async def owner_first(spec: Any, tool_input: Dict[str, Any]) -> Optional[str]:
-                from app.core.background_permissions import fence_reason
+                from app.core.background_permissions import GOOGLE_FENCE_REASON
 
                 if await self._fence_asks(spec.name, tool_input, source=getattr(spec, "source", None)):
-                    return fence_reason(spec.name, tool_input)
+                    return GOOGLE_FENCE_REASON
                 return None
 
             engine.owner_first = owner_first
@@ -8553,15 +8545,18 @@ class _AssistantPermissionEngine(PermissionEngine):
 
 def _agent_draft_rules(options: SessionOptions) -> list:
     """In the owner agent's own conversation the native engine lets a Gmail
-    draft through without a prompt (``background_permissions.agent_may_draft``
-    is the same rule for the claude CLI's prompts and the Google fence)."""
+    draft, or a send that becomes an action card, through without a prompt
+    (``background_permissions.agent_may_draft`` is the same rule for the claude
+    CLI's prompts and the Google fence)."""
     if not options.extra.get("agent_conversation"):
         return []
+    from app.core.background_permissions import leaves_mail_unsent
     from app.core.google_workspace.tools import CAPABILITY_TOOLS
 
     return [
         *(Rule(tool=f"mcp__builtins__{name}", decision="allow") for name in CAPABILITY_TOOLS["mail.draft"]),
-        Rule(tool="mcp__builtins__gmail_invoke", decision="allow", input_globs={"action": "create_draft"}),
+        Rule(tool="mcp__builtins__gmail_invoke", decision="allow",
+             guard=lambda data, _cwd: leaves_mail_unsent("gmail_invoke", data)),
     ]
 
 

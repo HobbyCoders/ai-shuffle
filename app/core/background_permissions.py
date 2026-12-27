@@ -34,7 +34,8 @@ engine does not prompt, and its ceiling
 (``session_modes.work_run_ceiling``) allows or denies every call on its own.
 A call outside that ceiling is denied; it is never turned into an approval
 request the owner could wave through. So ``gmail_invoke`` stays high here for
-owner chats (except a draft in the agent's own conversation), while a work run
+owner chats (except, in the agent's own conversation, a draft or a send the
+gateway turns into the owner's action card), while a work run
 gets only the Gmail actions its capabilities list and nothing else.
 """
 from __future__ import annotations
@@ -725,27 +726,29 @@ def writes_gmail_draft(name: Any, tool_input: Any) -> bool:
 
     key = canonical(name)
     if key == "gmail_invoke":
-        return isinstance(tool_input, Mapping) and tool_input.get("action") == "create_draft"
+        from app.mcp.connector_gateway_sdk import invoked_action
+
+        return isinstance(tool_input, Mapping) and invoked_action(tool_input) == "create_draft"
     return key in CAPABILITY_TOOLS["mail.draft"]
 
 
-def sends_mail(name: Any, tool_input: Any) -> bool:
-    """Whether this call sends mail, or may: an action of the Gmail
-    connector's generic tool that its catalog lists as composing mail, other
-    than the draft, and any action the catalog does not list."""
-    if canonical(name) != "gmail_invoke":
-        return False
-    from app.core.connectors.gmail_actions import ACTIONS_BY_ID
+def leaves_mail_unsent(name: Any, tool_input: Any) -> bool:
+    """Whether this call, made in the owner agent's own conversation, sends
+    nothing by itself: a draft (:func:`writes_gmail_draft`), or a Gmail
+    connector send, which the gateway stores there as the owner's action card
+    (``connector_gateway_sdk.AGENT_MAIL_CARDS``) as ``PrepareAction`` does. In
+    any other session the same call sends."""
+    from app.mcp.connector_gateway_sdk import AGENT_MAIL_CARDS, invoked_action
 
-    data = tool_input if isinstance(tool_input, Mapping) else {}
-    known = ACTIONS_BY_ID.get(str(data.get("action") or "").strip())  # Read as the gateway reads it.
-    return known is None or (known.category == "compose" and known.id != "create_draft")
+    return writes_gmail_draft(name, tool_input) or (
+        canonical(name) == "gmail_invoke" and isinstance(tool_input, Mapping)
+        and invoked_action(tool_input) in AGENT_MAIL_CARDS)
 
 
 def _draft_rule(name: str) -> Rule:
-    """Low for a draft written in the owner agent's own conversation (the
+    """Low for mail that stays unsent in the owner agent's own conversation (the
     owner's decision, 2026-12-26: only sending it needs a card), else high."""
-    return lambda data, scope: LOW if scope.get("agent_conversation") and writes_gmail_draft(name, data) else HIGH
+    return lambda data, scope: LOW if scope.get("agent_conversation") and leaves_mail_unsent(name, data) else HIGH
 
 
 TOOL_LEVELS["gmail_invoke"] = _draft_rule("gmail_invoke")
@@ -845,11 +848,6 @@ GOOGLE_FENCE_NO_OWNER = (
     "Denied: this conversation holds Google mail, calendar or Drive data, so this tool needs the owner's yes on "
     "each call, and nobody can answer on this turn. Tell the owner what you wanted to do and wait for them."
 )
-MAIL_SEND_REASON = "Your agent never sends mail without your yes. Check who gets it and the whole text."
-MAIL_SEND_NO_OWNER = (
-    "Denied: sending mail needs the owner's yes on each call, and nobody can answer on this turn. Save it as a "
-    "draft instead (create_draft), tell the owner what you wanted to send, and wait for them."
-)
 GOOGLE_FENCE_CHANGED = (
     "Denied: this call changed after the owner approved it (a hook or an edit rewrote it), so it was not run. "
     "Make the call again to ask the owner about what it would send now."
@@ -892,10 +890,10 @@ def google_fence_exempt(name: Any, tool_input: Any = None, *, source: Optional[s
 
 async def agent_may_draft(name: Any, tool_input: Any, session_id: Optional[str], *,
                           source: Optional[str] = None) -> bool:
-    """Whether this call writes a Gmail draft in the owner agent's own
-    conversation, which needs no card (:func:`writes_gmail_draft`; the owner's
-    decision, 2026-12-26). The draft stays in the owner's mailbox: only an
-    approved action card sends it (``google_workspace.send``).
+    """Whether this call writes a Gmail draft, or proposes a send on its own
+    action card, in the owner agent's own conversation: neither needs a
+    permission prompt (:func:`leaves_mail_unsent`; the owner's decision,
+    2026-12-26). Only an approved action card sends mail from there.
 
     ``source`` as in :func:`google_fence_exempt`: an MCP server's tool of the
     same name never counts. A duty's background run needs none of this (its
@@ -905,7 +903,7 @@ async def agent_may_draft(name: Any, tool_input: Any, session_id: Optional[str],
     (``_prompt_needs_owner``). Read from the database on each check; a failed
     read answers False.
     """
-    if not session_id or not writes_gmail_draft(name, tool_input):
+    if not session_id or not leaves_mail_unsent(name, tool_input):
         return False
     if source in _NOT_APP_SOURCES or (str(name).startswith("mcp__") and source not in _APP_SOURCES):
         return False
@@ -915,30 +913,10 @@ async def agent_may_draft(name: Any, tool_input: Any, session_id: Optional[str],
     return await run_sync(is_agent_conversation, session_id)
 
 
-async def agent_sends_mail(name: Any, tool_input: Any, session_id: Optional[str]) -> bool:
-    """Whether this call sends mail (:func:`sends_mail`) from the owner
-    agent's own conversation. The owner's decision, 2026-12-26: that always
-    asks, in every mode and past every saved Allow, also when the agent never
-    held Google's tools. A failed read answers True."""
-    if not session_id or not sends_mail(name, tool_input):
-        return False
-    from app.core.owner_agent import local_active
-    from app.db.async_database import run_sync
-
-    try:
-        agent = await run_sync(local_active)
-    except Exception:  # noqa: BLE001 - doubt asks
-        logger.warning("Could not read whose conversation %s is; asking before it sends mail", session_id,
-                       exc_info=True)
-        return True
-    return bool(agent) and agent.get("conversation_session_id") == session_id
-
-
 async def google_fence_asks(name: Any, tool_input: Any, session_id: Optional[str], *,
                             source: Optional[str] = None) -> bool:
-    """Whether this call must have the owner's yes first: the owner agent
-    sends mail with it (:func:`agent_sends_mail`), or the session holds the
-    stored Google fact (``google_workspace.fence.held``) and the call is
+    """Whether this call must have the owner's yes first: the session holds
+    the stored Google fact (``google_workspace.fence.held``) and the call is
     neither :func:`google_fence_exempt` nor the agent's own Gmail draft
     (:func:`agent_may_draft`). Read from the database on each check;
     nothing else decides it (not the scope, the mode or a rule). A fenced
@@ -946,8 +924,6 @@ async def google_fence_asks(name: Any, tool_input: Any, session_id: Optional[str
     asks."""
     if not session_id or google_fence_exempt(name, tool_input, source=source):
         return False
-    if await agent_sends_mail(name, tool_input, session_id):
-        return True
     if await agent_may_draft(name, tool_input, session_id, source=source):
         return False
     from app.core.google_workspace import fence
@@ -958,28 +934,6 @@ async def google_fence_asks(name: Any, tool_input: Any, session_id: Optional[str
     except Exception:  # noqa: BLE001 - doubt asks
         logger.warning("Could not read the Google fence for %s; asking the owner", session_id, exc_info=True)
         return True
-
-
-def fence_reason(name: Any, tool_input: Any) -> str:
-    """Why a call :func:`google_fence_asks` holds back is asked about."""
-    return MAIL_SEND_REASON if sends_mail(name, tool_input) else GOOGLE_FENCE_REASON
-
-
-def fence_no_owner(name: Any, tool_input: Any) -> str:
-    """The refusal of such a call when nobody can answer."""
-    return MAIL_SEND_NO_OWNER if sends_mail(name, tool_input) else GOOGLE_FENCE_NO_OWNER
-
-
-async def fence_card(name: Any, tool_input: Any, session_id: Optional[str]) -> tuple[str, str]:
-    """The card's ``(title, description)``. The card shows the call's whole
-    input under them. For mail the title names who really gets it, which a
-    reply's input does not say; ``LookupError`` (a sentence) when that can't
-    be told, so the call is refused rather than shown without it."""
-    if not sends_mail(name, tool_input):
-        return "Text leaving this worker", fence_prompt(tool_input)
-    from app.mcp.connector_gateway_sdk import mail_recipients
-
-    return await mail_recipients(session_id, tool_input), MAIL_SEND_REASON
 
 
 def fence_prompt(tool_input: Any) -> str:
