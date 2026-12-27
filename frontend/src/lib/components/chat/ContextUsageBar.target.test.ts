@@ -9,6 +9,7 @@
  * directly.
  */
 import { render, cleanup, fireEvent } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Controllable target store standing in for the real derived one.
@@ -20,6 +21,7 @@ function setTarget(v: string | null) {
 }
 let _deviceName: string | null = null;
 vi.mock('$lib/stores/usage-target', () => ({
+	UNLISTED_OWNER: '__unlisted_owner__',
 	usageTargetInstance: {
 		get current() {
 			return _target;
@@ -42,14 +44,16 @@ vi.mock('$lib/stores/usage-target', () => ({
 }));
 
 import ContextUsageBar from './ContextUsageBar.svelte';
+import { activeSession } from '$lib/stores/active-session';
 import { rateLimit } from '$lib/stores/rate-limit';
 import { usageSections } from '$lib/stores/expansion-preferences';
 
 const future = () => new Date(Date.now() + 3_600_000).toISOString();
 
-function openPopover(container: HTMLElement) {
-	const pill = container.querySelector('.usage-indicator') as HTMLButtonElement;
-	return fireEvent.click(pill);
+/** The phone's page, mounted beside the ring as the phone mounts it: it draws every row. */
+function openPage(container: HTMLElement) {
+	render(ContextUsageBar, { target: container, props: { inline: true } });
+	return tick();
 }
 
 function twoInstallSnapshot() {
@@ -76,6 +80,7 @@ function twoInstallSnapshot() {
 
 beforeEach(() => {
 	setTarget(null);
+	activeSession.setModelOverride(null);
 	_deviceName = null;
 	localStorage.clear();
 	rateLimit.__resetForTests();
@@ -89,21 +94,33 @@ describe('ContextUsageBar — resolved target', () => {
 
 		setTarget('worker');
 		const remote = render(ContextUsageBar);
-		await openPopover(remote.container);
+		await openPage(remote.container);
 		expect(remote.container.querySelector('.popover-row .row-pct')?.textContent).toBe('88% left');
 		cleanup();
 
 		setTarget(null); // self → primary
 		const local = render(ContextUsageBar);
-		await openPopover(local.container);
+		await openPage(local.container);
 		expect(local.container.querySelector('.popover-row .row-pct')?.textContent).toBe('12% left');
 	});
 
-	it('popover shows ONLY the remote install for a remote target', async () => {
+	it('the desktop popover leads with the remote install, named, and never the self one', async () => {
+		twoInstallSnapshot();
+		setTarget('worker');
+		activeSession.setModelOverride('opus');
+		const { container } = render(ContextUsageBar);
+		await fireEvent.click(container.querySelector('.usage-indicator')!);
+		const plan = container.querySelector('[aria-label="Plan usage"]')!.textContent!.replace(/\s+/g, ' ');
+		expect(plan).toContain('Claude Worker');
+		expect(plan).toContain('88% left');
+		expect(container.textContent).not.toMatch(/Studio|12%/);
+	});
+
+	it('shows ONLY the remote install for a remote target', async () => {
 		twoInstallSnapshot();
 		setTarget('worker');
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		// A single section + row for the resolved remote install — never the self one.
 		expect(container.querySelectorAll('.popover-section').length).toBe(1);
 		// One reported row; the weekly row keeps its place as a placeholder.
@@ -142,7 +159,7 @@ describe('ContextUsageBar — resolved target', () => {
 		const { container } = render(ContextUsageBar);
 		// The pill is always present now.
 		expect(container.querySelector('.usage-indicator')).not.toBeNull();
-		await openPopover(container);
+		await openPage(container);
 		expect(container.querySelector('.section-device')?.textContent).toBe('Claude');
 		expect(container.querySelector('.usage-meta-text')?.textContent).toBe('Not reported from ServerWorker yet');
 		// Same skeleton as a reported section: placeholder rows, no figures.
@@ -162,7 +179,7 @@ describe('ContextUsageBar — resolved target', () => {
 		] });
 		setTarget('worker');
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		expect(container.querySelector('.section-device')).toBeNull();
 		expect(container.textContent).not.toContain('No usage data yet');
 	});
@@ -190,7 +207,7 @@ describe('ContextUsageBar — installs sharing one Claude account (#1980)', () =
 		sharedAccount();
 		setTarget(null);
 		const { container } = render(ContextUsageBar);
-		await openPopover(container);
+		await openPage(container);
 		expect(container.querySelector('.popover-row .row-pct')?.textContent).toBe('35% left');
 		const meta = container.querySelector('.usage-meta-text');
 		expect(meta?.textContent).toBe('Checked 2m ago · from Worker');

@@ -19,8 +19,12 @@
  *      a mirrored or handed-off row's `instance_id` can be null or name another
  *      install, so the owning device id comes first; the usage store matches it
  *      against each bucket's `deviceId`.
- *   2. No sessionId (new chat) → self (null).
- *   3. Row not found → self (null).
+ *   2. No sessionId (new chat) → the worker picked in "Runs on"
+ *      (`deviceIntent`, the id the send goes to), else self (null). Once sent,
+ *      the pick is spent before the chat has an id: still not this worker.
+ *   3. Row not found → self (null), unless the chat is known to run elsewhere:
+ *      just sent to another worker, or opened from beyond the loaded list.
+ *      Its worker's id is not known then, so it matches no bucket.
  *
  * Plain `.ts` (no $state runes) so it can be imported before component init.
  */
@@ -30,29 +34,37 @@ import { activeSession, type ActiveSessionState } from './active-session';
 import { sessions } from './app-data.svelte';
 import type { Session } from '$lib/api/sessions';
 
+/** Another worker's chat whose worker id is not known here: no install has it. */
+export const UNLISTED_OWNER = '__unlisted_owner__';
+
+type Viewed = Pick<ActiveSessionState, 'sessionId' | 'deviceIntent' | 'isRemote' | 'ownerDeviceName'>
+	& Partial<Pick<ActiveSessionState, 'messages'>>;
+
+/** A first message sent to another worker: the pick is spent, the chat's id has not arrived. */
+const onItsWay = (active: Viewed) => active.isRemote === true && !!active.messages?.length;
+
 /**
  * Pure resolver — exported for tests. Takes just the fields it needs so it can
  * be exercised without standing up the whole store graph.
  */
 export function resolveTargetInstance(
-	active: Pick<ActiveSessionState, 'sessionId'>,
+	active: Viewed,
 	sessionRows: Pick<Session, 'id' | 'instance_id' | 'owner_device_id'>[]
 ): string | null {
-	if (active.sessionId) {
-		const row = sessionRows.find((r) => r.id === active.sessionId);
-		if (!row) return null; // Not in the list (yet) → assume local/self.
-		return row.owner_device_id || row.instance_id || null;
-	}
-	return null;
+	if (!active.sessionId) return active.deviceIntent?.id || (onItsWay(active) ? UNLISTED_OWNER : null);
+	const row = sessionRows.find((r) => r.id === active.sessionId);
+	if (!row) return active.isRemote ? UNLISTED_OWNER : null;
+	return row.owner_device_id || row.instance_id || null;
 }
 
 /** The viewed session's owning-device name, for "nothing reported from X" lines. */
 export function resolveTargetDeviceName(
-	active: Pick<ActiveSessionState, 'sessionId'>,
+	active: Viewed,
 	sessionRows: Pick<Session, 'id' | 'device_name'>[]
 ): string | null {
-	if (!active.sessionId) return null;
-	return sessionRows.find((r) => r.id === active.sessionId)?.device_name ?? null;
+	if (!active.sessionId) return active.deviceIntent?.name || (onItsWay(active) ? active.ownerDeviceName : null) || null;
+	const row = sessionRows.find((r) => r.id === active.sessionId);
+	return (row ? row.device_name : active.isRemote ? active.ownerDeviceName : null) ?? null;
 }
 
 function _compute(): string | null {
@@ -89,7 +101,7 @@ function _recomputeDeviceName() {
 activeSession.subscribe(() => _recomputeDeviceName());
 sessions.subscribe(() => _recomputeDeviceName());
 
-/** The owning device's name for the viewed session (null = unknown/new chat). */
+/** The owning device's name for the viewed or composed session (null = this one, or unknown). */
 export const usageTargetDeviceName = {
 	get current(): string | null {
 		return _deviceName.current;

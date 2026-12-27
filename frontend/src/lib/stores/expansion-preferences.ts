@@ -2,7 +2,6 @@
 import { preferenceSync } from '$lib/services/preferences';
 import { createPersistedStore, type PersistedSync } from './persisted';
 
-const BREAKDOWN_KEY = 'aihub.contextBreakdownOpen';
 const SECTION_PREFIX = 'aihub.usageSectionOpen:';
 const GROUPS_KEY = 'sidebar-collapsed-groups';
 
@@ -17,16 +16,8 @@ function keysWithPrefix(storage: Storage, prefix: string): string[] {
 }
 
 export function createExpansionPreferences(sync: PersistedSync, storage?: Storage) {
-	// The breakdown and section caches predate the one-JSON-key convention ('0'/'1' flags,
-	// one key per section) and components read them as-is, so they keep their layout.
-	const breakdown = createPersistedStore<boolean>({
-		key: 'context_breakdown_open', initial: true,
-		normalize: value => typeof value === 'boolean' ? value : undefined,
-		cache: {
-			read: s => { const stored = s.getItem(BREAKDOWN_KEY); return stored === null ? undefined : stored !== '0'; },
-			write: (s, open) => s.setItem(BREAKDOWN_KEY, flag(open))
-		}
-	}, sync, storage);
+	// The section cache predates the one-JSON-key convention ('0'/'1' flags, one key per
+	// section) and the phone's usage page reads it as-is, so it keeps its layout.
 	const sections = createPersistedStore<Record<string, boolean>>({
 		key: 'context_usage_sections', initial: {}, normalize: booleanRecord,
 		cache: {
@@ -54,13 +45,12 @@ export function createExpansionPreferences(sync: PersistedSync, storage?: Storag
 		key: 'running_tasks_open', ui: true, initial: true,
 		normalize: value => typeof value === 'boolean' ? value : undefined
 	}, sync, storage);
-	return { breakdown, sections, groups, hiddenProviders, runningTasks };
+	return { sections, groups, hiddenProviders, runningTasks };
 }
 
 let storage: Storage | undefined;
 try { storage = globalThis.localStorage; } catch { /* SSR or blocked storage. */ }
 export const {
-	breakdown: contextBreakdown,
 	sections: usageSections,
 	groups: sidebarGroups,
 	hiddenProviders: hiddenUsageProviders,

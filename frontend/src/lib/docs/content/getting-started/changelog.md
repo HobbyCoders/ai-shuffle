@@ -20,6 +20,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - While an agent thinks or works, the chat shows a small pill with an animated dot grid in your theme's colours. Thinking pulses outwards; working draws sparks inwards.
 - The running tasks list names each swarm agent as it finishes, without opening the swarm. An agent or swarm that has run for ten minutes shows its last activity, and a warning after 30 quiet minutes.
 - Tool calls, agents, plans, swarms, git steps and chats share one set of state icons, and each draws itself in when its state changes.
+- On the desktop, the usage panel behind the context ring starts with the answer: what is left of the plan this chat runs on, and when it resets. **All accounts** lists the rest. The chat's own context has a separate part below, so it no longer looks like part of the plan.
 - The effort picker is one filled bar with the level's name over the thumb, in a shorter card. **Auto** is gone: the picker shows the level that runs, which is the model's default until you pick one.
 - Switches, checkboxes, choices, sliders and number fields have one new look and snap into place.
 - The phone app opens on your chats: how many need you and how many work in large type, then every chat with what it is doing. A bar at your thumb holds the menu, **Ask anything** and search. Swipe right in a chat, or go back, to return.
