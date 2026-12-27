@@ -13,13 +13,15 @@
 	import { ChevronLeft, ChevronRight, ExternalLink, Eye } from 'lucide-svelte';
 	import { reducedMotion } from '$lib/motion/spring';
 	import { formatTokenCount, isWindowKnown, type ContextBreakdown } from './context-usage';
-	import { slotName, usageFigure, type UsageAccount, type UsageSlot } from './usage-account';
+	import { accountPlan as plan, slotName, usageFigure, type UsageAccount, type UsageSlot } from './usage-account';
 
 	interface Props {
 		/** Visible accounts, in list order. */
 		accounts: UsageAccount[];
 		/** The account whose plan or key this chat runs on. */
 		current: UsageAccount | null;
+		/** Said in its place when the account cannot be known here: whose choice it is, and why. */
+		unknown?: { name: string; why: string } | null;
 		hidden: { id: string; label: string }[];
 		context: ContextBreakdown;
 		/** Tokens the next turn's window holds, when it differs from this one's. */
@@ -32,7 +34,7 @@
 	}
 
 	let {
-		accounts, current, hidden, context, nextWindow, modelLabel, shift,
+		accounts, current, unknown = null, hidden, context, nextWindow, modelLabel, shift,
 		element = $bindable(null), onHide, onShow
 	}: Props = $props();
 
@@ -98,10 +100,6 @@
 	const RADIUS = 6;
 	const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
-	/** A plan or device name; "API" and "Subscription" only where they tell two accounts apart. */
-	function plan(a: UsageAccount): string | null {
-		return (a.subtext === 'API' || a.subtext === 'Subscription') && a.label === a.name ? null : a.subtext;
-	}
 	/** An account on the short "All accounts" line: more than its brand only when that names this chat's provider or a second account too. */
 	const shortName = (a: UsageAccount) => a.twin || a.name === current?.name ? a.label.replace(' · ', ' ') : a.name;
 	const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -169,9 +167,9 @@
 		<span class="name">All accounts</span>
 		<span class="num state">
 			{#if alarms.length > 0}
-				<span class="danger">{shortName(alarms[0].account)} {alarms[0].figure.text}</span>{#if alarms.length > 1}<span class="quiet">, +{alarms.length - 1} more</span>{/if}
+				<span class="name danger" title={shortName(alarms[0].account)}>{shortName(alarms[0].account)}</span><span class="danger">{' '}{alarms[0].figure.text}</span>{#if alarms.length > 1}<span class="quiet">, +{alarms.length - 1} more</span>{/if}
 			{:else if signIn}
-				<span class="quiet">{shortName(signIn)} needs sign-in</span>
+				<span class="name quiet" title={shortName(signIn)}>{shortName(signIn)}</span><span class="quiet">{' '}needs sign-in</span>
 			{:else}
 				<span class="quiet">{accounts.length || `${hidden.length} hidden`}</span>
 			{/if}
@@ -248,8 +246,9 @@
 				</div>
 			</div>
 		{:else}
-			{#if current && figure}
+			{#if (current && figure) || unknown}
 				<section aria-label="Plan usage">
+					{#if current && figure}
 					<button type="button" class="hero" data-pane={current.id} onclick={() => open(current.id)}>
 						<span class="who">{@render who(current)}</span>
 						<span class="big num">
@@ -273,7 +272,14 @@
 							{@render go_on()}
 						</button>
 					{/if}
-					{@render allAccounts()}
+					{:else if unknown}
+					<div class="hero">
+						<span class="who"><span class="name" title={unknown.name}>{unknown.name}</span></span>
+						<span class="big num">Not reported</span>
+						<span class="quiet">{unknown.why}</span>
+					</div>
+					{/if}
+					{#if hasAccounts}{@render allAccounts()}{/if}
 				</section>
 				<section class="foot" aria-label="This chat">
 					<button type="button" class="context-line" data-pane="context" onclick={() => open('context')}>
@@ -352,7 +358,7 @@
 		cursor: pointer;
 	}
 	:is(button, a):focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
-	:is(.hero, .line, .context-line, .back, .show):hover { background: var(--hover); }
+	:is(button.hero, .line, .context-line, .back, .show):hover { background: var(--hover); }
 
 	.quiet { color: var(--muted-foreground); font-weight: 400; }
 	.warning { color: var(--warning); }
@@ -396,7 +402,9 @@
 	.line .num.quiet, .line .num .quiet { font-weight: 400; }
 	.line.account { grid-template-columns: minmax(0, 1fr) auto 12px; }
 	.line.account[data-pane='all'] { grid-template-columns: auto minmax(0, 1fr) 12px; }
-	.state { overflow: hidden; text-align: right; text-overflow: ellipsis; }
+	/* A long name gives way, never the figure after it. */
+	.state { display: flex; justify-content: flex-end; min-width: 0; }
+	.state > :not(.name) { flex: none; white-space: pre; }
 
 	/* The other part: its own surface, so it never reads as one more row above. */
 	.foot { margin: 6px -6px -6px; padding: 6px; border-top: 1px solid var(--edge); background: var(--hover); }

@@ -21,6 +21,7 @@ function setTarget(v: string | null) {
 }
 let _deviceName: string | null = null;
 vi.mock('$lib/stores/usage-target', () => ({
+	UNLISTED_OWNER: '__unlisted_owner__',
 	usageTargetInstance: {
 		get current() {
 			return _target;
@@ -43,6 +44,7 @@ vi.mock('$lib/stores/usage-target', () => ({
 }));
 
 import ContextUsageBar from './ContextUsageBar.svelte';
+import { activeSession } from '$lib/stores/active-session';
 import { rateLimit } from '$lib/stores/rate-limit';
 import { usageSections } from '$lib/stores/expansion-preferences';
 
@@ -78,6 +80,7 @@ function twoInstallSnapshot() {
 
 beforeEach(() => {
 	setTarget(null);
+	activeSession.setModelOverride(null);
 	_deviceName = null;
 	localStorage.clear();
 	rateLimit.__resetForTests();
@@ -104,6 +107,7 @@ describe('ContextUsageBar — resolved target', () => {
 	it('the desktop popover leads with the remote install, named, and never the self one', async () => {
 		twoInstallSnapshot();
 		setTarget('worker');
+		activeSession.setModelOverride('opus');
 		const { container } = render(ContextUsageBar);
 		await fireEvent.click(container.querySelector('.usage-indicator')!);
 		const plan = container.querySelector('[aria-label="Plan usage"]')!.textContent!.replace(/\s+/g, ' ');

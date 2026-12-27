@@ -8,8 +8,8 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
 import ContextUsageBar from './ContextUsageBar.svelte';
-import { quotaGroupFor } from './usage-account';
-import { hydrateModelRegistry } from '$lib/constants/models';
+import { nameAccounts, quotaGroupFor, type NamedAccount } from './usage-account';
+import { hydrateModelRegistry, setReadyProviders } from '$lib/constants/models';
 import { rateLimit, type ProviderUsageEntry, type SnapshotInstance } from '$lib/stores/rate-limit';
 import type { PreferenceAdapter } from '$lib/services/preference-sync';
 
@@ -24,7 +24,8 @@ const mocks = vi.hoisted(() => {
 	}
 	const CHAT = {
 		sessionId: 'sample-chat' as string | null, isStreaming: false, modelOverride: null as string | null, contextWindowChoice: null,
-		liveProvider: null as string | null, deviceIntent: null as { id: string; name: string } | null,
+		liveProvider: null as string | null, liveModel: null as string | null, deviceIntent: null as { id: string; name: string } | null,
+		worktreeIntent: 'local', worktreeMode: 'new', worktreeBranch: '',
 		isRemote: undefined as boolean | undefined, ownerDeviceName: undefined as string | undefined,
 		messages: [] as unknown[], historyPartial: false, contextUsed: null, liveContextUsage: null,
 		totalTokensIn: 0, totalTokensOut: 0, totalCacheCreationTokens: 0, totalCacheReadTokens: 0,
@@ -72,8 +73,9 @@ const row = (over: Partial<ProviderUsageEntry> & { provider_id: string }): Provi
 function readings(providers: ProviderUsageEntry[] = [], snapshots: SnapshotInstance[] = [SELF]) {
 	rateLimit.applySnapshot({ available: true, windows: [], snapshots, self_instance_id: 'self', self_device_id: 'dev_self', providers });
 }
-async function registry(...providers: Record<string, unknown>[]) {
-	mocks.get.mockResolvedValue({ models: [{ value: 'opus', label: 'Opus', family: 'opus' }], default: 'opus', legacy_map: {},
+const registry = (...providers: Record<string, unknown>[]) => registryWith('opus', ...providers);
+async function registryWith(serverDefault: string, ...providers: Record<string, unknown>[]) {
+	mocks.get.mockResolvedValue({ models: [{ value: 'opus', label: 'Opus', family: 'opus' }], default: serverDefault, legacy_map: {},
 		claude: { auth_kind: 'subscription', plan_type: 'max' }, providers: providers.map((p) => ({ models: [], default_model: null, ...p })) });
 	await hydrateModelRegistry();
 }
@@ -100,6 +102,7 @@ beforeEach(async () => {
 	localStorage.clear();
 	for (const adapter of mocks.adapters.values()) adapter.apply(undefined);
 	rateLimit.__resetForTests();
+	setReadyProviders(null);
 	chat({});
 	runsOn(null);
 	await registry();
@@ -111,13 +114,13 @@ afterEach(() => {
 
 describe('the worker a chat runs on', () => {
 	it('is the one picked in "Runs on" while a new chat is unsent', async () => {
-		chat({ sessionId: null });
+		chat({ sessionId: null, modelOverride: 'opus' });
 		readings([], [SELF, STUDIO]);
 		await open();
 		expect(hero()).toContain('80% left');
 		// The pick moves the open popover too, by install id or network device id.
 		for (const id of ['studio', 'dev_studio']) {
-			chat({ sessionId: null, deviceIntent: { id, name: 'Studio' } });
+			chat({ sessionId: null, modelOverride: 'opus', deviceIntent: { id, name: 'Studio' } });
 			await tick();
 			expect(hero()).toContain('5% left');
 			expect(hero()).not.toContain('80%');
@@ -128,7 +131,7 @@ describe('the worker a chat runs on', () => {
 	});
 
 	it('says so when the picked worker has reported nothing, instead of this one’s number', async () => {
-		chat({ sessionId: null, deviceIntent: { id: 'studio', name: 'Studio' } });
+		chat({ sessionId: null, modelOverride: 'opus', deviceIntent: { id: 'studio', name: 'Studio' } });
 		readings([], [SELF]);
 		await open();
 		expect(hero()).toBe('Claude Studio No reading yet Not reported from Studio yet');
@@ -136,7 +139,7 @@ describe('the worker a chat runs on', () => {
 
 	it('stays the other worker after sending, before its row is in the chat list', async () => {
 		mocks.sessions.set([]);
-		chat({ sessionId: 'just-sent', isRemote: true, ownerDeviceName: 'Studio' });
+		chat({ sessionId: 'just-sent', modelOverride: 'opus', isRemote: true, ownerDeviceName: 'Studio' });
 		readings([], [SELF, STUDIO]);
 		await open();
 		expect(hero()).not.toContain('80%');
@@ -144,6 +147,19 @@ describe('the worker a chat runs on', () => {
 		chat({ sessionId: 'just-sent', isRemote: false });
 		await tick();
 		expect(hero()).toContain('80% left');
+	});
+
+	it('never flashes this one’s number between the send and the new chat’s id', async () => {
+		readings([], [SELF, STUDIO]);
+		const sending = { sessionId: null, isRemote: true, ownerDeviceName: 'Studio', messages: [{ id: 'm', role: 'user' }] };
+		chat({ ...sending, modelOverride: 'opus' });
+		await open();
+		expect(hero()).toBe('Claude Studio No reading yet Not reported from Studio yet');
+		chat(sending);
+		await tick();
+		expect(hero()).toBe('Studio Not reported Depends on Studio’s default model');
+		cleanup();
+		expect(text(phone())).toContain('80% left');
 	});
 
 	it('leaves the phone page on this worker for an unsent or unlisted chat', async () => {
@@ -155,6 +171,104 @@ describe('the worker a chat runs on', () => {
 			expect(text(page)).toContain('80% left');
 			expect(text(page)).not.toContain('5% left');
 			cleanup();
+		}
+	});
+});
+
+describe('a chat for another worker with no model picked', () => {
+	const UNKNOWN = 'Studio Not reported Depends on Studio’s default model';
+	const draft = { sessionId: null, deviceIntent: { id: 'studio', name: 'Studio' } };
+	const CODEX = row({ provider_id: 'codex', provider_type: 'chatgpt', provider_name: 'ChatGPT', plan_type: 'plus',
+		windows: [{ type: 'five_hour', utilization: 40, resets_at: at(2) }] });
+	const codexRow = { id: 'codex', name: 'ChatGPT', provider_type: 'chatgpt', auth_kind: 'subscription', plan_type: 'plus',
+		models: [{ id: 'gpt-6-astra', label: 'GPT-6 Astra' }], default_model: 'gpt-6-astra' };
+
+	it('leads with no account: that worker runs its own default, which can be another provider', async () => {
+		chat(draft);
+		readings([CODEX], [SELF, STUDIO]);
+		await open();
+		expect(hero()).toBe(UNKNOWN);
+		expect(popover().querySelector('button.hero')).toBeNull();
+		await press(line('all'));
+		expect(accountRows()).toHaveLength(2);
+		expect(text(popover())).not.toContain('In this chat');
+	});
+
+	it('leads with the account of a model that is really picked', async () => {
+		await registry(codexRow);
+		readings([CODEX], [SELF, STUDIO]);
+		chat({ ...draft, modelOverride: 'opus' });
+		await open();
+		expect(hero()).toContain('5% left');
+		chat({ ...draft, modelOverride: 'prov:codex:gpt-6-astra' });
+		await tick();
+		expect(hero()).toContain('OpenAI Plus 60% left');
+	});
+
+	it('knows the model the sender names itself, when this worker’s default cannot run', async () => {
+		await registry(codexRow);
+		setReadyProviders(['openai']);
+		readings([CODEX], [SELF, STUDIO]);
+		chat(draft);
+		await open();
+		expect(hero()).toContain('OpenAI Plus 60% left');
+		// The request that makes a worktree and names its branch carries a picked model only.
+		chat({ ...draft, worktreeIntent: 'worktree' });
+		await tick();
+		expect(hero()).toBe(UNKNOWN);
+		chat({ ...draft, worktreeIntent: 'worktree', worktreeBranch: 'feat/named' });
+		await tick();
+		expect(hero()).toContain('OpenAI Plus 60% left');
+	});
+
+	it('stays unknown once sent, until that worker says what it runs', async () => {
+		await registryWith('prov:codex:gpt-6-astra', codexRow);
+		runsOn('dev_studio');
+		readings([CODEX], [SELF, STUDIO]);
+		chat({ isRemote: true });
+		await open();
+		expect(hero()).toBe(UNKNOWN);
+		chat({ isRemote: true, liveModel: 'claude-opus-5-5' });
+		await tick();
+		expect(hero()).toContain('Claude Studio 5% left');
+		chat({ isRemote: true, liveModel: 'gpt-6-astra', liveProvider: 'codex' });
+		await tick();
+		expect(hero()).toContain('OpenAI Plus 60% left');
+	});
+
+	it('is a chat on this worker as before, and the phone page reads it as one', async () => {
+		readings([], [SELF, STUDIO]);
+		chat({ sessionId: null });
+		await open();
+		expect(hero()).toContain('80% left');
+		cleanup();
+		chat(draft);
+		expect(text(phone())).toContain('80% left');
+	});
+});
+
+describe('a chat whose model the browser cannot place', () => {
+	it('leads with no account when every model is switched off', async () => {
+		await registryWith('');
+		chat({ sessionId: null });
+		readings();
+		await open();
+		expect(hero()).toMatch(/Context window/);
+	});
+
+	it('keeps a bare Claude pick on the gateway it is bound to when that one lists the model, as the worker does', async () => {
+		const models = [{ id: 'opus', label: 'Opus' }];
+		const gateway = (id: string, over = {}) => ({ id, name: 'Gateway', provider_type: 'custom', auth_kind: 'api', models, ...over });
+		const usage = (id: string) => row({ provider_id: id, provider_type: 'custom', provider_name: 'Gateway', windows: [{ type: 'day', utilization: 40 }] });
+		await registry(gateway('gw'), gateway('empty', { models: [] }), gateway('claude-api', { provider_type: 'anthropic', name: 'Claude API' }));
+		readings([usage('gw'), usage('empty'), usage('claude-api')]);
+		chat({ modelOverride: 'opus', liveProvider: 'gw' });
+		await open();
+		expect(hero()).toContain('40% used');
+		for (const liveProvider of ['empty', 'claude-api', null]) {
+			chat({ modelOverride: 'opus', liveProvider });
+			await tick();
+			expect(hero()).toContain('80% left');
 		}
 	});
 });
@@ -225,6 +339,27 @@ describe('an Antigravity chat', () => {
 		await open();
 		await press(line('all'));
 		expect(accountRows()).toContain('Antigravity Personal 80% left');
+	});
+});
+
+describe('nameAccounts', () => {
+	const API = { subtext: 'API', subscription: false, kind: 'API key' };
+	const read = (...entries: (Partial<NamedAccount> & { id: string; name: string })[]) =>
+		nameAccounts(entries.map((e) => ({ ...API, rowName: null, ...e }))).map((e) => e.label);
+
+	it('tells apart accounts that still read the same under their own names', () => {
+		// The same name twice, whatever its case; a gateway named like a plan; no names at all.
+		expect(read({ id: 'b', name: 'Antigravity', rowName: 'personal' }, { id: 'a', name: 'Antigravity', rowName: 'Personal' }))
+			.toEqual(['Antigravity · personal (API key 2)', 'Antigravity · Personal (API key)']);
+		expect(read({ id: 'plan', name: 'Claude', subtext: 'Max', subscription: true }, { id: 'gw', name: 'Claude Max', rowName: 'Claude Max' }))
+			.toEqual(['Claude', 'Claude Max · API key']);
+		expect(read({ id: 'a', name: 'Gateway', rowName: 'Gateway' }, { id: 'b', name: 'Gateway', rowName: 'Gateway' }))
+			.toEqual(['Gateway · API key', 'Gateway · API key 2']);
+	});
+
+	it('leaves accounts that already read apart as they are', () => {
+		expect(read({ id: 'plan', name: 'OpenAI', subtext: 'Plus', subscription: true }, { id: 'key', name: 'OpenAI' }, { id: 'or', name: 'OpenRouter' }))
+			.toEqual(['OpenAI · Plus', 'OpenAI · API', 'OpenRouter']);
 	});
 });
 
@@ -301,6 +436,59 @@ describe('a refused credential', () => {
 		expect(hero()).not.toContain('99');
 	});
 
+	const ACCOUNT = row({ provider_id: 'openrouter-account:router', provider_type: 'openrouter_account', provider_name: 'OpenRouter', credits: { balance_remaining: 99 } });
+	it.each([['read before', KEY], ['never read', { ...KEY, fetched_at: null, credits: null }]])(
+		'of the key that runs the chat outranks the balance a management key still reads (%s)', async (_, refusedKey) => {
+			chat({ liveProvider: 'router' });
+			// Same order as the list sorts them, and the other way round.
+			for (const providers of [[refusedKey, ACCOUNT], [ACCOUNT, refusedKey]]) {
+				readings(providers);
+				await open();
+				expect(hero()).toMatch(/^OpenRouter API Key refused/);
+				await press(line('all'));
+				expect(accountRows()).toEqual(expect.arrayContaining(['OpenRouter API In this chat Key refused', 'OpenRouter Account $99.00 left']));
+				cleanup();
+			}
+		});
+
+	it('of a hidden key never brings the account’s balance forward in its place', async () => {
+		chat({ liveProvider: 'router' });
+		readings([KEY, ACCOUNT]);
+		await open();
+		await press(line('provider:router'));
+		await press(within(popover()).getByRole('button', { name: 'Hide OpenRouter · API usage' }));
+		expect(within(popover()).getByRole('button', { name: 'Show OpenRouter · API usage' })).toBeTruthy();
+		await press(popover().querySelector('.back')!);
+		expect(hero()).toMatch(/Context window/);
+	});
+
+	it('is what the phone says too, in the one row it keeps for the two', async () => {
+		chat({ liveProvider: 'router' });
+		readings([KEY, ACCOUNT]);
+		const page = phone();
+		const group = within(page).getByRole('button', { name: /^API keys/ });
+		expect(text(group)).toContain('1 account OpenRouter Key refused');
+		await press(group);
+		expect(page.querySelectorAll('.provider-header')).toHaveLength(1);
+		expect(text(page)).not.toContain('$99');
+	});
+
+	it('is not needed for the key’s own limit to lead when that runs out first', async () => {
+		chat({ liveProvider: 'router' });
+		const key = (left: number) => ({ ...KEY, status: 'fresh' as const, fetched_at: T0, last_error_kind: null, credits: { limit_remaining: left } });
+		readings([ACCOUNT, key(3)]);
+		await open();
+		expect(hero()).toBe('OpenRouter API $3.00 left On this key');
+		cleanup();
+		readings([ACCOUNT, key(500)]);
+		await open();
+		expect(hero()).toBe('OpenRouter $99.00 left Account balance');
+		cleanup();
+		// The phone page reads the balance, as before.
+		readings([ACCOUNT, key(3)]);
+		expect(text(within(phone()).getByRole('button', { name: /^API keys/ }))).toContain('$99.00 left');
+	});
+
 	it('is what the phone’s row says as well', async () => {
 		readings([KEY]);
 		const page = phone();
@@ -332,6 +520,23 @@ describe('two accounts of one brand and kind', () => {
 		await press(within(popover()).getByRole('button', { name: 'Hide Antigravity · Work usage' }));
 		expect(within(popover()).getByRole('button', { name: 'Show Antigravity · Work usage' })).toBeTruthy();
 		expect(accountRows()).toContain('Antigravity Personal 70% left');
+	});
+
+	it('say which is the key when a sign-in’s plan reads like a key’s name', async () => {
+		await registry(agyRow({ id: 's' }), name('w', 'Work'), name('p', 'Personal'));
+		readings([usage('s', 'Antigravity', 10), usage('w', 'Work', 30), usage('p', 'Personal', 50)]);
+		await open();
+		await press(line('all'));
+		expect(accountRows()).toEqual(expect.arrayContaining([
+			'Antigravity Personal 90% left', 'Antigravity Work 70% left', 'Antigravity Personal (API key) 50% left']));
+		await press(line('provider:p'));
+		await press(within(popover()).getByRole('button', { name: 'Hide Antigravity · Personal (API key) usage' }));
+		await press(line('provider:s'));
+		await press(within(popover()).getByRole('button', { name: 'Hide Antigravity · Personal usage' }));
+		// Hidden together, each still says which it is.
+		for (const label of ['Antigravity · Personal', 'Antigravity · Personal (API key)']) {
+			expect(within(popover()).getByRole('button', { name: `Show ${label} usage` })).toBeTruthy();
+		}
 	});
 
 	it('keep the plain name while there is only one', async () => {

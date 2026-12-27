@@ -44,6 +44,16 @@ describe('resolveTargetInstance', () => {
 		expect(resolveTargetInstance(active({ sessionId: 'just-sent', isRemote: false }), [])).toBeNull();
 	});
 
+	it('stays the other worker while a sent chat has no id yet and its pick is already spent', () => {
+		const messages = [{}] as Active['messages'];
+		const sending = active({ isRemote: true, ownerDeviceName: 'Studio', messages });
+		expect(resolveTargetInstance(sending, [])).toBe(UNLISTED_OWNER);
+		expect(resolveTargetDeviceName(sending, [])).toBe('Studio');
+		// A refused first send gives its draft back: nothing is on its way any more.
+		expect(resolveTargetInstance({ ...sending, messages: [] }, [])).toBeNull();
+		expect(resolveTargetInstance({ ...sending, isRemote: false }, [])).toBeNull();
+	});
+
 	it('names a network session by its owner device, whatever its instance_id says', () => {
 		// On a worker network a mirrored row's instance_id is null and a handed-off
 		// one can still name the install it came from; the owner device decides.

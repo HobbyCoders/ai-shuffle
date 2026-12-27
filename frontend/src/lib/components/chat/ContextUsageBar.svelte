@@ -50,6 +50,8 @@
 	import { FAL_USAGE_ACCOUNT, lastPaidApiCharge } from './session-api-usage';
 	import { providerStatusAt } from '$lib/stores/rate-limit';
 	import { activeSession } from '$lib/stores/active-session';
+	import { sessions } from '$lib/stores/app-data.svelte';
+	import { modelToSend } from '$lib/stores/session/model-to-send';
 	import { getContextMaxForModel } from '$lib/constants/chat';
 	import { isContextWindowChoice } from '$lib/constants/model-context';
 	import { selectedContextWindow } from '$lib/stores/session/context-window';
@@ -67,7 +69,7 @@
 		type ProviderDisplay
 	} from '$lib/constants/models';
 	import UsagePopover from './UsagePopover.svelte';
-	import { quotaGroupFor, usageFigure, type UsageAccount, type UsageMeta, type UsageSlot } from './usage-account';
+	import { brandLabel, nameAccounts, quotaGroupFor, usageFigure, type NamedAccount, type UsageAccount, type UsageMeta, type UsageSlot } from './usage-account';
 	import { classifyRow } from '$lib/components/settings/providers/providers-model';
 	import { getContextUsage } from '$lib/api/sessions';
 	import {
@@ -748,7 +750,7 @@
 	// The phone's page reads an unsent chat, or one whose worker is not known yet,
 	// as this worker's.
 	const target = $derived(
-		inline && ($activeSession.sessionId ? $usageTargetInstance === UNLISTED_OWNER : $activeSession.deviceIntent)
+		inline && ($usageTargetInstance === UNLISTED_OWNER || (!$activeSession.sessionId && $activeSession.deviceIntent))
 			? null : $usageTargetInstance
 	);
 	const resolvedBucket = $derived(resolveBucket($rateLimit, target));
@@ -899,29 +901,16 @@
 		return display.subtext !== 'API' || providerType === 'minimax_plan';
 	}
 
-	interface SectionEntry {
-		id: string;
-		kind: 'claude' | 'provider' | 'link';
+	interface SectionDraft extends NamedAccount {
+		section: 'claude' | 'provider' | 'link';
 		pb: ProviderUsageBucket | null;
 		link?: UsageLink;
-		name: string;
-		subtext: string | null;
-		subscription: boolean;
-		/** The name its owner gave it in Settings. */
-		rowName?: string | null;
-		twin?: boolean;
 	}
-
-	/** On the desktop, two accounts of one brand and kind go by the names their owner gave them. */
-	function withOwnNames(entries: SectionEntry[]): SectionEntry[] {
-		if (inline) return entries;
-		return entries.map((s) => {
-			if (!entries.some((o) => o !== s && o.name === s.name && o.subtext === s.subtext)) return s;
-			const full = s.rowName?.trim() ?? '';
-			const repeatsBrand = full.toLowerCase().startsWith(s.name.toLowerCase());
-			const own = repeatsBrand ? full.slice(s.name.length).replace(/^[\s·:,–-]+/, '') : full;
-			return { ...s, twin: true, subtext: own || s.subtext };
-		});
+	interface SectionEntry extends SectionDraft {
+		/** Another account has the same brand and kind, so only `label` names this one. */
+		twin: boolean;
+		/** How the hide and restore controls name it. */
+		label: string;
 	}
 
 	function compareText(a: string | null, b: string | null): number {
@@ -941,15 +930,22 @@
 		const buckets = Object.values($rateLimit.providerBuckets ?? {});
 		// OpenRouter may refuse a key its account's credits and still run it, so a
 		// refused balance never stands in for the key's own reading.
-		const balanceOf = (pb: ProviderUsageBucket) => refusedReading(pb) ? null : creditsNum(pb.credits, 'balance_remaining');
+		const balanceOf = (pb?: ProviderUsageBucket) => !pb || refusedReading(pb) ? null : creditsNum(pb.credits, 'balance_remaining');
+		// The other way round, a management key can read the balance after the key
+		// that runs the chat was refused, or has spent its own limit.
+		const isRefused = (key?: ProviderUsageBucket) => key?.lastErrorKind === 'billing_access_denied';
+		const spendsLess = (key: ProviderUsageBucket, balance: number) => !inline && (creditsNum(key.credits, 'limit_remaining') ?? Infinity) < balance;
 		return buckets.filter(pb => {
 			// Also hide retired readings cached locally or sent by an older worker.
 			if (pb.providerType === 'openai' || pb.providerType === 'openai_balance') return false;
 			if (pb.providerType === 'openrouter') {
-				return !buckets.some(account => account.providerId === `openrouter-account:${pb.providerId}` && balanceOf(account) != null);
+				const balance = balanceOf(buckets.find(account => account.providerId === `openrouter-account:${pb.providerId}`));
+				return balance == null || isRefused(pb) || spendsLess(pb, balance);
 			}
-			if (pb.providerType === 'openrouter_account' && balanceOf(pb) == null) {
-				return !buckets.some(key => key.providerId === pb.providerId.replace(/^openrouter-account:/, ''));
+			if (pb.providerType === 'openrouter_account') {
+				const key = buckets.find(key => key.providerId === pb.providerId.replace(/^openrouter-account:/, ''));
+				// The phone keeps one row for the two.
+				return !key || (balanceOf(pb) != null && !(inline && isRefused(key)));
 			}
 			return true;
 		});
@@ -1099,7 +1095,7 @@
 	}
 
 	function sectionHeadline(section: SectionEntry, nowMs: number, weekly: boolean): Headline {
-		if (section.kind === 'claude') return claudeHeadline(weekly);
+		if (section.section === 'claude') return claudeHeadline(weekly);
 		if (section.pb) return providerHeadline(section.pb, nowMs, weekly);
 		return { ...EMPTY_HEADLINE, title: section.link?.note };
 	}
@@ -1111,11 +1107,12 @@
 	}
 
 	const sections = $derived.by<SectionEntry[]>(() => {
-		const entries: SectionEntry[] = sortedProviderBuckets().map((pb) => {
+		const entries: SectionDraft[] = sortedProviderBuckets().map((pb) => {
 			const display = providerDisplayFor(pb);
 			return {
 				id: `provider:${pb.providerId}`,
-				kind: 'provider',
+				section: 'provider',
+				kind: pb.providerType === 'openrouter_account' ? 'Account' : 'API key',
 				pb,
 				name: display.name,
 				subtext: planCase(display),
@@ -1132,7 +1129,8 @@
 			const display = linkDisplay(link);
 			entries.push({
 				id: `provider:${link.providerId}`,
-				kind: 'link',
+				section: 'link',
+				kind: 'API key',
 				pb: null,
 				link,
 				name: display.name,
@@ -1144,7 +1142,9 @@
 		if (hasClaude) {
 			entries.push({
 				id: 'plan',
-				kind: 'claude',
+				section: 'claude',
+				kind: 'Claude Code',
+				rowName: null,
 				pb: null,
 				name: claudeDisplay.name,
 				subtext: claudeSubtext,
@@ -1153,21 +1153,15 @@
 				subscription: !claudeIsApiLogin,
 			});
 		}
-		return withOwnNames(entries).sort(compareSections);
+		// The phone's rows keep their brand and kind as they are.
+		const named = inline ? entries.map((s) => ({ ...s, twin: false, label: brandLabel(s, entries) })) : nameAccounts(entries);
+		return named.sort(compareSections);
 	});
 	const hiddenRows = $derived(sections.filter((s) => $hiddenUsageProviders[s.id]));
-	// The hide and restore buttons name a section by brand, plus its subtext
+	// The hide and restore buttons name a section by brand (`label`), plus its subtext
 	// when another section shares the brand with a different one (a Claude
 	// plan and the saved key, "Claude · API"), so the two stay apart.
-	const sectionLabels = $derived(
-		new Map(
-			sections.map((s) => {
-				const clash = s.subtext != null &&
-					sections.some((o) => o !== s && o.name === s.name && o.subtext !== s.subtext);
-				return [s.id, clash ? `${s.name} · ${s.subtext}` : s.name];
-			})
-		)
-	);
+	const sectionLabels = $derived(new Map(sections.map((s) => [s.id, s.label])));
 
 	// ── Subscriptions / API keys groups ───────────────────────────────────
 	// The sections split into two collapsible groups, subscriptions first
@@ -1196,14 +1190,37 @@
 	 * each active row stands in for in `account_ids`. Anything else keeps its pin:
 	 * an independent gateway has no slot. The phone's page follows the pin.
 	 */
-	const payerId = $derived(inline || !effectiveProviderId || registryRow(effectiveProviderId)
-		? effectiveProviderId
-		: getProviders().find((p) => p.account_ids?.includes(effectiveProviderId))?.id ?? effectiveProviderId);
-	/** The session's own account: its provider row, or Claude when it runs natively. */
+	const activeAccount = (id: string | null) => !id || registryRow(id)
+		? id : getProviders().find((p) => p.account_ids?.includes(id))?.id ?? id;
+	const payerId = $derived.by(() => {
+		if (inline) return effectiveProviderId;
+		const { modelOverride: pick, liveProvider, liveModel } = $activeSession;
+		// Another worker ran it with no provider, so on Claude; this worker's default says nothing about it.
+		if (!isSelf && !pick && !liveProvider && liveModel) return null;
+		if (effectiveProviderId || !pick || overrideComposite) return activeAccount(effectiveProviderId);
+		// A bare Claude pick stays on the chat's own account when that one lists
+		// the model (`keeps_bare_pick`); the saved Claude API key never does.
+		const saved = $sessions.find((s) => s.id === sessionId);
+		const bound = registryRow(activeAccount(liveProvider ?? saved?.provider_id ?? decodeProviderModel(saved?.model)?.providerId ?? null));
+		return bound && bound.id !== 'claude-api' && bound.models.some((m) => m.id === pick) ? bound.id : null;
+	});
+	/**
+	 * Nothing says which model the next message runs: every model here is off,
+	 * or no model is sent to another worker, which then runs its own default.
+	 */
+	const payerUnknown = $derived(
+		!inline && !$activeSession.liveProvider && !$activeSession.liveModel &&
+			modelToSend($activeSession) == null && (!isSelf || !getDefaultModel())
+	);
+	const unknownPayer = $derived(payerUnknown && !isSelf
+		? { name: deviceLabel ?? 'Other device', why: `Depends on ${deviceLabel ?? 'that device'}’s default model` } : null);
+	/** The session's own account: its provider row, or Claude when it runs natively. Null when unknown or hidden. */
 	const sessionSection = $derived.by<SectionEntry | null>(() => {
-		if (!payerId) return visibleSections.find((s) => s.kind === 'claude') ?? null;
-		const ids = [`provider:${payerId}`, `provider:openrouter-account:${payerId}`];
-		return visibleSections.find((s) => ids.includes(s.id)) ?? null;
+		if (payerUnknown) return null;
+		// The key's own row before its account's balance, and no stand-in for a hidden one.
+		const ids = payerId ? [`provider:${payerId}`, `provider:openrouter-account:${payerId}`] : ['plan'];
+		const own = ids.map((id) => sections.find((s) => s.id === id)).find(Boolean);
+		return own && visibleSections.includes(own) ? own : null;
 	});
 	// The fal row is this install's own FAL_KEY (every worker uses the id
 	// `fal-ai`), so a fal charge another worker ran may be another account. A
@@ -1274,7 +1291,8 @@
 	/** The model this chat's next message runs, on the account that runs it. */
 	const chatModel = $derived.by(() => {
 		const row = registryRow(payerId);
-		const id = overrideComposite?.modelId ?? ($activeSession.modelOverride ||
+		const ran = $activeSession.liveProvider ? $activeSession.liveRequestedModel || $activeSession.liveModel : null;
+		const id = overrideComposite?.modelId ?? ($activeSession.modelOverride || ran ||
 			(defaultComposite?.providerId === effectiveProviderId ? defaultComposite?.modelId : row?.default_model) || null);
 		return { id, label: row?.models.find((m) => m.id === id)?.label ?? id ?? 'this model' };
 	});
@@ -1290,8 +1308,7 @@
 	function accountOf(section: SectionEntry): UsageAccount {
 		const { id, name, subtext, subscription, pb, link } = section;
 		const base = {
-			id, name, subtext, subscription, twin: section.twin === true,
-			label: sectionLabels.get(id) ?? name,
+			id, name, subtext, subscription, twin: section.twin, label: section.label,
 			inChat: inUseIds.has(id),
 			slots: [], main: [], suffix: ' left',
 			balance: null, balanceLeads: false, credits: null, note: null, needsSignIn: false,
@@ -1501,7 +1518,7 @@
 	{@const { id, name, subtext } = account}
 	{@const isOpen = isSectionOpen(id)}
 	{@const summary = sectionHeadline(section, now, false)}
-	{@const ariaName = section.kind === 'claude' ? 'Plan usage limits' : section.pb ? providerAriaName(section.pb, account) : `${name} usage`}
+	{@const ariaName = section.section === 'claude' ? 'Plan usage limits' : section.pb ? providerAriaName(section.pb, account) : `${name} usage`}
 	<!-- Only Antigravity's headline needs its window named. -->
 	{@const summaryDescription = !isOpen && section.pb && summary.kind === 'pct' && summary.window
 		? { id: `${uid}-ag-summary-${safeDomToken(section.pb.providerId)}`, text: `${summary.window}: ${summary.text}` }
@@ -1605,6 +1622,7 @@
 		<UsagePopover
 			{accounts}
 			current={accounts.find((account) => account.id === sessionSection?.id) ?? null}
+			unknown={unknownPayer}
 			hidden={hiddenAccounts}
 			context={displayBreakdown}
 			nextWindow={contextWindow.nextWindow}

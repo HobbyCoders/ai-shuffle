@@ -25,7 +25,7 @@ import { feedController, OPTIMISTIC_STREAMING_ON } from './v2/feed-controller';
 // Arbiter of which pending ("not seen yet") bubbles survive.
 import { pendingQueue, newLocalPendingId, SEND_MAYBE_APPLIED_MESSAGE } from './pending-queue';
 import { selectedContextWindow } from './context-window';
-import { getDefaultModel, getServerDefaultModel } from '$lib/constants/models';
+import { autoNamesWorktree, modelToSend } from './model-to-send';
 import { composerPreferences, composerSpeed } from '../composer-preferences';
 import { sendableComposerBinding } from './composer-binding';
 import { registerReloadBlocker } from '$lib/services/app-update';
@@ -344,14 +344,8 @@ export function createMessageSender(deps: MessageSenderDeps) {
 	function buildOverrides(_state: ActiveSessionState = getState()): Record<string, string | string[] | number | boolean | null> | undefined {
 		const overrides: Record<string, string | string[] | number | boolean | null> = {};
 		if (_state.mode !== 'chat') overrides.workspace_project_ids = [...(_state.workspaceProjectIds ?? [])];
-		if (_state.modelOverride) overrides.model = _state.modelOverride;
-		else if (!_state.sessionId) {
-			// A new chat shows the default of a provider that can run. When the
-			// server's own default belongs to one that cannot (only OpenAI is
-			// connected, the server still says Claude), send what the picker shows.
-			const shown = getDefaultModel();
-			if (shown && shown !== getServerDefaultModel()) overrides.model = shown;
-		}
+		const model = modelToSend(_state);
+		if (model) overrides.model = model;
 		// Agent, access and Fast still waiting for this session's own binding
 		// are left out: the backend then keeps the row's value (#418).
 		const binding = sendableComposerBinding(_state);
@@ -662,7 +656,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				try {
 					if (_state.worktreeMode === 'existing' && _state.worktreeId) {
 						accepted = await startSessionOnExistingWorktree(prompt, options?.pendingUploadPaths, creation);
-					} else if (_state.worktreeBranch) {
+					} else if (!autoNamesWorktree(_state)) {
 						accepted = (await getActiveSession().createWorktree(prompt, options?.pendingUploadPaths, creation)) !== null;
 					} else {
 						accepted = await getActiveSession().autoCreateWorktree(prompt, options?.pendingUploadPaths, creation);
@@ -1298,7 +1292,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 			const projectV2Id = _state.projectV2Id;
 			const remoteOnly = !projectId && !!projectV2Id;
 			const baseBranch = _state.worktreeBaseBranch || null;
-			const modelOverrideSnap = _state.modelOverride;
+			const modelSnap = modelToSend(_state);
 			const permissionModeOverrideSnap = _state.permissionModeOverride;
 			const effortLevelOverrideSnap = _state.effortLevelOverride;
 			const fastModeSnap = _state.fastMode;
@@ -1325,7 +1319,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 			// lets the browser complete the POST in the background.
 			const overridesPayload: Record<string, string | string[] | number | boolean> = {};
 			if (_state.mode !== 'chat') overridesPayload.workspace_project_ids = [...(_state.workspaceProjectIds ?? [])];
-			if (modelOverrideSnap) overridesPayload.model = modelOverrideSnap;
+			if (modelSnap) overridesPayload.model = modelSnap;
 			if (permissionModeOverrideSnap) overridesPayload.permission_mode = permissionModeOverrideSnap;
 			if (effortLevelOverrideSnap) overridesPayload.effort = effortLevelOverrideSnap;
 			// Explicit boolean, same reason as buildOverrides above.

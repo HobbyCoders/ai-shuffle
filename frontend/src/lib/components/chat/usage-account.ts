@@ -58,6 +58,73 @@ export interface UsageAccount {
 	link: { href: string; text: string; label: string } | null;
 }
 
+/** An account before it has a name of its own among the others. */
+export interface NamedAccount {
+	id: string;
+	name: string;
+	subtext: string | null;
+	/** The name its owner gave it in Settings. */
+	rowName: string | null;
+	subscription: boolean;
+	/** What it is when names do not tell: "API key" or "Account". */
+	kind: string;
+}
+
+/** "API" and "Subscription" are said only where they tell two accounts apart. */
+export function accountPlan({ name, subtext, label }: { name: string; subtext: string | null; label: string }): string | null {
+	return (subtext === 'API' || subtext === 'Subscription') && label === name ? null : subtext;
+}
+
+/** The brand, with the subtext when another account shares the brand with a different one. */
+export function brandLabel(account: Pick<NamedAccount, 'name' | 'subtext'>, all: Pick<NamedAccount, 'name' | 'subtext'>[]): string {
+	const shared = account.subtext != null && all.some((o) => o.name === account.name && o.subtext !== account.subtext);
+	return shared ? `${account.name} · ${account.subtext}` : account.name;
+}
+
+/**
+ * Names no two accounts share, on screen or in a control's label. Accounts of
+ * one brand and kind go by the names their owner gave them. Where two still
+ * read the same ("Antigravity Personal", a plan and a key), the one that is no
+ * plan says what it is, and only then are they numbered.
+ */
+export function nameAccounts<T extends NamedAccount>(entries: T[]): (T & { twin: boolean; label: string })[] {
+	const named = entries.map((s) => {
+		if (!entries.some((o) => o !== s && o.name === s.name && o.subtext === s.subtext)) return { ...s, twin: false, label: '' };
+		const full = s.rowName?.trim() ?? '';
+		const repeatsBrand = full.toLowerCase().startsWith(s.name.toLowerCase());
+		const own = repeatsBrand ? full.slice(s.name.length).replace(/^[\s·:,–-]+/, '') : full;
+		return { ...s, twin: true, subtext: own || s.subtext, label: '' };
+	});
+	const plain = named.map((s) => s.subtext);
+	const marked = new Set<number>();
+	const relabel = () => named.forEach((s, i) => {
+		s.label = marked.has(i) ? `${s.name} · ${s.subtext}` : brandLabel(s, named);
+	});
+	const reads = (i: number) => `${named[i].name} ${accountPlan(named[i]) ?? ''}`.trim().toLowerCase();
+	const alike = (i: number) => named.flatMap((_, j) => (j !== i && reads(j) === reads(i) ? [j] : []));
+	const mark = (i: number, number: number) => {
+		const what = [named[i].subscription ? '' : named[i].kind, number > 1 ? number : ''].filter(Boolean).join(' ');
+		const own = plain[i] === 'API' ? null : plain[i];
+		named[i].subtext = own ? `${own} (${what})` : what;
+		named[i].twin = true;
+		marked.add(i);
+	};
+	relabel();
+	const order = named.map((_, i) => i).sort((a, b) => named[a].id.localeCompare(named[b].id));
+	// An account is the odd one out beside its key, so it is marked first.
+	for (const isKey of [false, true]) {
+		order.filter((i) => !named[i].subscription && (named[i].kind === 'API key') === isKey && alike(i).length).forEach((i) => mark(i, 1));
+		relabel();
+	}
+	for (const i of order) {
+		for (let number = 2; alike(i).some((j) => order.indexOf(j) < order.indexOf(i)); number++) {
+			mark(i, number);
+			relabel();
+		}
+	}
+	return named;
+}
+
 /** The one figure an account shows where there is room for one. */
 export interface UsageFigure {
 	kind: 'window' | 'balance' | 'none';

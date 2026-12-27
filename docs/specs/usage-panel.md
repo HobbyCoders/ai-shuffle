@@ -43,6 +43,10 @@ panel says that is not known. It never shows another account's figure:
 
 - **Worker**: the one the chat runs on; for an unsent chat, the one picked in
   **Runs on**.
+- **Model**: the one the request names (`modelToSend`, which the sender uses
+  too). When it names none, another worker runs its own default, so the panel
+  leads with that worker's name: "Not reported. Depends on <worker>'s default
+  model".
 - **Account**: the one the chat is pinned to. When that one is switched off, the
   active account of the same slot, as the worker runs it
   (`resolve_model_provider`; the model list names it in `account_ids`).
@@ -50,8 +54,10 @@ panel says that is not known. It never shows another account's figure:
   family's (Gemini, or Claude and GPT). "No limit reported for <model>" when
   neither is clear. Elsewhere the account shows its Gemini weekly quota.
 
-Two accounts of one brand and kind go by the names given to them in Settings
-("Antigravity Work"), also on **Hide** and **Show**.
+No two accounts read the same, also on **Hide** and **Show**. Two of one brand
+and kind go by the names given to them in Settings ("Antigravity Work"). Where
+that still matches another account, the key says so ("Antigravity Personal (API
+key)").
 
 When there is no figure to lead with because the chat's model belongs to no
 listed account (or that account is hidden), the context leads and **All
@@ -141,6 +147,8 @@ preferences (`expansion-preferences`), so every device shows the same set.
 | Any reading | Values + "Checked <age>" |
 | Reset time has passed without a new report | The window as full again (100% left), with "reset, waiting for a new report" (phone: "reset · awaiting next report") in place of a countdown |
 | Source refused the credential | "Key refused" for a saved key ("Access refused" for a sign-in on the desktop) in place of the figure, even after good readings; retried only after the credential changes. An older figure stays in the details only, as "Last reading 3d ago: $14.20 left" |
+| OpenRouter refused the chat's key, but a management key still reads the account | The key leads with "Key refused". The desktop lists the balance as its own account ("OpenRouter Account"); the phone drops it. The desktop also leads with the key when its own limit is lower than the balance |
+| The chat runs on another worker and no model is known for it (desktop) | "Not reported. Depends on <worker>'s default model" |
 | The chat runs on another worker that has reported nothing | Claude: "No reading yet. Not reported from <worker> yet". An Antigravity Google sign-in (desktop): "Not reported", because each worker keeps its own; a key is the same account on every worker and keeps its reading |
 | No data yet (Claude before the first run) | "No reading yet. Appears after the next Claude turn"; its windows as "not reported yet" |
 | Provider not configured | Row absent |

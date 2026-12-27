@@ -20,7 +20,8 @@
  *      install, so the owning device id comes first; the usage store matches it
  *      against each bucket's `deviceId`.
  *   2. No sessionId (new chat) → the worker picked in "Runs on"
- *      (`deviceIntent`, the id the send goes to), else self (null).
+ *      (`deviceIntent`, the id the send goes to), else self (null). Once sent,
+ *      the pick is spent before the chat has an id: still not this worker.
  *   3. Row not found → self (null), unless the chat is known to run elsewhere:
  *      just sent to another worker, or opened from beyond the loaded list.
  *      Its worker's id is not known then, so it matches no bucket.
@@ -36,7 +37,11 @@ import type { Session } from '$lib/api/sessions';
 /** Another worker's chat whose worker id is not known here: no install has it. */
 export const UNLISTED_OWNER = '__unlisted_owner__';
 
-type Viewed = Pick<ActiveSessionState, 'sessionId' | 'deviceIntent' | 'isRemote' | 'ownerDeviceName'>;
+type Viewed = Pick<ActiveSessionState, 'sessionId' | 'deviceIntent' | 'isRemote' | 'ownerDeviceName'>
+	& Partial<Pick<ActiveSessionState, 'messages'>>;
+
+/** A first message sent to another worker: the pick is spent, the chat's id has not arrived. */
+const onItsWay = (active: Viewed) => active.isRemote === true && !!active.messages?.length;
 
 /**
  * Pure resolver — exported for tests. Takes just the fields it needs so it can
@@ -46,7 +51,7 @@ export function resolveTargetInstance(
 	active: Viewed,
 	sessionRows: Pick<Session, 'id' | 'instance_id' | 'owner_device_id'>[]
 ): string | null {
-	if (!active.sessionId) return active.deviceIntent?.id || null;
+	if (!active.sessionId) return active.deviceIntent?.id || (onItsWay(active) ? UNLISTED_OWNER : null);
 	const row = sessionRows.find((r) => r.id === active.sessionId);
 	if (!row) return active.isRemote ? UNLISTED_OWNER : null;
 	return row.owner_device_id || row.instance_id || null;
@@ -57,7 +62,7 @@ export function resolveTargetDeviceName(
 	active: Viewed,
 	sessionRows: Pick<Session, 'id' | 'device_name'>[]
 ): string | null {
-	if (!active.sessionId) return active.deviceIntent?.name || null;
+	if (!active.sessionId) return active.deviceIntent?.name || (onItsWay(active) ? active.ownerDeviceName : null) || null;
 	const row = sessionRows.find((r) => r.id === active.sessionId);
 	return (row ? row.device_name : active.isRemote ? active.ownerDeviceName : null) ?? null;
 }
