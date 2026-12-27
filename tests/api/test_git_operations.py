@@ -103,7 +103,9 @@ def mock_github_service():
 
 
 @pytest.fixture
-def mock_worktree_manager():
+def mock_worktree_manager(monkeypatch):
+    # The legacy row "wt-1" is the "/wd" checkout these tests merge.
+    monkeypatch.setattr("app.db.database.get_worktree", lambda _: {"id": "wt-1", "worktree_path": "/wd"})
     m = MagicMock()
     m.cleanup_worktree = AsyncMock(return_value=True)
     return m
@@ -285,7 +287,8 @@ class TestExecuteFinish:
         assert cleanup["status"] == "done"
         assert cleanup["detail"] == "Stopped 1 session, removed worktree"
         assert op.result["worktree_deleted"] is True
-        mock_worktree_manager.cleanup_worktree.assert_awaited_once_with("wt-1", keep_branch=False)
+        mock_worktree_manager.cleanup_worktree.assert_awaited_once_with(
+            "wt-1", keep_branch=False, expected_path="/wd")
 
 
     @pytest.mark.parametrize("stop_raises", [False, True])

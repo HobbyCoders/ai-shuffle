@@ -4,10 +4,8 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from app.core.checkout_manager import _require_checkout_root
 from app.core.git_service import git_service
 from app.core.project_resolver import refused_checkout_path, resolve_existing_cwd, resolve_project_v2
-from app.core.project_utils import resolve_existing_worktree_cwd
 from app.core.task_registry import task_registry
 from app.db import database
 from app.db.base import get_db
@@ -105,21 +103,19 @@ def busy_git_target_sessions(project_id, working_dir, branches=(), exclude=(), *
                     f"Unknown branch of an active remote session (session {session['id']})",
                     public_reason="an active session's branch is unknown",
                 )
-            off_branch = None  # a known folder whose HEAD may have left the bound branch
             if session.get('worktree_id'):
-                cwd = off_branch = resolve_existing_worktree_cwd(
-                    database.get_worktree(session['worktree_id']), session)
-                if cwd:
-                    _require_checkout_root(cwd)
+                from app.core.project_utils import get_worktree_working_dir
+                row = database.get_worktree(session['worktree_id'])
+                cwd = get_worktree_working_dir(row) if row else None
             else:
                 cwd = resolve_existing_cwd(session)
                 if not cwd:
-                    cwd = off_branch = refused_checkout_path(session)
-            # Detached or switched, it uses that folder and the branches held
-            # there, nothing else (#2409).
-            if off_branch and wanted & git_service.get_held_branches(off_branch):
-                busy.append(session['id'])
-                continue
+                    # Detached or switched, but at a known folder: it uses that
+                    # folder and the branches held there, nothing else (#2409).
+                    cwd = refused_checkout_path(session)
+                    if cwd and wanted & git_service.get_held_branches(cwd):
+                        busy.append(session['id'])
+                        continue
             if not cwd:
                 raise GitActivityUnavailable(
                     f"Unknown cwd of an active session (session {session['id']})",

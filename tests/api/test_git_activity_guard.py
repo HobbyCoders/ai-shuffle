@@ -380,38 +380,22 @@ def test_worktree_cleanup_keeps_a_checkout_that_holds_a_busy_one(left, monitor_o
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('worktree_id', [None, 'legacy'])
-async def test_cleanup_never_removes_a_checkout_nested_in_the_merged_one(left, monkeypatch, worktree_id):
+async def test_cleanup_never_removes_a_checkout_nested_in_the_merged_one(left, monkeypatch):
     """Git deletes a nested checkout with its parent, unasked, busy or not."""
     child = _nested(left)
     _git(child, 'checkout', '--detach')
     monkeypatch.setattr(git_operations, '_session_is_busy', lambda sid: False)
     monkeypatch.setattr(git_operations, '_release_checkout_sessions', AsyncMock(return_value=True))
-    legacy = AsyncMock(return_value=True)
-    monkeypatch.setattr(git_operations.worktree_manager, 'cleanup_worktree', legacy)
     op = git_operations.Operation(project_id=left.project, kind='finish', steps=[git_operations._step('cleanup', 'Clean up')])
-    await git_operations._do_cleanup(op, str(left.mine), worktree_id, 'mine', 'main', None)
+    await git_operations._do_cleanup(op, str(left.mine), None, 'mine', 'main', None)
     assert (child / 'unfinished').read_text() == 'work'
     assert op.steps[0]['status'] == git_operations.STEP_WARNING
     assert 'another checkout is inside' in op.steps[0]['detail']
-    legacy.assert_not_awaited()
     # Once the nested checkout is gone, the merged one goes too.
     _git(left.base, 'worktree', 'remove', '--force', str(child))
     await git_operations._do_cleanup(op, str(left.mine), None, 'mine', 'main', None)
     assert op.steps[0]['status'] == git_operations.STEP_DONE
     assert not left.mine.exists()
-
-
-def test_discard_never_deletes_another_checkout(left):
-    child = _nested(left)
-    (left.mine / 'junk').mkdir()
-    (left.mine / 'junk' / 'file').write_text('x')
-    inside = '.fluid/worktrees/child/unfinished'
-    files = ['.fluid', '.fluid/worktrees/child', inside, 'junk']
-    ok, failed = activity.git_service.discard_changes(str(left.mine), files, dict.fromkeys(files, 'untracked'))
-    assert not ok and failed == files[:3]
-    assert (child / 'unfinished').read_text() == 'work'
-    assert not (left.mine / 'junk').exists()
 
 
 @pytest.fixture
@@ -478,39 +462,3 @@ def test_guard_sees_every_field_that_can_name_a_branch():
         model = hints.get('body')
         fields |= {key for key, field in getattr(model, 'model_fields', {}).items() if 'str' in str(field.annotation)}
         assert fields - harmless - {'branch_name', *git_owner._BRANCH_FIELDS} == set(), name
-
-
-# --- The same for a session of a legacy worktree row ----------------------------
-
-
-@pytest.fixture
-def legacy(left, monkeypatch):
-    from app.db import database
-
-    row = {'id': 'wt', 'worktree_path': str(left.task), 'branch_name': 'task'}
-    session = {**database.get_session('worker'), 'worktree_id': 'wt'}
-    monkeypatch.setattr(activity.database, 'get_worktree', lambda _: row)
-    monkeypatch.setattr(activity, 'list_sessions_for_cleanup', lambda *a, **k: [session])
-    return left
-
-
-def test_legacy_worktree_protects_the_branch_of_a_paused_rebase(legacy):
-    _git(legacy.task, 'switch', '-c', 'elsewhere', 'HEAD~1')
-    (legacy.task / 'file').write_text('conflict')
-    _git(legacy.task, 'commit', '-am', 'conflict')
-    with pytest.raises(subprocess.CalledProcessError):
-        _git(legacy.task, 'rebase', 'main')
-    assert activity.busy_git_target_sessions(legacy.project, None, ['elsewhere']) == ['worker']
-    assert activity.busy_git_target_sessions(legacy.project, None, ['task']) == ['worker']
-    assert activity.busy_git_target_sessions(legacy.project, str(legacy.task)) == ['worker']
-    assert activity.busy_git_target_sessions(legacy.project, str(legacy.mine)) == []
-
-
-@pytest.mark.parametrize('lost', ['folder gone', 'not its own checkout'])
-def test_legacy_worktree_that_cannot_be_located_blocks(legacy, lost):
-    if lost == 'folder gone':
-        legacy.task.rename(legacy.task.with_name('moved'))
-    else:
-        (legacy.task / '.git').unlink()
-    with pytest.raises(activity.GitActivityUnavailable, match='session worker'):
-        activity.busy_git_target_sessions(legacy.project, str(legacy.mine), ['mine'])

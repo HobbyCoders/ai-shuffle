@@ -378,6 +378,34 @@ def _checkout_busy_session_ids(project_id: str, working_dir: str) -> Optional[Li
     return busy
 
 
+def _cleanup_target(working_dir: str, worktree_id: Optional[str]) -> Optional[str]:
+    """The one directory a worktree cleanup checks and removes, else ``None``.
+
+    A request can carry a legacy ID its session kept from another worker, and
+    Git actions then ignore that row (``git_helpers._resolve_working_dir``). It
+    must never decide which folder goes: only the merged checkout may.
+    """
+    if not worktree_id:
+        return working_dir
+    from app.core.project_utils import get_worktree_working_dir
+    from app.db import database
+
+    worktree = database.get_worktree(worktree_id)
+    target = get_worktree_working_dir(worktree) if worktree else None
+    return target if target and Path(target).resolve() == Path(working_dir).resolve() else None
+
+
+def _cleanup_busy_session_ids(
+    project_id: str, target: str, worktree_id: Optional[str],
+) -> Optional[List[str]]:
+    """Busy sessions using *target*, plus those bound to its legacy row."""
+    busy = _checkout_busy_session_ids(project_id, target)
+    if busy is None or not worktree_id:
+        return busy
+    bound = _worktree_busy_session_ids(worktree_id)
+    return None if bound is None else list(dict.fromkeys([*bound, *busy]))
+
+
 async def _stop_session_for_cleanup(session_id: str) -> None:
     """Stop *session_id* the way the Stop button does.
 
@@ -701,27 +729,27 @@ async def _do_cleanup(
     stopped = 0
     if worktree_id or linked_worktree:
         where = "worktree" if worktree_id else "checkout"
+        # Every check below and the removal itself use this one path.
         try:
-            nested = await run_git(git_service.nested_worktrees, working_dir)
+            target = await asyncio.to_thread(_cleanup_target, working_dir, worktree_id)
+            nested = bool(target) and await run_git(git_service.nested_worktrees, target)
         except Exception:
-            logger.exception("Failed to look for checkouts inside %s", working_dir)
-            nested = None
-        if nested or nested is None:
+            logger.exception("Failed to check what cleanup of %s would remove", working_dir)
+            op.set_step(
+                "cleanup", STEP_WARNING, detail=f"Skipped: could not tell what removing this {where} would delete",
+            )
+            return
+        if not target or nested:
             op.set_step(
                 "cleanup",
                 STEP_WARNING,
                 detail=(
-                    f"Skipped: another checkout is inside this {where}" if nested
-                    else f"Skipped: could not tell whether another checkout is inside this {where}"
+                    f"Skipped: another checkout is inside this {where}" if target
+                    else "Skipped: this worktree is not the checkout that was merged"
                 ),
             )
             return
-        if worktree_id:
-            busy = await asyncio.to_thread(_worktree_busy_session_ids, worktree_id)
-        else:
-            busy = await asyncio.to_thread(
-                _checkout_busy_session_ids, op.project_id, working_dir
-            )
+        busy = await asyncio.to_thread(_cleanup_busy_session_ids, op.project_id, target, worktree_id)
         if busy is None:
             op.set_step(
                 "cleanup",
@@ -755,10 +783,12 @@ async def _do_cleanup(
     try:
         if worktree_id or linked_worktree:
             if worktree_id:
-                ok = await worktree_manager.cleanup_worktree(worktree_id, keep_branch=False)
+                ok = await worktree_manager.cleanup_worktree(
+                    worktree_id, keep_branch=False, expected_path=target,
+                )
             else:
                 ok = await _cleanup_linked_worktree(
-                    op, working_dir, feature_branch, default_branch, session_id
+                    op, target, feature_branch, default_branch, session_id
                 )
             if ok:
                 detail = "Removed worktree"

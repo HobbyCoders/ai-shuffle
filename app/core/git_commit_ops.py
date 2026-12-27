@@ -8,7 +8,6 @@ commit, push, pull, stash, and conflict detection.
 import logging
 import os
 import unicodedata
-from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -268,16 +267,10 @@ class GitCommitMixin:
                     failed.extend(modified)
 
             # Delete untracked files (with path traversal protection)
-            nested = [Path(p) for p in self.nested_worktrees(working_dir)] if untracked else []
             for f in untracked:
                 full_path = _untracked_discard_target(working_dir, real_working_dir, f)
                 if full_path is None:
                     logger.warning(f"Refusing to delete path outside the checkout: {f}")
-                    failed.append(f)
-                    continue
-                target = Path(full_path)
-                if any(target.is_relative_to(n) or n.is_relative_to(target) for n in nested):
-                    logger.warning(f"Refusing to delete files of another checkout: {f}")
                     failed.append(f)
                     continue
                 try:

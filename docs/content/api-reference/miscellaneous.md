@@ -463,7 +463,7 @@ Delete a branch. Add `?force=true` to delete a branch that is not fully merged. 
 | `POST` | `/git/push` | Body: `{"remote": "origin", "branch": null, "set_upstream": false, "force": false}` | `branch` defaults to the current branch and must be a plain branch name: a refspec (`:main`, `+main`, `a:b`) or a name starting with `-` returns `400`. `remote` is letters, digits, `.`, `_` and `-`, and must not start with `-` |
 | `POST` | `/git/stage` | Body: `{"files": ["src/app.py"]}` | |
 | `POST` | `/git/unstage` | Body: `{"files": ["src/app.py"]}` | Keeps the changes in the working tree |
-| `POST` | `/git/discard` | Body: `{"files": ["src/app.py"]}` | Reverts the files; untracked files are deleted, except files of another checkout inside this folder. Optional `file_statuses` maps a file to `modified`, `staged` or `untracked`; otherwise it is read from git status |
+| `POST` | `/git/discard` | Body: `{"files": ["src/app.py"]}` | Reverts the files; untracked files are deleted. Optional `file_statuses` maps a file to `modified`, `staged` or `untracked`; otherwise it is read from git status |
 | `GET` | `/git/diff-stats` | Query: `include_unstaged` (default `true`) | Returns `additions`, `deletions`, `files_changed` |
 | `GET` | `/git/changed-files` | Query: `scope=working` (default) or `scope=base` | Returns `files` (each with `file`, `status`, `category`, `additions`, `deletions`, `is_binary`), `total_additions`, `total_deletions` |
 | `POST` | `/git/file-diff` | Body: `{"file_path": "src/app.py", "staged": false, "scope": "working"}` | Returns `file`, `diff` (unified diff), `is_binary`, `truncated` |
