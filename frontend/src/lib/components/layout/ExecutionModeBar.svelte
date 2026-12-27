@@ -51,6 +51,7 @@
 	import { openHeaderDropdown, openDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
 	import { floatingMenu } from '$lib/components/ui/floating-menu';
 	import { draftIsGitRepo } from '$lib/components/chat/contextPills';
+	import { draftCheckout, loadWorkerWorktrees, workerWorktrees } from '$lib/stores/session/draft-checkout';
 
 	function keepInViewport(node: HTMLElement) {
 		const reposition = () => {
@@ -89,15 +90,19 @@
 		 * `sentence`: the new-session row's branch and worktree controls instead
 		 * of chips. The branch one opens the same branch menu, dropped down
 		 * under it; the worktree one toggles the worktree. The runner is never
-		 * shown (the row names it first).
+		 * shown (the row names it first). `line`: the same two in plain words
+		 * under the line of the phone's New chat page, the worktree as a switch.
 		 */
-		variant?: 'chips' | 'sentence';
+		variant?: 'chips' | 'sentence' | 'line';
+		/** `line` only: the phone's New chat page shows the open branch list inside this element. */
+		branchMenuHost?: HTMLElement | null;
 		/** Show the open runner menu inside this element (the phone sheet's "Runs on" page). */
 		runnerMenuHost?: HTMLElement | null;
 	}
 
-	let { sheetMode = false, between, checkoutBranch, runnerMenuHost = null, variant = 'chips' }: Props = $props();
+	let { sheetMode = false, between, checkoutBranch, runnerMenuHost = null, branchMenuHost = null, variant = 'chips' }: Props = $props();
 	const sentence = $derived(variant === 'sentence' && !sheetMode);
+	const line = $derived(variant === 'line');
 	let branchTriggerRef = $state<HTMLButtonElement | null>(null);
 	/** The open branch menu; the sentence variant floats it to <body>, outside dropdownRef. */
 	let branchMenuRef = $state<HTMLDivElement | null>(null);
@@ -138,6 +143,7 @@
 		try {
 			await git.forgetWorktree(wt.id);
 			forgetConfirm = null;
+			void loadWorkerWorktrees($activeSession);
 		} catch (error) {
 			const e = error as { detail?: string; message?: string };
 			forgetError = e.detail || e.message || 'Could not forget this worktree';
@@ -205,6 +211,14 @@
 	// Current branch display name — shows "Auto" when no branch is selected
 	// to indicate that a branch will be auto-generated from the user's message
 	const currentBranch = $derived($activeSession.selectedWorktreeBranch || $activeSession.worktreeBranch || 'Auto');
+	/** In the worktree that is there, files and all, or one made for the chat.
+	 *  Its worker has not said which, or cannot: neither is promised. */
+	const worktreeWords = $derived.by(() => {
+		const checkout = draftCheckout($activeSession, $workerWorktrees);
+		if (checkout.in === 'project') return 'Use a worktree';
+		const exists = checkout.in === 'row' ? true : checkout.in === 'new-branch' ? false : checkout.in === 'branch' ? checkout.exists : null;
+		return exists === null ? 'In a worktree' : exists ? 'In its worktree' : 'In a new worktree';
+	});
 	const isAutoMode = $derived(!$activeSession.selectedWorktreeBranch && !$activeSession.worktreeBranch && !$activeSession.worktreeId);
 
 	// Base branch an auto-created worktree branch forks FROM. Unpicked, the
@@ -432,18 +446,10 @@
 	}
 
 	function selectWorktree(wt: Worktree) {
-		if (wt.resource_kind === 'checkout') {
-			// The worktree list contains only this runner's checkouts. Clear any
-			// previous runner/legacy selection before staging the logical branch.
-			activeSession.setDeviceIntent(null);
-			activeSession.clearWorktreeSelection();
-			activeSession.setWorktreeBranch(wt.branch_name);
-			activeSession.setWorktreeMode('new');
-			activeSession.setWorktreeCreateNewBranch(false);
-		} else {
-			activeSession.setDeviceIntent(null);
-			activeSession.selectWorktreeBranch(wt.branch_name, wt.id);
-		}
+		// The worktree list contains only this runner's checkouts.
+		activeSession.setDeviceIntent(null);
+		activeSession.setCheckout(wt.resource_kind === 'checkout' ? { kind: 'branch', branch: wt.branch_name }
+			: { kind: 'row', id: wt.id, branch: wt.branch_name });
 		showBranchDropdown = false;
 	}
 
@@ -453,9 +459,7 @@
 
 		// Stage the branch — the worktree is created at send time
 		// (POST /sessions/with-worktree in message-sender).
-		activeSession.setWorktreeBranch(branchName, { checkoutPending: true });
-		activeSession.setWorktreeMode('new');
-		activeSession.setWorktreeCreateNewBranch(false);
+		activeSession.setCheckout({ kind: 'branch', branch: branchName });
 	}
 
 	function toggleDropdown() {
@@ -467,12 +471,13 @@
 
 	function selectBaseBranch(branch: Branch) {
 		const name = branch.remote ? branch.name.replace(/^[^\/]+\//, '') : branch.name;
-		activeSession.setWorktreeBaseBranch(name);
+		activeSession.setCheckout({ kind: 'auto', from: name });
 		showBranchDropdown = false;
 	}
 
 	async function refreshWorktrees() {
 		loading = true;
+		void loadWorkerWorktrees($activeSession);
 		try {
 			await Promise.all([git.loadWorktrees(), git.loadBranches()]);
 		} catch (e) {
@@ -499,7 +504,7 @@
 		if (e.key !== 'Escape' || !showBranchDropdown) return;
 		e.preventDefault();
 		showBranchDropdown = false;
-		if (sentence) branchTriggerRef?.focus();
+		if (sentence || line) branchTriggerRef?.focus();
 	}
 
 	// --- New Branch modal ---
@@ -513,9 +518,7 @@
 		// Branch was already created by CreateBranchModal; stage it as the worktree
 		// branch (create_new_branch=false). The worktree itself is created at send
 		// time (POST /sessions/with-worktree in message-sender).
-		activeSession.setWorktreeBranch(branchName, { checkoutPending: true });
-		activeSession.setWorktreeMode('new');
-		activeSession.setWorktreeCreateNewBranch(false);
+		activeSession.setCheckout({ kind: 'branch', branch: branchName });
 	}
 </script>
 
@@ -533,7 +536,7 @@
 						type="button"
 						class="branch-item auto-item"
 						class:active={isAutoMode}
-						onclick={() => { activeSession.setWorktreeBranch(''); activeSession.setWorktreeMode('new'); activeSession.clearWorktreeSelection(); showBranchDropdown = false; }}
+						onclick={() => { activeSession.setCheckout({ kind: 'auto' }); showBranchDropdown = false; }}
 					>
 						<GitFork size={13} strokeWidth={1.5} />
 						<span class="branch-item-name">Auto</span>
@@ -646,7 +649,21 @@
 				{/if}
 {/snippet}
 
-{#if sentence}
+{#if line}
+	{#if worktreeOn}
+		<span class="where-branch" bind:this={dropdownRef}><button bind:this={branchTriggerRef} type="button" class="where-tok" onclick={toggleDropdown} data-pending={branchPending || undefined}
+			aria-label={branchPending ? 'Worktree branch: loading' : `Worktree branch: ${isAutoMode ? `a new branch from ${baseBranch}` : currentBranch}`}
+			aria-haspopup="dialog" aria-expanded={showBranchDropdown}
+		>{#if branchPending}<span class="branch-pending" aria-hidden="true"></span>{:else}<span>{isAutoMode ? `From ${baseBranch}` : `On ${currentBranch}`}</span>{/if}<ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" /></button>{#if showBranchDropdown}<div
+			class="branch-dropdown" role="dialog" aria-label="Worktree branch" bind:this={branchMenuRef} use:menuHost={branchMenuHost}>{@render branchMenu()}</div>{/if}</span>
+	{:else}
+		{@render checkoutBranch?.()}
+	{/if}
+	{#if isGitRepo}
+		<button type="button" role="switch" class="where-tok where-fork" aria-checked={worktreeOn} aria-label="Use a worktree" onclick={toggleWorktree}
+		>{worktreeWords}</button>
+	{/if}
+{:else if sentence}
 <!-- The new-session row: the parent supplies the project as `between`. The
      worktree switch comes before the branch word, so pressing it never moves
      it: only the word after it changes (product review 2026-12-02). -->

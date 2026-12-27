@@ -7,6 +7,7 @@ import { sessionEphemeralCache } from '../session-cache';
 import { bindSessionOwner } from '../session-owner';
 import { holdPendingDraft, readDraft, writeDraft } from './draft-persistence';
 import { dropHandedDrafts, handOverDrafts, takeHandedDrafts } from './handed-drafts';
+import { pendingQueue } from './pending-queue';
 
 const KEY = 'ai-shuffle:parked-drafts';
 const SLOT = 'ai-shuffle-active-session';
@@ -18,6 +19,7 @@ const drafts = () => [readDraft(null), readDraft('s1')];
 
 /** The app closes this page, and later opens another one on this worker. */
 function newPage(search = '') {
+	pendingQueue.reset(null, true); // What is in memory goes with the page.
 	sessionStorage.clear();
 	sessionEphemeralCache.clear();
 	window.history.replaceState(null, '', `/${search}`);
@@ -64,6 +66,55 @@ describe('unsent drafts on the way to another worker and back', () => {
 		newPage();
 		signIn(SAM);
 		expect([...drafts(), sessionStorage.getItem(SLOT)]).toEqual([null, 'an answer', null]);
+	});
+
+	it('keep Away with the new chat it was picked for, open or waiting behind another', () => {
+		writeDraft(null, 'plan the beds');
+		handOverDrafts({ ...compose, newChatAway: true });
+		newPage();
+		expect(signIn(SAM)).toEqual({ draft: 'plan the beds', ...place, newChatAway: true });
+		expect(JSON.parse(sessionStorage.getItem(SLOT)!)).toMatchObject({ sessionId: null, newChatAway: true });
+
+		newPage();
+		signIn(SAM);
+		sessionEphemeralCache.save('__new_chat__', { ...place, draft: 'plan the beds', newChatAway: true } as never);
+		handOverDrafts(chat);
+		newPage();
+		expect(signIn(SAM)).toMatchObject({ newChatAway: true });
+	});
+
+	it('include words kept for New chat, in its draft, so the next page opens on it and no other chat takes them', () => {
+		const doc = (text: string) => JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
+		const texts = (draft: string | null) => (JSON.parse(draft ?? '{}').content ?? []).map((p: { content: { text: string }[] }) => p.content[0].text);
+		const keep = () => pendingQueue.keepWords({ doc: doc('refused'), at: 1, away: true });
+		// Behind an open chat, with nothing typed in New chat.
+		sessionEphemeralCache.save('__new_chat__', { ...place, draft: '' } as never);
+		keep();
+		handOverDrafts(chat);
+		expect(pendingQueue.hasKeptWords()).toBe(true); // The page may stay after all.
+		newPage();
+		expect(signIn(SAM)).toEqual({ draft: doc('refused'), ...place, newChatAway: true });
+		expect(readDraft(null)).toBe(doc('refused'));
+		expect(JSON.parse(sessionStorage.getItem(SLOT)!)).toEqual({ sessionId: null, ...place, newChatAway: true });
+		expect(pendingQueue.hasKeptWords()).toBe(false); // Once, not twice.
+
+		// In front of what was typed since.
+		newPage();
+		signIn(SAM);
+		sessionEphemeralCache.save('__new_chat__', { ...place, draft: doc('typed') } as never);
+		keep();
+		handOverDrafts(chat);
+		newPage();
+		signIn(SAM);
+		expect(texts(readDraft(null))).toEqual(['refused', 'typed']);
+
+		newPage();
+		signIn(SAM);
+		keep();
+		handOverDrafts(chat);
+		newPage();
+		signIn('admin:alex');
+		expect([readDraft(null), pendingQueue.hasKeptWords()]).toEqual([null, false]);
 	});
 
 	it('hand the new chat to "New chat" when a link opens another one first', () => {

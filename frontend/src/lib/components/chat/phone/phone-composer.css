@@ -70,8 +70,8 @@ html:root .prompt-stack:has(.prompt .q-body:not([hidden]) > .q-foot) + .input-sl
 
 html:root .phone-composer .composer-attach { grid-row: -2; grid-column: 1; }
 html:root .phone-composer .composer-tools { grid-row: -2; grid-column: 2; }
-/* Over the tools on their way past (.composer-line.out): what stands still gets the tap. */
-html:root .phone-composer :is(.composer-attach, .composer-tools) { z-index: 22; }
+/* Over the panel on its way out of the button: what stands still gets the tap. */
+html:root .phone-composer :is(.composer-attach, .composer-tools) { z-index: 24; }
 html:root .phone-composer .send-cluster { grid-row: -2; grid-column: 4; align-self: center; gap: 0; }
 
 /* 17px is the chat's own reading size, and mobile browsers do not zoom into an
@@ -171,7 +171,7 @@ html:root .phone-composer .send-cluster:not(.stop-leads) .stop-btn {
 }
 
 /* The dock stays mounted for its state (usage polling, effort range, Away) but
-   shows nothing: its controls are on the status line, among the tools and in the sheet. */
+   shows nothing: its controls are on the status line, in the panel and in the sheets. */
 html:root .phone-composer .controls-dock { display: none; }
 
 /* A notice above the card keeps clear of it. */
@@ -195,76 +195,86 @@ html:root .phone-composer [data-menu='below'] .textarea-wrapper .autocomplete-pa
 html:root .phone-composer [data-menu-tight] .autocomplete-footer { display: none; }
 
 /* ── A new chat: written on the page ──────────────────────────────────────
-   The same editor, line and buttons, and no box: what looks like a place to
-   type is where the text is. All of it is one group that rests on the buttons.
-   The words stand on their line and grow upwards from it, so the line, the
-   projects and the controls stay put while someone types. */
+   The same editor and buttons, and no box. The words, the line they stand on and
+   the branch under it are one group in the middle of the page. The words grow
+   up from the line, so the line stays put while someone types; the room under
+   it holds the branch list, or the panel. */
 html:root .chat-view.is-empty.phone-new .empty-hero { flex: none; padding: 0; }
 html:root .chat-view.is-empty.phone-new .empty-bottom-spacer { display: none; }
-html:root .chat-view.is-empty.phone-new .input-slot {
-	display: flex;
-	flex: 1 0 auto;
-	flex-direction: column;
-	max-width: none;
-	margin-top: 0;
-}
-html:root .phone-composer.new-page { --new-chat-edge: 24px; }
+/* The page is the composer here. The slot has no box of its own: the phone app
+   rests its notices above it, which would be the top of the screen. It finds the
+   buttons instead (`data-thumb-bar`). */
+html:root .chat-view.is-empty.phone-new .input-slot { display: contents; }
+html:root .phone-composer.new-page { --new-chat-edge: 24px; --mark-ring: var(--background); }
 html:root .phone-composer.new-page,
 html:root .phone-composer.new-page .chat-input-container,
 html:root .phone-composer.new-page form,
 html:root .phone-composer.new-page .chat-island {
 	display: flex;
-	flex: 1 0 auto;
+	flex: 1 1 0;
 	flex-direction: column;
 	width: 100%;
+	max-width: none;
+	min-height: 0;
 }
+html:root .phone-composer.new-page .page-projects { display: flex; flex: none; padding: 6px 4px 0; }
 html:root .phone-composer.new-page .input-area {
-	flex: 1 0 auto;
-	grid-template-rows: minmax(16px, 1fr) auto auto clamp(12px, 5dvh, 44px) auto 44px;
+	--line-half: 28px;
+	flex: 1 1 0;
+	/* The line lies in the middle of what is left over the buttons. */
+	grid-template-rows: minmax(44px, calc(50% - 22px - var(--line-half))) minmax(0, 1fr) 44px;
+	min-height: 0;
 }
+html:root .phone-composer.new-page .chat-island { container: new-page / size; }
+/* The list, or a worker's setup, takes what it needs, and leaves the words their lines. */
+html:root .phone-composer.new-page:is(.list-open, :has(.ncs)) .input-area { grid-template-rows: minmax(44px, 30%) minmax(0, 1fr) 44px; }
+html:root .phone-composer.new-page.tools-open .input-area { grid-template-rows: minmax(44px, 1fr) minmax(0, calc(var(--panel-height, 330px) + var(--branch-height, 110px))) 44px; }
+/* The panel leaves a line of words, their line and its branch in view, and scrolls. */
+html:root .phone-composer.new-page .composer-panel { max-height: calc(100cqh - var(--branch-height, 110px) - 110px); }
 html:root .phone-composer.new-page .composer-surface { opacity: 0; }
-html:root .phone-composer.new-page { --mark-ring: var(--background); }
 
-html:root .phone-composer.new-page .composer-line { grid-row: -3; }
-html:root .phone-composer.new-page .textarea-wrapper { position: relative; grid-row: 2; padding: 0 8px 0 10px; }
-html:root .phone-composer.new-page .new-chat-start { grid-row: 3; grid-column: 1 / -1; padding: 0 8px 0 10px; }
+html:root .phone-composer.new-page .textarea-wrapper { position: relative; z-index: 1; grid-row: 1; display: flex; flex-direction: column; justify-content: flex-end; align-self: stretch; min-height: 0; padding: 0 8px 0 10px; }
+html:root .phone-composer.new-page .new-chat-start { grid-row: 2; grid-column: 1 / -1; align-self: stretch; padding: 0 8px 0 10px; }
+html:root .phone-composer.new-page :is(.composer-attach, .composer-tools, .send-cluster) { grid-row: 3; }
+html:root .phone-composer.new-page .textarea-wrapper .editor-shell { min-height: 0; }
 html:root .phone-composer.new-page .textarea-wrapper .tiptap-editor {
-	/* The question takes two lines, so it holds two: the first key moves nothing. */
-	min-height: 72px;
-	max-height: max(108px, calc(var(--app-viewport-height, 100dvh) - 330px));
-	justify-content: flex-end;
+	min-height: 40px;
+	max-height: 100%;
 }
+/* Words that scroll fade out under the project names. */
+html:root .phone-composer.new-page .tiptap-editor[data-more] { mask-image: linear-gradient(to bottom, transparent, black 26px); }
 html:root .phone-composer.new-page .tiptap-editor .ProseMirror {
-	font-size: 30px;
-	font-weight: 600;
-	line-height: 36px;
-	letter-spacing: -0.022em;
+	font-size: 34px;
+	font-weight: 640;
+	line-height: 40px;
+	letter-spacing: -0.032em;
+	caret-color: var(--primary);
 }
 html:root .phone-composer.new-page.written-small .tiptap-editor .ProseMirror {
-	font-size: 17px;
-	font-weight: 400;
-	line-height: 25px;
-	letter-spacing: normal;
+	font-size: 23px;
+	font-weight: 560;
+	line-height: 30px;
+	letter-spacing: -0.018em;
 }
-/* The question is drawn over the empty first line and takes two: hold both. */
-html:root .phone-composer.new-page .tiptap-editor .ProseMirror p.is-editor-empty:first-child { min-height: 72px; }
-html:root .phone-composer.new-page .tiptap-editor .ProseMirror p.is-editor-empty:first-child::before {
-	display: -webkit-box;
-	max-width: 10.4em;
-	overflow: hidden;
-	font-weight: inherit;
-	white-space: normal;
-	text-wrap: balance;
-	text-overflow: clip;
-	overflow-wrap: anywhere;
-	-webkit-box-orient: vertical;
-	-webkit-line-clamp: 2;
-	line-clamp: 2;
-}
-/* Its menus may open over what stands under the words. */
-html:root .phone-composer.new-page .textarea-wrapper { z-index: 1; }
+html:root .phone-composer.new-page .tiptap-editor .ProseMirror p.is-editor-empty:first-child::before { font-weight: inherit; }
+/* Attachments stand among the words, at a size of their own. */
+html:root .phone-composer.new-page .tiptap-editor .ProseMirror :is([data-file-chip], .file-chip) { font-size: 15px; font-weight: 500; letter-spacing: normal; line-height: 24px; vertical-align: middle; }
 html:root .phone-composer.new-page [data-menu] .textarea-wrapper { z-index: 23; }
 html:root .phone-composer.new-page .textarea-wrapper .autocomplete-panel { right: -6px; left: -4px; }
+/* A phone on its side with the keyboard up leaves two lines: the words and the
+   buttons. The branch is back as soon as the keyboard goes. */
+@container new-page (max-height: 190px) {
+	html:root .phone-composer.new-page .input-area > .new-chat-start { height: 44px; min-height: 0; overflow: clip; }
+	html:root .phone-composer.new-page .new-chat-start > :not(.fork-line) { display: none; }
+}
+/* A phone on its side is too low for the panel under the words: they stand side by side. */
+@media (orientation: landscape) and (max-height: 520px) {
+	html:root .phone-composer.new-page .input-area,
+	html:root .phone-composer.new-page.tools-open .input-area { grid-template-rows: minmax(40px, 40%) minmax(0, 1fr) 44px; }
+	html:root .phone-composer.new-page:has(.ncs) .input-area { grid-template-rows: 40px minmax(0, 1fr) 44px; }
+	html:root .phone-composer.new-page .composer-panel { right: 52%; max-height: calc(100cqh - 66px); }
+	html:root .phone-composer.new-page.tools-open :is(.textarea-wrapper, .new-chat-start) { margin-left: 50%; }
+}
 html:root .phone-composer.flying .tiptap-editor .ProseMirror p.is-editor-empty:first-child::before { opacity: 0; }
 
 @media (prefers-reduced-motion: reduce) {

@@ -87,7 +87,6 @@ vi.mock('./v2/feed-controller', () => ({
 
 function fullState(overrides: Partial<ActiveSessionState> = {}): ActiveSessionState {
 	return {
-		worktreeCheckoutPending: false,
 		sessionId: 'session-A',
 		mode: 'code',
 		title: 'Session A',
@@ -284,6 +283,24 @@ describe('remembered new-chat worker', () => {
 		} finally {
 			switcher.destroy();
 			setPersistedDeviceIntent(null);
+		}
+	});
+});
+
+describe('Away belongs to the draft it was picked for', () => {
+	const typed = '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Work alone"}]}]}';
+	it.each([
+		['a written draft gets it back', { draft: typed, newChatAway: true }, true],
+		['an empty page starts without it', { draft: '', newChatAway: true }, false],
+		['a draft without it stays without', { draft: typed }, false],
+	])('%s', async (_name, state, expected) => {
+		const { switcher, getState } = makeSwitcher(fullState({ sessionId: null, ...state }));
+		try {
+			await switcher.switchSession('saved-chat');
+			switcher.newChat();
+			expect(!!getState().newChatAway).toBe(expected);
+		} finally {
+			switcher.destroy();
 		}
 	});
 });

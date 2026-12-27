@@ -33,6 +33,11 @@ vi.mock('$lib/stores/git.svelte', async () => {
 });
 const checkoutBranchWithToast = vi.hoisted(() => vi.fn());
 vi.mock('$lib/stores/gitCheckoutAction', () => ({ checkoutBranchWithToast }));
+/** What Android Back asks the open menu. */
+const back = vi.hoisted(() => ({ isOpen: () => false, close: () => {} }));
+vi.mock('$lib/navigation/close-on-back.svelte', () => ({
+	closeOnPhoneBack: (_marker: string, isOpen: () => boolean, close: () => void) => Object.assign(back, { isOpen, close })
+}));
 
 import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 import BranchSelector from './BranchSelector.svelte';
@@ -95,7 +100,7 @@ describe('BranchSelector', () => {
 	});
 
 	it('is a read-only worktree branch in worktree mode', async () => {
-		state.session.set({ worktreeId: 'w1', worktreeBranch: 'agent/task', isStreaming: false });
+		state.session.set({ sessionId: 's1', worktreeId: 'w1', worktreeBranch: 'agent/task', isStreaming: false });
 		render(BranchSelector);
 		expect(pill().getAttribute('aria-label')).toBe('Branch: agent/task');
 		expect(pill().disabled).toBe(true);
@@ -105,11 +110,31 @@ describe('BranchSelector', () => {
 		expect(git.loadBranches).not.toHaveBeenCalled();
 	});
 
+	it("names the project's own branch for a new chat without a worktree, whatever its draft staged", () => {
+		state.session.set({ sessionId: null, worktreeIntent: 'local', worktreeBranch: 'feature', isStreaming: false });
+		render(BranchSelector);
+		expect(pill().getAttribute('aria-label')).toBe('Branch: main');
+		expect(pill().disabled).toBe(false);
+	});
+
 	it('never shows the main repo branch for a deleted worktree', () => {
 		state.mode.set('worktree');
-		state.session.set({ worktreeId: null, worktreeBranch: null, worktreeDeleted: true, isStreaming: false });
+		state.session.set({ sessionId: 's1', worktreeId: null, worktreeBranch: null, worktreeDeleted: true, isStreaming: false });
 		render(BranchSelector);
 		expect(pill().getAttribute('aria-label')).toBe('Select branch');
+	});
+
+	it("is a Back step of its own in the phone's panel only", async () => {
+		render(BranchSelector, { sheetMode: true });
+		expect(back.isOpen()).toBe(false);
+		await open();
+		expect(back.isOpen()).toBe(true);
+		back.close();
+		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+		cleanup();
+		render(BranchSelector);
+		await open();
+		expect(back.isOpen()).toBe(false);
 	});
 
 	it('locks while the agent is streaming', () => {

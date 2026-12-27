@@ -23,14 +23,17 @@ import { parkedSendTurnId } from '$lib/utils/work-log';
 // V2 Phase 1: SSE-fed reducer — the transcript authority for a session.
 import { feedController, OPTIMISTIC_STREAMING_ON } from './v2/feed-controller';
 // Arbiter of which pending ("not seen yet") bubbles survive.
-import { pendingQueue, newLocalPendingId, SEND_MAYBE_APPLIED_MESSAGE } from './pending-queue';
+import { keptWords, pendingQueue, newLocalPendingId, SEND_MAYBE_APPLIED_MESSAGE } from './pending-queue';
 import { selectedContextWindow } from './context-window';
 import { autoNamesWorktree, modelToSend } from './model-to-send';
+import { checkoutFields, draftCheckout } from './draft-checkout';
 import { composerPreferences, composerSpeed } from '../composer-preferences';
 import { sendableComposerBinding } from './composer-binding';
 import { registerReloadBlocker } from '$lib/services/app-update';
-import { keepOpening, finishOpening, pendingOpening, recoveringOpening } from './worktree-opening';
+import { keepOpening, finishOpening, pendingOpening, recoveringOpening, returnOpening } from './worktree-opening';
 import { claimBootSend, releaseBootSend, getInitGeneration } from './session-init';
+import { awayMode } from '../away-mode.svelte';
+import { sessionOwnerEpoch } from '../session-owner';
 import { retireSends, runWithSend, sendRunIn, stillPressedOn } from './send-run';
 import { noteSentEffortPin } from './sent-effort-pin';
 import { ANY_CHAT, createSendOrder, type SendLane, type SendReservation, type SendTurn } from './send-order';
@@ -244,7 +247,7 @@ export interface MessageSenderDeps {
  *  order. `made` names the chat the create made the moment its id is known,
  *  before any wait, so a send made in that chat after a leave and reopen
  *  goes after this create's first query. */
-export type Creation = { holdUntil: (after: CreationEnd) => void; made: (chat: string) => void };
+export type Creation = { holdUntil: (after: CreationEnd) => void; made: (chat: string) => void; awayRefused?: () => void };
 /** The wrapper's end-of-turn callback for one send (see sendMessage). */
 type LetNextGo = ((after?: CreationEnd) => void) & { made?: (chat: string) => void };
 
@@ -275,7 +278,20 @@ interface SendMessageOptions {
 	/** The place in line this send took earlier (`reserveSend`), for a caller
 	 *  that awaits before it calls sendMessage (#1444). */
 	turn?: SendReservation;
+	/** A new chat's send with Away, whose page was left, made no chat: the caller
+	 *  keeps Away with its words. The send then returns false. */
+	onAwayRefused?: () => void;
 }
+
+/** A create the worker answered and did not take. A lost answer proves nothing. */
+const refusedCreate = (error: unknown) =>
+	[400, 401, 403, 404, 409, 422, 429].includes((error as { status?: number } | null)?.status ?? 0);
+
+/** The worker said that no chat was made. An older one never says it. */
+const saidNotCreated = (error: unknown) =>
+	(error as { body?: { not_created?: unknown } | null } | null)?.body?.not_created === true;
+
+const NO_SUCH_WORKTREE = 'Please select an available worktree';
 
 // ─── Factory ─────────────────────────────────────────────────────────────────
 
@@ -287,10 +303,21 @@ export function createMessageSender(deps: MessageSenderDeps) {
 	} = deps;
 
 	/** The first turn of a new worktree chat the user has already left: the
-	 *  socket starts it in the background, and that chat's feed shows it. */
-	function sendDetachedQuery(sessionId: string, prompt: string, profile: string, project: string, overrides: unknown, uploadPaths?: string[]) {
-		wsConn.send({
+	 *  socket starts it in the background, and that chat's feed shows it. False:
+	 *  it did not go out, and its words are the caller's to give back. A refusal
+	 *  gives them back to that chat, as for any send in it. */
+	async function sendDetachedQuery(owner: number, sessionId: string, prompt: string, profile: string, project: string, overrides: unknown, uploadPaths?: string[]): Promise<boolean> {
+		if (!wsConn.isConnected()) {
+			wsConn.connect();
+			await waitForConnectionVoid();
+		}
+		if (owner !== sessionOwnerEpoch()) return false;
+		const clientMessageId = newLocalPendingId();
+		pendingQueue.noteSendUploads(sessionId, clientMessageId, uploadPaths);
+		pendingQueue.trackSend(sessionId, { id: clientMessageId, clientMessageId, content: prompt, queuedAt: Date.now() });
+		const sent = wsConn.send({
 			type: 'query',
+			client_message_id: clientMessageId,
 			prompt,
 			session_id: sessionId,
 			profile,
@@ -298,6 +325,29 @@ export function createMessageSender(deps: MessageSenderDeps) {
 			overrides,
 			upload_paths: uploadPaths?.length ? uploadPaths : undefined,
 		});
+		if (!sent) {
+			pendingQueue.acknowledgeSend(sessionId, clientMessageId);
+			pendingQueue.forgetSendUploads(clientMessageId);
+		}
+		return sent;
+	}
+
+	/** Away belongs to one draft, and goes with the request that makes it a chat:
+	 *  nothing written on the page after that has it. */
+	function takeAway(from: ActiveSessionState) {
+		if (!from.newChatAway) return;
+		update(s => ({ ...s, newChatAway: false }));
+		persistSession();
+	}
+
+	/** A create that made no chat gives its Away back: to its page, or, once that
+	 *  was left, with its words. Only when the worker says that no chat was made;
+	 *  otherwise one may exist and have it. */
+	function returnAway(from: ActiveSessionState, creationGen: number, error: unknown, creation?: Creation) {
+		if (!from.newChatAway || !saidNotCreated(error)) return;
+		if (creationGen !== internal.worktreeCreationGeneration) return creation?.awayRefused?.();
+		update(s => ({ ...s, newChatAway: true }));
+		persistSession();
 	}
 
 	/** Mark this as a fresh compose and write its owner before anything
@@ -306,24 +356,6 @@ export function createMessageSender(deps: MessageSenderDeps) {
 		update(s => {
 			const owner = newSessionWorker(s);
 			return owner ? { ...s, ...owner } : s;
-		});
-	}
-
-	// ─── Internal helper for worktree existing branch sessions ──────
-
-	async function startSessionOnExistingWorktree(prompt: string, pendingUploadPaths?: string[], creation?: Creation): Promise<boolean> {
-		const _state = getState();
-		if (!_state.profile) { update(s => ({ ...s, worktreeError: 'Please select a profile' })); return false; }
-		if (!_state.project) { update(s => ({ ...s, worktreeError: 'Please select a project' })); return false; }
-		if (!_state.worktreeId) { update(s => ({ ...s, worktreeError: 'Please select an existing worktree' })); return false; }
-
-		// The plain WS query path carries both the device pick and the upload
-		// paths, so an existing-worktree session composes with a device choice
-		// exactly like any other send.
-		return getActiveSession().sendMessage(prompt, {
-			skipWorktreeSetup: true,
-			pendingUploadPaths,
-			creation,
 		});
 	}
 
@@ -474,22 +506,23 @@ export function createMessageSender(deps: MessageSenderDeps) {
 			return sessionId;
 		};
 
-		if (_state.worktreeIntent === 'worktree' && !(_state.worktreeMode === 'existing' && _state.worktreeId)) {
-			if (_state.worktreeMode === 'existing') {
-				update(s => ({ ...s, worktreeError: 'Please select an available existing worktree before calling.' }));
-				return null;
-			}
+		const checkout = draftCheckout(_state);
+		if (checkout.in === 'nowhere') {
+			update(s => ({ ...s, worktreeError: NO_SUCH_WORKTREE }));
+			return null;
+		}
+		if (checkout.in === 'branch' || checkout.in === 'new-branch') {
 			// Auto names its branch from the first message. A call has none, so
 			// stage a generated name for this create only.
-			const auto = !_state.worktreeBranch;
+			const auto = autoNamesWorktree(_state);
 			if (auto) {
-				update(s => ({ ...s, worktreeBranch: generateBranchNameLocal('', 'call'), worktreeCreateNewBranch: true }));
+				update(s => ({ ...s, ...checkoutFields({ kind: 'branch', branch: generateBranchNameLocal('', 'call'), create: true, from: s.worktreeBaseBranch }, s.deviceIntent) }));
 			}
 			const created = await getActiveSession().createWorktree();
 			if (!created) {
 				// Put the chip back to Auto; a navigation already reset it.
 				if (auto && creationGen === internal.worktreeCreationGeneration) {
-					update(s => ({ ...s, worktreeBranch: '', worktreeCreateNewBranch: _state.worktreeCreateNewBranch }));
+					update(s => ({ ...s, ...checkoutFields({ kind: 'auto', from: s.worktreeBaseBranch }, s.deviceIntent) }));
 				}
 				return null;
 			}
@@ -498,23 +531,27 @@ export function createMessageSender(deps: MessageSenderDeps) {
 
 		const remoteOnly = !_state.project && !!_state.projectV2Id;
 		const callOverrides = buildOverrides();
+		takeAway(_state);
 		try {
-			const response = await api.post<{ session_id: string }>('/sessions', {
+			const response = await api.post<{ session_id: string; away_mode?: boolean }>('/sessions', {
 				...(remoteOnly
 					? { project_v2_id: _state.projectV2Id }
 					: { project_id: _state.project || undefined }),
 				profile_id: _state.profile || undefined,
 				mode: _state.mode,
-				worktree_id: _state.worktreeIntent === 'worktree' ? _state.worktreeId || undefined : undefined,
+				worktree_id: checkout.in === 'row' ? checkout.id : undefined,
 				overrides: callOverrides,
 				target_instance_id: _state.deviceIntent?.id || undefined,
+				away_mode: _state.newChatAway || undefined,
 			});
+			if (_state.newChatAway) awayMode.created(response.session_id, response.away_mode);
 			// The pick is spent once the row carries the ownership (see sendMessage).
 			return adopt(response.session_id, {
 				effortPin: createdEffort(callOverrides),
 				...(_state.deviceIntent ? { deviceIntent: null } : {}),
 			});
 		} catch (error) {
+			returnAway(_state, creationGen, error);
 			if (creationGen !== internal.worktreeCreationGeneration) return null;
 			const err = error as { detail?: string; message?: string };
 			update(s => ({ ...s, error: err.detail || err.message || 'Could not create the session.' }));
@@ -523,9 +560,18 @@ export function createMessageSender(deps: MessageSenderDeps) {
 	}
 
 	// Sends to one chat keep their order (#1444); see the wrapper at the end.
-	const sendOrder = createSendOrder();
+	const sendOrder = createSendOrder(keptWords.recheck);
 
 	const sender = {
+		/** Is the New chat on screen waiting for its own chat? From the click on
+		 *  Send (its place in line) or on Call until that chat exists or was
+		 *  refused. A message still shown has gone out, whatever became of its answer. */
+		newChatWaits(): boolean {
+			if (compose) settle(compose);
+			const { sessionId, messages } = getState();
+			return !sessionId && (messages.some(m => m.role === 'user') || !!promptlessCreate || sendOrder.isOpen(`compose:${getInitGeneration()}`));
+		},
+
 		/** `letNextGo` is the wrapper's: called where this send's frame is
 		 *  written, it ends this send's turn so the next send to its chat may
 		 *  go. Given a promise, the turn ends when that settles instead (a new
@@ -631,37 +677,36 @@ export function createMessageSender(deps: MessageSenderDeps) {
                 return false;
             }
 
+			// A chat in the project's own checkout, or in a worktree picked by its
+			// row, starts with the query below. Any other makes its worktree first.
+			const checkout = !options?.skipWorktreeSetup && !_state.sessionId ? draftCheckout(_state) : null;
+			const makesWorktree = checkout?.in === 'branch' || checkout?.in === 'new-branch';
+			if (checkout?.in === 'nowhere') {
+				update(s => ({ ...s, worktreeError: NO_SUCH_WORKTREE }));
+				return false;
+			}
 			// Worktree setup on first message
-			if (!options?.skipWorktreeSetup && _state.worktreeIntent === 'worktree' && !_state.sessionId && _state.messages.length === 0) {
+			if (makesWorktree && _state.messages.length === 0) {
 				// The create is this send: its turn lasts until the create ends, so
 				// a send made meanwhile waits and goes to the chat it creates
 				// rather than starting a second create. The create's own first
 				// send runs inside this turn (Creation).
-				if (_state.worktreeMode === 'existing' && !_state.worktreeId) {
-					update(s => ({...s, worktreeError:'Please select an available existing worktree before sending.'}));
-					return false;
-				}
-				// Report the creator's outcome (#1636). Answering true for a create
-				// that was refused before any request went out left the composer
-				// cleared with the message gone. A navigation during the create
-				// counts as sent: the request is out, and its text must not
-				// reappear in the view the user moved to.
-				const creationGen = internal.worktreeCreationGeneration;
+				// Report the creator's outcome (#1636): true once the message went
+				// out, or may have. Anything else and the composer gives the words
+				// back to the draft they came from, wherever the user is by then:
+				// leaving during the create says nothing about the message.
 				const bootClaim = claimBootSend();
 				let accepted = false;
-				const creation: Creation = { holdUntil: (after) => letNextGo?.(after), made: (chat) => letNextGo?.made?.(chat) };
+				const creation: Creation = { holdUntil: (after) => letNextGo?.(after), made: (chat) => letNextGo?.made?.(chat), awayRefused: options?.onAwayRefused };
 				let createEnded!: () => void;
 				let createOver = false;
 				letNextGo?.({ ended: () => createOver, done: new Promise<void>(resolve => { createEnded = resolve; }) });
 				try {
-					if (_state.worktreeMode === 'existing' && _state.worktreeId) {
-						accepted = await startSessionOnExistingWorktree(prompt, options?.pendingUploadPaths, creation);
-					} else if (!autoNamesWorktree(_state)) {
+					if (!autoNamesWorktree(_state)) {
 						accepted = (await getActiveSession().createWorktree(prompt, options?.pendingUploadPaths, creation)) !== null;
 					} else {
 						accepted = await getActiveSession().autoCreateWorktree(prompt, options?.pendingUploadPaths, creation);
 					}
-					accepted ||= creationGen !== internal.worktreeCreationGeneration;
 					return accepted;
 				} finally {
 					createOver = true;
@@ -672,16 +717,15 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				}
 			}
 
-			// Backstop: a worktree-intended NEW session must never fall through to
-			// the plain WS query path below — that path carries no worktree_id, so
-			// the backend would create the session in the project's MAIN checkout.
-			// We only reach here (instead of the worktree-setup block above) when
-			// worktreeIntent is 'worktree' with no sessionId yet but a message is
+			// Backstop: a NEW session that makes its worktree must never fall through
+			// to the plain WS query path below: the backend would create it in the
+			// project's MAIN checkout. We only reach here (instead of the
+			// worktree-setup block above) with no sessionId yet but a message
 			// already present — i.e. autoCreateWorktree/createWorktree is still in
 			// flight (e.g. a second send slipped in during the multi-second
 			// auto-name step). Refuse rather than silently run in main; the
 			// in-flight creation owns the first message.
-			if (!options?.skipWorktreeSetup && _state.worktreeIntent === 'worktree' && !_state.sessionId) {
+			if (makesWorktree) {
 				console.warn('[ActiveSession] Suppressed send to main: worktree creation still in flight');
 				update(s => ({ ...s, worktreeError: 'Still setting up the worktree — please wait a moment and try again.' }));
 				return false;
@@ -710,12 +754,19 @@ export function createMessageSender(deps: MessageSenderDeps) {
 			// Validation has admitted the attempt. Own boot BEFORE the first
 			// connection await; withdraw the claim if no query reaches the wire.
 			const bootClaim = !_state.sessionId ? claimBootSend() : null;
+			const creationGen = internal.worktreeCreationGeneration, owner = sessionOwnerEpoch();
 			let querySent = false;
 			try {
 				if (!options?.compactFirst && !wsConn.isConnected()) {
 					wsConn.resetReconnectAttempts();
 					wsConn.connect();
 					const connected = await waitForConnection();
+					// The page this new chat was asked for was left meanwhile, or the
+					// account changed: nothing of it shows or goes out from here.
+					if (!_state.sessionId && (creationGen !== internal.worktreeCreationGeneration || owner !== sessionOwnerEpoch())) {
+						if (_state.newChatAway) options?.onAwayRefused?.();
+						return false;
+					}
 					if (!connected) {
 						update(s => ({ ...s, error: 'Unable to connect. Please check your connection and try again.' }));
 						return false;
@@ -842,7 +893,8 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				} else {
 					// Retain idle drafts by session/command even if navigation evicts
 					// the optimistic transcript before its correlated refusal arrives.
-					pendingQueue.trackSend(_state.sessionId, { id: userMsgId, clientMessageId, content: prompt, queuedAt: Date.now() });
+					pendingQueue.trackSend(_state.sessionId, { id: userMsgId, clientMessageId, content: prompt, queuedAt: Date.now() }, undefined,
+						requestId ? { requestId, away: _state.newChatAway, worker: _state.deviceIntent } : undefined);
 					update(s => {
 						const baseMessages = s.messages;
 						// eslint-disable-next-line no-console
@@ -884,13 +936,16 @@ export function createMessageSender(deps: MessageSenderDeps) {
 					profile: queryProfileId,
 					project: _state.project || undefined,
 					project_v2_id: remoteOnly ? _state.projectV2Id : undefined,
-					worktree_id: _state.worktreeId || undefined,
+					worktree_id: (_state.sessionId && _state.worktreeId) || undefined,
+					// Creation-time only: the server binds the new chat to it.
+					run_in_worktree: checkout?.in === 'row' ? checkout.id : undefined,
 					// Composer device pick. Creation-time only: the backend ignores it
 					// for an existing session.
 					target_instance_id: _state.deviceIntent?.id || undefined,
 					// Sidepanel mode for a NEW session. Creation-time only — the backend
 					// ignores it once the session row exists.
 					mode: _state.sessionId ? undefined : _state.mode,
+					away_mode: (!_state.sessionId && _state.newChatAway) || undefined,
 					// Always carried: the server admits or refuses each path. An
 					// uncreated remote-only draft got here only with a picked worker
 					// (refused above otherwise); the server lifts the owner's chips to it.
@@ -952,6 +1007,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				if (!querySent) {
 					pendingQueue.acknowledgeSend(_state.sessionId, clientMessageId);
 					pendingQueue.forgetSendUploads(clientMessageId);
+					if (requestId && internal.pendingRequestId === requestId) internal.awaitingNewSession = false; // No chat will come.
 					// WS dropped before the frame went out. Roll the optimistic echo back
 					// and surface an error so the caller can restore the input.
 					//
@@ -980,8 +1036,10 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				pinSentEffort(_state.sessionId, overrides, _state.effortPin, clientMessageId);
 				// The pick is spent: the session now exists and its row carries the
 				// ownership, so follow-up sends must not re-assert a target. (Left
-				// intact on a failed send so a retry still goes to the chosen device.)
+				// intact on a failed send so a retry still goes to the chosen device,
+				// and given back on the page of a refused one, see trackSend.)
 				if (_state.deviceIntent) update(s => ({ ...s, deviceIntent: null }));
+				if (!_state.sessionId) takeAway(_state);
 				return true;
 			} finally {
 				if (!querySent) releaseBootSend(bootClaim);
@@ -1089,15 +1147,17 @@ export function createMessageSender(deps: MessageSenderDeps) {
 			}, 10000));
 		},
 
-		/** Create the staged branch session. Resolves to the new session id once
-		 *  this view adopted it, or null (the reason is in `worktreeError` or
-		 *  `error`, or the user navigated away). With a prompt, null also means
-		 *  the session was created but its first message was refused. */
+		/** Create the staged branch session. With a prompt, resolves to its id
+		 *  once the message went out, also after the user left; null: it did not,
+		 *  whether or not the session was made. Without one, the id once this view
+		 *  adopted it, or null. The reason is in `worktreeError` or `error`. */
 		async createWorktree(prompt?: string, pendingUploadPaths?: string[], creation?: Creation): Promise<string | null> {
 			const _state = getState();
 			if (!_state.profile) { update(s => ({ ...s, worktreeError: 'Please select a profile' })); return null; }
 			if (!_state.project && !_state.projectV2Id) { update(s => ({ ...s, worktreeError: 'Please select a project' })); return null; }
-			if (!_state.worktreeBranch) { update(s => ({ ...s, worktreeError: 'Please select a branch' })); return null; }
+			const checkout = draftCheckout(_state);
+			const branchName = checkout.in === 'branch' || checkout.in === 'new-branch' ? checkout.branch : null;
+			if (!branchName) { update(s => ({ ...s, worktreeError: 'Please select a branch' })); return null; }
 			// No checkout here: only another worker can take the files (the
 			// server lifts the owner's composer chips to it, and refuses the rest).
 			if (needsRunsOnForUploads(_state, pendingUploadPaths, deps.appData.current?.clusterProjects)) {
@@ -1105,11 +1165,10 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				return null;
 			}
 
-			const creationGen = internal.worktreeCreationGeneration;
+			const creationGen = internal.worktreeCreationGeneration, owner = sessionOwnerEpoch();
 			const projectId = _state.project;
 			const projectV2Id = _state.projectV2Id;
 			const queryProfileId = _state.profile;
-			const branchName = _state.worktreeBranch;
 			// Claimed before the POST so a New Chat opened mid-create does not stage
 			// this one-time choice; consumed on success, released on failure.
 			const branchClaim = composerPreferences.claimBranchChoice(
@@ -1119,34 +1178,35 @@ export function createMessageSender(deps: MessageSenderDeps) {
 
 			claimNewSessionWorker();
 			update(s => ({ ...s, isCreatingWorktree: true, worktreeError: null }));
+			takeAway(_state);
 
 			try {
 				const response = await api.post<{
-					session_id: string; branch_name: string;
-					base_branch: string | null; worktree_path: string; status: string;
-					upload_migration_errors?: string[] | null;
+					session_id: string; upload_migration_errors?: string[] | null; away_mode?: boolean;
 				}>('/sessions/with-worktree', {
 					...(remoteOnly
 						? { project_v2_id: projectV2Id }
 						: { project_id: projectId }),
+					profile_id: queryProfileId,
 					branch_name: branchName,
 					// Blank: the worker forks from the repository's own default branch.
 					base_branch: _state.worktreeBaseBranch || null,
-					profile_id: queryProfileId,
-					create_new_branch: _state.worktreeCreateNewBranch,
+					create_new_branch: checkout.in === 'new-branch',
+					// Remote-only compose reaches here with files only when another
+					// worker was picked (refused above otherwise).
+					pending_upload_paths: pendingUploadPaths?.length ? pendingUploadPaths : undefined,
 					// No prompt rides this request, so the backend stores these as
 					// the session's run binding (model, permission mode, ...) right
 					// away. A call started on the new session needs them before
 					// any message is sent.
 					overrides: overridesSnapshot,
-					// Remote-only compose reaches here with files only when another
-					// worker was picked (refused above otherwise).
-					pending_upload_paths: pendingUploadPaths?.length ? pendingUploadPaths : undefined,
 					// Composer device pick composes with the worktree checkbox: the
 					// target install materializes the checkout itself (durable git-ops
 					// queue) and the uploads travel as DB blobs.
 					target_instance_id: _state.deviceIntent?.id || undefined,
+					away_mode: _state.newChatAway || undefined,
 				});
+				if (_state.newChatAway) awayMode.created(response.session_id, response.away_mode);
 
 				// A successful row consumes the one-time account default, even after
 				// navigation, but never a newer choice or a different owner's pick.
@@ -1168,10 +1228,8 @@ export function createMessageSender(deps: MessageSenderDeps) {
 
 				if (creationGen !== internal.worktreeCreationGeneration) {
 					console.debug('[Worktree] User navigated away during createWorktree, sending query in background');
-					if (prompt && wsConn.isConnected()) {
-						sendDetachedQuery(response.session_id, prompt, queryProfileId, projectId, overridesSnapshot, pendingUploadPaths);
-					}
-					return null;
+					return prompt && await sendDetachedQuery(owner, response.session_id, prompt, queryProfileId, projectId, overridesSnapshot, pendingUploadPaths)
+						? response.session_id : null;
 				}
 
 				// Connect BEFORE binding: the bind and the first message's
@@ -1185,8 +1243,8 @@ export function createMessageSender(deps: MessageSenderDeps) {
 
 				if (prompt && creationGen !== internal.worktreeCreationGeneration) {
 					console.debug('[Worktree] User navigated away during WS connect wait');
-					sendDetachedQuery(response.session_id, prompt, queryProfileId, projectId, overridesSnapshot, pendingUploadPaths);
-					return null;
+					return await sendDetachedQuery(owner, response.session_id, prompt, queryProfileId, projectId, overridesSnapshot, pendingUploadPaths)
+						? response.session_id : null;
 				}
 
 				update(s => ({
@@ -1226,10 +1284,12 @@ export function createMessageSender(deps: MessageSenderDeps) {
 						&& !feedController.isFeeding(response.session_id)) {
 						feedController.start(response.session_id);
 					}
-					if (!sent && creationGen === internal.worktreeCreationGeneration) return null;
+					if (!sent) return null;
 				}
 				return response.session_id;
 			} catch (error) {
+				if (owner !== sessionOwnerEpoch()) return null; // See autoCreateWorktree.
+				returnAway(_state, creationGen, error, creation);
 				if (creationGen !== internal.worktreeCreationGeneration) return null;
 
 				const err = error as { detail?: string; message?: string; status?: number };
@@ -1270,13 +1330,13 @@ export function createMessageSender(deps: MessageSenderDeps) {
 		startSessionWithoutPrompt(): Promise<string | null> {
 			// One create per compose: a second press (or a second mounted
 			// composer) joins the request already in flight.
-			promptlessCreate ??= createWithoutPrompt().finally(() => { promptlessCreate = null; });
+			promptlessCreate ??= createWithoutPrompt().finally(() => { promptlessCreate = null; keptWords.recheck(); });
 			return promptlessCreate;
 		},
 
-		/** Resolves false when this view refused or failed the create (the reason
-		 *  is in `worktreeError`), true once the request was accepted or the
-		 *  user navigated away from it. */
+		/** Resolves false when the create was refused or its message did not go
+		 *  out (the reason is in `worktreeError`, unless the user has left), true
+		 *  once it was accepted or its answer was lost (`returnOpening`). */
 		async autoCreateWorktree(prompt: string, pendingUploadPaths?: string[], creation?: Creation): Promise<boolean> {
 			prompt = prompt.trim();
 			const _state = getState();
@@ -1305,12 +1365,13 @@ export function createMessageSender(deps: MessageSenderDeps) {
 			// id: its text names the checkout's copy of each upload, not the staging
 			// path this row shows, so a text match cannot find it (#1351).
 			const clientMessageId = newLocalPendingId();
-			const opening = { id: clientMessageId, project: projectId, shared: projectV2Id, generation: getInitGeneration(), prompt, paths: pendingUploadPaths };
+			const opening = { id: clientMessageId, project: projectId, shared: projectV2Id, generation: getInitGeneration(), prompt, paths: pendingUploadPaths,
+				at: Date.now() };
 			keepOpening(opening);
 			let awaitingCreate = false;
 
 			claimNewSessionWorker();
-			const creationGen = internal.worktreeCreationGeneration;
+			const creationGen = internal.worktreeCreationGeneration, owner = sessionOwnerEpoch();
 
 			// NOTE: intentionally no AbortController. The backend now creates the
 			// worktree AND kicks off the first Claude query in a single request,
@@ -1362,20 +1423,17 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				// current view. Continue the POST regardless of navigation so
 				// the backend spawns the query.
 				if (creationGen === internal.worktreeCreationGeneration) {
-					update(s => ({
-						...s,
-						worktreeBranch: branchName,
-						worktreeCreateNewBranch: true,
-					}));
+					update(s => ({ ...s, ...checkoutFields({ kind: 'branch', branch: branchName, create: true, from: s.worktreeBaseBranch }, s.deviceIntent) }));
 				}
 
 				awaitingCreate = true;
+				takeAway(_state);
 				if (pendingOpening()?.id === clientMessageId) keepOpening({ ...opening, dispatched: true });
 				const postCreate = (name: string) => api.post<{
 					session_id: string; branch_name: string;
 					base_branch: string | null; worktree_path: string; status: string;
 					query_started?: boolean;
-					upload_migration_errors?: string[] | null;
+					upload_migration_errors?: string[] | null; away_mode?: boolean;
 				}>('/sessions/with-worktree', {
 					...(remoteOnly
 						? { project_v2_id: projectV2Id }
@@ -1393,6 +1451,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 					// Composer device pick composes with the worktree checkbox (see
 					// createWorktree above).
 					target_instance_id: deviceIntentSnap?.id || undefined,
+					away_mode: _state.newChatAway || undefined,
 				}, { keepalive: true });
 
 				let response: Awaited<ReturnType<typeof postCreate>>;
@@ -1402,16 +1461,17 @@ export function createMessageSender(deps: MessageSenderDeps) {
 					// The generated name collided with a branch that already exists
 					// (e.g. the same task sent twice). The backend refused rather
 					// than sharing that branch's checkout; mint a distinct name once.
-					if (!isNewBranchAlreadyExists(error)) throw error;
+					if (!isNewBranchAlreadyExists(error) || owner !== sessionOwnerEpoch()) throw error;
 					const retryName = uniqueBranchName(branchName);
 					branchName = retryName;
 					if (creationGen === internal.worktreeCreationGeneration) {
-						update(s => ({ ...s, worktreeBranch: retryName }));
+						update(s => ({ ...s, ...checkoutFields({ kind: 'branch', branch: retryName, create: true, from: s.worktreeBaseBranch }, s.deviceIntent) }));
 					}
 					response = await postCreate(retryName);
 				}
 				if (!response?.session_id) throw new Error('No opening session receipt');
 				awaitingCreate = false;
+				if (_state.newChatAway) awayMode.created(response.session_id, response.away_mode);
 
 				if (response.session_id) creation?.made(response.session_id);
 				// The pick is spent once the session row carries the ownership —
@@ -1436,10 +1496,8 @@ export function createMessageSender(deps: MessageSenderDeps) {
 					console.debug('[Worktree] User navigated away — backend query already running in background');
 					// Fallback only needed if backend didn't start the query
 					// (e.g. spawn failed). In that case fire WS query if we can.
-					if (!response.query_started && wsConn.isConnected()) {
-						sendDetachedQuery(response.session_id, prompt, queryProfileId, projectId, Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined);
-					}
-					return true;
+					return !!response.query_started
+						|| sendDetachedQuery(owner, response.session_id, prompt, queryProfileId, projectId, Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined);
 				}
 
 				// Atomic state commit: sessionId + streaming flags land in the
@@ -1514,8 +1572,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				}
 
 				if (creationGen !== internal.worktreeCreationGeneration) {
-					sendDetachedQuery(response.session_id, prompt, queryProfileId, projectId, Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined);
-					return true;
+					return sendDetachedQuery(owner, response.session_id, prompt, queryProfileId, projectId, Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined);
 				}
 
 				// Open the new chat's feed before its first turn goes out, as the
@@ -1529,10 +1586,10 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				if (!sent) update(s => ({ ...s, messages: s.messages.filter(m => m.id !== userMsgId) }));
 				return sent;
 			} catch (error) {
-				const status = (error as {status?: number})?.status;
+				if (owner !== sessionOwnerEpoch()) return false; // Signed out since: not this account's.
 				// Transport loss or a server error is not proof of refusal. Retain
 				// the exact attempt; do not give its words back to ordinary Send.
-				if (awaitingCreate && ![400, 401, 403, 404, 409, 422, 429].includes(status ?? 0)) {
+				if (awaitingCreate && !refusedCreate(error)) {
 					if (creationGen === internal.worktreeCreationGeneration && pendingOpening()?.id === opening.id) {
 						// Keep the same transcript and editor until the receipt resolves.
 						// The feed reconciles this pending row by clientMessageId.
@@ -1550,12 +1607,18 @@ export function createMessageSender(deps: MessageSenderDeps) {
 							appData.loadApiUserSessions();
 						} });
 					}
+					if (creationGen === internal.worktreeCreationGeneration) return true;
+					// The user has left the page that would show that. Not a refusal,
+					// so not the composer's to give back (it says "not sent").
+					const id = await returnOpening({ ...opening, dispatched: true });
+					if (id) creation?.made(id);
 					return true;
 				}
+				if (awaitingCreate) returnAway(_state, creationGen, error, creation);
 				awaitingCreate = false;
 				// User navigation guard — don't surface errors in a session
-				// the user already left.
-				if (creationGen !== internal.worktreeCreationGeneration) return true;
+				// the user already left. The composer gives the words back.
+				if (creationGen !== internal.worktreeCreationGeneration) return false;
 
 				const err = error as { detail?: string; message?: string; status?: number };
 				const rawError = err.detail || err.message || '';

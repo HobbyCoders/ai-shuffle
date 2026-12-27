@@ -193,6 +193,20 @@ def test_checkouts_are_grouped_under_the_owning_install(client, project):
     assert len(_install(body, ME)["checkouts"]) == 1
 
 
+def test_worktree_branches_are_what_is_on_disk_and_one_worker_can_be_asked(client, project, tmp_path):
+    """A row alone is no worktree, and a worker not asked is not "none"."""
+    for branch in ("feat/kept", "feat/gone"):
+        folder = tmp_path / branch.replace("/", "-")
+        checkouts_db.upsert_checkout(project["pv2"]["id"], ME, str(folder), branch=branch)
+        if branch == "feat/kept":
+            (folder / ".git").mkdir(parents=True)
+    body = _get(client, worker="local").json()
+    assert [install["id"] for install in body["installs"]] == [ME]
+    assert _install(body, ME)["worktree_branches"] == ["feat/kept"]
+    peer = _install(_get(client, worker=PEER).json(), PEER)
+    assert "worktree_branches" not in peer
+
+
 def test_another_projects_checkouts_do_not_leak_in(client, project, mock_db):
     from app.db import projects_v2
 

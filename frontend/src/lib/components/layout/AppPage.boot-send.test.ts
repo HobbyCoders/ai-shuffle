@@ -341,7 +341,7 @@ for (const remounted of [false, true]) {
 	it.each([
 		'missing-worktree', 'worktree-in-flight', 'compact-first', 'connection-timeout', 'connection-throws', 'stray-session',
 		'dispatch-refused', 'dispatch-throws', 'create-refused', 'create-throws',
-		'auto-refused', 'auto-throws', 'existing-no-profile', 'existing-no-project'
+		'auto-refused', 'auto-throws'
 	])(`restores and reconnects after %s (remounted=${remounted})`, async refusal => {
 		mocks.get.mockResolvedValue({ value: { sessionId: 'saved', title: 'Saved chat', profile: 'saved-profile' } });
 		const ctx = setup();
@@ -354,7 +354,6 @@ for (const remounted of [false, true]) {
 		if (refusal === 'stray-session') state.update(s => ({ ...s, messages: [{ id: 'old', role: 'user', content: 'old chat' }] }));
 		if (refusal.startsWith('create-')) state.update(s => ({ ...s, ...worktree, worktreeBranch: 'feature/test' }));
 		if (refusal.startsWith('auto-')) state.update(s => ({ ...s, ...worktree }));
-		if (refusal.startsWith('existing-no-')) state.update(s => ({ ...s, ...worktree, worktreeMode: 'existing', worktreeId: 'wt', profile: refusal === 'existing-no-profile' ? '' : s.profile }));
 		if (refusal === 'dispatch-refused') ctx.send.mockReturnValue(false);
 		if (refusal === 'dispatch-throws') ctx.send.mockImplementation(() => { throw new Error('dispatch failed'); });
 		if (refusal === 'create-throws') ctx.createWorktree.mockRejectedValue(new Error('creation failed'));

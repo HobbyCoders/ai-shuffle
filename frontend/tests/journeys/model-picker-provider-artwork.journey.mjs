@@ -1,6 +1,6 @@
 // Real picker DOM with a controlled registry; no provider credentials or calls.
 import { runJourney } from './runner.mjs';
-import { composer, expect, gotoApp, openPopup, showSidebar, startPhoneChat } from './lib/app.mjs';
+import { composer, composerPanel, expect, gotoApp, openChatSetup, openPopup, showSidebar, startPhoneChat, toolButton } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const opusProviders = [['Antigravity', 'antigravity'], ['Claude', 'claude'], ['Private Gateway', 'custom']];
@@ -70,8 +70,9 @@ function composerCase(native = false) {
 		setup: (ctx) => load(ctx, native),
 		async act({ page, mark, log }) {
 			await mark('open the composer model picker');
-			// A popover at desktop width; a phone opens its Model sheet from the status line.
+			// A popover at desktop width; on a phone a new chat's Model is in the panel.
 			if (!(await picker(page).isVisible())) {
+				await openChatSetup(page);
 				await openPopup(page.getByRole('button', { name: /^Model: / }).filter({ visible: true }).first(), picker(page));
 			}
 			await checkRows(page);
@@ -127,9 +128,11 @@ function phoneSheetCase(native = false) {
 		throttles: ['fast'],
 		setup: (ctx) => load(ctx, native),
 		async act({ page, mark, log }) {
-			const line = page.locator('.composer-line [data-line="model"]');
+			// A new chat has its model in the panel, which stays open under the sheet.
+			const model = composerPanel(page).locator('[data-setting="model"]');
 			const open = async () => {
-				await line.tap();
+				if (!(await model.isVisible())) await toolButton(page).tap();
+				await model.tap();
 				await page.locator('.mcp.shown').waitFor();
 				await page.waitForTimeout(500);
 			};

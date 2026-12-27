@@ -69,7 +69,7 @@
 	} from '$lib/constants/models';
 	import UsagePanel from './UsagePanel.svelte';
 	import UsagePopover from './UsagePopover.svelte';
-	import { KEY_REFUSED, nameAccounts, planWarning, quotaGroupFor, usageFigure, type NamedAccount, type UsageAccount, type UsageMeta, type UsagePane, type UsageSlot } from './usage-account';
+	import { KEY_REFUSED, nameAccounts, planLeft, planWarning, quotaGroupFor, usageFigure, type NamedAccount, type UsageAccount, type UsageMeta, type UsagePane, type UsageSlot } from './usage-account';
 	import { classifyRow } from '$lib/components/settings/providers/providers-model';
 	import { getContextUsage } from '$lib/api/sessions';
 	import type { ComposerPlanLow } from './composer-shell';
@@ -136,6 +136,8 @@
 		hasReading?: boolean;
 		/** The account that pays for this chat, once it is nearly used up or its key was refused. */
 		planLow?: ComposerPlanLow | null;
+		/** What is left of that account, low or not. */
+		planLeftText?: string | null;
 		/** The panel alone, always open and with no ring: a page of the phone's sheet. */
 		inline?: boolean;
 		/** With `inline`: the pane that is open, for the sheet's header. */
@@ -149,6 +151,7 @@
 		unknownWindowUsed = $bindable(null),
 		hasReading = $bindable(false),
 		planLow = $bindable(null),
+		planLeftText = $bindable(null),
 		inline = false,
 		pane = $bindable(null)
 	}: Props = $props();
@@ -1040,6 +1043,7 @@
 	});
 	const sessionPlanLow = $derived(sessionSection ? planWarning(accountOf(sessionSection)) : null);
 	$effect(() => { planLow = sessionPlanLow; });
+	$effect(() => { planLeftText = sessionSection ? planLeft(accountOf(sessionSection)) : null; });
 	// The fal row is this install's own FAL_KEY (every worker uses the id
 	// `fal-ai`), so a fal charge another worker ran may be another account. A
 	// result naming its worker counts only when that is this device. One that

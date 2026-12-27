@@ -31,15 +31,15 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - What you typed in a new chat on the phone is still there after you switch workers and come back.
 - The phone menu shows every place at once, and says when a pull request waits for you or an automation failed. Hold the menu button, slide up to a place and let go to open it in one movement.
 - The phone composer has a line above it with the model, its effort and how full the chat's context is. Tap one to change it or read more. It names your plan only when that is nearly used up, and always the plan or key this chat runs on, also when the chat runs on another worker. It says so when the provider refused the key.
-- On the phone, Fast and Ultrafast are the lightning bolt at the end of the effort bar, as on the desktop: tap the effort, then the bolt. The effort word shimmers while they are on. They are no longer in **Setup**.
-- On the phone, a tool button holds the browser, terminal, Vault, tasks, permission and setup. Tap it and they come out in a row you can swipe; tap it again to put them away. Attach stays beside it.
+- On the phone, Fast and Ultrafast are the lightning bolt at the end of the effort bar, as on the desktop: tap the effort, then the bolt. The effort word shimmers while they are on. A new chat has the same bar behind the tool button.
+- On the phone, the tool button opens one panel: the browser, terminal, Vault and tasks on top, and the permission, agent, worker, project, branch and Away under them, each with its current value. Tap one to change it. It replaces the separate setup screen. Attach stays beside the button.
 - On the phone, the microphone stays beside **Send** when you have typed something, also while the agent works. What you say goes in where the cursor is.
 - The phone's running tasks list no longer shows a red strip under an agent's last activity.
-- A new chat on the phone keeps what you write, its projects and its controls together near your thumb, with no second box that looks like a place to type.
+- A new chat on the phone is one page with one line. Tap **Ask anything** and start typing: the keyboard is there at once. Your projects are along the top; tap one, or swipe left or right. The branch is under the line. Pull the line up, or tap **Use a worktree**, to work in a new worktree. The model, effort, permission, agent and worker are behind the tool button, and the page warns you when your plan is nearly used up.
 - The Android app opens straight on your chats, on the worker you used last. If that worker does not answer, it opens another one that does and says so. The old worker list and app settings screens are gone: signing in, linking a worker and **This phone** now look like the rest of the app.
 - The Android app no longer shows a worker as **Status unavailable** while it is online.
 - In the Android app, phone Settings has a **This phone** group for your account and devices, the workers on this phone and the phone tools.
-- On the phone, every other menu opens with one large choice and at most three more. **More**, or a swipe up, shows the rest in place, and Back or a swipe down closes it. **Setup** lists the agent, worker, project and branch.
+- On the phone, every other menu opens with one large choice and at most three more. **More**, or a swipe up, shows the rest in place, and Back or a swipe down closes it.
 - On the phone, **Bypass** asks once more before it turns on.
 - Voice has one look away from its chat: a small pill at the top with the voice's dots, one word and the time, for dictation and calls alike. Tap it for the buttons, or drag it anywhere. **Stop** for a shared camera or screen is always on it.
 - Words you dictate with the hotkey in one chat no longer land in another chat you open meanwhile. Words that can't be placed or copied stay on screen with **Copy**.

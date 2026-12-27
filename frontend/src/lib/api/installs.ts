@@ -76,6 +76,8 @@ export interface GitStateInstall extends Install {
 	eligible: boolean; // has an ACTIVE base checkout of this project
 	availability_error?: string; // checkout state could not be read; not proof of absence
 	checkouts: CheckoutRow[];
+	/** Branches whose worktree is on its disk: a chat started on one works in it. Absent: it could not say. */
+	worktree_branches?: string[];
 }
 
 /** A row from the durable `git_ops` queue (ruling D5). */
@@ -102,23 +104,27 @@ export interface ClusterGitState {
  */
 export function clusterGitStatePath(
 	projectId?: string | null,
-	projectV2Id?: string | null
+	projectV2Id?: string | null,
+	worker?: string | null
 ): string | null {
+	const only = worker ? `&worker=${encodeURIComponent(worker)}` : '';
 	if (projectId) {
-		return `/cluster/git-state?project_id=${encodeURIComponent(projectId)}`;
+		return `/cluster/git-state?project_id=${encodeURIComponent(projectId)}${only}`;
 	}
 	if (projectV2Id) {
-		return `/cluster/git-state?project_v2_id=${encodeURIComponent(projectV2Id)}`;
+		return `/cluster/git-state?project_v2_id=${encodeURIComponent(projectV2Id)}${only}`;
 	}
 	return null;
 }
 
-/** Per-install git state for a project (eligibility, checkouts, recent ops). */
+/** Per-install git state for a project (eligibility, checkouts, recent ops).
+ *  `worker` asks one install only; 'local' is the one answering. */
 export async function getClusterGitState(
 	projectId?: string | null,
-	projectV2Id?: string | null
+	projectV2Id?: string | null,
+	worker?: string | null
 ): Promise<ClusterGitState> {
-	const path = clusterGitStatePath(projectId, projectV2Id);
+	const path = clusterGitStatePath(projectId, projectV2Id, worker);
 	if (!path) {
 		throw { detail: 'pass exactly one of project_id or project_v2_id', status: 400 };
 	}

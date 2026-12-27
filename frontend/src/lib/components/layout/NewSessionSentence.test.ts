@@ -31,12 +31,7 @@ vi.mock('$lib/stores/active-session', async () => {
 			clearProject: m.clearProject,
 			setProject: m.setProject,
 			setDeviceIntent: vi.fn(),
-			setWorktreeBranch: vi.fn(),
-			setWorktreeMode: vi.fn(),
-			clearWorktreeSelection: vi.fn(),
-			setWorktreeBaseBranch: vi.fn(),
-			setWorktreeCreateNewBranch: vi.fn(),
-			selectWorktreeBranch: vi.fn(),
+			setCheckout: vi.fn(),
 			clearWorktreeError: vi.fn(),
 			setWorkspaceProjectIds: vi.fn()
 		}

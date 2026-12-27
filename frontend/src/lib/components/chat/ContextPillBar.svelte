@@ -641,7 +641,7 @@
 						{/if}
 						<span class="ctx-chip-label" class:runner-here={!badge?.runner}>{badge?.runner?.deviceName ? workerDisplayName(badge.runner.deviceName) : selfName}</span>
 						{#if sheetMode}
-							<!-- The phone's Setup sheet draws this row as "Runs on"; the
+							<!-- The phone's panel draws this tile as "Runs on"; the
 							     caption says the row is where a chat moves (#645). -->
 							<span class="ctx-chip-sub" id={moveHintId}>Move to another worker</span>
 						{/if}

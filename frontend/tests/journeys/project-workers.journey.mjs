@@ -307,7 +307,7 @@ await runJourney({
 				const hero = page.getByRole('region', { name: 'New chat' });
 				await mark('open Runs on');
 				await withChatSetup(page, async () => {
-					// With a project, the Setup sheet uses the runner chip's name for the same control.
+					// The runner control has either name.
 					await hero.getByRole('button', { name: /^(Runs on |Runner: )/ }).click();
 					const menu = page.getByRole('menu', { name: /^(Where this session runs|Runner selection)$/ });
 					const pop = menu.getByRole('menuitemradio', { name: 'Desktop not set up · set up' });

@@ -193,6 +193,28 @@ async def test_new_session_with_online_target_pins_and_dispatches(
     assert sent_frames(handler, "query_queued")
 
 
+async def test_away_is_stored_with_the_new_chat_before_its_first_turn(mock_db):
+    """Away picked before the first message is on the row the turn starts from."""
+    database.create_profile(profile_id="claude-code", name="Claude Code", description=None, config={})
+    query = {"prompt": "work alone", "session_id": None, "profile": "claude-code", "project": None}
+    stored = []
+    for asked in ({"away_mode": True}, {"away_mode": False}, {}):
+        with _Patches() as p:
+            handler = _make_handler()
+            p.submit.side_effect = lambda session_id, *a, **k: stored.append(
+                _row(session_id)["away_mode"]) or "turn-x"
+            await handler.handle_query({**query, **asked})
+        created = sent_frames(handler, "session_created")[0]
+        assert created.get("away_mode") == (True if asked.get("away_mode") else None)
+    assert [bool(value) for value in stored] == [True, False, False]
+    assert stored[1] is None  # Never set, as a chat that did not ask.
+    with _Patches():
+        handler = _make_handler()
+        await handler.handle_query({**query, "away_mode": "false"})
+    assert "away_mode" in sent_frames(handler, "error")[0]["message"]
+    assert not sent_frames(handler, "session_created")
+
+
 async def test_new_session_with_branch_only_checkout_refuses_before_creating(
     mock_db, monkeypatch, tmp_path
 ):

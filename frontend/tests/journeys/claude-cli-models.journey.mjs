@@ -25,6 +25,7 @@ import {
 	expect,
 	gotoApp,
 	isPhone,
+	newChatHero,
 	openPopup,
 	pick,
 	pickAccess,
@@ -86,7 +87,7 @@ async function openClaudeChat({ page, status }) {
 	}
 	await gotoApp(page, status);
 	await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
-	const hero = page.getByRole('region', { name: 'New chat' });
+	const hero = newChatHero(page);
 	await hero.waitFor();
 	const agentMenu = page.getByRole('menu', { name: 'Agent selection' });
 	await pick(

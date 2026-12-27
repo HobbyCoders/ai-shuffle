@@ -130,10 +130,10 @@ async function marked() {
 let measured: ComposerUsageState | null = null;
 let line: ReturnType<typeof render>;
 async function phone() {
-	line = render(ComposerLine, { newChat: false, sheetOpen: true, usage: null });
+	line = render(ComposerLine, { sheetOpen: true, usage: null });
 	const sheet: ComposerSheetProps = {
 		open: true, sheet: 'usage', onClose: vi.fn(), modelOptions: [], modelValue: 'opus', modelLabel: 'Opus', onModelSelect: vi.fn(),
-		contextChoice: 'standard', onContextChoiceSelect: vi.fn(), effortValue: null, permissionOptions: [], permissionValue: 'default', onPermissionSelect: vi.fn(),
+		contextChoice: 'standard', onContextChoiceSelect: vi.fn(), permissionOptions: [], permissionValue: 'default', onPermissionSelect: vi.fn(),
 		onUsageChange: (usage) => { measured = usage; },
 	};
 	render(MobileComposerControlsSheet, sheet);

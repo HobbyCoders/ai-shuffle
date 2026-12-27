@@ -60,14 +60,20 @@ export function followMenuRoom(area: HTMLElement, newPage: boolean): () => void 
 	const island = area.closest<HTMLElement>('.chat-island');
 	if (!words || !chat || !island || typeof ResizeObserver === 'undefined') return () => {};
 	const place = () => {
-		const text = words.getBoundingClientRect();
-		const seen = chat.getBoundingClientRect();
+		// A new chat's words may still be on their way up from the keyboard: measure where they come to rest.
+		const drift = newPage ? new DOMMatrixReadOnly(getComputedStyle(words).transform).m42 : 0;
+		const rest = (node: Element) => { const { x, y, width, height } = node.getBoundingClientRect(); return new DOMRect(x, y - drift, width, height); };
+		const box = rest(words);
+		// There the words stand at the foot of their space, between the project names and the buttons.
+		const text = newPage ? rest(words.querySelector('.tiptap-editor') ?? words) : box;
+		const seen = (newPage ? island : chat).getBoundingClientRect();
+		const buttons = newPage ? area.querySelector('.send-cluster')?.getBoundingClientRect().top : undefined;
 		const line = newPage ? undefined : area.querySelector('.composer-line')?.getBoundingClientRect().top;
 		const { side, edge, room } = placeMenu({
-			top: Math.max(0, seen.top), bottom: seen.bottom, textTop: text.top, textBottom: text.bottom, lineTop: line, below: newPage
+			top: Math.max(0, seen.top), bottom: buttons ?? seen.bottom, textTop: text.top, textBottom: text.bottom, lineTop: line, below: newPage
 		});
 		// What the menu is positioned in: the words on a new chat's page, else the box.
-		const within = newPage ? text : island.getBoundingClientRect();
+		const within = newPage ? box : island.getBoundingClientRect();
 		area.dataset.menu = side;
 		area.toggleAttribute('data-menu-tight', room < ROOMY);
 		area.style.setProperty('--menu-at', `${side === 'above' ? within.bottom - edge : edge - within.top}px`);

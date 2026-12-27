@@ -46,10 +46,10 @@ const said = () => word()?.getAttribute('aria-label') ?? null;
 const bolt = () => screen.queryByRole('button', { name: 'Fast mode' });
 const sends = () => sendableComposerBinding(activeSession.current).speed;
 
-async function compose(model: string) {
+async function compose(model: string, newSession = false) {
 	activeSession.setModelOverride(model);
 	await activeSession.setFastMode(true);
-	render(ChatInput, { props: {} });
+	render(ChatInput, { props: { newSession } });
 	for (let i = 0; i < 4; i++) await tick();
 }
 
@@ -68,6 +68,22 @@ it.each([
 	expect([sends(), said()]).toEqual(['fast', label]);
 
 	await fireEvent.click(word()!);
+	expect(bolt()!.getAttribute('aria-pressed')).toBe('true');
+	await fireEvent.click(bolt()!);
+	await tick();
+	expect(sends()).toBe('standard');
+	expect(bolt()!.getAttribute('aria-pressed')).toBe('false');
+});
+
+// The New chat page has no status line: its panel says it.
+it('shows the Fast a new session sends in the panel, and turns it off, without a local sign-in', async () => {
+	expect(getClaudeAuth().auth_kind).toBeNull();
+	await compose('opus', true);
+	expect(sends()).toBe('fast');
+	expect(word()).toBeNull();
+	await fireEvent.click(screen.getByRole('button', { name: 'Tools' }));
+	await tick();
+	expect(document.querySelector('.composer-panel')!.contains(bolt())).toBe(true);
 	expect(bolt()!.getAttribute('aria-pressed')).toBe('true');
 	await fireEvent.click(bolt()!);
 	await tick();

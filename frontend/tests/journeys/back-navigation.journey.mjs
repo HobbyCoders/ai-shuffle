@@ -6,7 +6,7 @@
 // menu and panel is a step over it, Back closes the top-most thing, and only
 // Back on home leaves the app.
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { PROJECT, SEEDED, chatState, countUserRows, expect, gotoApp, isPhone, openNewChat, openRailPlace, pickProject, seededChatId, settleServiceWorker, showSidebar, sidebarRow, startPhoneChat, typeAndSend, uniq, useTool, waitApp, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, SEEDED, chatState, composerPanel, countUserRows, expect, gotoApp, isPhone, openChatSetup, openNewChat, openRailPlace, pickProject, seededChatId, settleServiceWorker, showSidebar, sidebarRow, startPhoneChat, typeAndSend, uniq, useTool, waitApp, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -459,29 +459,28 @@ const phoneCases = !mobileShell ? [] : [{
 	async act({ page, mark, log }) {
 		const origin = new URL(page.url()).origin;
 		const chatB = await pick(page, SEEDED.worktree);
-		const setup = page.getByRole('dialog', { name: 'Setup', exact: true });
 		const folders = page.getByRole('dialog', { name: 'Workspace folders', exact: true });
 		const openFolders = async () => {
-			await useTool(page, 'setup');
-			await visible(setup.getByRole('button', { name: /^Workspace folders/ })).click();
+			await openChatSetup(page);
+			await composerPanel(page).getByRole('button', { name: /^Workspace folders/ }).click();
 			await folders.waitFor({ timeout: 5000 });
 			await page.waitForTimeout(500);
 		};
-		await mark('open Workspace folders in Setup over chat B');
+		await mark('open Workspace folders in the panel over chat B');
 		await openFolders();
-		await mark('Back closes the list and keeps Setup');
+		await mark('Back closes the list and keeps the panel');
 		await back(page, origin, log, 'Workspace folders');
 		expect(!(await folders.isVisible()), 'Back closes Workspace folders');
-		expect(await setup.isVisible(), 'Back keeps Setup open');
-		await mark('the next Back closes Setup');
-		await back(page, origin, log, 'Setup');
-		await setup.waitFor({ state: 'hidden', timeout: 5000 });
+		expect(await composerPanel(page).isVisible(), 'Back keeps the panel open');
+		await mark('the next Back closes the panel');
+		await back(page, origin, log, 'the panel');
+		await composerPanel(page).waitFor({ state: 'hidden', timeout: 5000 });
 		await waitChat(page, { session: chatB, loading: 'false' }, { timeout: 10_000 });
 		await mark('a tap outside closes both and leaves no Back step');
 		await openFolders();
 		// Tap the strip above it.
-		await page.touchscreen.tap(195, Math.round((await setup.boundingBox()).y / 2));
-		await setup.waitFor({ state: 'hidden', timeout: 5000 });
+		await page.touchscreen.tap(195, Math.round((await composerPanel(page).boundingBox()).y / 2));
+		await composerPanel(page).waitFor({ state: 'hidden', timeout: 5000 });
 		await page.waitForTimeout(500);
 		await backTo(page, origin, log, 'chat B', 'home');
 	}

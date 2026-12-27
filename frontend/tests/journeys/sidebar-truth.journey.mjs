@@ -60,6 +60,7 @@ import {
 	chatState,
 	errorRow,
 	expect,
+	newChatHero,
 	openNewChat,
 	openPopup,
 	pick,
@@ -125,7 +126,7 @@ async function makeChat(ctx, label, { agent = null, model = null, access = 'Bypa
 	if (again) await backToNew(page);
 	else await openNewChat(ctx);
 	if (agent) {
-		const hero = page.getByRole('region', { name: 'New chat' });
+		const hero = newChatHero(page);
 		const menu = page.getByRole('menu', { name: 'Agent selection' });
 		await pick(hero.getByRole('button', { name: /^Agent:/ }), menu, menu.getByRole('button', { name: agent, exact: true }), hero.getByRole('button', { name: `Agent: ${agent}` }));
 	}
@@ -476,8 +477,7 @@ const noProjectChosen = (hero) => hero.getByRole('button', { name: /^No project/
 
 /** Choose the project unless the screen already holds it (a new chat starts with none). */
 async function chooseProject(page, hero, name) {
-	// A phone keeps the project in the Setup sheet: pickProject opens it and does
-	// nothing when the project is already chosen.
+	// A phone has the projects along the top: pressing the chosen one changes nothing.
 	if ((page.viewportSize()?.width ?? 1440) < 700) return pickProject(page, hero, name);
 	// Wait for the row to show one or the other: just after New chat it may not be drawn yet.
 	const chosen = hero.getByRole('button', { name: `Workspace folders: ${name}` });
@@ -539,7 +539,6 @@ async function projectGainingARemote(ctx, { rememberCatalogRow = false } = {}) {
 /** The worktree toggle, a new branch, and the composer showing it. Drop gets its own error. */
 async function chooseNewWorktreeBranch(page, hero, branch) {
 	try {
-		// A sentence word on a wide screen, a labelled switch in the Setup sheet on a phone.
 		await withChatSetup(page, async () => {
 			await hero.getByRole('button', { name: /Switch to a worktree$/ }).or(hero.locator('.wt-chip')).click({ timeout: 10_000 });
 			await hero.getByRole('button', { name: /^Worktree branch:/ }).click({ timeout: 10_000 });

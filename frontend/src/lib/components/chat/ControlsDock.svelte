@@ -45,11 +45,12 @@
 	import ModelPickerPanel from '$lib/components/settings/ModelPickerPanel.svelte';
 	import { focusLeftRoots, pickerHoldsFocus } from '$lib/components/settings/model-picker-focus';
 	import { buildModelPickerCatalog } from '$lib/constants/model-picker';
-	import { resolveEffortModel, resolveModelEffort, reconcileModelEffort, effortLevelLabel } from '$lib/constants/model-effort';
+	import { formatContextTokens, getModelContextControl } from '$lib/constants/model-context';
+	import { resolveEffortModel, resolveModelEffort, reconcileModelEffort, effortLevelLabel, UNKNOWN_EFFORT } from '$lib/constants/model-effort';
 	// The controls sheet is the mobile app's; the web build registers none.
 	import { phoneLayout } from './phone/phone-layout.svelte';
 	import { Globe, Lock, SquareTerminal } from 'lucide-svelte';
-	import type { ComposerSetupRow, ComposerSetupState, ComposerSheetKind, ComposerTasksState, ComposerUsageState, TerminalToggle } from './composer-shell';
+	import type { ComposerSetupState, ComposerSheetKind, ComposerTasksState, ComposerUsageState, TerminalToggle } from './composer-shell';
 	import {
 		getModelLabel,
 		getDefaultModel,
@@ -87,7 +88,7 @@
 		/** The in-app terminal toggle (#1945); absent when this viewer can't open one. */
 		terminal?: TerminalToggle;
 		/** Keeps the mobile editor expanded while its integrated panel is open. */
-		onSheetOpenChange?: (open: boolean) => void;
+		onSheetOpenChange?: (kind: ComposerSheetKind | null) => void;
 		/** The phone's task list gained or lost its rows, or the running count changed. */
 		onTasksChange?: (state: ComposerTasksState) => void;
 		/** The model, effort, permission or Away state changed: the phone's status line and tools say them. */
@@ -221,8 +222,6 @@
 	});
 
 	let mobileSheetOpen = $state(false);
-	/** The Setup row the sheet opened on (a new chat's note), else null. */
-	let mobileSheetRow = $state<ComposerSetupRow | null>(null);
 	/** The sheet the phone's line or tools asked for. */
 	let mobileSheetKind = $state<ComposerSheetKind | null>(null);
 	const ownPanelId = $props.id();
@@ -230,18 +229,14 @@
 	const ControlsSheet = $derived(phoneLayout.ControlsSheet);
 	// A window widened past phone width drops the sheet: its open state goes too.
 	$effect(() => {
-		if (!ControlsSheet && mobileSheetOpen) setMobileSheetOpen(false);
+		if (!ControlsSheet && mobileSheetOpen) setMobileSheet(null);
 	});
-	/**
-	 * Open or close the phone's sheet: `kind` says which ("Setup", the task
-	 * list), `row` opens Setup straight on that row's selector.
-	 */
-	export function setMobileSheetOpen(open: boolean, row: ComposerSetupRow | null = null, kind: ComposerSheetKind | null = null) {
+	/** Open the phone's sheet on one question, or close it (null). */
+	export function setMobileSheet(kind: ComposerSheetKind | null) {
 		closePopover();
-		mobileSheetRow = open ? row : null;
-		mobileSheetKind = open ? (row ? 'setup' : kind) : null;
-		mobileSheetOpen = open;
-		onSheetOpenChange?.(open);
+		if (kind) mobileSheetKind = kind;
+		mobileSheetOpen = !!kind;
+		onSheetOpenChange?.(kind);
 	}
 	// The controls sheet belongs to the mobile shell, which CSS hides outside
 	// the mobile platform attribute. The shell is fixed for the life of the
@@ -532,7 +527,7 @@
 	// reports them at the end; approvals are deferred, never granted.
 	const awaySessionId = $derived($activeSession.sessionId);
 	// What the chat's agent obeys. The toggle below still flips only its own flag.
-	const away = $derived(awayMode.isEffectivelyAway(awaySessionId));
+	const away = $derived(awayMode.isEffectivelyAway(awaySessionId) || (!awaySessionId && !!$activeSession.newChatAway));
 	const awayGlobal = $derived(awayMode.globalAway);
 	const awayChatFlag = $derived(awayMode.isChatAway(awaySessionId));
 	$effect(() => {
@@ -544,8 +539,14 @@
 	$effect(() => {
 		awayMode.observe(awaySessionId, awayRowValue);
 	});
-	async function toggleAway() {
-		if (awayGlobal || !awaySessionId || awayMode.busy[awaySessionId]) return;
+	export async function toggleAway() {
+		if (awayGlobal) return;
+		// The phone's New chat page picks it for the chat its draft becomes.
+		if (!awaySessionId) {
+			activeSession.setNewChatAway(!$activeSession.newChatAway);
+			return;
+		}
+		if (awayMode.busy[awaySessionId]) return;
 		try {
 			const result = await awayMode.set(awaySessionId, !awayChatFlag);
 			if (result.released_questions) {
@@ -559,6 +560,7 @@
 	}
 
 	const permissionModes = $derived(accessModes(accessContext));
+	const contextControl = $derived(!modelLocked && $activeSession.contextWindowChoice ? getModelContextControl(modelValue) : null);
 
 	const effortModel = $derived(voiceLane ? modelValue : resolveEffortModel(
 		$activeSession.modelOverride, liveModel, liveRequestedModel, $activeSession.liveProvider,
@@ -601,7 +603,11 @@
 			} : null,
 			accessMode: permissionValue,
 			bypass: permissionValue === 'bypassPermissions',
-			away
+			away,
+			awayGlobal,
+			awayBusy: !!(awaySessionId && awayMode.busy[awaySessionId]),
+			contextWindow: !contextControl ? '' : $activeSession.contextWindowChoice === '1m' ? contextControl.extendedLabel : formatContextTokens(contextStandardTokens ?? contextControl.standardTokens),
+			effortNote: effortCapability.known || modelLocked ? '' : effortValue ? `Effort: ${effortValue}` : UNKNOWN_EFFORT
 		});
 	});
 	/** The phone's effort bar, on its status line. */
@@ -842,15 +848,13 @@
 {#if ControlsSheet}
 <ControlsSheet
 	open={mobileSheetOpen}
-	setupRow={mobileSheetRow}
 	sheet={mobileSheetKind}
 	{onTasksChange}
 	{onUsageChange}
-	{newChat}
 	panelId={mobilePanelId}
 	{inertToolbar}
-	onClose={() => setMobileSheetOpen(false)}
-	onOpenChange={(open) => setMobileSheetOpen(open)}
+	onClose={() => setMobileSheet(null)}
+	onOpenSheet={setMobileSheet}
 	{modelOptions}
 	modelGroups={modelCatalog.groups}
 	{modelValue}
@@ -862,20 +866,12 @@
 	onContextChoiceSelect={(choice) => activeSession.setContextWindowChoice(choice)}
 	contextStandardTokens={contextStandardTokens}
 	onContextStandardChange={(tokens) => activeSession.setContextStandardCap(tokens)}
-	effortKnown={effortCapability.known}
-	{effortValue}
 	permissionOptions={permissionModes}
 	permissionValue={permissionValue}
 	{permissionPending}
 	{permissionUpdating}
 	onPermissionSelect={selectPermission}
-	awayEnabled={awayChatFlag}
-	{awayGlobal}
-	awayAvailable={!!awaySessionId}
-	awayBusy={!!(awaySessionId && awayMode.busy[awaySessionId])}
-	onToggleAway={toggleAway}
 	showCodeControls
-	showSetup
 	onUsageOpenChange={onUsageOpenChange}
 />
 {/if}

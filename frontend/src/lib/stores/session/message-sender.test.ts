@@ -119,7 +119,7 @@ function makeDeps(initial: ActiveSessionState) {
 	const innerSendMessage = vi.fn(async () => true);
 
 	let stopTimer: ReturnType<typeof setTimeout> | null = null;
-	const deps: MessageSenderDeps = {
+	const deps: MessageSenderDeps & Pick<MessageHandlerDeps, 'onPersistSession'> = {
 		update,
 		getState,
 		internal,
@@ -127,6 +127,7 @@ function makeDeps(initial: ActiveSessionState) {
 		sessionEphemeralCache: { remove: vi.fn() },
 		appData: { loadSessions: vi.fn(), loadApiUserSessions: vi.fn() },
 		persistSession: vi.fn(),
+		onPersistSession: vi.fn(),
 		stopTimeout: { get: () => stopTimer, set: vi.fn(timer => { stopTimer = timer; }) },
 		getActiveSession: () => ({
 			sendMessage: innerSendMessage,
@@ -291,7 +292,6 @@ describe('a send in flight holds off an update reload (#711)', () => {
 describe('remembered permission on first send', () => {
 	it.each([
 		{}, { deviceIntent: { id: 'runner-1', name: 'Runner' } },
-		{ worktreeIntent: 'worktree' as const, worktreeMode: 'existing' as const, worktreeId: 'wt-1' },
 	])('carries the explicit preference through session creation (%j)', async (selection) => {
 		composerPreferences.set('permissionMode', 'bypassPermissions');
 		const { deps, wsConn } = makeDeps(baseState({ ...selection, permissionModeOverride: composerPreferences.current.permissionMode }));
@@ -334,8 +334,10 @@ describe('new-chat recovery isolation', () => {
 			expect(pendingQueue.takeWithdrawnDraft('s2')).toBeNull();
 			if (origin) await switcher.switchSession(origin);
 			else switcher.newChat();
-			expect(test.getState().pendingRestorePrompt).toBe('recover B in its own composer');
+			if (origin) expect(test.getState().pendingRestorePrompt).toBe('recover B in its own composer');
+			else expect(pendingQueue.takeKeptWords()[0]?.doc).toBe(JSON.stringify(restoreMessageDocument('recover B in its own composer')));
 			expect(pendingQueue.takeWithdrawnDraft(origin)).toBeNull();
+			expect(pendingQueue.hasKeptWords()).toBe(false);
 		} finally { feedController.stop(); feedController.invalidate(); pendingQueue.reset(null, true); }
 	});
 	it('does not carry a delivered first send through a later refusal and retry', async () => {
@@ -352,10 +354,9 @@ describe('new-chat recovery isolation', () => {
 		const b = second.wsConn.send.mock.calls.find(([m]) => m.type === 'query')![0];
 		createMessageHandlers(second.deps as unknown as MessageHandlerDeps).handleMessage({ type: 'error',
 			client_message_id: b.client_message_id, message: 'Missing agent' });
-		expect(second.getState().pendingRestorePrompt).toBe('recover B');
+		expect(pendingQueue.takeKeptWords()[0]?.doc).toBe(JSON.stringify(restoreMessageDocument('recover B')));
 		expect(second.getState().queuedMessages).toEqual([]);
 		expect(second.getState().messages).toEqual([]);
-		second.deps.update(s => ({ ...s, pendingRestorePrompt: null }));
 		expect(await sender.sendMessage('recover B')).toBe(true);
 		second.deps.update(s => ({ ...s, sessionId: 's2' }));
 		expect(pendingQueue.reconcile('s2', second.getState().queuedMessages)).toEqual([]);
@@ -451,7 +452,7 @@ describe('message-sender worktree send backstop', () => {
 	// #1636: a refused first worktree send must hand the text back to the
 	// composer (false), never report it as sent.
 	it.each([
-		['the existing-worktree send', { worktreeMode: 'existing' as const, worktreeId: 'wt-1' }],
+		['a saved worktree that is not here', { worktreeMode: 'existing' as const, selectedWorktreeBranch: 'theirs' }],
 		['the staged-branch create', { worktreeBranch: 'live/1528-explicit' }],
 		['the auto-named create', { worktreeBranch: '' }],
 	])('reports a refusal of %s as not sent', async (_label, selection) => {
@@ -673,6 +674,26 @@ describe('message-sender new-session adoption token (hijack fix)', () => {
 		// The same token is recorded so the session_created/start handlers can match it.
 		expect(internal.pendingRequestId).toBe(frame.request_id);
 		expect(internal.awaitingNewSession).toBe(true);
+	});
+
+	it('runs a new chat without a worktree in the checkout itself, whatever its draft staged', async () => {
+		const { deps, wsConn } = makeDeps(baseState({ worktreeIntent: 'local', sessionId: null, messages: [], worktreeId: 'wt-7' }));
+		await createMessageSender(deps).sendMessage('hello new');
+		expect((querySends(wsConn)[0][0] as any).worktree_id).toBeUndefined();
+	});
+
+	it.each([true, false])('states Away=%s with the new chat it creates, never with a follow-up', async (away) => {
+		const { deps, wsConn, internal, getState } = makeDeps(baseState({ worktreeIntent: 'local', sessionId: null, messages: [], newChatAway: away }));
+		await createMessageSender(deps).sendMessage('hello new');
+		const frame = querySends(wsConn)[0][0] as any;
+		expect(frame.away_mode).toBe(away || undefined);
+		// Spent with the request: words typed while it is being created are another draft.
+		expect(getState().newChatAway).toBeFalsy();
+		expect(internal.pendingRequestId).toBe(frame.request_id);
+
+		const open = makeDeps(baseState({ worktreeIntent: 'local', sessionId: 'existing', newChatAway: away }));
+		await createMessageSender(open.deps).sendMessage('follow up');
+		expect((querySends(open.wsConn)[0][0] as any).away_mode).toBeUndefined();
 	});
 
 	it('does NOT attach a request_id to an EXISTING-session query', async () => {

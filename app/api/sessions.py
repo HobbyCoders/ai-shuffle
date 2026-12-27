@@ -101,6 +101,7 @@ from app.api.sessions_worktree import (
     worktree_router,
 )
 from app.api.sessions_create import CreateSessionResponse, create_empty_session
+from app.api.sessions_helpers import CreateChatRoute
 from app.api.sessions_permissions import router as permissions_router
 from app.api.sessions_uploads import router as uploads_router
 from app.api.sessions_attach import router as attach_router
@@ -121,7 +122,7 @@ router.include_router(broadcast_router)
 # this router directly because a sub-router cannot own the bare prefix path.
 router.add_api_route(
     "", create_empty_session, methods=["POST"],
-    response_model=CreateSessionResponse, tags=["Sessions"],
+    response_model=CreateSessionResponse, tags=["Sessions"], route_class_override=CreateChatRoute,
 )
 
 

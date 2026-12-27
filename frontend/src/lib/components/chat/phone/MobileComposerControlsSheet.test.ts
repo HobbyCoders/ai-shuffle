@@ -1,5 +1,5 @@
 
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { cleanup, render } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { writable } from 'svelte/store';
 import type { ComposerSheetProps } from '../composer-shell';
@@ -28,22 +28,11 @@ afterEach(cleanup);
 function props(overrides: Partial<ComposerSheetProps> = {}): ComposerSheetProps {
  return {
   open: true, onClose: vi.fn(), modelOptions: [], modelValue: 'sonnet', modelLabel: 'Sonnet', onModelSelect: vi.fn(),
-  contextChoice: 'standard', onContextChoiceSelect: vi.fn(), effortValue: null,
-  effortKnown: true,
+  contextChoice: 'standard', onContextChoiceSelect: vi.fn(),
   permissionOptions: [{ value: 'default', label: 'Ask', description: 'Ask first' }],
   permissionValue: 'default', onPermissionSelect: vi.fn(), ...overrides
  };
 }
-const effortRow = () => document.querySelector<HTMLElement>('.mcp [data-row="effort"]');
-
-describe('phone effort slot across late capability changes', () => {
- it('keeps a pinned unknown value visible but never offers unreported levels', () => {
-  render(MobileComposerControlsSheet, props({ sheet: 'setup', effortKnown: false, effortValue: 'ultra' }));
-  expect(effortRow()?.dataset.effortPinned).toBe('ultra');
-  expect(effortRow()?.textContent).toBe('Effort: ultra');
-  expect(screen.queryByRole('slider')).toBeNull();
- });
-});
 
 describe('a phone sheet keeps keyboard focus while open (#1407)', () => {
  const panel = () => document.querySelector<HTMLElement>('.mcp')!;
@@ -56,7 +45,7 @@ describe('a phone sheet keeps keyboard focus while open (#1407)', () => {
   .filter(el => el.getAttribute('tabindex') !== '-1' && !el.closest('[inert], [hidden]'));
 
  it('wraps Shift+Tab from the first control to the last, and Tab from the last to the first', () => {
-  render(MobileComposerControlsSheet, props({ sheet: 'setup' }));
+  render(MobileComposerControlsSheet, props({ sheet: 'permissions' }));
   const els = tabbable();
   expect(els.length).toBeGreaterThan(1);
   els[0].focus();

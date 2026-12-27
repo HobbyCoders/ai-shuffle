@@ -708,7 +708,10 @@ class ChatWebSocketHandler:
         if (query and query["sender"] is self and not query["closed"]
                 and data.get("type") in {"error", "runner_unreachable"}):
             data = {**data, "client_message_id": query["command_id"],
-                    "session_id": data.get("session_id") or query["session_id"]}
+                    "session_id": data.get("session_id") or query["session_id"],
+                    # Said only when sure: the sender may then reuse the picks of
+                    # the chat it asked for (``CreateChatRoute`` says it over HTTP).
+                    **({"not_created": True} if query["not_created"] else {})}
         # Fast path: skip everything if already known dead.
         if not self.connection_healthy:
             return False
@@ -1392,7 +1395,8 @@ class ChatWebSocketHandler:
         if not _valid_client_message_id(command_id):
             return await handler(data, **kwargs)
         query = {"sender": self, "command_id": command_id,
-                 "session_id": data.get("session_id"), "closed": False}
+                 "session_id": data.get("session_id"), "closed": False,
+                 "not_created": not data.get("session_id")}
         token = _query_context.set(query)
         try:
             try:
@@ -1506,6 +1510,13 @@ class ChatWebSocketHandler:
         # ``POST /voice/sessions``), but normalizing is what keeps an unknown
         # string out of the row.
         session_mode = normalize_session_mode(data.get("mode"))
+        # Away for a NEW session, creation-time only like the mode.
+        from app.core.away_mode import picked_away
+        try:
+            away_mode = None if session_id else picked_away(data.get("away_mode"))
+        except ValueError as exc:
+            await self.send_json({"type": "error", "message": str(exc)})
+            return
 
         if not prompt:
             await self.send_json({"type": "error", "message": "Empty prompt"})
@@ -1611,6 +1622,19 @@ class ChatWebSocketHandler:
                     "message": ATTACHMENTS_NEED_LOCAL_CHECKOUT,
                 })
                 return
+            # A legacy worktree the composer picked. Not named ``worktree_id``:
+            # apps up to 1.3 send that with their Worktree switch off as well.
+            worktree_fields: Dict[str, Any] = {}
+            if data.get("run_in_worktree"):
+                from app.api.sessions_helpers import LEGACY_WORKTREE_ELSEWHERE, legacy_worktree_fields
+                try:
+                    if target_instance_id:
+                        raise HTTPException(400, LEGACY_WORKTREE_ELSEWHERE)
+                    worktree_fields = await run_sync(
+                        legacy_worktree_fields, project_id, str(data["run_in_worktree"]))
+                except HTTPException as exc:
+                    await self.send_json({"type": "error", "message": exc.detail})
+                    return
             if target_instance_id and not await self._may_send_elsewhere(None):
                 return
             if target_instance_id:
@@ -1686,11 +1710,13 @@ class ChatWebSocketHandler:
                         context_window=create_window,
                         fast=(overrides or {}).get("fast"),
                         speed=(overrides or {}).get("speed"),
+                        away_mode=away_mode,
                         # The composer's sidepanel mode is likewise settled at
                         # birth — 'code' persists as NULL, the same as every
                         # session written before modes existed.
                         mode=session_mode,
-                        _conn=txn
+                        _conn=txn,
+                        **worktree_fields,
                     )
                     from app.core.mobile_tool_identity import bind_session
                     bind_session(session_id, self.trusted_principal, new=True, conn=txn)
@@ -1712,6 +1738,9 @@ class ChatWebSocketHandler:
                         _conn=txn
                     )
 
+            # From here the chat may be stored, on this worker at least.
+            if query := _query_context.get():
+                query["not_created"] = False
             await run_sync(_create_session_atomic)
 
             # Worker network: a session born on another device is created
@@ -1732,6 +1761,7 @@ class ChatWebSocketHandler:
                             # predates ``speed`` still gets the implied ``fast``.
                             **stored_pair((overrides or {}).get("fast"), (overrides or {}).get("speed")),
                             "mode": session_mode,
+                            "away_mode": bool(away_mode),
                             "hidden": disposable_test,
                             # Who started it, recorded above; the worker that
                             # runs it labels it at creation (#1877).
@@ -1782,6 +1812,10 @@ class ChatWebSocketHandler:
                 # echo it so the client attaches the typed event feed.
                 "v2_stream": True
             }
+            if away_mode:
+                # What was stored: False when the worker that runs it can't take it.
+                from app.api.sessions_helpers import stored_away
+                session_created_frame["away_mode"] = await stored_away(True, session_id)
             if request_id:
                 session_created_frame["request_id"] = request_id
             await self.send_json(session_created_frame)

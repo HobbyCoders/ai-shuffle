@@ -77,6 +77,7 @@ function makeInit(
 			getPersistedProfile: () => 'profile-1',
 			getPersistedProject: () => 'proj-1',
 			getPersistedWorktreeIntent: () => 'local',
+			projectRejectsWorktrees: (project, shared) => !project && !shared,
 			refreshSessionMetadata: vi.fn(async () => {}),
 			destroy: vi.fn(),
 		},
@@ -357,13 +358,14 @@ describe('session-init · isRestoringSession on persisted restore', () => {
 			modelOverride: null,
 			permissionModeOverride: null,
 			effortLevelOverride: null,
+			worktreeIntent: 'worktree',
 			worktreeBranch: 'feat/auto-named',
 			worktreeCreateNewBranch: true,
 		});
 
 		await init();
 
-		expect(getState()).toMatchObject({ worktreeBranch: 'feat/auto-named', worktreeCreateNewBranch: true, worktreeCheckoutPending: false });
+		expect(getState()).toMatchObject({ worktreeBranch: 'feat/auto-named', worktreeCreateNewBranch: true });
 		expect(workerGitTargetKey({ ...getState(), projectV2Id: 'pv2-1' })).toBe(JSON.stringify(['local', null]));
 	});
 
@@ -465,6 +467,14 @@ describe('session-init · a reload after New Chat keeps this tab\'s own compose 
 		await init();
 		expect(getState().project).toBe('');
 		expect(getState().projectV2Id ?? null).toBeNull();
+	});
+
+	it.each([['with its project', 'gamma-docs'], ['without one', '']])('keeps the Away picked for the draft, %s', async (_name, project) => {
+		sessionStorage.setItem(SKIP, '1');
+		sessionStorage.setItem(SLOT, JSON.stringify({ sessionId: null, project, projectV2Id: null, newChatAway: true }));
+		const { init, getState } = makeInit(null);
+		await init();
+		expect(getState()).toMatchObject({ sessionId: null, project, newChatAway: true });
 	});
 
 	it('does not reopen a saved chat from the slot (New Chat still wins)', async () => {

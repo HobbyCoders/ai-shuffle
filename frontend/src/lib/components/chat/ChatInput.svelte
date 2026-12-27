@@ -58,8 +58,9 @@
 	import { promptHistory, createPromptRecall } from '$lib/stores/session/prompt-recall';
 	import { pastedTextFile } from './tiptap/large-paste';
 	import { joinDrafts, restoreMessageDocument } from './tiptap/serialization';
-	import { captureDestination, keepRefusedSend, keepUnsentDraft, onDraftChanged, movedAwayFrom, noteLeftDraft, putBackUnsent, retirePutBack, SEND_MOVED_MESSAGE, stillAtDestination, type SendDestination } from './send-destination';
+	import { captureDestination, keepRefusedSend, onDraftChanged, movedAwayFrom, putBackUnsent, retirePutBack, SEND_MOVED_MESSAGE, stillAtDestination, type SendDestination } from './send-destination';
 	import type { SendReservation } from '$lib/stores/session/send-order';
+	import { KEPT_UNSENT_MESSAGE, keptWords, pendingQueue } from '$lib/stores/session/pending-queue';
 	import { composerInsert, completeComposerInsert } from '$lib/stores/composer-insert';
 	import PromptStashMenu from './PromptStashMenu.svelte';
 	import { sessionOwnerEpoch } from '$lib/stores/session-owner';
@@ -84,9 +85,12 @@
 	import { composerShell } from './composer-shell';
 	import { phoneLayout } from './phone/phone-layout.svelte';
 	import ComposerLine from './phone/ComposerLine.svelte';
+	import ComposerPanel from './phone/ComposerPanel.svelte';
 	import ComposerToolButton from './phone/ComposerToolButton.svelte';
 	import NewChatStart from './phone/NewChatStart.svelte';
-	import { newChatQuestion, writtenLarge } from './phone/context-line';
+	import { stepProject } from './phone/new-chat-projects.svelte';
+	import ProjectNames from './phone/ProjectNames.svelte';
+	import { projectSwipe, writtenLarge } from './phone/context-line';
 	import { flyFirstMessage, followCard, turnSign } from './phone/card-motion';
 	import { followMenuRoom } from './phone/menu-room';
 	import { play } from '$lib/motion/move';
@@ -217,12 +221,7 @@
 	// bug. Below 480px every lane says the short one, on both phone shells.
 	// One line everywhere; only a real waiting message speaks over it.
 	// While dictating, it says what the microphone is doing.
-	// A new chat on the phone asks its question in the field itself.
-	const newChatProject = $derived(
-		$projects.find((p) => p.id === $activeSession.project)?.name
-			?? $clusterProjects.find((p) => p.project_v2_id === $activeSession.projectV2Id)?.name ?? null
-	);
-	const composerPlaceholder = $derived(isRecording ? 'Listening…' : isTranscribing ? 'Transcribing…' : moveWait ?? (phoneLayout.active && newSession ? newChatQuestion(newChatProject) : 'Ask anything'));
+	const composerPlaceholder = $derived(isRecording ? 'Listening…' : isTranscribing ? 'Transcribing…' : moveWait ?? 'Ask anything');
 
 	// Voice passes local file references to its worker rather than uploading
 	// binary data to the Realtime text channel.
@@ -528,9 +527,6 @@
 		} else if (newSessionId !== prevSessionId) {
 			// Move capture off the shared editor before replacing its document.
 			detachComposerDictation(editorRef?.getEditor());
-			// A send still waiting for the chat being left keeps this, the newest
-			// text, if it is called off (send-destination.ts).
-			if (editorRef) noteLeftDraft(prevSessionId, getDraftJSON());
 			// Persist the LEAVING session's draft from the live editor before we
 			// overwrite it. Reading the editor directly (not the debounced store
 			// draft) guarantees the text follows the session it was typed in,
@@ -588,6 +584,19 @@
 		recall.reset();
 		tick().then(() => editorRef?.focus());
 		activeSession.clearPendingRestorePrompt();
+	});
+
+	// Words kept for New chat (pending-queue.ts) come in here, and only here, in
+	// send order in front of what was typed. The user may be busy elsewhere by then,
+	// so only a refusal of this page's own send gets the caret, never from a field.
+	$effect(() => {
+		void $keptWords;
+		if ($activeSession.sessionId || prevSessionId || !editorRef?.getEditor() || !ownsComposer()) return;
+		const words = activeSession.collectKeptWords();
+		if (!words.length) return;
+		addToComposerDraft(words.reduce((draft, { doc, at }) => putBackUnsent({ chat: null, order: at }, doc, draft), getDraftJSON()));
+		recall.reset();
+		if (newChatSendNavigation === getInitGeneration() && document.activeElement === document.body) tick().then(() => editorRef?.focus());
 	});
 
 	// A restore cut off by a reload: once this chat's history is in, a row the
@@ -1016,14 +1025,83 @@
 	$effect(() => {
 		const length = written.text.length;
 		untrack(() => {
-			const next = writtenLarge(length, large);
-			if (next === large) return;
+			const next = writtenLarge(length, large) && length < fitsUpTo - 8;
+			if (next) fitsUpTo = Infinity;
+			if (next === large) return void tick().then(fitWords);
 			large = next;
 			if (!newPage) return;
 			const from = next ? 0.7 : 1.35;
 			void tick().then(() => play(editorDom(), [{ transform: `scale(${from})`, opacity: 0.4, transformOrigin: '0 100%' }, { transform: 'none', opacity: 1, transformOrigin: '0 100%' }], { spring: springs.quick }));
 		});
 	});
+	/** The branch list under a new chat's line is open. */
+	let branchListOpen = $state(false);
+	/**
+	 * The words stand on their line and grow up from it, so only the keyboard,
+	 * the branch list, the panel or a turned phone moves the line. The layout is
+	 * final at once; the group is drawn moving there.
+	 */
+	$effect(() => {
+		const area = areaRef;
+		if (!newPage || !area || typeof ResizeObserver === 'undefined') return;
+		let at: number | null = null;
+		const observer = new ResizeObserver(() => {
+			const line = area.querySelector<HTMLElement>('.new-chat-start');
+			if (!line?.offsetParent) return;
+			const words = editorDom()?.closest<HTMLElement>('.textarea-wrapper');
+			const now = line.offsetTop;
+			// The line and its branch, on however many rows large text needs, stay clear of the panel.
+			const where = line.querySelector('.where, .fork-line:only-of-type');
+			if (where) area.style.setProperty('--branch-height', `${where.getBoundingClientRect().bottom - line.getBoundingClientRect().top + 14}px`);
+			const from = at === null ? 0 : at - now;
+			at = now;
+			if (Math.abs(from) > 2) for (const part of [words, line]) play(part, [{ transform: `translateY(${from}px)` }, { transform: 'none' }], { spring: springs.move });
+			fitWords();
+		});
+		observer.observe(area);
+		for (const part of area.children) observer.observe(part);
+		return () => observer.disconnect();
+	});
+	// The panel and the list need the room the keyboard takes.
+	$effect(() => {
+		if (newPage && (toolsOpen || branchListOpen)) untrack(() => editorRef?.blur());
+	});
+	/** Words that no longer fit above their line in the large size take the small one; then they scroll, with the end in view. */
+	let fitsUpTo = Infinity;
+	function fitWords() {
+		const shell = editorDom()?.closest<HTMLElement>('.tiptap-editor');
+		if (!newPage || !shell) return;
+		const length = untrack(() => written.text.length);
+		if (large && shell.scrollHeight > shell.clientHeight + 4) {
+			fitsUpTo = length;
+			large = false;
+		}
+		shell.toggleAttribute('data-more', shell.scrollHeight > shell.clientHeight + 4);
+		const caret = editorRef?.getEditor()?.state.selection;
+		if (!large && (!caret || caret.to >= editorRef!.getEditor()!.state.doc.content.size - 1)) void tick().then(() => { shell.scrollTop = shell.scrollHeight; });
+	}
+
+	/** A sideways swipe anywhere on the page changes its project. */
+	let swipeFrom: { x: number; y: number } | null = null;
+	function swipeStart(event: TouchEvent) {
+		const target = event.target as Element | null;
+		const selecting = !(window.getSelection()?.isCollapsed ?? true);
+		swipeFrom = !newPage || event.touches.length !== 1 || selecting || target?.closest('.composer-panel, .send-cluster, .autocomplete-panel')
+			? null : { x: event.touches[0].clientX, y: event.touches[0].clientY };
+	}
+	function swipeEnd(event: TouchEvent) {
+		const from = swipeFrom;
+		swipeFrom = null;
+		if (!from || !(window.getSelection()?.isCollapsed ?? true)) return;
+		const { clientX, clientY } = event.changedTouches[0];
+		const step = projectSwipe(clientX - from.x, clientY - from.y);
+		if (!step) return;
+		// Not also a tap on what the finger left.
+		if (event.cancelable) event.preventDefault();
+		if (stepProject(step)) newChatStartRef?.ripple(clientX, 1.4);
+		else play(areaRef, [{ transform: 'none' }, { transform: `translateX(${step * -14}px)`, offset: 0.3 }, { transform: 'none' }], { spring: springs.quick });
+	}
+
 	/** Each key sends a ripple along the line from under the caret. */
 	function rippleFromCaret() {
 		const view = editorRef?.getEditor()?.view;
@@ -1057,7 +1135,7 @@
 	});
 	let composerFocused = $state(false);
 	let mobileControlsOpen = $state(false);
-	/** The sheet the phone's line opened (the model, Setup, the task list), for its buttons' expanded state. */
+	/** The sheet that is open on the phone, for its openers' expanded state. */
 	let mobileLineSheet = $state<ComposerSheetKind | null>(null);
 	/** The phone's tasks and watches: Tasks is among its tools from it. */
 	let mobileTasks = $state<ComposerTasksState | null>(null);
@@ -1065,11 +1143,12 @@
 	let mobileSetup = $state<ComposerSetupState | null>(null);
 	let mobileUsage = $state<ComposerUsageState | null>(null);
 	let toolsOpen = $state(false);
-	let composerLineRef = $state<ComposerLine | null>(null);
+	let composerPanelRef = $state<ComposerPanel | null>(null);
 	let controlsDockRef = $state<ControlsDock | null>(null);
 	const composerUid = $props.id();
 	const controlsPanelId = `${composerUid}-chat-controls`;
-	const toolTrayId = `${composerUid}-tools`;
+	const toolPanelId = `${composerUid}-tools`;
+	const openMobileSheet = (kind: ComposerSheetKind) => controlsDockRef?.setMobileSheet(kind);
 	let commandJustSelected = false;
 	let commandAutocompleteRef = $state<CommandAutocomplete | null>(null);
 	let fileAutocompleteRef = $state<FileAutocomplete | null>(null);
@@ -1295,8 +1374,8 @@
 		if (event.defaultPrevented) return;
 		if (!(event.target instanceof Element)) return;
 		// Buttons/inputs handle themselves (e.g. the inline file-chip remove).
-		// Between two words of the phone's status line is not a place to type either.
-		if (event.target.closest('button, a, input, select, textarea, .composer-line')) return;
+		// Nor is the phone's status line, its panel, or a new chat's line and branch.
+		if (event.target.closest('button, a, input, select, textarea, .composer-line, .composer-panel, .fork-line, .where, .list')) return;
 		// A chip's own click positions the caret — only bare padding forwards.
 		if (event.target.closest('[data-file-chip], .file-chip')) return;
 		event.preventDefault();
@@ -1495,7 +1574,6 @@
 		// restore wait can await; a New chat or chat switch in that window must
 		// not carry the message into the view the user moved to (#1077).
 		const destination = captureDestination(composerPlace());
-		const typedDraft = getDraftJSON();
 		if (projectLane !== 'chat' && !catalogHoldWaived && activeSession.composerAwaitingProjectCatalog) {
 			if (!(await holdForProjectCatalog())) return;
 		}
@@ -1572,17 +1650,6 @@
 			: text;
 		const messageToSend = withUploads(finalPrompt);
 		const notesForm = notesRunHere ? { pathPrompt: withUploads(pathPrompt), runsHere: notesRunHere } : undefined;
-
-		// The view moved on while a check awaited: keep the words as that chat's
-		// draft, unsent, and say so, instead of sending them to the new view.
-		if (!ownsComposer()) return;
-		if (!stillAtDestination(destination, composerPlace())) {
-			// Still on that chat (it was reopened): the words are in front of
-			// the user, edits included, so only say why nothing went out.
-			if (movedAwayFrom(destination, composerPlace())) keepUnsentDraft(destination, typedDraft, false);
-			else refuseSend(SEND_MOVED_MESSAGE, 'warning');
-			return;
-		}
 
 		// Send the message, optionally queued behind a server-owned compaction.
 		// sendMessage clears the composer before its first await, and holds the
@@ -1697,6 +1764,7 @@
 		// The chat a New chat send made: New chat taking a session with no
 		// navigation since. Its words belong there if refused (#1444).
 		let madeChat: string | null = null;
+		let away = false;
 		const stopWatchingReason = activeSession.subscribe(s => {
 			if (s.error !== reasonAtSend.error) reasonSet.error = true;
 			if (s.worktreeError !== reasonAtSend.worktreeError) reasonSet.worktreeError = true;
@@ -1744,27 +1812,25 @@
 		// `held`: the send was held back before it went out (the cold-cache
 		// notice says why), so the text comes back without a refusal toast.
 		const restoreOnFailure = (held = false) => {
-			// A move to another view hands the text to the session it was typed
-			// in, with whatever was typed after it, and says so. A New Chat
-			// adopting the session its own create made (a worktree session whose
-			// first message was then refused) is still this view (#1636).
 			// An account change or log-out retired this composer and cleared
 			// every draft; nothing of the old account's words comes back, held
 			// or not (PR #1212 review S1).
 			if (!ownsComposer()) return;
-			// This composer has gone: no snapshot of it decides anything. The
-			// words, upload chips included, go in front of the draft their chat
-			// has now, the chat being the one sent to or the one this send made.
-			if (composerGone) {
-				nameRefusal(held);
+			// The user has moved on, or this composer has gone: no snapshot of it
+			// decides anything. The words, upload chips included, go in front of the
+			// draft their chat has now, the chat being the one sent to or the one
+			// this send made (#1636). A New chat page that was left: kept for New chat.
+			const moved = movedAwayFrom(destination, composerPlace());
+			if (composerGone || moved) {
 				const paths = priorUploadedFiles.map((f) => f.full_path).filter(Boolean);
 				const files = JSON.stringify(restoreMessageDocument('', paths));
-				keepRefusedSend(destination, destination.chat ?? madeChat, !paths.length ? priorDraftJSON : hasComposerDraft(priorDraftJSON) ? joinDrafts(priorDraftJSON, files) : files);
-				return;
-			}
-			if (movedAwayFrom(destination, composerPlace())) {
+				const words = !paths.length ? priorDraftJSON : hasComposerDraft(priorDraftJSON) ? joinDrafts(priorDraftJSON, files) : files;
+				const chat = destination.chat ?? madeChat;
+				if (moved) refuseSend(chat ? SEND_MOVED_MESSAGE : KEPT_UNSENT_MESSAGE, 'warning');
+				else nameRefusal(held);
 				if (held) messageSent = false;
-				keepUnsentDraft(destination, priorDraftJSON, true);
+				if (moved && !chat) pendingQueue.keepWords({ doc: words, at: destination.order, away });
+				else keepRefusedSend(destination, chat, words);
 				return;
 			}
 			nameRefusal(held);
@@ -1783,7 +1849,7 @@
 			if (!isMobileComposerViewport()) return;
 			// The dock owns the drawer state; resetting the expansion latch alone
 			// leaves the drawer open and prevents the composer from collapsing.
-			controlsDockRef?.setMobileSheetOpen(false);
+			controlsDockRef?.setMobileSheet(null);
 			// Closing the drawer restores focus to its toolbar trigger. Release
 			// that focus too, or deferred reconciliation reopens the empty composer.
 			if (isComposerOwnedNode(document.activeElement) && document.activeElement instanceof HTMLElement) {
@@ -1854,6 +1920,7 @@
                 ...(pendingReferences.length ? { pendingUploadReferences: pendingReferences } : {}),
 				...(compactBeforeSend ? { compactFirst: true } : {}),
 				...(turn ? { turn } : {}),
+				...(destination.chat ? {} : { onAwayRefused: () => { away = true; } }),
 				// Re-checked once the store knows its target (after a reload's
 				// restore wait); false sends nothing and lands in restoreOnFailure.
 				// A New chat counts as the chat an earlier send of it created: the
@@ -2014,11 +2081,11 @@
 	 * id is not a navigation (it keeps the init generation); opening another chat
 	 * or a fresh New chat is.
 	 */
-	type ComposeOrigin = { sessionId: string | null; navigation: number };
+	type ComposeOrigin = { sessionId: string | null; navigation: number; at: number };
 	/** The chat each New-chat compose (by its navigation) took as its id. */
 	const composeAdoptions = new Map<number, string>();
 	function captureOrigin(): ComposeOrigin {
-		return { sessionId: $activeSession.sessionId, navigation: getInitGeneration() };
+		return { sessionId: $activeSession.sessionId, navigation: getInitGeneration(), at: Date.now() };
 	}
 	/**
 	 * Whether the composer still shows the compose the result started in. Once
@@ -2081,7 +2148,9 @@
 	 */
 	function placeInChat(origin: ComposeOrigin, intoEditor: () => void, doc: JSONContent) {
 		if (!ownsComposer()) return;
-		if (originIsOpen(origin)) {
+		if (originChat(origin) === null && (composerGone || getInitGeneration() !== origin.navigation)) {
+			pendingQueue.keepWords({ doc: JSON.stringify(doc), at: origin.at });
+		} else if (originIsOpen(origin)) {
 			intoEditor();
 			inputValue = editorRef?.getMessage() ?? '';
 		} else {
@@ -2239,12 +2308,17 @@
 	class:written-small={newPage && !large}
 	class:one-line={oneLine}
 	class:flying
+	class:tools-open={toolsOpen}
+	class:list-open={branchListOpen}
 	class:has-draft={hasMessageContent}
 	class:dictating={isRecording || isTranscribing}
 	class:mobile-collapsed={mobileCollapsed}
 	class:mobile-toolbar-blocked={toolbarPointerBlocked}
 	class:mobile-controls-open={mobileControlsOpen}
 	onfocusout={scheduleMobileComposerReconciliation}
+	data-no-drawer-swipe={newPage ? '' : undefined}
+	ontouchstart={newPage ? swipeStart : undefined}
+	ontouchend={newPage ? swipeEnd : undefined}
 	role="region"
 	aria-label="Chat input with file drop"
 >
@@ -2328,8 +2402,9 @@
 			     it. The phone draws the box as a layer of its own, so its edge
 			     can move without moving anything else (card-motion.ts). -->
 			<div class="chat-island" class:voice-live={auraMode !== 'off'} bind:this={islandRef}>
+				{#if newPage && !platform.isMobile}<div class="page-projects"><ProjectNames /></div>{/if}
 				{#if phone}<div class="composer-surface" bind:this={surfaceRef} aria-hidden="true"></div>{/if}
-				<VoiceAura mode={auraMode} level={() => levelFromBands(get(globalSttAudio).bands)}
+				<VoiceAura mode={newPage ? 'off' : auraMode} level={() => levelFromBands(get(globalSttAudio).bands)}
 					origin={() => sendClusterRef?.querySelector('.voice-btn')} />
 				<!-- The editor. The whole area forwards pointer events to the Tiptap
 				     editor so the padding around the text line is clickable too — an
@@ -2341,27 +2416,42 @@
 				<div class="input-area" onclick={handleEditorAreaClick} bind:this={areaRef}>
 					{#if phone}
 						<!-- Before the text in the page, as they are on the screen. -->
-						<ComposerLine
-							bind:this={composerLineRef}
-							bind:toolsOpen
+						{#if !newPage}
+							<ComposerLine
+								sheetOpen={mobileControlsOpen}
+								openSheet={mobileLineSheet}
+								panelId={controlsPanelId}
+								setup={mobileSetup}
+								usage={mobileUsage}
+								onEffort={(value) => { void controlsDockRef?.setEffort(value); }}
+								onToggleFast={() => controlsDockRef?.toggleFast()}
+								onSelectSpeed={(speed) => controlsDockRef?.setSpeed(speed)}
+								onNoEffort={() => composerPanelRef?.toggle()}
+								onOpenSheet={openMobileSheet}
+							/>
+						{/if}
+						<ComposerPanel
+							bind:this={composerPanelRef}
+							bind:open={toolsOpen}
+							id={toolPanelId}
 							newChat={newSession}
 							toolButton={() => areaRef?.querySelector<HTMLElement>('[data-tools-toggle]') ?? null}
-							trayId={toolTrayId}
 							sheetOpen={mobileControlsOpen}
 							openSheet={mobileLineSheet}
-							panelId={controlsPanelId}
+							sheetId={controlsPanelId}
 							{agentNeeded}
 							setup={mobileSetup}
 							usage={mobileUsage}
 							onEffort={(value) => { void controlsDockRef?.setEffort(value); }}
 							onToggleFast={() => controlsDockRef?.toggleFast()}
 							onSelectSpeed={(speed) => controlsDockRef?.setSpeed(speed)}
+							onToggleAway={() => { void controlsDockRef?.toggleAway(); }}
 							tasks={mobileTasks}
 							{browserOpen}
 							{onBrowserToggle}
 							{onBrowserPreload}
 							{terminal}
-							onOpenSheet={(kind) => { controlsDockRef?.setMobileSheetOpen(true, null, kind); mobileLineSheet = kind; }}
+							onOpenSheet={openMobileSheet}
 						/>
 						<span class="words-fit" aria-hidden="true"><span bind:this={fitRef}>{(written.text || ghostReply || composerPlaceholder).slice(0, 120)}</span></span>
 					{/if}
@@ -2380,7 +2470,7 @@
 						{/if}
 					</button>
 					{#if phone}
-						<ComposerToolButton open={toolsOpen} newChat={newSession} setup={mobileSetup} trayId={toolTrayId} onToggle={(byKeys) => composerLineRef?.toggleTools(byKeys)} />
+						<ComposerToolButton open={toolsOpen} newChat={newSession} setup={mobileSetup} panelId={toolPanelId} onToggle={(byKeys) => composerPanelRef?.toggle(byKeys)} />
 					{/if}
 					<!-- Textarea with autocomplete -->
 					<div class="textarea-wrapper">
@@ -2441,11 +2531,15 @@
 					{#if newPage}
 						<NewChatStart
 							bind:this={newChatStartRef}
-							question={newChatQuestion(newChatProject)}
+							bind:listOpen={branchListOpen}
 							sheetOpen={mobileControlsOpen}
 							{agentNeeded}
-							panelId={controlsPanelId}
-							onOpen={(row) => { controlsDockRef?.setMobileSheetOpen(true, row); mobileLineSheet = 'setup'; }}
+							usage={mobileUsage}
+							sheetId={controlsPanelId}
+							listening={isRecording}
+							level={() => levelFromBands(get(globalSttAudio).bands)}
+							onOpenSheet={openMobileSheet}
+							onOpenSetting={(setting) => { void composerPanelRef?.openSetting(setting); }}
 						/>
 					{/if}
 
@@ -2456,7 +2550,7 @@
 					     independently. StopButton confirms first when background
 					     agents are live. A circle that is not shown takes no room:
 					     the others move over (owner decision, 2026-11-14). -->
-					<div class="send-cluster" class:stop-leads={circles.includes('stop') && !circles.includes('send')} bind:this={sendClusterRef} onpointerdowncapture={notePress} onclickcapture={ignoreArrivingPress}>
+					<div class="send-cluster" data-thumb-bar={newPage ? 'new-chat' : undefined} class:stop-leads={circles.includes('stop') && !circles.includes('send')} bind:this={sendClusterRef} onpointerdowncapture={notePress} onclickcapture={ignoreArrivingPress}>
 						{@render recorder()}
 						<PromptStashMenu
 							entries={$promptStash}
@@ -2514,11 +2608,10 @@
 					onTasksChange={(state) => { mobileTasks = state; }}
 					onSetupChange={(state) => { mobileSetup = state; }}
 					onUsageChange={(state) => { mobileUsage = state; }}
-					onSheetOpenChange={(open) => {
-						mobileControlsOpen = open;
-						// The phone's line names its sheet after this call.
-						mobileLineSheet = null;
-						if (open) keepMobileComposerExpanded();
+					onSheetOpenChange={(kind) => {
+						mobileControlsOpen = !!kind;
+						mobileLineSheet = kind;
+						if (kind) keepMobileComposerExpanded();
 						else scheduleMobileComposerReconciliation();
 					}}
 				/>
@@ -2526,7 +2619,7 @@
 
 			<!-- The context row under the box: a chat under way has its chips
 			     (ContextPillBar decides which are selectors and which are read-only).
-			     The phone composer has the selectors in its Setup sheet: a second,
+			     The phone composer has the selectors in its panel: a second,
 			     hidden copy would share their dropdown state. -->
 			{#if !phone && !newSession}
 				<ContextPillBar />

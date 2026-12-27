@@ -18,7 +18,6 @@ import { get } from 'svelte/store';
 import { writeDraft } from '$lib/stores/session/draft-persistence';
 import { chatDraftNow } from '$lib/stores/session/rewound-words';
 import { hasComposerDraft } from '$lib/stores/session/composer-suggestion';
-import { notify } from '$lib/stores/notifications';
 import { joinDrafts } from './tiptap/serialization';
 
 /** The composer's place right now: the open chat and the chat its editor holds. */
@@ -32,40 +31,21 @@ export interface SendDestination {
 	 *  restore the store has no chat yet, so it is the chat the editor holds. */
 	readonly chat: string | null;
 	readonly navigation: number;
-	/** The leave count when the user sent (see noteLeftDraft). */
-	readonly leaves: number;
-	/** Send order, so called-off messages are kept in the order they were sent. */
+	/** Time of sending, so called-off messages are kept in the order they were sent. */
 	readonly order: number;
 }
 
-export const SEND_CALLED_OFF_MESSAGE = 'Message not sent: the chat changed before it went out.';
 export const SEND_MOVED_MESSAGE =
-	`${SEND_CALLED_OFF_MESSAGE} It is kept as a draft in the chat you wrote it in.`;
+	'Message not sent: the chat changed before it went out. It is kept as a draft in the chat you wrote it in.';
 
 function chatOf(place: ComposerPlace): string | null {
 	return place.sessionId ?? place.editorOwner;
 }
 
-/** The latest document each chat's editor held when the user left it. */
-const leftDrafts = new Map<string | null, { draft: string; at: number }>();
-let leaves = 0;
-const LEFT_DRAFTS_KEPT = 16;
-
-/**
- * The composer is leaving `chat`: remember what its editor held. A send
- * called off afterwards keeps this, the newest text, rather than the words
- * as they were at Send. Recorded even when the composer skips its own save.
- */
-export function noteLeftDraft(chat: string | null, draft: string): void {
-	leftDrafts.delete(chat);
-	leftDrafts.set(chat, { draft, at: ++leaves });
-	if (leftDrafts.size > LEFT_DRAFTS_KEPT) leftDrafts.delete(leftDrafts.keys().next().value!);
-}
-
 let sendOrder = 0;
 
 export function captureDestination(place: ComposerPlace): SendDestination {
-	return { chat: chatOf(place), navigation: getInitGeneration(), leaves, order: ++sendOrder };
+	return { chat: chatOf(place), navigation: getInitGeneration(), order: sendOrder = Math.max(sendOrder + 1, Date.now()) };
 }
 
 /**
@@ -83,30 +63,11 @@ export function stillAtDestination(
 	return !!options.adoptedOwnChat && destination.chat === null;
 }
 
-/** True when the composer now shows another chat than the destination. */
+/** True when the composer now shows another chat than the destination. A New
+ *  chat opened since is another one, with a message of its own to send. */
 export function movedAwayFrom(destination: SendDestination, place: ComposerPlace): boolean {
-	if (chatOf(place) === destination.chat) return false;
+	if (destination.chat && chatOf(place) === destination.chat) return false;
 	return !stillAtDestination(destination, place, { adoptedOwnChat: true });
-}
-
-/** What the chat's editor held when the user left it after this send, if seen. */
-function laterThan(destination: SendDestination): string | null {
-	const left = leftDrafts.get(destination.chat);
-	return left && left.at > destination.leaves ? left.draft : null;
-}
-
-/**
- * The draft to keep for the destination chat once its send is called off.
- * `cleared`: the composer had already emptied for the send, so what it held
- * when the user left is a later message to keep after the unsent one; left
- * empty, the unsent words alone. Otherwise the composer still held the words
- * when the user left, edits included, and that document wins over the text as
- * it was at Send, even when the user emptied it.
- */
-export function draftToKeep(destination: SendDestination, unsent: string, cleared: boolean): string {
-	const later = laterThan(destination);
-	if (!cleared) return later ?? unsent;
-	return later && hasComposerDraft(later) ? joinDrafts(unsent, later) : unsent;
 }
 
 /**
@@ -149,7 +110,7 @@ function docOf(draft: string | null): { type: 'doc'; content?: unknown[] } | nul
  * Put a called-off send's words back into `current`, the chat's draft now,
  * in send order among the earlier ones put back, and return the result.
  */
-export function putBackUnsent(destination: SendDestination, unsent: string, current: string | null): string {
+export function putBackUnsent(destination: Pick<SendDestination, 'chat' | 'order'>, unsent: string, current: string | null): string {
 	const chat = destination.chat;
 	const unsentDoc = docOf(unsent);
 	const currentDoc = docOf(current);
@@ -176,7 +137,7 @@ export function putBackUnsent(destination: SendDestination, unsent: string, curr
 		: still;
 	putBack.delete(chat);
 	putBack.set(chat, entries);
-	if (putBack.size > LEFT_DRAFTS_KEPT) putBack.delete(putBack.keys().next().value!);
+	if (putBack.size > 16) putBack.delete(putBack.keys().next().value!);
 	const tail = hasComposerDraft(JSON.stringify({ type: 'doc', content: rest })) ? rest : [];
 	const content = [...entries.flatMap(entry => entry.blocks), ...tail];
 	return content.length ? JSON.stringify({ ...unsentDoc, content }) : '';
@@ -197,7 +158,7 @@ export function onDraftChanged(show: (chat: string | null) => void): () => void 
 }
 
 /**
- * A send refused after its composer went (#1444). `chat` is the chat it was
+ * A send refused after its composer went (#1444) or its chat was left. `chat` is the chat it was
  * for, read now: its destination, or the chat its New chat created. Its words
  * go in front of that chat's draft as it is at this moment (the open chat's
  * live draft, else the saved one), never another chat's and never an earlier
@@ -206,29 +167,9 @@ export function onDraftChanged(show: (chat: string | null) => void): () => void 
  */
 export function keepRefusedSend(destination: SendDestination, chat: string | null, unsent: string): void {
 	const draft = putBackUnsent({ ...destination, chat }, unsent, chatDraftNow(chat));
-	// A send called off later builds on this draft, not an earlier leave.
-	const left = leftDrafts.get(chat);
-	if (left) left.draft = draft;
 	const open = get(activeSession).sessionId === chat;
 	if (open) activeSession.setDraft(draft);
 	else activeSession.saveDraftForSession(chat, draft);
 	writeDraft(chat, draft, { preserveNewChat: true });
 	if (open) for (const show of draftChanged) show(chat);
-}
-
-/**
- * Keep a called-off send as its chat's draft (store and reload mirror) and
- * say so. The composer has moved to another chat, whose own draft, New chat
- * included, is left alone.
- */
-export function keepUnsentDraft(destination: SendDestination, unsent: string, cleared: boolean): void {
-	const left = leftDrafts.get(destination.chat);
-	const later = laterThan(destination);
-	const draft = cleared ? putBackUnsent(destination, unsent, later) : draftToKeep(destination, unsent, false);
-	// A send called off after this one builds on this draft, not the one left.
-	if (left && later !== null) left.draft = draft;
-	const kept = hasComposerDraft(draft);
-	activeSession.saveDraftForSession(destination.chat, kept ? draft : '');
-	writeDraft(destination.chat, kept ? draft : '', { preserveNewChat: true });
-	notify.banner(kept ? SEND_MOVED_MESSAGE : SEND_CALLED_OFF_MESSAGE, { severity: 'warning', persist: false, duration_ms: 6000 });
 }

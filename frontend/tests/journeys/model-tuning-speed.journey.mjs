@@ -7,9 +7,9 @@
 //                      desktop's bolt saves what it steps to
 //   phone-bolt         the bolt on the phone's effort bar, tapped through every speed:
 //                      the bar stays open and nothing moves; a drag of the bar never
-//                      presses it; Setup has no speed of its own
+//                      presses it; the panel has no speed of its own
 import { runJourney } from './runner.mjs';
-import { api, closeChatSetup, expect, gotoApp, openChatSetup, seededChatId, showSidebar, waitChat, waitChatOpen } from './lib/app.mjs';
+import { api, closeChatSetup, composerPanel, expect, gotoApp, openChatSetup, seededChatId, showSidebar, waitChat, waitChatOpen } from './lib/app.mjs';
 
 const model = 'gpt-6.1-sol';
 const otherModel = 'gpt-6-astra';
@@ -301,10 +301,10 @@ runJourney({ name: 'model-tuning-speed', cases: [{
     const after = await word.getAttribute('aria-label');
     expect(!after.includes(','), `the drag picked a level and left the speed alone ("${after}")`);
     await checkSaved(page, [false, null]);
-    await mark('Setup has no speed');
-    const sheet = await openChatSetup(page);
-    expect(await page.locator('.mcp.shown').getByText(/\b(Fast|Speed)\b/).count() === 0, 'no Fast or Speed in Setup');
-    await closeChatSetup(page, sheet);
+    await mark('the panel has no speed');
+    const opened = await openChatSetup(page);
+    expect(await composerPanel(page).getByText(/\b(Fast|Speed)\b/).count() === 0, 'no Fast or Speed in the panel');
+    await closeChatSetup(page, opened);
     log(`The bolt went through every speed on one spot; the drag set "${after}".`);
   }
 }] });

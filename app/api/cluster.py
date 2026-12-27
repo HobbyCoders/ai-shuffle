@@ -329,6 +329,7 @@ async def git_state(
     request: Request,
     project_id: Optional[str] = Query(None, description="Legacy project id"),
     project_v2_id: Optional[str] = Query(None, description="Origin-keyed project_v2 id"),
+    worker: Optional[str] = Query(None, description="Only this install; 'local' is the one answering"),
     token: str = Depends(require_auth),
 ) -> Dict[str, Any]:
     """Per-device git state for one project.
@@ -342,6 +343,10 @@ async def git_state(
     Pass exactly one of ``project_id`` or ``project_v2_id`` (400 if both or
     neither). ``project_v2_id`` does not 404 just because this install has no
     legacy ``projects`` row — remote-only compose reads git-state by v2 id.
+
+    ``worktree_branches`` names the branches whose worktree is on that device's
+    disk: a chat started on one works in it. Absent when the device could not
+    be asked or is too old to say, which is not "none".
 
     A legacy project with no ``projects_v2`` row (a non-git project) is not an
     error: it answers 200 with ``project_v2_id: null`` and every device ineligible.
@@ -360,6 +365,9 @@ async def git_state(
 
     installs = await run_sync(database.get_installs)
     me = _self_install_id()
+    if worker:
+        wanted = me if worker == "local" else worker
+        installs = [install for install in installs if install.get("id") == wanted]
 
     from app.network import engine, git as network_git
     if engine.context() is not None:
@@ -373,6 +381,8 @@ async def git_state(
                 try:
                     owned = await network_git.state(install["id"], pv2_id)
                     entry.update(eligible=owned["eligible"], checkouts=owned["checkouts"])
+                    if isinstance(owned.get("worktree_branches"), list):
+                        entry["worktree_branches"] = owned["worktree_branches"]
                     recent.extend(owned.get("recent_ops", []))
                 except Exception:
                     logger.warning("Cannot read Git state from worker %s", install["id"], exc_info=True)
@@ -410,6 +420,9 @@ async def git_state(
             )
         )
         entry["checkouts"] = by_runner.get(install_id or "", [])
+        if pv2 and entry["is_self"]:
+            from app.core.checkout_manager import branches_with_checkout
+            entry["worktree_branches"] = await run_sync(branches_with_checkout, pv2, me)
         out.append(entry)
 
     return {

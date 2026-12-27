@@ -10,6 +10,7 @@ import { startLiveSync } from '$lib/services/live-sync';
 import type { ChatMessage } from '$lib/stores/types';
 import type { GenerationOption } from '$lib/utils/generation-choice';
 import { readDraft, writeDraft } from '$lib/stores/session/draft-persistence';
+import { pendingQueue } from '$lib/stores/session/pending-queue';
 import { takePendingSends } from '$lib/stores/session/pending-send-note';
 import { TAB_ACTIVE_SESSION_KEY } from '$lib/stores/device-id';
 import '$lib/test-stubs/composer-dom';
@@ -117,6 +118,7 @@ async function send(beforeSend?: () => void, waitMs?: number): Promise<string> {
 beforeEach(async () => {
 	localStorage.clear();
 	sessionStorage.clear();
+	pendingQueue.reset(null, true);
 	net.live = () => ({ session_meta: { is_remote: false } });
 	net.liveCalls = [];
 	net.cache = () => ({ cold: false, warn: false, large: false });

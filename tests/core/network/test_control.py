@@ -485,6 +485,28 @@ async def test_create_remote_session_serializes_database_timestamps(workers, mon
         assert received["branch"] == "fix/remote-dates"
 
 
+async def test_the_owner_stores_and_confirms_away_with_the_create(workers, monkeypatch):
+    a, b = workers("a"), workers("b")
+    _served_client(monkeypatch, a)
+    with a.active():
+        engine.create_network("Home", device_name="A")
+    join(a, b)
+    with b.active():
+        store.touch_member(a.device_id, endpoints=["http://a.local:8000"])
+        for session_id, away in (("away-chat", True), ("plain-chat", None)):
+            result = await control.create_session(
+                a.device_id, {"id": session_id, "profile_id": "default", "title": "t", "away_mode": away}, None)
+            assert result["away_mode"] is bool(away)
+        # Only a boolean turns it on: the text "false" is refused, not read as true.
+        with pytest.raises(control.ControlRefused, match="away_mode"):
+            await control.create_session(
+                a.device_id, {"id": "odd-chat", "profile_id": "default", "title": "t", "away_mode": "false"}, None)
+    with a.active():
+        assert database.get_session("away-chat")["away_mode"]
+        assert not database.get_session("plain-chat")["away_mode"]
+        assert database.get_session("odd-chat") is None
+
+
 def test_fork_here_seeds_a_local_session_from_the_mirror(workers):
     a, b = workers("a"), workers("b")
     with a.active():

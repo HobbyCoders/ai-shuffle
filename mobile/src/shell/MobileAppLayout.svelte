@@ -87,11 +87,22 @@
 		onNewSession();
 	}
 
-	/** "Ask anything": the keyboard comes up with the new chat. */
+	const wordsOfNewChat = () => pageRef?.querySelector<HTMLElement>('[data-message-editor] [contenteditable="true"]') ?? null;
+	/** The words of "Ask anything" in the bar, for the flight there and back. */
+	const wordsOfBar = () => homeRef?.querySelector<HTMLElement>('[data-thumb-bar] .ask > span') ?? null;
+	/**
+	 * "Ask anything": the words grow out of the bar into the page and the keyboard
+	 * comes up at once. The focus has to happen inside the tap itself: iOS and
+	 * Android show the keyboard for nothing later.
+	 */
 	function ask(start: () => void) {
+		const words = wordsOfBar();
 		start();
 		flushSync();
-		void tick().then(() => pageRef?.querySelector<HTMLElement>('[data-message-editor] [contenteditable="true"]')?.focus({ preventScroll: true }));
+		const editor = wordsOfNewChat();
+		if (editor) editor.focus({ preventScroll: true });
+		else void tick().then(() => wordsOfNewChat()?.focus({ preventScroll: true }));
+		if (words) void flyText(words, wordsOfNewChat);
 	}
 
 	/** A place from the menu: its name goes on to be the page's title. */
@@ -156,6 +167,9 @@
 					void flyText(title, () => row);
 					lift(title);
 				}
+				// An untouched new chat goes back into the bar it grew out of.
+				const words = chatId || onPage ? null : wordsOfNewChat();
+				if (words && !words.textContent?.trim()) void flyText(words, wordsOfBar, { text: 'Ask anything' });
 				play(pageRef, GOES, { spring: springs.quick });
 				play(homeRef, COMES, { spring: springs.quick });
 			} else {

@@ -71,15 +71,12 @@ export interface ComposerModelOption extends ComposerControlOption {
 	groupSubtext: string | null;
 }
 
-/** A row of the phone's Setup sheet that a new chat's note can open. */
-export type ComposerSetupRow = 'agent' | 'project' | 'branch' | 'worker';
-
 /** The phone's sheets, one per question (docs/specs/phone-chat-controls.md). */
-export type ComposerSheetKind = 'model' | 'permissions' | 'usage' | 'setup' | 'tasks';
+export type ComposerSheetKind = 'model' | 'permissions' | 'usage' | 'tasks' | 'agent' | 'runner' | 'project';
 
-/** What Tasks in the phone composer's tool row needs to know. */
+/** What Tasks among the phone composer's tools needs to know. */
 export interface ComposerTasksState {
-	/** There are tasks or watches to list: Tasks is in the row. */
+	/** There are tasks or watches to list: Tasks is among the tools. */
 	shown: boolean;
 	/** Tasks running now (watches alone do not count). */
 	running: number;
@@ -119,10 +116,18 @@ export interface ComposerSetupState {
 	speed?: ComposerSpeedState | null;
 	/** The permission mode, or null while the chat's own setting loads. */
 	accessMode?: string | null;
-	/** Every tool runs unasked: the tool button carries the crossed shield. */
+	/** Every tool runs unasked. */
 	bypass: boolean;
 	/** The agent decides alone in this chat: the tool button carries the moon. */
 	away: boolean;
+	/** Away is on for every chat, so this chat's own switch cannot turn it off. */
+	awayGlobal?: boolean;
+	/** The chat's Away is being saved. */
+	awayBusy?: boolean;
+	/** The model's adjustable context window ("200K", "1M"), or empty where it has none. */
+	contextWindow?: string;
+	/** Said while the model's levels are not known: the pinned level, or that there is none to show. */
+	effortNote?: string;
 }
 
 /** How full this chat's context is, and the plan it runs on when that is nearly used up. */
@@ -136,6 +141,8 @@ export interface ComposerUsageState {
 	used: string | null;
 	severity: 'neutral' | 'warning' | 'danger';
 	plan: ComposerPlanLow | null;
+	/** What is left of the account that pays for the chat ("Plan 72% left"), low or not; null when unknown. */
+	left: string | null;
 }
 
 /** A plan limit or balance that is nearly gone: "Plan 8% left". `over`: nothing is left. */
@@ -147,24 +154,15 @@ export interface ComposerPlanLow {
 /** Props `ControlsDock` hands the mobile controls sheet. */
 export interface ComposerSheetProps {
 	open: boolean;
-	/**
-	 * The sheet the composer's line asked for (the model, Setup, the task list).
-	 */
+	/** The sheet the composer's line, tools or settings asked for. */
 	sheet?: ComposerSheetKind | null;
-	/**
-	 * Opened from a note in a new chat: Setup goes
-	 * straight to that row's selector instead of its list. Null otherwise.
-	 */
-	setupRow?: ComposerSetupRow | null;
 	/** The task list gained or lost its rows, or the running count changed. */
 	onTasksChange?: (state: ComposerTasksState) => void;
 	/** The chat's context reading or its plan changed. */
 	onUsageChange?: (state: ComposerUsageState) => void;
-	/** A new chat, before its first message: Setup is the `New session` region. */
-	newChat?: boolean;
 	onClose: () => void;
-	/** Ask the dock to open (true) or close (false) the controls; the dock owns the state. */
-	onOpenChange?: (open: boolean) => void;
+	/** A setting's own menu opened on one of the sheet's pages: open the sheet there. */
+	onOpenSheet?: (kind: ComposerSheetKind) => void;
 	panelId?: string;
 	inertToolbar?: boolean;
 	modelOptions: ComposerModelOption[];
@@ -179,12 +177,7 @@ export interface ComposerSheetProps {
 	/** The Standard cap in effect; with the setter, Standard is adjustable. */
 	contextStandardTokens?: number | null;
 	onContextStandardChange?: (tokens: number) => void | Promise<void>;
-	/** The model's levels are known: its bar is on the composer's status line. If not, Setup says so. */
-	effortKnown?: boolean;
-	effortValue: string | null;
 	showCodeControls?: boolean;
-	/** Agent, workspace, branch and runner selectors. */
-	showSetup?: boolean;
 	permissionOptions: ComposerControlOption[];
 	permissionValue: string | null;
 	/** The chat's own tool access has not loaded yet (#418): show it loading, never as Ask. */
@@ -192,14 +185,6 @@ export interface ComposerSheetProps {
 	/** The session write is pending; keep the saved choice visible until it succeeds. */
 	permissionUpdating?: boolean;
 	onPermissionSelect: (value: string) => void;
-	/** Away mode for this chat: the agent takes recommended defaults instead of asking. */
-	awayEnabled?: boolean;
-	/** False until the chat has started (Away is stored per session). */
-	awayAvailable?: boolean;
-	awayBusy?: boolean;
-	/** Away for all chats is on: this chat's own setting is held and shown as on. */
-	awayGlobal?: boolean;
-	onToggleAway?: () => void;
 	/** The usage details opened or closed (the dock polls provider limits while open). */
 	onUsageOpenChange?: (open: boolean) => void;
 }

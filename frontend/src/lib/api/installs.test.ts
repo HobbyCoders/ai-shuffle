@@ -127,6 +127,9 @@ describe('Installs API', () => {
 			expect(clusterGitStatePath('', 'pv2-1')).toBe(
 				'/cluster/git-state?project_v2_id=pv2-1'
 			);
+			expect(clusterGitStatePath(null, 'pv2-1', 'dev b')).toBe(
+				'/cluster/git-state?project_v2_id=pv2-1&worker=dev%20b'
+			);
 			expect(clusterGitStatePath(null, null)).toBeNull();
 		});
 	});

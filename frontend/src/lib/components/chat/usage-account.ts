@@ -200,6 +200,15 @@ export function planWarning(account: UsageAccount): ComposerPlanLow | null {
 	return left <= 0 ? { text: 'Plan used up', over: true } : { text: `Plan ${left}% left`, over: false };
 }
 
+/** What is left of the account that pays for the chat, whether or not it runs low; null when nothing says. */
+export function planLeft(account: UsageAccount): string | null {
+	const warning = planWarning(account);
+	if (warning) return warning.text;
+	const figure = usageFigure(account, true);
+	if (figure.kind === 'none') return null;
+	return figure.kind === 'window' ? `Plan ${figure.text}${figure.suffix}` : `${figure.text}${figure.suffix}`;
+}
+
 const words = (text: string) => text.toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);
 
 /**

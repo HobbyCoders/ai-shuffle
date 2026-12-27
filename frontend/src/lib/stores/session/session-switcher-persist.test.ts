@@ -173,7 +173,7 @@ describe('session-switcher · persistSession (writes both slots)', () => {
 	it('keeps a staged branch\'s no-checkout-yet flags with it (#1756)', () => {
 		global.fetch = vi.fn(async () => ({ ok: true })) as unknown as typeof fetch;
 		// An unbound compose whose first send is creating this branch's worktree.
-		const opening = { worktreeBranch: 'feat/auto-named', worktreeCreateNewBranch: true, worktreeCheckoutPending: false };
+		const opening = { worktreeBranch: 'feat/auto-named', worktreeCreateNewBranch: true };
 		const switcher = makeSwitcher({ sessionId: null, worktreeIntent: 'worktree', ...opening });
 		switcher.persistSession();
 		expect(JSON.parse(sessionStorage.getItem(TAB_ACTIVE_SESSION_KEY) as string)).toMatchObject(opening);

@@ -511,6 +511,7 @@ def create_session(
     branch: Optional[str] = None,
     voice_config: Optional[Dict[str, Any]] = None,
     work_session: Optional[Mapping[str, str]] = None,
+    away_mode: Optional[bool] = None,
     _conn=None,
     _self_device_id: Any = _LOOKUP,
 ) -> SessionRow:
@@ -687,6 +688,9 @@ def create_session(
     if branch is not None:
         columns.append("branch")
         params.append(branch)
+    if away_mode is not None:
+        columns.append("away_mode")
+        params.append(bool(away_mode))
     if voice_config is not None:
         columns.append("voice_config")
         params.append(json.dumps(voice_config))

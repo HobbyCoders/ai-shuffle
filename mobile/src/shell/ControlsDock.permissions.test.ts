@@ -40,7 +40,7 @@ afterEach(() => {
 });
 afterAll(() => vi.unstubAllGlobals());
 
-type Dock = { setMobileSheetOpen(open: boolean, row?: null, kind?: 'permissions' | null): void };
+type Dock = { setMobileSheet(kind: 'permissions' | null): void };
 /** The Permission page's choices. */
 const sheetAccess = () => within(document.querySelector<HTMLElement>('.mcp [role="radiogroup"][aria-label="Permission"]')!);
 /** The mode the dock hands the composer's permission tool: it names the choice once the sheet has closed. */
@@ -48,7 +48,7 @@ let named = '';
 const sheetOpen = () => document.querySelector('.mcp')?.getAttribute('aria-hidden') === 'false';
 /** Open the Permission page (a pick closes it). */
 async function openPermissions(dock: Dock) {
-	dock.setMobileSheetOpen(true, null, 'permissions');
+	dock.setMobileSheet('permissions');
 	await tick();
 	return sheetAccess();
 }

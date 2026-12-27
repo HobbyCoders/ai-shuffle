@@ -157,7 +157,7 @@ function senderSnapshots(initial: Session, authoritative = false, switchOnConnec
 			if (switchOnConnection) { state = asActive(switchOnConnection); switchOnConnection = undefined; }
 			return true;
 		}, connect: vi.fn(), send: () => true, resetReconnectAttempts: vi.fn() },
-		sessionEphemeralCache: { remove: vi.fn() }, appData: { loadSessions: vi.fn(), loadApiUserSessions: vi.fn() },
+		sessionEphemeralCache: { remove: vi.fn(), restore: () => null }, appData: { loadSessions: vi.fn(), loadApiUserSessions: vi.fn() },
 		persistSession: vi.fn(), stopTimeout: { get: () => null, set: vi.fn() },
 		getActiveSession: () => ({ sendMessage: vi.fn(), createWorktree: vi.fn(), autoCreateWorktree: vi.fn() })
 	} as unknown as MessageSenderDeps;

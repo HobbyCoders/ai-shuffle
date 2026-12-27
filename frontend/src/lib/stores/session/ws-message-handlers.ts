@@ -23,7 +23,7 @@ import { serverNotificationActions } from '$lib/services/error-actions';
 // The SSE-fed reducer store — the transcript authority for a session.
 import { feedController, OPTIMISTIC_STREAMING_ON } from './v2/feed-controller';
 // Arbiter of which pending ("not seen yet") bubbles survive.
-import { pendingQueue, reconcilePendingPeerMessages, restoredDraftFields, SEND_MAYBE_APPLIED_MESSAGE } from './pending-queue';
+import { KEPT_UNSENT_MESSAGE, pendingQueue, reconcilePendingPeerMessages, restoredDraftFields, SEND_MAYBE_APPLIED_MESSAGE } from './pending-queue';
 import { queueHydration } from './queue-hydration';
 import { composerSuggestion } from './composer-suggestion';
 import { swarms } from '../swarms';
@@ -40,6 +40,8 @@ import { keepStopRecovery } from '$lib/utils/not-sent-hold';
 import { retireSends } from './send-run';
 import { takeSentEffortPin } from './sent-effort-pin';
 import { watchChats } from '../watch-chats';
+import { checkoutFields } from './draft-checkout';
+import { awayMode } from '../away-mode.svelte';
 import { thoughtChoices } from './thought-choices';
 
 // ─── Interfaces ──────────────────────────────────────────────────────────────
@@ -739,7 +741,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				if (sessionId === open.sessionId && open.mode === 'chat') {
 					update(s => ({
 						...s, mode: 'code', project: attachedProject, projectV2Id,
-						worktreeIntent: 'local', worktreeId: null, worktreeBranch: '', selectedWorktreeBranch: null,
+						...checkoutFields({ kind: 'off' }),
 						permissionModeOverride: permissionMode, ...markBindingHydrated(s, 'permission'),
 					}));
 					onPersistSession();
@@ -962,6 +964,9 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				// device socket during the awaiting window carries no request_id, so
 				// it can never be adopted here. See `pendingRequestId`.
 				const createdRequestId = data.request_id as string | undefined;
+				if (createdRequestId && pendingQueue.creationMade(createdRequestId)) {
+					awayMode.created(sessionId, data.away_mode as boolean | undefined);
+				}
 				const createdAwaitingMatch = !currentState.sessionId && internal.awaitingNewSession &&
 					!!internal.pendingRequestId && createdRequestId === internal.pendingRequestId;
 				const acceptCreated = currentState.sessionId === sessionId || createdAwaitingMatch;
@@ -1142,10 +1147,16 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 						}
 						break;
 					}
+					// The chat this page waits for will not come.
+					if (owner?.creating && owner.creating === internal.pendingRequestId) {
+						internal.awaitingNewSession = false;
+						internal.pendingRequestId = null;
+						internal.stopRequestedBeforeSession = false;
+					}
 					// Retract/cache the draft before the active-session guard: a refusal
 					// can arrive after switching away from an optimistic idle send.
 					const recovered = feedController.retractOptimisticSend(sid, data.client_message_id);
-					pendingQueue.rejectSend(sid, data.client_message_id, recovered);
+					pendingQueue.rejectSend(sid, data.client_message_id, recovered ?? refused?.content, data.not_created === true);
 					// A refused send will never run, so a Stop cannot be pressed on it.
 					const refusedId = data.client_message_id;
 					update(s => retireSends(s, refusedId));
@@ -1166,13 +1177,18 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					// nothing is left behind it, but never over a turn the socket
 					// announced ahead of the feed (#1258, #1499).
 					feedController.settleRetiredSends?.(sid);
+					if (sid === null && owner && !refused) { // Its page was left.
+						notify.banner(`${KEPT_UNSENT_MESSAGE} ${data.message ?? ''}`.trim(), { severity: 'warning', persist: false, duration_ms: 12000 });
+						break;
+					}
 					if (sid !== getState().sessionId) break;
 					const fed = sid !== null && feedController.isFeeding(sid);
-					const restored = pendingQueue.takeWithdrawnRestore(sid);
+					// New chat's composer collects its own (`collectKeptWords`).
+					const restored = sid === null ? null : pendingQueue.takeWithdrawnRestore(sid);
 					// Idle sends echo on the transcript, not in the pending queue.
 					// Only recover an unconfirmed local row, never a durable receipt.
 					update(s => {
-						const recovered = restored ?? (refused?.content != null
+						const recovered = restored ?? (sid !== null && refused?.content != null
 							? { prompt: refused.content, uploadPaths: [], uploadReferences: [] } : null);
 						// Unfed (a New Chat's first send): only the row raised the flip.
 						const optimisticOnly = !fed && refused && s.optimisticStreaming && !s.liveTurnId;
@@ -1183,6 +1199,8 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 							...(idle ? { isStreaming: false, streamStartTime: null } : {}),
 							queuedMessages: pendingQueue.reconcile(s.sessionId, s.queuedMessages),
 							error: `Message not sent: ${data.message || 'Please try again.'}`,
+							// Still the page it was sent from: its worker is picked again.
+							...(owner?.worker && !s.deviceIntent ? { deviceIntent: owner.worker } : {}),
 							...restoredDraftFields(s, recovered),
 						};
 					});

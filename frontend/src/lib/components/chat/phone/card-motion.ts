@@ -165,13 +165,16 @@ const BUBBLE_WAIT_MS = 900;
 
 /**
  * A new chat's first send: the words leave the page they were written on and
- * land in their bubble, and the line under them becomes the status line's track.
+ * land in their bubble, a dot runs down the line they stood on, and that line
+ * becomes the status line's track.
  * Call it before the editor is cleared.
  */
 export async function flyFirstMessage(editor: HTMLElement, line: HTMLElement | null, track: () => HTMLElement | null): Promise<void> {
 	if (reducedMotion() || typeof editor.animate !== 'function') return;
 	const from = editor.getBoundingClientRect();
-	const written = line?.getBoundingClientRect();
+	const box = line?.getBoundingClientRect();
+	const written = box && new DOMRect(box.left, box.top + LINE_AT, box.width, 0);
+	if (written) runDot(written, line?.querySelector('.dot')?.getBoundingClientRect());
 	const style = getComputedStyle(editor);
 	const words = document.createElement('div');
 	words.textContent = editor.innerText.trimEnd();
@@ -203,6 +206,22 @@ async function firstBubble(): Promise<HTMLElement | null> {
 		await new Promise((done) => requestAnimationFrame(done));
 	}
 	return null;
+}
+
+/** Where the line lies in its box (ForkLine's REST). */
+const LINE_AT = 14;
+
+/** From where it stands (below the words' line in a worktree) along that line and off its end. */
+function runDot(line: DOMRect, at?: DOMRect): void {
+	const drop = at ? at.top + 5 - line.top : 0;
+	const dot = document.createElement('div');
+	dot.setAttribute('aria-hidden', 'true');
+	Object.assign(dot.style, {
+		position: 'fixed', left: `${line.left + 5}px`, top: `${line.top - 5}px`, width: '10px', height: '10px', borderRadius: '50%', zIndex: '400', background: 'var(--foreground)', pointerEvents: 'none'
+	});
+	document.body.append(dot);
+	const run = play(dot, [{ transform: `translateY(${drop}px)`, opacity: 1 }, { transform: 'translateX(80px)', opacity: 1, offset: 0.25 }, { opacity: 1, offset: 0.7 }, { transform: `translateX(${line.width}px)`, opacity: 0 }], { spring: springs.move, fill: 'both' });
+	void settled(run).then(() => dot.remove());
 }
 
 function settleLine(from: DOMRect, track: HTMLElement | null): void {

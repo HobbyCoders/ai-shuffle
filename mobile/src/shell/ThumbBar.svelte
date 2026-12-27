@@ -43,7 +43,7 @@
 		</div>
 	{:else if ask}
 		{@render menu()}
-		<button type="button" class="ask" onclick={ask.go}>{ask.label}</button>
+		<button type="button" class="ask" onclick={ask.go}><span>{ask.label}</span></button>
 		{#if onSearch}
 			<button type="button" class="tool" aria-label="Search" onclick={onSearch}><Search size={22} strokeWidth={1.8} aria-hidden="true" /></button>
 		{/if}

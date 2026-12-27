@@ -12,6 +12,8 @@ export interface PlayOptions {
 	spring?: Spring;
 	delay?: number;
 	fill?: FillMode;
+	/** flyText: what the source says where the page draws it itself (a placeholder). */
+	text?: string;
 }
 
 const FALLBACK_EASING = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
@@ -67,7 +69,7 @@ export async function flyText(source: HTMLElement, target: () => HTMLElement | n
 	if (!from.width) return;
 	const style = getComputedStyle(source);
 	const ghost = document.createElement('div');
-	ghost.textContent = source.textContent;
+	ghost.textContent = options.text ?? source.textContent;
 	ghost.setAttribute('aria-hidden', 'true');
 	Object.assign(ghost.style, {
 		position: 'fixed', left: `${from.left}px`, top: `${from.top}px`, width: `${Math.ceil(from.width) + 1}px`, zIndex: '400',

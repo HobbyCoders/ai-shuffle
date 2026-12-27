@@ -1446,12 +1446,12 @@
         },
         {
           "id": "harness-basics.new-session-add-project-phone",
-          "check": "New-chat Setup list and its 'No project' picker fit a phone-width browser",
+          "check": "New-chat project names and panel fit a phone-width browser",
           "kind": "browser",
           "needs": ["dev-instance"],
-          "how": "In the web UI (not the Android app), start a new chat with no project at 412x915 and again at 360x882. Press the tool button beside Attach under the text, then Setup, and read the Setup list (Agent, Runs on and the 'No project' row; Branch appears only once a project is chosen). Focus the 'No project' picker with the keyboard, open its project page, then close it with Escape and again with the sheet's back button.",
-          "pass_when": "Each Setup row's label and value stay on one line inside the sheet, and the 'No project' picker's text stays inside its own row and focus ring. The project page fills the sheet without sideways scrolling, and closing it returns to the Setup list with the rows where they were.",
-          "past_bug": "#607: on phone-width browsers the old 'Add a project' button under the composer shrank and its label wrapped onto two lines, spilling out of the 34px button. That control is now the 'No project' picker in the phone's Setup sheet (#1501)."
+          "how": "In the web UI (not the Android app), start a new chat with no project at 412x915 and again at 360x882. Read the project names along the top ('No project' is picked; the branch and 'Use a worktree' appear only once a project is chosen). Press More with the keyboard, then close the project sheet with Escape and again with Android Back or its Close button. Press the tool button beside Attach and read the panel (model, Permission, Agent, Runs on, Away).",
+          "pass_when": "Each name stays on one line and the row scrolls sideways when they do not fit. The project sheet fits without sideways scrolling, and closing it returns to the page as it was. Each tile of the panel keeps its label and value inside itself.",
+          "past_bug": "#607: on phone-width browsers the old 'Add a project' button under the composer shrank and its label wrapped onto two lines, spilling out of the 34px button. That control is now the row of project names with More at its end."
         },
         {
           "id": "harness-basics.owner-detection-memory",

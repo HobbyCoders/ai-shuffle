@@ -47,7 +47,7 @@ it.each([
 	vi.useFakeTimers();
 	const view = render(ControlsDock, { props: {} });
 	await pass(50);
-	if (phone) view.component.setMobileSheetOpen(true, null, 'usage');
+	if (phone) view.component.setMobileSheet('usage');
 	else await fireEvent.click(view.container.querySelector('.usage-indicator')!);
 	await pass(50);
 	expect(panel()).not.toBeNull();

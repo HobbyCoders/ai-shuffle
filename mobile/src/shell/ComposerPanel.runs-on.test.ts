@@ -1,13 +1,14 @@
 /**
- * "Runs on" in the phone's Setup sheet (#1816) moves this chat with the
+ * "Runs on" on the phone composer's panel (#1816) moves this chat with the
  * busy rule from #1819: an idle chat moves now; a running or parked one
- * queues "Move when this turn ends", which can be cancelled. The row is the
- * shared ContextPillBar selector, so the rule is the one the desktop uses;
- * its menu opens as the sheet's own "Runs on" page.
+ * queues "Move when this turn ends", which can be cancelled. The setting is
+ * the shared ContextPillBar selector, so the rule is the one the desktop uses;
+ * its menu opens as a sheet over the panel.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { writable } from 'svelte/store';
+import PanelAndSheet from './test-fixtures/PanelAndSheet.svelte';
 import MobileComposerControlsSheet from '$lib/components/chat/phone/MobileComposerControlsSheet.svelte';
 import { git } from '$lib/stores/git.svelte';
 import { getQueuedMove, queueMove, cancelQueuedMove, moveSession } from '$lib/api/sessions';
@@ -67,12 +68,11 @@ afterEach(() => {
 
 function props() {
 	return {
-		open: true, onClose: vi.fn(), onOpenChange: vi.fn(),
+		open: true, onClose: vi.fn(),
 		modelOptions: [], modelValue: 'opus', modelLabel: 'Opus', onModelSelect: vi.fn(),
 		contextChoice: 'standard' as const, onContextChoiceSelect: vi.fn(),
 		effortValue: null,
-		permissionOptions: [{ value: 'default', label: 'Ask', description: '' }], permissionValue: 'default', onPermissionSelect: vi.fn(),
-		showSetup: true
+		permissionOptions: [{ value: 'default', label: 'Ask', description: '' }], permissionValue: 'default', onPermissionSelect: vi.fn()
 	};
 }
 
@@ -89,15 +89,13 @@ function savedChat(row: Record<string, unknown> = {}) {
 	] });
 }
 
-/** Open the saved chat's Move menu as the sheet's page; returns the panel and that page. */
+/** Open the saved chat's Move menu as a sheet; returns the sheet and its page. */
 async function openMoveMenu() {
-	render(MobileComposerControlsSheet, { props: props() });
+	render(PanelAndSheet);
+	const settings = document.querySelector<HTMLElement>('.composer-panel')!;
 	const panel = document.querySelector<HTMLElement>('.mcp')!;
-	const tile = await within(panel).findByRole('button', { name: /^Runner:/ });
-	// The row reads "Runs on" beside the worker, a label the panel draws.
-	expect(panel.querySelector('.mcp-setup .ctx-chip.runner')).toBe(tile);
-	await fireEvent.click(tile);
-	// The move menu opens as the sheet's own page, not under the row.
+	await fireEvent.click(await within(settings).findByRole('button', { name: /^Runner:/ }));
+	// The move menu opens as a sheet, not under its setting.
 	const runsOn = panel.querySelector<HTMLElement>('[data-page="runner"]')!;
 	const worker = await within(runsOn).findByRole('menuitemradio', { name: 'ServerWorker' });
 	await waitFor(() => expect(panel.getAttribute('aria-label')).toBe('Move to another worker'));
@@ -142,8 +140,8 @@ describe('Move to another worker on the phone (#645)', () => {
 
 	it('offers Move for a chat started by an API-key user', async () => {
 		savedChat({ api_user_id: 'key-user' });
-		render(MobileComposerControlsSheet, { props: props() });
-		const setup = document.querySelector<HTMLElement>('.mcp .mcp-setup')!;
+		render(PanelAndSheet);
+		const setup = document.querySelector<HTMLElement>('.composer-panel')!;
 		await waitFor(() => expect(setup.querySelector('.ctx-chip-sub')?.textContent).toBe('Move to another worker'));
 		expect(setup.querySelector('.ctx-chip.runner')).not.toBeNull();
 	});
@@ -152,21 +150,20 @@ describe('Move to another worker on the phone (#645)', () => {
 		['a viewer who is not the owner', () => { savedChat(); (isAdmin as any).set(false); }]
 	])('names the worker read-only for %s', async (_label, arrange) => {
 		arrange();
-		render(MobileComposerControlsSheet, { props: props() });
-		const setup = document.querySelector<HTMLElement>('.mcp .mcp-setup')!;
+		render(PanelAndSheet);
+		const setup = document.querySelector<HTMLElement>('.composer-panel')!;
 		await waitFor(() => expect(setup.querySelector('.ctx-chip.readonly .ctx-chip-label')?.textContent).toBe('DesktopWorker'));
 		expect(setup.querySelector('.ctx-chip.runner')).toBeNull();
 		// No Move caption: the only captions left are the fixed rows' own.
 		expect(Array.from(setup.querySelectorAll('.ctx-chip-sub'), (sub) => sub.textContent)).not.toContain('Move to another worker');
-		// The fixed row says why, and takes focus from code: a tap on the worker
-		// name under the composer lands on it.
+		// The fixed setting says why.
 		const runsOn = setup.querySelector<HTMLElement>('.ctx-chip.readonly:has(.lucide-monitor)')!;
 		expect(runsOn.querySelector('.ctx-chip-sub')?.textContent).toBe('Fixed for this chat');
 		expect(runsOn.getAttribute('tabindex')).toBe('-1');
 	});
 });
 
-describe('Runs on in Setup', () => {
+describe('Runs on on the panel', () => {
 	it('queues the move while the turn runs, then shows it and lets it be cancelled', async () => {
 		vi.mocked(queueMove).mockResolvedValue({ queued: true, worker: 'ServerWorker' });
 		vi.mocked(cancelQueuedMove).mockResolvedValue(undefined);
@@ -176,12 +173,13 @@ describe('Runs on in Setup', () => {
 		await fireEvent.click(within(panel).getByRole('menuitem', { name: 'Move when this turn ends' }));
 		expect(queueMove).toHaveBeenCalledExactlyOnceWith('chat-1', 'unraid', false);
 		expect(moveSession).not.toHaveBeenCalled();
-		// Queuing closed the menu: the sheet slid back to its main list.
-		await waitFor(() => expect(panel.getAttribute('aria-label')).toBe('Setup'));
-		const tile = panel.querySelector<HTMLButtonElement>('.ctx-chip.runner')!;
+		// Queuing closed the menu and the sheet with it: the setting says what will happen.
+		await waitFor(() => expect(panel.getAttribute('aria-hidden')).toBe('true'));
+		const settings = document.querySelector<HTMLElement>('.composer-panel')!;
+		const tile = settings.querySelector<HTMLButtonElement>('.ctx-chip.runner')!;
 		await waitFor(() => expect(tile.textContent).toContain('Moving to ServerWorker after this turn'));
 		expect(tile.disabled).toBe(true);
-		await fireEvent.click(within(panel).getByRole('button', { name: 'Cancel queued move' }));
+		await fireEvent.click(within(settings).getByRole('button', { name: 'Cancel queued move' }));
 		expect(cancelQueuedMove).toHaveBeenCalledExactlyOnceWith('chat-1');
 	});
 

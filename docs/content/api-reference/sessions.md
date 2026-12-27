@@ -1113,9 +1113,11 @@ Create a session without a first message. The composer's call button uses it: it
 
 **Auth:** Required
 
-All fields are optional. `project_id` or `project_v2_id` (not both) files the session under a project; with neither it is projectless. `mode` is `code` (default) or `chat`; `voice` is refused with 400. `worktree_id` runs the session in an existing worktree of `project_id`. `overrides` takes the same `model`, `effort`, `permission_mode`, `context_window`, `fast`, `speed` and `workspace_project_ids` as a query and stores them as the session's run settings. Agent rules match `with-worktree` below.
+All fields are optional. `project_id` or `project_v2_id` (not both) files the session under a project; with neither it is projectless. `mode` is `code` (default) or `chat`; `voice` is refused with 400. `worktree_id` runs the session in an existing worktree of `project_id`. `overrides` takes the same `model`, `effort`, `permission_mode`, `context_window`, `fast`, `speed` and `workspace_project_ids` as a query and stores them as the session's run settings. `away_mode` (`true` or `false`; anything else is refused) creates the session with Away on (questions get their recommended answer, approval requests are declined); the reply's `away_mode` says whether it is on, and is `false` when the device that runs the session needs an update to take it. Agent rules match `with-worktree` below.
 
 `target_instance_id` (a device `id` from `GET /api/v1/cluster/installs`) creates the session on that device, which then runs it, as a first message with a device pick does. This install keeps a read-only copy. A call on it still runs here: see [Calling a chat another worker runs](/docs/features/voice#calling-a-chat-another-worker-runs). It returns `409` when the device is unknown, offline, awaiting approval or does not have the project checked out, and when the device does not accept the session; nothing is left behind in that case. If the device was reached but did not answer, even when asked a second time, it returns `409` and keeps the read-only copy here, since the device may have created the session. If the session does not respond, delete it and start a new one. It cannot be combined with `worktree_id` (`400`).
+
+A refusal adds `"not_created": true` next to `detail` when no session was made, here and for `with-worktree`. Without it the session may exist, as in the last case above.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/sessions \
@@ -1128,7 +1130,7 @@ curl -X POST http://localhost:8000/api/v1/sessions \
   }'
 ```
 
-Returns `{"session_id": "...", "mode": "code"}`.
+Returns `{"session_id": "...", "mode": "code", "away_mode": false}`.
 
 ## Worktree Sessions
 
@@ -1138,7 +1140,7 @@ Create a session linked to a git worktree for isolated development.
 
 **Auth:** Required
 
-For an API key with assigned agents, `profile_id` must be one of them (403 otherwise). When it is omitted the key's only agent is used, or 400 if it has several; the project's default agent is not used. With a `prompt`, `overrides` apply to the first turn; without one they are stored as the session's run settings.
+For an API key with assigned agents, `profile_id` must be one of them (403 otherwise). When it is omitted the key's only agent is used, or 400 if it has several; the project's default agent is not used. With a `prompt`, `overrides` apply to the first turn; without one they are stored as the session's run settings. `away_mode` works as in `POST /api/v1/sessions` above.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/sessions/with-worktree \

@@ -34,7 +34,7 @@ function restoreComposeMidOpening(branch = OPENING_BRANCH) {
 	Object.assign(activeSession.current, {
 		sessionId: null, mode: 'code', title: 'New Chat', draft: '', messages: [],
 		profile: 'claude-code', project: PROJECT, projectV2Id: null, worktreeIntent: 'worktree',
-		worktreeBranch: branch, worktreeCreateNewBranch: true, worktreeCheckoutPending: false,
+		worktreeBranch: branch, worktreeCreateNewBranch: true,
 		worktreeId: null, selectedWorktreeBranch: null, worktreeMode: 'new', isCreatingWorktree: false,
 	});
 }
@@ -82,8 +82,7 @@ describe('New Chat during a restored opening (#1756)', () => {
 
 		activeSession.newChat();
 
-		expect(activeSession.current).toMatchObject({ sessionId: null, worktreeBranch: '', worktreeCreateNewBranch: false,
-			worktreeCheckoutPending: false });
+		expect(activeSession.current).toMatchObject({ sessionId: null, worktreeBranch: '', worktreeCreateNewBranch: false });
 		// What a reload of the new draft reads back.
 		expect(savedTabSlot()).toMatchObject({ worktreeBranch: '', worktreeCreateNewBranch: false });
 		// And a later New Chat does not bring it back either.

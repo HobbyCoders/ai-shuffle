@@ -36,7 +36,7 @@ vi.mock('$lib/stores/support-report.svelte', () => ({
 // The unified notification funnel: assert the handler feeds server events into
 // the store via `notify.ingest`, rather than rendering them itself. `notify.error`
 // is used by the failed-answer-relay path to toast the user.
-vi.mock('../notifications', () => ({ notify: { ingest: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
+vi.mock('../notifications', () => ({ notify: { ingest: vi.fn(), error: vi.fn(), warning: vi.fn(), banner: vi.fn() } }));
 // The SSE-fed reducer singleton. Session adoption (session_created/start) starts
 // the feed; mock it so we can assert adoption without a real EventSource, and so
 // isFeeding() reports "not yet feeding" (the branch that triggers start()).
@@ -60,6 +60,7 @@ vi.mock('./v2/feed-controller', () => ({
 }));
 
 import { notify } from '../notifications';
+import { awayMode } from '../away-mode.svelte';
 import { startFixChat } from '$lib/services/fix-with-ai';
 import { canFixWithAi, openSupportReport } from '$lib/stores/support-report.svelte';
 import { feedController } from './v2/feed-controller';
@@ -121,7 +122,6 @@ function createMockDeps(overrides?: Partial<MessageHandlerDeps>): MessageHandler
 
 function mockState(): ActiveSessionState {
 	return {
-		worktreeCheckoutPending: false,
 		sessionId: 'session-1',
 		mode: 'code',
 		title: '',
@@ -674,6 +674,19 @@ describe('ws-message-handlers', () => {
 
 			expect(notify.warning).not.toHaveBeenCalled();
 		});
+	});
+
+	it.each([[true, 0], [false, 1], [undefined, 1]])('tells whether a new chat kept its Away, also once another chat is open (%s)', (stored, notices) => {
+		vi.mocked(notify.banner).mockClear();
+		const d = createMockDeps();
+		pendingQueue.trackSend(null, { id: 'user-1', clientMessageId: 'client-away', content: 'work alone', queuedAt: Date.now() }, undefined,
+			{ requestId: 'req-away', away: true, worker: null });
+		const created = { type: 'session_created', session_id: `away-${stored}`, request_id: 'req-away', ...(stored === undefined ? {} : { away_mode: stored }) };
+		createMessageHandlers(d).handleMessage(created);
+		createMessageHandlers(d).handleMessage(created);
+		expect(notify.banner).toHaveBeenCalledTimes(notices);
+		expect(awayMode.isChatAway(`away-${stored}`)).toBe(!!stored);
+		vi.mocked(notify.banner).mockClear();
 	});
 
 	describe('deferred Stop delivery (stopRequestedBeforeSession)', () => {
@@ -2395,7 +2408,7 @@ describe('queue_updated (the pending "not seen yet" bubbles)', () => {
 		expect(pendingQueue.takeWithdrawnDraft('session-1')).toBe('adopted B');
 		expect(pendingQueue.takeWithdrawnDraft('session-2')).toBeNull();
 		handlers.handleMessage({ type: 'error', session_id: 'session-1', client_message_id: 'client-c', message: 'Missing agent' });
-		expect(pendingQueue.takeWithdrawnDraft(null)).toBe('still New Chat C');
+		expect(pendingQueue.takeKeptWords()[0]?.doc).toContain('still New Chat C');
 		expect(pendingQueue.takeWithdrawnDraft('session-1')).toBeNull();
 	});
 
