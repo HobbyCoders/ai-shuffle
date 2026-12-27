@@ -84,6 +84,78 @@ def test_scrub_is_case_insensitive_and_honours_passthrough() -> None:
     assert env["NPM_TOKEN"] == "n"
 
 
+# Where the running app keeps its own data (#2439).
+LIVE_DATA = {
+    "DATA_DIR": "/live/data", "SHUFFLE_CONTAINER_UPDATES": "/live/data/application-updates",
+    "SHUFFLE_UPDATE_POLICY_FILE": "/live/update-policy.json",
+}
+
+
+@pytest.mark.parametrize("name", [*LIVE_DATA, "Data_Dir"])
+def test_host_data_folders_are_not_inherited_but_named_ones_survive(name) -> None:
+    source = {name: "/live/data", "PATH": "/bin"}
+    assert scrub_child_env(source) == {"PATH": "/bin"}
+    # A command's own settings, or the owner's passthrough list, name it on purpose.
+    assert child_env_with_overlay({name: "/project/data"}, source)[name] == "/project/data"
+    assert scrub_child_env({**source, PASSTHROUGH_ENV: name})[name] == "/live/data"
+    # A process the app starts for itself keeps its own data folder.
+    assert scrub_child_env(source, preserve_python_env=True)[name] == "/live/data"
+
+
+async def _bash(tmp_path) -> str:
+    return (await bash_handler({"command": "env"}, ToolCtx(cwd=str(tmp_path)))).text
+
+
+async def _command_hook(tmp_path) -> str:
+    from fluid.hooks.command import CommandHook
+
+    hook = CommandHook(event="Notification", command="env", cwd=str(tmp_path))
+    return (await hook._run(b"{}"))[1]
+
+
+async def _delegated_cli(tmp_path) -> str:
+    loop = DelegatedLoop.__new__(DelegatedLoop)
+    loop.env = {}
+    return "\n".join(f"{k}={v}" for k, v in loop._child_env().items())
+
+
+async def _code_mode_kernel(tmp_path) -> str:
+    import os
+
+    from fluid.codemode.subprocess_kernel import scrub_env
+
+    return "\n".join(f"{k}={v}" for k, v in scrub_env(os.environ).items())
+
+
+async def _mcp_server(tmp_path) -> str:
+    from unittest.mock import patch
+
+    from fluid.tools.mcp.client import McpClient
+
+    client = McpClient.__new__(McpClient)
+    client.config = {"command": sys.executable, "args": []}
+    with patch("mcp.client.stdio.stdio_client") as start:
+        client._open_transport()
+    return "\n".join(f"{k}={v}" for k, v in start.call_args.args[0].env.items())
+
+
+async def _antigravity(tmp_path) -> str:
+    from fluid.engine.acp.antigravity import agent_env
+
+    return "\n".join(f"{k}={v}" for k, v in agent_env(str(tmp_path)).items())
+
+
+@pytest.mark.parametrize("route", [
+    _bash, _command_hook, _delegated_cli, _code_mode_kernel, _mcp_server, _antigravity,
+], ids=lambda route: route.__name__.strip("_"))
+async def test_no_agent_route_sees_the_running_apps_data(route, monkeypatch, tmp_path) -> None:
+    for name, value in LIVE_DATA.items():
+        monkeypatch.setenv(name, value)
+    seen = await route(tmp_path)
+    assert "PATH=" in seen.upper()  # the environment really was read
+    assert "/live/" not in seen
+
+
 def test_delegated_child_env_scrubs_inherited_but_keeps_handover(monkeypatch) -> None:
     monkeypatch.setenv("ADMIN_PASSWORD", "pw")
     monkeypatch.setenv("SHUFFLE_DESKTOP_LIFECYCLE_TOKEN", "life")

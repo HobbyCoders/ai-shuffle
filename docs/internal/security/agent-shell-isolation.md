@@ -54,6 +54,14 @@ environment is unchanged. Provider/GitHub keys already allowed for tools and
 explicit owner-configured child overlays remain intentional handovers, not a
 promise that arbitrary secrets are detected.
 
+The same scrubber drops the names of the app's own data folders
+(`HOST_DATA_NAMES`: `DATA_DIR` and the two update-state paths), so a script an
+agent runs from a checkout does not open the live database by accident (#2439).
+`Settings.get_database_connection()` covers the other way there: in a git
+checkout it refuses a data folder that `DATA_DIR` in the environment does not
+name (the platform's default, or one from the app's env file). Both prevent
+accidents. Neither is a boundary: a command can still name the folder itself.
+
 Owner terminals already use the stricter `terminals.shell_environment()` and
 POSIX PTYs; Windows terminals are currently unsupported. Hooks already scrub
 inherited environments. Native external MCP processes use the MCP SDK's stdio

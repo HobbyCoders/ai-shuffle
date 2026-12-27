@@ -27,6 +27,48 @@ def test_child_env_surfaces_drop_worker_python_settings(monkeypatch, tmp_path, s
     assert json.loads(result.stdout) == dict.fromkeys(names)
 
 
+LIVE_DATA = {
+    "DATA_DIR": "/live/data", "SHUFFLE_CONTAINER_UPDATES": "/live/data/application-updates",
+    "SHUFFLE_UPDATE_POLICY_FILE": "/live/update-policy.json",
+}
+_PRINT_LIVE_DATA = (
+    "import os, json; print('seen=' + json.dumps({k: v for k, v in os.environ.items() if '/live/' in v}))"
+)
+
+
+@pytest.mark.parametrize("surface", ["monitor", "terminal", "hook"])
+def test_agent_surfaces_do_not_see_the_running_apps_data(monkeypatch, tmp_path, surface):
+    """#2439: a script run from a checkout reached the live database this way."""
+    for name, value in LIVE_DATA.items():
+        monkeypatch.setenv(name, value)
+    env = {"monitor": child_env, "terminal": lambda: shell_environment("bash", "/bin/bash"),
+           "hook": hook_base_env}[surface]()
+    result = subprocess.run([sys.executable, "-c", _PRINT_LIVE_DATA], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=10)
+    assert result.stdout.strip() == "seen={}", result.stderr
+    # The app itself keeps its own folder.
+    assert LIVE_DATA.items() <= dict(os.environ).items()
+
+
+async def test_a_real_monitor_shell_does_not_see_the_running_apps_data(monkeypatch, tmp_path):
+    import asyncio
+
+    from app.core import process_ledger
+    from app.mcp import builtin_tools
+
+    for name, value in LIVE_DATA.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(process_ledger, "record_process", lambda *args, **kwargs: None)
+    script = tmp_path / "probe.py"
+    script.write_text(_PRINT_LIVE_DATA)
+    task = await builtin_tools._spawn_background(f'"{sys.executable}" "{script}"', str(tmp_path), None)
+    try:
+        await asyncio.wait_for(task._reader_task, 10)
+        assert "seen={}" in [line.rstrip("\r") for line in task.lines]
+    finally:
+        builtin_tools._background_tasks.pop(task.task_id, None)
+
+
 def test_child_env_git_clone_does_not_reintroduce_worker_python_env(monkeypatch, tmp_path):
     from unittest.mock import Mock
     from app.core.git_service import GitService
