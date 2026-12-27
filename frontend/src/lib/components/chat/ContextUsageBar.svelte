@@ -1,22 +1,17 @@
 <script lang="ts">
 	/**
-	 * ContextUsageBar — the single chat-toolbar usage pill. Shows the
-	 * context-window % and the plan usage limits in ONE glass pill + ONE
-	 * popover.
+	 * ContextUsageBar — the chat-toolbar usage ring, the readings behind it and
+	 * the two places that show them: the desktop popover (`UsagePopover.svelte`)
+	 * and, with `inline`, the phone's own page, which this file draws.
 	 *
 	 * The pill is a single circular progress ring (context-window fraction),
 	 * coloured by the current chat's context severity. No inline text — the
 	 * percentage rides on the button's aria-label. It is ALWAYS visible.
 	 *
-	 * The popover is a wide, compact panel. It stacks, top → bottom:
-	 *   1. Context window — a collapsible header (synced per account, cached under
-	 *      `aihub.contextBreakdownOpen`, default expanded) over ONE segmented bar.
-	 *      Expanded: a contiguous segment per category (the bare track tail is the
-	 *      free space), plus per-category rows (swatch + label + tokens + percent)
-	 *      followed by a trailing, muted Model
-	 *      row (no swatch, no percent — just the effective model label). Collapsed:
-	 *      a single severity-coloured fill sized to the total percent — no
-	 *      per-category colour breakdown. The breakdown is fetched from the SDK
+	 * Both show the same readings, built here once (`UsageAccount`):
+	 *   1. Context window — the total against the window, one bar segment per
+	 *      category (the bare track tail is the free space), a row per category
+	 *      and a trailing Model row. The breakdown is fetched from the SDK
 	 *      (`/context-usage`) on session load and refreshed at turn end (never
 	 *      polled mid-stream) so the pill ring can prefer it; `source: "persisted"`
 	 *      (final snapshot from the session's last turn end) is treated as a valid
@@ -47,14 +42,16 @@
 	 * Escape listener that closes when the target is outside — works for desktop
 	 * click and mobile tap (tap-away closes).
 	 */
-	import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
-	import { contextBreakdown, usageSections, hiddenUsageProviders } from '$lib/stores/expansion-preferences';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { usageSections, hiddenUsageProviders } from '$lib/stores/expansion-preferences';
 	import { claimSnapshot, contextReading, joinContextReading } from '$lib/stores/context-reading';
 	import { EyeOff, Eye, ExternalLink } from 'lucide-svelte';
 	import { creditNumber as creditsNum, creditText } from './provider-credit';
 	import { FAL_USAGE_ACCOUNT, lastPaidApiCharge } from './session-api-usage';
 	import { providerStatusAt } from '$lib/stores/rate-limit';
 	import { activeSession } from '$lib/stores/active-session';
+	import { sessions } from '$lib/stores/app-data.svelte';
+	import { modelToSend } from '$lib/stores/session/model-to-send';
 	import { getContextMaxForModel } from '$lib/constants/chat';
 	import { isContextWindowChoice } from '$lib/constants/model-context';
 	import { selectedContextWindow } from '$lib/stores/session/context-window';
@@ -71,6 +68,8 @@
 		type ProviderAuthKind,
 		type ProviderDisplay
 	} from '$lib/constants/models';
+	import UsagePopover from './UsagePopover.svelte';
+	import { brandLabel, nameAccounts, quotaGroupFor, usageFigure, type NamedAccount, type UsageAccount, type UsageMeta, type UsageSlot } from './usage-account';
 	import { classifyRow } from '$lib/components/settings/providers/providers-model';
 	import { getContextUsage } from '$lib/api/sessions';
 	import {
@@ -115,7 +114,7 @@
 		type UsageLink,
 		type UsageWindow,
 	} from '$lib/stores/rate-limit';
-	import { usageTargetInstance, usageTargetDeviceName } from '$lib/stores/usage-target';
+	import { UNLISTED_OWNER, usageTargetInstance, usageTargetDeviceName } from '$lib/stores/usage-target';
 	import { claudeAuthenticated } from '$lib/stores/auth.svelte';
 
 	/** The user's own usage page; AI Shuffle never fetches it. */
@@ -159,6 +158,10 @@
 		onTrigger,
 		expanded = false
 	}: Props = $props();
+
+	// The phone's page and the desktop popover word two readings differently.
+	const WAITING = $derived(inline ? 'reset · awaiting next report' : 'reset, waiting for a new report');
+	const FROM = $derived(inline ? ' · from ' : ', from ');
 
 	const uid = $props.id();
 	function safeDomToken(value: string): string {
@@ -215,6 +218,7 @@
 	/** The details are on screen: the popover is open, or they render inline. */
 	const shown = $derived(open || inline);
 	let wrapperRef = $state<HTMLDivElement | null>(null);
+	let ringRef = $state<HTMLButtonElement | null>(null);
 	let popoverEl = $state<HTMLDivElement | null>(null);
 	let popShift = $state(0);
 	let popResizeObserver: ResizeObserver | null = null;
@@ -235,10 +239,11 @@
 		const triggerTop = wrapperRef?.getBoundingClientRect().top ?? window.innerHeight;
 		const minTop = Math.max(0, column?.top ?? 0) + 12;
 		el.style.setProperty("--usage-popover-height", `${Math.max(100, triggerTop - minTop - 6)}px`);
-		const r = el.getBoundingClientRect();
-		// Bounds already include the current translation; solve from the unshifted position.
-		const left = r.left - popShift;
-		const right = r.right - popShift;
+		// Bounds already include the current translation; solve from the unshifted
+		// position. The width comes from layout: the box is scaled while it opens,
+		// from its right edge.
+		const right = el.getBoundingClientRect().right - popShift;
+		const left = right - el.offsetWidth;
 		let shift = 0;
 		if (right > maxRight) shift = maxRight - right;
 		if (left + shift < minLeft) shift = minLeft - left;
@@ -320,9 +325,7 @@
 	// show the tokens used, never a percentage of a guessed window (#2274).
 	const windowKnown = $derived(isWindowKnown(displayBreakdown));
 	const usedText = $derived(formatTokenCount(displayBreakdown.totalUsed));
-	const usedOfMax = $derived(
-		windowKnown ? `${usedText} / ${formatTokenCount(displayBreakdown.contextMax)}` : `${usedText} used`
-	);
+	const usedOfMax = $derived(`${usedText} / ${formatTokenCount(displayBreakdown.contextMax)}`);
 	$effect(() => { unknownWindowUsed = windowKnown ? null : usedText; });
 	const nextWindowText = $derived(
 		contextWindow.nextWindow != null ? `${formatTokenCount(contextWindow.nextWindow)} from the next turn` : null
@@ -445,14 +448,9 @@
 		contextReading.set({ sessionId: sid, breakdown: mapSdkContextUsage(live), fromRunningTurn: true });
 	});
 
-	// Expansion choices are shared across mounted instances and account devices.
-	// On the phone's own page the parts of the window stay folded until asked for.
-	let inlineBreakdown = $state(false);
-	const breakdownOpen = $derived(inline ? inlineBreakdown : $contextBreakdown);
-	function toggleBreakdown() {
-		if (inline) inlineBreakdown = !inlineBreakdown;
-		else contextBreakdown.set(!breakdownOpen);
-	}
+	// The phone page: the parts of the window stay folded until asked for, and
+	// what is expanded is shared with the account's other devices.
+	let breakdownOpen = $state(false);
 	function isSectionOpen(id: string): boolean { return $usageSections[id] !== false; }
 	function toggleSection(id: string) {
 		usageSections.set({ ...$usageSections, [id]: !isSectionOpen(id) });
@@ -486,20 +484,6 @@
 	}
 
 	/**
-	 * A window row as drawn: a reported window, or a placeholder for a baseline
-	 * window that has no reading yet. Placeholders keep the section's rows in
-	 * place, so a first report fills a row in rather than adding one.
-	 */
-	interface RowSlot {
-		type: string;
-		label: string;
-		/** Null for a placeholder: the row shows "—" and an empty bar. */
-		pct: number | null;
-		severity: UsageSeverity;
-		resetText: string;
-	}
-
-	/**
 	 * Windows a section always shows, reported or not. Claude and ChatGPT/Codex
 	 * subscriptions report a 5-hour and a weekly window, minus the 5-hour one on
 	 * a plan without it (Claude Ultra, ChatGPT Pro); SuperGrok a weekly one.
@@ -520,11 +504,11 @@
 	function withBaseline<T extends { type: string }>(
 		reported: T[],
 		baseline: readonly string[],
-		toSlot: (w: T) => RowSlot
-	): RowSlot[] {
+		toSlot: (w: T) => UsageSlot
+	): UsageSlot[] {
 		const placeholders = baseline
 			.filter((type) => !reported.some((w) => w.type === type))
-			.map<RowSlot>((type) => ({
+			.map<UsageSlot>((type) => ({
 				type,
 				label: windowLabel(type),
 				pct: null,
@@ -552,7 +536,7 @@
 		showsRemaining: boolean,
 		noFiveHourLimit: boolean,
 		nowMs: number
-	): RowSlot[] {
+	): UsageSlot[] {
 		return withBaseline(windows, providerBaselineWindows(pb, showsRemaining, noFiveHourLimit), (w) => {
 			const display = providerWindowPercent(w, nowMs, showsRemaining);
 			return { type: w.type, label: windowLabel(w.type, w.label), pct: display.pct, severity: display.severity, resetText: resetText(w, nowMs) };
@@ -562,7 +546,7 @@
 	function resetText(usageWindow: UsageWindow, nowMs: number): string {
 		const countdown = formatCountdown(usageWindow.resets_at, nowMs);
 		if (countdown) return `resets in ${countdown}`;
-		if (isRolledOver(usageWindow, nowMs)) return 'reset · awaiting next report';
+		if (isRolledOver(usageWindow, nowMs)) return WAITING;
 		if (usageWindow.resets_at != null) return 'resets soon';
 		return 'no reset window';
 	}
@@ -606,25 +590,17 @@
 	}
 
 	/**
-	 * Each expanded section ends in ONE fixed meta line: a quiet "Checked <age>"
+	 * Each account's details end in ONE fixed meta line: a quiet "Checked <age>"
 	 * (or the one thing the user must do), plus the dashboard link. Staleness is
 	 * not announced elsewhere: the figures stay those of the last report, and
 	 * the line beside them says when that was. The provider dashboards are the
 	 * place to confirm a figure.
 	 */
-	interface MetaLine {
-		text: string;
-		/** Guidance the user can act on, rather than the check time. */
-		guidance: boolean;
-		/** The full text plus the check time, for the tooltip. */
-		title: string;
-	}
-
 	function checkedText(at: number | null, nowMs: number): string | null {
 		return at != null ? `Checked ${formatAsOf(at, nowMs)}` : null;
 	}
 
-	function claudeMeta(bucket: UsageBucket | null, nowMs: number): MetaLine {
+	function claudeMeta(bucket: UsageBucket | null, nowMs: number): UsageMeta {
 		if (remoteUnreported) {
 			const text = `Not reported from ${deviceLabel ?? 'that device'} yet`;
 			return { text, guidance: false, title: `${text}. It appears after that device's next Claude turn.` };
@@ -646,7 +622,7 @@
 		// install(s) it came from, since it may not be the target itself.
 		const reporters = bucketReporters(bucket);
 		if (reporters.length === 0) return { text: checked, guidance: false, title: [checked, ...lagging].join('\n') };
-		const text = `${checked} · from ${reporters.join(' and ')}`;
+		const text = `${checked}${FROM}${reporters.join(' and ')}`;
 		const detail = Object.values(bucket.windows)
 			.filter((w) => w.reportedBy)
 			.map((w) => {
@@ -674,18 +650,40 @@
 		return pb.fetchedAt == null && (pb.lastErrorKind === 'timeout' || pb.lastErrorKind === 'unavailable');
 	}
 	/**
-	 * A check ran but has produced no reading yet: say how it ended (a refused
-	 * key is not retried until it changes; any other failure is "Check
+	 * Why an older good reading no longer counts, or null while it does. The
+	 * worker does not ask again after these answers until the credential changes
+	 * (`_capability_denied`), so the figure it keeps is history. The phone's page
+	 * says it for a refused key; its other rows already carry their guidance.
+	 */
+	function refusedReading(pb: ProviderUsageBucket): string | null {
+		if (pb.fetchedAt == null) return null;
+		if (pb.lastErrorKind === 'billing_access_denied') {
+			if (keyReadSource(pb)) return 'Key refused';
+			return inline ? null : reportedBalanceSource(pb) ? 'Balance unavailable' : 'Access refused';
+		}
+		if (inline) return null;
+		if (pb.lastErrorKind === 'missing_credentials') return 'Sign-in needed';
+		return pb.lastErrorKind === 'unsupported' ? 'Not supported' : null;
+	}
+	/**
+	 * A check ran but there is no reading that counts: say how it ended (a
+	 * refused key is not retried until it changes; any other failure is "Check
 	 * failed"), never "Not checked yet", in the text or the tooltip. After a
 	 * good reading the "Checked <age>" line stands.
 	 */
 	function failedCheckText(pb: ProviderUsageBucket, nowMs: number): string | null {
-		if (pb.fetchedAt != null || !pb.lastErrorKind) return null;
+		if ((pb.fetchedAt != null && !refusedReading(pb)) || !pb.lastErrorKind) return null;
 		const when = pb.lastAttemptAt != null ? ` ${formatAsOf(pb.lastAttemptAt, nowMs)}` : '';
 		if (pb.lastErrorKind === 'billing_access_denied' && keyReadSource(pb)) return `Key refused${when}`;
 		return `Check failed${when}`;
 	}
-	function providerCredits(pb: ProviderUsageBucket) {
+	/** One key's own limit has started over since it was read: the dollars left are the last period's. */
+	function limitStartedOver(pb: ProviderUsageBucket, nowMs: number): boolean {
+		return creditsNum(pb.credits, 'limit_remaining') != null && creditsNum(pb.credits, 'balance_remaining') == null &&
+			Object.values(pb.windows).some((w) => windowRolledOver(w, nowMs));
+	}
+	function providerCredits(pb: ProviderUsageBucket, nowMs: number) {
+		if (limitStartedOver(pb, nowMs)) return null;
 		if (reportedBalanceSource(pb) && (providerStatusAt(pb, now) !== 'fresh' || pb.lastErrorKind)) {
 			return null;
 		}
@@ -724,8 +722,8 @@
 		return null;
 	}
 
-	function providerMeta(pb: ProviderUsageBucket, nowMs: number): MetaLine {
-		const checked = checkedText(pb.fetchedAt, nowMs) ?? failedCheckText(pb, nowMs) ?? 'Not checked yet';
+	function providerMeta(pb: ProviderUsageBucket, nowMs: number): UsageMeta {
+		const checked = failedCheckText(pb, nowMs) ?? checkedText(pb.fetchedAt, nowMs) ?? 'Not checked yet';
 		const guidance = antigravityGuidance(pb, nowMs) ?? providerGuidance(pb);
 		if (guidance) return { text: guidance, guidance: true, title: `${guidance} · ${checked}` };
 		return { text: checked, guidance: false, title: checked };
@@ -736,8 +734,9 @@
 	 * so a balance that cannot be read swaps text in place instead of removing
 	 * the line.
 	 */
-	function creditsLine(pb: ProviderUsageBucket): string | null {
-		const text = creditsSummary(providerCredits(pb), pb.providerType);
+	function creditsLine(pb: ProviderUsageBucket, nowMs: number): string | null {
+		if (limitStartedOver(pb, nowMs)) return null;
+		const text = creditsSummary(providerCredits(pb, nowMs), pb.providerType);
 		if (!text && reportedBalanceSource(pb)) return 'Balance unavailable';
 		if (text) return text;
 		if (keyReadBalance(pb)) return transientFailure(pb) ? 'Balance unavailable right now' : 'Balance unavailable for this key';
@@ -751,11 +750,16 @@
 		return creditText(credits, type)?.short ?? null;
 	}
 	/** A shown balance at or below zero: the same red as a quota window at 0% left. */
-	function creditsExhausted(pb: ProviderUsageBucket): boolean {
-		return creditText(providerCredits(pb), pb.providerType)?.exhausted === true;
+	function creditsExhausted(pb: ProviderUsageBucket, nowMs: number): boolean {
+		return creditText(providerCredits(pb, nowMs), pb.providerType)?.exhausted === true;
 	}
 
-	const target = $derived($usageTargetInstance);
+	// The phone's page reads an unsent chat, or one whose worker is not known yet,
+	// as this worker's.
+	const target = $derived(
+		inline && ($usageTargetInstance === UNLISTED_OWNER || (!$activeSession.sessionId && $activeSession.deviceIntent))
+			? null : $usageTargetInstance
+	);
 	const resolvedBucket = $derived(resolveBucket($rateLimit, target));
 	const resolvedKey = $derived(resolveBucketKey($rateLimit, target));
 	/** The resolved bucket is this install's own (see the header notes below). */
@@ -777,7 +781,7 @@
 	// weekly one alone on a plan without a 5-hour window (an API login, a cloud
 	// provider or gateway, reports none, so it gets no placeholders).
 	const claudeIsApiLogin = $derived(isSelf && getClaudeAuth().auth_kind === 'api');
-	const claudeSlots = $derived.by<RowSlot[]>(() =>
+	const claudeSlots = $derived.by<UsageSlot[]>(() =>
 		withBaseline(items, claudeIsApiLogin ? [] : subscriptionBaselineWindows(claudeNoFiveHour), (item) => ({
 			type: item.type,
 			label: item.label,
@@ -786,7 +790,7 @@
 			resetText: item.countdown
 				? `resets in ${item.countdown}`
 				: item.rolledOver
-					? 'reset · awaiting next report'
+					? WAITING
 					: item.hasReset
 						? 'resets soon'
 						: 'no reset window',
@@ -831,13 +835,15 @@
 		})
 	);
 	const claudeSubtext = $derived(
-		claudeDisplay.subtext ?? deviceLabel ?? (isSelf ? null : 'Other device')
+		planCase(claudeDisplay) ?? deviceLabel ?? (isSelf ? null : 'Other device')
 	);
 
 	// Provider sections: prefer the hydrated registry row (its `auth_kind` is
 	// derived from the row's auth_mode, so a `custom` row on Codex auth is
 	// classified correctly), falling back to the usage bucket's own fields when
 	// the registry hasn't hydrated.
+	const registryRow = (id: string | null) => getProviders().find((p) => p.id === id);
+
 	/**
 	 * The usage kind of a provider section: the registry row classified the
 	 * way Settings does (`classifyRow`: `auth_mode` first, so a legacy
@@ -902,14 +908,16 @@
 		return display.subtext !== 'API' || providerType === 'minimax_plan';
 	}
 
-	interface SectionEntry {
-		id: string;
-		kind: 'claude' | 'provider' | 'link';
+	interface SectionDraft extends NamedAccount {
+		section: 'claude' | 'provider' | 'link';
 		pb: ProviderUsageBucket | null;
 		link?: UsageLink;
-		name: string;
-		subtext: string | null;
-		subscription: boolean;
+	}
+	interface SectionEntry extends SectionDraft {
+		/** Another account has the same brand and kind, so only `label` names this one. */
+		twin: boolean;
+		/** How the hide and restore controls name it. */
+		label: string;
 	}
 
 	function compareText(a: string | null, b: string | null): number {
@@ -927,14 +935,25 @@
 
 	function sortedProviderBuckets() {
 		const buckets = Object.values($rateLimit.providerBuckets ?? {});
+		// OpenRouter may refuse a key its account's credits and still run it, so a
+		// refused balance never stands in for the key's own reading.
+		const balanceOf = (pb?: ProviderUsageBucket) => !pb || refusedReading(pb) ? null : creditsNum(pb.credits, 'balance_remaining');
+		// The other way round, a management key can read the balance after the key
+		// that runs the chat was refused, or has spent its own limit.
+		const isRefused = (key?: ProviderUsageBucket) => key?.lastErrorKind === 'billing_access_denied';
+		const spendsLess = (key: ProviderUsageBucket, balance: number) =>
+			!inline && (creditsNum(key.credits, limitStartedOver(key, now) ? 'limit' : 'limit_remaining') ?? Infinity) < balance;
 		return buckets.filter(pb => {
 			// Also hide retired readings cached locally or sent by an older worker.
 			if (pb.providerType === 'openai' || pb.providerType === 'openai_balance') return false;
 			if (pb.providerType === 'openrouter') {
-				return !buckets.some(account => account.providerId === `openrouter-account:${pb.providerId}` && creditsNum(account.credits, 'balance_remaining') != null);
+				const balance = balanceOf(buckets.find(account => account.providerId === `openrouter-account:${pb.providerId}`));
+				return balance == null || isRefused(pb) || spendsLess(pb, balance);
 			}
-			if (pb.providerType === 'openrouter_account' && creditsNum(pb.credits, 'balance_remaining') == null) {
-				return !buckets.some(key => key.providerId === pb.providerId.replace(/^openrouter-account:/, ''));
+			if (pb.providerType === 'openrouter_account') {
+				const key = buckets.find(key => key.providerId === pb.providerId.replace(/^openrouter-account:/, ''));
+				// The phone keeps one row for the two.
+				return !key || (balanceOf(pb) != null && !(inline && isRefused(key)));
 			}
 			return true;
 		});
@@ -1052,6 +1071,8 @@
 	 * percentage; `weekly` reads a plan's weekly window when it reports one.
 	 */
 	function providerHeadline(pb: ProviderUsageBucket, nowMs: number, weekly: boolean): Headline {
+		const refused = refusedReading(pb);
+		if (refused) return { kind: 'note', text: refused };
 		const isAntigravity = providerUsageType(pb) === 'antigravity';
 		const windows = isAntigravity ? Object.values(pb.windows) : planDisplayWindows(pb.windows, providerNoFiveHour(pb), nowMs);
 		const showsRemaining = providerShowsRemaining(pb);
@@ -1060,9 +1081,9 @@
 		const summary = week
 			? providerWindowPercent(week, nowMs, showsRemaining)
 			: isAntigravity ? agSummary : providerWindowSummary(windows, nowMs, showsRemaining);
-		const short = creditsShort(providerCredits(pb), pb.providerType);
+		const short = creditsShort(providerCredits(pb, nowMs), pb.providerType);
 		const credits: Headline | null = short
-			? { kind: 'credits', text: short, danger: creditsExhausted(pb), title: creditsSummary(pb.credits, pb.providerType) ?? undefined }
+			? { kind: 'credits', text: short, danger: creditsExhausted(pb, nowMs), title: creditsSummary(pb.credits, pb.providerType) ?? undefined }
 			: null;
 		if (credits && creditsNum(pb.credits, 'balance_remaining') != null) return credits;
 		if (summary) {
@@ -1082,21 +1103,29 @@
 	}
 
 	function sectionHeadline(section: SectionEntry, nowMs: number, weekly: boolean): Headline {
-		if (section.kind === 'claude') return claudeHeadline(weekly);
+		if (section.section === 'claude') return claudeHeadline(weekly);
 		if (section.pb) return providerHeadline(section.pb, nowMs, weekly);
 		return { ...EMPTY_HEADLINE, title: section.link?.note };
 	}
 
+	/** The shared naming rules capitalize a plan ("MAX"); the popover writes "Max". */
+	function planCase({ subtext }: ProviderDisplay): string | null {
+		return inline || !subtext || subtext === 'API' || subtext !== subtext.toUpperCase()
+			? subtext : subtext.charAt(0) + subtext.slice(1).toLowerCase();
+	}
+
 	const sections = $derived.by<SectionEntry[]>(() => {
-		const entries: SectionEntry[] = sortedProviderBuckets().map((pb) => {
+		const entries: SectionDraft[] = sortedProviderBuckets().map((pb) => {
 			const display = providerDisplayFor(pb);
 			return {
 				id: `provider:${pb.providerId}`,
-				kind: 'provider',
+				section: 'provider',
+				kind: pb.providerType === 'openrouter_account' ? 'Account' : 'API key',
 				pb,
 				name: display.name,
-				subtext: display.subtext,
+				subtext: planCase(display),
 				subscription: isSubscriptionSection(display, pb.providerType),
+				rowName: registryRow(pb.providerId)?.name ?? pb.providerName,
 			};
 		});
 		// A key kind with no usage meter: the backend names the row, the line and
@@ -1108,18 +1137,22 @@
 			const display = linkDisplay(link);
 			entries.push({
 				id: `provider:${link.providerId}`,
-				kind: 'link',
+				section: 'link',
+				kind: 'API key',
 				pb: null,
 				link,
 				name: display.name,
 				subtext: display.subtext,
 				subscription: isSubscriptionSection(display, link.providerType),
+				rowName: registryRow(link.providerId)?.name ?? link.providerName,
 			});
 		}
 		if (hasClaude) {
 			entries.push({
 				id: 'plan',
-				kind: 'claude',
+				section: 'claude',
+				kind: 'Claude Code',
+				rowName: null,
 				pb: null,
 				name: claudeDisplay.name,
 				subtext: claudeSubtext,
@@ -1128,22 +1161,15 @@
 				subscription: !claudeIsApiLogin,
 			});
 		}
-		return entries.sort(compareSections);
+		// The phone's rows keep their brand and kind as they are.
+		const named = inline ? entries.map((s) => ({ ...s, twin: false, label: brandLabel(s, entries) })) : nameAccounts(entries);
+		return named.sort(compareSections);
 	});
 	const hiddenRows = $derived(sections.filter((s) => $hiddenUsageProviders[s.id]));
-	// The hide and restore buttons name a section by brand, plus its subtext
+	// The hide and restore buttons name a section by brand (`label`), plus its subtext
 	// when another section shares the brand with a different one (a Claude
 	// plan and the saved key, "Claude · API"), so the two stay apart.
-	const sectionLabels = $derived(
-		new Map(
-			sections.map((s) => {
-				const clash = s.subtext != null &&
-					sections.some((o) => o !== s && o.name === s.name && o.subtext !== s.subtext);
-				return [s.id, clash ? `${s.name} · ${s.subtext}` : s.name];
-			})
-		)
-	);
-	const hasUsageSections = $derived(sections.length > 0);
+	const sectionLabels = $derived(new Map(sections.map((s) => [s.id, s.label])));
 
 	// ── Subscriptions / API keys groups ───────────────────────────────────
 	// The sections split into two collapsible groups, subscriptions first
@@ -1165,11 +1191,44 @@
 	}
 
 	const visibleSections = $derived(sections.filter((s) => !$hiddenUsageProviders[s.id]));
-	/** The session's own account: its provider row, or Claude when it runs natively. */
+	/**
+	 * The account the next message runs on and bills. A chat keeps the account it
+	 * was pinned to; once that one is switched off, the worker runs the active
+	 * account of the same slot (`resolve_model_provider`), and names the accounts
+	 * each active row stands in for in `account_ids`. Anything else keeps its pin:
+	 * an independent gateway has no slot. The phone's page follows the pin.
+	 */
+	const activeAccount = (id: string | null) => !id || registryRow(id)
+		? id : getProviders().find((p) => p.account_ids?.includes(id))?.id ?? id;
+	const payerId = $derived.by(() => {
+		if (inline) return effectiveProviderId;
+		const { modelOverride: pick, liveProvider, liveModel } = $activeSession;
+		// Another worker ran it with no provider, so on Claude; this worker's default says nothing about it.
+		if (!isSelf && !pick && !liveProvider && liveModel) return null;
+		if (effectiveProviderId || !pick || overrideComposite) return activeAccount(effectiveProviderId);
+		// A bare Claude pick stays on the chat's own account when that one lists
+		// the model (`keeps_bare_pick`); the saved Claude API key never does.
+		const saved = $sessions.find((s) => s.id === sessionId);
+		const bound = registryRow(activeAccount(liveProvider ?? saved?.provider_id ?? decodeProviderModel(saved?.model)?.providerId ?? null));
+		return bound && bound.id !== 'claude-api' && bound.models.some((m) => m.id === pick) ? bound.id : null;
+	});
+	/**
+	 * Nothing says which model the next message runs: every model here is off,
+	 * or no model is sent to another worker, which then runs its own default.
+	 */
+	const payerUnknown = $derived(
+		!inline && !$activeSession.liveProvider && !$activeSession.liveModel &&
+			modelToSend($activeSession) == null && (!isSelf || !getDefaultModel())
+	);
+	const unknownPayer = $derived(payerUnknown && !isSelf
+		? { name: deviceLabel ?? 'Other device', why: `Depends on ${deviceLabel ?? 'that device'}’s default model` } : null);
+	/** The session's own account: its provider row, or Claude when it runs natively. Null when unknown or hidden. */
 	const sessionSection = $derived.by<SectionEntry | null>(() => {
-		if (!effectiveProviderId) return visibleSections.find((s) => s.kind === 'claude') ?? null;
-		const ids = [`provider:${effectiveProviderId}`, `provider:openrouter-account:${effectiveProviderId}`];
-		return visibleSections.find((s) => ids.includes(s.id)) ?? null;
+		if (payerUnknown) return null;
+		// The key's own row before its account's balance, and no stand-in for a hidden one.
+		const ids = payerId ? [`provider:${payerId}`, `provider:openrouter-account:${payerId}`] : ['plan'];
+		const own = ids.map((id) => sections.find((s) => s.id === id)).find(Boolean);
+		return own && visibleSections.includes(own) ? own : null;
 	});
 	// The fal row is this install's own FAL_KEY (every worker uses the id
 	// `fal-ai`), so a fal charge another worker ran may be another account. A
@@ -1216,6 +1275,156 @@
 	/** Sections tagged "in use" inside an open group. */
 	const inUseIds = $derived(new Set(usageGroups.flatMap((g) => (g.live ? [g.live.id] : []))));
 
+	// ── One account, ready to draw ────────────────────────────────────────
+	/** The windows the popover's main screen may lead with: 5-hour, then weekly. */
+	function mainSlots(slots: UsageSlot[], antigravity: string | null = null): UsageSlot[] {
+		if (antigravity) {
+			// The Gemini weekly quota (see `antigravitySummary`), then its 5-hour one.
+			const labels = [antigravity, antigravity.replace(/weekly$/i, '5-hour')];
+			return labels.flatMap((label) => slots.find((slot) => slot.label === label) ?? []);
+		}
+		const plan = slots.filter((slot) => slot.type === 'five_hour' || slot.type === 'seven_day');
+		return plan.length ? plan : slots.slice(0, 2);
+	}
+
+	/**
+	 * An Antigravity Google sign-in lives in each worker's own home
+	 * (`STORED_SIGN_IN`), so the reading here is of this worker's. Only a key
+	 * travels with its row and is the same account everywhere.
+	 */
+	function signedInElsewhere(pb: ProviderUsageBucket): boolean {
+		return !isSelf && providerUsageType(pb) === 'antigravity' && registryRow(pb.providerId)?.auth_mode !== 'gemini-api-key';
+	}
+
+	/** The model this chat's next message runs, on the account that runs it. */
+	const chatModel = $derived.by(() => {
+		const row = registryRow(payerId);
+		const ran = $activeSession.liveProvider ? $activeSession.liveRequestedModel || $activeSession.liveModel : null;
+		const id = overrideComposite?.modelId ?? ($activeSession.modelOverride || ran ||
+			(defaultComposite?.providerId === effectiveProviderId ? defaultComposite?.modelId : row?.default_model) || null);
+		return { id, label: row?.models.find((m) => m.id === id)?.label ?? id ?? 'this model' };
+	});
+
+	/** The Antigravity windows this chat's model spends: weekly, then 5-hour. */
+	function chatQuota(slots: UsageSlot[]): UsageSlot[] {
+		const groupOf = (slot: UsageSlot) => slot.label.replace(/,\s*(weekly|5-hour)$/i, '');
+		const group = quotaGroupFor([...new Set(slots.map(groupOf))], chatModel.id, chatModel.label);
+		const isShort = (slot: UsageSlot) => Number(/5-hour$/i.test(slot.label));
+		return slots.filter((slot) => groupOf(slot) === group).sort((a, b) => isShort(a) - isShort(b));
+	}
+
+	function accountOf(section: SectionEntry): UsageAccount {
+		const { id, name, subtext, subscription, pb, link } = section;
+		const base = {
+			id, name, subtext, subscription, twin: section.twin, label: section.label,
+			inChat: inUseIds.has(id),
+			slots: [], main: [], suffix: ' left',
+			balance: null, balanceLeads: false, credits: null, note: null, needsSignIn: false,
+		};
+		// A key kind with no usage meter: the vendor documents no usage or balance
+		// API, so nothing is read; the line says so and links to the vendor's page.
+		if (link) {
+			return {
+				...base,
+				note: 'On dashboard',
+				pending: link.note,
+				meta: { text: link.note, guidance: false, title: link.note },
+				link: { href: link.dashboardUrl, text: 'Dashboard', label: 'See usage on the provider dashboard' },
+			};
+		}
+		// AI Shuffle only sees the windows the CLI reports during a run; the full
+		// picture is on the user's own claude.ai usage page.
+		if (!pb) {
+			const meta = claudeMeta(resolvedBucket, now);
+			return {
+				...base,
+				slots: claudeSlots,
+				main: mainSlots(claudeSlots),
+				pending: remoteUnreported || claudeIsApiLogin ? meta.text : 'Appears after the next Claude turn',
+				meta,
+				link: { href: CLAUDE_USAGE_URL, text: 'claude.ai', label: 'See all usage on claude.ai' },
+			};
+		}
+		// The popover leads with this account: its figure must be this chat's own.
+		const leads = !inline && id === sessionSection?.id;
+		if (leads && signedInElsewhere(pb)) {
+			const device = deviceLabel ?? 'That device';
+			const why = `${device} uses its own Google sign-in`;
+			const text = `Not reported from ${deviceLabel ?? 'that device'}`;
+			return {
+				...base,
+				note: 'Not reported',
+				pending: why,
+				meta: { text, guidance: false, title: `${text}. ${why}, which this worker cannot read.` },
+				link: dashboardLink(pb),
+			};
+		}
+		const refused = refusedReading(pb);
+		if (!refused) return providerAccount(base, pb, now, leads);
+		// The figure as it was read, before any reset since.
+		const last = usageFigure(providerAccount(base, { ...pb, lastErrorKind: null }, pb.fetchedAt ?? now, leads));
+		return {
+			...providerAccount(base, { ...pb, windows: {}, credits: null }, now, leads),
+			note: refused,
+			credits: last.kind === 'none' ? null : `Last reading ${formatAsOf(pb.fetchedAt, now)}: ${last.text}${last.suffix}`,
+		};
+	}
+
+	function dashboardLink({ sourceInfo }: ProviderUsageBucket): UsageAccount['link'] {
+		if (!sourceInfo?.dashboard_url) return null;
+		const label = sourceInfo.dashboard_label;
+		return {
+			href: sourceInfo.dashboard_url,
+			text: label ?? 'Dashboard',
+			label: label && label !== 'Dashboard' ? `Open the ${label}` : 'Compare on the provider dashboard',
+		};
+	}
+
+	/** A provider account from its reading as of `nowMs`; `leads` when it is this chat's own. */
+	function providerAccount(
+		base: Omit<UsageAccount, 'pending' | 'meta' | 'link'>,
+		pb: ProviderUsageBucket,
+		nowMs: number,
+		leads: boolean
+	): UsageAccount {
+		const isAntigravity = providerUsageType(pb) === 'antigravity';
+		const noFiveHour = providerNoFiveHour(pb);
+		const windows = isAntigravity ? Object.values(pb.windows) : planDisplayWindows(pb.windows, noFiveHour, nowMs);
+		const showsRemaining = providerShowsRemaining(pb);
+		const slots = providerSlots(pb, windows, showsRemaining, noFiveHour, nowMs);
+		const main = isAntigravity && leads ? chatQuota(slots)
+			: mainSlots(slots, isAntigravity ? antigravitySummary(windows, nowMs, showsRemaining)?.label : null);
+		const uncovered = isAntigravity && leads && slots.length > 0 && main.length === 0;
+		const credit = creditText(providerCredits(pb, nowMs), pb.providerType);
+		const credits = creditsLine(pb, nowMs);
+		const meta = providerMeta(pb, nowMs);
+		const readsBalance = !limitStartedOver(pb, nowMs) && (keyReadBalance(pb) || reportedBalanceSource(pb));
+		const failed = !keyReadSource(pb) || pb.fetchedAt != null ? null
+			: pb.lastErrorKind === 'billing_access_denied' ? 'Key refused'
+				: transientFailure(pb) ? 'Check failed' : null;
+		return {
+			...base,
+			slots,
+			main,
+			// Not every provider reports what is left; say so where the figure stands alone.
+			suffix: showsRemaining ? ' left' : inline ? '' : ' used',
+			balance: credit?.amount ? { amount: credit.amount, onKey: credit.onKey === true, danger: credit.exhausted === true } : null,
+			// A key's own dollar limit says more than its percentage.
+			balanceLeads: creditsNum(pb.credits, 'balance_remaining') != null || (!inline && credit?.onKey === true),
+			credits,
+			note: uncovered ? 'Not reported' : failed ?? (credit && !credit.amount && pb.providerType !== 'chatgpt' ? credit.short : readsBalance ? 'Balance unavailable' : null),
+			pending: uncovered ? `No limit reported for ${chatModel.label}` : (readsBalance ? credits : null) ?? meta.text,
+			needsSignIn: pb.lastErrorKind === 'missing_credentials',
+			meta,
+			link: dashboardLink(pb),
+		};
+	}
+
+	// The popover's list: plans, then keys, this chat's own account first in each.
+	const accounts = $derived(visibleSections.map(accountOf).sort((a, b) =>
+		Number(!a.subscription) - Number(!b.subscription) || Number(b.inChat) - Number(a.inChat)));
+	const hiddenAccounts = $derived(hiddenRows.map((row) => ({ id: row.id, label: sectionLabels.get(row.id) ?? row.name })));
+
 	function setProviderHidden(id: string, hidden: boolean) {
 		hiddenUsageProviders.update(current => {
 			const next = { ...current };
@@ -1225,8 +1434,6 @@
 		});
 	}
 
-	// Claude plan-usage collapse: the rows follow the 'plan' section toggle.
-	const planRowsVisible = $derived(isSectionOpen('plan'));
 	// The collapsed Claude summary is the 5-hour window, the one a session is
 	// working against right now; the expanded rows keep every limit. On a plan
 	// without a 5-hour window it is the weekly one; otherwise, without a 5-hour
@@ -1237,16 +1444,20 @@
 	// ── Document-level click/tap-away + Escape ────────────────────────────
 	function handleClickOutside(e: MouseEvent) {
 		// Membership via composedPath(), NOT wrapperRef.contains(e.target): Svelte 5
-		// flushes DOM updates synchronously after a click handler, so a section
-		// toggle can detach the clicked node (e.g. the collapsed summary chip inside
-		// `{#if !pbOpen}`) before this document-level listener runs — `contains` then
-		// reads the click as outside. `composedPath()` is frozen at dispatch time.
+		// flushes DOM updates synchronously after a click handler, so opening a pane
+		// can detach the clicked node before this document-level listener runs —
+		// `contains` then reads the click as outside. `composedPath()` is frozen at
+		// dispatch time.
 		if (open && wrapperRef && !e.composedPath().includes(wrapperRef)) {
 			setOpen(false);
 		}
 	}
 	function handleEscape(e: KeyboardEvent) {
-		if (e.key === 'Escape' && open) { e.preventDefault(); setOpen(false); }
+		if (e.key !== 'Escape' || !open) return;
+		e.preventDefault();
+		// Focus inside goes back to the ring that opened it, not to the page.
+		if (popoverEl?.contains(document.activeElement)) ringRef?.focus();
+		setOpen(false);
 	}
 
 	onMount(() => {
@@ -1275,7 +1486,7 @@
 
 <!-- A window row: label, reset text and percent on one line over a thin bar.
      A placeholder (pct null) keeps the same shape with "—" and an empty bar. -->
-{#snippet windowRow(slot: RowSlot, suffix: string)}
+{#snippet windowRow(slot: UsageSlot, suffix: string)}
 	<div class="popover-row" class:placeholder={slot.pct == null}>
 		<div class="row-line">
 			<span class="row-label">{slot.label}</span>
@@ -1297,26 +1508,30 @@
 <!-- The one fixed meta line closing an expanded section: when the figures were
      last checked (or what the user must do) on the left, the dashboard link on
      the right. One line whatever the state; the tooltip holds the full text. -->
-{#snippet metaLine(meta: MetaLine, href: string | null | undefined, linkText: string, linkLabel: string)}
+{#snippet metaLine({ meta, link }: UsageAccount)}
 	<div class="usage-meta">
 		<span class="usage-meta-text" class:usage-checked={!meta.guidance} class:provider-status={meta.guidance} title={meta.title}>{meta.text}</span>
-		{#if href}
-			<a class="provider-dashboard-link" {href} target="_blank" rel="noopener noreferrer" aria-label={linkLabel} title={linkLabel}
-				>{linkText}<ExternalLink size={10} aria-hidden="true" /></a
+		{#if link}
+			<a class="provider-dashboard-link" href={link.href} target="_blank" rel="noopener noreferrer" aria-label={link.label} title={link.label}
+				>{link.text}<ExternalLink size={10} aria-hidden="true" /></a
 			>
 		{/if}
 	</div>
 {/snippet}
 
-{#snippet sectionHeader(
-	id: string,
-	name: string,
-	subtext: string | null,
-	isOpen: boolean,
-	ariaName: string,
-	summary: Snippet,
-	summaryDescription?: { id: string; text: string } | null
-)}
+<!-- One account: its header, and when open its windows, its credits line and the
+     meta line. Collapsed, the header carries the account's headline: a plan's
+     5-hour window when it has one, a credit balance before any window. -->
+{#snippet accountSection(section: SectionEntry)}
+	{@const account = accountOf(section)}
+	{@const { id, name, subtext } = account}
+	{@const isOpen = isSectionOpen(id)}
+	{@const summary = sectionHeadline(section, now, false)}
+	{@const ariaName = section.section === 'claude' ? 'Plan usage limits' : section.pb ? providerAriaName(section.pb, account) : `${name} usage`}
+	<!-- Only Antigravity's headline needs its window named. -->
+	{@const summaryDescription = !isOpen && section.pb && summary.kind === 'pct' && summary.window
+		? { id: `${uid}-ag-summary-${safeDomToken(section.pb.providerId)}`, text: `${summary.window}: ${summary.text}` }
+		: null}
 	<div class="popover-section">
 		<div class="provider-header">
 			<button
@@ -1324,7 +1539,7 @@
 				class="sec-header"
 				aria-expanded={isOpen}
 				aria-label="{ariaName} — {isOpen ? 'collapse' : 'expand'}"
-				aria-describedby={!isOpen && summaryDescription ? summaryDescription.id : undefined}
+				aria-describedby={summaryDescription?.id}
 				onclick={() => toggleSection(id)}
 			>
 				<span class="sec-head-labels">
@@ -1336,7 +1551,7 @@
 						<span class="section-in-use" title="This chat uses this account">in use</span>
 					{/if}
 				</span>
-				{#if !isOpen}{@render summary()}{/if}
+				{#if !isOpen}{@render headline(summary)}{/if}
 				<svg
 					class="ctx-chevron {isOpen ? '' : 'collapsed'}"
 					viewBox="0 0 24 24"
@@ -1349,19 +1564,21 @@
 			</button>
 			{@render hideProvider(id, name)}
 		</div>
-		{#if !isOpen && summaryDescription}
+		{#if summaryDescription}
 			<span id={summaryDescription.id} class="sr-only">{summaryDescription.text}</span>
 		{/if}
 	</div>
+	{#if isOpen}
+		{#each account.slots as slot (slot.type)}
+			{@render windowRow(slot, account.suffix)}
+		{/each}
+		{#if account.credits}
+			<div class="row-reset usage-credits" class:danger={account.balance?.danger}>{account.credits}</div>
+		{/if}
+		{@render metaLine(account)}
+	{/if}
 {/snippet}
 
-<!-- ═══ Plan usage limits (Claude) ═══
-     Brand + auth-kind subtext (plan / "API"), else the resolved device name or
-     "Other device". Collapsed: the 5-hour window's remaining quota (the weekly
-     one on a plan without a 5-hour window; "—" before a report). Expanded: the
-     5-hour and weekly rows always (placeholders until reported; no 5-hour row
-     on Ultra unless a live one is reported), any other reported window, then
-     the meta line. -->
 {#snippet headline(h: Headline)}
 	{#if h.kind === 'pct'}
 		<span class="row-pct {h.severity} sec-summary">{h.text}</span>
@@ -1374,82 +1591,12 @@
 	{/if}
 {/snippet}
 
-{#snippet claudeSummary()}
-	{@render headline(claudeHeadline(false))}
-{/snippet}
-
-{#snippet claudeSection()}
-	{@render sectionHeader('plan', claudeDisplay.name, claudeSubtext, planRowsVisible, 'Plan usage limits', claudeSummary)}
-	{#if planRowsVisible}
-		{#each claudeSlots as slot (slot.type)}
-			{@render windowRow(slot, ' left')}
-		{/each}
-		<!-- AI Shuffle only sees the windows the CLI reports during a run;
-		     the full picture is on the user's own claude.ai usage page. -->
-		{@render metaLine(claudeMeta(resolvedBucket, now), CLAUDE_USAGE_URL, 'claude.ai', 'See all usage on claude.ai')}
-	{/if}
-{/snippet}
-
-<!-- ═══ Provider usage (non-Claude) ═══
-     ChatGPT/Codex and SuperGrok subscription windows show quota remaining;
-     their collapsed summary uses the 5-hour window when there is one, else the
-     least remaining window. Antigravity summarizes its Gemini model weekly
-     remaining quota (or "—" when none is reported). xAI API-key, other API-key
-     and credit windows keep used-of-100 and summarize the highest-utilization
-     window. -->
-{#snippet providerSection(pb: ProviderUsageBucket)}
-	{@const sectionId = `provider:${pb.providerId}`}
-	{@const pbDisplay = providerDisplayFor(pb)}
-	{@const pbOpen = isSectionOpen(sectionId)}
-	{@const pbNoFiveHour = providerNoFiveHour(pb)}
-	{@const isAntigravity = providerUsageType(pb) === 'antigravity'}
-	{@const pbWindows = isAntigravity ? Object.values(pb.windows) : planDisplayWindows(pb.windows, pbNoFiveHour, now)}
-	{@const pbShowsRemaining = providerShowsRemaining(pb)}
-	{@const suffix = pbShowsRemaining ? ' left' : ''}
-	{@const pbHeadline = providerHeadline(pb, now, false)}
-	{@const summaryDescription = !pbOpen && isAntigravity && pbHeadline.kind === 'pct' && pbHeadline.window
-		? { id: `${uid}-ag-summary-${safeDomToken(pb.providerId)}`, text: `${pbHeadline.window}: ${pbHeadline.text}` }
-		: null}
-	{#snippet providerSummary()}
-		<!-- An account credit balance is the headline the user cares about, so
-		     it outranks the window pct (which an OpenRouter key-spend limit
-		     would otherwise produce). -->
-		{@render headline(pbHeadline)}
-	{/snippet}
-	{@render sectionHeader(sectionId, pbDisplay.name, pbDisplay.subtext, pbOpen, providerAriaName(pb, pbDisplay), providerSummary, summaryDescription)}
-	{#if pbOpen}
-		{#each providerSlots(pb, pbWindows, pbShowsRemaining, pbNoFiveHour, now) as slot (slot.type)}
-			{@render windowRow(slot, suffix)}
-		{/each}
-		{@const credits = creditsLine(pb)}
-		{#if credits}
-			<div class="row-reset usage-credits" class:danger={creditsExhausted(pb)}>{credits}</div>
-		{/if}
-		{@render metaLine(providerMeta(pb, now), pb.sourceInfo?.dashboard_url, pb.sourceInfo?.dashboard_label ?? 'Dashboard', pb.sourceInfo?.dashboard_label && pb.sourceInfo.dashboard_label !== 'Dashboard' ? `Open the ${pb.sourceInfo.dashboard_label}` : 'Compare on the provider dashboard')}
-	{/if}
-{/snippet}
-
-<!-- ═══ Key kinds with no usage meter ═══
-     The vendor documents no usage or balance API for these keys, so nothing is
-     read: the meta line says so and links to the vendor's own usage page. -->
-{#snippet linkSection(link: UsageLink)}
-	{@const sectionId = `provider:${link.providerId}`}
-	{@const display = linkDisplay(link)}
-	{@const linkOpen = isSectionOpen(sectionId)}
-	{#snippet linkSummary()}
-		{@render headline({ ...EMPTY_HEADLINE, title: link.note })}
-	{/snippet}
-	{@render sectionHeader(sectionId, display.name, display.subtext, linkOpen, `${display.name} usage`, linkSummary)}
-	{#if linkOpen}
-		{@render metaLine({ text: link.note, guidance: false, title: link.note }, link.dashboardUrl, 'Dashboard', 'See usage on the provider dashboard')}
-	{/if}
-{/snippet}
-
 <div class="usage-context-wrapper" class:inline bind:this={wrapperRef}>
 	{#if !inline}
 	<button
 		type="button"
 		class="usage-indicator"
+		bind:this={ringRef}
 		title={windowKnown
 			? `${usedOfMax} tokens${displayBreakdown.overLimit ? ', over the limit' : ''}${nextWindowText ? ` · ${nextWindowText}` : ''} — click for details`
 			: `${usedText} tokens used · context window unknown — click for details`}
@@ -1480,8 +1627,23 @@
 	</button>
 	{/if}
 
-	{#if shown}
-		<div class="usage-popover" class:inline bind:this={popoverEl} style:transform={inline ? undefined : `translateX(${popShift}px)`} role={inline ? 'region' : 'dialog'} aria-label="Context and usage">
+	{#if open && !inline}
+		<UsagePopover
+			{accounts}
+			current={accounts.find((account) => account.id === sessionSection?.id) ?? null}
+			unknown={unknownPayer}
+			hidden={hiddenAccounts}
+			context={displayBreakdown}
+			nextWindow={contextWindow.nextWindow}
+			modelLabel={effectiveModelLabel}
+			shift={popShift}
+			bind:element={popoverEl}
+			onHide={(id) => setProviderHidden(id, true)}
+			onShow={(id) => setProviderHidden(id, false)}
+		/>
+	{:else if inline}
+		<!-- ═══ The phone's page ═══ -->
+		<div class="usage-popover inline" role="region" aria-label="Context and usage">
 			<!-- ═══ Context window ═══ -->
 			<div class="ctx-section">
 				<button
@@ -1489,22 +1651,10 @@
 					class="ctx-header"
 					aria-expanded={breakdownOpen}
 					aria-label="Context window breakdown — {breakdownOpen ? 'collapse' : 'expand'}"
-					onclick={toggleBreakdown}
+					onclick={() => { breakdownOpen = !breakdownOpen; }}
 				>
-					{#if inline}
-						<span class="ctx-lead {displayBreakdown.severity}">{!windowKnown ? `${usedText} used` : displayBreakdown.overLimit ? 'Over the limit' : `${Math.round(displayBreakdown.totalPercent)}% full`}</span>
-						{#if windowKnown}<span class="ctx-of">{usedText} of {formatTokenCount(displayBreakdown.contextMax)}</span>{/if}
-					{:else}
-					<span class="row-label">Context window</span>
-					<span class="ctx-value">
-						{usedOfMax}
-						{#if windowKnown}
-							<span class="ctx-pct {displayBreakdown.severity}">{displayBreakdown.overLimit ? '(over limit)' : `(${Math.round(displayBreakdown.totalPercent)}%)`}</span>
-						{:else}
-							<span class="ctx-pct unknown">· window unknown</span>
-						{/if}
-					</span>
-					{/if}
+					<span class="ctx-lead {displayBreakdown.severity}">{!windowKnown ? `${usedText} used` : displayBreakdown.overLimit ? 'Over the limit' : `${Math.round(displayBreakdown.totalPercent)}% full`}</span>
+					{#if windowKnown}<span class="ctx-of">{usedText} of {formatTokenCount(displayBreakdown.contextMax)}</span>{/if}
 					<svg
 						class="ctx-chevron {breakdownOpen ? '' : 'collapsed'}"
 						viewBox="0 0 24 24"
@@ -1578,10 +1728,6 @@
 				{/if}
 			</div>
 
-			{#if hasUsageSections}
-				<div class="popover-divider"></div>
-			{/if}
-
 			<!-- ═══ Usage sections, one order for all (#1845), in two groups ═══ -->
 			{#each usageGroups as group (group.id)}
 				{@const groupOpen = isGroupOpen(group.id)}
@@ -1594,8 +1740,6 @@
 						onclick={() => toggleGroup(group.id)}
 					>
 						<span class="group-title">{group.title}</span>
-						<!-- The digit is for the eye; the button's name reads the count once, in words. -->
-						<span class="group-count" aria-hidden="true">{group.sections.length}</span>
 						<span class="sr-only">{group.sections.length} {group.sections.length === 1 ? 'account' : 'accounts'}</span>
 						{#if !groupOpen && group.live && liveHeadline}
 							<span class="group-summary">
@@ -1615,13 +1759,7 @@
 					</button>
 					{#if groupOpen}
 						{#each group.sections as section (section.id)}
-							{#if section.kind === 'claude'}
-								{@render claudeSection()}
-							{:else if section.pb}
-								{@render providerSection(section.pb)}
-							{:else if section.link}
-								{@render linkSection(section.link)}
-							{/if}
+							{@render accountSection(section)}
 						{/each}
 					{/if}
 				</div>
@@ -1722,46 +1860,16 @@
 		stroke-dasharray: 2.4 2.31;
 	}
 
-	/* Opens upward and inward from the rightmost control. Clamp both width
-	   limits to the visible chat column: min-width otherwise beats max-width. */
-	.usage-popover {
-		position: absolute;
-		bottom: calc(100% + 6px);
-		right: 0;
-		z-index: 50;
+	/* ===== The phone's Context and usage page =====
+	   In place: the host owns the surface, the scrolling and the width. The
+	   desktop popover has its own styles in UsagePopover.svelte. */
+	.usage-context-wrapper.inline { display: block; }
+	.usage-popover.inline {
 		box-sizing: border-box;
-		/* Position corrections must be immediate, not globally animated. */
-		transition: none;
-		width: max-content;
-		min-width: min(340px, var(--usage-popover-room, calc(100vw - 24px)));
-		max-width: min(380px, var(--usage-popover-room, calc(100vw - 24px)));
-		max-height: min(var(--usage-popover-height, calc(100dvh - 24px)), calc(100dvh - 24px));
-		overflow-y: auto;
-		overscroll-behavior: contain;
-		padding: 12px 14px;
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
-		background: var(--popover, var(--card, var(--background)));
-		border: 1px solid var(--glass-border, var(--border));
-		border-radius: calc(var(--radius, 0.75rem) * 0.66);
-		box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
-	}
-	/* In place (the phone's Context and usage sheet): the host owns the
-	   surface, the scrolling and the width. */
-	.usage-context-wrapper.inline { display: block; }
-	.usage-popover.inline {
-		position: static;
-		width: auto;
-		min-width: 0;
-		max-width: none;
-		max-height: none;
-		overflow: visible;
-		padding: 0;
-		background: transparent;
-		border: 0;
-		border-radius: 0;
-		box-shadow: none;
+		transition: none;
 	}
 
 	/* The phone's type sizes, one large figure and no lines between sections. */
@@ -1771,14 +1879,12 @@
 	.ctx-of { margin: 0 auto 0 12px; font-size: 17px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 	.inline .ctx-section { gap: 10px; padding-bottom: 8px; }
 	.inline .ctx-header { min-height: 52px; }
-	.inline .popover-divider { display: none; }
 	.inline .breakdown-row { min-height: 28px; }
 	.inline .model-row { margin: 0; padding: 0; border: 0; }
 	.inline .usage-group + .usage-group { padding: 0; border: 0; }
 	.inline :is(.sec-header, .group-header) { min-height: 48px; }
 	.inline :is(.row-label, .section-device, .group-title) { font-size: 17px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--foreground); }
 	.inline :is(.group-title, .section-in-use) { color: var(--muted-foreground); }
-	.inline .group-count { display: none; }
 	.inline .section-in-use { padding: 0; border: 0; font-size: 15px; font-weight: 400; letter-spacing: 0; text-transform: none; }
 	.inline :is(.breakdown-label, .breakdown-value, .ctx-unknown, .ctx-next, .row-sub, .row-reset, .row-reset-inline, .section-account, .group-who, .usage-meta, .provider-dashboard-link, .hidden-providers) { font-size: 15px; }
 	.inline :is(.row-pct, .sec-credits, .breakdown-value) { font-family: inherit; font-size: 15px; font-weight: 400; }
@@ -1847,27 +1953,6 @@
 		gap: 12px;
 	}
 
-	.ctx-value {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		color: var(--muted-foreground);
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-	}
-	.ctx-pct {
-		font-weight: 600;
-		color: var(--foreground);
-	}
-	.ctx-pct.warning {
-		color: var(--warning);
-	}
-	.ctx-pct.danger {
-		color: var(--destructive);
-	}
-	.ctx-pct.unknown {
-		font-weight: 400;
-		color: var(--muted-foreground);
-	}
 	.ctx-unknown {
 		margin: 0;
 		font-size: 10.5px;
@@ -1967,12 +2052,6 @@
 		border-top: 1px dashed var(--glass-border, var(--border));
 	}
 
-	.popover-divider {
-		height: 1px;
-		background: var(--glass-border, var(--border));
-		margin: 0 -10px;
-	}
-
 	.popover-row {
 		display: flex;
 		flex-direction: column;
@@ -2058,13 +2137,6 @@
 		flex-direction: column;
 		gap: 2px;
 	}
-	.section-head {
-		display: flex;
-		align-items: baseline;
-		gap: 6px;
-		flex-wrap: wrap;
-	}
-
 	.provider-header {
 		display: flex;
 		align-items: center;
@@ -2297,16 +2369,6 @@
 		letter-spacing: 0.06em;
 		text-transform: uppercase;
 		color: var(--muted-foreground);
-	}
-	.group-count {
-		padding: 0 5px;
-		border-radius: 999px;
-		background: var(--muted, var(--accent));
-		font-family: var(--font-mono);
-		font-size: 10px;
-		line-height: 15px;
-		color: var(--muted-foreground);
-		font-variant-numeric: tabular-nums;
 	}
 	.group-summary {
 		display: inline-flex;

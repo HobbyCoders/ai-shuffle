@@ -18,6 +18,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMessageSender, newSessionWorker, type MessageSenderDeps } from './message-sender';
+import { modelToSend } from './model-to-send';
 import type { ActiveSessionState } from '../active-session';
 import type { InternalMutableState } from './ws-message-handlers';
 import { classifyChatSurface, type ChatSurface } from '$lib/components/layout/chat-empty-state';
@@ -260,6 +261,40 @@ describe('the surface only moves forward while a new session binds', () => {
 		expect(await pending).toBeNull();
 		expect(wsConn.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'query', session_id: 'wt-branch', prompt: 'hello' }));
 		expect(history.every((h) => h.state.sessionId === null)).toBe(true);
+	});
+
+	it('names the picked model, or this worker’s stand-in for a default that cannot run, and what modelToSend says', async () => {
+		const { hydrateModelRegistry, setReadyProviders } = await import('$lib/constants/models.svelte');
+		get.mockResolvedValueOnce({ models: [], default: 'opus', legacy_map: {}, providers: [{ id: 'codex', name: 'ChatGPT', provider_type: 'chatgpt',
+			models: [{ id: 'gpt-6-astra', label: 'Astra' }], default_model: 'gpt-6-astra', usable: true }] });
+		await hydrateModelRegistry();
+		const sentBy = async (over: Partial<ActiveSessionState>) => {
+			post.mockReset();
+			post.mockResolvedValue(created('wt-model', { query_started: true }));
+			const { sender, wsConn, state } = setup(over);
+			const named = modelToSend(state());
+			if (over.worktreeIntent === 'local') await sender.sendMessage('hello');
+			else if (over.worktreeBranch) await sender.createWorktree('hello');
+			else await sender.autoCreateWorktree('hello');
+			const body = (over.worktreeIntent === 'local' ? (wsConn.send.mock.calls as unknown[][])[0]?.[0] : post.mock.calls[0]?.[1]) as { overrides?: { model?: string } };
+			expect(body).toBeTruthy();
+			expect(body.overrides?.model ?? null).toBe(named);
+			return named;
+		};
+		try {
+			const routes = [{ worktreeIntent: 'local' }, { worktreeBranch: 'feat/picked' }, {}] as const;
+			for (const route of routes) {
+				setReadyProviders(['claude']);
+				expect(await sentBy({ ...route, modelOverride: null })).toBeNull();
+				expect(await sentBy({ ...route, modelOverride: 'opus' })).toBe('opus');
+			}
+			setReadyProviders(['openai']);
+			expect(await sentBy({ ...routes[0], modelOverride: null })).toBe('prov:codex:gpt-6-astra');
+			expect(await sentBy({ ...routes[1], modelOverride: null })).toBe('prov:codex:gpt-6-astra');
+			expect(await sentBy({ ...routes[2], modelOverride: null })).toBeNull();
+		} finally {
+			setReadyProviders(null);
+		}
 	});
 
 	it('omits overrides.model when server default is empty even if gw:claude-api is ready', async () => {

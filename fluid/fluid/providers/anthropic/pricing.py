@@ -44,7 +44,8 @@ _PRICES: list[tuple[str, float, float]] = [
     ("claude-mythos-5-2", 8.0, 40.0),
     ("claude-fable-5", 10.0, 50.0),
     ("claude-mythos", 10.0, 50.0),
-    ("claude-opus-5-5", 4.0, 20.0),  # Opus 5.5 lists below Opus 5
+    ("claude-opus-5-5", 4.0, 20.0),  # Opus 5.5 and 5.6 list below Opus 5
+    ("claude-opus-5-6", 4.0, 20.0),
     ("claude-opus", 5.0, 25.0),   # Opus 5 / 4.8 / 4.7 / 4.6 / 4.5
     ("claude-sonnet-5", 2.0, 10.0),  # the launch price became the list price
     ("claude-sonnet", 3.0, 15.0), # Sonnet 4.6 / 4.5 / 4.0
@@ -60,15 +61,17 @@ _CACHE_WRITE_MULTIPLIER = 1.25  # 5m ephemeral
 _CACHE_WRITE_1H_MULTIPLIER = 2.0  # 1h ephemeral
 _CACHE_READ_MULTIPLIER = 0.1
 # Families whose published cache-read rate is not the 0.1x default, as a
-# fraction of their input rate. Fable 5.1 lists cache reads at $0.25/MTok
-# against a $10 input rate, Fable 5.2 and Mythos 5.2 at $0.20/MTok against $8,
-# and Opus 5.5 at $0.20/MTok against $4. Whether Mythos 5.1 shares Fable
-# 5.1's rate was open at launch, so it keeps the default. Longest prefix first.
+# fraction of their input rate (pricing page, read 2026-12-26): 0.025x for
+# Fable and Mythos 5.1 and 5.2, 0.05x for Opus and Sonnet 5.5 and 5.6.
 _CACHE_READ_OVERRIDES: list[tuple[str, float]] = [
     ("claude-fable-5-2", 0.025),
     ("claude-mythos-5-2", 0.025),
     ("claude-fable-5-1", 0.025),
+    ("claude-mythos-5-1", 0.025),
     ("claude-opus-5-5", 0.05),
+    ("claude-opus-5-6", 0.05),
+    ("claude-sonnet-5-5", 0.05),
+    ("claude-sonnet-5-6", 0.05),
 ]
 
 # Families whose native window is 200K and whose 1M window was the

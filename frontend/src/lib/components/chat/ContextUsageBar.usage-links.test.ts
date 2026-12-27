@@ -3,7 +3,8 @@
  * line and the dashboard link the backend names. A metered row renders as
  * before, and a payload from an older worker without the field still renders.
  */
-import { render, cleanup, fireEvent } from '@testing-library/svelte';
+import { render, cleanup } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ContextUsageBar from './ContextUsageBar.svelte';
 import {
@@ -94,9 +95,10 @@ const KIMI_API: ProviderUsageEntry = {
 	credits: { balance_remaining: 12.5, currency: 'USD' },
 };
 
+/** The phone's page, which draws every account's rows. */
 async function open() {
-	const view = render(ContextUsageBar);
-	await fireEvent.click(view.container.querySelector('.usage-indicator') as HTMLButtonElement);
+	const view = render(ContextUsageBar, { props: { inline: true } });
+	await tick();
 	return view.container;
 }
 

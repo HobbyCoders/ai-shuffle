@@ -16,15 +16,15 @@ const panel = (page) => page.getByRole('dialog', { name: 'Context and usage' });
 const fiveHour = (page) => panel(page).getByText(/^97% left$/);
 const weekly = (page, left) => panel(page).getByText(new RegExp(`^${left}% left$`)).first();
 
-/** Open the usage panel with the Subscriptions group and the Claude row expanded. */
-async function openPanel(page) {
-	if (!(await panel(page).isVisible())) await page.locator('.usage-indicator').first().click();
-	await panel(page).waitFor();
-	for (const name of [/^Subscriptions/, /^Plan usage limits/]) {
-		const header = panel(page).getByRole('button', { name }).first();
-		await header.waitFor();
-		if ((await header.getAttribute('aria-expanded')) !== 'true') await header.click();
-	}
+/**
+ * Open the Claude plan's own page in the usage panel: one row per window it
+ * reports. Through All accounts, which lists it whichever model the chat is on.
+ */
+async function openPlan(page) {
+	await page.locator('.usage-indicator').first().click();
+	await panel(page).getByRole('button', { name: /^All accounts/ }).click();
+	await panel(page).getByRole('button', { name: /^Claude/ }).click();
+	await panel(page).getByRole('meter', { name: 'Weekly (all models)' }).waitFor();
 }
 
 const upgrade = {
@@ -50,15 +50,16 @@ const upgrade = {
 		await mark('a turn on a plan with a 5-hour window');
 		await typeAndSend(page, `before ${uniq()} ${scriptTag(variant, 'default', { plan_usage: 'five_hour:3,seven_day:24' })}`);
 		await waitTurnSettled(page, { messagesAtLeast: 2 });
-		await openPanel(page);
+		await openPlan(page);
 		await fiveHour(page).first().waitFor({ timeout: 10_000 });
 		await weekly(page, 76).waitFor({ timeout: 10_000 });
+		await panel(page).getByRole('meter', { name: '5-hour limit' }).waitFor();
 		await page.keyboard.press('Escape');
 
 		await mark('a turn after the upgrade: the report has no 5-hour window');
 		await typeAndSend(page, `after ${uniq()} ${scriptTag(variant, 'default', { plan_usage: 'seven_day:25' })}`);
 		await waitTurnSettled(page, { messagesAtLeast: 4 });
-		await openPanel(page);
+		await openPlan(page);
 		await weekly(page, 75).waitFor({ timeout: 10_000 });
 		expect((await fiveHour(page).count()) === 0, 'the old 5-hour reading is gone from the panel');
 	}

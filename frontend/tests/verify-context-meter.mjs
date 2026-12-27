@@ -2,6 +2,8 @@
 // bound (server-resolved or from the curated entry) shows its percentage, and an
 // unknown one shows the tokens used with no percentage and no fill.
 //
+// Desktop widths only: at phone width the composer has no ring.
+//
 // Run from frontend/ while the fixture is serving:
 //   npx vite dev --config tests/vite.context-meter.config.js --host 127.0.0.1 --port 5293 --strictPort
 //   CHROMIUM_PATH=/usr/bin/chromium node tests/verify-context-meter.mjs [screenshot-dir]
@@ -23,16 +25,15 @@ if (shots) mkdirSync(shots, { recursive: true });
 let passed = 0;
 
 const cases = {
-	unknown: { label: 'Context and usage — 84.2k tokens used, context window unknown', header: /84\.2k used\s*· window unknown/, fill: false },
-	server: { label: 'Context and usage — 64% of context window used', header: /84\.2k \/ 131\.1k\s*\(64%\)/, fill: true },
-	catalog: { label: 'Context and usage — 33% of context window used', header: /84\.2k \/ 256k\s*\(33%\)/, fill: true },
+	unknown: { label: 'Context and usage — 84.2k tokens used, context window unknown', header: /84\.2k used, window unknown/, fill: false },
+	server: { label: 'Context and usage — 64% of context window used', header: /84\.2k of 131\.1k\s*64%/, fill: true },
+	catalog: { label: 'Context and usage — 33% of context window used', header: /84\.2k of 256k\s*33%/, fill: true },
 };
 
-for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
-	const touch = viewport.width < 600;
+for (const viewport of [{ width: 1280, height: 800 }, { width: 800, height: 600 }]) {
 	for (const [bound, want] of Object.entries(cases)) {
 		const name = `${bound}-${viewport.width}x${viewport.height}`;
-		const context = await browser.newContext({ viewport, isMobile: touch, hasTouch: touch, deviceScaleFactor: 1, serviceWorkers: 'block' });
+		const context = await browser.newContext({ viewport, deviceScaleFactor: 1, serviceWorkers: 'block' });
 		const page = await context.newPage();
 		const errors = [];
 		page.on('pageerror', (e) => errors.push(e.message));
@@ -46,15 +47,18 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 		check(await pill.isVisible(), 'meter is mounted and visible for the provider session');
 		check((await page.locator('.usage-ring .ring-progress').count()) === (want.fill ? 1 : 0), 'ring fill only for a known bound');
 		if (shots) await page.screenshot({ path: join(shots, `context-meter-${name}-pill.png`) });
-		await (touch ? pill.tap() : pill.click());
-		await page.waitForTimeout(250);
-		const header = ((await page.locator('.ctx-value').textContent()) ?? '').replace(/\s+/g, ' ');
-		check(want.header.test(header), 'popover header', header);
-		check((await page.locator('.ctx-segbar').count()) === (want.fill ? 1 : 0), 'segmented bar only for a known bound');
+		await pill.click();
+		const popover = page.getByRole('dialog', { name: 'Context and usage' });
+		const contextLine = popover.locator('[data-pane="context"]');
+		await contextLine.click();
+		await page.waitForTimeout(450);
+		const header = ((await popover.locator('.back').textContent()) ?? '').replace(/\s+/g, ' ');
+		check(want.header.test(header), 'Context pane header', header);
+		check((await popover.getByRole('meter', { name: 'Context used' }).count()) === (want.fill ? 1 : 0), 'segmented bar only for a known bound');
 		if (!want.fill) {
-			const hint = (await page.locator('.ctx-unknown').textContent()) ?? '';
-			check(hint.includes('Settings → Providers'), 'unknown hint names where to set the window', hint);
-			check((await page.locator('.cat-pct').count()) === 0, 'no per-row percentages');
+			const text = (await popover.textContent()) ?? '';
+			check(text.includes('Settings, Providers'), 'unknown hint names where to set the window', text);
+			check(!text.includes('%'), 'no percentages');
 		}
 		const overflow = await page.evaluate(() => {
 			const vw = document.documentElement.clientWidth;

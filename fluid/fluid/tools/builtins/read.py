@@ -6,6 +6,7 @@ read-before-write within the session (the Anthropic tool-discipline rule).
 Four content paths:
 
 * **Video and audio** use an optional host decoder on a local file handle.
+  Video comes as short clips, an audio file as one whole recording.
   A clip does not count as reading the file for Edit or Write.
 
 * **Images** (png/jpeg/gif/webp) are returned as a base64 ``ToolImage`` so the
@@ -29,6 +30,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 
+from fluid.audio import MAX_RECORDING_SECONDS
 from fluid.tools import read_window, view
 from fluid.tools.builtins._util import (
     is_binary,
@@ -86,7 +88,7 @@ def describe(tools: frozenset[str] | None = None) -> str:
         f"- A page ends at `limit` or {MAX_TEXT_CHARS:,} characters; the marker gives the next offset. "
         f"Lines over {MAX_LINE_CHARS} characters are marked and cut.\n"
         f"- Shows png/jpg/gif/webp. Crop or downscale above {MAX_IMAGE_BYTES:,} bytes.\n"
-        "- Audio/video clips: timed frames and/or sound where supported."
+        "- Audio files play whole, video in short clips with frames and sound, where supported."
     )
 
 SPEC = ToolSpec(
@@ -105,7 +107,10 @@ SPEC = ToolSpec(
                 "description": f"Maximum lines (default {DEFAULT_LINE_LIMIT}).",
             },
             "start_seconds": {"type": "number", "description": "Clip start (default 0)."},
-            "duration_seconds": {"type": "number", "description": "Clip length (default/max 12)."},
+            "duration_seconds": {
+                "type": "number",
+                "description": f"Video: default/max 12. Audio: default all, max {MAX_RECORDING_SECONDS}.",
+            },
         },
         "required": ["file_path"],
     },

@@ -325,14 +325,15 @@
 		rowMenu = { id, x, y };
 	}
 	// The menu floats in <body>: it goes with the list when the list is hidden
-	// (Ctrl+B collapses it, or another page takes the panel). So does the row
-	// held under the mouse: a hidden list gets no pointerleave.
+	// (Ctrl+B collapses it, another page takes the panel, or the phone leaves
+	// home). So does the row held under the mouse: a hidden list gets no
+	// pointerleave. Only these flags: the layout object is replaced each time the
+	// account's settings are read again, and the phone's always says collapsed.
 	$effect(() => {
-		if (layout.current.sidebarCollapsed || ownsPanel) {
-			rowMenu = null;
-			hoveredRowId = null;
-			untrack(() => rowMove.cancel());
-		}
+		if (phone ? drawerOpen : !listHidden) return;
+		rowMenu = null;
+		hoveredRowId = null;
+		untrack(() => rowMove.cancel());
 	});
 
 	// User-wide run and task updates own sidebar state, not transcript replay.

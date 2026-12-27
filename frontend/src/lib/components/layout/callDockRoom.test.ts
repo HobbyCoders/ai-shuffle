@@ -18,6 +18,16 @@ describe('call dock room (#816)', () => {
 		expect(nextCallRoom(state, { ...base, callActive: false, streaming: false }).room).toBe(199);
 	});
 
+	it('holds the taller room when the dock shrinks during the call, until a new reply or another chat', () => {
+		const camera = { dockHeight: 300 }, off = { dockHeight: 170 };
+		expect(run([off, camera]).room).toBe(300);
+		expect(run([camera, off]).room).toBe(300);
+		expect(run([{ ...camera, streaming: true }, { ...off, streaming: true }, off]).room).toBe(300);
+		expect(run([camera, off, { ...off, callActive: false }]).room).toBe(300);
+		expect(run([camera, off, { ...off, streaming: true }]).room).toBe(170);
+		expect(run([camera, { ...off, session: 's2' }]).room).toBe(170);
+	});
+
 	it('releases on a new reply after the call, on a chat switch, and off phone width', () => {
 		expect(run([{}, { callActive: false }, { callActive: false, streaming: true }]).room).toBe(0);
 		expect(run([{ streaming: true }, { callActive: false, streaming: true }, { callActive: false }, { callActive: false, streaming: true }]).room).toBe(0);

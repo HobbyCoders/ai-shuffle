@@ -40,14 +40,13 @@ def test_the_audited_models_now_carry_sourced_rates() -> None:
     for model, expected in (  # _MTOK is one MTok in and one out
         ("grok-4.6", 2.00 + 6.00),
         ("x-ai/grok-4.5", 2.00 + 6.00),
-        ("z-ai/glm-5.3-flash", 0.075 + 0.25),
+        ("z-ai/glm-5.3-flash", 0.15 + 0.50),
         ("glm-5.3", 1.40 + 4.40),
         ("gpt-6-astra", 10.00 + 50.00),
     ):
         price = resolve_price(model)
         assert price is not None and price.priced, model
-        # The gpt-6 rows were re-read on 2026-09-23 (astra's cache-write rate).
-        assert ("2026-09-23" if model.startswith("gpt-6") else "2026-09-04") in price.source
+        assert "pricing, 2026-" in price.source or "models, 2026-" in price.source
         assert estimate_cost(model, _MTOK) == pytest.approx(expected), model
     # Longest prefix wins: the flash variant is not billed at the 5.3 rate.
     assert resolve_price("glm-5.3-flash") is not resolve_price("glm-5.3")

@@ -26,6 +26,10 @@ export interface CreditText {
  detail: string;
  /** A balance or key limit at or below zero: nothing left to spend. */
  exhausted?: boolean;
+ /** The dollars alone, for a display that labels them itself. */
+ amount?: string;
+ /** `amount` is what one key may still spend, not the account's balance. */
+ onKey?: boolean;
 }
 
 export function creditText(credits: Record<string, unknown> | null, type: string | null): CreditText | null {
@@ -34,7 +38,7 @@ export function creditText(credits: Record<string, unknown> | null, type: string
  const balance = creditNumber(credits, 'balance_remaining');
  if (balance != null) {
   const left = balanceDisplay(balance, ' left')!;
-  return { short: left.text, detail: left.text, exhausted: left.danger };
+  return { short: left.text, detail: left.text, exhausted: left.danger, amount: formatUsd(balance) };
  }
  if (type === 'chatgpt') {
   const extra = creditNumber(credits, 'balance');
@@ -46,7 +50,7 @@ export function creditText(credits: Record<string, unknown> | null, type: string
  const left = creditNumber(credits, 'limit_remaining');
  if (left != null) {
   const shown = balanceDisplay(left, ' left on this key')!;
-  return { short: shown.text, detail: shown.text, exhausted: shown.danger };
+  return { short: shown.text, detail: shown.text, exhausted: shown.danger, amount: formatUsd(left), onKey: true };
  }
  // Org costs and lifetime key spend are not balances. Keep optional spend
  // detail for legacy integrations, but never headline it as allowance left.

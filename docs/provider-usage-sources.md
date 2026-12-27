@@ -20,8 +20,7 @@ provider row (`source_info`) and with the local Claude reading
 (`claude_source`). Rows also carry `last_success_at` and `last_attempt_at`; a
 failed attempt moves only the second. `cooldown_until` is the earliest time a
 refresh will request that provider again. The usage popover shows the dashboard
-link and, once a reading is stale, when it was last updated and when the next
-check can run. If the cached rows cannot be read, `providers` is null and the
+link and when each reading was last checked. If the cached rows cannot be read, `providers` is null and the
 popover keeps the rows it already shows.
 
 ### Matrix
@@ -386,8 +385,8 @@ windows the panel already shows, and the next CLI report replaces them.
 ### Claude API key
 
 The saved Anthropic API key is its own provider ("Claude · API", the built-in
-`claude-api` row), so the usage popover gives it its own section after the
-subscription's, among the API accounts by name. It has no meter. Anthropic shows the
+`claude-api` row), so the usage popover lists it apart from the
+subscription, among the API accounts by name. It has no meter. Anthropic shows the
 organization's prepaid credit balance only on the Claude Console
 [Billing page](https://platform.claude.com/settings/billing). No API returns
 it, and the Admin API cost report needs a separate `sk-ant-admin` key and
@@ -418,8 +417,8 @@ record cash spend.
 The four rows marked None are never polled and store no snapshot. On their
 default endpoint `usage_sources.USAGE_LINKS` names the kind, a one-line note
 and the vendor page above (My Quota for Kimi Code); `/usage/limits` lists the
-enabled ones in `usage_links`, and the usage popover shows each as a section
-with that line and a Dashboard link. A custom endpoint gets no section.
+enabled ones in `usage_links`, and the usage popover lists each
+with that line and a Dashboard link. A custom endpoint is not listed.
 
 A refused key (HTTP 401 or 403, or MiniMax business codes 1004 and 2049) is
 not probed again until the key changes. Response bodies are never logged or
