@@ -28,17 +28,15 @@
 	const contexts = getAllContexts();
 	const feature = getContext<FeaturePanelContext | undefined>(FEATURE_PANEL_CONTEXT);
 	const owner = Symbol('phone-panel-actions');
-	let phone = $state(false);
 	let element: HTMLElement | undefined = $state();
 	let visible = $state(false);
 	onMount(() => {
-		const query = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 600px)') : null;
-		const update = () => { phone = !!query?.matches; visible = !!element?.getBoundingClientRect().width && !!element?.getBoundingClientRect().height; };
+		const update = () => { visible = !!element?.getBoundingClientRect().width && !!element?.getBoundingClientRect().height; };
 		// Every supported browser has ResizeObserver; jsdom test renders do not.
 		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
 		observer?.observe(element!);
-		update(); query?.addEventListener('change', update);
-		return () => { observer?.disconnect(); query?.removeEventListener('change', update); };
+		update();
+		return () => observer?.disconnect();
 	});
 	$effect(() => {
 		if (feature?.active === false) return;
@@ -63,7 +61,7 @@
 	<header class="panel-header">
 		<h1>{title}</h1>
 		{#if count !== undefined}<span class="panel-count">{count}</span>{/if}
-		<div class="panel-actions">{#if !platform.isMobile && !phone}{@render actions?.()}{/if}</div>
+		<div class="panel-actions">{#if !platform.isMobile}{@render actions?.()}{/if}</div>
 	</header>
 	{#if search}<div class="panel-search">{@render search()}</div>{/if}
 	{#if filters}<div class="panel-filters">{@render filters()}</div>{/if}
@@ -94,14 +92,11 @@
 	/* The real phone shell already names the page in its app bar. Keep actions. */
 	.native .panel-header { display: none; }
 	.native-panel-actions { display: flex; align-items: center; gap: 2px; container: none; flex: none; width: max-content; min-width: 44px; height: auto; background: none; }
-	:global(.view-shell[data-stacked]) .panel-header h1, :global(.view-shell[data-stacked]) .panel-count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 	.native h1, .native .panel-count { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 	.native .panel-search { padding-top: 12px; }
 	@media (max-width: 600px) {
 		.view-panel { background: var(--background); }
-		.panel-header { display: none; }
-		.panel-search { padding-top: 12px; }
-		h1 { font-size: 24px; }
+		.panel-header { padding-inline: 16px 8px; }
 		.panel-search, .panel-filters { padding-left: 16px; padding-right: 16px; }
 		.panel-body { padding-left: 16px; padding-right: 16px; }
 	}

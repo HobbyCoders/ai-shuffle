@@ -443,7 +443,7 @@
 		const ask = saying ?? ASKS[status];
 		const state = compact || ask ? null : compacting && status === 'working' ? 'Compacting' : said && !['Working', 'Done'].includes(said.word) ? said.word : null;
 		const line = [ask, state, ask ? null : whereText, ask || multiPr ? null : gitWord, snoozeText, remote ? `on ${device}` : null].filter(Boolean).join(', ');
-		return phone ? line : line || workedText || said?.word || statusWord;
+		return phone ? line : line || workedText || said?.word || '';
 	});
 
 	// Read with the sidebar's clock, so a row whose snooze has run out already
@@ -1255,14 +1255,14 @@
 	/* ── Hover actions (pointer that hovers) ───────────────────────────── */
 	.hover-acts {
 		position: absolute;
-		top: 0;
-		right: 0;
-		bottom: 0;
+		/* Inside the row's focus ring. */
+		inset: 2px 2px 2px auto;
 		z-index: 2;
 		display: flex;
 		align-items: center;
 		gap: 0;
-		padding: 0 4px 0 18px;
+		padding: 0 2px 0 18px;
+		border-radius: 8px;
 		background: linear-gradient(90deg, transparent, var(--row-hover) 18px);
 		opacity: 0;
 		transition: opacity 120ms ease;

@@ -43,7 +43,7 @@
 		border-radius: 20px;
 		background: var(--popover);
 		color: var(--muted-foreground);
-		box-shadow: var(--float-edge), var(--float-shadow);
+		box-shadow: var(--float-edge), var(--shadow-s);
 	}
 	button {
 		position: relative;

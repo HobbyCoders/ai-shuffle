@@ -199,6 +199,22 @@
 	// The first Tab stop: jumps past every sidebar row to the chat
 	// composer, or to the main panel when a page other than the chat is open.
 	let bodyEl = $state<HTMLDivElement>();
+	function focusComposer(): boolean {
+		const composer = bodyEl?.querySelector<HTMLElement>('.chat-row [data-message-editor] .ProseMirror');
+		composer?.focus();
+		return !!composer && document.activeElement === composer;
+	}
+	/** A new chat asked for here takes the caret once its page is there, unless the user has gone elsewhere. */
+	function startWriting() {
+		const from = document.activeElement;
+		let frames = 40;
+		const look = () => {
+			const held = document.activeElement;
+			if (held !== from && held !== document.body) return;
+			if (onPage || $activeSession.sessionId || !focusComposer()) { if (frames-- > 0) requestAnimationFrame(look); }
+		};
+		requestAnimationFrame(look);
+	}
 	async function skipToMain(e: MouseEvent) {
 		e.preventDefault();
 		// A floating drawer would cover where focus lands.
@@ -206,9 +222,7 @@
 			closeFloatingSidebar();
 			await tick();
 		}
-		const composer = bodyEl?.querySelector<HTMLElement>('.chat-row [data-message-editor] .ProseMirror');
-		composer?.focus();
-		if (composer && document.activeElement === composer) return;
+		if (focusComposer()) return;
 		// No composer to type in (a page other than the chat, or a chat that
 		// cannot take a message): land at the start of the main panel instead.
 		const main = bodyEl?.querySelector<HTMLElement>('.main-panel');
@@ -218,7 +232,7 @@
 	}
 	// Navigating from a floating sidebar dismisses it.
 	const sidebarNav = $derived({
-		onNewSession: () => { onNewSession(); closeFloatingSidebar(); },
+		onNewSession: () => { onNewSession(); closeFloatingSidebar(); startWriting(); },
 		onSettledOpenSession: () => { onSettledOpenSession(); closeFloatingSidebar(); },
 		onOpenSession: (id: string) => { onOpenSession(id); closeFloatingSidebar(); },
 		onOpenFeature: (type: ViewType, itemId?: string | null) => { onOpenFeature(type, itemId); closeFloatingSidebar(); },

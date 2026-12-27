@@ -70,7 +70,7 @@
 {#snippet link(place: Place, i: number)}
 	{@const fact = placeFact(place.id)}
 	<button type="button" style:--i={i} data-slide-to={place.id} aria-current={current === place.id || (current && place.members?.includes(current)) ? 'page' : undefined}
-		onpointerdown={() => preloadPanelForView(place.id)} onclick={(event) => go(place, event)}><span class="nm">{place.label}</span>{#if fact}{' '}<span class="fact">{fact}</span>{/if}</button>
+		onpointerenter={() => preloadPanelForView(place.id)} onpointerdown={() => preloadPanelForView(place.id)} onclick={(event) => go(place, event)}><span class="nm">{place.label}</span>{#if fact}{' '}<span class="fact">{fact}</span>{/if}</button>
 {/snippet}
 
 <nav class="places" aria-label="Places" data-places>

@@ -1939,7 +1939,8 @@
 			{#if activeRows.length > workingRows.length}
 				<h3 class="sr-only">Active</h3>
 				<div class="cards" data-group="active">{@render laneRows('active', restGroups)}</div>
-			{:else if activeRows.length === 0 && needsYouRows.length === 0}
+			{:else if activeRows.length === 0 && needsYouRows.length === 0 && $sessionListStatus !== 'ready'}
+				<!-- A list that was read and is empty is already the headline's news. -->
 				{@render nothingActive()}
 			{/if}
 			<div class="quiet">{@render quietLanes()}</div>
