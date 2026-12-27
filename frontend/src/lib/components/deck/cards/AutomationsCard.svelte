@@ -10,6 +10,7 @@
 	 * - Approve/deny pending automation runs
 	 */
 	import { onMount, tick } from 'svelte';
+	import { platform } from '$lib/stores/platform.svelte';
 	import { ViewShell, ViewMain, DetailPane, EmptyDetail, InlineBanner } from '$lib/components/layout/view';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import type {
@@ -579,6 +580,7 @@
 <ViewShell label="Automations" detailOpen={currentView !== 'list'} {detailKey} onBack={backToList}>
  {#snippet panel()}
   <AutomationsStudio {automations} {pendingApprovals} {loading} error={currentView === 'list' ? error : ''}
+   notice={platform.isDesktop && currentView === 'list' ? remoteChange : ''}
    selectedId={currentView === 'detail' || currentView === 'edit' ? selectedAutomation?.id : null}
    onOpenCreate={openCreate} onOpenDetail={openDetail}
    onApprove={handleApprove} onDeny={handleDeny} onClearError={() => error = ''}

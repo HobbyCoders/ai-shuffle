@@ -1,5 +1,8 @@
 <script lang="ts">
 	import type { Automation } from '$lib/api/automations';
+	import { platform } from '$lib/stores/platform.svelte';
+	import { formatAgo } from '$lib/components/layout/session-card-data';
+	import { automationStanding, byStanding } from './schedule';
 	import { ListItem, EmptyDetail } from '$lib/components/layout/view';
 	import StatusDot from '$lib/components/settings/rows/StatusDot.svelte';
 	import {
@@ -14,6 +17,8 @@
 		onOpenDetail: (automation: Automation) => void;
 		onOpenCreate: () => void;
 		triggerTypeLabel: (type: any) => string;
+		/** Desktop: the time the page tells its rows by. */
+		now?: number;
 	}
 
 	let {
@@ -21,7 +26,8 @@
 		searchQuery = $bindable(),
 		onOpenDetail,
 		onOpenCreate,
-		triggerTypeLabel
+		triggerTypeLabel,
+		now = Date.now()
 	}: Props = $props();
 
 	const filteredAutomations = $derived(() => {
@@ -35,6 +41,9 @@
 				a.description?.toLowerCase().includes(q)
 		);
 	});
+	const rows = $derived(platform.isDesktop
+		? filteredAutomations().map((automation) => ({ automation, stands: automationStanding(automation, now) })).sort((a, b) => byStanding(a.stands, b.stands))
+		: []);
 </script>
 {#if filteredAutomations().length === 0}
  <EmptyDetail icon={CalendarClock} title={searchQuery ? 'No matching automations' : 'No automations yet'}
@@ -42,6 +51,16 @@
   actionLabel={searchQuery ? 'Clear search' : undefined} onAction={() => searchQuery = ''}>
   {#if !searchQuery}<button class="st-btn primary" onclick={onOpenCreate}><Plus size={14} />New automation</button>{/if}
  </EmptyDetail>
+{:else if platform.isDesktop}
+ <div class="list-group">
+ {#each rows as { automation, stands } (automation.id)}
+  {@const ran = automation.last_run_at ? Date.parse(automation.last_run_at) : NaN}
+  <ListItem id={automation.id} name={automation.name} mark={stands.mark} note={stands.note} noteStrong={stands.strong}
+   selected={selectedId === automation.id} onselect={() => onOpenDetail(automation)}
+   summary={automation.description || (automation.triggers || [{type: automation.trigger_type}]).map(t => triggerTypeLabel(t.type)).join(', ')}
+   meta={Number.isFinite(ran) ? formatAgo(now - ran) : undefined} />
+ {/each}
+ </div>
 {:else}
  <div class="list-group">
  {#each filteredAutomations() as automation (automation.id)}

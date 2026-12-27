@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Automation } from '$lib/api/automations';
+import { platform } from '$lib/stores/platform.svelte';
 import AutomationsStudio from './AutomationsStudio.svelte';
 import AutomationDetail from './AutomationDetail.svelte';
 
@@ -23,7 +24,7 @@ beforeEach(() => {
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { platform.set('desktop'); cleanup(); vi.unstubAllGlobals(); });
 
 const explanation = 'Built-in Explore was removed; review the General Purpose agent before re-enabling.';
 const automation: Automation = {
@@ -41,7 +42,13 @@ const handlers = {
 };
 
 describe('disabled automation explanation', () => {
-    it('shows the stored error beside the disabled Studio row', () => {
+    it('says it in the row on the desktop page', () => {
+        render(AutomationsStudio, { automations: [automation], pendingApprovals: [],
+            onApprove: vi.fn(), onDeny: vi.fn(), onClearError: vi.fn(), ...handlers });
+        expect(screen.getByRole('button', { name: /Saved search/ }).querySelector('.note')?.textContent).toBe(`Off. ${explanation}`);
+    });
+    it('shows the stored error beside the disabled Studio row on the phone', () => {
+        platform.set('mobile');
         render(AutomationsStudio, { automations: [automation], pendingApprovals: [],
             onApprove: vi.fn(), onDeny: vi.fn(), onClearError: vi.fn(), ...handlers });
         expect(screen.getByRole('button', { name: 'Saved search — Disabled' })).toBeTruthy();
