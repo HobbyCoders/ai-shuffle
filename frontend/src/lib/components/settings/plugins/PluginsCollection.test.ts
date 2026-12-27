@@ -456,13 +456,13 @@ describe('access and deep links', () => {
 		expect(within(detail()).queryByRole('button', { name: 'Install Review' })).toBeNull();
 		cleanup();
 		await show('connection:gmail', { readOnly: true });
-		expect(within(detail()).getByText('Available after approval')).toBeTruthy();
+		expect(within(detail()).getByText('Only available to the owner')).toBeTruthy();
 	});
 
-	it('shows Available after approval when the plugin list is forbidden', async () => {
+	it('says it is only available to the owner when the plugin list is forbidden', async () => {
 		m.getInstalledPlugins.mockRejectedValue(Object.assign(new Error('Forbidden'), { status: 403 }));
 		await show();
-		expect(screen.getByText('Available after approval')).toBeTruthy();
+		expect(screen.getByText('Only available to the owner')).toBeTruthy();
 	});
 
 	it('lands bare plugin ids, connector types and account ids from older links on their item', async () => {

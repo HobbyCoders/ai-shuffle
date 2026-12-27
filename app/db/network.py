@@ -18,7 +18,8 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.db.base import background_database_work, get_db, row_to_dict, rows_to_list, utc_now_iso as _now
+from app.db.base import (background_database_work, fetch_dicts, get_db, row_to_dict, rows_to_list,
+                         utc_now_iso as _now)
 
 logger = logging.getLogger(__name__)
 
@@ -1607,7 +1608,7 @@ def prune_session_deletions(cursor) -> int:
 
 def records_for_collection(cursor, collection: str) -> Dict[str, dict]:
     cursor.execute("SELECT * FROM sync_records WHERE collection = %s", (collection,))
-    return {r["record_id"]: row_to_dict(r) for r in cursor.fetchall()}
+    return {r["record_id"]: r for r in fetch_dicts(cursor)}
 
 
 def records_for_ids(cursor, collection: str, record_ids: List[str]) -> Dict[str, dict]:

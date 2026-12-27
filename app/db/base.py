@@ -1520,6 +1520,24 @@ def rows_to_list(rows: list) -> List[Dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+def fetch_dicts(cursor) -> List[Dict[str, Any]]:
+    """The remaining rows as plain dicts, for reads that load a whole table.
+
+    ``RealDictCursor`` fills every row through one Python-level call per column,
+    which costs several times as much as fetching tuples and pairing them with
+    the column names once. The rows and their column order are the same.
+    """
+    if not isinstance(cursor, psycopg2.extras.RealDictCursor):  # the SQLite test shim
+        return [dict(row) for row in cursor.fetchall()]
+    factory, cursor.row_factory = cursor.row_factory, None
+    try:
+        rows = cursor.fetchall()
+    finally:
+        cursor.row_factory = factory
+    names = [column[0] for column in cursor.description]
+    return [dict(zip(names, row)) for row in rows]
+
+
 def parse_jsonb(raw: Any) -> Any:
     """Decode a JSONB column that the test shim stores as TEXT (dict/list pass
     through untouched; None stays None)."""

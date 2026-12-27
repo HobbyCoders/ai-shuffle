@@ -20,7 +20,7 @@ vi.mock('./git.svelte', () => ({ git: {
 } }));
 vi.mock('./app-data.svelte', () => ({ appData: { get current() { return mocks.catalog; }, projectCatalogLoaded: true } }));
 vi.mock('./session/ws-connection', () => ({ createWsConnection: () => ({
-	connect: vi.fn(), disconnect: vi.fn(), send: vi.fn(), isConnected: () => false,
+	activate: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), send: vi.fn(), isConnected: () => false,
 	resetLastMessageTime: vi.fn(), resetReconnectAttempts: vi.fn(), destroy: vi.fn(),
 }) }));
 

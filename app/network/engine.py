@@ -45,7 +45,7 @@ from uuid import uuid4
 
 from app.core import encryption, gemini_provider, native_providers
 from app.db import network as store
-from app.db.base import background_database_work, get_db
+from app.db.base import background_database_work, fetch_dicts, get_db
 from app.db.profiles import RETIRED_BUILTIN_IDS
 from app.network import crypto, envelope as envelope_mod, identity as identity_mod, membership, policy, nested_secret_sync
 from app.network.envelope import Envelope, OP_DELETE, OP_UPSERT
@@ -1411,7 +1411,7 @@ def scan_collection(collection: str, *, ctx: Optional[NetworkContext] = None, ow
         if where:
             query += " WHERE " + " AND ".join(where)
         cursor.execute(query, params)
-        rows = [dict(r) for r in cursor.fetchall()]
+        rows = fetch_dicts(cursor)
     seen = set()
     skipped = 0
     for row in rows:

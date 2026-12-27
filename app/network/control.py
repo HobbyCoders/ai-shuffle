@@ -827,6 +827,11 @@ def _vault_changed_handler():
     return handle_changed
 
 
+def _queue_changed_handler():
+    from app.network.queue_sync import handle_changed
+    return handle_changed
+
+
 def _projects_changed_handler():
     from app.network.project_catalog import handle_changed
     return handle_changed
@@ -928,6 +933,7 @@ _LAZY_HANDLERS = {
     "git-state": _git_state_handler,
     "git-catalog": _git_catalog_handler,
     "projects-changed": _projects_changed_handler,
+    "queue-changed": _queue_changed_handler,
     "git-op": _git_op_handler,
     "project-setup": _project_setup_handler,
 }
@@ -1191,9 +1197,16 @@ async def _submit_forwarded_turn(body: Dict[str, Any], from_device: str,
         # old to say, is stamped unknown and keeps the no-project ceiling.
         caller=_forwarded_caller(body),
         announced=announced)
-    if str(turn_id or "").startswith(session_handoff.HELD_PREFIX):
+    held = str(turn_id or "").startswith(session_handoff.HELD_PREFIX)
+    waiting = bool(held or had_live or payload.get("compact_first"))
+    if waiting:
+        # It waits here: show it to everyone who has the chat open, on this
+        # worker and the others, as a local send does.
+        from app.core.session_runtime import _broadcast_queue_after_start
+        await _broadcast_queue_after_start(session_id)
+    if held:
         return {"turn_id": turn_id, "session_id": session_id,
-                "compact_turn_id": None, "held": True}
+                "compact_turn_id": None, "held": True, "waiting": True}
     if had_live and not payload.get("compact_first"):
         # A message sent from another device while this worker's turn runs
         # gets the same mid-turn delivery as a local send: steered in at the
@@ -1202,6 +1215,8 @@ async def _submit_forwarded_turn(body: Dict[str, Any], from_device: str,
         from app.core.session_runtime import try_steer_pending
         await try_steer_pending(session_id)
     result = {"turn_id": turn_id, "session_id": session_id}
+    if waiting:
+        result["waiting"] = True
     if announced:
         result["session_updates"] = announced
     if payload.get("compact_first"):
@@ -1385,6 +1400,9 @@ async def _queue_view(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
     peers = await run_sync(_v2_peer_queue_view, session_id)
     # A move during the read invalidates this worker's authority.
     await run_sync(_require_owned, session_id)
+    if queue or peers:
+        from app.network import queue_sync
+        queue_sync.note_read(session_id)
     return {"queue_status": "available", "queued_messages": queue,
             "pending_peer_messages": peers}
 

@@ -14,6 +14,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 - A message you send while an agent works is read as soon as the running step finishes, before the agent starts anything else.
 - **Send now** on a waiting message replaces **Interrupt**. It stops the current step and the agent carries on with your message in the same turn. Background work keeps running.
+- A message sent from your phone or another worker to a chat that is already working shows at once on every screen that has the chat open. It used to appear only when the agent read it.
 - Scrolling up with the scrollbar, the keyboard or a middle click while a reply streams keeps your place. The chat no longer pulls you back to the bottom.
 - While an agent thinks or works, the chat shows a small pill with an animated dot grid in your theme's colours. Thinking pulses outwards; working draws sparks inwards.
 - The running tasks list names each swarm agent as it finishes, without opening the swarm. An agent or swarm that has run for ten minutes shows its last activity, and a warning after 30 quiet minutes.
@@ -39,6 +40,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Your always-on agent says **Needs you**, and alerts your phone, only when it cannot go on without you: a question or permission card, an action to decide, or a duty that is stuck until you answer. Reports, the morning brief, finished tasks and questions it merely types no longer do. Deciding the last action clears it without a reply.
 - A chat that waits over an hour on a swarm or a long command no longer marks it as stopped while it still works. A running command stays listed, its result still arrives, and the chat gets one reminder to check that it is not stuck.
 - An agent or command that failed or was stopped between turns no longer shows as completed.
+- Plugin hooks that call `jq` work again after an in-app update on Docker and in the Linux desktop app.
 - An agent can have one model of its own as a subagent, whichever provider calls it: open its **Models** tab and pick **Use one model for this agent**. Other agents keep the subagent default.
 - Editing, animating, extending and transforming media now asks before a run above USD 0.10 and counts toward the daily spending limit, like generating it.
 - A media run refused at the daily spending limit, or because its price is not known, now says why and which setting changes it.
@@ -47,6 +49,15 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - fal.ai models that need no prompt (upscalers, background removal, lip sync) and models that answer with text now run. A refused option names the field and the rule.
 - Editing, animating and image-to-3D work with many more fal.ai models (Kling 3 and 4, Seedance and other reference-to-video models, Hunyuan3D, Rodin, Ideogram remix), and always run the model you picked. A model that needs a second file, such as a mask or a sound, says which.
 - A finished fal.ai run is never lost: a file that cannot be saved is given as fal's own link. A paired worker must be updated before it runs fal.ai models for another one.
+
+### Sign-in and security
+
+- A browser that cannot sign in at the remote access address now offers **Connect with a code**, and no longer points to a HobbyCoders account sign-in that browsers do not have. The Vault message and the [Remote access](/docs/getting-started/remote-access) page now say where the Vault works, including for a Docker worker.
+- Settings on a browser or phone paired with a code say that the device is not the owner, instead of asking for an approval that nothing can give.
+
+### Git
+
+- Discarding a new folder in **Review changes** no longer deletes other checkouts inside it, such as the working copies of your chats, or files Git ignores. A folder that is itself another checkout is kept and the panel says so. To delete one on purpose, use **Files**.
 
 ### Search
 

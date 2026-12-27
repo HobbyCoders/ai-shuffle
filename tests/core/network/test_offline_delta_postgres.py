@@ -353,6 +353,45 @@ def test_postgres_publication_clear_retracts_then_restarts(publisher, monkeypatc
     assert catalog.publish_events(session_ids=["s1"]) == 1
 
 
+def test_postgres_whole_scan_reads_plain_rows(publisher, monkeypatch):
+    """A whole-collection scan never fills its rows through the driver's per-column Python call,
+    sees the same rows, and leaves the cursor as it was."""
+    from psycopg2.extras import RealDictRow
+
+    engine.scan_collection("sessions", owner_only=True)
+    queries = ("SELECT * FROM sessions ORDER BY id", "SELECT * FROM sync_records ORDER BY collection, record_id",
+               "SELECT * FROM sessions WHERE id = 'missing'")
+    with store.get_db() as conn:
+        cursor = conn.cursor()
+        for query in queries:
+            cursor.execute(query)
+            expected = [dict(row) for row in cursor.fetchall()]
+            cursor.execute(query)
+            rows = base.fetch_dicts(cursor)
+            assert [list(row.items()) for row in rows] == [list(row.items()) for row in expected]
+            assert all(type(row) is dict for row in rows)
+        cursor.execute("SELECT 1 AS one")
+        assert cursor.fetchone() == {"one": 1}
+
+    filled, fill = [], RealDictRow.__setitem__
+
+    def counted(row, key, value):
+        filled.append(key)
+        fill(row, key, value)
+
+    def scan():
+        filled.clear()
+        assert engine.scan_collection("sessions", owner_only=True) == 0
+        return len(filled)
+
+    monkeypatch.setattr(RealDictRow, "__setitem__", counted)
+    one = scan()
+    for index in range(20):
+        _session(f"more-{index}")
+    assert engine.scan_collection("sessions", owner_only=True) == 20
+    assert scan() == one  # nothing per row
+
+
 def test_postgres_publication_allows_local_append_and_serializes_network_writer(publisher, monkeypatch):
     _append("s1", catalog.EVENT_CHUNK + 1)
     ctx = engine.context()

@@ -27,7 +27,8 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePath
+from typing import Any
 
 ENV_OVERRIDE = "FLUID_SHELL"
 
@@ -111,6 +112,71 @@ def resolve_shell() -> ShellInfo:
     if sys.platform == "win32" or os.name == "nt":
         return _resolve_windows()
     return _resolve_posix()
+
+
+# ── Where a command starts ──
+
+
+def shell_cwd(requested: Any, session_cwd: str | None) -> str | None:
+    """The folder a Bash or Monitor call's ``cwd`` names.
+
+    The one rule for running the command and for every check made on it
+    first, so both speak of the same folder. No ``cwd`` is the session's
+    folder and an absolute one is kept as written. A relative one starts from
+    the session's folder, never from this process's own, which for a host
+    that serves many sessions is its install folder (#2336). ``~`` is not
+    expanded, as in the file tools. ``..`` is resolved here, with links
+    followed, so that a check reads the folder the kernel would open.
+
+    None when the text names no folder: a relative path in a session without
+    one, a Windows path relative to a drive (``C:sub``), which only this
+    process's own state could complete, or a ``..`` past something that is
+    not a folder (``missing/..``), which resolving would quietly drop.
+    """
+    if not requested:
+        return session_cwd
+    if not isinstance(requested, (str, os.PathLike)):
+        return None
+    path = PurePath(requested)
+    if path.is_absolute():
+        return os.fspath(requested)
+    if path.drive or not session_cwd:
+        return None
+    if not path.parts:  # "."
+        return session_cwd
+    joined = os.path.join(session_cwd, str(path))
+    if ".." not in path.parts:
+        return joined
+    folder = session_cwd
+    for part in path.parts:
+        folder = os.path.join(folder, part)
+        if not os.path.isdir(folder):
+            return None
+    try:
+        return os.path.realpath(joined)
+    except (OSError, ValueError):
+        return None
+
+
+def cwd_problem(requested: Any, cwd: str | None) -> str | None:
+    """Why a command cannot start in ``cwd`` (:func:`shell_cwd` of
+    ``requested``), or None. Only a ``cwd`` that had to be resolved is looked
+    at; a missing absolute folder fails at the spawn, which names it."""
+    if not requested:
+        return None
+    if cwd is None:
+        return (
+            f"Nothing was run: cwd {str(requested)!r} cannot be followed from this "
+            "session's folder; every part of it must be an existing directory. "
+            "Pass an absolute path."
+        )
+    if cwd != str(requested) and not os.path.isdir(cwd):
+        return (
+            f"Nothing was run: cwd {str(requested)!r} is relative to the session's "
+            f"folder, and {cwd} is not an existing directory. `~` and variables "
+            "are not expanded in cwd."
+        )
+    return None
 
 
 # ── A failed pipeline stage hidden behind the last one ──

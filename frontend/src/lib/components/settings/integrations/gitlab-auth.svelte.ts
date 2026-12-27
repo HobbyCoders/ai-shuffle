@@ -30,7 +30,7 @@ export class GitLabAuthFlow {
 	host = $state<string | null>(null);
 	/** The saved token is not usable right now (revoked, server down). */
 	warning = $state('');
-	/** The status read was refused (unapproved device). */
+	/** The status read was refused (not the owner). */
 	forbidden = $state(false);
 	serverInput = $state(GITLAB_DEFAULT_HOST);
 	token = $state('');

@@ -3,6 +3,7 @@
 import pytest
 import json
 import os
+import shutil
 import sys
 import subprocess
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 # Add parent directories to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 
+from app.core import hook_service
 from app.core.hook_service import execute_plugin_hook, _get_jq_shim_env
 
 
@@ -64,6 +66,54 @@ class TestJQShimExecution:
 
         assert result.returncode == 0, f"Failed: {result.stderr}"
         assert json.loads(result.stdout.strip()) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no executable bit")
+class TestShimWithoutExecutableBit:
+    """A version unpacked by an updater from before #2249 has a 0644 shim."""
+
+    @pytest.fixture
+    def installed(self, tmp_path, monkeypatch):
+        shim = tmp_path / "app" / "core" / "jq_shim" / "bin" / "jq"
+        shim.parent.mkdir(parents=True)
+        shutil.copyfile(Path(hook_service.__file__).parent / "jq_shim" / "bin" / "jq", shim)
+        shim.chmod(0o644)
+        monkeypatch.setattr(hook_service, "__file__", str(tmp_path / "app" / "core" / "hook_service.py"))
+        return shim
+
+    @pytest.mark.asyncio
+    async def test_hook_runs_jq_from_the_installed_tree(self, installed, tmp_path):
+        content = installed.read_bytes()
+        hook_def = {"command": "command -v jq >&2; jq '{tool: .tool_name}'", "timeout": 20, "plugin_path": str(tmp_path)}
+        stderr = []
+
+        async def collect(_plugin, text, _severity):
+            stderr.append(text)
+
+        result = await execute_plugin_hook(hook_def, {"tool_name": "Edit"}, str(tmp_path), collect)
+
+        assert result == {"tool": "Edit"}, stderr
+        assert stderr == [str(installed)]
+        assert installed.stat().st_mode & 0o7777 == 0o755
+        assert installed.read_bytes() == content  # signed trees are verified by content
+
+    def test_a_failing_repair_warns_once_and_is_retried_until_it_succeeds(self, installed, monkeypatch, caplog):
+        attempts = []
+
+        def refuse(path, _mode):
+            attempts.append(path)
+            raise PermissionError("read-only")
+
+        with monkeypatch.context() as locked:
+            locked.setattr(Path, "chmod", refuse)
+            for _ in range(3):
+                env = _get_jq_shim_env({"PATH": "/usr/bin"})
+                assert env["PATH"] == f"{installed.parent}{os.pathsep}/usr/bin"
+        assert attempts == [installed] * 3
+        assert [r.levelname for r in caplog.records if "jq shim" in r.getMessage()] == ["WARNING"]
+
+        _get_jq_shim_env({"PATH": "/usr/bin"})
+        assert os.access(installed, os.X_OK)
 
 
 class TestHookServiceIntegration:

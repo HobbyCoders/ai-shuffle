@@ -3,8 +3,9 @@
  *
  * A worker links to exactly one Shuffle account through the account hub. The
  * link gives the account's other workers a peer for settings sync, gives the
- * phone app a worker to control, and enables remote browser access. Local and
- * LAN use never require an account.
+ * phone app a worker to control, and gives this worker an address away from
+ * home. Browsers do not sign in through the account. Local and LAN use never
+ * require one.
  *
  * `GET /mobile/hub/connection` is the link state; `POST` starts (or reopens)
  * a ten-minute offer whose code the owner claims in the browser or with the

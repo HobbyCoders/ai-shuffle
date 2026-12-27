@@ -786,6 +786,10 @@ def extract_source(archive, target, revision):
                     while chunk := source.read(1024 * 1024):
                         digest.update(chunk)
                         output.write(chunk)
+                # The archive's executable bit and nothing else of its mode: a
+                # shipped launcher (app/core/jq_shim/bin/jq) must stay runnable.
+                if (item.external_attr >> 16) & 0o111:
+                    destination.chmod(0o755)
                 files.append(("/".join(relative), digest.hexdigest()))
         return files
 

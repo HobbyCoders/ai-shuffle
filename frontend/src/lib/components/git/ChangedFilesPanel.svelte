@@ -308,7 +308,7 @@
 				Object.fromEntries(files.map(f => [f.file, f.category]))
 			);
 		} catch (e) {
-			reportFailure("Couldn't discard the changes", e);
+			reportFailure("Couldn't discard everything", e);
 		} finally {
 			for (const p of paths) clearInFlight(p);
 		}
@@ -316,14 +316,15 @@
 
 	// ── Helpers ─────────────────────────────────────────────────────────
 
+	// A folder row (another checkout in this one) ends in "/" and keeps it.
 	function basename(filepath: string): string {
-		const parts = filepath.replace(/\\/g, '/').split('/');
-		return parts[parts.length - 1];
+		const normalized = filepath.replace(/\\/g, '/');
+		return normalized.slice(normalized.lastIndexOf('/', normalized.length - 2) + 1);
 	}
 
 	function dirname(filepath: string): string {
 		const normalized = filepath.replace(/\\/g, '/');
-		const idx = normalized.lastIndexOf('/');
+		const idx = normalized.lastIndexOf('/', normalized.length - 2);
 		return idx > 0 ? normalized.slice(0, idx) + '/' : '';
 	}
 

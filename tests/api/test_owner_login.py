@@ -199,6 +199,8 @@ def test_wrong_password_is_refused_and_right_one_signs_in(app):
     assert lan.get('/owner').json() == {'admin': True}
     status = lan.get('/api/v1/auth/status').json()
     assert status['authenticated'] and status['is_admin'] and not status['local_access']
+    # 'account' only says this browser signed in, not that it used an account (#2264).
+    assert status['auth_mode'] == 'account' and not status['paired_client']
     # The cookie is ambient: mutations still need a same-origin page.
     assert lan.post('/owner', headers={'Origin': 'https://evil.example'}).status_code == 403
     assert ws_result(lan, LAN[1], headers={'Origin': LAN[1]}) == {'authenticated': True, 'kind': 'admin'}

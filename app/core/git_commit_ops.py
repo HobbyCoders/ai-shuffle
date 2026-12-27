@@ -7,6 +7,7 @@ commit, push, pull, stash, and conflict detection.
 
 import logging
 import os
+import subprocess
 import unicodedata
 from typing import Dict, List, Optional, Tuple
 
@@ -104,6 +105,95 @@ def _untracked_discard_target(
     return target
 
 
+def _link_or_checkout(root: str, path: str, clear: Optional[set] = None) -> Optional[str]:
+    """The first part of *path* below *root* that is a link or another checkout.
+
+    Discard stops there: a link is only ever removed itself, and a folder with
+    its own ``.git`` (a linked worktree, a clone, a submodule) holds work this
+    repository's status never listed. Any ``.git`` entry counts, so a worktree
+    whose registration is broken is still one. *clear* remembers folders already
+    found to be neither, for callers that check many paths.
+    """
+    current = root
+    for part in os.path.relpath(path, root).split(os.sep):
+        current = os.path.join(current, part)
+        if clear is not None and current in clear:
+            continue
+        if _is_link_like(current) or os.path.lexists(os.path.join(current, ".git")):
+            return current
+        if clear is not None:
+            clear.add(current)
+    return None
+
+
+def _shown(root: str, path: str) -> str:
+    """*path* as Git and the user write it: relative to *root*, with slashes."""
+    return os.path.relpath(path, root).replace(os.sep, "/")
+
+
+def _some(names: List[str]) -> str:
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
+def _separate_checkouts(names: List[str]) -> str:
+    if len(names) == 1:
+        return f"{names[0]} is a separate Git checkout, so its files were not touched."
+    return f"{_some(names)} are separate Git checkouts, so their files were not touched."
+
+
+def _out_of_reach(root: str, path: str) -> Optional[str]:
+    """Why *path* is not this checkout's to change, or None.
+
+    *path* is taken as written, never resolved: below a link it names a file
+    somewhere else. A link that is itself *path* is fine.
+    """
+    stop = _link_or_checkout(root, path)
+    if stop is None or (stop == path and _is_link_like(path)):
+        return None
+    if _is_link_like(stop):
+        return f"{_shown(root, stop)} is a link, so nothing below it was touched."
+    return _separate_checkouts([_shown(root, stop)])
+
+
+def _delete_paths(paths: List[str], folder: Optional[str]) -> List[str]:
+    """Delete files and links, then what that leaves empty in *folder*.
+
+    Returns the paths that could not be deleted.
+    """
+    kept = []
+    for path in paths:
+        try:
+            if _is_link_like(path):
+                _remove_link(path)
+            else:
+                os.remove(path)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            logger.warning(f"Failed to delete untracked file {path}: {e}")
+            kept.append(path)
+            continue
+        parent = os.path.dirname(path)
+        while folder and (parent == folder or parent.startswith(folder + os.sep)):
+            try:
+                os.rmdir(parent)
+            except OSError:
+                break
+            parent = os.path.dirname(parent)
+    if folder and not kept:
+        # Folders that were empty all along: only if nothing else is in there,
+        # not even the empty ``.git`` of a broken checkout.
+        for parent, dirs, files in os.walk(folder):
+            if files or any(
+                _is_dotgit_alias(d) or _is_link_like(os.path.join(parent, d)) for d in dirs
+            ):
+                break
+        else:
+            for parent, _dirs, _files in os.walk(folder, topdown=False):
+                os.rmdir(parent)
+    return kept
+
+
 _REFNAME_FORBIDDEN = frozenset(" ~^:?*[\\")
 
 
@@ -194,19 +284,129 @@ class GitCommitMixin:
             logger.error(f"Error unstaging files: {e}")
             return False
 
+    def _untracked_plan(
+        self, root: str, files: List[str]
+    ) -> Tuple[Dict[str, List[str]], Dict[str, str]]:
+        """What discarding untracked *files* may delete: ``(plan, reasons)``.
+
+        ``plan`` maps an entry to the paths to delete, ``reasons`` an entry to
+        why it, or part of it, is kept; an entry in neither is refused. Status
+        lists a new folder as one entry even when ignored files or other
+        checkouts sit inside it, so a folder stands for the files Git itself
+        lists as new.
+        """
+        plan: Dict[str, List[str]] = {}
+        reasons: Dict[str, str] = {}
+        folders: Dict[str, str] = {}
+        for f in files:
+            path = os.path.normpath(os.path.join(root, f))
+            if not path.startswith(root + os.sep):
+                continue
+            reason = _out_of_reach(root, path)
+            if reason is None and _untracked_discard_target(root, root, f) is None:
+                continue
+            if reason is None and "\ufffd" in f:
+                reason = f"The name of {f} could not be read, so it was kept."
+            if reason:
+                reasons[f] = reason
+            elif os.path.isdir(path) and not _is_link_like(path):
+                folders[f] = path
+            else:
+                plan[f] = [path]
+        if not folders:
+            return plan, reasons
+
+        listed: Optional[List[str]] = None
+        try:
+            result = self._run_git(
+                root,
+                ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z",
+                 "--", *(_shown(root, folder) for folder in folders.values())],
+                timeout=30,
+            )
+            if result.returncode == 0:
+                listed = [name for name in result.stdout.split("\0") if name]
+        except (subprocess.SubprocessError, OSError) as e:
+            logger.warning(f"Listing untracked files in {root} failed: {e}")
+        clear: set = set()
+        for f, folder in folders.items():
+            name = _shown(root, folder)
+            if listed is None:
+                reasons[f] = f"Git could not list the new files in {name}, so nothing in it was deleted."
+                continue
+            delete: Dict[str, None] = {}
+            unreadable: List[str] = []
+            checkouts: Dict[str, None] = {}
+            for new in listed:
+                if not new.startswith(name + "/"):
+                    continue
+                if "\ufffd" in new:  # not UTF-8, so this may be another file's name
+                    unreadable.append(new)
+                    continue
+                path = os.path.join(root, os.path.normpath(new))
+                stop = _link_or_checkout(root, path, clear)
+                if stop is None or _is_link_like(stop):
+                    # Git can list files through a Windows junction: the junction
+                    # is what is new here, never what it leads to.
+                    delete[stop or path] = None
+                else:
+                    checkouts[_shown(root, stop)] = None
+            plan[f] = list(delete)
+            kept = []
+            if unreadable:
+                kept.append(f"The names of some files could not be read, so they were kept: {_some(unreadable)}.")
+            if checkouts:
+                kept.append(_separate_checkouts(list(checkouts)))
+            if kept:
+                reasons[f] = " ".join(kept)
+        return plan, reasons
+
+    def _restore_refusal(self, root: str, file: str, staged: bool) -> Optional[str]:
+        """Why ``git checkout -- file`` must not run, or None.
+
+        Git writes through another checkout that now occupies a tracked folder,
+        and to restore a file it deletes a folder that took the file's place,
+        with everything in it. A Windows junction is such a folder to Git, which
+        clears what it leads to; a symlink is replaced itself. A submodule is a
+        tracked folder and is left to Git.
+        """
+        path = os.path.normpath(os.path.join(root, file))
+        name = _shown(root, path)
+        if path != root:
+            if _is_link_like(path) and not os.path.islink(path):
+                return _out_of_reach(root, path) or (
+                    f"{name} is a junction, and restoring it could delete files in the "
+                    "folder it leads to, so it was not touched.")
+            if _is_link_like(path) or not os.path.isdir(path):
+                return _out_of_reach(root, path)
+            source = ["ls-tree", "-z", "HEAD"] if staged else ["ls-files", "-s", "-z"]
+            entry = self._run_git(root, ["--literal-pathspecs", *source, "--", name]).stdout
+            if entry.startswith("160000 ") and entry.endswith(f"\t{name}\0"):
+                return _out_of_reach(root, os.path.dirname(path)) if "/" in name else None
+            reason = _out_of_reach(root, path)
+            if reason:
+                return reason
+        return f"{name} is a folder, and restoring it could delete files in it, so it was not touched."
+
     def discard_changes(
         self,
         working_dir: str,
         files: List[str],
         file_statuses: Optional[Dict[str, str]] = None,
-    ) -> Tuple[bool, List[str]]:
+    ) -> Tuple[bool, List[str], Dict[str, str]]:
         """
         Discard changes for specific files.
 
         Routes to the appropriate git command based on file status:
         - modified (tracked, unstaged): git checkout -- <file>
         - staged: git reset HEAD -- <file>, then git checkout -- <file>
-        - untracked: delete the file from disk
+        - untracked: delete the file from disk; of a folder, only the files Git
+          lists as new. Ignored files stay.
+
+        Another checkout (a chat's worktree, a clone) is never touched, whether
+        it is the entry itself, inside it or around it, and nothing is changed
+        below a link. What may be deleted is settled before anything changes:
+        discarding a .gitignore in the same request changes what Git ignores.
 
         Args:
             working_dir: Repository directory
@@ -215,10 +415,12 @@ class GitCommitMixin:
                           If not provided, auto-detects from git status.
 
         Returns:
-            Tuple of (overall_success, list_of_failed_files)
+            Tuple of (overall_success, list_of_failed_files, reasons), where
+            reasons maps a failed file to a sentence for the user, if there is one
         """
-        failed: List[str] = []
-        real_working_dir = os.path.realpath(working_dir)
+        failed: set = set()
+        reasons: Dict[str, str] = {}
+        root = os.path.realpath(working_dir)
 
         # Auto-detect statuses if not provided
         if not file_statuses:
@@ -238,59 +440,76 @@ class GitCommitMixin:
         untracked = [f for f in files if file_statuses.get(f) == "untracked"]
 
         try:
+            plan, reasons = self._untracked_plan(root, untracked)
+            for f in untracked:
+                if f not in plan and f not in reasons:
+                    logger.warning(f"Refusing to delete path outside the checkout: {f}")
+                    failed.add(f)
+            for group, is_staged in ((staged, True), (modified, False)):
+                for f in list(group):
+                    reason = self._restore_refusal(root, f, is_staged)
+                    if reason:
+                        reasons[f] = reason
+                        group.remove(f)
+
+            # A file staged as deleted can also be in a new folder. Restoring it
+            # is Git's to do: deleted here, a failed restore would leave it gone.
+            restoring = {os.path.normpath(os.path.join(root, f)) for f in staged + modified}
+
+            # Deleted first, so nothing new is left in the way of a restore
+            for f, paths in plan.items():
+                path = os.path.normpath(os.path.join(root, f))
+                folder = path if os.path.isdir(path) and not _is_link_like(path) else None
+                try:
+                    undeleted = [_shown(root, p) for p in _delete_paths(
+                        [p for p in paths if p not in restoring], folder)]
+                except OSError as e:
+                    logger.warning(f"Failed to delete untracked file {f}: {e}")
+                    failed.add(f)
+                    continue
+                if undeleted:
+                    reasons[f] = " ".join(
+                        [f"Could not delete {_some(undeleted)}.", *filter(None, [reasons.get(f)])])
+                elif not paths and f not in reasons and os.path.isdir(path):
+                    reasons[f] = f"{_shown(root, path)} has no new files, only ones Git ignores or tracks."
+
             # Unstage staged files first, then restore
             if staged:
                 result = self._run_git(
-                    working_dir, ["reset", "HEAD", "--"] + staged, timeout=30
+                    working_dir, ["--literal-pathspecs", "reset", "HEAD", "--"] + staged, timeout=30
                 )
                 if result.returncode != 0:
                     logger.warning(f"Failed to reset staged files: {result.stderr}")
-                    failed.extend(staged)
+                    failed.update(staged)
                     staged = []  # Don't try checkout on files we couldn't reset
 
                 # Checkout the successfully reset files
                 if staged:
                     result = self._run_git(
-                        working_dir, ["checkout", "--"] + staged, timeout=30
+                        working_dir, ["--literal-pathspecs", "checkout", "--"] + staged, timeout=30
                     )
                     if result.returncode != 0:
                         logger.warning(f"Failed to checkout staged files: {result.stderr}")
-                        failed.extend(staged)
+                        failed.update(staged)
 
             # Checkout modified files
             if modified:
                 result = self._run_git(
-                    working_dir, ["checkout", "--"] + modified, timeout=30
+                    working_dir, ["--literal-pathspecs", "checkout", "--"] + modified, timeout=30
                 )
                 if result.returncode != 0:
                     logger.warning(f"Failed to checkout modified files: {result.stderr}")
-                    failed.extend(modified)
-
-            # Delete untracked files (with path traversal protection)
-            for f in untracked:
-                full_path = _untracked_discard_target(working_dir, real_working_dir, f)
-                if full_path is None:
-                    logger.warning(f"Refusing to delete path outside the checkout: {f}")
-                    failed.append(f)
-                    continue
-                try:
-                    if _is_link_like(full_path):
-                        _remove_link(full_path)
-                    elif os.path.isdir(full_path):
-                        import shutil
-                        shutil.rmtree(full_path)
-                    elif os.path.exists(full_path):
-                        os.remove(full_path)
-                except OSError as e:
-                    logger.warning(f"Failed to delete untracked file {f}: {e}")
-                    failed.append(f)
+                    failed.update(modified)
 
         except Exception as e:
             logger.error(f"Error discarding changes: {e}")
-            failed.extend(files)
+            failed.update(files)
 
+        for f, reason in reasons.items():
+            logger.warning(f"Kept {f} or part of it: {reason}")
         self.invalidate_status_cache(working_dir)
-        return (len(failed) == 0, failed)
+        kept = [f for f in files if f in failed or f in reasons]
+        return (not kept, kept, reasons)
 
     def commit(
         self,

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { loginItemControl } from '../dist/main/login-item.js';
-import { exerciseWindowsStartup } from './helpers/windows-startup.mjs';
+import { exerciseWindowsStartup, installerProgress, runReported, warmInstallerPowerShell } from './helpers/windows-startup.mjs';
 
 const win = {
 	platform: 'win32', packaged: false, preview: false,
@@ -104,6 +107,41 @@ test('only supported installed apps get the native capability; none writes at st
 	assert.ok(loginItemControl(app, mac));
 });
 
+test('a failed fixture command says whether it exited or ran out of time, and how far a killed installer got', async t => {
+	const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'shuffle-fixture-report-'));
+	t.after(() => fs.rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+	const plugins = path.join(temp, 'nsx1.tmp');
+	const missing = path.join(temp, 'missing');
+	await fs.mkdir(plugins);
+	await fs.writeFile(path.join(plugins, 'nsExec.dll'), '');
+	const run = (script, timeout, evidence = () => installerProgress(temp, missing)) =>
+		runReported(process.execPath, ['-e', script], { timeout }, evidence);
+	const hang = 'setInterval(() => {}, 1000)';
+	const outOfTime = error => error.killed === true && error.signal === 'SIGTERM' && error.code === null &&
+		/\ncode null, signal SIGTERM, killed true, after \d+ ms \(limit 500 ms\)\n/.test(error.message);
+	assert.equal((await run('console.log("done")', 20_000)).stdout.trim(), 'done');
+	await assert.rejects(run('process.exit(2)', 20_000), error => {
+		assert.match(error.message, /\ncode 2, signal null, killed false, after \d+ ms \(limit 20000 ms\)$/);
+		return error.code === 2 && !error.killed; // the rollback check reads these
+	});
+	await assert.rejects(run(hang, 500), error => {
+		assert.ok(error.message.endsWith(`\n${missing}: ENOENT\n${plugins}: nsExec.dll`), error.message);
+		return outOfTime(error);
+	});
+	await assert.rejects(run(hang, 500, async () => { throw Error('cannot list'); }), error => {
+		assert.ok(error.message.endsWith('\nevidence unavailable: cannot list'), error.message);
+		return outOfTime(error);
+	});
+});
+
+test('the PowerShell warm-up reports a failure and leaves the verdict to the installer', async t => {
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shuffle-fixture-warm-'));
+	t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+	const said = [];
+	await warmInstallerPowerShell({ diagnostic: line => said.push(line) }, process.env, root);
+	assert.equal(said.length, 1);
+	assert.match(said[0], /PowerShell failed; the installer has a fallback\. .*ENOENT/);
+});
 
 // This writes only unique fixture values in a disposable runner's HKCU.
 test('Windows desktop writer and compiled installer serialize startup across rollback, upgrades and removal', {

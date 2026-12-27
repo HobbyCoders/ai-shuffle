@@ -10,12 +10,13 @@ import type { WorkerDeviceConfirmation } from '$lib/api/worker-device-confirmati
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() }));
 const banner = vi.hoisted(() => vi.fn());
+const authStatus = vi.hoisted(() => ({ auth_mode: 'local' }));
 vi.mock('$lib/api/client', () => ({ api, getErrorMessage: (e: Error) => e.message }));
 vi.mock('$lib/stores/app-data.svelte', () => ({ appData: { dropDeviceSessions: vi.fn() } }));
 vi.mock('$lib/stores/notifications', () => ({ notify: { banner } }));
 vi.mock('$lib/stores/auth.svelte', async () => {
 	const { writable } = await import('svelte/store');
-	return { isAdmin: writable(true), auth: { current: { status: { auth_mode: 'local' } }, logout: vi.fn() } };
+	return { isAdmin: writable(true), auth: { current: { status: authStatus }, logout: vi.fn() } };
 });
 
 import DevicesCollection from './DevicesCollection.svelte';
@@ -93,6 +94,7 @@ beforeEach(async () => {
 	vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 	settingsNav.reset();
 	confirmations = null;
+	authStatus.auth_mode = 'local';
 	status = enrolled();
 	availability = { worker_id: 'self', desktop: true, always_on: false, always_on_override: null };
 	connection = { signed_in: true, status: 'connected', code: null, qr_svg: null, error: null };
@@ -363,6 +365,26 @@ describe('Devices list', () => {
 		await fireEvent.click(toggle);
 		expect((await screen.findByRole('alert')).textContent).toBe('Admin required');
 		expect(screen.getByRole('switch', { name: /Always on/ }).getAttribute('aria-checked')).toBe('true');
+	});
+
+	it('shows the remote access address to open in a paired browser (#2264)', async () => {
+		connection = {
+			signed_in: true, profile_ready: true, status: 'connected', url: 'https://shuffle-demo.example.com',
+			code: null, qr_svg: null, error: null, refusal: null
+		};
+		await model.account.refresh();
+		show('account');
+		expect(screen.getByText('https://shuffle-demo.example.com')).toBeTruthy();
+	});
+
+	it('does not claim an account sign-in for a browser that used the owner password (#2264)', async () => {
+		// What /auth/status reports for a LAN password session (test_owner_login.py).
+		authStatus.auth_mode = 'account';
+		show('account');
+		const row = screen.getByText('This browser').closest('.st-row') as HTMLElement;
+		expect(row.textContent).toMatch(/Signed in\s*$/);
+		expect(screen.queryByText(/through the account/)).toBeNull();
+		expect(screen.getByRole('button', { name: 'Sign out browser' })).toBeTruthy();
 	});
 
 	it('shows the tunnel limit refusal with a Cloud link', async () => {

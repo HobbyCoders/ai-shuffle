@@ -134,7 +134,7 @@ Each `[[permission.rules]]` entry:
 |---|---|---|
 | `tool` | yes | Glob over the tool name: `Bash`, `mcp__*`, `*`. |
 | `decision` | no (`"ask"`) | `allow`, `deny`, or `ask`. |
-| `input_globs` | no | Table of input field to glob, matched against the stringified value. Every listed field must match. |
+| `input_globs` | no | Table of input field to glob, matched against the stringified value. Every listed field must match. On `Bash` and `Monitor`, a `deny` or `ask` rule on `cwd` also matches other spellings of the same folder (relative, through a link); an `allow` rule matches only what the call wrote. |
 
 ```toml
 [permission]

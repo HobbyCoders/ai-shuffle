@@ -518,6 +518,46 @@ class _Revoked:
     """Sentinel from ``_receive_frame``: the watchdog found the key revoked."""
 
 
+async def read_queue_snapshot(session_id: str) -> Dict[str, Any]:
+    """The chat's waiting messages as the worker that runs it holds them."""
+    from app.network import control
+
+    # A mirror has no executable turns. Read through the same authenticated
+    # owner relay as remote sends, never mistake our empty table for its queue.
+    owner = None
+    try:
+        row = await run_sync(database.get_session, session_id)
+        if row is None:
+            raise LookupError("Unknown session")
+        owner = control.owner_of(row)
+        if owner:
+            snapshot = await control.call(owner, "queue-view", {"session_id": session_id})
+            if (snapshot.get("queue_status") != "available"
+                    or not isinstance(snapshot.get("queued_messages"), list)
+                    or not isinstance(snapshot.get("pending_peer_messages"), list)):
+                raise ValueError("Owner did not return a queue snapshot")
+        else:
+            snapshot = {
+                "queued_messages": await run_sync(_v2_queue_view, session_id),
+                "pending_peer_messages": await run_sync(_v2_peer_queue_view, session_id),
+                "queue_status": "available",
+            }
+        current = await run_sync(database.get_session, session_id)
+        if current is None or control.owner_of(current) != owner:
+            raise ValueError("Queue owner changed during watch")
+    except Exception as exc:
+        logger.log(
+            logging.INFO if _owner_known_offline(owner, exc) else logging.WARNING,
+            "[Queue] Failed to load queued messages for %s on watch: %s",
+            session_id, exc, extra={"session_id": session_id},
+        )
+        # Deliberately OMIT both arrays: unavailable is not an authoritative
+        # empty snapshot. Clients retain cached chips and can re-watch to retry.
+        snapshot = {"queue_status": "unavailable"}
+    snapshot["queue_owner_device_id"] = owner
+    return snapshot
+
+
 class ChatWebSocketHandler:
     """Handles a single WebSocket chat connection lifecycle."""
 
@@ -1977,6 +2017,8 @@ class ChatWebSocketHandler:
             # An outdated effort or window the owner dropped: this worker's
             # open composers show the saved one, as the owner's do (#1609).
             await control.announce_owner_settings(session_id, submitted)
+            if submitted.get("waiting"):
+                await self._v2_broadcast_queue(session_id, remote=True)
             if not client_message_id:
                 await self.send_json({"type": "query_queued", "session_id": session_id})
             return submitted
@@ -2101,7 +2143,8 @@ class ChatWebSocketHandler:
                     await self._forward_unreachable(session_id, exc)
                 except control.ControlRefused as exc:
                     await self.send_json({"type": "error", "session_id": session_id, "message": str(exc)})
-                await self._v2_broadcast_queue(session_id)
+                # The owner's queue, never this mirror's empty table.
+                await self._v2_broadcast_queue(session_id, remote=True)
                 return
             from app.core.query_session_lifecycle import capture_stop_scope, stop_all_background_tasks
 
@@ -2233,7 +2276,7 @@ class ChatWebSocketHandler:
                     message.get("message_id"), message.get("client_message_id"),
                 )
             if steered:
-                await self._v2_broadcast_queue(session_id)
+                await self._v2_broadcast_queue(session_id, remote=bool(owner_device))
                 await self.send_json({"type": "interrupt_confirmed", "session_id": session_id,
                                       "turn_continues": True})
                 return
@@ -2541,42 +2584,7 @@ class ChatWebSocketHandler:
 
     async def _read_watch_queue(self, session_id: str) -> Dict[str, Any]:
         """Build an owner-checked snapshot for one hydration attempt."""
-        from app.network import control
-
-        # A mirror has no executable turns. Read through the same authenticated
-        # owner relay as remote sends, never mistake our empty table for its queue.
-        owner = None
-        try:
-            row = await run_sync(database.get_session, session_id)
-            if row is None:
-                raise LookupError("Unknown session")
-            owner = control.owner_of(row)
-            if owner:
-                snapshot = await control.call(owner, "queue-view", {"session_id": session_id})
-                if (snapshot.get("queue_status") != "available"
-                        or not isinstance(snapshot.get("queued_messages"), list)
-                        or not isinstance(snapshot.get("pending_peer_messages"), list)):
-                    raise ValueError("Owner did not return a queue snapshot")
-            else:
-                snapshot = {
-                    "queued_messages": await run_sync(_v2_queue_view, session_id),
-                    "pending_peer_messages": await run_sync(_v2_peer_queue_view, session_id),
-                    "queue_status": "available",
-                }
-            current = await run_sync(database.get_session, session_id)
-            if current is None or control.owner_of(current) != owner:
-                raise ValueError("Queue owner changed during watch")
-        except Exception as exc:
-            logger.log(
-                logging.INFO if _owner_known_offline(owner, exc) else logging.WARNING,
-                "[Queue] Failed to load queued messages for %s on watch: %s",
-                session_id, exc, extra={"session_id": session_id},
-            )
-            # Deliberately OMIT both arrays: unavailable is not an authoritative
-            # empty snapshot. Clients retain cached chips and can re-watch to retry.
-            snapshot = {"queue_status": "unavailable"}
-        snapshot["queue_owner_device_id"] = owner
-        return snapshot
+        return await read_queue_snapshot(session_id)
 
     # ------------------------------------------------------------------
     # handle_close_session
@@ -2890,20 +2898,18 @@ class ChatWebSocketHandler:
         and directly to THIS socket (which is unregistered from the sync engine
         while streaming, so the broadcast alone would not reach it). Same wire
         shape as the legacy ``queued_messages`` path — the frontend is unchanged.
+
+        ``remote``: another worker runs the chat. Its queue is read in the
+        background, so a slow or offline owner never holds up this socket.
         """
         # Also invalidate when this socket is not currently registered for sync.
         invalidate_queue_snapshot(session_id)
         if remote:
-            snapshot = await self._read_watch_queue(session_id)
-            if snapshot.get("queue_status") != "available":
-                await self.send_json({"type": "sync", "event_type": "queue_updated",
-                                      "session_id": session_id, "data": snapshot})
-                return
-            queue = snapshot["queued_messages"]
-            peer_queue = snapshot["pending_peer_messages"]
-        else:
-            queue = await run_sync(_v2_queue_view, session_id)
-            peer_queue = await run_sync(_v2_peer_queue_view, session_id)
+            from app.network import queue_sync
+            queue_sync.refresh_soon(session_id, self.send_json)
+            return
+        queue = await run_sync(_v2_queue_view, session_id)
+        peer_queue = await run_sync(_v2_peer_queue_view, session_id)
         await sync_engine.broadcast_queue_updated(session_id, queue, pending_peer_messages=peer_queue)
         await self.send_json({
             "type": "sync",
@@ -3030,7 +3036,7 @@ class ChatWebSocketHandler:
             except control.ControlRefused as exc:
                 await self.send_json({"type": "error", "session_id": session_id, "message": str(exc)})
                 return
-            await self._v2_broadcast_queue(session_id)
+            await self._v2_broadcast_queue(session_id, remote=True)
             return submitted
         turn_id = await turn_manager.submit_async(
             session_id,
@@ -3227,6 +3233,22 @@ class ChatWebSocketHandler:
         if not session_id:
             return
         if not await self._may_act_on_session(session_id):
+            return
+
+        if not await self._authorize_mobile_session(session_id):
+            return
+
+        if await self._network_owner(session_id):
+            # Only the owner can clear its queue: withdraw each message there, as
+            # × on every chip does. This mirror's own table is always empty.
+            snapshot = await self._read_watch_queue(session_id)
+            for row in snapshot.get("queued_messages") or []:
+                command = row.get("client_message_id")
+                await self.handle_remove_queued_message({
+                    "session_id": session_id, "message_id": row.get("id"),
+                    "client_message_id": command if _valid_client_message_id(command) else None,
+                })
+            await self._v2_broadcast_queue(session_id, remote=True)
             return
 
         # v2 turns cutover: abort every user-visible queued turn (kept as
