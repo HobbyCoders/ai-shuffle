@@ -499,7 +499,7 @@
 				case 'settle': {
 					// On the phone the list stays as it is: settling never navigates there.
 					if (platform.isMobile) {
-						await moveChat(session, false, null);
+						await moveChat(id, false);
 						break;
 					}
 					// Read before the wait: the row leaves Active at once and this card

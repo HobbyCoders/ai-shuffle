@@ -283,7 +283,7 @@ describe('SessionCard actions', () => {
 
 		await fireEvent.click(screen.getByTitle('Settle chat'));
 
-		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false, null);
+		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false);
 		// The mobile shell's onSettled callback creates a new chat AND closes
 		// the drawer. Neither navigation callback should run for this action.
 		expect(onSettled).not.toHaveBeenCalled();
@@ -538,7 +538,7 @@ describe('SessionCard swipe gestures', () => {
 			unmount();
 		};
 		await swipeAway();
-		expect(mocks.setSessionActive).toHaveBeenCalledExactlyOnceWith('session-a', false, null);
+		expect(mocks.setSessionActive).toHaveBeenCalledExactlyOnceWith('session-a', false);
 		expect(mocks.banner).not.toHaveBeenCalled();
 		mocks.setSessionActive.mockRejectedValueOnce(new Error('offline'));
 		await swipeAway();

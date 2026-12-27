@@ -128,7 +128,7 @@ describe('the phone shell', () => {
 	it('offers Undo in the bar while the notice lasts', async () => {
 		renderShell();
 		const undo = vi.fn();
-		notify.banner('Chat settled', { persist: false, action: { label: 'Undo', onClick: undo } });
+		notify.banner('Removed notes.txt.', { persist: false, action: { label: 'Undo', onClick: undo } });
 		await tick();
 		expect(screen.queryByRole('button', { name: 'Ask anything' })).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));

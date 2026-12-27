@@ -53,11 +53,6 @@
 		if (id) void action(id);
 	}
 
-	function bringBack() {
-		const moved = chat;
-		if (moved) act(() => moveChat(moved, true));
-	}
-
 	function saveName(event: SubmitEvent) {
 		event.preventDefault();
 		const current = chat?.title ?? '';
@@ -89,7 +84,7 @@
 	{:else}
 		<PhoneMenu label="Chat actions">
 			{#if returns}
-				<button type="button" class="phone-sheet-row" aria-label="Move chat to Active" onclick={bringBack}><Inbox {...ICON} />Move to Active</button>
+				<button type="button" class="phone-sheet-row" aria-label="Move chat to Active" onclick={() => act((id) => moveChat(id, true))}><Inbox {...ICON} />Move to Active</button>
 			{/if}
 			<button type="button" class="phone-sheet-row" onclick={() => { renameValue = chat?.title ?? ''; renaming = true; }}><Pencil {...ICON} />Rename</button>
 			<button type="button" class="phone-sheet-row" onclick={() => act(forkSessionTo)}><GitFork {...ICON} />Fork</button>
