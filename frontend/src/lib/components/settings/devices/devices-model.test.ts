@@ -236,7 +236,7 @@ it.each(['/cluster/installs', '/pairing/clients'])(
 	}
 );
 
-it('treats refused reads (unapproved device) as forbidden, not errors', async () => {
+it('treats refused reads (not the owner) as forbidden, not errors', async () => {
 	api.get.mockImplementation(async (path: string) => {
 		if (['/network/status', '/cluster/installs', '/pairing/clients'].includes(path))
 			throw { status: 403, detail: 'Admin only' };

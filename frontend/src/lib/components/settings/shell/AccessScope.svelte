@@ -5,7 +5,7 @@
 	 * For the rare control a viewer without owner rights may still use: the
 	 * Android app's AI content report (Google Play asks that every user can
 	 * report AI output). It only ever relaxes the access around it; everything
-	 * outside the scope keeps the shell's read-only mode and approval banner.
+	 * outside the scope keeps the shell's read-only mode and read-only banner.
 	 */
 	import type { Snippet } from 'svelte';
 	import { getSettingsAccess, setSettingsAccess } from '$lib/settings/access.svelte';

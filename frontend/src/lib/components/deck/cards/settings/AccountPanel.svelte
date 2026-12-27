@@ -25,7 +25,7 @@
 	const needsUsername = $derived(flow.needsUsername);
 	const accountWorkers = $derived(profile?.servers ?? []);
 	const refusal = $derived(flow.refusal);
-	const browserSignedInThroughAccount = $derived(variant === 'settings' && flow.browserViaAccount);
+	const browserSignedIn = $derived(variant === 'settings' && flow.browserSignedIn);
 	const remoteAccess = $derived(flow.remoteAccess);
 
 	/** Re-read the account inventory (exposed for callers holding the component). */
@@ -130,7 +130,7 @@
 			<p class="muted">These are account registrations, including offline devices. Local network members and direct pairings are separate from account registrations.</p>
 		{/if}
 		{#if flow.profileError}<div class="error-row"><p role="alert">{flow.profileError}</p><ActionButton type="button"  onclick={() => flow.loadProfile()}>Retry profile</ActionButton></div>{/if}
-		{#if browserSignedInThroughAccount}
+		{#if browserSignedIn}
 			<ActionButton type="button"  onclick={() => flow.signOutBrowser()}><LogOut size={13} /> Sign this browser out</ActionButton>
 		{/if}
 	{/if}

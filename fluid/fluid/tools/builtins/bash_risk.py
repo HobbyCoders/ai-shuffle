@@ -1871,12 +1871,12 @@ def _working_folders(cwd: object) -> list[str] | None:
     """
     if not isinstance(cwd, str) or not cwd.strip():
         return []
-    written = cwd.strip().replace("\\", "/").rstrip("/") or "/"
+    written = cwd.replace("\\", "/").rstrip("/") or "/"
     if _climbs_through_a_folder(written):
         return None
     folders = [written]
     try:
-        resolved = os.path.realpath(cwd.strip()).replace("\\", "/").rstrip("/") or "/"
+        resolved = os.path.realpath(cwd).replace("\\", "/").rstrip("/") or "/"
     except (OSError, ValueError):
         return None
     if resolved not in folders:
@@ -1926,14 +1926,17 @@ def classify(input: dict[str, Any]) -> str:
     if not _posix_shell():
         return WRITE  # cmd.exe: this module cannot read the command
     from fluid.tools.child_env import launch_changes_program_lookup, launch_cwd
+    from fluid.tools.shell import shell_cwd
 
     if launch_changes_program_lookup():
         # The session's settings choose where its shells find programs, or
         # what they run first: ``cat`` there need not be the worker's cat.
         return WRITE
     # The shell starts in the call's ``cwd``, or in the session's folder.
-    cwd = input.get("cwd") or launch_cwd()
-    token = _CALL_CWD.set(cwd if isinstance(cwd, str) else None)
+    cwd = shell_cwd(input.get("cwd"), launch_cwd())
+    if cwd is None and input.get("cwd"):
+        return WRITE  # a folder that cannot be told from the call
+    token = _CALL_CWD.set(cwd)
     try:
         read_only = is_read_only(command)
     finally:

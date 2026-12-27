@@ -49,6 +49,12 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Editing, animating and image-to-3D work with many more fal.ai models (Kling 3 and 4, Seedance and other reference-to-video models, Hunyuan3D, Rodin, Ideogram remix), and always run the model you picked. A model that needs a second file, such as a mask or a sound, says which.
 - A finished fal.ai run is never lost: a file that cannot be saved is given as fal's own link. A paired worker must be updated before it runs fal.ai models for another one.
 
+<<<<<<< 1bbb42954fa3a169847ce331966424c4355a3bad
+### Sign-in and security
+
+- A browser that cannot sign in at the remote access address now offers **Connect with a code**, and no longer points to a HobbyCoders account sign-in that browsers do not have. The Vault message and the [Remote access](/docs/getting-started/remote-access) page now say where the Vault works, including for a Docker worker.
+- Settings on a browser or phone paired with a code say that the device is not the owner, instead of asking for an approval that nothing can give.
+
 ### Git
 
 - Discarding a new folder in **Review changes** no longer deletes other checkouts inside it, such as the working copies of your chats, or files Git ignores. A folder that is itself another checkout is kept and the panel says so. To delete one on purpose, use **Files**.

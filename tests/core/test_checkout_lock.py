@@ -6,6 +6,7 @@ starts a peer with StartSession, and the peer runs ``git checkout -b`` in the
 first chat's folder.
 """
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -236,6 +237,63 @@ def test_non_shell_tools_and_unbound_sessions_are_ignored(project):
     assert checkout_lock.tool_denial(None, "Bash", bash("git switch main"), str(parent)) is None
     assert checkout_lock.tool_denial("other", "mcp__builtins__Monitor",
                                      {"command": "git switch main", "cwd": str(parent)}, None)
+
+
+def test_a_relative_call_cwd_is_checked_where_the_command_runs(project, tmp_path, monkeypatch, requires_symlinks):
+    """The lock reads the folder the shell tools start in (#2336)."""
+    pv2, base, parent = project
+    chat("other", pv2)
+    monkeypatch.chdir(tmp_path)
+
+    def denial(cwd, session_cwd):
+        return checkout_lock.tool_denial("other", "Monitor", {"command": "git switch main", "cwd": cwd},
+                                         str(session_cwd))
+
+    assert "Refused" in denial(os.path.relpath(parent, base), base)
+    assert denial(os.path.relpath(base, parent), parent) is None
+    # ``link/..`` is the target's parent, which is what a POSIX system opens.
+    # Windows collapses it by name first: the caller's own checkout.
+    inside = parent / "inside"
+    inside.mkdir()
+    (base / "link").symlink_to(inside, target_is_directory=True)
+    climbed = denial("link/..", base)
+    assert climbed is None if os.name == "nt" else "Refused" in climbed
+
+
+async def test_a_linked_start_folder_is_checked_where_git_climbs_from(project, requires_symlinks):
+    """The lock judges the checkout ``git -C ..`` really lands in from a linked
+    start folder: asked of Git itself, since Windows and POSIX differ."""
+    from fluid.tools.builtins.bash import handler
+    from fluid.tools.registry import ToolCtx
+
+    pv2, base, parent = project
+    chat("other", pv2)
+    inside = parent / "inside"
+    inside.mkdir()
+    link = base / "link"
+    link.symlink_to(inside, target_is_directory=True)
+    command = "git -C .. switch main"
+
+    def denial(session_cwd, command=command, **call):
+        return checkout_lock.tool_denial("other", "Bash", {"command": command, **call}, str(session_cwd))
+
+    async def lands_in_parent(session_cwd, git, **call):
+        out = await handler({"command": f"{git} rev-parse --show-toplevel", **call}, ToolCtx(cwd=str(session_cwd)))
+        assert not out.is_error, out.text
+        top = os.path.realpath(out.text.strip())
+        assert top in (os.path.realpath(base), os.path.realpath(parent))
+        return top == os.path.realpath(parent)
+
+    for session_cwd, call in ((base, {"cwd": "link"}), (base, {"cwd": str(link)}), (link, {})):
+        assert bool(denial(session_cwd, **call)) is await lands_in_parent(session_cwd, "git -C ..", **call)
+        assert "Refused" in denial(session_cwd, "git switch main", **call)
+    climbed = {"cwd": f"{link}/.."}
+    assert bool(denial(base, "git switch main", **climbed)) is await lands_in_parent(base, "git", **climbed)
+    if os.name != "nt":
+        assert "Refused" in denial(base, cwd="link") and "Refused" in denial(base, "git switch main", **climbed)
+    # The same shape inside the caller's own checkout stays free.
+    (base / "own").mkdir()
+    assert denial(base, cwd="own") is None
 
 
 def test_delegated_policy_refuses_with_the_cli_shell_directory(project):

@@ -29,7 +29,7 @@ export class GitHubAuthFlow {
 	authenticated = $state<boolean | null>(null);
 	user = $state<string | null>(null);
 	configDir = $state<string | null>(null);
-	/** The status read was refused (unapproved device). */
+	/** The status read was refused (not the owner). */
 	forbidden = $state(false);
 	method = $state<GitHubMethod>('web');
 	token = $state('');

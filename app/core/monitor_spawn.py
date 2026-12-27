@@ -27,7 +27,8 @@ Guardrails:
   (``monitor_summary_max_chars``, :func:`_summarize`); for a deliberate stop
   the attribution replaces the output tail. The full buffer stays available
   via TaskOutput.
-* the session cwd (``ctx.cwd``) when the model named none, as fluid's Bash does.
+* the session cwd (``ctx.cwd``) when the model named none, and as the start of a
+  relative one, as fluid's Bash does (``fluid.tools.shell.shell_cwd``).
 * an inline wait (``wait_seconds``): a command that settles inside the window
   returns its exit code and output in the receipt instead of parking.
 * an outcome-derived status (:func:`record_settled_status`): the row and the
@@ -1039,13 +1040,20 @@ def make_fluid_monitor_spawner(
                 )
                 caller_session_id = None
 
-        # The session's own working directory when the model named none —
-        # exactly what fluid's Bash does (`input.get("cwd") or ctx.cwd`), which
-        # is what the shared cwd parameter text promises ("default: the session
-        # cwd"). Without the fallback the shell would inherit the SERVER's
-        # cwd, and a git command meant for a worktree would fail with "fatal:
-        # not a git repository".
-        cwd = input.get("cwd") or getattr(ctx, "cwd", None) or None
+        # The session's own working directory when the model named none, and
+        # the folder a relative cwd starts from: exactly what fluid's Bash
+        # does, which is what the shared cwd parameter text promises
+        # ("default: the session cwd"). Otherwise the shell would run under
+        # the SERVER's cwd: a git command meant for a worktree would fail with
+        # "fatal: not a git repository", and an `npm ci` would replace the
+        # installed app's dependencies (#2336).
+        from fluid.tools.shell import cwd_problem, shell_cwd
+
+        cwd = shell_cwd(input.get("cwd"), getattr(ctx, "cwd", None) or None)
+        if problem := cwd_problem(input.get("cwd"), cwd):
+            from fluid.tools.registry import ToolOutcome
+
+            return ToolOutcome(text=problem, ui={"ok": False, "error": problem}, is_error=True)
         wait_seconds = clamp_wait_seconds((input or {}).get("wait_seconds"))
         # A SERVICE, not a job (fluid's Monitor `serves` input): a process
         # meant to stay up. It gets no time budget, its SIGTERM is a stop

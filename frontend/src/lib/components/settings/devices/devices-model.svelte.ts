@@ -71,7 +71,7 @@ export class DevicesModel {
 	status = $state<NetworkStatus | null>(null);
 	stale = $state(false);
 	statusError = $state('');
-	/** Reads were refused: this device is not approved yet. */
+	/** Reads were refused: this device is not the owner. */
 	forbidden = $state(false);
 	installs = $state<Install[]>([]);
 	selfInstallId = $state('');

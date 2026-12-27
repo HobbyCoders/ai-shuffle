@@ -199,7 +199,7 @@ it('a failed provider read offers Retry, never "no provider reports usage"', asy
 	expect(screen.queryByText(/No connected provider reports usage/)).toBeNull();
 });
 
-it('an unapproved device (owner-only registry refused, Claude status readable) sees the approval note, no Retry', async () => {
+it('a device that is not the owner (registry refused, Claude status readable) sees the owner-only note, no Retry', async () => {
 	worker = fakeWorker({ rows: [] }, { 'GET /model-providers': () => { throw { status: 403, detail: 'Owner access required' }; } });
 	vi.stubGlobal('fetch', worker.fetch);
 	await page();
