@@ -827,6 +827,11 @@ def _vault_changed_handler():
     return handle_changed
 
 
+def _queue_changed_handler():
+    from app.network.queue_sync import handle_changed
+    return handle_changed
+
+
 def _projects_changed_handler():
     from app.network.project_catalog import handle_changed
     return handle_changed
@@ -928,6 +933,7 @@ _LAZY_HANDLERS = {
     "git-state": _git_state_handler,
     "git-catalog": _git_catalog_handler,
     "projects-changed": _projects_changed_handler,
+    "queue-changed": _queue_changed_handler,
     "git-op": _git_op_handler,
     "project-setup": _project_setup_handler,
 }
@@ -1191,7 +1197,13 @@ async def _submit_forwarded_turn(body: Dict[str, Any], from_device: str,
         # old to say, is stamped unknown and keeps the no-project ceiling.
         caller=_forwarded_caller(body),
         announced=announced)
-    if str(turn_id or "").startswith(session_handoff.HELD_PREFIX):
+    held = str(turn_id or "").startswith(session_handoff.HELD_PREFIX)
+    if held or had_live or payload.get("compact_first"):
+        # It waits here: show it to everyone who has the chat open, on this
+        # worker and the others, as a local send does.
+        from app.core.session_runtime import _broadcast_queue_after_start
+        await _broadcast_queue_after_start(session_id)
+    if held:
         return {"turn_id": turn_id, "session_id": session_id,
                 "compact_turn_id": None, "held": True}
     if had_live and not payload.get("compact_first"):

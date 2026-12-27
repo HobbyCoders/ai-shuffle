@@ -90,6 +90,7 @@ def initialize() -> Optional[engine.NetworkContext]:
         logger.warning("Could not redact stored sync conflicts", exc_info=True)
     _install_resource_hook()
     _install_session_write_hook()
+    _install_queue_hook()
     return ctx
 
 
@@ -243,6 +244,13 @@ def _install_session_write_hook() -> None:
     """Committed event appends, prompt and run changes wake the scanner."""
     from app.db import session_events
     session_events.set_session_write_hook(_on_session_write)
+
+
+def _install_queue_hook() -> None:
+    """A changed queue of waiting messages is announced to the other workers."""
+    from app.core import sync_engine
+    from app.network import queue_sync
+    sync_engine.set_queue_listener(queue_sync.announce_soon)
 
 
 def _on_session_write(session_id: str, collection: str) -> None:
@@ -701,8 +709,9 @@ def _drop_applied_subscription() -> None:
 
 
 async def stop() -> None:
-    from app.network import transport, hub, startup_sync
+    from app.network import queue_sync, transport, hub, startup_sync
     _drop_applied_subscription()
+    await queue_sync.stop()
     # Connector clients themselves stop in ``connector_manager.shutdown_all``
     # (app shutdown); this only ends the reconciles that hand out RUN/STOP.
     await _settle_reconciles()
