@@ -12,6 +12,9 @@ vi.mock('$lib/api/client', () => ({
 	deleteNoteAttachment: vi.fn(), noteAttachmentDownloadUrl: vi.fn()
 }));
 
+// No router: an open note gets no history step, and Back closes it in the page.
+vi.mock('$app/navigation', () => ({ pushState: () => { throw new Error('no router'); }, replaceState: () => {}, goto: vi.fn() }));
+
 const note = (id: string, over: Record<string, unknown> = {}) => ({
 	id, title: `Note ${id}`, content: `content ${id}`, tags: [] as string[], is_pinned: false, file_path: null,
 	created_at: '2026-09-01', updated_at: '2026-09-01', ...over
@@ -63,6 +66,7 @@ describe('Notes create, rename and delete', () => {
 		render(NotesCard);
 		await fireEvent.click(newNote());
 		await fireEvent.input(body(), { target: { value: 'scratch thought' } });
+		await new Promise((done) => setTimeout(done));
 		await fireEvent.click(screen.getByRole('button', { name: 'Back to Notes' }));
 		expect(dialog()!.textContent).toContain('You have unsaved changes. Discard them?');
 		await fireEvent.click(confirmIn('Discard'));
