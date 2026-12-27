@@ -148,6 +148,16 @@ def test_the_answering_model_is_reported_before_the_reply_text() -> None:
     assert _kinds(alias(), whole)[:2] == ["ModelServed", "BlockStart"]  # nothing streamed
     # A subagent's own model is not the turn's.
     assert _kinds(alias(), stream(start("claude-haiku-5-5"), parent="toolu_1")) == []
+    # Claude Code 2.1.358 says it switched before the fallback's reply starts:
+    # that report, with its reason, stays the turn's only one.
+    fallback = alias()
+    events = [e for frame in (
+        {"type": "system", "subtype": "model_fallback", "trigger": "model_not_found",
+         "original_model": "claude-opus-5-5", "fallback_model": "claude-opus-4-8"},
+        stream(start("claude-opus-4-8")), *text,
+    ) for e in fallback.feed(frame).events]
+    assert [type(e).__name__ for e in events] == ["ModelServed", "BlockStart", "TextDelta"]
+    assert events[0].rerouted and events[0].reason == "availability"
 
 
 async def test_continue_resends_on_the_suggested_model_then_restores(tmp_path) -> None:
