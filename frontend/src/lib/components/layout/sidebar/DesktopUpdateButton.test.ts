@@ -771,7 +771,7 @@ describe('only the workers that need it', () => {
   ['a failed check', { phase: 'error', role: 'unknown', label: 'Feed unreachable', error: 'Feed unreachable', version: 'bbbb', running_version: 'bbbb' }, 'Feed unreachable'],
   ['no answer', { phase: 'unknown', supported: false, role: 'unknown', label: 'Status unavailable' }, 'Status unavailable']
  ])('offers a check, not a restart the server refuses, while %s holds it', async (_name, other, why) => {
-  const staged = { ...behind, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart', install_state: 'blocked', wait_reason: 'running_work', blocked_by: work };
+  const staged = { ...behind, version: 'bbbb', running_version: 'aaaa', phase: 'ready', role: 'staged', label: 'Staged, awaiting restart', install_state: 'blocked', wait_reason: 'running_work', blocked_by: work };
   api.get.mockResolvedValue({ ...all({ ...current, ...other }, staged), plan: { action: 'check', ready: false, held: `Restart waits for Studio (${why}).` } });
   render(DesktopUpdateButton);
   await fireEvent.click((await screen.findAllByRole('button'))[0]);
@@ -780,6 +780,30 @@ describe('only the workers that need it', () => {
   expect(screen.queryByRole('button', { name: /^Stop|^Restart when/ })).toBeNull();
   await fireEvent.click([...panel.querySelectorAll('button')].find(b => b.textContent === 'Check for updates')!);
   await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action: 'check' }));
+ });
+
+ it('links the installer instead of a check that cannot help', async () => {
+  const staged = { ...behind, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart', install_state: 'blocked', wait_reason: 'running_work', blocked_by: work };
+  const old = { ...current, phase: 'error', role: 'unknown', label: 'Launcher too old', error: 'Launcher too old', remedy: 'installer' };
+  api.get.mockResolvedValue({ ...all(old, staged), plan: { action: 'check', ready: false } });
+  render(DesktopUpdateButton);
+  await fireEvent.click((await screen.findAllByRole('button'))[0]);
+  const panel = await screen.findByRole('dialog');
+  expect([...panel.querySelectorAll('a.panel-primary')]).toHaveLength(1);
+  expect([...panel.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Close']);
+  expect(api.post).not.toHaveBeenCalled();
+ });
+
+ it('says a scheduled restart still happens while another worker is unknown', async () => {
+  const scheduled = { ...behind, phase: 'ready', role: 'staged', label: 'Restarts when work finishes', deferred: true, install_state: 'waiting_for_idle', wait_reason: 'running_work', blocked_by: work };
+  api.get.mockResolvedValue({ ...all({ ...current, phase: 'unknown', supported: false, role: 'unknown', label: 'Status unavailable' }, scheduled), plan: { action: 'check', ready: false } });
+  render(DesktopUpdateButton);
+  await fireEvent.click((await screen.findAllByRole('button'))[0]);
+  const panel = await screen.findByRole('dialog');
+  expect(panel.textContent).toContain('The scheduled restart still happens when its work finishes. Restarting sooner waits for Studio (Status unavailable).');
+  expect(panel.textContent).not.toContain('Restart waits for');
+  expect([...panel.querySelectorAll('button')].map(b => b.textContent)).toContain('Cancel schedule');
+  expect(screen.queryByRole('button', { name: /^Stop/ })).toBeNull();
  });
 
  it('counts a container as current only once it read the feed', async () => {

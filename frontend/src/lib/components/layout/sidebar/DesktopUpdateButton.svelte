@@ -199,8 +199,8 @@
 	const checkFirst = $derived(!ready && !available && !downloading && checkHeld);
 	// A worker whose first status read is still on its way is not a problem to report.
 	const unreadable = $derived(unknown.filter(row => !row.worker.reading));
-	const held = $derived(staged > 0 && !downloading && !available && unreadable.length
-		? `Restart waits for ${unreadable.map(row => `${row.worker.device_name} (${row.label})`).join(', ')}.` : '');
+	const waitedFor = $derived(unreadable.map(row => `${row.worker.device_name} (${row.label})`).join(', '));
+	const held = $derived(staged > 0 && !downloading && !available && waitedFor ? `Restart waits for ${waitedFor}.` : '');
 	// Release notes travel in the signed manifest and describe the offered version.
 	// A staged build that differs from that offer never wears its name or notes.
 	const offered = $derived(targets.find(row => row.role !== 'unknown' && !!row.worker.notes?.trim()
@@ -266,6 +266,13 @@
 	// A worker that must check first holds the restart: stop and restart would not be sent (#361).
 	// So does one whose state is unknown (a failed check, a refusal, no answer): a new check is the way on.
 	const restartHeld = $derived(checkHeld || (staged > 0 && !preparing && unknown.length > 0));
+	// A restart already scheduled on a worker goes ahead by itself: only a new request is held.
+	const holdNote = $derived(checkHeld ? `${checkWhy} Restart controls return once every worker is staged.`
+		: !waitedFor ? 'Checking worker status…'
+		: deferred ? `The scheduled restart still happens when its work finishes. Restarting sooner waits for ${waitedFor}.`
+		: `${held} Restart controls return once every worker has answered.`);
+	// Checking again cannot help a worker that needs the installer.
+	const checkHelps = $derived(checkHeld || unknown.some(row => row.worker.remedy !== 'installer'));
 	const offerStop = $derived(!restartHeld && !preparing && (restartWaits.some(w => w.view.controls.stop) || restartLocked));
 	const offerWhenIdle = $derived(!restartHeld && !preparing && (restartWaits.some(w => w.view.controls.whenIdle) || (restartLocked && !deferred)));
 	const offerCancel = $derived(restartWaits.some(w => w.view.controls.cancel));
@@ -875,9 +882,10 @@
 					{/each}
 					{#if restartLocked}<p class="wait-note">Another stop or restart can be requested once this one finishes.</p>{/if}
 					{#if providerNote && !restartLocked}<p class="wait-text check-first"><i class="tone-dot busy" aria-hidden="true"></i><span>{providerNote}</span></p>{/if}
-					{#if restartHeld && !restartLocked}<p class="wait-text check-first"><i class="tone-dot warn" aria-hidden="true"></i><span>{checkHeld ? `${checkWhy} Restart controls return once every worker is staged.` : `${held || 'Checking worker status…'} Restart controls return once every worker has answered.`}</span></p>{/if}
+					{#if restartHeld && !restartLocked}<p class="wait-text check-first"><i class="tone-dot warn" aria-hidden="true"></i><span>{holdNote}</span></p>{/if}
 					<div class="panel-actions">
-						{#if restartHeld && !restartLocked}<button type="button" class="panel-primary" disabled={pending} onclick={() => { closePanel(); void checkForUpdates(); }}>Check for updates</button>{/if}
+						{#if restartHeld && installer.length}<a class="panel-primary" href={INSTALLER_URL} target="_blank" rel="noopener noreferrer" onclick={closePanel}>{INSTALLER_ACTION}</a>{/if}
+						{#if restartHeld && checkHelps && !restartLocked}<button type="button" class="panel-primary" disabled={pending} onclick={() => { closePanel(); void checkForUpdates(); }}>Check for updates</button>{/if}
 						{#if canPrepare && !restartHeld && !restartLocked}<button type="button" class="panel-primary" disabled={busy} onclick={() => { closePanel(); void activate(); }}>{action}</button>{/if}
 						{#if offerWhenIdle}<button type="button" class="panel-primary" disabled={pending || restartLocked} onclick={() => restartLater('when_idle')}>Restart when work finishes</button>{/if}
 						{#if offerStop}<button type="button" class="panel-danger" disabled={pending || restartLocked} onclick={() => restartLater('stop')}>Stop running work and restart</button>{/if}
