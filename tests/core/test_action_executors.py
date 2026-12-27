@@ -11,6 +11,7 @@ No real Gmail account is involved.
 from __future__ import annotations
 
 import base64
+import contextlib
 import email
 import re
 import socket
@@ -1228,7 +1229,7 @@ class AnswersFromAScript(HangsUpAfterThePost):
                 client, _ = self._sock.accept()
             except OSError:
                 continue
-            with client:
+            with client, contextlib.suppress(TimeoutError):  # A reconnect that then says nothing.
                 client.settimeout(5)
                 data = b""
                 while b"\r\n\r\n" not in data:
