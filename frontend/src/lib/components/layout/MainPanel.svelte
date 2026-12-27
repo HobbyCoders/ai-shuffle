@@ -1155,7 +1155,7 @@
 					bind:mirrorSyncPending={chatMirrorSyncPending}
 				/>
 				</div>
-				{#if framed}<ChatEdge {frame} titled={!onEmptyNewChat && !!headerTitle} onShowSidebar={sidebarCollapsed ? onToggleSidebar : undefined} />{/if}
+				{#if framed}<ChatEdge {frame} titled={!onEmptyNewChat && !!headerTitle} />{/if}
 			</div>
 		{/if}
 		{#if $activeView}
