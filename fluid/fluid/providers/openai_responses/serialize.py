@@ -40,8 +40,9 @@ from fluid.audio import (
     CHATGPT_AUDIO_MODEL,
     INVALID_AUDIO,
     MAX_CLIPS,
+    RECORDING_TYPE,
     UNSUPPORTED_AUDIO,
-    valid_pcm,
+    valid_audio,
 )
 from fluid.messages import (
     Audio,
@@ -156,10 +157,16 @@ def _message_items(msg: Message, model: str, *, input_audio: bool = False) -> It
         elif isinstance(block, Audio):
             if not input_audio or model != CHATGPT_AUDIO_MODEL or role != "user":
                 content_parts.append({"type": text_type, "text": UNSUPPORTED_AUDIO})
-            elif audio_count >= MAX_CLIPS:
+            elif block.media_type != RECORDING_TYPE and audio_count >= MAX_CLIPS:
                 content_parts.append({"type": text_type, "text": "[Audio omitted: clip limit reached.]"})
-            elif not valid_pcm(block.data, block.sample_rate):
+            elif not valid_audio(block.data, block.sample_rate, block.media_type):
                 content_parts.append({"type": text_type, "text": INVALID_AUDIO})
+            elif block.media_type == RECORDING_TYPE:
+                # The engine bounds the total length of a request's recordings.
+                content_parts.append({
+                    "type": "input_audio",
+                    "audio_url": f"data:{RECORDING_TYPE};base64,{block.data}",
+                })
             else:
                 audio_count += 1
                 content_parts.append({
