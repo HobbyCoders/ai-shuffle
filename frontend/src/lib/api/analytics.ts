@@ -26,6 +26,8 @@ export interface CostBreakdownItem {
 	cost: number;
 	tokens: number;
 	percentage: number;
+	turns: number;
+	/** Turns whose model has no price; `cost` leaves them out. */
 	unpriced: number;
 	/** True when any turn behind this row has estimated token counts. */
 	estimated: boolean;
@@ -192,6 +194,7 @@ export async function getCostBreakdown(startDate: string, endDate: string, group
 		name: item.name || 'Unknown',
 		cost: item.total_cost_usd,
 		tokens: item.total_tokens_in + item.total_tokens_out,
+		turns: item.query_count,
 		unpriced: item.unpriced_query_count ?? 0,
 		percentage: totalCost > 0 ? (item.total_cost_usd / totalCost) * 100 : 0,
 		estimated: (item.estimated_query_count ?? 0) > 0
