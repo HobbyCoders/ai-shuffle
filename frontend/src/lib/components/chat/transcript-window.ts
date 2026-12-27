@@ -377,7 +377,21 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 			return committed;
 		},
 		/** Saved scrollTop is relative to this exact bounded range, not cap/2. */
-		restoreRange(saved: TranscriptRange): TranscriptRange { followsTail = false; return move(saved.start); },
+		restoreRange(saved: TranscriptRange): TranscriptRange {
+			followsTail = false;
+			const { start, end } = saved;
+			if (start >= 0 && start < end && end <= count && end - start <= cap) {
+				let used = 0;
+				for (let i = start; i < end; i++) used += charge(i);
+				// The reader had more than the budget here (`held`), and still has.
+				if (used > budget) {
+					front = null;
+					commit(start, end);
+					return (held = range);
+				}
+			}
+			return move(start);
+		},
 		toTail,
 		onStreamingChange(value: boolean): TranscriptRange { streaming = value; return range; },
 		pauseWhenHidden(value: boolean): TranscriptRange {

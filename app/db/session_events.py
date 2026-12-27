@@ -757,7 +757,9 @@ def get_tail_window_start(
 
     With ``before`` (where the turns a reader already holds begin) the answer
     is where the page in front of them begins, by the same rules. A page then
-    needs no look at open work: the turns after it hold all of it.
+    needs no look at open work: the turns after it hold all of it. Its limits
+    always hold: leaving out little is worth it for an open, but a page that
+    took in the rest of the log could be of any size.
     ``turns_wanted`` asks for a page of another size, its byte limit with it.
 
     Reads newest first and stops at :data:`TAIL_WINDOW_TURNS` turns or before
@@ -784,6 +786,7 @@ def get_tail_window_start(
 
     max_turns = turns_wanted or TAIL_WINDOW_TURNS
     max_bytes = TAIL_WINDOW_BYTES * max_turns // TAIL_WINDOW_TURNS
+    least_skipped = TAIL_WINDOW_MIN_SKIPPED_ROWS if before is None else 1
     start: Optional[int] = None
     open_from: Optional[int] = None
     first_starts: Dict[str, int] = {}
@@ -807,7 +810,7 @@ def get_tail_window_start(
             )
             rows = rows_to_list(cursor.fetchall())
         if first_scan:
-            if not rows or int(rows[0]["seq"]) <= TAIL_WINDOW_MIN_SKIPPED_ROWS:
+            if not rows or int(rows[0]["seq"]) <= least_skipped:
                 return None
             if before is None:
                 open_from = _oldest_open_owner(session_id)
@@ -837,7 +840,7 @@ def get_tail_window_start(
                 start = seq
                 turns += 1
                 if turns >= max_turns and (open_from is None or start <= open_from):
-                    return start if start > TAIL_WINDOW_MIN_SKIPPED_ROWS else None
+                    return start if start > least_skipped else None
         if len(rows) < _TAIL_SCAN_PAGE:
             return None
 

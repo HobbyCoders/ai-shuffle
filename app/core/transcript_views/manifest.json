@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "fingerprint": "8e1f5450936749e10b067b4534f76aaeca2ebca332b21d0e1b219c37bdd5beb4",
-  "bundle_sha256": "f596792cd95e4b7ca07ea5122bbb089c78ded9d36330c0f1053bb86a9d20ef38",
+  "fingerprint": "243779a7f8b7f87c48f0052d9ed2743988406ef0d38f623e462b6084b71bdead",
+  "bundle_sha256": "7538d4003a443d813d7d1f39897f0724ffef0b2956a108fcd24c94d3c3e16d78",
   "minimum_node_major": 22,
   "canonical_sources": {
     "app/api/events.py": "f757cda30d867627ddf94b9b1fa73ade847abc4c033083f585ba302c73ed36a8",
@@ -9,6 +9,6 @@
     "app/core/transcript_replay.py": "23af5359c20a185b2968f2ed6c8b44ece9142a3787eb3e92579ba13548884e2f",
     "app/core/transcript_views/preprocess.py": "488153378d7d27aa2fc71823268b4a5eaf7963c5208219694ebe4f3a7a76fefe",
     "app/core/turn_recorder.py": "c9ef85c945979c7987bc6598733ed76e34f319ba74c6ea60690cbf4b67ec2271",
-    "app/db/session_events.py": "93244a0669cff68e9c6510c295205bca68f9360457904ced2ce019d1bf0cc09b"
+    "app/db/session_events.py": "1a457e5d3e3877c7cdb6b7b0f730fd7a81232cf568123376e2e62041766593b2"
   }
 }

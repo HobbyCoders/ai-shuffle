@@ -13,6 +13,8 @@ import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const LOG = '[role="log"][aria-label="Conversation messages"]';
 const PROMPTS = 90;
+/** Messages here once the first page of older turns is in: 30 turns, and 30 more. */
+const WITH_ONE_PAGE = 120;
 const mobileShell = process.argv.includes('--mobile-shell');
 
 async function openLongChat(ctx) {
@@ -72,9 +74,8 @@ const refuseOlderLoads = (page) => page.evaluate(() => {
 const olderLoads = (page) => page.evaluate(() => window.__olderLoads.length);
 
 const messages = (page) => page.locator('[data-ui-state="chat"]').getAttribute('data-ui-messages').then(Number);
-/** The turns before the newest ones are few enough here to come as one page. */
-const allLoaded = (page) => page.waitForFunction(
-	(least) => Number(document.querySelector('[data-ui-state="chat"]').getAttribute('data-ui-messages')) >= least, PROMPTS * 2);
+const pageLoaded = (page, least = WITH_ONE_PAGE) => page.waitForFunction(
+	(least) => Number(document.querySelector('[data-ui-state="chat"]').getAttribute('data-ui-messages')) >= least, least);
 
 /** Follow one row through every frame until the older turns are in and settled. */
 function followFirstVisibleRow(page) {
@@ -115,10 +116,10 @@ const cases = [
 			}
 			await page.getByRole('button', { name: 'Loading earlier messages…' }).waitFor();
 			await followFirstVisibleRow(page);
-			await allLoaded(page);
+			await pageLoaded(page);
 			await page.waitForTimeout(400);
 			const followed = await page.evaluate(() => { window.__followed.running = false; return window.__followed; });
-			const at = followed.frames.findIndex((frame) => frame.messages >= PROMPTS * 2);
+			const at = followed.frames.findIndex((frame) => frame.messages >= WITH_ONE_PAGE);
 			const [before, after] = [followed.frames[at - 1], followed.frames.at(-1)];
 			const loads = await page.evaluate(() => window.__olderLoads);
 			log(`${loads.length} older loads (${loads}); ${followed.key}: top ${before?.top} before, ${after.top} after`);
@@ -194,7 +195,7 @@ const cases = [
 			await mark('ask the rail for the turn before the first one it shows');
 			const rail = page.getByRole('navigation', { name: 'Navigate user turns' });
 			await rail.getByRole('button', { name: 'Earlier turns' }).click();
-			await allLoaded(page);
+			await pageLoaded(page);
 			// The first turn shown is 61; 60 repeats the "continue" prompt.
 			await page.getByText('Part 60 is done.').waitFor();
 			await page.waitForTimeout(900);
@@ -203,6 +204,12 @@ const cases = [
 				return body.getBoundingClientRect().top - log.getBoundingClientRect().top;
 			});
 			expect(top > 0 && top < 300, `turn 60 is at the top of the view (${top})`);
+
+			await mark('go to the first turn of the chat');
+			await rail.getByRole('button', { name: /^(Loaded turn|Turn) 1 of/ }).focus();
+			await page.keyboard.press('Home');
+			await pageLoaded(page, PROMPTS * 2);
+			await page.locator(LOG).getByText('Turn 1: carry on with part 1.', { exact: true }).waitFor();
 			expect(await rail.getByRole('button', { name: 'Earlier turns' }).count() === 0, 'the rail now has every turn');
 			expect(await rail.getByRole('button', { name: /^Turn \d+ of 90/ }).count() === PROMPTS, 'one tick per turn');
 		}
@@ -213,7 +220,7 @@ const cases = [
 		name: 'earlier-turns-asked-for-during-start-up',
 		throttles: ['fast'],
 		viewports: ['desktop'], // on a phone the jump passes the largest move a case may expect
-		expectShift: [{ step: 'start-up goes on', messages: [60, PROMPTS * 2], maxValue: 0.45,
+		expectShift: [{ step: 'start-up goes on', messages: [60, WITH_ONE_PAGE], maxValue: 0.45,
 			reason: 'the turn the reader asked for comes to the top, too long after the click to count as its answer' }],
 		async setup(ctx) {
 			await ctx.page.addInitScript(() => {
@@ -243,7 +250,7 @@ const cases = [
 			await page.waitForTimeout(500);
 			await mark('start-up goes on');
 			await page.evaluate(() => window.__releaseStartUp());
-			await allLoaded(page);
+			await pageLoaded(page);
 			expect(await page.evaluate(() => window.__pageLoads) > 1, 'start-up opened the chat again under the load');
 			await page.getByText('Part 60 is done.').waitFor();
 			await expectNoRowTwice(page);
@@ -274,7 +281,7 @@ const cases = [
 			await mark('try again');
 			await page.evaluate(() => { window.__refuseLoads = false; });
 			await retry.click();
-			await allLoaded(page);
+			await pageLoaded(page);
 			await expectNoRowTwice(page);
 		}
 	},
@@ -330,7 +337,7 @@ const cases = [
 			const before = await room();
 			await mark('recall an earlier prompt, which brings the older turns');
 			await composer(page).press('ArrowUp');
-			await allLoaded(page);
+			await pageLoaded(page);
 			await page.getByText(SLOW_REPLY.end).last().waitFor();
 			await waitChat(page, { streaming: 'false' });
 			await page.waitForTimeout(500);
@@ -344,11 +351,12 @@ const cases = [
 		},
 		/** Take the turn out again: the other cases count the seeded messages. */
 		async verify({ page }) {
+			const held = await messages(page);
 			const trigger = page.getByTitle('Rewind to before this message', { exact: true }).last();
 			await trigger.focus();
 			await trigger.press('Enter');
 			await page.locator('[data-rewind-confirm]').click();
-			await waitChat(page, { messages: String(PROMPTS * 2), loading: 'false' });
+			await waitChat(page, { messages: String(held - 2), loading: 'false' });
 		}
 	}
 ];

@@ -358,6 +358,47 @@ describe('a page of older turns', () => {
 		expect(texts()).toEqual(full());
 	});
 
+	it('leaves thinking that streamed in as it was shown', async () => {
+		await openLongChat();
+		const say = (type: string, more: object) => live(...append({ type, turn_id: 't6', ...more }));
+		say('turn.started', {});
+		say('message.user', { content: 'think' });
+		for (const [text, subtype] of [['**One**', 'reasoning_summary'], ['**Two**', 'reasoning_summary'], ['raw ', 'reasoning'], ['words', 'reasoning']]) {
+			say('assistant.thinking_delta', { text, subtype });
+		}
+		await settle(300);
+		const thinking = () => state.messages.filter(m => m.type === 'thinking').map(m => [m.thinkingSubtype, m.content]);
+		const shown = thinking();
+		expect(shown).toEqual([['reasoning_summary', '**One**\n\n**Two**'], ['reasoning', 'raw words']]);
+		expect(await ends(feedController.loadOlderPage(SESSION))).toBe(true);
+		expect(thinking()).toEqual(shown);
+	});
+
+	it.each(['before its request', 'with its page read'])('does not wait for ever on a silent live feed, %s', async (when) => {
+		await openLongChat();
+		let loading: Promise<boolean>;
+		const real = globalThis.fetch;
+		const silence = () => vi.stubGlobal('fetch', vi.fn((input: string, init: RequestInit) => (input.includes('/earlier')
+			? real(input, init) : Promise.resolve(new Response(new ReadableStream({}), { status: 200 })))));
+		if (when === 'before its request') {
+			feedController.stop();
+			silence();
+			feedController.start(SESSION); // from the cache
+			loading = feedController.loadOlderPage(SESSION);
+		} else {
+			const answer = holdPages();
+			loading = feedController.loadOlderPage(SESSION);
+			await settle(300);
+			connections[0].send(control('catching_up', {}));
+			await settle(100);
+			answer();
+		}
+		await settle(OLDER_SILENCE_MS - 3_000);
+		expect(state.olderHistory).toBe('loading');
+		expect(await ends(loading, 5_000)).toBe(false);
+		expect(state.olderHistory).toBe('failed');
+	});
+
 	it('waits for a phone that sleeps in the middle of it', async () => {
 		await openLongChat();
 		refuse = { times: 1, status: 502 };

@@ -420,6 +420,19 @@ async def test_a_page_stays_bounded_however_long_the_chat_is(session, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_a_page_near_the_start_keeps_to_its_size_too(session, monkeypatch):
+    """The floor under which a chat opens whole is not one for its pages."""
+    monkeypatch.setattr(se, "TAIL_WINDOW_MIN_SKIPPED_ROWS", 1000)
+    starts = [turn(f"t{i}") for i in range(280)]
+    opened = se.get_tail_window_start(session)
+    assert opened == starts[250] > 1000
+    assert (await earlier_page(session, opened, 1))["start"] == starts[249]
+    assert (await earlier_page(session, opened))["start"] == starts[220]
+    monkeypatch.setattr(se, "TAIL_WINDOW_BYTES", 300)
+    assert (await earlier_page(session, opened))["start"] > starts[240]
+
+
+@pytest.mark.asyncio
 async def test_a_rewind_after_the_page_still_decides_where_it_starts(session, monkeypatch):
     """The rewind is among the turns the reader holds; its cut reaches further back."""
     monkeypatch.setattr(se, "TAIL_WINDOW_TURNS", 1)

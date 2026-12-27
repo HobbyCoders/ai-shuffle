@@ -1411,7 +1411,8 @@
 	/** The rail asked for a turn before the first one it shows. */
 	async function navigateToOlderTurn(first: boolean) {
 		const from = turnNavigationItems[0]?.id;
-		if (!(await bringOlderTurns())) return;
+		if (first ? !(await liveActiveSession.loadFullHistory()) : !(await bringOlderTurns())) return;
+		await tick();
 		const index = turnNavigationItems.findIndex((item) => item.id === from);
 		await navigateToTurn(first ? 0 : Math.max(0, index - 1));
 	}

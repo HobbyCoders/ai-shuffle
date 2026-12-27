@@ -57,6 +57,21 @@ describe('nested transcript mount budget', () => {
    }
   }
  });
+ it('comes back to the same rows after a visit to another chat, over the budget or not', () => {
+  const costs = [300, 300, 70, 20_000, 70, 300];
+  const window = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getReadingIndex: () => 3,
+   getVisibleRange: () => ({ start: 3, end: 4 }) });
+  window.setItemCount(costs.length);
+  window.windowAround(3);
+  const saved = window.loadOlder();
+  expect(saved).toEqual({ start: 2, end: 4 });
+  window.setItemCount(2, { newSession: true });
+  window.setItemCount(costs.length, { newSession: true });
+  const restored = window.restoreRange(saved);
+  expect(restored).toEqual(saved);
+  // And the chat's next words do not take them away.
+  expect(window.setItemCount(costs.length, { followTail: false })).toBe(restored);
+ });
  it('keeps the rows in sight under the outer cap, and an explicit selection before them', () => {
   const window = createTranscriptWindow({ cap: 4, step: 2, getVisibleRange: () => ({ start: 6, end: 9 }) });
   window.setItemCount(10);

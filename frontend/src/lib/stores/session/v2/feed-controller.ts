@@ -31,7 +31,7 @@ import {
 	withLogEpoch,
 } from './reducer';
 import { createSseFeed, type SseFeed } from './sse-feed';
-import { readOlderPage, type OlderPage } from './older-page';
+import { OLDER_SILENCE_MS, readOlderPage, type OlderPage } from './older-page';
 import type { ActiveSessionState } from '../../active-session';
 import type { SdkContextUsage } from '$lib/api/sessions';
 import type { ChatMessage, QueuedMessage, Task } from '../../types';
@@ -246,6 +246,9 @@ interface OlderLoad {
 	folding: boolean;
 	promise: Promise<boolean>;
 	settle: (loaded: boolean) => void;
+	/** Seconds the live feed has been silent while the load waits for it. */
+	silent: number;
+	watch: ReturnType<typeof setInterval>;
 }
 let older: OlderLoad | null = null;
 
@@ -261,11 +264,11 @@ function olderHistory(): ActiveSessionState['olderHistory'] {
 }
 
 /** Keep a reduced event for the next page's fold. A long answer arrives in
- *  thousands of pieces: joined as a replay joins them, they fold the same. */
+ *  thousands of pieces: joined, they fold the same. Thinking is left as it
+ *  came, because the reducer breaks it where the subtype or a heading does. */
 function holdEvent(ev: WireEvent): void {
 	const last = heldEvents[heldEvents.length - 1];
-	if (last && !older && heldEvents.length > sealedEvents && last.type === ev.type
-		&& (ev.type === 'assistant.text_delta' || ev.type === 'assistant.thinking_delta')
+	if (last && !older && heldEvents.length > sealedEvents && last.type === ev.type && ev.type === 'assistant.text_delta'
 		&& last.turn_id === ev.turn_id && last.run_id === ev.run_id
 		&& typeof last.text === 'string' && typeof ev.text === 'string') {
 		heldEvents[heldEvents.length - 1] = { ...last, text: last.text + ev.text, seq: ev.seq };
@@ -302,6 +305,7 @@ function askOutputTotal(): void {
 function endOlderLoad(loaded: boolean): void {
 	const load = older;
 	older = null;
+	clearInterval(load?.watch);
 	load?.abort.abort();
 	load?.settle(loaded);
 }
@@ -320,6 +324,7 @@ function holdOlderLoad(): void {
 	const load = older;
 	if (!load) return;
 	older = null;
+	clearInterval(load.watch);
 	load.abort.abort();
 	dropHeldLoad();
 	const held = (heldLoad = { sessionId: currentSessionId, load });
@@ -336,9 +341,19 @@ function resumeHeldLoad(sessionId: string): void {
 
 /** `caught_up` starts the read, if there is more to read. */
 function beginOlderLoad(turns: number | undefined, promise: Promise<boolean>, settle: (loaded: boolean) => void): OlderLoad {
-	older = { turns, reading: false, abort: new AbortController(), page: null, rows: [], state: initialState(), folded: 0, folding: false, promise, settle };
+	older = { turns, reading: false, abort: new AbortController(), page: null, rows: [], state: initialState(), folded: 0, folding: false, promise, settle,
+		silent: 0, watch: setInterval(watchOlder, 1_000) };
 	olderFailedAt = null;
 	return older;
+}
+
+/** A load waits for the live feed to catch up, before its request and before
+ *  the swap. Give it up when that feed says nothing for as long as a request
+ *  may. Counted in ticks, so the time a phone sleeps does not count. */
+function watchOlder(): void {
+	if (!older) return;
+	if ((caughtUp && !sentinelPending) || document.hidden) older.silent = 0;
+	else if (++older.silent * 1_000 >= OLDER_SILENCE_MS) giveUpOlderLoad();
 }
 
 /** The page cannot be read: what is on screen stays, and says so. */
@@ -417,6 +432,7 @@ function adoptOlderLoad(load: OlderLoad, page: OlderPage): void {
 	elidedPrefix = false;
 	heldEvents = page.start === null ? [] : load.rows.concat(heldEvents);
 	earlierLaunches = foldLaunches(page.launches);
+	clearInterval(load.watch);
 	older = null;
 	olderFailedAt = null;
 	clearScheduledFlush();
@@ -1468,6 +1484,7 @@ export const feedController: FeedController = {
 				};
 				// Only the feed generation that owns this hydration may mutate it.
 				if (generation !== feedGeneration || currentSessionId !== sessionId) return;
+				if (older) older.silent = 0;
 				const type = (e as { type?: string }).type;
 				// History/live boundary sentinel: fold the whole backfill in one
 				// batch, then switch to the per-frame live cadence below.
