@@ -917,6 +917,16 @@
 			]
 		},
 		{
+			"why": "Discarding a new entry in Review changes keeps other checkouts and says so",
+			"journeys": ["git-discard"],
+			"globs": [
+				"frontend/src/lib/components/git/ChangedFilesPanel*",
+				"frontend/src/lib/components/git/ReviewDiffPanel*",
+				"app/api/git.py",
+				"app/core/git_commit_ops.py"
+			]
+		},
+		{
 			"why": "a fal.ai job's way back to its chat: stored, collected, woken for and shown",
 			"journeys": ["generation-wake"],
 			"globs": [

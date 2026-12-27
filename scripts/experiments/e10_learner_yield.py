@@ -15,7 +15,7 @@ Reads, for a date range:
   fact.
 
 Postgres is found the way the app finds it: ``DATA_DIR/managed-postgres.json``
-through ``app.db.base``. ``--no-db`` skips it and reads files only. ``--dry-run``
+through ``app.db.base``; from a git checkout, set ``DATA_DIR`` in the command. ``--no-db`` skips it and reads files only. ``--dry-run``
 is the offline mode the other runners have: no Postgres and no app configuration
 at all, so only the stores and logs named on the command line (and
 ``--skills-root``, if given) are read.

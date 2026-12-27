@@ -796,6 +796,118 @@ class TestDismissWorkerPrompts:
         assert ui["socket"].await_args.args[0]["resolved_ids"] == ["r-y"]
 
 
+class TestPromptsNobodyCanAnswer:
+    """#2261: a worker's prompt on another chat goes once the call that asked
+    is gone. It is never answered for the owner, and a live one stays."""
+
+    @pytest.fixture(autouse=True)
+    def _chats(self, mock_db, unpooled_parent, monkeypatch):
+        from app.core import sync_engine as se
+        from app.core.config import settings
+        from app.db import database
+
+        monkeypatch.setattr(se.sync_engine, "broadcast_user_permission", AsyncMock())
+        for sid in (PARENT, WORKER_A, WORKER_B, "elsewhere"):
+            database.create_session(session_id=sid, profile_id="default")
+        with database.get_db() as conn:
+            for sid in (PARENT, WORKER_A, WORKER_B):
+                conn.cursor().execute("UPDATE sessions SET instance_id=%s WHERE id=%s",
+                                      (settings.effective_instance_id, sid))
+            conn.cursor().execute("UPDATE sessions SET instance_id='another-install' WHERE id='elsewhere'")
+
+    async def test_a_restart_closes_what_its_dead_calls_asked(self):
+        from app.core.startup_reconcile import _close_abandoned_prompts
+
+        dead = [_raise_worker_prompt(WORKER_A, "r-dead"), _raise_plain_prompt("r-own")]
+        kept = [
+            # Let go as "not run yet": the answer wakes the agent.
+            interactions.create_interaction(PARENT, "permission", {
+                "request_id": "r-let-go", "released": True}, 300),
+            _raise_worker_prompt(WORKER_A, "r-remote", remote_approval_id="x" * 32),
+            _raise_worker_prompt("elsewhere", "r-elsewhere"),
+            interactions.create_interaction(PARENT, "question", {"request_id": "r-q"}, 300),
+        ]
+
+        assert await _close_abandoned_prompts() == 2
+        assert [_state(r["id"]) for r in dead] == ["cancelled", "cancelled"]
+        assert [_state(r["id"]) for r in kept] == ["pending"] * 4
+        assert not any(interactions.get_interaction(r["id"])["answer"] for r in dead)
+
+    async def test_a_prompt_already_asked_again_at_boot_stays(self):
+        from app.core.startup_reconcile import _close_abandoned_prompts
+
+        _route()
+        call = asyncio.create_task(_route_perm(_kwargs(request_id="r-live")))
+        row = (await _wait_pending(PARENT))[0]
+        assert await _close_abandoned_prompts() == 0
+        await ph.permission_handler.respond(row["payload"]["request_id"], PARENT, "allow")
+        assert isinstance(await asyncio.wait_for(call, 12.0), PermissionResultAllow)
+
+    async def test_stopping_the_asking_chat_closes_its_prompt_on_the_other(self):
+        mine = _raise_worker_prompt(WORKER_A, "r-a")
+        sibling, plain = _raise_worker_prompt(WORKER_B, "r-b"), _raise_plain_prompt()
+
+        assert await ph.permission_handler.cancel_all_requests(WORKER_A) == 1
+        assert _state(mine["id"]) == "cancelled"
+        assert _state(sibling["id"]) == _state(plain["id"]) == "pending"
+
+    @pytest.mark.parametrize("end", ["stop", "eviction"])
+    async def test_a_chat_that_ends_closes_only_what_it_asked_itself(self, end):
+        """The chat also shows what others ask, and what it asked but let go:
+        those have their own ends (#523, #2261)."""
+        from app.core.resource_monitor import _on_pool_eviction
+
+        own = _raise_plain_prompt("r-own")
+        kept = [
+            interactions.create_interaction(PARENT, "permission", {
+                "request_id": "r-let-go", "tool_name": "Bash", "released": True}, 900),
+            _raise_worker_prompt(WORKER_A, "r-started-chat"),
+            _raise_worker_prompt(WORKER_B, "r-remote", remote_approval_id="x" * 32),
+        ]
+        if end == "stop":  # session_runtime.request_interrupt's own step
+            assert await ph.permission_handler.cancel_all_requests(PARENT) == 1
+        else:
+            await _on_pool_eviction(PARENT, "idle")
+        assert _state(own["id"]) == "cancelled"
+        assert [_state(r["id"]) for r in kept] == ["pending"] * 3
+
+    async def test_a_request_let_go_after_the_sweep_read_it_stays(self, monkeypatch):
+        """The release lands between the sweep's read and its cancel."""
+        row = _raise_plain_prompt("r-own")
+        real_cancel = interactions.cancel_interaction
+
+        def release_first(interaction_id, **kw):
+            assert interactions.mark_interaction_released(interaction_id)
+            return real_cancel(interaction_id, **kw)
+
+        monkeypatch.setattr(interactions, "cancel_interaction", release_first)
+        assert await ph.permission_handler.cancel_all_requests(PARENT) == 0
+        assert interactions.answer_interaction(row["id"], {"decision": "allow"})
+
+    async def test_a_prompt_on_a_chat_another_worker_owns_is_never_written(self, monkeypatch):
+        from app.network import control
+
+        monkeypatch.setattr(control, "owner_of",
+                            lambda chat: "dev-2" if chat["id"] == PARENT else None)
+        shown = _raise_worker_prompt(WORKER_A, "r-mirror")
+        assert await ph.permission_handler.cancel_all_requests(WORKER_A) == 0
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 0
+        assert _state(shown["id"]) == "pending"
+
+    @pytest.mark.parametrize("remote", [False, True])
+    async def test_a_cut_call_takes_its_prompt_along(self, remote):
+        """Not a proxy's: its Task child still waits on another worker."""
+        tag = {"worker_session_id": WORKER_A, **({"remote_approval_id": "x" * 32} if remote else {})}
+        call = asyncio.create_task(ph.permission_handler.request_permission(
+            request_id="r-cut", session_id=PARENT, profile_id="default", tool_name="Bash",
+            tool_input={"command": "ls"}, broadcast_func=AsyncMock(), provider_agent=tag))
+        row = (await _wait_pending(PARENT))[0]
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        assert _state(row["id"]) == ("pending" if remote else "cancelled")
+
+
 def approvals_wait_module():
     """The ``interaction_wait`` module object ``cancel_worker_prompts`` imports."""
     from app.core import interaction_wait as iw

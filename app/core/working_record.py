@@ -71,7 +71,7 @@ def record_report(starter_id: str, frame: dict[str, Any], *, started_here: bool 
         if not isinstance(need, str) or not need.strip():
             continue
         store.add("needs_owner", need[:1000].replace("\x00", "␀"), child,
-                  item_id=f"need:{key}:{index}", turn_id=turn)
+                  item_id=f"{store.NEED_PREFIX}{key}:{index}", turn_id=turn)
 
 
 def record_task_report(session_id: str, frame: dict[str, Any]) -> None:
@@ -95,7 +95,17 @@ def record_completion(session_id: str, settled: dict[str, Any], outcome: str) ->
                               "title": row.get("title")})
 
 
-def live_sessions(exclude: str | None = None) -> list[dict[str, Any]]:
+def _private_to(viewer: str | None) -> set[str]:
+    """The owner's Agent conversations, which only the Agent itself may see here."""
+    from app.core.owner_agent import private_conversation_ids
+
+    return private_conversation_ids() - {viewer}
+
+
+def live_sessions(exclude: str | None = None, *, private: set[str] | None = None) -> list[dict[str, Any]]:
+    """The owner's live chats, without ``exclude`` (the reader) and the owner's Agent.
+
+    ``private``: the reader's ``_private_to``, when the caller already has it."""
     from app.core import session_orchestration as orch
     from app.db.wakeups import armed_wake_sql
     # Read the catalog directly, including mirrored sessions regardless of the
@@ -115,15 +125,11 @@ def live_sessions(exclude: str | None = None) -> list[dict[str, Any]]:
                 AND COALESCE(s.hidden,FALSE)=FALSE AND COALESCE(s.is_worker,FALSE)=FALSE
             ORDER BY s.updated_at DESC, s.id LIMIT 100""")
         rows = [dict(row) for row in cur.fetchall()]
-    from app.core.owner_agent import private_conversation_ids
-
-    # The always-on agent's own conversation, held here or mirrored: a typed
-    # question there is not a wait (``attention_dispatcher``).
-    agent_chats = private_conversation_ids()
+    private = _private_to(exclude) if private is None else private
     memo = {}
     result = []
     for row in rows:
-        if row["id"] == exclude or not orch.is_owner_session(row, memo=memo):
+        if row["id"] == exclude or row["id"] in private or not orch.is_owner_session(row, memo=memo):
             continue
         local = orch._local_top_level(row)
         state = row.get("peer_state") if not local else (
@@ -132,8 +138,7 @@ def live_sessions(exclude: str | None = None) -> list[dict[str, Any]]:
         # A mirror's "failed" is an owner at rest, as far as this record goes.
         state = "idle" if state == "failed" else state
         needs = state in ("permission", "question") or (
-            state == "idle" and row.get("last_assistant_question_seq") is not None
-            and row["id"] not in agent_chats)
+            state == "idle" and row.get("last_assistant_question_seq") is not None)
         result.append({"session": row["id"], "goal": row.get("title") or "Untitled",
                        "state": "needs_owner" if needs else "running" if state in ("working", "parked")
                        else "in_flight" if state == "idle" else "remote_state_unknown",
@@ -177,11 +182,12 @@ def snapshot(session_id: str, *, offset: int = 0, limit: int = LIST_DEFAULT,
         raise ValueError(f"limit must be an integer from 1 to {LIST_MAX}")
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         raise ValueError("offset must be a non-negative integer")
-    rows = store.items(include_resolved=include_resolved, offset=offset, limit=limit + 1)
+    private = _private_to(session_id)
+    rows = store.items(include_resolved=include_resolved, offset=offset, limit=limit + 1, private=private)
     result: dict[str, Any] = {"items": [], "next_offset": None, "note": LIST_NOTE}
     if offset == 0:
         # Live sessions lead the first page only, under their own share.
-        live = live_sessions(exclude=session_id)
+        live = live_sessions(exclude=session_id, private=private)
         result["note"] += (
             " Live sessions are sampled from at most the 100 most recently updated candidates; "
             "sessions_omitted counts only sampled sessions left off by the preview budget. "
@@ -210,7 +216,7 @@ def snapshot(session_id: str, *, offset: int = 0, limit: int = LIST_DEFAULT,
 def detail(session_id: str, item_id: str) -> dict[str, Any]:
     """One item in full: content is at most 2,000 characters by construction."""
     require_owner(session_id)
-    row = store.item(item_id)
+    row = store.item(item_id, private=_private_to(session_id))
     if row is None:
         raise ValueError("No working-record item with that id")
     entry = {"id": row["id"], "kind": row["kind"], "status": row.get("status") or "open",
@@ -220,13 +226,20 @@ def detail(session_id: str, item_id: str) -> dict[str, Any]:
     return entry
 
 
+def resolve(session_id: str, item_id: str) -> bool:
+    """Acknowledge one item the reader can see."""
+    require_owner(session_id)
+    return store.item(item_id, private=_private_to(session_id)) is not None and store.resolve(item_id)
+
+
 def summary(session_id: str, *, owner_row: dict[str, Any] | None = None) -> str:
     # The options builder already read/authorized this session. Reuse that same
     # snapshot rather than failing a new chat's build on a second row lookup.
     if owner_row is not None and owner_row.get("id") != session_id:
         raise PermissionError("Working-record session identity mismatch")
     require_owner(owner_row if owner_row is not None else session_id)
-    sessions = live_sessions(exclude=session_id)
+    private = _private_to(session_id)
+    sessions = live_sessions(exclude=session_id, private=private)
     # Fair round-robin between categories: a flood of reports must not hide
     # decisions/pending items or the live work. IDs lead, so truncation cannot
     # turn an acknowledged item into an unresolvable anonymous fragment.
@@ -235,7 +248,7 @@ def summary(session_id: str, *, owner_row: dict[str, Any] | None = None) -> str:
 
     groups = [[{"kind": kind, "id": row["id"], "session": row["source_session_id"], "created_at": row.get("created_at"),
                "updated_at": row.get("updated_at"), "text": short(row["content"])}
-               for row in store.items(kind=kind, limit=11)]
+               for row in store.items(kind=kind, limit=11, private=private)]
               for kind in ("needs_owner", "decision", "pending", "goal", "report")]
     groups.insert(0, [{**row, "goal": short(row["goal"])} for row in sessions])
     lines = []

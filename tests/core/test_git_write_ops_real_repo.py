@@ -13,8 +13,18 @@ import pytest
 
 from app.core import git_commit_ops
 from app.core.git_cache import _git_cache
+from app.core.git_commit_ops import StashRefused
 from app.core.git_service import GitService
-from tests.git_repo_helpers import clone, commit_file, git, hermetic_git_env, init_repo, make_origin, write
+from tests.git_repo_helpers import (
+    clone,
+    commit_file,
+    git,
+    hermetic_git_env,
+    init_repo,
+    make_origin,
+    non_utf8_name_supported,
+    write,
+)
 
 
 @pytest.fixture
@@ -148,7 +158,7 @@ def test_discard_modified_staged_and_untracked(svc, repo):
     untracked = svc.get_status(str(repo))["untracked"]
     assert set(untracked) in ({"junk.txt", "junkdir/"}, {"junk.txt", "junkdir/x.txt"})
 
-    ok, failed = svc.discard_changes(str(repo), ["a.txt", "src/app.py", *untracked])
+    ok, failed, _ = svc.discard_changes(str(repo), ["a.txt", "src/app.py", *untracked])
 
     assert (ok, failed) == (True, [])
     assert (repo / "a.txt").read_text() == "a\n"
@@ -166,7 +176,7 @@ def _assert_discard_cannot_escape(svc, repo, tmp_path):
     _link_directory(repo / "src", repo / "src-link")  # untracked directory link
     victims = [".", ".git", ".git/config", "../outside.txt", str(outside), "src-link"]
 
-    ok, failed = svc.discard_changes(
+    ok, failed, _ = svc.discard_changes(
         str(repo), victims, {v: "untracked" for v in victims}
     )
 
@@ -227,7 +237,7 @@ def test_discard_refuses_an_alias_that_resolves_to_the_git_dir(svc, repo, monkey
         return real(path, *args, **kwargs)
 
     monkeypatch.setattr(os.path, "realpath", ntfs_realpath)
-    ok, failed = svc.discard_changes(str(repo), ["ALIAS"], {"ALIAS": "untracked"})
+    ok, failed, _ = svc.discard_changes(str(repo), ["ALIAS"], {"ALIAS": "untracked"})
 
     assert (ok, failed) == (False, ["ALIAS"])
     assert (alias / "HEAD").read_text() == "keep\n"
@@ -250,11 +260,335 @@ def test_discard_removes_an_untracked_junction_as_a_link(svc, repo, monkeypatch)
         os.path, "isjunction", lambda p: os.fspath(p) == str(junction), raising=False
     )
     monkeypatch.setattr(shutil, "rmtree", refusing_rmtree)
-    ok, failed = svc.discard_changes(str(repo), ["junc"], {"junc": "untracked"})
+    ok, failed, _ = svc.discard_changes(str(repo), ["junc"], {"junc": "untracked"})
 
     assert (ok, failed) == (True, [])
     assert rmtree_calls == []
     assert not os.path.lexists(junction)
+
+
+def _linked_worktree(repo, rel, name="child"):
+    git(repo, "worktree", "add", "-q", "-b", name, rel)
+    write(repo / rel / "unsaved.txt", "unsaved\n")
+    return repo / rel
+
+
+def test_discard_keeps_chat_checkouts_under_a_new_fluid_entry(svc, repo):
+    """#2437: Git lists `.fluid/` as one new entry; the ignored checkouts in it
+    were deleted with the new skill, unsaved work included."""
+    write(repo / ".git/info/exclude", ".fluid/worktrees/\n")
+    child = _linked_worktree(repo, ".fluid/worktrees/child")
+    write(repo / ".fluid/skills/demo/SKILL.md", "demo\n")
+    assert svc.get_status(str(repo))["untracked"] == [".fluid/"]
+
+    assert svc.discard_changes(str(repo), [".fluid/"]) == (True, [], {})
+
+    assert (child / "unsaved.txt").read_text() == "unsaved\n"
+    assert git(child, "status", "--porcelain") == "?? unsaved.txt"
+    assert not (repo / ".fluid/skills").exists()
+    assert svc.get_status(str(repo))["is_clean"] is True
+
+
+def _nested_worktree(repo):
+    _linked_worktree(repo, "new/child")
+
+
+def _nested_clone(repo):
+    init_repo(repo / "new/child", {"unsaved.txt": "unsaved\n"})
+
+
+def _nested_worktree_with_lost_registration(repo):
+    """Git no longer sees a checkout here and lists its files as ordinary new ones."""
+    import shutil
+    _nested_worktree(repo)
+    shutil.rmtree(repo / ".git/worktrees/child")
+
+
+@pytest.mark.parametrize(
+    "nest", [_nested_worktree, _nested_clone, _nested_worktree_with_lost_registration])
+@pytest.mark.parametrize("entry", ["new/", "new/child/", "new/child", "new/child/unsaved.txt"])
+def test_discard_never_deletes_another_checkout(svc, repo, nest, entry):
+    nest(repo)
+    write(repo / "new/note.txt", "n\n")
+    write(repo / "loose.txt", "l\n")
+
+    ok, failed, reasons = svc.discard_changes(
+        str(repo), [entry, "loose.txt"], {entry: "untracked", "loose.txt": "untracked"})
+
+    assert (ok, failed) == (False, [entry])
+    assert reasons == {
+        entry: "new/child is a separate Git checkout, so its files were not touched."}
+    assert (repo / "new/child/unsaved.txt").read_text() == "unsaved\n"
+    assert (repo / "new/child/.git").exists()
+    assert not (repo / "loose.txt").exists()
+    assert (repo / "new/note.txt").exists() is (entry != "new/")
+
+
+def test_discard_of_a_folder_keeps_ignored_files_and_removes_empty_folders(svc, repo):
+    write(repo / ".git/info/exclude", "*.env\n")
+    write(repo / "new/a/b.txt", "b\n")
+    write(repo / "new/keep/.env", "secret\n")
+    write(repo / "[ab]/x.txt", "x\n")   # a name that is also a glob for "a/"
+    write(repo / "a/x.txt", "x\n")
+    write(repo / "gone/x.txt", "x\n")
+    (repo / "gone/empty/deeper").mkdir(parents=True)
+
+    entries = ["new/", "[ab]/", "gone/"]
+    result = svc.discard_changes(str(repo), entries, dict.fromkeys(entries, "untracked"))
+
+    assert result == (True, [], {})
+    assert (repo / "new/keep/.env").read_text() == "secret\n"
+    assert not (repo / "new/a").exists()
+    assert not (repo / "[ab]").exists() and (repo / "a/x.txt").exists()
+    assert not (repo / "gone").exists()
+
+    ok, failed, reasons = svc.discard_changes(str(repo), ["new"], {"new": "untracked"})
+    assert (ok, failed) == (False, ["new"])  # only the ignored file is left
+    assert reasons["new"] == "new has no new files, only ones Git ignores or tracks."
+    assert (repo / "new/keep/.env").exists()
+
+
+def test_discard_of_a_folder_deletes_nothing_when_git_cannot_list_it(svc, repo, monkeypatch):
+    write(repo / "new/a.txt", "a\n")
+    run = svc._run_git
+
+    def failing(working_dir, args, **kwargs):
+        if "ls-files" in args:
+            raise subprocess.TimeoutExpired("git", 30)
+        return run(working_dir, args, **kwargs)
+
+    monkeypatch.setattr(svc, "_run_git", failing)
+    ok, failed, reasons = svc.discard_changes(str(repo), ["new/"], {"new/": "untracked"})
+
+    assert (ok, failed) == (False, ["new/"])
+    assert "could not list" in reasons["new/"]
+    assert (repo / "new/a.txt").exists()
+
+
+def test_discard_of_a_folder_removes_a_link_in_it_and_never_its_target(svc, repo, tmp_path):
+    from app.core.checkout_manager import _link_directory
+    outside = init_repo(tmp_path / "outside", {"keep.txt": "keep\n"})
+    write(repo / "new/a.txt", "a\n")
+    _link_directory(outside, repo / "new/link")
+
+    assert svc.discard_changes(str(repo), ["new/"], {"new/": "untracked"}) == (True, [], {})
+
+    assert not (repo / "new").exists()
+    assert (outside / "keep.txt").read_text() == "keep\n" and (outside / ".git").is_dir()
+
+
+@pytest.mark.parametrize("ignore_file", ["untracked", "modified"])
+def test_discard_deletes_only_what_was_new_before_the_request(svc, repo, ignore_file):
+    """Discarding .gitignore in the same request changes what Git ignores."""
+    if ignore_file == "modified":
+        commit_file(repo, ".gitignore", "", "no rules yet")
+    write(repo / ".gitignore", "*.env\n")
+    write(repo / "new/note.txt", "n\n")
+    write(repo / "new/secret.env", "secret\n")
+
+    result = svc.discard_changes(
+        str(repo), [".gitignore", "new/"], {".gitignore": ignore_file, "new/": "untracked"})
+
+    assert result == (True, [], {})
+    assert (repo / "new/secret.env").read_text() == "secret\n"
+    assert not (repo / "new/note.txt").exists()
+
+
+def test_discard_restores_a_file_that_also_sat_in_a_discarded_folder(svc, repo):
+    git(repo, "rm", "-q", "--cached", "src/app.py")
+    assert svc.get_status(str(repo))["untracked"] == ["src/"]
+
+    result = svc.discard_changes(
+        str(repo), ["src/app.py", "src/"], {"src/app.py": "staged", "src/": "untracked"})
+
+    assert result == (True, [], {})
+    assert (repo / "src/app.py").read_text() == "print(1)\n"
+    assert svc.get_status(str(repo))["is_clean"] is True
+
+
+def test_a_failed_restore_leaves_the_file_a_discarded_folder_also_held(svc, repo):
+    git(repo, "rm", "-q", "--cached", "src/app.py")
+    write(repo / "src/app.py", "edited\n")
+    write(repo / "src/new.txt", "n\n")
+    write(repo / "added.txt", "added\n")
+    git(repo, "add", "added.txt")  # not in HEAD, so Git rejects the whole restore
+    rows = {"src/app.py": "staged", "added.txt": "staged", "src/": "untracked"}
+
+    ok, failed, _ = svc.discard_changes(str(repo), list(rows), rows)
+
+    assert (ok, failed) == (False, ["src/app.py", "added.txt"])
+    assert (repo / "src/app.py").read_text() == "edited\n"
+    assert not (repo / "src/new.txt").exists()
+
+
+@pytest.mark.parametrize("entry", ["new/", "new/name\ufffd"])
+def test_discard_never_deletes_a_name_it_could_not_read(svc, repo, entry):
+    """A name that is not UTF-8 decodes to the name of another, ignored file."""
+    if not non_utf8_name_supported(repo):
+        pytest.skip("the filesystem takes only valid names")
+    write(repo / ".git/info/exclude", "name\ufffd\n")
+    write(repo / "new/name\ufffd", "ignored\n")
+    raw = os.path.join(os.fsencode(repo), b"new", b"name\xff")
+    with open(raw, "wb") as handle:
+        handle.write(b"listed\n")
+
+    ok, failed, reasons = svc.discard_changes(str(repo), [entry], {entry: "untracked"})
+
+    assert (ok, failed) == (False, [entry])
+    assert "could not be read" in reasons[entry]
+    assert (repo / "new/name\ufffd").read_text() == "ignored\n"
+    assert os.path.exists(raw)
+
+
+@pytest.mark.parametrize("category", ["untracked", "modified", "staged"])
+def test_discard_refuses_a_row_below_a_link(svc, repo, tmp_path, category):
+    from app.core.checkout_manager import _link_directory
+    outside = tmp_path / "outside"
+    write(outside / "app.py", "outside\n")
+    _link_directory(repo / "src", repo / "src-link")
+    _link_directory(outside, repo / "out-link")
+    rows = ["src-link/app.py", "out-link/app.py"]
+
+    ok, failed, reasons = svc.discard_changes(str(repo), rows, dict.fromkeys(rows, category))
+
+    assert (ok, failed) == (False, rows)
+    assert reasons["src-link/app.py"] == "src-link is a link, so nothing below it was touched."
+    assert (repo / "src/app.py").read_text() == "print(1)\n"
+    assert (outside / "app.py").read_text() == "outside\n"
+    assert os.path.lexists(repo / "src-link")
+
+    # The link as the entry is removed itself.
+    links = ["src-link", "out-link"]
+    assert svc.discard_changes(
+        str(repo), links, dict.fromkeys(links, "untracked")) == (True, [], {})
+    assert not os.path.lexists(repo / "src-link")
+    assert (repo / "src/app.py").exists() and (outside / "app.py").exists()
+
+
+@pytest.mark.parametrize("category", ["modified", "staged"])
+def test_restoring_a_file_a_link_replaced_keeps_what_the_link_leads_to(
+    svc, repo, tmp_path, category
+):
+    """Git replaces a symlink, but takes a Windows junction for a folder in the
+    file's place and clears it, through to the files it leads to."""
+    from app.core.checkout_manager import _link_directory
+    outside = tmp_path / "outside"
+    write(outside / "unsaved.txt", "unsaved\n")
+    (repo / "a.txt").unlink()
+    if category == "staged":
+        git(repo, "rm", "-q", "--cached", "a.txt")
+    _link_directory(outside, repo / "a.txt")
+    before = git(repo, "diff", "--cached", "--name-status")
+
+    ok, failed, reasons = svc.discard_changes(str(repo), ["a.txt"], {"a.txt": category})
+    print("result:", ok, failed, reasons, git(repo, "status", "--porcelain"))
+
+    assert (outside / "unsaved.txt").read_text() == "unsaved\n"
+    if os.name == "nt":
+        assert (ok, failed) == (False, ["a.txt"])
+        assert "is a junction" in reasons["a.txt"]
+        assert os.path.lexists(repo / "a.txt")
+        assert git(repo, "diff", "--cached", "--name-status") == before
+    else:
+        assert (ok, failed, reasons) == (True, [], {})
+        assert (repo / "a.txt").read_text() == "a\n" and not (repo / "a.txt").is_symlink()
+
+
+def test_discarding_every_expanded_row_never_reaches_through_a_link(svc, repo, tmp_path):
+    """On Windows the link is a real junction, which Git can list through."""
+    from app.core.checkout_manager import _link_directory
+    outside = tmp_path / "outside"
+    write(outside / "keep.txt", "keep\n")
+    write(repo / "new/a.txt", "a\n")
+    _link_directory(outside, repo / "new/link")
+    rows = svc.expand_untracked_dirs(str(repo), svc.get_status(str(repo))["untracked"])
+
+    svc.discard_changes(str(repo), rows, dict.fromkeys(rows, "untracked"))
+    assert not (repo / "new/a.txt").exists()
+    assert (outside / "keep.txt").read_text() == "keep\n"
+
+    write(repo / "new/a.txt", "a\n")
+    svc.discard_changes(str(repo), ["new/"], {"new/": "untracked"})
+    assert not (repo / "new/a.txt").exists()
+    assert (outside / "keep.txt").read_text() == "keep\n"
+
+
+def test_discarding_a_staged_file_leaves_other_staged_files_staged(svc, repo):
+    for name in ("[ab].txt", "b.txt"):
+        commit_file(repo, name, "old\n", name)
+        write(repo / name, "new\n")
+    write(repo / "a.txt", "new\n")
+    git(repo, "add", "-A")
+
+    assert svc.discard_changes(
+        str(repo), ["[ab].txt"], {"[ab].txt": "staged"}) == (True, [], {})
+
+    assert git(repo, "diff", "--cached", "--name-only").split() == ["a.txt", "b.txt"]
+    assert (repo / "[ab].txt").read_text() == "old\n"
+
+
+def test_discard_keeps_a_folder_whose_git_marker_is_empty(svc, repo):
+    write(repo / "new/note.txt", "n\n")
+    (repo / "new/child/.git").mkdir(parents=True)
+
+    svc.discard_changes(str(repo), ["new/"], {"new/": "untracked"})
+
+    assert not (repo / "new/note.txt").exists()
+    assert (repo / "new/child/.git").is_dir()
+
+
+def test_discard_stops_at_a_junction_git_listed_through(svc, repo, monkeypatch):
+    """Git for Windows can list files through a junction; those are not ours."""
+    junction = repo / "new" / "junc"
+    write(junction / "keep.txt", "keep\n")
+    removed = []
+    monkeypatch.setattr(
+        os.path, "isjunction", lambda p: os.fspath(p) == str(junction), raising=False)
+    monkeypatch.setattr(git_commit_ops, "_remove_link", removed.append)
+
+    svc.discard_changes(str(repo), ["new/"], {"new/": "untracked"})
+
+    assert removed == [str(junction)]
+    assert (junction / "keep.txt").read_text() == "keep\n"
+
+
+@pytest.mark.parametrize("category", ["modified", "staged"])
+def test_restoring_a_tracked_path_never_touches_a_checkout_in_its_place(svc, repo, category):
+    """`git checkout -- <file>` writes through a checkout that occupies the
+    folder, and deletes one that took the file's own place."""
+    import shutil
+    shutil.rmtree(repo / "src")
+    (repo / "a.txt").unlink()
+    if category == "staged":
+        git(repo, "add", "-A")
+    folder = _linked_worktree(repo, "src", "one")
+    write(folder / "app.py", "other checkout\n")
+    in_place = _linked_worktree(repo, "a.txt", "two")
+    before = git(repo, "diff", "--cached", "--name-status")
+
+    ok, failed, reasons = svc.discard_changes(
+        str(repo), ["src/app.py", "a.txt"], {"src/app.py": category, "a.txt": category})
+
+    assert (ok, failed) == (False, ["src/app.py", "a.txt"])
+    assert reasons["src/app.py"].startswith("src is a separate Git checkout")
+    assert reasons["a.txt"].startswith("a.txt is a separate Git checkout")
+    assert (folder / "app.py").read_text() == "other checkout\n"
+    assert (in_place / "unsaved.txt").read_text() == "unsaved\n"
+    assert git(repo, "diff", "--cached", "--name-status") == before
+
+
+def test_discard_still_handles_a_submodule_entry(svc, repo):
+    sub = init_repo(repo / "sub", {"f.txt": "1\n"})
+    git(repo, "add", "sub")
+    git(repo, "commit", "-q", "-m", "add sub")
+    pinned = git(repo, "rev-parse", "HEAD:sub")
+    commit_file(sub, "f.txt", "2\n", "move")
+    git(repo, "add", "sub")
+
+    assert svc.discard_changes(str(repo), ["sub"], {"sub": "staged"}) == (True, [], {})
+    assert git(repo, "rev-parse", ":sub") == pinned          # the staged move is undone
+    assert svc.discard_changes(str(repo), ["sub"], {"sub": "modified"}) == (True, [], {})
+    assert (sub / "f.txt").read_text() == "2\n"
 
 
 # =============================================================================
@@ -502,6 +836,51 @@ def test_pull_auto_stash_keeps_local_edits(svc, repo, remote_pair):
     assert (repo / "remote.txt").exists()
     assert (repo / "src/app.py").read_text() == "print(2)\n"
     assert git(repo, "stash", "list") == ""
+
+
+def test_stash_refuses_a_checkout_deeper_in_a_replaced_file(svc, repo):
+    """The stash covers the whole repository, also when run from a subfolder."""
+    git(repo, "rm", "-q", "a.txt")
+    git(repo, "worktree", "add", "-q", "--detach", "a.txt/chat")
+    unsaved = write(repo / "a.txt" / "chat" / "unsaved.txt", "work in progress\n")
+
+    with pytest.raises(StashRefused, match="^a.txt is a folder, and restoring it could delete files in it"):
+        svc.stash_push(str(repo / "src"))
+
+    assert unsaved.read_text() == "work in progress\n"
+    assert git(repo, "stash", "list") == ""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot hold control characters")
+@pytest.mark.parametrize("name", ["docs\r", "docs\n"])
+def test_stash_refuses_a_name_with_a_line_break(svc, repo, name):
+    """A carriage return is read back as a newline, which names another path."""
+    commit_file(repo, name, "tracked\n", "odd name")
+    git(repo, "rm", "-q", "--", name)
+    git(repo, "worktree", "add", "-q", "--detach", str(repo / name))
+    unsaved = write(repo / name / "unsaved.txt", "work in progress\n")
+
+    with pytest.raises(StashRefused) as refused:
+        svc.stash_push(str(repo))
+
+    assert str(refused.value) == "The name of docs\ufffd could not be read, so nothing was stashed."
+    assert unsaved.read_text() == "work in progress\n"
+    assert git(repo, "stash", "list") == ""
+
+
+def test_stash_leaves_a_moved_submodule_to_git(svc, repo):
+    init_repo(repo / "sub")
+    git(repo, "add", "sub")
+    git(repo, "commit", "-q", "-m", "submodule")
+    commit_file(repo / "sub", "s.txt", "s\n", "submodule work")
+    write(repo / "sub" / "unsaved.txt", "work in progress\n")
+    git(repo, "add", "sub")
+    write(repo / "a.txt", "local edit\n")
+
+    assert svc.stash_push(str(repo)) is True
+
+    assert (repo / "a.txt").read_text() == "a\n"
+    assert (repo / "sub" / "unsaved.txt").read_text() == "work in progress\n"
 
 
 def test_pull_auto_stash_restored_when_fetch_fails(svc, repo):

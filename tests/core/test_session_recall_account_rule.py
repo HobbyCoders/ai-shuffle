@@ -10,13 +10,17 @@ owner's chats read everything, as before.
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from app.core import artifact_access
 from app.core import mobile_tool_identity as identity
+from app.core import working_record
 from app.core.provider.fluid_pg_store import PgFluidStore
 from app.db import database, mobile_tool_identity
-from fluid.messages.content import Message, Text
+from fluid.engine.compact_restore import RestorationQueue, RestorationSection
+from fluid.messages.content import HARNESS_NOTE_META_KEY, Message, Text, ToolResultBlock
 from fluid.store.base import SessionNode
 from fluid.tools.builtins import session_search, session_view
 from fluid.tools.registry import ToolCtx
@@ -167,6 +171,133 @@ async def test_pinned_agent_is_private_even_to_another_owner_chat(store):
     assert await store.session_slice("ses_legacy")
 
 
+# ─── Working records sent before the owner's Agent was left out of them (#2339) ───
+
+def _row(text, session="other-chat"):
+    return working_record.dumps({"kind": "report", "id": "report:" + "0" * 64, "session": session, "text": text})
+
+
+#: The Agent's row starts past the first 1,500 characters, where a split leaves it in the second part.
+RECORD = (f"<system-reminder>\n{working_record.HEADER}" + "\n".join(
+    [*(_row("x" * 100) for _ in range(6)), _row("agentsecret", "agent-chat-id"), *(_row("y" * 100) for _ in range(5))])
+    + "\n</system-reminder>")
+MEMORY_NOTE = "<system-reminder>\n# Memory\nsavedfact\n</system-reminder>"
+HIDDEN = "(only the working record the app added to this message; not shown)"
+
+
+def _stored(form):
+    """A record as the compaction put-back writes it (``RestorationQueue``)."""
+    if form == "whole":
+        return RECORD
+    queue = RestorationQueue("cmp_1", 24_000)
+    queue.add([RestorationSection("working_record", RECORD, cuttable=True)])
+    if form == "cut":
+        return queue.finish(2_400)
+    assert "agentsecret" not in queue.take(1_500)
+    queue.acknowledge()
+    return {"rest": lambda: queue.finish(24_000), "rest-cut": lambda: queue.finish(1_200),
+            "middle": lambda: queue.take(1_200)}[form]()
+
+
+FORMS = ["whole", "cut", "rest", "rest-cut", "middle"]
+
+
+def test_the_put_back_writes_every_form_these_tests_store():
+    opens, closes = RECORD.split("\n", 1)[0], RECORD.rsplit("\n", 1)[1]
+    ends = {form: (_stored(form).startswith(opens), _stored(form).endswith(closes)) for form in FORMS}
+    assert ends == {"whole": (True, True), "cut": (True, False), "rest": (False, True),
+                    "rest-cut": (False, False), "middle": (False, False)}
+    assert all("agentsecret" in _stored(form) for form in FORMS)
+
+
+async def _received(store, mock_db, lane, *messages):
+    """A chat of this lane, not the reader's, whose user sent these texts; returns its id."""
+    if lane == "native":
+        for index, text in enumerate(messages):
+            await store.append("ses_direct", SessionNode(node_id=f"u{index}", parent_id=f"u{index - 1}" if index else "n1",
+                                                         message=Message(role="user", content=[Text(text=text)])))
+        await store.set_head("ses_direct", f"u{len(messages) - 1}")
+        return "ses_direct"
+    database.create_session(session_id="claude-chat", profile_id="default", title="claude-chat")
+    mock_db.execute("UPDATE sessions SET sdk_session_id = 'claude-uuid' WHERE id = 'claude-chat'")
+    for text in messages:
+        mock_db.execute("INSERT INTO session_store_entries (project_key, session_id, entry) VALUES ('p', 'claude-uuid', ?)",
+                        (json.dumps({"type": "user", "message": {"role": "user", "content": text}}),))
+    mock_db.commit()
+    return "claude-uuid"
+
+
+async def _found(store, query):
+    return (await session_search.handler({"query": query, "scope": "all"}, _ctx(store, "ses_owner"))).text
+
+
+async def _viewed(store, target, **args):
+    return (await session_view.handler({"session_id": target, **args}, _ctx(store, "ses_owner"))).text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["native", "claude"])
+@pytest.mark.parametrize("form", FORMS)
+async def test_a_stored_working_record_reaches_no_other_chat(store, mock_db, lane, form):
+    target = await _received(store, mock_db, lane, f"compare pelicans\n\n{MEMORY_NOTE}\n\n{_stored(form)}")
+    last = int(lane == "native")
+    for text in (await _viewed(store, target), await _viewed(store, target, offset=last, text_offset=0),
+                 await _found(store, "pelicans agentsecret")):
+        # Only the record goes: the other notes stay as they were.
+        assert "compare pelicans" in text and "savedfact" in text
+        assert "other-chat" not in text and "agent-chat-id" not in text and "working_record" not in text
+    # A word that is only in the record still finds the chat, and quotes nothing.
+    [_header, hit, quote] = (await _found(store, "agentsecret")).splitlines()
+    assert target in hit and quote.startswith("  [harness note] [sent ") and quote.endswith(HIDDEN)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["native", "claude"])
+async def test_a_message_of_only_a_working_record_is_named_as_one(store, mock_db, lane):
+    target = await _received(store, mock_db, lane, "compare pelicans", _stored("rest"))
+    last = (await _viewed(store, target)).splitlines()[-1]
+    assert "harness note] [sent " in last and last.endswith(HIDDEN)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opening, closing", [("```", "```"), ("~~~", "~~~"), ("````markdown\n```", "````")])
+@pytest.mark.parametrize("form", ["whole", "rest"])
+async def test_a_pasted_working_record_is_still_read(store, mock_db, opening, closing, form):
+    """One inside a Markdown fence is what somebody typed, whatever follows it."""
+    example = _stored(form).replace("agentsecret", "pastedexample")
+    typed = f"Why this?\n{opening}\n{example}\n{closing}\nThanks"
+    fenced_note = MEMORY_NOTE.replace("savedfact", "```\nsavedfact\n```")
+    target = await _received(store, mock_db, "native", f"{typed}\n\n{fenced_note}\n\n{RECORD}\n\n{_stored('rest')}")
+    text = await _viewed(store, target, offset=1, text_offset=0)
+    assert "pastedexample" in text and "Thanks" in text and "agentsecret" not in text
+
+
+@pytest.mark.asyncio
+async def test_an_unclosed_fence_does_not_reveal_the_record_after_it(store, mock_db):
+    fenced_note = MEMORY_NOTE.replace("savedfact", "```\nsavedfact\n```")
+    target = await _received(store, mock_db, "native", (
+        f"fix it\n```python\nprint(1)\n\n{RECORD}\n\n{fenced_note}\n\n[memory, continued]\n```\n\n{_stored('rest')}"))
+    text = await _viewed(store, target, offset=1, text_offset=0)
+    assert "print(1)" in text and "savedfact" in text and "agent" not in text
+
+
+@pytest.mark.asyncio
+async def test_other_harness_notes_are_shown_as_before(store):
+    """Saved facts in a Retry's note or beside a tool's result, and a typed example, are not the Agent's words."""
+    fact = "<system-reminder>\n# Memory for this step\n- savedfact\n</system-reminder>"
+    messages = [
+        Message(role="user", content=[Text(text=f"typed example\n{fact}")]),
+        Message(role="user", content=[Text(text=MEMORY_NOTE)], provider_meta={HARNESS_NOTE_META_KEY: True}),
+        Message(role="user", content=[ToolResultBlock(tool_use_id="t1", content=[Text(text=f"ok\n\n{fact}")])]),
+    ]
+    for index, message in enumerate(messages):
+        await store.append("ses_direct", SessionNode(
+            node_id=f"u{index}", parent_id=f"u{index - 1}" if index else "n1", message=message))
+    await store.set_head("ses_direct", "u2")
+    for text in (await _viewed(store, "ses_direct"), await _found(store, "savedfact")):
+        assert text.count("savedfact") == 3 and "harness note] [sent" in text
+
+
 @pytest.mark.asyncio
 async def test_owner_chat_tools_still_read_every_chat(store):
     ctx = _ctx(store, "ses_owner")
@@ -189,8 +320,6 @@ async def test_a_member_reader_without_any_account_lookup_fails_closed(store, mo
 
 
 # ─── Sessions another worker runs (mirrored events, no store rows) ───────────
-
-import json  # noqa: E402
 
 from app.core.provider import fluid_pg_store  # noqa: E402
 
@@ -248,3 +377,14 @@ async def test_mirrored_chats_follow_the_same_rules(mirrored, viewer):
     for target in ("remote-chat", "remote-key"):
         window = await mirrored.session_slice(target, viewer_session_id=viewer)
         assert (window is not None) == (target in MIRROR_READABLE[viewer]), target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", FORMS)
+async def test_a_mirrored_chat_shows_no_working_record(mirrored, mock_db, form):
+    """A fork cut short of its head rebuilds its events from the transcript, split record and all."""
+    mock_db.execute("UPDATE session_events SET payload = ? WHERE id = 'remote-chat-1'",
+                    (json.dumps({"content": f"zebrafish\n\n{_stored(form)}"}),))
+    mock_db.commit()
+    for text in (await _viewed(mirrored, "remote-chat"), await _found(mirrored, "zebrafish agentsecret")):
+        assert "zebrafish" in text and "agent-chat-id" not in text and "other-chat" not in text

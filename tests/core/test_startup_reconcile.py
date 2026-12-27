@@ -188,6 +188,7 @@ async def test_reconcile_db_failure_does_not_raise(mock_db, monkeypatch):
     counts = await reconcile_from_durable_truth()
 
     assert counts == {
+        "abandoned_prompts_closed": 0,
         "parked_markers_cleared": 0,
         "statuses_reset": 0,
         "stray_cli_reaped": 0,
@@ -560,6 +561,7 @@ async def test_boot_leaves_a_clean_pending_set_alone(mock_db, test_db):
 # =============================================================================
 
 _GATED_BRANCHES = {
+    "_close_abandoned_prompts": "abandoned_prompts_closed",
     "_boot_reap_and_kick_turns": "turns_reaped",
     "_clear_stale_parked_markers": "parked_markers_cleared",
     "_mark_stale_background_task_rows": "background_task_rows_killed",

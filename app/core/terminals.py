@@ -326,10 +326,14 @@ def is_terminal_secret(name: str, value: str = "") -> bool:
 def shell_environment(shell_name: str, shell_path: str,
                       source: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     """The environment a terminal's shell starts with: this worker's own
-    environment without secrets or worker Python settings, plus terminal settings."""
-    from fluid.tools.child_env import scrub_child_env
+    environment without secrets or worker Python settings, plus terminal settings.
 
-    base = scrub_child_env(os.environ if source is None else source)
+    Unlike an agent's commands it keeps the app's data folders, so the owner can
+    run a maintenance command here on this worker's own data (#2439)."""
+    from fluid.tools.child_env import HOST_DATA_NAMES, scrub_child_env
+
+    source = os.environ if source is None else source
+    base = {**scrub_child_env(source), **{k: v for k, v in source.items() if k.upper() in HOST_DATA_NAMES}}
     env = {k: v for k, v in base.items() if not is_terminal_secret(k, v)}
     env["TERM"] = "xterm-256color"
     env["COLORTERM"] = "truecolor"

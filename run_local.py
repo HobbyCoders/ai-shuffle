@@ -338,6 +338,9 @@ def require_managed_database(env: dict) -> bool:
             "or the container supervisor; standalone source startup does not "
             "configure or connect to an external database.", "error"
         )
+        if not env.get("DATA_DIR") and (Path(__file__).parent / ".git").exists():
+            # Settings.get_database_connection refuses a folder nobody named here.
+            print_status("A git checkout also needs DATA_DIR set to its data folder in the environment.", "info")
         return False
     # The worker performs strict descriptor validation before any DB connection.
     return True

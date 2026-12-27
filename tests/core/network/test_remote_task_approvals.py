@@ -20,11 +20,12 @@ from app.core import owner_confirm, owner_services, provider_agent, provider_age
 from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
 from app.core.permission_handler import permission_handler
 from app.db import interactions, remote_tasks, session_events, turns
-from app.network import control
+from app.network import control, engine
 from tests.core.network.test_remote_task_control import (
     UNRAID_URL,
     WINDOWS_URL,
     all_turns,
+    converge,
     finish_child,
     network,
     started_child,
@@ -311,6 +312,45 @@ def test_stopping_the_child_on_its_worker_withdraws_the_parent_prompt(workers, m
     answers = [r for r in router.requests(UNRAID_URL)[sent_before:]
                if r[1].endswith("/task-approval-answer")]
     assert answers == []
+
+
+def test_a_stopped_child_never_writes_to_the_parents_synced_prompt(workers, monkeypatch, proxies, held):
+    """The proxy syncs back to the child's worker. Stopping the child there
+    withdraws it through the parent, never on the read-only copy (#2261)."""
+    from app.api.ws_cleanup import cleanup_session_handlers
+    from app.db.base import get_db
+
+    a, b, _router = network(workers, monkeypatch)
+    child = started_child(a, b)
+
+    def held_row(row_id):
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT state FROM pending_interactions WHERE id=%s", (row_id,))
+            row = cur.fetchone()
+        events = session_events.get_events("caller", event_types=("interaction.expired",))
+        return (row or {}).get("state"), len(events)
+
+    async def scenario():
+        ask = await start_ask(a, proxies, ask_kwargs(child))
+        with b.active():
+            proxy = asyncio.create_task(proxies.pop(0))
+            row = await pending_proxy_row()
+            engine.scan_all()
+        converge([a, b])
+        with a.active():
+            assert held_row(row["id"]) == ("pending", 0)  # really synced
+            await cleanup_session_handlers(child)
+            there = held_row(row["id"])
+        with b.active():
+            here = held_row(row["id"])
+            await responder("allow")(row)
+            await asyncio.wait_for(proxy, 10)
+        return there, here, await finish_ask(a, ask, held)
+
+    there, here, result = asyncio.run(scenario())
+    assert there == here == ("pending", 0)
+    assert isinstance(result, PermissionResultAllow)
 
 
 def test_a_parent_restart_restores_the_open_prompt(workers, monkeypatch, proxies, held):

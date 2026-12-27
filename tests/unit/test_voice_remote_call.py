@@ -301,6 +301,21 @@ async def test_a_forwarded_request_carries_its_attachments_for_the_owner_to_chec
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("waiting", [True, False])
+async def test_a_request_waiting_in_a_busy_chat_shows_in_its_open_copies(monkeypatch, waiting):
+    from app.core import voice_remote
+    from app.network import control, queue_sync
+    answer = {"turn_id": "turn-1", **({"waiting": True} if waiting else {})}
+    monkeypatch.setattr(control, "submit_turn", AsyncMock(return_value=answer))
+    refreshed = []
+    monkeypatch.setattr(queue_sync, "refresh_soon", refreshed.append)
+
+    assert await voice_remote.submit("worker-2", {"id": "s1"}, "context", instructions="note") == "turn-1"
+
+    assert refreshed == (["s1"] if waiting else [])
+
+
+@pytest.mark.asyncio
 async def test_a_lost_answer_says_it_may_have_reached_the_chat(mirror, monkeypatch):
     async def lost(*_args, **_kwargs):
         raise control.MaybeApplied("Office PC did not answer in time.")

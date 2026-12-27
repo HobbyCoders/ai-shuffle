@@ -662,8 +662,10 @@ through (they are dropped here too), any name containing SECRET, TOKEN,
 PASSW, CREDENTIAL, PRIVATE, AUTH, COOKIE, SESSION, SALT, SIGNING, WEBHOOK or
 APIKEY or ending in `_KEY`/`_KEYS`/`_DSN`, any URL value with a
 `user:password@` part, and any URL value with a credential in its query
-(`token=`, `key=`, `sig=`, `secret=`, `password=`, `auth=` and the like). The
-shell runs as the worker's own OS user in its own session (`setsid`), with
+(`token=`, `key=`, `sig=`, `secret=`, `password=`, `auth=` and the like).
+Unlike an agent's commands, the shell keeps `DATA_DIR` and the two update-state
+paths (`HOST_DATA_NAMES`), so `python -m app.maintenance.…` works on this
+worker's own data. The shell runs as the worker's own OS user in its own session (`setsid`), with
 the PTY as its controlling terminal.
 
 `AI_SHUFFLE_SERVER_RUN` is kept on purpose. It is not a credential (agents'

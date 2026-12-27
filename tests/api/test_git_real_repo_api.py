@@ -8,6 +8,7 @@ behaviour.
 """
 
 import os
+import subprocess
 
 import pytest
 from fastapi import FastAPI
@@ -512,6 +513,94 @@ def test_pull_warns_when_real_stash_restoration_conflicts(api, strategy):
     assert git(repo, "show", "stash@{0}:a.txt") == "uncommitted local edits"
 
 
+@pytest.fixture(params=["checkout", "pull"])
+def auto_stash_action(api, request):
+    """``(repo, run)`` where *run* sends the action that stashes, then moves HEAD."""
+    client, repo, tmp_path = api
+    write(repo / "real" / "r.txt", "r\n")
+    write(repo / "file", "tracked\n")
+    (repo / "link").symlink_to("real")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "a tracked file and a tracked link")
+    if request.param == "checkout":
+        git(repo, "branch", "other")
+        return repo, lambda: client.post(f"{BASE}/checkout", json={"ref": "other", "auto_stash": True})
+    writer = clone(tmp_path, make_origin(tmp_path, repo), "writer")
+    commit_file(writer, "remote.txt", "r\n", "remote work")
+    git(writer, "push", "-q", "origin", "main")
+    return repo, lambda: client.post(f"{BASE}/pull", json={"auto_stash": True})
+
+
+def _assert_auto_stash_refused(repo, response, reason):
+    body = response.json()
+    if response.status_code == 409:
+        assert body["detail"] == f"Cannot checkout: {reason}"
+    else:
+        assert response.status_code == 200 and body["success"] is False
+        assert body["message"] == f"Pull stopped: {reason} Your branch and files were not changed."
+    assert git(repo, "symbolic-ref", "--short", "HEAD") == "main"
+    assert git(repo, "log", "-1", "--format=%s") == "a tracked file and a tracked link"
+    assert git(repo, "stash", "list") == ""
+
+
+@pytest.mark.parametrize("staged", [True, False])
+@pytest.mark.parametrize("tracked", ["file", "link"])
+def test_auto_stash_keeps_a_checkout_that_replaced_a_tracked_path(auto_stash_action, tracked, staged):
+    """Stashing restores the tracked path, and Git deletes the folder in its place."""
+    repo, run = auto_stash_action
+    if staged:
+        git(repo, "rm", "-q", tracked)
+    else:
+        (repo / tracked).unlink()
+    git(repo, "worktree", "add", "-q", "--detach", tracked)
+    unsaved = write(repo / tracked / "unsaved.txt", "work in progress\n")
+    before = git(repo, "status", "--porcelain")
+
+    response = run()
+
+    assert unsaved.read_text() == "work in progress\n"
+    _assert_auto_stash_refused(
+        repo, response, f"{tracked} is a separate Git checkout, so its files were not touched.")
+    assert git(repo, "status", "--porcelain") == before
+
+
+def test_auto_stash_is_refused_when_git_cannot_list_the_changes(auto_stash_action, monkeypatch):
+    repo, run = auto_stash_action
+    write(repo / "a.txt", "local edit\n")
+    run_git = git_api.git_service._run_git
+
+    def fail_listing(working_dir, args, **kwargs):
+        if args[0] == "diff" and args[-1] == "HEAD" and "-z" in args:
+            return subprocess.CompletedProcess(args, 128, "", "simulated failure")
+        return run_git(working_dir, args, **kwargs)
+
+    monkeypatch.setattr(git_api.git_service, "_run_git", fail_listing)
+    response = run()
+
+    _assert_auto_stash_refused(
+        repo, response, "Git could not list the changed files, so nothing was stashed.")
+    assert (repo / "a.txt").read_text() == "local edit\n"
+
+
+def test_auto_stash_still_works_beside_an_ordinary_nested_checkout(auto_stash_action):
+    repo, run = auto_stash_action
+    git(repo, "worktree", "add", "-q", "--detach", "experiment")
+    unsaved = write(repo / "experiment" / "unsaved.txt", "work in progress\n")
+    write(repo / "a.txt", "local edit\n")
+
+    response = run()
+
+    assert response.status_code == 200 and response.json()["success"] is True
+    assert unsaved.read_text() == "work in progress\n"
+    if (repo / "remote.txt").exists():  # pull puts the edit back
+        assert (repo / "a.txt").read_text() == "local edit\n"
+        assert git(repo, "stash", "list") == ""
+    else:
+        assert git(repo, "symbolic-ref", "--short", "HEAD") == "other"
+        assert (repo / "a.txt").read_text() == "a\n"
+        assert "auto-stash before checkout other" in git(repo, "stash", "list")
+
+
 # =============================================================================
 # Stage / unstage / discard / commit / graph / init
 # =============================================================================
@@ -555,6 +644,61 @@ def test_discard_cannot_delete_checkout_or_git_dir(api):
     assert (repo / "a.txt").read_text() == "a\n"
     assert git(repo, "rev-parse", "HEAD")
     assert body["status"]["is_git_repo"] is True
+
+
+def test_discarding_every_listed_file_keeps_another_checkout(api):
+    """The Changes panel sends back the rows of ``changed-files``. A checkout in
+    an ordinary folder of this one is such a row, and was deleted whole."""
+    client, repo, _ = api
+    other = repo / "experiment"
+    git(repo, "worktree", "add", "-q", "--detach", "experiment")
+    write(other / "unsaved.txt", "unsaved\n")
+    write(repo / "loose.txt", "l\n")
+    write(repo / "notes/a.txt", "n\n")
+
+    rows = client.get(f"{BASE}/changed-files").json()["files"]
+    listed = {row["file"]: row["category"] for row in rows}
+    assert listed == {
+        "experiment/": "untracked", "loose.txt": "untracked", "notes/a.txt": "untracked"}
+    body = client.post(
+        f"{BASE}/discard", json={"files": list(listed), "file_statuses": listed}).json()
+
+    assert body["success"] is False
+    assert body["message"] == (
+        "experiment is a separate Git checkout, so its files were not touched.")
+    assert body["status"]["untracked"] == ["experiment/"]
+    assert (other / "unsaved.txt").read_text() == "unsaved\n"
+    assert git(other, "status", "--porcelain") == "?? unsaved.txt"
+
+
+def test_discarding_the_folder_row_of_a_failed_listing_keeps_chat_checkouts(api, monkeypatch):
+    """#2437: when Git cannot list a new folder's files, the panel shows Git's
+    own ``.fluid/`` entry, which says nothing of the checkouts inside."""
+    client, repo, _ = api
+    write(repo / ".git/info/exclude", ".fluid/worktrees/\n")
+    child = repo / ".fluid/worktrees/child"
+    git(repo, "worktree", "add", "-q", "-b", "child", str(child))
+    write(child / "unsaved.txt", "unsaved\n")
+    write(repo / ".fluid/skills/demo/SKILL.md", "demo\n")
+    run, listings = git_api.git_service._run_git, []
+
+    def first_listing_fails(working_dir, args, **kwargs):
+        if "ls-files" in args and not listings:
+            listings.append(args)
+            raise subprocess.TimeoutExpired("git ls-files", 10)
+        return run(working_dir, args, **kwargs)
+
+    monkeypatch.setattr(git_api.git_service, "_run_git", first_listing_fails)
+    rows = client.get(f"{BASE}/changed-files").json()["files"]
+    listed = {row["file"]: row["category"] for row in rows}
+    assert listings and listed == {".fluid/": "untracked"}
+    body = client.post(
+        f"{BASE}/discard", json={"files": list(listed), "file_statuses": listed}).json()
+
+    assert (body["success"], body["message"]) == (True, "Discarded changes in 1 file(s)")
+    assert body["status"]["is_clean"] is True
+    assert (child / "unsaved.txt").read_text() == "unsaved\n"
+    assert not (repo / ".fluid/skills").exists()
 
 
 def test_commit_endpoint(api):
