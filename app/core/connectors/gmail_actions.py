@@ -194,9 +194,9 @@ def _ok(**payload: Any) -> Dict[str, Any]:
     return {"success": True, **payload}
 
 
-async def _call(request: Any) -> Any:
+async def _call(request: Any, **kwargs: Any) -> Any:
     """Run a googleapiclient request's blocking .execute() on a worker thread."""
-    return await asyncio.to_thread(request.execute)
+    return await asyncio.to_thread(request.execute, **kwargs)
 
 
 def _build_mime(conn: Any, to: str, subject: str, body: str,
@@ -422,9 +422,10 @@ async def _send_email(conn, params, ctx):
         return _err("to, subject, and body are required.")
     raw = _build_mime(conn, to, subject, str(body),
                       cc=params.get("cc"), bcc=params.get("bcc"))
+    # A lost answer is never sent again: the mail may have gone.
     result = await _call(conn._service.users().messages().send(
         userId="me", body={"raw": raw},
-    ))
+    ), http=_no_replay_transport(conn))
     return _ok(message_id=result.get("id"), thread_id=result.get("threadId"))
 
 
@@ -450,7 +451,8 @@ async def _reply_email(conn, params, ctx):
         subject=orig_subject,
         body=body,
     )
-    result = await _call(conn._service.users().messages().send(userId="me", body=send_body))
+    result = await _call(conn._service.users().messages().send(userId="me", body=send_body),
+                         http=_no_replay_transport(conn))
     return _ok(message_id=result.get("id"), thread_id=result.get("threadId"), to=to_email)
 
 
@@ -811,9 +813,9 @@ def _no_replay_http_class() -> type:
 
 
 def _no_replay_transport(conn: Any) -> Any:
-    """A fresh authorized transport for one approved send, or None without credentials.
+    """A fresh authorized transport for one send, or None without credentials.
 
-    Only the approved send uses it; every other call keeps the service's own
+    Only sending mail uses it; every other call keeps the service's own
     transport. It shares the connected credentials (as ``build_thread_client``
     does), follows no redirects and never resends an unanswered request.
     """

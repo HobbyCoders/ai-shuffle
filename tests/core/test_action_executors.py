@@ -1103,10 +1103,8 @@ def test_the_no_replay_transport_still_makes_a_new_request_after_an_answer() -> 
         server.close()
 
 
-async def test_the_approved_send_is_posted_once_when_gmail_hangs_up_unanswered(
-    hangs_up: HangsUpAfterThePost,
-) -> None:
-    # The real googleapiclient Gmail service, pointed at the local server.
+def hung_up_gmail(server: HangsUpAfterThePost) -> GmailConnector:
+    """The real googleapiclient Gmail service, pointed at the local server."""
     from googleapiclient.discovery import build
 
     creds = Credentials(token="test-token")
@@ -1115,8 +1113,15 @@ async def test_the_approved_send_is_posted_once_when_gmail_hangs_up_unanswered(
                           on_incoming_message=AsyncMock(), on_permission_response=AsyncMock())
     conn._credentials = creds
     conn._service = build("gmail", "v1", credentials=creds, static_discovery=True,
-                          client_options={"api_endpoint": hangs_up.url})
+                          client_options={"api_endpoint": server.url})
     conn._email_address = MAILBOX
+    return conn
+
+
+async def test_the_approved_send_is_posted_once_when_gmail_hangs_up_unanswered(
+    hangs_up: HangsUpAfterThePost,
+) -> None:
+    conn = hung_up_gmail(hangs_up)
     params = {"from": MAILBOX, "to": ["dana@example.com"], "cc": [], "bcc": [], "subject": "Hi",
               "body": "Hello", "message_id_header": "<aishuffle-transport-1@example.com>"}
     result = await conn.execute_action("app.send", params, context={gmail_actions.APP_CONTEXT_KEY: "transport-1"})
@@ -1124,6 +1129,25 @@ async def test_the_approved_send_is_posted_once_when_gmail_hangs_up_unanswered(
     assert result["success"] is False and result["outcome"] == "unknown"
     with pytest.raises(action_executors.MayStillComplete):
         action_executors._settle(result, "sent")
+
+
+@pytest.mark.parametrize("action,params", [
+    ("send_email", {"to": "dana@example.com", "subject": "Hi", "body": "Hello"}),
+    ("reply_email", {"message_id": "18c2f0a1b2c3d4e5", "body": "Hello"}),
+])
+async def test_a_chat_s_own_send_is_posted_once_when_gmail_hangs_up_unanswered(
+    hangs_up: HangsUpAfterThePost, monkeypatch: pytest.MonkeyPatch, action: str, params: dict[str, Any],
+) -> None:
+    call = gmail_actions._call
+
+    async def reads_answer(request: Any, **kwargs: Any) -> Any:
+        if request.method != "GET":
+            return await call(request, **kwargs)
+        return {"threadId": "t1", "payload": {"headers": [{"name": "From", "value": "dana@example.com"}]}}
+
+    monkeypatch.setattr(gmail_actions, "_call", reads_answer)
+    result = await hung_up_gmail(hangs_up).execute_action(action, params)
+    assert result["success"] is False and hangs_up.posts == 1
 
 
 class AnswersFromAScript(HangsUpAfterThePost):
