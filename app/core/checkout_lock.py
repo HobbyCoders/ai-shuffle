@@ -463,8 +463,10 @@ def pending_changes(tool_name: str, tool_input: Any, cwd: Optional[str]) -> List
         return []
     from fluid.tools.shell import shell_cwd
 
-    # Links followed: ``git -C ..`` climbs from the folder the shell is really in.
-    return branch_changes(command, os.path.realpath(shell_cwd(tool_input.get("cwd"), cwd) or os.getcwd()))
+    start = shell_cwd(tool_input.get("cwd"), cwd) or os.getcwd()
+    # ``git -C ..`` climbs from the folder a linked start leads to. On Windows
+    # it climbs by name, from the link itself, as :func:`_join` does.
+    return branch_changes(command, start if os.name == "nt" else os.path.realpath(start))
 
 
 def tool_denial(session_id: Optional[str], tool_name: str, tool_input: Any,

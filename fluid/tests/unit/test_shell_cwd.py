@@ -29,7 +29,7 @@ from fluid.tools.builtins import read
 from fluid.tools.builtins.bash import SPEC as BASH_SPEC
 from fluid.tools.builtins.bash import handler as bash_handler
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry
-from fluid.tools.shell import shell_cwd
+from fluid.tools.shell import cwd_problem, shell_cwd
 
 PRINT_CWD = f'"{sys.executable}" -c "import os; print(os.getcwd())"'
 
@@ -343,7 +343,10 @@ def test_no_spelling_is_judged_looser_than_the_folder_it_starts_in(folders, requ
             except OSError:
                 continue
             started = os.path.realpath(os.getcwd())
-            calls[written] = calls[os.path.join(session, written)] = started
+            calls[os.path.join(session, written)] = started
+            # Windows opens ``missing/..``; the tools refuse it and run nothing.
+            if cwd_problem(written, shell_cwd(written, str(session))) is None:
+                calls[written] = started
     os.chdir(other)
     assert len(calls) > 100
 

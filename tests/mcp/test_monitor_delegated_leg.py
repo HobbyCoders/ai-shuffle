@@ -13,6 +13,7 @@ MCP copy had neither. Two audited consequences:
 """
 
 import asyncio
+import os
 
 import pytest
 
@@ -76,10 +77,11 @@ def test_monitor_falls_back_to_the_session_cwd(mock_db, fake_shell):
 
 def test_an_explicit_cwd_still_wins(mock_db, fake_shell):
     monitor = _builtin_tools(cwd="/work/tree")["Monitor"]
+    elsewhere = os.path.abspath("/elsewhere")  # with its drive on Windows
 
-    asyncio.run(monitor.handler({"command": "make ci", "cwd": "/elsewhere"}))
+    asyncio.run(monitor.handler({"command": "make ci", "cwd": elsewhere}))
 
-    assert fake_shell.cwd == "/elsewhere"
+    assert fake_shell.cwd == elsewhere
 
 
 def test_a_relative_cwd_starts_from_the_session_folder(mock_db, fake_shell, tmp_path, monkeypatch):

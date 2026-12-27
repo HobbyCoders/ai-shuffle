@@ -500,13 +500,14 @@ async def test_monitor_falls_back_to_the_session_cwd(spawner_harness):
 @pytest.mark.asyncio
 async def test_an_explicit_cwd_still_wins(spawner_harness):
     task, _frames = spawner_harness
+    elsewhere = os.path.abspath("/elsewhere")  # with its drive on Windows
 
     spawn = ms.make_fluid_monitor_spawner("s-spawn")
     await spawn(
-        {"command": "make ci", "cwd": "/elsewhere"}, _Ctx(cwd="/work/tree")
+        {"command": "make ci", "cwd": elsewhere}, _Ctx(cwd="/work/tree")
     )
 
-    assert task.cwd == "/elsewhere"
+    assert task.cwd == elsewhere
 
 
 @pytest.fixture
