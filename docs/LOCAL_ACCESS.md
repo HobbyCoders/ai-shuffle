@@ -8,10 +8,16 @@ app) and does not require a Shuffle account.
 
 On the local listener (port 8000 by default) a browser on your LAN signs in with
 the owner password. Tailscale counts as local: peers in 100.64.0.0/10 and
-MagicDNS names under `ts.net` are treated like LAN addresses. Two cases need no
-password: loopback on a desktop or native install (never in Docker), and other
-machines on your LAN or tailnet while **Trusted LAN, no login** is on (off by
-default). With it on, everyone who can reach that interface is the owner.
+MagicDNS names under `ts.net` are treated like LAN addresses. Three cases need no
+password:
+
+- The desktop app's window, and a browser opened with its **Open in Browser**
+  menu item. Any other browser that opens `localhost` on a desktop install gets
+  a `403`.
+- Loopback on a native worker started without the desktop app (never in Docker).
+- Other machines on your LAN or tailnet while **Trusted LAN, no login** is on
+  (off by default). Everyone who can reach that interface is then the owner.
+
 Paired devices and scoped integration API keys keep their own restricted roles.
 Public hostnames, public source addresses, forwarded proxy requests, and
 cross-site browser requests never get access without a password.
@@ -130,7 +136,8 @@ Keep the old backup/configuration matched to its old data generation. Do not
 launch an old application image against the migrated live database to test
 rollback. Test rollback and fresh installation with isolated copies first.
 
-`SHUFFLE_LOCAL_ACCESS=false` turns off access without a password (loopback and
-Trusted LAN) and creating the first owner password. A browser on the local
-listener can still sign in with a password that is already set. Credential-key
-recovery is separate and is described in the restore guide.
+`SHUFFLE_LOCAL_ACCESS=false` turns off passwordless loopback and Trusted LAN
+access, and stops a local browser that is not signed in from creating the first
+owner password. A browser on the local listener can still sign in with a
+password that is already set. Credential-key recovery is separate and is
+described in the restore guide.
