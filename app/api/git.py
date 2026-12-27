@@ -26,6 +26,7 @@ from fastapi import APIRouter, HTTPException, Depends, Request, status
 
 from app.core.config import settings
 from app.core.detached_tasks import spawn_detached
+from app.core.git_commit_ops import StashRefused
 from app.core.git_service import classify_clone_url, git_service
 from app.core.git_base_diff import BaseReviewUnavailable
 from app.core.git_diff_ops import diff_totals
@@ -720,9 +721,14 @@ async def checkout_branch(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Cannot checkout: you have uncommitted changes. Commit or stash them first."
             )
-        stashed = await run_git(
-            git_service.stash_push, working_dir, f"auto-stash before checkout {body.ref}"
-        )
+        try:
+            stashed = await run_git(
+                git_service.stash_push, working_dir, f"auto-stash before checkout {body.ref}"
+            )
+        except StashRefused as e:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=f"Cannot checkout: {e}"
+            ) from e
         if not stashed:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
