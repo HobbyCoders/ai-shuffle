@@ -124,8 +124,9 @@ def estimate_cost(model: str, usage: dict) -> float | None:
     return None if _rates(model) is None else list_cost(model, usage)
 
 
-def list_cost(model: str, usage: dict) -> float | None:
+def list_cost(model: str, usage: dict, *, live: bool = True) -> float | None:
     """Anthropic's list price of one call, with or without a table row.
+    ``live=False`` reads the table only.
 
     The live list price of exactly this model wins over the table, whose
     family rows price an unlisted version as its older sibling. The table
@@ -137,18 +138,18 @@ def list_cost(model: str, usage: dict) -> float | None:
     output_tokens = usage.get("output_tokens", 0) or 0
     prompt_tokens = input_tokens + cache_write + cache_read
     write_5m, write_1h = _cache_write_split(usage, cache_write)
-    if not _long_context_tier(model, prompt_tokens):
-        live = live_price("anthropic", (model or "").lower().removesuffix(_LONG_CONTEXT_SUFFIX))
-        if live is not None:
-            live = live.for_prompt(prompt_tokens)
-            read_rate = live.cached_input
-            write_rate = live.cache_write
+    if live and not _long_context_tier(model, prompt_tokens):
+        price = live_price("anthropic", model)
+        if price is not None:
+            price = price.for_prompt(prompt_tokens)
+            read_rate = price.cached_input
+            write_rate = price.cache_write
             return (
-                input_tokens * live.input
-                + cache_read * (live.input * _cache_read_multiplier(model) if read_rate is None else read_rate)
-                + write_5m * (live.input * _CACHE_WRITE_MULTIPLIER if write_rate is None else write_rate)
-                + write_1h * live.input * _CACHE_WRITE_1H_MULTIPLIER
-                + output_tokens * live.output
+                input_tokens * price.input
+                + cache_read * (price.input * _cache_read_multiplier(model) if read_rate is None else read_rate)
+                + write_5m * (price.input * _CACHE_WRITE_MULTIPLIER if write_rate is None else write_rate)
+                + write_1h * price.input * _CACHE_WRITE_1H_MULTIPLIER
+                + output_tokens * price.output
             ) / 1_000_000
     rates = _rates(model)
     if rates is None:

@@ -138,16 +138,17 @@ def _row(model: str) -> dict | None:
     return None
 
 
-def estimate_cost(model: str, usage: dict) -> float | None:
-    """Estimated USD cost of one model call, or ``None`` for unknown models."""
+def estimate_cost(model: str, usage: dict, *, live: bool = True) -> float | None:
+    """Estimated USD cost of one model call, or ``None`` for unknown models.
+    ``live=False`` reads the table only."""
     row = _row(model)
     if row is None:
         return None
     # Only for a model of this table: the rest are priced one step later,
     # after the host's own catalog (see fluid.providers.pricing).
-    live = live_price("openai", model)
-    if live is not None:
-        return _cost_from_price(live, usage)
+    price = live_price("openai", model) if live else None
+    if price is not None:
+        return _cost_from_price(price, usage)
     input_tokens = usage.get("input_tokens", 0) or 0
     cache_write = usage.get("cache_creation_input_tokens", 0) or 0
     cache_read = usage.get("cache_read_input_tokens", 0) or 0

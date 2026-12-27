@@ -57,14 +57,33 @@ def test_an_id_two_vendors_list_is_not_guessed() -> None:
     assert estimate_cost("x-ai/nova-1", {"input_tokens": _M}) == pytest.approx(3.0)
 
 
+@pytest.mark.parametrize("vendor,known,new", [
+    ("anthropic", "claude-opus-5-6", "claude-nova-1"), ("openai", "gpt-5.4", "gpt-nova-1"),
+])
+def test_an_id_that_may_be_anothers_keeps_the_built_in_price(vendor, known, new) -> None:
+    usage = {"input_tokens": 100_000}
+    built_in = estimate_cost(known, usage)
+    row = _row(9.0, 0.9, 9.0, 9.0)
+    set_live_prices({vendor: {known: row, new: row}}, source="test")
+    assert estimate_cost(new, usage) == pytest.approx(0.9)
+    assert estimate_cost("groq/" + known, usage) == built_in
+    assert estimate_cost("groq/" + new, usage) is None
+    set_live_prices({vendor: {known: row, new: row}, "xai": {known: row, new: row}}, source="test")
+    assert estimate_cost(known, usage) == built_in
+    assert estimate_cost(new, usage) is None
+
+
 def test_a_gateways_id_has_no_price_outside_the_gateway() -> None:
     _set("opencode", "zen-1", _row(1.0, 0.1, 1.0, 2.0))
     assert estimate_cost("zen-1", {"input_tokens": _M}) is None
 
 
 def test_a_routed_gemini_id_keeps_the_scheduled_price() -> None:
+    # With no live list yet too.
+    assert estimate_cost("google/gemini-3.5-flash-lite", {"input_tokens": _M}) == pytest.approx(0.30)
     _set("google", "gemini-3.5-flash-lite", _row(9.0, 0.9, 9.0, 9.0))
     assert estimate_cost("google/gemini-3.5-flash-lite", {"input_tokens": _M}) == pytest.approx(0.30)
+    assert estimate_cost("groq/gemini-3.5-flash-lite", {"input_tokens": _M}) is None
 
 
 def test_a_new_claude_version_is_not_billed_as_its_older_sibling() -> None:

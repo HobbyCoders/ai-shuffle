@@ -344,21 +344,26 @@ def live_price(vendor: str, model: str | None) -> ModelPrice | None:
     """The vendor's current list price for exactly this model, or None.
 
     A dated snapshot (``gpt-6-sol-2026-09-22``) has its model's price unless
-    it is listed itself. No family matching: a guess belongs in no list.
+    it is listed itself, and Claude's ``[1m]`` window tag is not part of the
+    id. No family matching: a guess belongs in no list.
     """
     rows = _live.get(vendor)
     if not rows:
         return None
-    normalized = normalize_model_id(model)
+    normalized = normalize_model_id(model).removesuffix("[1m]")
     return rows.get(normalized) or rows.get(_DATED.sub("", normalized))
+
+
+def _possible_vendors(model: str | None) -> set[str]:
+    """The direct vendor this id names, or all of them for a bare id."""
+    head, slash, _ = (model or "").strip().lower().partition("/")
+    return {_DIRECT_VENDORS.get(head, "")} if slash else set(_DIRECT_VENDORS.values())
 
 
 def _live_vendor(model: str | None) -> str | None:
     """The vendor whose live list has this id: the one it names, or for a bare
     id the only one listing it. Needs no family, so a new one has a price."""
-    head, slash, _ = (model or "").strip().lower().partition("/")
-    vendors = {_DIRECT_VENDORS.get(head, "")} if slash else set(_DIRECT_VENDORS.values())
-    found = [vendor for vendor in vendors if live_price(vendor, model) is not None]
+    found = [vendor for vendor in _possible_vendors(model) if live_price(vendor, model) is not None]
     return found[0] if len(found) == 1 else None
 
 
@@ -529,23 +534,26 @@ def _cost_from_price(price: ModelPrice, usage: Mapping[str, Any]) -> float | Non
 
 
 def _delegated_cost(model: str, usage: Mapping[str, Any]) -> float | None:
-    """Price Claude, Gemini and GPT/o-series ids by their own modules' rules."""
+    """Price Claude, Gemini and GPT/o-series ids by their own modules' rules.
+
+    An id whose live vendor is not certain has only its built-in price."""
     normalized = normalize_model_id(model)
     vendor = _live_vendor(model)
     if normalized.startswith("claude") or vendor == "anthropic":
         from fluid.providers.anthropic.pricing import list_cost
 
-        return list_cost(normalized, dict(usage))
-    if vendor == "google":
-        from fluid.providers.gemini.pricing import estimate_cost as gemini_cost
+        return list_cost(normalized, dict(usage), live=vendor == "anthropic")
+    if "google" in _possible_vendors(model):
+        from fluid.providers.gemini import pricing as gemini
 
-        return gemini_cost(normalized, usage)
+        if vendor == "google" or normalized in gemini.PRICES:
+            return gemini.estimate_cost(normalized, usage)
     if normalized.startswith(("gpt-", "o1", "o3", "o4", "codex-")):
         from fluid.providers.openai_responses.pricing import (
             estimate_cost as openai_cost,
         )
 
-        return openai_cost(normalized, dict(usage))
+        return openai_cost(normalized, dict(usage), live=vendor == "openai")
     return None
 
 

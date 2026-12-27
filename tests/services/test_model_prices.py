@@ -101,7 +101,7 @@ async def test_prices_survive_a_restart_and_an_unchanged_list_is_not_read_again(
 
 
 @pytest.mark.parametrize("answer", [
-    httpx.ConnectError("offline"), httpx.Response(503), httpx.Response(200, text="<html>"),
+    httpx.ConnectError("offline"), httpx.InvalidURL("redirect"), httpx.Response(503), httpx.Response(200, text="<html>"),
     httpx.Response(200, json={"openai": {"models": {}}}),
 ])
 async def test_a_bad_answer_keeps_the_prices_in_use(tmp_path, upstream, answer):
@@ -127,7 +127,8 @@ def _saved(row, **more):
     _saved({"input": "x", "output": 1.0}), _saved({"input": 0, "output": 0}), _saved({"input": 1.0}), _saved({}),
     _saved({"input": 1.0, "output": 1.0, "cached_input": -1.0}), _saved({"input": 1.0, "output": 1.0, "long_over": 5}),
     _saved({"input": 1.0, "output": 1.0, "long_over": 5, "long": {"input": 0, "output": 1.0}}),
-    _saved({"input": 1.0, "output": 1.0}, etag=7),
+    _saved({"input": 1.0, "output": 1.0}, etag=7), _saved({"input": 1.0, "output": 1.0}, etag="\u00e9"),
+    _saved(None, prices={"openai": {}, "anthropic": {"m": {"input": 1.0, "output": 2.0}}}),
     _saved({"input": 1.0, "output": 1.0}, prices={"openai": {"gpt-6.3-astra": {"input": 1.0, "output": 1.0}}}),
 ])
 async def test_a_damaged_file_is_read_again_in_full(tmp_path, upstream, content):

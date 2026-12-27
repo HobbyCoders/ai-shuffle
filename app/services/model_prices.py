@@ -108,6 +108,8 @@ def _check(prices: Any) -> None:
         raise ValueError("vendors")
     names = {field for _, field in _FIELDS}
     for models in prices.values():
+        if not models:
+            raise ValueError("empty vendor")
         for row in models.values():
             tiers = [{k: v for k, v in row.items() if k not in ("long", "long_over")}]
             if "long" in row or "long_over" in row:
@@ -117,6 +119,11 @@ def _check(prices: Any) -> None:
             for rates in tiers:
                 if not {"input", "output"} <= set(rates) <= names or not all(map(_usable, rates.values())):
                     raise ValueError("rates")
+
+
+def _etag(value: Any) -> Optional[str]:
+    """``value`` when it can be sent back as a request header."""
+    return value if isinstance(value, str) and value.isascii() and value.isprintable() else None
 
 
 class ModelPrices:
@@ -134,8 +141,8 @@ class ModelPrices:
             if data["version"] != FILE_VERSION:
                 raise ValueError(f"version {data['version']}")
             _check(data["prices"])
-            etag = data["etag"]
-            if etag is not None and not isinstance(etag, str):
+            etag = _etag(data["etag"])
+            if etag != data["etag"]:
                 raise ValueError("etag")
             set_live_prices(data["prices"], source=f"models.dev, {data['read_on']}")
             self._etag = etag
@@ -169,7 +176,7 @@ class ModelPrices:
             if response.status_code == 304:
                 return True
             response.raise_for_status()
-        except (httpx.HTTPError, asyncio.TimeoutError) as e:
+        except Exception as e:  # noqa: BLE001 - no failed request may end the refresh loop
             logger.info("Model prices not refreshed, keeping the ones in use: %s", type(e).__name__)
             return False
         try:
@@ -181,7 +188,7 @@ class ModelPrices:
         return True
 
     def _take(self, body: bytes, etag: Optional[str]) -> int:
-        prices = parse(json.loads(body))
+        prices, etag = parse(json.loads(body)), _etag(etag)
         read_on = time.strftime("%Y-%m-%d", time.gmtime())
         set_live_prices(prices, source=f"models.dev, {read_on}")
         self._etag = etag
