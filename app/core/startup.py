@@ -513,9 +513,8 @@ async def start_services() -> None:
     await run_sync(catalog_service.start, settings.effective_data_dir / FILE_NAME)
     catalog_service.warm()
 
-    from app.services import model_prices as prices
-    await run_sync(prices.model_prices.load, settings.effective_data_dir / prices.FILE_NAME)
-    prices.model_prices.start()
+    from app.services.model_prices import model_prices
+    model_prices.start()
 
     # Guaranteed terminal notification (lifecycle batch, item 4b): register the
     # chat layer's callback ONCE so every error/killed transition of a parent's

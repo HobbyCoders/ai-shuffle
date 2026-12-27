@@ -37,6 +37,36 @@ def test_a_model_newer_than_the_build_has_a_price() -> None:
     assert estimate_cost("gpt-7-astra-pro", usage) is None
 
 
+@pytest.mark.parametrize("vendor,model,prefix", [
+    ("openai", "o5", "openai/"), ("anthropic", "nova-1", "anthropic/"), ("xai", "aurora-1", "x-ai/"),
+    ("google", "gemma-9", "google/"),
+])
+def test_a_model_of_a_new_family_has_a_price(vendor, model, prefix) -> None:
+    usage = {"input_tokens": _M, "output_tokens": _M}
+    _set(vendor, model, _row(3.0, 0.3, 3.0, 15.0))
+    assert estimate_cost(model, usage) == pytest.approx(18.0)
+    assert estimate_cost(prefix + model, usage) == pytest.approx(18.0)
+    # Another vendor's id, or a gateway's, is not that model.
+    assert estimate_cost("groq/" + model, usage) is None
+
+
+def test_an_id_two_vendors_list_is_not_guessed() -> None:
+    set_live_prices({"openai": {"nova-1": _row(1.0, 0.1, 1.0, 2.0)}, "xai": {"nova-1": _row(3.0, 0.3, 3.0, 4.0)}},
+                    source="test")
+    assert estimate_cost("nova-1", {"input_tokens": _M}) is None
+    assert estimate_cost("x-ai/nova-1", {"input_tokens": _M}) == pytest.approx(3.0)
+
+
+def test_a_gateways_id_has_no_price_outside_the_gateway() -> None:
+    _set("opencode", "zen-1", _row(1.0, 0.1, 1.0, 2.0))
+    assert estimate_cost("zen-1", {"input_tokens": _M}) is None
+
+
+def test_a_routed_gemini_id_keeps_the_scheduled_price() -> None:
+    _set("google", "gemini-3.5-flash-lite", _row(9.0, 0.9, 9.0, 9.0))
+    assert estimate_cost("google/gemini-3.5-flash-lite", {"input_tokens": _M}) == pytest.approx(0.30)
+
+
 def test_a_new_claude_version_is_not_billed_as_its_older_sibling() -> None:
     usage = {"input_tokens": _M, "cache_read_input_tokens": _M, "output_tokens": _M,
              "cache_creation_input_tokens": 2 * _M, "cache_creation_1h_input_tokens": _M}
@@ -58,6 +88,19 @@ def test_the_hosts_own_catalog_still_wins() -> None:
     _set("openai", "gpt-6-sol", _row(4.0, 0.4, 5.0, 20.0))
     assert openai_pricing.estimate_cost("gpt-6-sol", {"input_tokens": _M}) is None  # left to the next step
     assert estimate_cost("gpt-6-sol", {"input_tokens": _M}, resolver=lambda _m: {"input": 9.0}) == pytest.approx(9.0)
+
+
+def test_the_anthropic_client_leaves_a_custom_endpoints_id_to_the_host() -> None:
+    model, usage = "anthropic/claude-opus-5-6", {"input_tokens": _M}
+    _set("anthropic", "claude-opus-5-6", _row(4.0, 0.2, 5.0, 20.0))
+    assert AnthropicClient(api_key="unused").estimate_cost(model, usage) is None
+    assert estimate_cost(model, usage, resolver=lambda _m: {"input": 9.0}) == pytest.approx(9.0)
+    assert estimate_cost(model, usage) == pytest.approx(4.0)
+
+
+def test_a_claude_price_without_a_cache_read_rate_uses_the_familys_share() -> None:
+    _set("anthropic", "claude-fable-5-2", {"input": 8.0, "output": 40.0})
+    assert anthropic_pricing.estimate_cost("claude-fable-5-2", {"cache_read_input_tokens": _M}) == pytest.approx(0.20)
 
 
 def test_a_long_prompt_bills_the_whole_call_at_the_long_rates() -> None:
@@ -92,6 +135,9 @@ def test_a_gateway_has_its_own_price_never_the_vendors() -> None:
     _set("moonshotai", "kimi-k3", _row(3.0, 0.3, 3.0, 15.0))
     one_hour = {"cache_creation_input_tokens": _M, "cache_creation_1h_input_tokens": _M}
     assert compatible_cost("kimi", "kimi-k3", one_hour) == pytest.approx(6.0)
+    _set("moonshotai", "kimi-k3", _row(3.0, 0.3, 3.0, 15.0, long_over=200_000, long=_row(6.0, 0.6, 6.0, 30.0)))
+    long_hour = {"cache_creation_input_tokens": 300_000, "cache_creation_1h_input_tokens": 300_000}
+    assert compatible_cost("kimi", "kimi-k3", long_hour) == pytest.approx(3.6)
 
 
 def test_a_malformed_list_leaves_the_earlier_prices_in_use() -> None:

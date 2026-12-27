@@ -117,6 +117,16 @@ def _long_context_tier(model: str, prompt_tokens: int) -> bool:
 def estimate_cost(model: str, usage: dict) -> float | None:
     """Estimated USD cost of one model call, or ``None`` for unknown models.
 
+    Only for a model of this table: the rest are priced one step later, after
+    the host's own catalog (see ``fluid.providers.pricing``), which may hold a
+    custom endpoint's price.
+    """
+    return None if _rates(model) is None else list_cost(model, usage)
+
+
+def list_cost(model: str, usage: dict) -> float | None:
+    """Anthropic's list price of one call, with or without a table row.
+
     The live list price of exactly this model wins over the table, whose
     family rows price an unlisted version as its older sibling. The table
     keeps the 1M beta tier, which the live list does not describe.
@@ -135,7 +145,7 @@ def estimate_cost(model: str, usage: dict) -> float | None:
             write_rate = live.cache_write
             return (
                 input_tokens * live.input
-                + cache_read * (live.input * _CACHE_READ_MULTIPLIER if read_rate is None else read_rate)
+                + cache_read * (live.input * _cache_read_multiplier(model) if read_rate is None else read_rate)
                 + write_5m * (live.input * _CACHE_WRITE_MULTIPLIER if write_rate is None else write_rate)
                 + write_1h * live.input * _CACHE_WRITE_1H_MULTIPLIER
                 + output_tokens * live.output

@@ -1,6 +1,7 @@
 """The live model price list: what is taken from models.dev, and what survives a bad answer."""
 
 import asyncio
+import inspect
 import json
 
 import httpx
@@ -115,19 +116,37 @@ async def test_a_bad_answer_keeps_the_prices_in_use(tmp_path, upstream, answer):
     assert path.read_bytes() == saved
 
 
+def _saved(row, **more):
+    good = {"input": 1.0, "output": 2.0}
+    return json.dumps({"version": 1, "read_on": "x", "etag": "e",
+                       "prices": {"openai": {"gpt-6.3-astra": row}, "anthropic": {"m": good}}, **more})
+
+
 @pytest.mark.parametrize("content", [
     "{", "[]", json.dumps({"version": 99}),
-    json.dumps({"version": 1, "read_on": "x", "etag": "e", "prices": {"openai": {"m": {"input": "x"}}}}),
+    _saved({"input": "x", "output": 1.0}), _saved({"input": 0, "output": 0}), _saved({"input": 1.0}), _saved({}),
+    _saved({"input": 1.0, "output": 1.0, "cached_input": -1.0}), _saved({"input": 1.0, "output": 1.0, "long_over": 5}),
+    _saved({"input": 1.0, "output": 1.0, "long_over": 5, "long": {"input": 0, "output": 1.0}}),
+    _saved({"input": 1.0, "output": 1.0}, etag=7),
+    _saved({"input": 1.0, "output": 1.0}, prices={"openai": {"gpt-6.3-astra": {"input": 1.0, "output": 1.0}}}),
 ])
 async def test_a_damaged_file_is_read_again_in_full(tmp_path, upstream, content):
     path = tmp_path / mod.FILE_NAME
     path.write_text(content)
     service = mod.ModelPrices()
     service.load(path)
+    assert estimate_cost("gpt-6.3-astra", USAGE) == pytest.approx(8.0)  # the built-in price
     upstream.answers = [httpx.Response(200, json=_feed())]
     assert await service.refresh()
     assert "if-none-match" not in upstream.seen[0].headers
     assert estimate_cost("gpt-7-astra", USAGE) == pytest.approx(16.0)
+
+
+def test_saved_prices_are_loaded_before_the_first_turn_can_run():
+    """A call that finishes without them is recorded unpriced for good."""
+    from app import main
+    boot = inspect.getsource(main.lifespan)
+    assert 0 < boot.index("model_prices.load") < boot.index("install_v2_turns_wiring()") < boot.index("if runner_approved:\n        await start_services()")
 
 
 async def test_the_background_refresh_runs_until_stopped_and_not_in_a_preview(monkeypatch):

@@ -314,6 +314,11 @@ async def lifespan(app: FastAPI):
         except Exception:
             logger.exception("Request-query terminal recovery failed; receipts retained")
 
+    # Saved model prices, before any turn can run: a call that finishes without
+    # them is recorded unpriced for good. Installs awaiting approval run turns too.
+    from app.services import model_prices
+    await run_sync(model_prices.model_prices.load, settings.effective_data_dir / model_prices.FILE_NAME)
+
     # Install scheduler seams before the ordinary boot recovery sweep, whose
     # recovered turns need turn_scheduler.kick(). This also starts turn claims.
     from app.core.startup import install_v2_turns_wiring

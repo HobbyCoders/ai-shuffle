@@ -307,9 +307,12 @@ LIVE_VENDORS = ("openai", "anthropic", "xai", "zai", "google", "minimax", "moons
 # Vendor → lowercased model id → price. Replaced whole, never edited.
 _live: dict[str, dict[str, ModelPrice]] = {}
 _DATED = re.compile(r"-(\d{4}-\d{2}-\d{2}|\d{8})$")
-# Whose list price a bare id has. Claude and Gemini ids are priced in their
-# own modules, which know cache-write lifetimes and scheduled price changes.
-_ID_VENDORS = ((("gpt-", "o1", "o3", "o4", "codex-"), "openai"), (("grok",), "xai"), (("glm",), "zai"))
+# The id prefix of each vendor whose list price an id can have here. The other
+# live vendors are gateways and plans, priced only by ``compatible_cost``.
+_DIRECT_VENDORS = {
+    "openai": "openai", "anthropic": "anthropic", "x-ai": "xai", "xai": "xai",
+    "z-ai": "zai", "zai": "zai", "google": "google",
+}
 
 
 def set_live_prices(prices: Mapping[str, Mapping[str, Mapping[str, Any]]], *, source: str) -> None:
@@ -350,6 +353,15 @@ def live_price(vendor: str, model: str | None) -> ModelPrice | None:
     return rows.get(normalized) or rows.get(_DATED.sub("", normalized))
 
 
+def _live_vendor(model: str | None) -> str | None:
+    """The vendor whose live list has this id: the one it names, or for a bare
+    id the only one listing it. Needs no family, so a new one has a price."""
+    head, slash, _ = (model or "").strip().lower().partition("/")
+    vendors = {_DIRECT_VENDORS.get(head, "")} if slash else set(_DIRECT_VENDORS.values())
+    found = [vendor for vendor in vendors if live_price(vendor, model) is not None]
+    return found[0] if len(found) == 1 else None
+
+
 def _table_row(normalized: str) -> tuple[str, ModelPrice] | None:
     for prefix, price in PRICES:
         if normalized.startswith(prefix):
@@ -357,13 +369,13 @@ def _table_row(normalized: str) -> tuple[str, ModelPrice] | None:
     return None
 
 
-def _table_price(normalized: str) -> ModelPrice | None:
-    for prefixes, vendor in _ID_VENDORS:
-        if normalized.startswith(prefixes):
-            live = live_price(vendor, normalized)
-            if live is not None:
-                return live
-    row = _table_row(normalized)
+def _table_price(model: str) -> ModelPrice | None:
+    vendor = _live_vendor(model)
+    # Claude and Gemini ids are priced in their own modules, which know
+    # cache-write lifetimes and scheduled price changes (``_delegated_cost``).
+    if vendor is not None and vendor not in ("anthropic", "google"):
+        return live_price(vendor, model)
+    row = _table_row(normalize_model_id(model))
     return row[1] if row else None
 
 
@@ -405,7 +417,7 @@ def resolve_price(
             price = None
         if price is not None and price.priced:
             return price
-    return _table_price(normalize_model_id(model))
+    return _table_price(model)
 
 
 # Vendor-scoped prices: never price an OpenCode Claude id as direct Anthropic.
@@ -467,6 +479,10 @@ def compatible_cost(provider: str, model: str, usage: Mapping[str, Any]) -> floa
             rates = (0.20, 0.02, 0.25, 0.75) if prompt > 272_000 else (0.10, 0.01, 0.125, 0.50)
         price = ModelPrice(input=rates[0], cached_input=rates[1], cache_write=rates[2], output=rates[3],
                            source="https://opencode.ai/docs/zen/; 2026-11-05; Console cash; context tier")
+    if price is not None:
+        # One tier for the charge and the 1-hour difference below.
+        price = price.for_prompt(sum(
+            usage.get(k, 0) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")))
     cost = _cost_from_price(price, usage) if price is not None else None
     if cost is not None and provider == "kimi" and price is not None and price.input is not None:
         # The 1-hour share of the writes, already billed once at the 5-minute
@@ -512,12 +528,18 @@ def _cost_from_price(price: ModelPrice, usage: Mapping[str, Any]) -> float | Non
     return total / 1_000_000
 
 
-def _delegated_cost(normalized: str, usage: Mapping[str, Any]) -> float | None:
-    """Reuse the sourced per-provider tables for ids they already cover."""
-    if normalized.startswith("claude"):
-        from fluid.providers.anthropic.pricing import estimate_cost as anthropic_cost
+def _delegated_cost(model: str, usage: Mapping[str, Any]) -> float | None:
+    """Price Claude, Gemini and GPT/o-series ids by their own modules' rules."""
+    normalized = normalize_model_id(model)
+    vendor = _live_vendor(model)
+    if normalized.startswith("claude") or vendor == "anthropic":
+        from fluid.providers.anthropic.pricing import list_cost
 
-        return anthropic_cost(normalized, dict(usage))
+        return list_cost(normalized, dict(usage))
+    if vendor == "google":
+        from fluid.providers.gemini.pricing import estimate_cost as gemini_cost
+
+        return gemini_cost(normalized, usage)
     if normalized.startswith(("gpt-", "o1", "o3", "o4", "codex-")):
         from fluid.providers.openai_responses.pricing import (
             estimate_cost as openai_cost,
@@ -546,7 +568,7 @@ def estimate_cost(
             if cost is not None:
                 return cost
         normalized = normalize_model_id(model)
-        cost = _delegated_cost(normalized, usage)
+        cost = _delegated_cost(model, usage)
         if cost is None:
             _warn_unpriced_family(normalized)
         return cost

@@ -41,6 +41,10 @@ REQUIRED = ("openai", "anthropic")
 _FIELDS = (("input", "input"), ("output", "output"), ("cache_read", "cached_input"), ("cache_write", "cache_write"))
 
 
+def _usable(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and 0 < value <= MAX_RATE
+
+
 def _rates(cost: Any) -> Optional[dict]:
     """One tier's rates, or None unless both input and output have a price.
 
@@ -53,7 +57,7 @@ def _rates(cost: Any) -> Optional[dict]:
     rates = {}
     for source, field in _FIELDS:
         value = cost.get(source)
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and 0 < value <= MAX_RATE:
+        if _usable(value):
             rates[field] = float(value)
     return rates if "input" in rates and "output" in rates else None
 
@@ -97,6 +101,24 @@ def parse(feed: Any) -> dict[str, dict[str, dict]]:
     return prices
 
 
+def _check(prices: Any) -> None:
+    """Raise unless saved ``prices`` are what ``parse`` returns: a damaged file
+    must not price a model at $0, nor be kept by the next "unchanged" answer."""
+    if any(vendor not in prices for vendor in REQUIRED) or any(vendor not in LIVE_VENDORS for vendor in prices):
+        raise ValueError("vendors")
+    names = {field for _, field in _FIELDS}
+    for models in prices.values():
+        for row in models.values():
+            tiers = [{k: v for k, v in row.items() if k not in ("long", "long_over")}]
+            if "long" in row or "long_over" in row:
+                tiers.append(row["long"])
+                if type(row["long_over"]) is not int or row["long_over"] <= 0:
+                    raise ValueError("long_over")
+            for rates in tiers:
+                if not {"input", "output"} <= set(rates) <= names or not all(map(_usable, rates.values())):
+                    raise ValueError("rates")
+
+
 class ModelPrices:
     def __init__(self) -> None:
         self._path: Optional[Path] = None
@@ -104,21 +126,26 @@ class ModelPrices:
         self._task: Optional[asyncio.Task] = None
 
     def load(self, path: Path) -> None:
-        """Use ``path`` as the price file and apply what it holds. Call off the event loop."""
+        """Use ``path`` as the price file and apply what it holds. Call off the
+        event loop, before the first turn can run."""
         self._path, self._etag = path, None
         try:
             data = json.loads(path.read_bytes())
             if data["version"] != FILE_VERSION:
                 raise ValueError(f"version {data['version']}")
+            _check(data["prices"])
+            etag = data["etag"]
+            if etag is not None and not isinstance(etag, str):
+                raise ValueError("etag")
             set_live_prices(data["prices"], source=f"models.dev, {data['read_on']}")
-            self._etag = data["etag"]
+            self._etag = etag
         except FileNotFoundError:
             pass
         except Exception as e:  # noqa: BLE001 - damage means fetching again, never a failed boot
             logger.warning("Saved model prices not used, they will be read again: %s", type(e).__name__)
 
     def start(self) -> None:
-        """Keep the prices current. A branch preview only uses its file."""
+        """Keep the prices current, after ``load``. A branch preview only uses its file."""
         if os.environ.get("AI_SHUFFLE_PREVIEW") != "1":
             self._task = asyncio.ensure_future(self._run())
 
