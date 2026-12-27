@@ -8,6 +8,9 @@ html[data-platform='desktop'] .settings-shell {
 	--st-page-top: 38px;
 	--st-radius-md: 10px;
 	--st-shadow: var(--float-edge), var(--float-shadow);
+	--menu-shadow: var(--float-edge), var(--float-shadow);
+	--menu-radius: 14px;
+	--menu-border: transparent;
 }
 html[data-platform='desktop'] .settings-shell .st-btn { border-radius: 16px; padding-inline: 14px; }
 html[data-platform='desktop'] .settings-shell .st-btn.icon { padding: 0; }
@@ -67,3 +70,27 @@ html[data-platform='desktop'] .settings-shell[data-stacked] :is(.st-gt, .st-lg:n
 	html[data-platform='desktop'] .settings-shell[data-stacked] :is(.st-num input, textarea) { font-size: 13.5px; }
 	html[data-platform='desktop'] .settings-shell[data-stacked] .st-seg button { min-height: 28px; }
 }
+
+/* Menus and dialogs a page opens are the shared floating surfaces (app.css --float-*). */
+html[data-platform='desktop'] .settings-shell :is(.note-menu, .project-pop, .fs-more-menu, .fwp-menu, .detail-actions, .st-tip) {
+	border: 0;
+	border-radius: 14px;
+	background: var(--popover);
+	box-shadow: var(--float-edge), var(--float-shadow);
+}
+html[data-platform='desktop'] .settings-shell .dlg { border-radius: var(--float-radius); box-shadow: var(--float-edge), var(--float-shadow); }
+
+/* A choice of a few: one quiet track, the picked one raised off it. */
+html[data-platform='desktop'] .settings-shell .st-seg { padding: 3px; border-radius: 17px; background: color-mix(in oklab, var(--foreground) 7%, transparent); box-shadow: none; }
+html[data-platform='desktop'] .settings-shell .st-seg button { border-radius: 14px; padding-inline: 13px; }
+html[data-platform='desktop'] .settings-shell .st-seg.sm { border-radius: 15px; }
+html[data-platform='desktop'] .settings-shell .st-seg.sm button { border-radius: 12px; padding-inline: 10px; }
+
+/* Group names on the page itself line up with the rows' text. */
+html[data-platform='desktop'] .view-panel.index .st-lg.compact { padding: 18px 0 6px; font-size: 14px; }
+html[data-platform='desktop'] .view-panel.index .st-lg.compact:first-child { padding-top: 4px; }
+
+/* Filters beside the page's search field match it. */
+html[data-platform='desktop'] .view-panel .panel-filters select.st-sel { height: 36px; border-color: transparent; border-radius: 18px; background-color: color-mix(in oklab, var(--foreground) 5%, transparent); padding: 0 34px 0 14px; font-size: 14px; }
+html[data-platform='desktop'] .view-panel .panel-filters .st-sel-wrap svg.lucide { right: 12px; }
+html[data-platform='desktop'] .view-panel.slim .panel-filters select.st-sel { height: 32px; font-size: 13px; }

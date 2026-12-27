@@ -92,8 +92,12 @@
 			{/if}
 		</div>
 	</header>
-	{#if search}<div class="panel-search">{@render search()}</div>{/if}
-	{#if filters}<div class="panel-filters">{@render filters()}</div>{/if}
+	{#if search || filters}
+		<div class="panel-tools">
+			{#if search}<div class="panel-search">{@render search()}</div>{/if}
+			{#if filters}<div class="panel-filters">{@render filters()}</div>{/if}
+		</div>
+	{/if}
 	<div class="panel-body st-scroll" data-settings-list role="region" aria-label={listLabel ?? `${title} list`}>
 		<ListEmptyScope>{@render children?.()}</ListEmptyScope>
 	</div>
@@ -128,9 +132,10 @@
 	.page-name p { min-height: 22px; margin: 2px 0 0; font-size: 15px; line-height: 22px; color: var(--st-mfg); }
 	.index .panel-actions { gap: 8px; }
 	.page-main { height: 38px; padding: 0 18px; border-radius: 19px; font-size: 14px; font-weight: 600; }
-	.index .panel-search { width: 100%; padding-top: 22px; padding-bottom: 0; }
-	.index .panel-search > :global(*) { max-width: 340px; }
-	.index .panel-filters { padding-top: 12px; padding-bottom: 0; }
+	.panel-tools { display: contents; }
+	.index .panel-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 22px; }
+	.index .panel-search { flex: 0 1 340px; min-width: 200px; padding: 0; }
+	.index .panel-filters { flex: 0 1 auto; min-width: 0; padding: 0; }
 	.index .panel-body { flex: 1 0 auto; display: block; overflow: visible; padding-top: 18px; padding-bottom: 56px; }
 	.index .panel-body:has(:global(.list-hero)) { display: flex; flex-direction: column; }
 	.index .panel-footer { padding-block: 0 32px; }
