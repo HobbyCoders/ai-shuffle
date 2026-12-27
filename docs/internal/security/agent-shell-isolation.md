@@ -59,7 +59,10 @@ The same scrubber drops the names of the app's own data folders
 agent runs from a checkout does not open the live database by accident (#2439).
 `Settings.get_database_connection()` covers the other way there: in a git
 checkout it refuses a data folder that `DATA_DIR` in the environment does not
-name (the platform's default, or one from the app's env file). Both prevent
+name (the platform's default, or one from the app's env file). An owner
+terminal keeps the three names, so maintenance commands run there on this
+worker's own data; no agent, hook or automation can open or type into one
+through the app. Both prevent
 accidents. Neither is a boundary: a command can still name the folder itself.
 
 Owner terminals already use the stricter `terminals.shell_environment()` and

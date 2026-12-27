@@ -189,14 +189,14 @@ class TestCheckoutRefusesTheAssumedDatabase:
         descriptor.chmod(0o600)
         return path
 
-    def _ask(self, home, source="checkout", **env):
+    def _ask(self, home, source="checkout", code=PROBE, **env):
         import subprocess
         import sys
         kept = {k: v for k, v in os.environ.items()
                 if k.upper() in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG")}
         root = Path(__file__).resolve().parents[2]
         result = subprocess.run(
-            [sys.executable, "-c", self.PROBE, source], cwd=home, capture_output=True, text=True, timeout=60,
+            [sys.executable, "-c", code, source], cwd=home, capture_output=True, text=True, timeout=60,
             env={**kept, "HOME": str(home), "USERPROFILE": str(home), "LOCAL_MODE": "true",
                  "PYTHONPATH": os.pathsep.join([str(root), str(root / "fluid")]), **env})
         assert result.returncode == 0, result.stderr
@@ -218,6 +218,19 @@ class TestCheckoutRefusesTheAssumedDatabase:
         assert "synthetic" not in answer
         # A blank value names nothing.
         assert self._ask(home, DATA_DIR=" ").startswith("refused")
+
+    @pytest.mark.parametrize("command", [
+        ("history_indexing", "--apply"), ("session_recall_cache", "--apply"), ("session_recall_projection", "--remove"),
+    ], ids=lambda command: command[0])
+    def test_a_maintenance_command_says_what_to_set(self, home, command):
+        """It printed only the exception's type, and one advised a retry."""
+        module, flag = command
+        answer = self._ask(home, code=(
+            "from app.core import config; config._SOURCE_CHECKOUT = True\n"
+            f"from app.maintenance.{module} import main; print('exit', main(['{flag}']))\n"))
+        message, code = answer.splitlines()
+        assert message.startswith("Refusing the database in ") and "Set DATA_DIR" in message
+        assert code == "exit 1" and "synthetic" not in answer
 
     def test_a_folder_named_only_by_the_apps_env_file_is_refused(self, home, tmp_path):
         live = self._data_folder(tmp_path.resolve() / "live", 6002)

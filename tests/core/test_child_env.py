@@ -31,42 +31,92 @@ LIVE_DATA = {
     "DATA_DIR": "/live/data", "SHUFFLE_CONTAINER_UPDATES": "/live/data/application-updates",
     "SHUFFLE_UPDATE_POLICY_FILE": "/live/update-policy.json",
 }
-_PRINT_LIVE_DATA = (
-    "import os, json; print('seen=' + json.dumps({k: v for k, v in os.environ.items() if '/live/' in v}))"
-)
+# Reports only these names, so a failure never shows the rest of the environment.
+CONTROL = {"LIVE_DATA_CONTROL": "seen"}
+_PROBE = """import json, os, pathlib
+names = %r
+pathlib.Path(__file__).with_suffix(".json").write_text(json.dumps({k: os.environ[k] for k in names if k in os.environ}))
+"""
 
 
-@pytest.mark.parametrize("surface", ["monitor", "terminal", "hook"])
-def test_agent_surfaces_do_not_see_the_running_apps_data(monkeypatch, tmp_path, surface):
-    """#2439: a script run from a checkout reached the live database this way."""
-    for name, value in LIVE_DATA.items():
+@pytest.fixture
+def probe(monkeypatch, tmp_path):
+    """The running app's own names, and a script that records which of them it got."""
+    monkeypatch.delenv("FLUID_CHILD_ENV_PASSTHROUGH", raising=False)
+    for name, value in {**LIVE_DATA, **CONTROL}.items():
         monkeypatch.setenv(name, value)
-    env = {"monitor": child_env, "terminal": lambda: shell_environment("bash", "/bin/bash"),
-           "hook": hook_base_env}[surface]()
-    result = subprocess.run([sys.executable, "-c", _PRINT_LIVE_DATA], cwd=tmp_path, env=env,
-                            capture_output=True, text=True, timeout=10)
-    assert result.stdout.strip() == "seen={}", result.stderr
-    # The app itself keeps its own folder.
-    assert LIVE_DATA.items() <= dict(os.environ).items()
+    script = tmp_path / "probe.py"
+    script.write_text(_PROBE % [*LIVE_DATA, *CONTROL])
+    return script
 
 
-async def test_a_real_monitor_shell_does_not_see_the_running_apps_data(monkeypatch, tmp_path):
+def _command(probe):
+    return f'"{sys.executable}" "{probe}"'
+
+
+async def _monitor(probe, monkeypatch):
     import asyncio
 
     from app.core import process_ledger
     from app.mcp import builtin_tools
 
-    for name, value in LIVE_DATA.items():
-        monkeypatch.setenv(name, value)
     monkeypatch.setattr(process_ledger, "record_process", lambda *args, **kwargs: None)
-    script = tmp_path / "probe.py"
-    script.write_text(_PRINT_LIVE_DATA)
-    task = await builtin_tools._spawn_background(f'"{sys.executable}" "{script}"', str(tmp_path), None)
+    task = await builtin_tools._spawn_background(_command(probe), str(probe.parent), None)
     try:
         await asyncio.wait_for(task._reader_task, 10)
-        assert "seen={}" in [line.rstrip("\r") for line in task.lines]
     finally:
         builtin_tools._background_tasks.pop(task.task_id, None)
+
+
+async def _app_hook(probe, monkeypatch):
+    from app.core.hook_executor import execute_bash_hook
+
+    await execute_bash_hook({"command": _command(probe)}, {})
+
+
+async def _app_guard_hook(probe, monkeypatch):
+    from app.core.hook_service import _execute_db_bash_hook
+
+    await _execute_db_bash_hook({"command": _command(probe)}, {}, str(probe.parent))
+
+
+async def _plugin_hook(probe, monkeypatch):
+    from app.core.hook_service import execute_plugin_hook
+
+    await execute_plugin_hook({"command": _command(probe)}, {}, str(probe.parent))
+
+
+async def _node_plugin(probe, monkeypatch):
+    from app.mcp import node_worker
+
+    start = node_worker.asyncio.create_subprocess_exec
+
+    async def run_probe(*args, env, **kwargs):
+        process = await start(sys.executable, str(probe), env=env)
+        await process.wait()
+        raise RuntimeError("probe ran in place of node")
+
+    monkeypatch.setattr(node_worker.asyncio, "create_subprocess_exec", run_probe)
+    with pytest.raises(RuntimeError, match="in place of node"):
+        await node_worker.NodeWorker("worker.mjs")._start()
+
+
+@pytest.mark.parametrize("route", [_monitor, _app_hook, _app_guard_hook, _plugin_hook, _node_plugin],
+                         ids=lambda route: route.__name__.strip("_"))
+async def test_agent_routes_do_not_see_the_running_apps_data(route, probe, monkeypatch):
+    """#2439: a script run from a checkout reached the live database this way."""
+    await route(probe, monkeypatch)
+    assert json.loads(probe.with_suffix(".json").read_text()) == CONTROL
+
+
+def test_the_owners_terminal_keeps_the_apps_data_folders(probe):
+    """Only the owner can open one, and maintenance commands run there."""
+    env = shell_environment("bash", "/bin/bash")
+    assert {**LIVE_DATA, **CONTROL}.items() <= env.items()
+    # The Claude sign-in has its own PTY, and that is not the owner's shell.
+    from app.core.claude_cli_login import _login_env
+
+    assert not LIVE_DATA.keys() & _login_env({}).keys()
 
 
 def test_child_env_git_clone_does_not_reintroduce_worker_python_env(monkeypatch, tmp_path):

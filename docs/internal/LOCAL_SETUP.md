@@ -183,7 +183,8 @@ WORKSPACE_DIR=/path/to/custom/workspace
 Code that runs from a git checkout opens a database only when `DATA_DIR` is set
 in its environment; a value in `.env` or the default location above is refused,
 because that folder may belong to the AI Shuffle installed on the machine.
-Commands that an agent runs do not inherit the app's `DATA_DIR`. The desktop
+Commands that an agent runs do not inherit the app's `DATA_DIR`; a terminal you
+open in the app does. The desktop
 app, the container, the dev loop and `app.preview` set it for the app they
 start. For your own script, set it in the command, to a private folder unless
 you mean to open the live database.

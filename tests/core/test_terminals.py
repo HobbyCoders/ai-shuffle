@@ -154,6 +154,17 @@ def test_shell_keeps_the_server_run_marker_so_the_reaper_owns_orphans():
                               {"PATH": "/usr/bin", process_ledger.RUN_MARKER: "run-1"})
     assert env[process_ledger.RUN_MARKER] == "run-1"
 
+
+async def test_running_shell_keeps_the_apps_data_folder(reg, monkeypatch, tmp_path):
+    """Maintenance commands typed here work on this worker's own data (#2439)."""
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "custom"))
+    term = await reg.create(created_by="owner", cwd=str(tmp_path), shell="sh")
+    await _ready(term)
+    await term.write(b'printf %s "$DATA_DIR" > seen\n')
+    assert await _until(lambda: (tmp_path / "seen").exists() and (tmp_path / "seen").read_text())
+    assert (tmp_path / "seen").read_text() == str(tmp_path / "custom")
+
+
 async def test_running_shell_does_not_see_a_secret(reg, monkeypatch, tmp_path):
     monkeypatch.setenv("TERMTEST_WEBHOOK_SECRET", "placeholder")
     monkeypatch.setenv("TERMTEST_PLAIN", "visible")

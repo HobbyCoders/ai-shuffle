@@ -102,32 +102,42 @@ def test_host_data_folders_are_not_inherited_but_named_ones_survive(name) -> Non
     assert scrub_child_env(source, preserve_python_env=True)[name] == "/live/data"
 
 
-async def _bash(tmp_path) -> str:
-    return (await bash_handler({"command": "env"}, ToolCtx(cwd=str(tmp_path)))).text
+# Shell routes print only these names, so a failure never shows the rest.
+CONTROL = {"LIVE_DATA_CONTROL": "seen"}
+PROBE_NAMES = [*LIVE_DATA, *CONTROL]
+PROBE = "; ".join(f'echo "{name}=${name}"' for name in PROBE_NAMES)
 
 
-async def _command_hook(tmp_path) -> str:
+def _parsed(text: str) -> dict[str, str]:
+    pairs = (line.strip().partition("=") for line in text.splitlines())
+    return {name: value for name, _, value in pairs if name in PROBE_NAMES and value}
+
+
+async def _bash(tmp_path):
+    return _parsed((await bash_handler({"command": PROBE}, ToolCtx(cwd=str(tmp_path)))).text)
+
+
+async def _command_hook(tmp_path):
     from fluid.hooks.command import CommandHook
 
-    hook = CommandHook(event="Notification", command="env", cwd=str(tmp_path))
-    return (await hook._run(b"{}"))[1]
+    return _parsed((await CommandHook(event="Notification", command=PROBE, cwd=str(tmp_path))._run(b"{}"))[1])
 
 
-async def _delegated_cli(tmp_path) -> str:
+async def _delegated_cli(tmp_path):
     loop = DelegatedLoop.__new__(DelegatedLoop)
     loop.env = {}
-    return "\n".join(f"{k}={v}" for k, v in loop._child_env().items())
+    return loop._child_env()
 
 
-async def _code_mode_kernel(tmp_path) -> str:
+async def _code_mode_kernel(tmp_path):
     import os
 
     from fluid.codemode.subprocess_kernel import scrub_env
 
-    return "\n".join(f"{k}={v}" for k, v in scrub_env(os.environ).items())
+    return scrub_env(os.environ)
 
 
-async def _mcp_server(tmp_path) -> str:
+async def _mcp_server(tmp_path):
     from unittest.mock import patch
 
     from fluid.tools.mcp.client import McpClient
@@ -136,24 +146,26 @@ async def _mcp_server(tmp_path) -> str:
     client.config = {"command": sys.executable, "args": []}
     with patch("mcp.client.stdio.stdio_client") as start:
         client._open_transport()
-    return "\n".join(f"{k}={v}" for k, v in start.call_args.args[0].env.items())
+    return start.call_args.args[0].env
 
 
-async def _antigravity(tmp_path) -> str:
+@pytest.mark.parametrize("route", [_bash, _command_hook, _delegated_cli, _code_mode_kernel, _mcp_server],
+                         ids=lambda route: route.__name__.strip("_"))
+async def test_no_agent_route_sees_the_running_apps_data(route, monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv(PASSTHROUGH_ENV, raising=False)
+    for name, value in {**LIVE_DATA, **CONTROL}.items():
+        monkeypatch.setenv(name, value)
+    env = await route(tmp_path)
+    assert {name: env[name] for name in PROBE_NAMES if name in env} == CONTROL
+
+
+def test_antigravity_does_not_see_the_running_apps_data(monkeypatch, tmp_path) -> None:
     from fluid.engine.acp.antigravity import agent_env
 
-    return "\n".join(f"{k}={v}" for k, v in agent_env(str(tmp_path)).items())
-
-
-@pytest.mark.parametrize("route", [
-    _bash, _command_hook, _delegated_cli, _code_mode_kernel, _mcp_server, _antigravity,
-], ids=lambda route: route.__name__.strip("_"))
-async def test_no_agent_route_sees_the_running_apps_data(route, monkeypatch, tmp_path) -> None:
     for name, value in LIVE_DATA.items():
         monkeypatch.setenv(name, value)
-    seen = await route(tmp_path)
-    assert "PATH=" in seen.upper()  # the environment really was read
-    assert "/live/" not in seen
+    env = agent_env(str(tmp_path))  # an allowlist, so the control name is not there either
+    assert "PATH" in env and not LIVE_DATA.keys() & env.keys()
 
 
 def test_delegated_child_env_scrubs_inherited_but_keeps_handover(monkeypatch) -> None:

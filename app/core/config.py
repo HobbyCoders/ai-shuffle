@@ -188,6 +188,12 @@ def _is_text(annotation) -> bool:
     return annotation is str
 
 
+class UnnamedDataFolderError(RuntimeError):
+    """A git checkout was about to use a data folder its environment does not
+    name. The message says what to set and holds no credential, so a command
+    may print it."""
+
+
 class Settings(BaseSettings):
     """Startup/deployment settings; area-owned legacy fields are marked PR N.
 
@@ -1136,7 +1142,7 @@ class Settings(BaseSettings):
         import stat
 
         if _SOURCE_CHECKOUT and self.effective_data_dir == _ASSUMED_DATA_DIR:
-            raise RuntimeError(
+            raise UnnamedDataFolderError(
                 f"Refusing the database in {self.effective_data_dir}: this code runs from a git checkout "
                 "and DATA_DIR is not set in its environment, so that folder may belong to the AI Shuffle "
                 "installed on this machine. Set DATA_DIR to the folder you mean to use."
