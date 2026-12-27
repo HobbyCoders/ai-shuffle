@@ -6,7 +6,7 @@
 // as the disposable dev instance's loopback owner (as settings-learned-behaviour
 // does). Adding a sign-in contacts nothing and grants nothing.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openRailPlace, settleServiceWorker, showSidebar } from './lib/app.mjs';
+import { expect, gotoApp, openRailPlace, settleServiceWorker, showSidebar, waitAddress } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -64,6 +64,9 @@ await runJourney({
 			const emptyDetail = page.getByText('Select a sign-in, or add one.').filter({ visible: true });
 			// The phone app's Back is in the bar at the thumb.
 			const bar = page.locator(mobileShell ? '.page-dock' : '.topbar');
+			// Every step below ends on its address: a mark placed before the recorder
+			// read it puts two moves in one step, which reads as a flicker.
+			const list = '?settings=vault';
 			const synced = page.getByText(/Encrypted, and synced to your other workers\./).filter({ visible: true });
 
 			await mark('open Settings > Vault');
@@ -72,6 +75,7 @@ await runJourney({
 			await page.getByRole('navigation', { name: 'Settings', exact: true })
 				.getByRole('button', { name: /^Vault\b/ }).filter({ visible: true }).first().click();
 			await button('Add sign-in').first().waitFor();
+			await waitAddress(page, list);
 
 			await mark('start an SSH sign-in');
 			await button('Add sign-in').first().click();
@@ -80,6 +84,7 @@ await runJourney({
 			await field('Address').fill('journey-box.invalid');
 			await field('Username').fill('ci');
 			await page.getByLabel('Password', { exact: true }).filter({ visible: true }).fill(PLACEHOLDER);
+			await waitAddress(page, `${list}&item=new-vault-sign-in`);
 
 			await mark('add it');
 			// A phone keeps a Settings form's actions under More.
@@ -91,20 +96,27 @@ await runJourney({
 			expect(await page.getByLabel('Password', { exact: true }).filter({ visible: true }).inputValue() === '',
 				'the saved password is not sent back to the page');
 			expect(await synced.count() === 1, 'the saved sign-in says it syncs to the other workers');
+			await page.waitForURL((url) => /&item=(?!new-vault-sign-in)./.test(url.search));
+			const saved = new URL(page.url()).search;
+			await waitAddress(page, saved);
 
 			await mark('Back returns to the Vault list');
 			await bar.getByRole('button', { name: 'Back to Vault', exact: true }).click();
 			await row.waitFor();
 			expect(await emptyDetail.count() === 0, 'Back shows the list, not an empty detail page');
 			expect(await synced.count() === 1, 'the list says its sign-ins sync to the other workers');
+			await waitAddress(page, list);
 
 			await mark('open the sign-in');
 			await row.click();
 			await button('Remove').waitFor();
+			await waitAddress(page, saved);
+
 			await mark('go back with the system Back');
 			await page.goBack();
 			await row.waitFor();
 			expect(await emptyDetail.count() === 0, 'the system Back shows the list too');
+			await waitAddress(page, list);
 
 			await mark('Back again reaches the Settings index');
 			await bar.getByRole('button', { name: 'Back to Settings', exact: true }).click();
