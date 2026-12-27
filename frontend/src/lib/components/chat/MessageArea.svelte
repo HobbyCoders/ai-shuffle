@@ -1761,6 +1761,12 @@
 		// Error row (#1341) still leaves that slot docked at the bottom.
 		if (restingOnNotSentRows(notSentHold.messages) && !$activeSession.error) return;
 		if (!currentTurnAnchorId && !shouldAutoScroll) return;
+		// The transcript moved up and nothing in it changed size: the reader did
+		// that (Tab to a button above, find in page), and its scroll event is still
+		// to come. Following now would undo the move before anything saw it.
+		const metrics = readScrollMetrics();
+		if (metrics && lastScrollMetrics && !windowShifting && !pendingScrollToBottom &&
+			!nextStickToBottom(true, lastScrollMetrics, metrics)) return disengageAutoScroll();
 		const contentEnd = renderedFollowEnd();
 		const delta = resolveAnchoredRevealDelta(containerRef.scrollTop, containerRef.clientHeight, contentEnd);
 		if (delta > 0) setProgrammaticScrollTop(containerRef.scrollTop + delta);

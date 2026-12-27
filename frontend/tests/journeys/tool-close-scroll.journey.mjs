@@ -8,7 +8,8 @@
 //             whole work log closed from its last line, scrolled to the end
 //   earlier   a work log in an older turn: closing it does not jump turns
 //   streaming a live turn: a fold opened and closed mid-reply goes back to
-//             following the reply
+//             following the reply; once settled, closing the log from below the
+//             long reply keeps the reader at the end of it
 
 import { runJourney } from './runner.mjs';
 import { PROJECT, SEEDED, expect, openFromSidebar, openNewChat, pickAccess, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
@@ -176,6 +177,15 @@ const streaming = {
 		expect(done.height > done.view + 200, 'the reply is taller than the view');
 		const blank = done.view - done.contentEnd;
 		expect(blank >= 0 && blank <= 48, `following resumed: the chat rests at the end of the reply (${blank}px under it)`);
+
+		await mark('at the end of the long reply, open its log and close it from its last line');
+		await press(page, openLog(region).first());
+		await wheel(page, 9000);
+		await press(page, closeLogAtEnd(region));
+		const closed = await read(page), under = closed.view - closed.contentEnd;
+		log(`closed under a long reply: ${JSON.stringify(closed)}`);
+		expect(under >= 0 && under <= 48, `the reader is still at the end of the reply (${under}px under it)`);
+		expect(Math.abs(closed.height - done.height) <= 1, `all the room is given back (${done.height} -> ${closed.height})`);
 	}
 };
 

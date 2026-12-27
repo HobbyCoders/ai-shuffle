@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { restingOnNotSentRows } from '../../utils/not-sent-hold';
+import { nextStickToBottom } from '../../stores/session/auto-scroll';
 
 const source = readFileSync(resolve(process.cwd(), 'src/lib/components/chat/MessageArea.svelte'), 'utf8');
 const binding = source.match(/style:overflow-anchor=\{([^}]+)\}/)?.[1];
@@ -15,18 +16,21 @@ const stopped = { role: 'user', metadata: { not_sent: true } };
 const fresh = { role: 'user', metadata: {} };
 
 function followWrites(options: Record<string, unknown>) {
-	const env = { following: true, anchor: null, error: null, selected: false, messages: [stopped], ...options };
-	return new Function('restingOnNotSentRows', 'env', `
+	const env = { following: true, anchor: null, error: null, selected: false, messages: [stopped], last: { scrollTop: 3279, scrollHeight: 3920 }, ...options };
+	return new Function('restingOnNotSentRows', 'nextStickToBottom', 'env', `
 		const containerRef = { scrollTop: 3279, clientHeight: 641 }, tailSpacerRef = {};
 		const shouldAutoScroll = env.following, currentTurnAnchorId = env.anchor, selectionBlocksNavigation = env.selected;
 		const notSentHold = { messages: env.messages }, $activeSession = { error: env.error };
 		const renderedFollowEnd = () => 4156;
 		const resolveAnchoredRevealDelta = (top, height, end) => Math.max(0, end - top - height);
+		const windowShifting = false, pendingScrollToBottom = false, lastScrollMetrics = { clientHeight: 641, ...env.last };
+		const readScrollMetrics = () => ({ scrollTop: 3279, scrollHeight: 4180, clientHeight: 641 });
+		const disengageAutoScroll = () => { writes.push('released'); };
 		const writes = [], setProgrammaticScrollTop = value => writes.push(value);
 		${followBody}
 		followGrowthNow();
 		return writes;
-	`)(restingOnNotSentRows, env);
+	`)(restingOnNotSentRows, nextStickToBottom, env);
 }
 
 it.each([
@@ -36,6 +40,8 @@ it.each([
 	['fresh stream after older Not-sent history', { messages: [stopped, fresh] }, [3515]],
 	['ordinary live growth', { messages: [fresh] }, [3515]],
 	['scrolled-up reader', { following: false, messages: [fresh] }, []],
+	['reader whose jump up has not reached a scroll event', { messages: [fresh], last: { scrollTop: 3539, scrollHeight: 4180 } }, ['released']],
+	['clamp by content that shrank', { messages: [fresh], last: { scrollTop: 3539, scrollHeight: 4440 } }, [3515]],
 	['native text selection', { selected: true, messages: [fresh] }, []]
 ] as const)('gives automatic overflow ownership to the %s', (_name, options, expected) => {
 	expect(followWrites(options)).toEqual(expected);
