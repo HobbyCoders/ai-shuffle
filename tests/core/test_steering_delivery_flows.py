@@ -498,7 +498,7 @@ async def test_clear_all_recalls_pending_steers_and_keeps_delivered_ones(mock_db
     pending in the engine then reached the model anyway (the user cleared it),
     and a delivered one lost its row, so its receipt recorded nothing and the
     model answered a message the transcript does not show."""
-    sid = "recall-6"
+    sid = _seed_session("recall-6")
     live = _start_live(sid)
     _live_runtime(sid, live)
     read = turns_db.enqueue_turn(sid, "user", prompt="already read")

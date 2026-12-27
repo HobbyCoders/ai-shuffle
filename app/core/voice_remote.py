@@ -113,6 +113,10 @@ async def submit(owner: str, row: Dict[str, Any], transcript: str, *, instructio
         profile_id=row.get("profile_id"), project_id=row.get("project_id"),
         payload=payload, command_id=command, caller=caller,
     )
+    if (result or {}).get("waiting"):
+        # The chat is busy: show the request waiting in its copies open here.
+        from app.network import queue_sync
+        queue_sync.refresh_soon(row["id"])
     return (result or {}).get("turn_id")
 
 

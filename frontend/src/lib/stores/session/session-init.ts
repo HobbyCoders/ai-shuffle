@@ -222,6 +222,14 @@ export function createSessionInit(deps: SessionInitDeps) {
 		disconnect: disconnectFn, persistTimer,
 	} = deps;
 
+	/** Mounts and teardowns so far: tells a navigation during init from a destroy(). */
+	let lifecycle = 0;
+
+	function openSocket(): void {
+		wsConn.activate();
+		wsConn.connect();
+	}
+
 	// ─── init ────────────────────────────────────────────────────────
 
 	/**
@@ -257,6 +265,7 @@ export function createSessionInit(deps: SessionInitDeps) {
 
 	async function init(options: { deepLinkSessionId?: string | null } = {}) {
 		const initGen = bumpInitGeneration();
+		const mount = ++lifecycle;
 		bootSend = { generation: initGen, pendingSends: new Map(), projectPicked: false };
 
 		const deepLinkSessionId = options.deepLinkSessionId || null;
@@ -317,6 +326,10 @@ export function createSessionInit(deps: SessionInitDeps) {
 			]);
 
 			if (initGen !== getInitGeneration()) {
+				// A chat opened while this loaded supersedes the restore, not the
+				// socket: without it that chat registers with no worker, and a
+				// message queued from another device never shows until a reload.
+				if (mount === lifecycle) openSocket();
 				return;
 			}
 
@@ -463,15 +476,13 @@ export function createSessionInit(deps: SessionInitDeps) {
 				}
 			}
 
-			wsConn.activate();
-			wsConn.connect();
+			openSocket();
 		} catch (error) {
 			console.error('[ActiveSession] Failed to initialize:', error);
-			if (initGen !== getInitGeneration()) return;
+			if (mount !== lifecycle) return;
 			// A live send only vetoes stale restore writes, never error recovery.
-			update(s => ({ ...s, isRestoringSession: false }));
-			wsConn.activate();
-			wsConn.connect();
+			if (initGen === getInitGeneration()) update(s => ({ ...s, isRestoringSession: false }));
+			openSocket();
 		}
 	}
 
@@ -479,6 +490,7 @@ export function createSessionInit(deps: SessionInitDeps) {
 
 	function destroy() {
 		bootSend = null;
+		lifecycle++;
 		bumpInitGeneration();
 		disconnectFn();
 		feedController.stop();
