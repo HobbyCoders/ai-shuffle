@@ -40,4 +40,21 @@ describe('attachment-only composer messages', () => {
 		expect(component.getMessage().trim()).toBe('@/uploads/one.png @/uploads/two.txt');
 		expect(extractFileChips(editor)).toHaveLength(2);
 	});
+
+	it('withdraws the Undo of a removed file when another chat\'s draft comes in, also the same blank one', async () => {
+		const withdraw = vi.fn();
+		const onChipsRemoved = vi.fn(() => withdraw);
+		const { component } = render(TiptapEditor, { props: { onChipsRemoved } });
+		await tick();
+		const blank = JSON.stringify(component.getEditor()!.getJSON());
+		component.insertFileChip({ path: 'a.txt', fullPath: '/uploads/a.txt', filename: 'a.txt', size: 1, type: 'file' });
+		const editor = component.getEditor()!;
+		editor.commands.deleteRange({ from: 1, to: editor.state.doc.content.size - 1 });
+		expect(onChipsRemoved).toHaveBeenCalledOnce();
+		expect(JSON.stringify(editor.getJSON())).toBe(blank);
+		expect(withdraw).not.toHaveBeenCalled();
+
+		component.setContent(blank);
+		expect(withdraw).toHaveBeenCalledOnce();
+	});
 });

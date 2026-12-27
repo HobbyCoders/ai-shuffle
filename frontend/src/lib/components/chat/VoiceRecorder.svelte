@@ -16,6 +16,8 @@
 	 */
 	import { onDestroy } from 'svelte';
 	import { Check } from 'lucide-svelte';
+	import { islandEscape } from '$lib/components/voice/voice-island-escape';
+	import { phoneHome } from '$lib/navigation/phone-home.svelte';
 	import { composerDictation } from '$lib/services/composerDictation';
 	import {
 		globalSttState,
@@ -97,14 +99,16 @@
 	// Escape discards. Bound on the window in the capture phase rather than
 	// through registerShortcut: that registry lets only the newest owner of a
 	// combo fire, so claiming 'Escape' would shadow the app's close-modal binding
-	// while the recorder is open.
+	// while the recorder is open. Under the phone's home this composer is out of
+	// sight, and the voice island answers Escape. So does an open island, which
+	// may be showing a call in another chat.
 	$effect(() => {
-		if (!busy || $globalSttState.source !== 'composer') return;
+		if (!busy || phoneHome.open || $globalSttState.source !== 'composer') return;
 		const onKey = (event: KeyboardEvent) => {
-			if (event.key !== 'Escape') return;
+			if (event.key !== 'Escape' || islandEscape.open) return;
 			event.stopPropagation();
 			event.preventDefault();
-			cancelVoiceInput();
+			if (!islandEscape.trailing(event)) cancelVoiceInput();
 		};
 		window.addEventListener('keydown', onKey, true);
 		return () => window.removeEventListener('keydown', onKey, true);

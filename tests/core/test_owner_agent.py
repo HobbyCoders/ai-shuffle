@@ -1165,6 +1165,7 @@ def _watch(agent: dict[str, Any], action: str, description: str) -> str:
 @pytest.fixture
 def fresh_retired(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(owner_agent, "_RETIRED_HERE", set())
+    monkeypatch.setattr(owner_agent, "_RENAMED_HERE", {})
 
 
 @pytest.mark.asyncio
@@ -1353,6 +1354,161 @@ async def test_an_answer_that_is_not_a_yes_or_no_hides_nothing(
     with pytest.raises(ValueError, match="could not read"):
         await owner_agent.retire()
     assert (await owner_agent.read())["id"] == created["id"]
+
+
+def _names(agent: dict[str, Any]) -> tuple[str, str]:
+    """What this worker holds: the agent's name and its conversation's title."""
+    return (owner_agents.get(agent["id"])["name"],
+            database.get_session(agent["conversation_session_id"])["title"])
+
+
+@pytest.mark.asyncio
+async def test_rename_on_the_home_worker_reaches_every_place_that_names_the_agent(
+    agent_env: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    from app.core import agent_identity, agent_state
+    from app.core.global_events import global_events
+
+    monkeypatch.setattr(engine, "cached_context", lambda: SimpleNamespace(device_id="dev_home"))
+    agent = await owner_agent.ensure()
+    sid = agent["conversation_session_id"]
+    told: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(global_events, "resources_changed", lambda *names, **_kw: told.append(names))
+
+    name = "\u00c9" * owner_agent.NAME_MAX  # The longest name, in two-byte letters.
+    renamed = await owner_agent.rename(f"  {name} ")
+    assert renamed["name"] == name and renamed["id"] == agent["id"]
+    assert _names(agent) == (name, name)
+    assert json.loads(database.get_system_setting("agent_directory:dev_home"))[0]["name"] == name
+    assert (owner_agent.RESOURCE,) in told
+    # The agent is told it whole, in its instruction and in its state note.
+    assert f'"{name}"' in agent_identity.standing_instruction(sid)
+    assert f'Name: "{name}" ' in agent_state.render(owner_agents.get(agent["id"]))
+
+    # Clearing the conversation keeps it, and so does a replaced conversation.
+    database.clear_session_conversation(sid)
+    assert _names(agent) == (name, name)
+    database.delete_session(sid)
+    again = await owner_agent.ensure()
+    assert again["id"] == agent["id"] and _names(again) == (name, name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [
+    "", "   ", "x" * 81, "two\nlines", "nul\x00", "\ud800", "\u200b", None, 7,
+])
+async def test_a_bad_name_renames_nothing(agent_env: AsyncMock, name: Any) -> None:
+    agent = await owner_agent.ensure()
+    with pytest.raises(ValueError, match="The agent's name must be"):
+        await owner_agent.rename(name)
+    with pytest.raises(ValueError, match="The agent's name must be"):
+        await owner_agent.handle(
+            {"operation": "rename", "agent_id": agent["id"], "name": name}, "dev_desktop")
+    assert _names(agent) == ("Agent", "Agent")
+
+
+@pytest.mark.asyncio
+async def test_rename_without_an_agent_says_so(agent_env: AsyncMock) -> None:
+    with pytest.raises(ValueError, match="There is no agent to rename"):
+        await owner_agent.rename("Juno")
+    assert owner_agents.get_any_for_owner() is None
+
+
+@pytest.mark.asyncio
+async def test_rename_from_another_worker_goes_to_the_home_worker(
+    two_workers: Any, fresh_retired: None, monkeypatch: MonkeyPatch,
+) -> None:
+    from app.core import agent_settings
+
+    created = await _synced_agent_from_the_server(two_workers)
+    retitled: list[tuple[str, str]] = []
+
+    async def retitle(session_id: str, name: str) -> None:
+        retitled.append((settings.instance_id, name))
+
+    monkeypatch.setattr(agent_settings, "retitle_conversation", retitle)
+    renamed = await owner_agent.rename("Juno")
+    assert renamed["id"] == created["id"] and renamed["name"] == "Juno" and renamed["remote"] is True
+    # The home worker's chat, then this worker's copy of it.
+    assert retitled == [("ServerWorker", "Juno"), ("DesktopWorker", "Juno")]
+    assert owner_agents.get_any_for_owner() is None  # Nothing on the desktop.
+    with two_workers("ServerWorker"):
+        assert owner_agents.get(created["id"])["name"] == "Juno"
+        published = database.get_system_setting("agent_directory:dev_server")
+    # The new copy has not synced here yet: the old name never comes back.
+    assert (await owner_agent.read())["name"] == "Juno"
+    assert (await owner_agent.rename("Scout"))["name"] == "Scout"
+    assert (await owner_agent.read())["name"] == "Scout"
+    database.set_system_setting("agent_directory:dev_server", published)  # Juno's copy, late.
+    assert (await owner_agent.read())["name"] == "Scout"
+    with two_workers("ServerWorker"):
+        latest = database.get_system_setting("agent_directory:dev_server")
+    database.set_system_setting("agent_directory:dev_server", latest)
+    assert (await owner_agent.read())["name"] == "Scout"
+    # Once it arrived, a name given elsewhere shows at once, an earlier one too.
+    database.set_system_setting("agent_directory:dev_server", published)
+    assert (await owner_agent.read())["name"] == "Juno"
+
+
+@pytest.mark.asyncio
+async def test_a_name_given_here_gives_way_when_its_copy_never_comes(
+    two_workers: Any, fresh_retired: None, monkeypatch: MonkeyPatch,
+) -> None:
+    # Named back on the home worker before the copy left it: nothing changes here.
+    await _synced_agent_from_the_server(two_workers)
+    await owner_agent.rename("Juno")
+    assert (await owner_agent.read())["name"] == "Juno"
+    late = owner_agent.clock.monotonic() + owner_agent.RENAME_SYNC_SECONDS
+    monkeypatch.setattr(owner_agent, "clock", SimpleNamespace(monotonic=lambda: late))
+    assert (await owner_agent.read())["name"] == "Agent"
+
+
+@pytest.mark.asyncio
+async def test_rename_changes_nothing_while_the_home_worker_is_offline_or_too_old(
+    two_workers: Any, fresh_retired: None, monkeypatch: MonkeyPatch,
+) -> None:
+    from app.network import control
+
+    created = await _synced_agent_from_the_server(two_workers)
+    two_workers.offline.add("ServerWorker")
+    with pytest.raises(ValueError, match="The agent's worker .* is offline"):
+        await owner_agent.rename("Juno")
+    two_workers.offline.clear()
+    two_workers.older.add("ServerWorker")
+    with pytest.raises(ValueError, match="needs an AI Shuffle update before its agent can be renamed"):
+        await owner_agent.rename("Juno")
+    two_workers.older.clear()
+
+    # A version with the agent but without rename refuses the operation itself.
+    answers: list[Exception] = [
+        control.ControlRefused("Unknown owner agent control operation"),
+        control.MaybeApplied("timed out"),
+    ]
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise answers.pop(0)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(control, "call", refuse)
+        with pytest.raises(ValueError, match="needs an AI Shuffle update before its agent can be renamed"):
+            await owner_agent.rename("Juno")
+        with pytest.raises(ValueError, match="did not confirm the new name"):
+            await owner_agent.rename("Juno")
+    assert (await owner_agent.read())["name"] == "Agent"
+    with two_workers("ServerWorker"):
+        assert _names(created) == ("Agent", "Agent")
+
+
+@pytest.mark.asyncio
+async def test_a_forwarded_rename_on_a_stale_copy_renames_nothing(two_workers: Any) -> None:
+    with two_workers("ServerWorker"):
+        held = await owner_agent.ensure_here()
+        assert await owner_agent.handle(
+            {"operation": "rename", "agent_id": "another-agent", "name": "Juno"},
+            "dev_desktop") == {"agent": None}
+        with pytest.raises(ValueError, match="agent_id is required"):
+            await owner_agent.handle({"operation": "rename", "name": "Juno"}, "dev_desktop")
+        assert _names(held) == ("Agent", "Agent")
 
 
 class _FailingCursor:

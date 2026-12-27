@@ -1,10 +1,10 @@
 /**
- * Where the away voice-call bar floats once the user drags it out of the
+ * Where the voice island floats once the user drags it out of the
  * notification dock. Saved on this device only (a phone and a desktop window
  * want different spots).
  *
  * The position is a fraction of the free space, not pixels: x 0 is the left
- * edge and 1 the right edge of the area the bar may cover, so the bar keeps
+ * edge and 1 the right edge of the area it may cover, so the island keeps
  * its corner when the window resizes and can never be placed off-screen.
  * `null` means docked (the default place under the page header).
  */

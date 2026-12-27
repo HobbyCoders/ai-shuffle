@@ -44,6 +44,49 @@ def test_stale_retired_selection_loads_without_offering_it(authenticated_client,
     assert retired_id not in {target.id for target in available_voice_subagents()}
 
 
+def test_voice_entry_is_checked_on_every_write(authenticated_client):
+    from app.db import database
+
+    def config(value):
+        return {"provider_models": {"__voice__": value}}
+
+    url = "/api/v1/agents"
+    bad = authenticated_client.post(url, json={"name": "Quiet", "config": config("off")})
+    assert bad.status_code == 422 and "prov:off" in bad.json()["detail"]
+    made = authenticated_client.post(url, json={"name": "Quiet", "config": config("prov:off")})
+    assert made.status_code in (200, 201), made.text
+    assert made.json()["config"]["provider_models"] == {"__voice__": "prov:off"}
+    assert authenticated_client.put(f"{url}/quiet", json={"config": config("off")}).status_code == 422
+    assert authenticated_client.post(f"{url}/import", json={
+        "version": "1.0", "type": "ai-shuffle-agent",
+        "agent": {"name": "In", **config("off")},
+    }).status_code == 422
+    # An odd value saved before this check neither breaks reads nor blocks other edits.
+    database.create_profile("odd", "Odd", None, config("gpt-old"))
+    assert authenticated_client.get(f"{url}/odd").status_code == 200
+    kept = authenticated_client.put(f"{url}/odd", json={"name": "Renamed", "config": config("gpt-old")})
+    assert kept.status_code == 200, kept.text
+
+
+def test_a_rename_keeps_an_odd_voice_value_saved_with_spaces(authenticated_client):
+    """The body is what the editor sends for a rename: it trims the saved value.
+
+    Its side is ProfileCard.test.ts, "trims an old voice value when only the name changes".
+    """
+    from app.db import database
+
+    database.create_profile("padded", "Padded", None, {"provider_models": {"__voice__": " gpt-old "}})
+    body = {"name": "Renamed", "description": "Original description", "config": {
+        "include_partial_messages": True, "provider_models": {"__voice__": "gpt-old"},
+        "tool_selection_mode": "all", "enabled_agents": [], "agent_invoke_mode": "all",
+        "system_prompt": {"type": "custom", "content": ""}}}
+    kept = authenticated_client.put("/api/v1/agents/padded", json=body)
+    assert kept.status_code == 200, kept.text
+    # A new odd value is still refused.
+    body["config"]["provider_models"]["__voice__"] = "gpt-older"
+    assert authenticated_client.put("/api/v1/agents/padded", json=body).status_code == 422
+
+
 # =============================================================================
 # Helper to create mock request
 # =============================================================================

@@ -1,5 +1,6 @@
 
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { writable } from 'svelte/store';
 import type { ComposerSheetProps } from '../composer-shell';
@@ -80,6 +81,46 @@ describe('a phone sheet keeps keyboard focus while open (#1407)', () => {
   const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
   close.dispatchEvent(event);
   expect(event.defaultPrevented).toBe(false);
+ });
+});
+
+describe('the swipe for More belongs to the first page', () => {
+ const swipe = async (target: Element, dy: number) => {
+  for (const [type, y] of [['touchstart', 400], ['touchmove', 400 + dy / 2], ['touchmove', 400 + dy], ['touchend', 400 + dy]] as const) {
+   const event = new Event(type, { bubbles: true, cancelable: true });
+   Object.assign(event, { touches: type === 'touchend' ? [] : [{ identifier: 1, clientX: 100, clientY: y, target }] });
+   target.dispatchEvent(event);
+  }
+  await tick();
+ };
+ const page = (name: string) => document.querySelector<HTMLElement>(`.mcp-page[data-page="${name}"] .mcp-scroll`)!;
+ const more = () => document.querySelector<HTMLElement>('.mcp .phone-menu-more')!;
+
+ it('leaves Setup’s More as it was while a page covers it', async () => {
+  const onClose = vi.fn();
+  render(MobileComposerControlsSheet, props({ sheet: 'setup', onClose }));
+  await tick();
+  await swipe(page('main'), -80);
+  expect(more().getAttribute('aria-expanded')).toBe('true');
+  const opener = document.querySelector<HTMLElement>('.mcp [data-row="usage"]')!;
+  await fireEvent.click(opener);
+  expect(page('usage').parentElement!.classList.contains('active')).toBe(true);
+
+  await swipe(page('usage'), 200);
+  expect(more().getAttribute('aria-expanded')).toBe('true');
+  expect(opener.isConnected).toBe(true);
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to Setup' }));
+  await tick();
+  expect(document.activeElement).toBe(opener);
+
+  // Back on the first page the swipe closes More, never the sheet; and a page
+  // over a closed More does not open it.
+  await swipe(page('main'), 200);
+  expect(more().getAttribute('aria-expanded')).toBe('false');
+  await fireEvent.click(document.querySelector<HTMLElement>('.mcp [data-model-in-use]')!);
+  await swipe(page('model'), -80);
+  expect(more().getAttribute('aria-expanded')).toBe('false');
+  expect(onClose).not.toHaveBeenCalled();
  });
 });
 

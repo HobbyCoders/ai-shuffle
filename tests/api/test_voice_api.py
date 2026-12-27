@@ -402,19 +402,50 @@ class TestVoiceAgents:
             "ghost", "Ghost", None,
             {"provider_models": {"__voice__": "prov:prov-off:x"}},
         )
+        # Follows its own model; the same agent kept out of calls is not listed.
+        db.create_profile(
+            "tester", "Tester", None, {"provider_models": {"__any__": "opus"}},
+        )
+        db.create_profile(
+            "silent", "Silent", None,
+            {"provider_models": {"__any__": "opus", "__voice__": "prov:off"}},
+        )
         monkeypatch.setattr(
             pa, "validate_provider_model", lambda *a, **kw: SimpleNamespace(ok=True),
         )
 
         resp = authenticated_client.get(f"{VOICE_ROOT}/agents")
         assert resp.status_code == 200, resp.text
-        assert resp.json() == [
+        # The database's own "default" agent has a model, so it is listed too.
+        assert [row for row in resp.json() if row["id"] != "default"] == [
             {"id": "coder", "name": "Coder", "description": "Writes code",
              "model": "sonnet", "provider_id": None, "provider_name": "Claude"},
             {"id": "scout", "name": "Scout", "description": "",
              "model": "meta/llama", "provider_id": "prov-or",
              "provider_name": "OpenRouter"},
+            {"id": "tester", "name": "Tester", "description": "",
+             "model": "opus", "provider_id": None, "provider_name": "Claude"},
         ]
+
+    def test_a_key_sees_only_its_assigned_agents(self, client, mock_db):
+        from app.api.auth import hash_api_key
+
+        db.create_model_provider(
+            "gateway", "Gateway", "custom", "https://example.invalid", auth_token="k", models=[{"id": "m"}])
+        for agent in ("reader", "coder"):
+            db.create_profile(agent, agent.title(), "Private notes", {
+                "provider_models": {"__native__": "opus", "gateway": "m"}})
+        db.create_api_user("limited", "Limited", hash_api_key("aih_voice_l"), profile_ids=["reader"])
+        db.create_api_user("open", "Open", hash_api_key("aih_voice_o"))
+
+        def listed(key):
+            resp = client.get(f"{VOICE_ROOT}/agents", headers={"Authorization": f"Bearer {key}"})
+            assert resp.status_code == 200, resp.text
+            return {row["id"]: row["model"] for row in resp.json()}
+
+        # A key may not use the owner's Claude plan, so its calls run the next model.
+        assert listed("aih_voice_l") == {"reader": "m"}
+        assert listed("aih_voice_o") == {"reader": "m", "coder": "m"}
 
 
 class TestVoicePreview:

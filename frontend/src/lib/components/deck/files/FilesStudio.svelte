@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Switch from '$lib/components/settings/rows/Switch.svelte';
 	/** Files: shared navigation panel and a full-width workspace table. */
-	import { getContext, onMount } from 'svelte';
+	import { getContext, onMount, untrack } from 'svelte';
 	import { ViewShell, ViewPanel, Checkbox, DetailPane, EmptyDetail, InlineBanner } from '$lib/components/layout/view';
 	import { FEATURE_PANEL_CONTEXT, type FeaturePanelContext } from '$lib/components/layout/feature-panel-context';
 	import FilesPreview from './FilesPreview.svelte';
@@ -13,7 +13,7 @@
 		FolderPlus, Upload, Download, Trash2, Edit3, Home, Check, X, Loader2,
 		ServerOff, FolderX, RotateCw, MoreHorizontal
 	} from 'lucide-svelte';
-	import { files, sortedFiles, breadcrumbs, type FileItem } from '$lib/stores/files.svelte';
+	import { files, isGoing, sortedFiles, breadcrumbs, type FileItem } from '$lib/stores/files.svelte';
 
 	import FilesTreeNode from './FilesTreeNode.svelte';
 	import FilesWorkerPicker from './FilesWorkerPicker.svelte';
@@ -58,6 +58,16 @@
 	const loading = $derived($files.loading);
 	const uploading = $derived($files.uploading);
 	const uploadProgress = $derived($files.uploadProgress);
+	/** What is being deleted on this worker, in words: a big folder can take minutes. */
+	const deletingNote = $derived.by(() => {
+		const jobs = $files.deleting.filter((job) => job.base === files.base());
+		const total = jobs.reduce((sum, job) => sum + job.paths.length, 0);
+		if (!total) return '';
+		const now = jobs.find((job) => job.done < job.paths.length);
+		if (!now) return 'Finishing the delete…';
+		const name = now.paths[now.done].split('/').pop();
+		return total === 1 ? `Deleting ${name}…` : `Deleting ${jobs.reduce((sum, job) => sum + job.done, 1)} of ${total}: ${name}`;
+	});
 	const error = $derived($files.error);
 	const loadError = $derived($files.loadError);
 	const workerId = $derived($files.workerId);
@@ -109,7 +119,8 @@
 	}
 	const showHidden = $derived($files.showHidden);
 	const selectedCount = $derived($files.selectedFiles.size);
-	const allSelected = $derived($sortedFiles.length > 0 && $sortedFiles.every((f) => $files.selectedFiles.has(f.path)));
+	const selectable = $derived(files.selectable());
+	const allSelected = $derived(selectable.length > 0 && selectable.every((path) => $files.selectedFiles.has(path)));
 
 	let rootSeq = 0;
 	async function loadRootDirs() {
@@ -131,6 +142,12 @@
 		}
 	}
 
+	/** Try again: the tree has its own request, and it failed with the listing. */
+	function retry() {
+		files.loadFiles();
+		loadRootDirs();
+	}
+
 	onMount(() => {
 		const query = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 600px)') : null;
 		const update = () => { narrow = !!query?.matches; };
@@ -143,11 +160,13 @@
 
 	// Keep the tree's root list in sync with the worker and the hidden-files
 	// toggle. The previous worker's folders go at once, never shown under the new one.
+	// Both are derived: reading `$files` here would reload the tree, and close
+	// every open folder, on each change to the store, a pick included.
 	$effect(() => {
-		$files.showHidden;
-		$files.workerId;
+		void showHidden;
+		void workerId;
 		rootDirs = [];
-		loadRootDirs();
+		void untrack(loadRootDirs);
 	});
 
 	function navigate(path: string) {
@@ -228,6 +247,37 @@
 		refreshTree();
 	}
 
+	// ── Picking folders in the tree ──
+	let picking = $state(false);
+	const selecting = $derived(phone && (picking || selectedCount > 0));
+	let pickAnchor: string | null = null;
+	let treeRef = $state<HTMLElement>();
+	// Another folder or worker starts afresh: a Shift click there must not reach
+	// back to a folder picked here.
+	$effect(() => {
+		void currentPath;
+		void workerId;
+		picking = false;
+		pickAnchor = null;
+	});
+	// Nothing picked any more, however that came about: there is no last one.
+	$effect(() => { if (!selectedCount) pickAnchor = null; });
+	function pickFolder(path: string, range: boolean) {
+		// Shift picks every folder shown between the last one and this one.
+		const shown = range && pickAnchor !== null
+			? [...(treeRef?.querySelectorAll<HTMLElement>('[data-folder]') ?? [])].map((row) => row.dataset.folder!) : [];
+		const from = pickAnchor === null ? -1 : shown.indexOf(pickAnchor);
+		const to = shown.indexOf(path);
+		if (from >= 0 && to >= 0) files.selectPaths(shown.slice(Math.min(from, to), Math.max(from, to) + 1));
+		else files.toggleSelection(path);
+		pickAnchor = path;
+	}
+	function stopPicking() {
+		picking = false;
+		pickAnchor = null;
+		files.clearSelection();
+	}
+
 	// ── Multi-select delete ──
 	function onHeaderSelectAll(checked: boolean) {
 		if (checked) files.selectAll();
@@ -236,6 +286,8 @@
 	async function confirmDeleteSelected() {
 		pendingBulkDelete = false;
 		preview = null;
+		picking = false;
+		pickAnchor = null;
 		await files.deleteSelected();
 		await loadRootDirs();
 		refreshTree();
@@ -301,6 +353,9 @@
 
 <svelte:window onclick={onWindowClick} onkeydown={onWindowKeydown} />
 
+{#snippet deleting()}<div class="fs-deleting" role="status"><Loader2 size={16} class="fs-spin" aria-hidden="true" /><span>{deletingNote}</span></div>{/snippet}
+{#snippet problem()}<InlineBanner tone="info">{error}{#snippet actions()}<button class="st-btn touch dense" aria-label="Dismiss error" onclick={() => files.clearError()}><X size={14} /></button>{/snippet}</InlineBanner>{/snippet}
+
 <ViewShell label="Files" {detailOpen} detailKey={`${workerId ?? ''}:${currentPath}`} onBack={() => detailOpen = false}>
 	{#snippet panel()}
 		<ViewPanel title="Files" listLabel="Folders on {workerName}">
@@ -311,13 +366,29 @@
 			<button class="st-btn touch ghost fs-root" class:on={currentPath === ''} onclick={() => navigate('')}>
 				<Home size={14} /><span>Workspace</span>
 			</button>
+			{#snippet actions()}
+				{#if phone && !selecting && rootDirs.length}<button class="st-btn touch ghost" onclick={() => picking = true}>Select</button>{/if}
+			{/snippet}
+			<div class="fs-tree" bind:this={treeRef}>
 			{#key `${workerId}:${showHidden}`}
 				{#each rootDirs as dir (dir.path)}
-					<FilesTreeNode name={dir.name} path={dir.path} depth={0} {currentPath} {showHidden} onNavigate={navigate} {treeVersion} />
+					<FilesTreeNode name={dir.name} path={dir.path} depth={0} {currentPath} {showHidden} onNavigate={navigate} {treeVersion} onPick={pickFolder} touch={phone} {selecting} />
 				{/each}
 			{/key}
+			</div>
 			{#snippet footer()}
+				<!-- Under the list, not in it: a long list may be scrolled anywhere. -->
+				{#if phone && !detailOpen && deletingNote}{@render deleting()}{/if}
+				{#if phone && !detailOpen && error}<div role="alert">{@render problem()}</div>{/if}
+				{#if selecting}
+					<div class="fs-picked" role="region" aria-label="Selected folders">
+						<span aria-live="polite">{selectedCount} selected</span>
+						<button class="st-btn touch" onclick={stopPicking}>{selectedCount ? 'Clear' : 'Cancel'}</button>
+						<button class="st-btn touch danger" disabled={!selectedCount} onclick={() => pendingBulkDelete = true}>Delete</button>
+					</div>
+				{:else}
 				<label class="fs-hidden"><span>Hidden files</span><Switch controlled size="sm" checked={showHidden} label="Toggle hidden files" onchange={() => files.toggleShowHidden()} /></label>
+				{/if}
 			{/snippet}
 		</ViewPanel>
 	{/snippet}
@@ -359,28 +430,29 @@
 				{#if selectedCount > 0}
 					<div class="fs-bulkbar" role="region" aria-label="Selected files">
 						<span>{selectedCount} selected</span>
-						<button class="st-btn touch" onclick={() => files.clearSelection()}>Clear</button>
+						<button class="st-btn touch" onclick={stopPicking}>Clear</button>
 						<button class="st-btn touch danger" onclick={() => pendingBulkDelete = true}>Delete selected</button>
 					</div>
 				{/if}
-				{#if error}<div role="alert"><InlineBanner tone="info">{error}{#snippet actions()}<button class="st-btn touch dense" aria-label="Dismiss error" onclick={() => files.clearError()}><X size={14} /></button>{/snippet}</InlineBanner></div>{/if}
+				{#if deletingNote && !(phone && !detailOpen)}{@render deleting()}{/if}
+				{#if error}<div role="alert">{@render problem()}</div>{/if}
 				{#if preview}
 					{#key `${workerId}:${preview.path}`}<FilesPreview item={preview} base={files.base()} onClose={() => preview = null} />{/key}
 				{/if}
 				<div class="fs-main st-card" class:drag={isDragging} role="region" aria-label="File list" aria-busy={loading}
 					ondragover={onDragOver} ondragleave={onDragLeave} ondrop={onDrop}>
 					<div class="fs-row fs-row--head" aria-hidden={!!loadError || ($sortedFiles.length === 0)}>
-						<Checkbox isolate label="Select all" checked={allSelected} indeterminate={selectedCount > 0 && !allSelected} onchange={onHeaderSelectAll} disabled={loading || !!loadError || !$sortedFiles.length} />
+						<Checkbox isolate label="Select all" checked={allSelected} indeterminate={selectedCount > 0 && !allSelected} onchange={onHeaderSelectAll} disabled={loading || !!loadError || !selectable.length} />
 						<span class="fs-nm">Name</span><span class="fs-sz">Size</span><span class="fs-md">Modified</span><span class="fs-actions-head"></span>
 					</div>
 					{#if loadError && workerOffline}
 						<div role="alert"><EmptyDetail title="{selectedWorker.name} is offline" message="{loadError} Its files will show here once it reconnects." icon={ServerOff}>
-							<button class="st-btn touch" onclick={() => files.loadFiles()} disabled={loading}><RotateCw size={14} />Try again</button>
+							<button class="st-btn touch" onclick={retry} disabled={loading}><RotateCw size={14} />Try again</button>
 							<button class="st-btn touch primary" onclick={() => selectWorker(null)}>Back to this device</button>
 						</EmptyDetail></div>
 					{:else if loadError}
 						<div role="alert"><EmptyDetail title="This folder could not be opened" message={loadError} icon={FolderX}>
-							<button class="st-btn touch" onclick={() => files.loadFiles()} disabled={loading}><RotateCw size={14} />Try again</button>
+							<button class="st-btn touch" onclick={retry} disabled={loading}><RotateCw size={14} />Try again</button>
 							{#if currentPath}<button class="st-btn touch" onclick={() => navigate('')}>Go to Workspace</button>{/if}
 							{#if workerId !== null}<button class="st-btn touch primary" onclick={() => selectWorker(null)}>Back to this device</button>{/if}
 						</EmptyDetail></div>
@@ -401,10 +473,11 @@
 								</form>
 							{:else}
 								{@const Ic = fileIcon(item)}
-								<div class="fs-row" class:selected={$files.selectedFiles.has(item.path)} role="button" tabindex="0"
+								{@const going = isGoing($files.deleting, files.base(), item.path)}
+								<div class="fs-row" class:going inert={going} aria-busy={going || undefined} class:selected={$files.selectedFiles.has(item.path)} role="button" tabindex="0"
 									onclick={() => rowClick(item)} onkeydown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); rowClick(item); } }}>
 									<Checkbox isolate label="Select {item.name}" checked={$files.selectedFiles.has(item.path)} onchange={() => files.toggleSelection(item.path)} />
-									<span class="fs-nm" title={item.name}><Ic size={16} /><span class="fs-nm-text">{item.name}</span></span>
+									<span class="fs-nm" title={item.name}>{#if going}<Loader2 size={16} class="fs-spin" />{:else}<Ic size={16} />{/if}<span class="fs-nm-text">{item.name}</span></span>
 									<span class="fs-sz">{item.type === 'directory' ? '—' : item.sizeFormatted ?? '—'}</span>
 									<span class="fs-md" title={new Date(item.modifiedAt).toLocaleString()}>{relTime(item.modifiedAt)}</span>
 									<RowActionMenu open={actionsOpenPath === item.path} onToggle={(e) => toggleRowActions(e, item.path)} label="File actions">
@@ -433,9 +506,12 @@
 <ConfirmDialog open={pendingBulkDelete} title="Delete selected items" message={`Delete ${selectedCount} selected item${selectedCount === 1 ? '' : 's'}? This cannot be undone.`} confirmLabel="Delete" danger onConfirm={confirmDeleteSelected} onCancel={() => pendingBulkDelete = false} />
 
 <style>
+	.fs-tree { display: contents; }
 	.fs-root { width: 100%; justify-content: flex-start; }
 	.fs-root.on { background: var(--st-accent); }
 	.fs-hidden { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 0 8px; font-size: 13px; color: var(--st-mfg); }
+	.fs-picked { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 8px; font-size: 15px; font-variant-numeric: tabular-nums; }
+	.fs-picked > span { flex: 1; }
 	.fs-crumbs { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; min-width: 0; }
 	.fs-crumbs button { max-width: 240px; overflow: hidden; text-overflow: ellipsis; display: block; }
 	.fs-crumbs button[aria-current] { color: var(--st-fg); }
@@ -451,6 +527,9 @@
 	.fs-row { display: grid; grid-template-columns: 32px minmax(0, 1fr) 132px 80px 100px; grid-template-areas: "select name actions size modified"; gap: 12px; align-items: center; min-height: 44px; padding-inline: 16px; border-bottom: 1px solid var(--st-border); font-size: 13px; cursor: pointer; --ram-reveal: 0; --ram-touch-size: 44px; }
 	.fs-row:hover, .fs-row:focus-within { background: var(--st-hover); --ram-reveal: 1; }
 	.fs-row.selected { background: var(--st-accent); }
+	.fs-row.going { opacity: .5; }
+	.fs-deleting { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 8px; font-size: 13px; color: var(--st-mfg); font-variant-numeric: tabular-nums; }
+	.fs-deleting > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.fs-row:last-child { border-bottom: 0; }
 	.fs-row--head { color: var(--st-mfg); cursor: default; font-size: 12px; }
 	.fs-row--head:hover { background: transparent; }

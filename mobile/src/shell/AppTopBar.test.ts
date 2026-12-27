@@ -41,7 +41,6 @@ const chat = { sessionId: 's-1', title: 'Fix login', messages: [{ role: 'user', 
 
 function renderBar(notable: string | null = null) {
 	const props = {
-		onNewChat: vi.fn(),
 		onHome: vi.fn(),
 		worker: { label: 'Connected to Home server', notable, labelId: 'worker', onOpen: vi.fn() }
 	};
@@ -87,21 +86,11 @@ describe('AppTopBar in a chat', () => {
 		expect(screen.getByRole('button', { name: 'Back to chats (2 chats need you)' })).toBeTruthy();
 	});
 
-	it('offers New chat, but not on an empty new chat', async () => {
-		const { props } = renderBar();
+	it('leaves New chat to home, so the title has the room', async () => {
+		renderBar();
+		activeSession.set(chat);
+		await tick();
 		expect(screen.queryByRole('button', { name: 'New chat' })).toBeNull();
-		activeSession.set(chat);
-		await tick();
-		await fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
-		expect(props.onNewChat).toHaveBeenCalledOnce();
-	});
-
-	it('goes home when the open chat is settled from its actions', async () => {
-		const { props } = renderBar();
-		activeSession.set(chat);
-		await tick();
-		await fireEvent.click(screen.getByRole('button', { name: 'Stub settle' }));
-		expect(props.onHome).toHaveBeenCalledOnce();
 	});
 
 	it('shows the worker only when there is something to say about it', async () => {

@@ -108,6 +108,25 @@ describe('FilesStudio listing', () => {
 		expect(screen.getByText('2 selected')).toBeTruthy();
 	});
 
+	it('leaves a row being deleted out of Select all, and still counts the rest as all', async () => {
+		await mount();
+		const original = globalThis.fetch;
+		vi.stubGlobal('fetch', vi.fn((input: string, init: RequestInit = {}) =>
+			init.method === 'DELETE' ? new Promise(() => {}) : original(input, init)));
+		const all = () => screen.getByRole('checkbox', { name: 'Select all' });
+		void files.delete('docs');
+		await fireEvent.click(all());
+		expect([...files.current.selectedFiles]).toEqual(['notes.md']);
+		expect(all().getAttribute('aria-checked')).toBe('true');
+		await fireEvent.click(all());
+		expect(files.current.selectedFiles.size).toBe(0);
+
+		// Everything is going: there is nothing to pick, and nothing is "all picked".
+		void files.delete('notes.md');
+		await waitFor(() => expect(all().hasAttribute('disabled')).toBe(true));
+		expect(all().getAttribute('aria-checked')).toBe('false');
+	});
+
 	it('opens a folder by click and by keyboard, and goes back via the breadcrumb', async () => {
 		await mount();
 		expect(within(list()).getByText('2 KB')).toBeTruthy();
@@ -127,6 +146,148 @@ describe('FilesStudio listing', () => {
 		await fireEvent.keyDown(fileRow, { key: 'Enter' });
 		expect(screen.getByRole('region', { name: 'Preview of notes.md' })).toBeTruthy();
 		expect(sent('GET', '/workspace/files')).toHaveLength(before);
+	});
+});
+
+describe('FilesStudio folder tree', () => {
+	const tree = () => screen.getByRole('region', { name: /^Folders on/ });
+	const node = (name: string) => within(tree()).findByText(name);
+	const askedToDelete = () => sent('DELETE', '/workspace/files').map((c) => c.url.searchParams.get('path')).sort();
+
+	beforeEach(() => {
+		listing = {
+			'': ['a', 'b', 'c', 'd'].map((name) => item(name, 'directory')),
+			b: [item('inner', 'directory', 'b')]
+		};
+	});
+
+	it('keeps opened folders open, without reloading the tree, when a folder is picked', async () => {
+		render(FilesStudio);
+		await node('b');
+		await fireEvent.click(within(tree()).getAllByRole('button', { name: 'Expand' })[1]);
+		await node('inner');
+		const asked = sent('GET', '/workspace/files').length;
+		await fireEvent.click(await node('a'), { ctrlKey: true });
+		expect(within(tree()).getByText('inner')).toBeTruthy();
+		expect(sent('GET', '/workspace/files')).toHaveLength(asked);
+	});
+
+	it('picks a range with Shift and deletes it after confirmation', async () => {
+		render(FilesStudio);
+		await fireEvent.click(await node('a'), { ctrlKey: true });
+		await fireEvent.click(await node('c'), { shiftKey: true });
+		expect(screen.getByText('3 selected')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+		await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+		await waitFor(() => expect(askedToDelete()).toEqual(['a', 'b', 'c']));
+	});
+
+	it('says what is being deleted until the list has been read again', async () => {
+		const original = globalThis.fetch;
+		const answers: (() => void)[] = [];
+		vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit = {}) => {
+			if (init.method === 'DELETE') await new Promise<void>((done) => answers.push(done));
+			return original(input, init);
+		}));
+		render(FilesStudio);
+		await fireEvent.click(await node('a'), { ctrlKey: true });
+		await fireEvent.click(await node('b'), { shiftKey: true });
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+		await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+		expect(await screen.findByText('Deleting 1 of 2: a')).toBeTruthy();
+		// Neither can be opened or picked again meanwhile, and the rest can.
+		expect(screen.queryByText(/ selected$/)).toBeNull();
+		const row = (name: string) => within(tree()).getByText(name).closest('.ftn-row')!;
+		expect(['a', 'b', 'c'].map((name) => row(name).classList.contains('going'))).toEqual([true, true, false]);
+		answers.shift()!();
+		expect(await screen.findByText('Deleting 2 of 2: b')).toBeTruthy();
+		answers.shift()!();
+		await waitFor(() => expect(screen.queryByText(/^Deleting|^Finishing/)).toBeNull());
+	});
+
+	it('deletes a picked folder once with what is inside it, and leaves the deleted folder', async () => {
+		render(FilesStudio);
+		await fireEvent.click(await node('b'));
+		await fireEvent.click(await node('inner'), { ctrlKey: true });
+		await fireEvent.click(await node('b'), { ctrlKey: true });
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+		await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+		await waitFor(() => expect(within(tree()).getByRole('button', { name: 'Workspace' }).classList.contains('on')).toBe(true));
+		expect(askedToDelete()).toEqual(['b']);
+	});
+
+	it('forgets the last pick when another folder opens or the selection is cleared', async () => {
+		render(FilesStudio);
+		await fireEvent.click(await node('a'), { ctrlKey: true });
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+		await fireEvent.click(await node('c'), { shiftKey: true });
+		expect(screen.getByText('1 selected')).toBeTruthy();
+		await fireEvent.click(await node('d'));
+		await fireEvent.click(await node('b'), { shiftKey: true });
+		expect(screen.getByText('1 selected')).toBeTruthy();
+	});
+
+	it('forgets the last pick when the table\'s Select all clears the selection', async () => {
+		render(FilesStudio);
+		await fireEvent.click(await node('a'), { ctrlKey: true });
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Select all' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Select all' }));
+		expect(screen.queryByText(/ selected$/)).toBeNull();
+		await fireEvent.click(await node('c'), { shiftKey: true });
+		expect(screen.getByText('1 selected')).toBeTruthy();
+		// Nor after the table picked something in between.
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+		await fireEvent.click(await node('a'), { ctrlKey: true });
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Select d' }));
+		await fireEvent.click(await node('c'), { shiftKey: true });
+		expect(screen.getByText('2 selected')).toBeTruthy();
+	});
+
+	it('Try again brings the folders back as well as the list', async () => {
+		fail['GET /files'] = 'offline';
+		render(FilesStudio);
+		const again = await screen.findByRole('button', { name: 'Try again' });
+		fail = {};
+		await fireEvent.click(again);
+		expect(await node('a')).toBeTruthy();
+	});
+
+	it('on a phone says in the folder list which folder could not be deleted', async () => {
+		platform.set('mobile');
+		try {
+			render(FilesStudio);
+			await fireEvent.pointerDown(await node('a'), { pointerType: 'touch' });
+			await screen.findByRole('region', { name: 'Selected folders' });
+			fail['DELETE /files'] = 'folder is busy';
+			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+			await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+			// Beside the scrolling list, so it shows wherever the list is scrolled to.
+			const shown = await screen.findAllByText('Could not delete a: folder is busy');
+			expect(shown.some((el) => el.closest('.panel-footer'))).toBe(true);
+			expect(shown.some((el) => tree().contains(el))).toBe(false);
+		} finally {
+			platform.set('desktop');
+		}
+	});
+
+	it('on a phone holding a folder turns taps into picks until it is cleared', async () => {
+		platform.set('mobile');
+		try {
+			render(FilesStudio);
+			// The shell's top bar draws the Select button; a hold starts it here.
+			await fireEvent.pointerDown(await node('a'), { pointerType: 'touch' });
+			await screen.findByRole('region', { name: 'Selected folders' });
+			await fireEvent.click(await node('a'));
+			await fireEvent.click(await node('b'));
+			const picked = screen.getByRole('region', { name: 'Selected folders' });
+			expect(within(picked).getByText('2 selected')).toBeTruthy();
+			expect(sent('GET', '/workspace/files').some((c) => c.url.searchParams.get('path') === 'a')).toBe(false);
+			await fireEvent.click(within(picked).getByRole('button', { name: 'Clear' }));
+			expect(screen.queryByRole('region', { name: 'Selected folders' })).toBeNull();
+		} finally {
+			platform.set('desktop');
+		}
 	});
 });
 

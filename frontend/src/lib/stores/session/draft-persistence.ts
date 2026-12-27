@@ -58,6 +58,16 @@ export function writeDraft(sessionId: string | null, text: string, options: { pr
 	} catch {
 		// Storage unavailable / quota exceeded — silent no-op.
 	}
+	for (const heard of written) heard(sessionId, text);
+}
+
+const written = new Set<(sessionId: string | null, text: string) => void>();
+
+/** Hear every draft written. A dictation whose composer is gone holds a copy of
+ *  its chat's draft, and would write over what others add to it. */
+export function onDraftWritten(heard: (sessionId: string | null, text: string) => void): () => void {
+	written.add(heard);
+	return () => written.delete(heard);
 }
 
 /**

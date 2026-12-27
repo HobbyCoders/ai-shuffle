@@ -7,8 +7,8 @@
 // conversation is a seeded chat, and `deliverAgentPost` appends a post to that
 // chat's open event feed as the server would send it (a `system.note` frame
 // with subtype `agent_post`). Everything else (the sidebar, the chat, the
-// reducer, the card) is the real app. `DELETE /api/v1/owner/agent` retires the
-// simulated agent, after which the page sees none. In the page, not page.route: the built
+// reducer, the card) is the real app. `PATCH /api/v1/owner/agent` renames the
+// simulated agent, and `DELETE` retires it, after which the page sees none. In the page, not page.route: the built
 // app's service worker makes the requests page.route would see.
 import { seededChatId } from './app.mjs';
 
@@ -115,6 +115,10 @@ export async function simulateOwnerAgent(page, status, { conversation, conversat
 				if (rows && path === '/api/v1/owner/agent/actions' && method === 'GET') return listActions(input);
 				const decide = rows && method === 'POST' && path.match(/^\/api\/v1\/owner\/agent\/actions\/([^/]+)\/decide$/);
 				if (decide) return decideAction(decodeURIComponent(decide[1]), JSON.parse(init?.body || '{}'));
+				if (path === '/api/v1/owner/agent' && method === 'PATCH') {
+					agent.name = JSON.parse(init.body).name;
+					return json(agent);
+				}
 				if (path === '/api/v1/owner/agent' && (method === 'GET' || method === 'DELETE')) {
 					// Retiring sets the simulated agent aside as the server would:
 					// from then on the page sees no agent.

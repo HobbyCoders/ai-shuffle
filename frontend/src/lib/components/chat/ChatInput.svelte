@@ -2,6 +2,12 @@
 	/** Each chat's composer caret/selection, kept with its draft across chat
 	 *  switches and composer remounts (#864). Editor positions, this page only. */
 	const composerSelections = new Map<string | null, { from: number; to: number }>();
+
+	// The navigation count of the last send from New chat, or null when the last
+	// send was to an existing chat: the session that send creates is adopted by
+	// New chat, which is not leaving it (switch effect below). Kept here, as the
+	// page may be left and opened again before that session exists.
+	let newChatSendNavigation: number | null = null;
 </script>
 
 <script lang="ts">
@@ -245,10 +251,6 @@
 	// Flag to prevent onDestroy from overwriting draft after we've already cleared it.
 	// Using plain variable (not $state) to avoid reactivity issues with onDestroy capture.
 	let messageSent = false;
-	// The navigation count when this composer last sent from New chat, or null
-	// when its last send was to an existing chat: the session that send creates
-	// is adopted by New chat, which is not leaving it (switch effect below).
-	let newChatSendNavigation: number | null = null;
 	// A new chat's remembered project and branch resolve against the project
 	// catalog. A send before it answers is held with the text in place (#1636).
 	let heldForCatalog = $state(false);
@@ -345,9 +347,9 @@
 		const val = value ?? getDraftJSON();
 		if (bootRestoring) activeSession.saveDraftForSession(prevSessionId, val);
 		else if (val !== state.draft) activeSession.setDraft(val);
-		// Only a composer that began as New Chat may migrate that slot. A
-		// linked chat must not delete an unrelated draft, including after adoption.
-		writeDraft(prevSessionId, val, { preserveNewChat: composerBootSessionId !== null });
+		// New Chat's slot may hold an unrelated draft by now. Only a New Chat that
+		// becomes a chat empties it (below).
+		writeDraft(prevSessionId, val, { preserveNewChat: true });
 	}
 
 	// Save draft to store when input changes (debounced)
@@ -513,8 +515,7 @@
 			// New chat taking the id its own send created, with no navigation since,
 			// is not a leave: what was typed after Send stays in the editor (caret
 			// included) and becomes the adopted chat's draft, moved out of the New
-			// chat slot the send emptied (#1361).
-			detachComposerDictation(editorRef.getEditor());
+			// chat slot the send emptied (#1361). A dictation in it moves by itself.
 			// That chat is this compose's now: a paste or attachment started on the
 			// New chat lands there too (originChat), even after leaving it.
 			if (newSessionId) composeAdoptions.set(getInitGeneration(), newSessionId);
@@ -540,21 +541,25 @@
 			// handled above. New chat and every chat switch move the navigation
 			// count on, so leaving New chat for another chat is always saved,
 			// whatever was sent elsewhere (PR #1212 review S2, S4, S5).
+			const leavingDraft = editorRef ? getDraftJSON() : '';
 			if (editorRef) {
-				const leavingDraft = getDraftJSON();
 				activeSession.saveDraftForSession(prevSessionId, leavingDraft);
 				// Keep the persisted mirror aligned with the ephemeral cache so the
 				// leaving session's draft also survives a reload.
-				writeDraft(prevSessionId, leavingDraft, { preserveNewChat: composerBootSessionId !== null });
+				writeDraft(prevSessionId, leavingDraft, { preserveNewChat: true });
 			}
 			// The caret and selection go with the draft (#864).
 			rememberComposerSelection(prevSessionId, editorRef?.getEditor());
+			const leavingNewChat = prevSessionId === null;
 			prevSessionId = newSessionId;
 			recall.reset();
 			stashOpen = false;
 			// Prefer the in-memory draft; fall back to the sessionStorage mirror
 			// (populated across reloads) when the cache has nothing.
 			const newDraft = $activeSession.draft || readDraft(newSessionId) || '';
+			// New chat became this chat without a send (a call, say) and its words
+			// came along, or it had none: nothing of it stays behind.
+			if (leavingNewChat && (leavingDraft === newDraft || !hasComposerDraft(leavingDraft))) writeDraft(null, '');
 			inputValue = newDraft;
 			plainTextValue = '';
 			editorRef?.setContent(newDraft);
@@ -576,7 +581,7 @@
 		if (!pending && paths.length === 0) return;
 		const current = (editorRef?.getMessage() ?? inputValue ?? '').trim();
 		const restored = JSON.stringify(restoreMessageDocument(pending ?? '', paths, $activeSession.pendingRestoreUploadReferences));
-		setComposerDraft(current.length === 0 ? restored : joinDrafts(getDraftJSON(), restored));
+		addToComposerDraft(current.length === 0 ? restored : joinDrafts(getDraftJSON(), restored));
 		recall.reset();
 		tick().then(() => editorRef?.focus());
 		activeSession.clearPendingRestorePrompt();
@@ -617,7 +622,7 @@
 		const pending = takePendingSends(sessionId);
 		if (hasComposerDraft(pending)) {
 			const current = getDraftJSON();
-			setComposerDraft(hasComposerDraft(current) ? joinDrafts(pending, current) : pending);
+			addToComposerDraft(hasComposerDraft(current) ? joinDrafts(pending, current) : pending);
 		}
 		const notes = takeUnfinishedRestores(sessionId, onScreen)
 			.filter((n) => !rewoundWordsKeptApart(sessionId, n.composerAtConfirm, n.prompt, n.uploadPaths, draftBeforeRecovery, n.uploadReferences));
@@ -635,7 +640,7 @@
 		if (!insert || !editorRef || !ownsComposer() || insert.sessionId !== $activeSession.sessionId) return;
 		const block = JSON.stringify(restoreMessageDocument(insert.text));
 		const current = getDraftJSON();
-		setComposerDraft(hasComposerDraft(current) ? joinDrafts(current, block) : block);
+		addToComposerDraft(hasComposerDraft(current) ? joinDrafts(current, block) : block);
 		recall.reset();
 		completeComposerInsert(insert);
 		if (!isMobileComposerViewport()) tick().then(() => editorRef?.focus());
@@ -644,6 +649,16 @@
 	/** Replace the composer's content and persist it at once. */
 	function setComposerDraft(draft: string) {
 		editorRef?.setContent(draft);
+		composerDraftSet(draft);
+	}
+
+	/** The same for a draft that keeps what the composer holds and adds to it. */
+	function addToComposerDraft(draft: string) {
+		editorRef?.addToContent(draft);
+		composerDraftSet(draft);
+	}
+
+	function composerDraftSet(draft: string) {
 		inputValue = editorRef?.getMessage() ?? draft;
 		plainTextValue = editorRef?.getText() ?? '';
 		saveDraftImmediately(draft);
@@ -1319,7 +1334,7 @@
 	let composerGone = false;
 	const stopShowingDraft = onDraftChanged((chat) => {
 		const state = get(activeSession);
-		if (ownsComposer() && chat === prevSessionId && state.sessionId === chat) setComposerDraft(state.draft);
+		if (ownsComposer() && chat === prevSessionId && state.sessionId === chat) addToComposerDraft(state.draft);
 	});
 	onDestroy(() => {
 		composerGone = true;
@@ -1698,7 +1713,7 @@
 			// Several refused sends come back in the order they were sent.
 			const restored = putBackUnsent(destination, priorDraftJSON, getDraftJSON());
 			uploadedFiles = [...priorUploadedFiles, ...uploadedFiles];
-			editorRef?.setContent(restored);
+			editorRef?.addToContent(restored);
 			inputValue = editorRef?.getMessage() ?? priorInputValue;
 			saveDraftImmediately(restored);
 			messageSent = false;

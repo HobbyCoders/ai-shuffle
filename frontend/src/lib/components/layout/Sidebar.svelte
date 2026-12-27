@@ -1519,14 +1519,6 @@
 		openSnooze(selectedRows.filter((r) => rowActive(r.session) || rowSnoozed(r.session)).map((r) => r.session.id));
 	}
 
-	/** The phone's Chat actions sheet gives up its Back step before the picker takes one. */
-	async function snoozeFromActions() {
-		const ids = [...selected];
-		sheet = null;
-		await tick();
-		openSnooze(ids);
-	}
-
 	async function applySnooze(at: Date) {
 		const ids = snoozeTargets;
 		const fromRow = snoozeFromRow;
@@ -1886,7 +1878,6 @@
 		<ChatActionsSheet
 			open={sheet === 'chat' && !!loneRow}
 			session={loneSession}
-			onSnooze={anySelectedSettleable ? undefined : snoozeFromActions}
 			onDone={() => { sheet = null; cancelSelection(); }}
 			onClose={() => (sheet = null)}
 		/>

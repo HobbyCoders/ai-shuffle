@@ -14,7 +14,7 @@ vi.mock('$lib/stores/session/v2/feed-controller', () => ({
 		noteOptimisticSend: vi.fn(), clearOptimisticSend: vi.fn() },
 }));
 vi.mock('$lib/stores/auth.svelte', () => ({
-	isAuthenticated: writable(true), isAdmin: writable(true),
+	auth: writable({ status: { is_admin: true } }), isAuthenticated: writable(true), isAdmin: writable(true),
 }));
 // A browser history model for shallow-routing entries (Back/Forward, #859).
 const chatHistory = vi.hoisted(() => ({ entries: [{}] as Record<string, unknown>[], index: 0 }));
@@ -37,8 +37,7 @@ vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
 vi.mock('$lib/services/globalStt', () => ({ initGlobalStt: () => () => {} }));
 // Keep the page's real initialization/navigation, without unrelated UI trees.
 vi.mock('$lib/components/layout/AppLayout.svelte', () => ({ default: () => {} }));
-vi.mock('$lib/components/voice/ActiveVoiceCallBar.svelte', () => ({ default: () => {} }));
-vi.mock('$lib/components/voice/GlobalVoiceInput.svelte', () => ({ default: () => {} }));
+vi.mock('$lib/components/voice/VoiceIsland.svelte', () => ({ default: () => {} }));
 vi.mock('$lib/components/KeyboardShortcutsModal.svelte', () => ({ default: () => {} }));
 vi.mock('$lib/components/ImportSessionModal.svelte', () => ({ default: () => {} }));
 vi.mock('$lib/components/TagManager.svelte', () => ({ default: () => {} }));

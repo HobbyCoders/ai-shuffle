@@ -10,11 +10,17 @@
  * a new agent from the `agent_directory:` copy that worker publishes, so the
  * row turns up there within a minute. A failed request keeps the last answer:
  * a blip must not make the row vanish or bring the start entry back.
+ *
+ * Which chat is the agent's is remembered on this device: until the first
+ * answer its conversation would otherwise stand in the lanes as an ordinary
+ * chat, with Settle and Snooze on it. It is remembered for one account, and
+ * only to draw with: `confirm` asks before anything is changed on its word.
  */
-import { getOwnerAgent, retireOwnerAgent, startOwnerAgent, type OwnerAgent } from '$lib/api/owner-agent';
+import { getOwnerAgent, renameOwnerAgent, retireOwnerAgent, startOwnerAgent, type OwnerAgent } from '$lib/api/owner-agent';
 import { resourceSync } from '$lib/services/resource-sync';
 
 const POLL_MS = 60_000;
+const REMEMBERED_KEY = 'aishuffle:owner-agent';
 
 let current = $state<OwnerAgent | null>(null);
 let loaded = $state(false);
@@ -24,16 +30,45 @@ let epoch = 0;
 let inflight: Promise<OwnerAgent | null> | null = null;
 let watchers = 0;
 let stopWatching: (() => void) | null = null;
+/** The account the answers belong to; without one nothing is remembered. */
+let account: string | null = null;
+
+function remember(agent: OwnerAgent | null): void {
+	try {
+		if (agent && account) {
+			const { id, name, conversation_session_id } = agent;
+			localStorage.setItem(REMEMBERED_KEY, JSON.stringify({ account, id, name, conversation_session_id }));
+		} else localStorage.removeItem(REMEMBERED_KEY);
+	} catch {
+		/* storage is unavailable: the row waits for the first answer */
+	}
+}
+
+/** The agent this device last saw. Its status is not known yet, so nothing is claimed. */
+function remembered(): OwnerAgent | null {
+	try {
+		const saved = JSON.parse(localStorage.getItem(REMEMBERED_KEY) ?? 'null');
+		if (!account || saved?.account !== account) return null;
+		if (typeof saved.id !== 'string' || typeof saved.name !== 'string' || typeof saved.conversation_session_id !== 'string') return null;
+		return { id: saved.id, name: saved.name, conversation_session_id: saved.conversation_session_id, home_device_id: null, status: 'idle', waiting_count: 0 };
+	} catch {
+		return null;
+	}
+}
+
+/** Take an answer about the agent. */
+function hold(agent: OwnerAgent | null): void {
+	current = agent;
+	loaded = true;
+	remember(agent);
+}
 
 function refresh(): Promise<OwnerAgent | null> {
 	if (inflight) return inflight;
 	const mine = epoch;
 	const request = getOwnerAgent()
 		.then((agent) => {
-			if (mine === epoch) {
-				current = agent;
-				loaded = true;
-			}
+			if (mine === epoch) hold(agent);
 			return agent;
 		})
 		.catch(() => current)
@@ -42,6 +77,16 @@ function refresh(): Promise<OwnerAgent | null> {
 		});
 	inflight = request;
 	return request;
+}
+
+/**
+ * Whether the agent shown is the server's word, asking once when it is not
+ * yet. False: it could not be reached, so do nothing to "the agent". Where
+ * nobody watches (a sign-in that has no agent) there is nothing to ask.
+ */
+async function confirm(): Promise<boolean> {
+	if (!loaded && watchers) await refresh();
+	return loaded || !watchers;
 }
 
 /**
@@ -55,10 +100,7 @@ async function start(workerId: string | null): Promise<OwnerAgent> {
 	const mine = epoch;
 	try {
 		const agent = await startOwnerAgent(workerId);
-		if (mine === epoch) {
-			current = agent;
-			loaded = true;
-		}
+		if (mine === epoch) hold(agent);
 		return agent;
 	} finally {
 		starting = false;
@@ -74,11 +116,25 @@ async function retire(): Promise<void> {
 	await retireOwnerAgent();
 	epoch++;
 	inflight = null;
-	current = null;
-	loaded = true;
+	hold(null);
+}
+
+/**
+ * Rename the agent: everything that names it follows at once, and a request
+ * already on its way can't bring the old name back. Rejects with the API
+ * error, keeping the name shown.
+ */
+async function rename(name: string): Promise<void> {
+	const mine = epoch;
+	const agent = await renameOwnerAgent(name);
+	if (mine !== epoch) return; // Retired or signed out meanwhile.
+	epoch++;
+	inflight = null;
+	hold(agent);
 }
 
 function beginWatching(): () => void {
+	if (!loaded) current ??= remembered();
 	void refresh();
 	const tick = () => {
 		if (typeof document === 'undefined' || document.visibilityState === 'visible') void refresh();
@@ -118,10 +174,13 @@ export const ownerAgent = {
 		return !!sessionId && sessionId === current?.conversation_session_id;
 	},
 	refresh,
+	confirm,
 	start,
+	rename,
 	retire,
-	/** Keep the answer fresh while something shows it; returns the stop. */
-	watch(): () => void {
+	/** Keep the answer fresh while something shows it, for `owner` (their account's key); returns the stop. */
+	watch(owner: string | null = null): () => void {
+		account = owner;
 		watchers += 1;
 		if (watchers === 1) stopWatching = beginWatching();
 		let stopped = false;
@@ -141,5 +200,6 @@ export const ownerAgent = {
 		inflight = null;
 		current = null;
 		loaded = false;
+		remember(null);
 	}
 };

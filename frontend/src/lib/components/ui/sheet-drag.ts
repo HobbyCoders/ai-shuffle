@@ -1,5 +1,6 @@
 /**
- * Drag a phone bottom sheet down to dismiss it.
+ * Drag a phone bottom sheet down to dismiss it, and swipe its content to open
+ * or close its "More".
  *
  * The pure half of the gesture, shared by the sheets that offer it
  * (SidebarSheet, AttachProjectSheet) so it can be tested without touch
@@ -86,6 +87,39 @@ export function sheetDragDismisses(state: SheetDrag, releaseTime: number, distan
 	return state.offset > FLICK_MIN_DISTANCE && velocity > FLICK_VELOCITY;
 }
 
+/** This far along, a swipe over the content has opened or closed More. */
+export const MORE_DISTANCE = 24;
+
+/** The two ways a swipe over a sheet's content can go. */
+export interface MoreSwipe {
+	start: DragPoint;
+	/** What the sheet can do from where the touch began. */
+	up: boolean;
+	down: boolean;
+	/** `more` and `less` hold the touch; `none` left it to the page. */
+	mode: 'pending' | 'more' | 'less' | 'none';
+	done: boolean;
+}
+
+/**
+ * Feed a move. True once, at the moment the swipe has gone far enough to open
+ * (`mode` more) or close (`less`) what More holds. While `mode` is one of
+ * those, the caller cancels the native scroll.
+ */
+export function moveMoreSwipe(swipe: MoreSwipe, point: DragPoint): boolean {
+	const dx = point.x - swipe.start.x;
+	const dy = point.y - swipe.start.y;
+	if (swipe.mode === 'pending') {
+		if (Math.max(Math.abs(dx), Math.abs(dy)) <= DRAG_SLOP) return false;
+		if (Math.abs(dy) <= Math.abs(dx)) swipe.mode = 'none';
+		else if (dy < 0) swipe.mode = swipe.up ? 'more' : 'none';
+		else swipe.mode = swipe.down ? 'less' : 'none';
+	}
+	if (swipe.mode === 'none' || swipe.done) return false;
+	swipe.done = (swipe.mode === 'more' ? -dy : dy) >= MORE_DISTANCE;
+	return swipe.done;
+}
+
 /** Fields and sliders keep their own touch; a drag never starts on them. */
 const OWN_GESTURE = [
 	'input',
@@ -110,6 +144,17 @@ export function canStartSheetDrag(target: EventTarget | null, sheet: Element): b
 	for (let node: Element | null = el; node; node = node.parentElement) {
 		if (node.scrollTop > 0) return false;
 		if (node === sheet) break;
+	}
+	return true;
+}
+
+/** May an upward swipe from `target` open More? Not while something under the finger still scrolls up. */
+export function canSwipeUp(target: EventTarget | null, sheet: Element): boolean {
+	const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+	if (!el || !sheet.contains(el) || el.closest(OWN_GESTURE)) return false;
+	for (let node: Element | null = el; node && node !== sheet; node = node.parentElement) {
+		if (node.scrollHeight - node.clientHeight - node.scrollTop <= 1) continue;
+		if (/auto|scroll/.test(getComputedStyle(node).overflowY)) return false;
 	}
 	return true;
 }

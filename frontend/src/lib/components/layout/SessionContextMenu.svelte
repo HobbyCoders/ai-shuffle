@@ -18,7 +18,7 @@
 	import { openHeaderDropdown, openDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
 	import { forkTargets, type ForkTarget } from './fork-targets';
 	import SessionActionsMenu from './SessionActionsMenu.svelte';
-	import { copySessionId, deleteSessionById, forkSessionTo, renameSessionTo } from './session-actions';
+	import { copySessionId, deleteSessionById, forkSessionTo, pinnedAgentChat, renameSessionTo } from './session-actions';
 
 	interface Props {
 		session: Session;
@@ -39,6 +39,7 @@
 	let pendingDelete = $state(false);
 
 	const title = $derived(session.title?.trim() || 'Untitled');
+	const pinned = $derived(pinnedAgentChat(session.id));
 	const targets = $derived(
 		forkTargets($workerInstalls, session.owner_device_id || session.instance_id || null, session.is_remote ?? false)
 	);
@@ -217,7 +218,7 @@
 			use:focusSelect
 			onkeydown={handleRenameKeydown}
 			onblur={() => commitRename(false)}
-			aria-label="Rename chat"
+			aria-label={pinned ? 'Rename agent' : 'Rename chat'}
 		/>
 	</form>
 {:else if !pendingDelete}

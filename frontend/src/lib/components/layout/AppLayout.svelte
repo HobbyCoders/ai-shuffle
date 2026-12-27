@@ -134,6 +134,7 @@
 	const showSidebar = $derived(rail || !$sidebarCollapsed);
 	/** Narrow window: the open sidebar floats over the main panel. */
 	const sidebarFloating = $derived(!$sidebarCollapsed && narrow);
+	const slotWidth = $derived(rail && ($sidebarCollapsed || narrow) ? 56 : sidebarWidth);
 
 	// "Message all active chats" lives in the sidebar: show it when the
 	// command palette asks for the dialog while the sidebar is collapsed.
@@ -230,7 +231,7 @@
 				class:leaving={listLeaving}
 				class:panel-overlay={rail && narrow}
 				style:--panel-width={`${sidebarWidth - 56}px`}
-				style:width={`${rail && ($sidebarCollapsed || narrow) ? 56 : sidebarWidth}px`}
+				style:width={`${slotWidth}px`}
 			>
 				<Sidebar
 					{isAdmin}
@@ -258,6 +259,12 @@
 			</div>
 		{/if}
 
+		{#if panelOwned && !sidebarFloating}
+			<!-- A page without a top bar: the desktop window drags by its blank strip. Before
+			     the reopen button, since the later region wins (app.css); gone while the
+			     list floats over it. -->
+			<div class="drag-strip" aria-hidden="true" style:left={`${slotWidth + 1}px`}></div>
+		{/if}
 		{#if panelOwned && $sidebarCollapsed}
 			<button class="reopen-panel" type="button" aria-label={`Show sidebar, ${panelTitle} list`} title="Show sidebar" onclick={() => layout.setSidebarCollapsed(false)}><PanelLeft size={17} aria-hidden="true" /><span>{panelTitle}</span></button>
 		{/if}
@@ -295,20 +302,29 @@
 	}
 	.with-rail > .app-body > :global(.main-panel) {
 		height: auto;
-		margin: var(--card-gap) var(--card-gap) var(--card-gap) 0;
+		/* The hairline lies outside the box. 1px keeps its left side clear of the
+		   rail, which would cover all of it but the corners; the right side gives
+		   the pixel back, so a centred column stays on whole pixels. */
+		margin: var(--card-gap) calc(var(--card-gap) - 1px) var(--card-gap) 1px;
 		border-radius: var(--card-radius);
 		box-shadow: var(--card-edge);
 	}
 	.with-rail .sidebar-slot { --rail-seam: transparent; border-right: 0; }
-	/* The desktop app's title strip stays on the base, level with the window
-	   buttons; the card starts under it. */
-	:global(html.desktop) .with-rail > .app-body > :global(.main-panel) { margin-top: 0; border-radius: 0; background: transparent; box-shadow: none; overflow: visible; }
-	:global(html.desktop) .with-rail > .app-body > :global(.main-panel > .main-content) { border-radius: var(--card-radius); background: var(--background); box-shadow: var(--card-edge); }
-	:global(html.desktop) .with-rail > .app-body > :global(.main-panel.no-bar)::before { content: ''; flex: none; height: var(--titlebar-height); -webkit-app-region: drag; }
+	/* In the desktop app the OS paints its window buttons as an opaque block in
+	   the window's top right corner. The card runs to the window's edges, so that
+	   block (desktop.ts gives it the card's colour) lies on the card and not across
+	   its corner; with the list away, the rail meets it in one straight edge. */
+	:global(html.desktop) .with-rail > .app-body > :global(.main-panel) { margin: 0 -1px 0 1px; border-radius: var(--card-radius) 0 0 var(--card-radius); }
+	:global(html.desktop) .with-rail > .app-body > .sidebar-slot:is(.rail-only, .panel-overlay) ~ :global(.main-panel) { border-radius: 0; }
+	:global(html.desktop) .with-rail > .app-body > :global(.main-panel.no-bar)::before { content: ''; flex: none; height: var(--titlebar-height); }
+	:global(html.desktop) .drag-strip { position: absolute; top: 0; right: 0; height: var(--titlebar-height); pointer-events: none; -webkit-app-region: drag; }
 
 	/* While the edge slides, the skin is the card's surface and the card is
 	   clipped to it (shell-motion.ts). The rail (10) stays above both. */
 	.app-body > :global(.card-skin) { position: absolute; z-index: 1; background: var(--background); box-shadow: var(--card-edge); pointer-events: none; }
+	/* The top bar's rule, for the part of the card the bar does not reach while the list opens. */
+	.app-body > :global(.card-skin.ruled)::before { content: ''; position: absolute; inset: 51px 0 auto; height: 1px; background: var(--border); }
+	:global(html.desktop) .app-body > :global(.card-skin.ruled)::before { top: var(--titlebar-height); }
 	.app-body:global(.card-sliding) > :global(.main-panel) { position: relative; z-index: 2; overflow: visible; box-shadow: none; }
 
 	/* Off screen until it takes keyboard focus; the global focus ring marks it. */
