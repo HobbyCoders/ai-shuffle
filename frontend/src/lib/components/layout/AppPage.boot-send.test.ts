@@ -484,24 +484,6 @@ it('leaves Ctrl+N alone until init has restored and connected, then takes it dur
 	expect(persistedView()).toEqual({ type: 'session', sessionId: null });
 });
 
-it.each(['fails', 'hangs'])('takes the keys even when init %s', async how => {
-	vi.useFakeTimers();
-	const ctx = setup();
-	if (how === 'fails') {
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		ctx.preferences.reject(new Error('preference hydration failed'));
-	}
-	render(AppPage, { shell });
-	await vi.advanceTimersByTimeAsync(0);
-	if (how === 'hangs') {
-		ctrlN(); expect(mocks.newChat).not.toHaveBeenCalled();
-		await vi.advanceTimersByTimeAsync(20_000);
-	}
-	mocks.newChat.mockClear();
-	ctrlN();
-	expect(mocks.newChat).toHaveBeenCalledOnce();
-});
-
 // #930: a fresh browser (no saved layout view) shows the new-session screen
 // long before a slow boot reconciles; the project picked there must survive it.
 it.each([true, false])('keeps a project picked on the new-session screen during the loads (picked=%s)', async picked => {

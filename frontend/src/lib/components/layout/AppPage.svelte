@@ -311,8 +311,7 @@
 
 	const bootstrapKey = $props.id();
 	let cancelBootstrapPaint = () => {};
-	let destroyed = false;
-	onDestroy(() => { destroyed = true; cancelBootstrapPaint(); cancelJourney('app.bootstrap', bootstrapKey); });
+	onDestroy(() => { cancelBootstrapPaint(); cancelJourney('app.bootstrap', bootstrapKey); });
 	onMount(async () => {
 		// The root layout owns auth routing and delays this mount until verified.
 		if (!$isAuthenticated) return;
@@ -368,27 +367,6 @@
 		// send never reaches it while the first loads run.
 		const initializing = activeSession.init({ deepLinkSessionId });
 		const initGeneration = getInitGeneration();
-		// Keys and notification taps open chats, so they start once init has
-		// restored this tab's chat and connected: moving on before that cancels
-		// both. They do not wait for the loads below (#1859), nor for good on an
-		// init that fails or hangs. The last tap that came early opens then, unless
-		// the reader has moved on since.
-		let earlyTap: { sessionId?: string; focus?: unknown } | null = null;
-		let takingInput = false;
-		const takeInput = () => {
-			if (takingInput || destroyed) return;
-			takingInput = true;
-			registerShortcuts();
-			if (navigationClaimed || traversedDuringBoot || hasBootSendClaim(getInitGeneration())) return;
-			handleNotificationOpenSession(earlyTap?.sessionId, earlyTap?.focus);
-		};
-		openSessionEventHandler = (event: Event) => {
-			const detail = (event as CustomEvent).detail;
-			if (takingInput) handleNotificationOpenSession(detail?.sessionId, detail?.focus);
-			else earlyTap = detail;
-		};
-		window.addEventListener('open-session', openSessionEventHandler);
-		setTimeout(takeInput, 20_000);
 		await initializing;
 		performance.mark?.('shuffle:boot.init.end');
 		// The layout's explicit New Chat wins over an older backend session
@@ -402,7 +380,15 @@
 		// different chat after them is one the user created or opened meanwhile,
 		// and the reconcile must not close it (#811).
 		const sessionAfterInit = $activeSession?.sessionId ?? null;
-		takeInput();
+		// Keys and notification taps open chats, so they start once init has
+		// restored this tab's chat and connected: moving on before that cancels
+		// both. They do not wait for the loads below (#1859).
+		registerShortcuts();
+		openSessionEventHandler = (event: Event) => {
+			const detail = (event as CustomEvent).detail;
+			handleNotificationOpenSession(detail?.sessionId, detail?.focus);
+		};
+		window.addEventListener('open-session', openSessionEventHandler);
 		// Finish the New Chat's remembered project and branch as soon as the
 		// catalog is in, even under text typed while it loaded.
 		const catalogLoaded = catalogLoad.then(() => activeSession.resolveComposerDefaultsAfterCatalog());
