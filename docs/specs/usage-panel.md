@@ -145,7 +145,7 @@ preferences (`expansion-preferences`), so every device shows the same set.
 | State | What the account shows |
 | --- | --- |
 | Any reading | Values + "Checked <age>" |
-| Reset time has passed without a new report | The window as full again (100% left), with "reset, waiting for a new report" (phone: "reset · awaiting next report") in place of a countdown |
+| Reset time has passed without a new report | The window as full again (100% left), with "reset, waiting for a new report" (phone: "reset · awaiting next report") in place of a countdown. A limited key's old dollars go with it, in the figure and the details |
 | Source refused the credential | "Key refused" for a saved key ("Access refused" for a sign-in on the desktop) in place of the figure, even after good readings; retried only after the credential changes. An older figure stays in the details only, as "Last reading 3d ago: $14.20 left" |
 | OpenRouter refused the chat's key, but a management key still reads the account | The key leads with "Key refused". The desktop lists the balance as its own account ("OpenRouter Account"); the phone drops it. The desktop also leads with the key when its own limit is lower than the balance, in dollars; once that limit has started over, with its percentage |
 | The chat runs on another worker and no model is known for it (desktop) | "Not reported. Depends on <worker>'s default model" |

@@ -511,6 +511,30 @@ describe('a refused credential', () => {
 		readings([key(0, at(-1))]);
 		await open();
 		expect(hero()).toContain('100% left');
+		// Its details say so too, here and on the phone's page.
+		await press(line('provider:router'));
+		expect(text(popover())).toContain('Credit limit reset, waiting for a new report 100% left');
+		expect(text(popover())).not.toMatch(/\$|key/);
+		expect(popover().querySelector('.danger')).toBeNull();
+		cleanup();
+		const page = phone();
+		await press(within(page).getByRole('button', { name: /^API keys/ }));
+		expect(text(page)).toContain('Credit limit reset · awaiting next report 100% left');
+		expect(text(page)).not.toMatch(/\$|this key/);
+		expect(page.querySelector('.danger')).toBeNull();
+	});
+
+	it('gives way to the balance by what a limit allows once it starts over, not by what the last period left', async () => {
+		chat({ liveProvider: 'router' });
+		const spent = (limit: number) => ({ ...KEY, status: 'fresh' as const, fetched_at: T0, last_error_kind: null,
+			credits: { limit, limit_remaining: 0 }, windows: [{ type: 'credit_limit', utilization: 100, resets_at: at(-1) }] });
+		readings([ACCOUNT, spent(500)]);
+		await open();
+		expect(hero()).toBe('OpenRouter $99.00 left Account balance');
+		cleanup();
+		readings([ACCOUNT, spent(10)]);
+		await open();
+		expect(hero()).toContain('100% left');
 	});
 
 	it('is what the phone’s row says as well', async () => {

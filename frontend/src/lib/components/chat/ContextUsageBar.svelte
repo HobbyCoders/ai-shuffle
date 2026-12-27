@@ -677,7 +677,13 @@
 		if (pb.lastErrorKind === 'billing_access_denied' && keyReadSource(pb)) return `Key refused${when}`;
 		return `Check failed${when}`;
 	}
-	function providerCredits(pb: ProviderUsageBucket) {
+	/** One key's own limit has started over since it was read: the dollars left are the last period's. */
+	function limitStartedOver(pb: ProviderUsageBucket, nowMs: number): boolean {
+		return creditsNum(pb.credits, 'limit_remaining') != null && creditsNum(pb.credits, 'balance_remaining') == null &&
+			Object.values(pb.windows).some((w) => windowRolledOver(w, nowMs));
+	}
+	function providerCredits(pb: ProviderUsageBucket, nowMs: number) {
+		if (limitStartedOver(pb, nowMs)) return null;
 		if (reportedBalanceSource(pb) && (providerStatusAt(pb, now) !== 'fresh' || pb.lastErrorKind)) {
 			return null;
 		}
@@ -728,8 +734,9 @@
 	 * so a balance that cannot be read swaps text in place instead of removing
 	 * the line.
 	 */
-	function creditsLine(pb: ProviderUsageBucket): string | null {
-		const text = creditsSummary(providerCredits(pb), pb.providerType);
+	function creditsLine(pb: ProviderUsageBucket, nowMs: number): string | null {
+		if (limitStartedOver(pb, nowMs)) return null;
+		const text = creditsSummary(providerCredits(pb, nowMs), pb.providerType);
 		if (!text && reportedBalanceSource(pb)) return 'Balance unavailable';
 		if (text) return text;
 		if (keyReadBalance(pb)) return transientFailure(pb) ? 'Balance unavailable right now' : 'Balance unavailable for this key';
@@ -934,7 +941,8 @@
 		// The other way round, a management key can read the balance after the key
 		// that runs the chat was refused, or has spent its own limit.
 		const isRefused = (key?: ProviderUsageBucket) => key?.lastErrorKind === 'billing_access_denied';
-		const spendsLess = (key: ProviderUsageBucket, balance: number) => !inline && (creditsNum(key.credits, 'limit_remaining') ?? Infinity) < balance;
+		const spendsLess = (key: ProviderUsageBucket, balance: number) =>
+			!inline && (creditsNum(key.credits, limitStartedOver(key, now) ? 'limit' : 'limit_remaining') ?? Infinity) < balance;
 		return buckets.filter(pb => {
 			// Also hide retired readings cached locally or sent by an older worker.
 			if (pb.providerType === 'openai' || pb.providerType === 'openai_balance') return false;
@@ -1073,7 +1081,7 @@
 		const summary = week
 			? providerWindowPercent(week, nowMs, showsRemaining)
 			: isAntigravity ? agSummary : providerWindowSummary(windows, nowMs, showsRemaining);
-		const short = creditsShort(providerCredits(pb), pb.providerType);
+		const short = creditsShort(providerCredits(pb, nowMs), pb.providerType);
 		const credits: Headline | null = short
 			? { kind: 'credits', text: short, danger: creditsExhausted(pb), title: creditsSummary(pb.credits, pb.providerType) ?? undefined }
 			: null;
@@ -1387,10 +1395,10 @@
 		const main = isAntigravity && leads ? chatQuota(slots)
 			: mainSlots(slots, isAntigravity ? antigravitySummary(windows, nowMs, showsRemaining)?.label : null);
 		const uncovered = isAntigravity && leads && slots.length > 0 && main.length === 0;
-		const credit = creditText(providerCredits(pb), pb.providerType);
-		const credits = creditsLine(pb);
+		const credit = creditText(providerCredits(pb, nowMs), pb.providerType);
+		const credits = creditsLine(pb, nowMs);
 		const meta = providerMeta(pb, nowMs);
-		const readsBalance = keyReadBalance(pb) || reportedBalanceSource(pb);
+		const readsBalance = !limitStartedOver(pb, nowMs) && (keyReadBalance(pb) || reportedBalanceSource(pb));
 		const failed = !keyReadSource(pb) || pb.fetchedAt != null ? null
 			: pb.lastErrorKind === 'billing_access_denied' ? 'Key refused'
 				: transientFailure(pb) ? 'Check failed' : null;
@@ -1401,10 +1409,8 @@
 			// Not every provider reports what is left; say so where the figure stands alone.
 			suffix: showsRemaining ? ' left' : inline ? '' : ' used',
 			balance: credit?.amount ? { amount: credit.amount, onKey: credit.onKey === true, danger: credit.exhausted === true } : null,
-			// A key's own dollar limit says more than its percentage, until the limit
-			// starts over: the dollars are the last period's then.
-			balanceLeads: creditsNum(pb.credits, 'balance_remaining') != null ||
-				(!inline && credit?.onKey === true && !Object.values(pb.windows).some((w) => windowRolledOver(w, nowMs))),
+			// A key's own dollar limit says more than its percentage.
+			balanceLeads: creditsNum(pb.credits, 'balance_remaining') != null || (!inline && credit?.onKey === true),
 			credits,
 			note: uncovered ? 'Not reported' : failed ?? (credit && !credit.amount && pb.providerType !== 'chatgpt' ? credit.short : readsBalance ? 'Balance unavailable' : null),
 			pending: uncovered ? `No limit reported for ${chatModel.label}` : (readsBalance ? credits : null) ?? meta.text,
