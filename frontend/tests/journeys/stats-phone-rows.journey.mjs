@@ -1,10 +1,11 @@
 // Stats on a phone: every name in "Usage by provider" and "Cost by profile" is
 // readable, and no text runs into another text or a bar, down to 320px. The
 // profile names used to collapse to nothing with their badge under the bar.
+// The tiles' large numbers stay inside their tile at the same widths.
 // The analytics answers are made up here (the dev instance has almost no usage),
 // so this proves the page's side only. `--mobile-shell` opens the built /mobile/.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openRailPlace, showSidebar } from './lib/app.mjs';
+import { expect, gotoApp, inPhoneApp, openRailPlace, showSidebar } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 const mobileShell = process.argv.includes('--mobile-shell');
 
@@ -29,8 +30,10 @@ const PROFILES = [
 	profile('Unknown', 0, 3, 3, 1)
 ];
 
+const SUMMARY = { usage_stats: { total_tokens_in: 1.25e9, total_tokens_out: 4.2e6, total_cost_usd: 123456.78, session_count: 321, query_count: 19538, estimated_query_count: 40 }, top_profiles: [] };
 async function answerAnalytics(page) {
 	const answer = (path, json) => page.route((url) => url.pathname === `/api/v1/analytics/${path}`, (route) => route.fulfill({ json }));
+	await answer('summary', SUMMARY);
 	await answer('providers', { items: PROVIDERS });
 	await answer('costs', { items: PROFILES, total_cost_usd: PROFILES.reduce((sum, p) => sum + p.total_cost_usd, 0) });
 }
@@ -80,17 +83,27 @@ await runJourney({
 		async setup({ page, status }) {
 			await answerAnalytics(page);
 			await gotoApp(page, status);
-			if (mobileShell) await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
+			if (mobileShell) {
+				await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
+				expect(inPhoneApp(page), 'the phone case runs in the built phone app');
+			}
 			await showSidebar(page);
 		},
 		async act({ page, mark }) {
 			await mark('open Stats');
 			await openRailPlace(page, 'Stats');
 			await page.locator('.brk-row').first().waitFor({ timeout: 15_000 });
-			for (const width of [390, 360, 320]) {
+			for (const width of [390, 384, 360, 320]) {
 				await mark(`measure the rows at ${width}px`);
 				await page.setViewportSize({ width, height: 844 });
 				await page.waitForTimeout(300);
+				const tiles = await page.locator('.bignum').evaluateAll((all) => all.map((number) => {
+					const range = document.createRange();
+					range.selectNodeContents(number);
+					return { text: number.textContent.trim(), room: number.parentElement.getBoundingClientRect().right - range.getBoundingClientRect().right };
+				}));
+				expect(tiles[0]?.text === '$123,456.78', `the first tile shows the known spend (${tiles[0]?.text})`);
+				for (const tile of tiles) expect(tile.room >= 8, `"${tile.text}" stays inside its tile at ${width}px (${tile.room.toFixed(1)}px to spare)`);
 				const rows = await measure(page);
 				expect(rows.length === PROVIDERS.length + PROFILES.length, `every row is drawn at ${width}px (${rows.length})`);
 				for (const row of rows) {

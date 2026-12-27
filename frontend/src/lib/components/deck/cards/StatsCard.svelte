@@ -449,10 +449,11 @@
  .stats-controls :global(.st-seg) { margin-right: auto; }
  .stats-controls :global(.st-seg button) { min-height: 44px; padding-inline: 10px; }
  .metrics { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); }
- .metrics > .metric { min-width: 0; padding: 20px; border-radius: 0; }
+ .metrics > .metric { min-width: 0; padding: 20px; border-radius: 0; container-type: inline-size; }
  .metric + .metric { border-left: 1px solid var(--st-border); }
  .blabel { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; color: var(--st-mfg); font-size: 12px; }
- .bignum { font-size: 28px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+ /* Sized by its own tile, so an amount up to $999,999.99 clears the divider at any width. */
+ .bignum { font-size: min(28px, 15.5cqi); font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
  .bsub { font-size: 12px; color: var(--st-mfg); margin-top: 8px; }
  .bsub--warn { color: var(--st-warning); }
  .bempty { min-height: 80px; display: grid; place-items: center; color: var(--st-mfg); font-size: 13px; text-align: center; }
@@ -634,8 +635,7 @@
 		.top-label { max-width: 100%; }
 		.top-name :global(.usage-est) { padding: 0; border: 0; font-size: 12px; font-weight: 400; line-height: 18px; color: var(--st-mfg); }
 	}
-	/* Two tiles share a phone's width: a five-figure total must clear the divider. */
-	@container st-detail (max-width: 480px) { .bignum { font-size: 22px; } }
+	@container st-detail (max-width: 380px) { .metrics > .metric { padding: 14px; } }
 	/* The counts take their whole line on the smallest phones. */
 	@container st-detail (max-width: 350px) {
 		.prov-row { grid-template-areas: 'label label val' 'track track track' 'turns tokens tokens' 'tags tags note'; }
