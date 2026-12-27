@@ -2658,13 +2658,16 @@ def create_computer_use_server(
         return _granted(granted)
 
     def _granted(granted: dict) -> dict:
-        return _ok({
+        result = _ok({
             "granted_apps": granted["apps"], "denied_apps": [],
             "clipboard_read": granted["clipboard_read"],
             "clipboard_write": granted["clipboard_write"],
             "screenshot_filtering": False,
             "capabilities": capabilities(escape_available=safety.escape_available()),
         })
+        if granted.get("brief"):
+            result["content"].append({"type": "text", "text": granted["brief"]})
+        return result
     tools.append(request_access)
 
     @tool("list_granted_applications",

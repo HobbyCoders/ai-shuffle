@@ -1032,6 +1032,11 @@ class HarnessAdapter:
 
             self._engine.deny_carries_steers = deny_carries_steers
             self._engine.on_permission_abandoned = self._permission_abandoned
+            desktop_sid = options.extra.get("app_session_id")
+            if desktop_sid and not one_shot:
+                from app.core.pc_surface import ClaudeSurface
+
+                self._engine.ctx.extra["primary_turn_surface"] = ClaudeSurface(desktop_sid, self._engine)
         else:
             provider_client, provider_http = await _build_provider_client(kind, options)
             timer.step("provider_client")
@@ -3257,6 +3262,9 @@ class HarnessAdapter:
             ("environment", env, 0, _RESTORE_SMALL_SECTION_CHARS, False),
             # The owner agent's state: whole rows only, so never cut (#2261).
             ("agent_state", self._agent_state_block(), 1, _RESTORE_SMALL_SECTION_CHARS, False),
+            # An approved direct-control turn got its rules in the grant's
+            # result, which the compaction just folded away.
+            ("direct_control", self._direct_control_note(), 0, None, False),
             ("memory", memory, 3, None, True),
             ("working_record", self._working_record_block(), 4, None, True),
             ("away", self._away_note(), 1, _RESTORE_SMALL_SECTION_CHARS, False),
@@ -3269,6 +3277,13 @@ class HarnessAdapter:
                                replaced_by=_holds_full_memory if name == "memory" else None)
             for name, text, priority, bound, cuttable in parts if text
         ]
+
+    def _direct_control_note(self) -> Optional[str]:
+        """The desktop rules this turn's grant delivered, while it is active."""
+        ctx = getattr(self._engine, "ctx", None)
+        surface = (getattr(ctx, "extra", None) or {}).get("primary_turn_surface")
+        brief = surface.brief() if surface is not None and surface.active() is not None else None
+        return f"<system-reminder>\n{brief}\n</system-reminder>" if brief else None
 
     def _scratch_turn_note(self) -> Optional[str]:
         """Delegated scratch once per segment, not once per user turn.

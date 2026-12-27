@@ -15,6 +15,7 @@ code
     FOCUS_BLOCKED           Windows kept another window in front
     POINTER_MISMATCH        the pointer did not stay where it was placed
     USER_BUSY               still active or holding input; this step sent nothing
+    FULL_SCREEN_APP         a full-screen app or presentation blocks borrowed input; nothing sent
     NOT_CONFIRMED           read-back contradicted the send or a browser is stale; don't replay
     USER_INTERRUPTED        the user stopped control or is using the mouse
     TURN_INTERRUPTED        the app (not the user) interrupted the turn

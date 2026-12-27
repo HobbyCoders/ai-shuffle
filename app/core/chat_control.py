@@ -44,6 +44,15 @@ class Offer:
     surface: object
     voice: object = None
     approved: bool = False
+    call: str | None = None
+
+    def covers(self, args, approved_args):
+        """Only the very call the card was shown for may spend its yes."""
+        from fluid.tools.registry import current_tool_use_id
+
+        call = current_tool_use_id.get()
+        return (args == approved_args and self.surface.main_caller()
+                and (call is None or call == self.call))
 
 
 def acknowledge(socket, sid, request_id, scope):
@@ -76,7 +85,7 @@ async def ask(prompt, *, first_use, **kwargs):
             or getattr(runtime, "desktop_offer", None) or runtime.talk_permit is not None):
         return await prompt(**kwargs)
     surface = _surface(sid)
-    if not surface or not all(surface.wired(name) for name in ("computer_batch", "screenshot")):
+    if not surface or not surface.available():
         return await prompt(**kwargs)
     from app.core import voice_bridge, voice_stream
 
@@ -84,7 +93,11 @@ async def ask(prompt, *, first_use, **kwargs):
     if voice is not None and (not voice.connected or voice.lease is not None
                               or not getattr(voice, "local_desktop_owner", False)):
         return await prompt(**kwargs)
-    offer = Offer(kwargs["request_id"], abort.generation(sid), surface, voice)
+    from fluid.tools.registry import current_tool_use_id
+
+    offer = Offer(kwargs["request_id"], abort.generation(sid), surface, voice,
+                  # Bypass asks from inside the call, whose id is the running one.
+                  call=kwargs.get("tool_use_id") or current_tool_use_id.get())
     runtime.desktop_offer = offer
     try:
         result = await prompt(**{**kwargs, "title": SCOPE, "display_name": SCOPE})
@@ -175,8 +188,9 @@ class DesktopTask(DesktopPlayback):
                 raise ValueError("Stop camera or screen sharing before starting desktop control.")
             self.voice.lease = self.lease
         self.watcher.start()
-        self.lease.feed = self.feed
-        self.recorder = asyncio.create_task(self.feed.run(self._check_playback))
+        if self.surface.live:
+            self.lease.feed = self.feed
+            self.recorder = asyncio.create_task(self.feed.run(self._check_playback))
         activity.record(None, session_id=self.session_id)
         activity.idle(self.session_id)
 
@@ -199,10 +213,14 @@ async def activate(sid, profile_id, args):
     """Spend the approval at dispatch, not during permission evaluation."""
     runtime = _runtime(sid)
     approval = getattr(runtime, "desktop_approval", None)
-    if not approval or approval[1] != args:
+    if not approval:
         return None
-    runtime.desktop_approval = None
     offer = approval[0]
+    if not offer.covers(args, approval[1]):
+        # The direct-control card was for another request. Its yes must not
+        # turn into this request's ordinary, session-wide grant.
+        raise ValueError("The approved request changed. Request access again.")
+    runtime.desktop_approval = None
     row = await run_sync(database.get_session, sid)
     try:
         lease = await talk_control.start_approved(row)
@@ -223,7 +241,7 @@ async def activate(sid, profile_id, args):
         granted = permit.grant(args["apps"])
         task.start()
         await task.offer_audio(row)
-        return granted
+        return {**granted, "brief": offer.surface.brief()}
     except BaseException:
         lease.close()
         raise
