@@ -112,3 +112,13 @@ html[data-platform='desktop'] .settings-shell[data-stacked] .st-back-row { margi
 /* A Settings item that takes the page has its way back above its name. */
 html[data-platform='desktop'] .settings-shell:not([data-stacked]) .st-coll[data-replace='detail'] .st-dwrap { padding-top: 58px; }
 html[data-platform='desktop'] .settings-shell .st-vbtn { justify-content: space-between; }
+
+/* The guides' contents page (Docs): subjects in the page's section type, plain rows under them. */
+html[data-platform='desktop'] .view-panel.index .docs-cat .st-lg.compact { padding: 0 0 6px; color: var(--st-fg); font-size: 17px; font-weight: 620; letter-spacing: -0.014em; }
+html[data-platform='desktop'] .view-panel.index .docs-cat .st-it.navigation { grid-template-columns: minmax(0, 1fr); width: calc(100% + 20px); min-height: 34px; margin-inline: -10px; padding: 4px 10px; border-radius: 10px; }
+html[data-platform='desktop'] .view-panel.index .docs-cat .st-it.navigation > .tx { grid-column: 1; }
+html[data-platform='desktop'] .view-panel.index .docs-cat .st-it.navigation .nm { font-size: 15px; font-weight: 400; line-height: 22px; }
+
+/* A page without a list starts exactly where one with a list does (ViewPanel .index). */
+html[data-platform='desktop'] .view-shell[data-mode='page'] > .view-main-slot { scrollbar-gutter: stable; }
+html[data-platform='desktop'] .view-shell[data-mode='page'] .st-dwrap { --page-inset: clamp(20px, 4.6cqi, 48px); max-width: calc(1180px + 2 * var(--page-inset)); margin-inline: auto; padding: 34px var(--page-inset) 96px; }

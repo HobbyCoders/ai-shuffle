@@ -301,6 +301,7 @@
 	:global(.view-panel.slim) .st-it:not(.value):not(.card):not(.navigation) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; min-height: 54px; padding: 7px 12px; border-radius: 12px; }
 	:global(.view-panel.slim) .st-it.has-lead:not(.value):not(.card):not(.navigation) { grid-template-columns: 26px minmax(0, 1fr) auto; }
 	:global(.view-panel.slim) .st-it:not(.value):not(.card) > .tx { grid-column: auto; }
+	:global(.view-panel.slim) .st-it.navigation:not(.value):not(.card) { grid-template-columns: minmax(0, 1fr) auto; padding-inline: 12px; border-radius: 10px; }
 	:global(.view-panel.slim) .st-it .lead { width: 26px; justify-content: flex-start; }
 	:global(.view-panel.slim) .st-it:not(.navigation) .nm { font-size: 14px; line-height: 20px; }
 	:global(.view-panel.slim) .st-it:not(.navigation) .sm { font-size: 13px; line-height: 18px; }
