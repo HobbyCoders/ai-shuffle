@@ -754,6 +754,19 @@ describe('only the workers that need it', () => {
   await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action: 'update-providers' }));
  });
 
+ it('shows why a container update failed, with roles or without', async () => {
+  const failed = { ...current, role: undefined, label: undefined, phase: 'error', error: 'Build failed', version: 'aaaa', running_version: 'aaaa', channel: 'nightly', checked_at: 12 };
+  const found = { ...behind, role: undefined, label: undefined, phase: 'ready', version: 'bbbb', running_version: 'aaaa', channel: 'nightly', checked_at: 9 };
+  api.get.mockResolvedValue(all(failed, found));
+  render(DesktopUpdateButton);
+  expect(await screen.findByRole('button', { name: 'Download update' })).toBeTruthy();
+  expect(announcedStatus()).toContain('Build failed');
+  api.get.mockResolvedValue(all(failed));
+  refresh();
+  expect(await screen.findByRole('button', { name: 'Check for updates' })).toBeTruthy();
+  expect(announcedStatus()).toContain('Build failed');
+ });
+
  it('counts a container as current only once it read the feed', async () => {
   // An older server sends no roles; the container names its running version while idle.
   const container = { ...current, role: undefined, label: undefined, version: 'aaaa', running_version: 'aaaa', channel: 'nightly', checked_at: 5 };

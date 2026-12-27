@@ -295,9 +295,10 @@
 	// that does not report checked_at predates this rule and is left out of it.
 	function notChecked(w: Worker, found: Offer[]): boolean {
 		if (w.checked_at === undefined) return false;
-		return found.some(offer => !same(offer.version, w.running_version)
-			&& !(offer.channel && w.channel && offer.channel !== w.channel)
-			&& (typeof w.checked_at !== 'number' || (typeof offer.checked_at === 'number' && w.checked_at < offer.checked_at)));
+		return newerOffers(w, found).some(offer => (typeof w.checked_at !== 'number' || (typeof offer.checked_at === 'number' && w.checked_at < offer.checked_at)));
+	}
+	function newerOffers(w: Worker, found: Offer[]): Offer[] {
+		return found.filter(offer => !same(offer.version, w.running_version) && !(offer.channel && w.channel && offer.channel !== w.channel));
 	}
 
 	function classify(w: Worker, all: boolean, found: Offer[] = []): { role: Role; label: string } {
@@ -310,9 +311,10 @@
 		if (!w.allow_updates) return { role: 'excluded', label: 'Updates disabled on this worker; not included' };
 		// Before the same-version test: the container updater reports the running revision here (#1901).
 		if (w.phase === 'image-required') return { role: 'excluded', label: w.message || 'Needs a new Docker image; not included' };
-		// Containers name the running version while idle or checking: current only once their feed was read.
-		const unseen = ['idle', 'checking', 'error'].includes(w.phase) && notChecked(w, found);
-		if (same(w.version, w.running_version) && w.phase !== 'downloading' && !unseen) {
+		// Containers name the running version while idle, checking or after an error: only a check that succeeded says "current".
+		const namesRunning = same(w.version, w.running_version);
+		const unseen = ['idle', 'checking'].includes(w.phase) && notChecked(w, found);
+		if (namesRunning && !['downloading', 'error'].includes(w.phase) && !unseen) {
 			return { role: 'excluded', label: 'Already up to date' };
 		}
 		// Queued but not yet taken (a desktop takes requests on its 30 s report).
@@ -326,7 +328,7 @@
 			case 'downloading': return { role: 'preparing', label: `${w.message || 'Downloading update…'}${typeof w.percent === 'number' ? ` ${Math.round(w.percent)}%` : ''}` };
 			case 'ready': return { role: 'staged', label: w.error ? `Staged, awaiting restart. ${w.error}` : 'Staged, awaiting restart' };
 			case 'available': return w.version ? { role: 'available', label: 'Update available; not downloaded' } : { role: 'excluded', label: 'No update offered' };
-			case 'error': return w.version ? { role: 'available', label: w.error || 'Download failed; retry' } : { role: 'unknown', label: w.error || 'Update check failed' };
+			case 'error': return w.version && (!namesRunning || newerOffers(w, found).length) ? { role: 'available', label: w.error || 'Download failed; retry' } : { role: 'unknown', label: w.error || 'Update check failed' };
 			case 'idle': if (unseen) return { role: 'available', label: 'Not checked yet; will check and download' };
 			// fall through
 			default: return { role: 'excluded', label: (w.message && !IN_PROGRESS.test(w.message) ? w.message : '')
@@ -676,7 +678,9 @@
 			if (!w.online || (!next.update_all_workers && w.is_self === false)) continue;
 			// A worker already checking refuses a second check ("already in progress"),
 			// but its check can still find an update: wait for it either way.
-			if (w.phase === 'checking' || w.request_pending || w.providers_checking) { checkSeen.add(w.device_id); settled = false; continue; }
+			if (w.phase === 'checking' || w.request_pending) { checkSeen.add(w.device_id); settled = false; continue; }
+			// Waited for, but no sign that the app's own check ran.
+			if (w.providers_checking) { settled = false; continue; }
 			if (checkAsked && !checkAsked.has(w.device_id)) continue;
 			if (!checkSeen.has(w.device_id) && !OUTCOME_PHASES.has(w.phase) && elapsed < CHECK_IDLE_SETTLE_MS) settled = false;
 		}

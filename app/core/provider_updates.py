@@ -33,6 +33,8 @@ VERSION_SECONDS = 60
 _last: list[dict[str, Any]] = []
 _reading: asyncio.Task[None] | None = None
 _checking: asyncio.Task[None] | None = None
+# cli_update_check.answers() as the reading in ``_last`` found it.
+_read_answers = 0
 # A start that was refused before any job began: {provider: (when, why)}.
 _refused: dict[str, tuple[float, str]] = {}
 _agy_version: tuple[tuple[str, int], float, str] | None = None
@@ -144,12 +146,14 @@ async def _read() -> list[dict[str, Any]]:
 
 async def _publish() -> None:
     """Keep the reading whenever it lands, also after its caller stopped waiting."""
-    global _last
+    global _last, _read_answers
+    answers = cli_update_check.answers()
     try:
         _last = await _read()
     except Exception as exc:  # noqa: BLE001 — an unreadable CLI must not hide the app's own update.
         logger.warning("Provider updates: status unavailable (%s)", type(exc).__name__)
         _last = []
+    _read_answers = answers
 
 
 def running() -> list[str]:
@@ -160,8 +164,10 @@ def running() -> list[str]:
 
 
 def checking() -> bool:
-    """Whether a vendor check is under way, so an empty list is not an answer yet."""
-    return (_checking is not None and not _checking.done()) or cli_update_check.checking()
+    """Whether a vendor is still being asked, or its answer is not in ``_last`` yet:
+    until then an empty list does not mean "no update"."""
+    return ((_checking is not None and not _checking.done()) or cli_update_check.checking()
+            or _read_answers != cli_update_check.answers())
 
 
 def _idle() -> bool:
@@ -171,14 +177,23 @@ def _idle() -> bool:
 async def status(*, for_peer: bool = False) -> list[dict[str, Any]]:
     """This worker's provider updates. Never raises and never waits long: a
     slow probe answers with the previous reading and lands in the next one."""
-    global _last, _reading
+    return (await report(for_peer=for_peer))["providers"]
+
+
+async def report(*, for_peer: bool = False) -> dict[str, Any]:
+    """The status fields of a worker row: its provider updates, and whether
+    they may still change because a check has not been read yet."""
+    global _last, _reading, _read_answers
+    answers = cli_update_check.answers()  # before looking: a check may end meanwhile
     if _idle():
-        _last = []
-        return []
-    if _reading is None or _reading.done():
-        _reading = asyncio.ensure_future(_publish())
-    await asyncio.wait({_reading}, timeout=STATUS_WAIT_SECONDS)
-    return await _peer_view(_last) if for_peer else list(_last)
+        _last, _read_answers = [], answers
+    else:
+        if _reading is None or _reading.done():
+            _reading = asyncio.ensure_future(_publish())
+        await asyncio.wait({_reading}, timeout=STATUS_WAIT_SECONDS)
+    # Taken together: a reading may land while the peer view is prepared.
+    rows, unsettled = list(_last), checking()
+    return {"providers": await _peer_view(rows) if for_peer else rows, "providers_checking": unsettled}
 
 
 async def _peer_view(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

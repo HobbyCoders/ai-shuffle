@@ -192,6 +192,16 @@ describe('check for updates', () => {
 		expect(state.rows?.[0].text).toContain('Claude Code');
 	});
 
+	it('keeps a refusal while only the vendors are being asked', async () => {
+		await ready();
+		transport.post.mockResolvedValueOnce({ results: [{ device_id: 'self', device_name: 'Current worker', accepted: false, reason: 'Updates disabled' }] });
+		snapshots = [[self('idle', { checked_at: 5, providers_checking: true })], [self('idle', { checked_at: 5, providers_checking: false })]];
+		await state.check();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(state.checking).toBe(false);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'off', text: 'Updates disabled' });
+	});
+
 	it('reports a refused request and does not poll', async () => {
 		await ready();
 		transport.post.mockRejectedValueOnce({ detail: 'Application updates are disabled in Account settings' });
@@ -223,6 +233,8 @@ describe('describeWorker', () => {
 		expect(describeWorker(self('available', { version: '0.8.23', running_version: '0.8.23+abc' }))).toEqual({ tone: 'ok', text: 'Up to date' });
 		expect(describeWorker(self('idle', { request_pending: true }))).toEqual({ tone: 'busy', text: 'Checking' });
 		expect(describeWorker(self('error', { error: 'Signature mismatch' }))).toEqual({ tone: 'err', text: 'Signature mismatch' });
+		// A container names its running version after a failed download.
+		expect(describeWorker(self('error', { error: 'Build failed', version: 'aaaa', running_version: 'aaaa' }))).toEqual({ tone: 'err', text: 'Build failed' });
 		expect(describeWorker(self('downloading', { percent: 41.6 }))).toEqual({ tone: 'busy', text: 'Downloading, 42%' });
 		expect(describeWorker({ ...self('idle'), online: false })).toEqual({ tone: 'off', text: 'Offline' });
 		expect(describeWorker(self('idle'), { device_name: 'x', accepted: false, reason: 'Updates disabled' })).toEqual({

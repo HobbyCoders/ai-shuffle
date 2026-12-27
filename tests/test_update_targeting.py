@@ -269,14 +269,16 @@ def container(phase="idle", **extra):
             "channel": "nightly", "checked_at": 100.0, **extra}
 
 
-@pytest.mark.parametrize("state", [container(), container("error", error="Update check failed")])
+# The last one read the feed after the other worker did, then its download failed.
+@pytest.mark.parametrize("state", [container(), container("error", error="Update check failed"),
+                                   container("error", error="Build failed", checked_at=4_000_000_000.0)])
 def test_a_container_that_has_not_seen_the_update_is_not_left_out(all_workers, state):
     _, remote = all_workers
     sent = peer_sends(remote, state)
     updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A, "channel": "nightly",
                               "checkedAt": "2026-01-01T00:00:00Z"})
-    peer = asyncio.run(fleet.snapshot(fresh=True))["workers"][1]
-    assert peer["role"] == "available"
+    seen = asyncio.run(fleet.snapshot(fresh=True))
+    assert seen["workers"][1]["role"] == "available" and seen["plan"]["ready"] is False
     asyncio.run(fleet.dispatch("download"))
     assert sent[-1] == "download"  # an idle one was also asked to check by itself
 
@@ -287,6 +289,13 @@ def test_a_container_that_read_the_feed_since_is_current(all_workers):
     updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A, "channel": "nightly",
                               "checkedAt": "2026-01-01T00:00:00Z"})
     assert asyncio.run(fleet.snapshot(fresh=True))["workers"][1]["role"] == "excluded"
+
+
+def test_a_failed_container_update_says_so_instead_of_up_to_date(setup, monkeypatch):
+    monkeypatch.setattr(updates, "status", lambda: {**container("error", error="Build failed", checked_at=4_000_000_000.0),
+                                                    "update_all_workers": False})
+    row = asyncio.run(fleet.snapshot())["workers"][0]
+    assert (row["role"], row["label"]) == ("unknown", "Build failed")
 
 
 def test_a_restart_with_nothing_staged_here_is_refused_and_never_verified(setup, monkeypatch):
@@ -359,10 +368,31 @@ def test_a_vendor_that_has_not_answered_is_still_checking(setup, monkeypatch):
     cli_update_check.begin("claude")
     assert asyncio.run(fleet.snapshot())["workers"][0]["providers_checking"] is True
     claude_cli_install._check("2.1.3")
-    assert seen == [True] and provider_updates.checking() is False
+    assert seen == [True] and asyncio.run(provider_updates.report()) == {"providers": [], "providers_checking": False}
     cli_update_check.begin("claude")
     monkeypatch.setitem(cli_update_check._asking, "claude", 0.0)  # a lost check never holds the answer
     assert provider_updates.checking() is False
+
+
+def test_a_found_update_is_still_checking_until_a_reading_has_it(claude, monkeypatch):
+    """The vendor answered, but the installed version is still being read."""
+    monkeypatch.setattr(provider_updates, "STATUS_WAIT_SECONDS", 0.02)
+    monkeypatch.setattr(provider_updates, "_read_answers", cli_update_check.answers())
+    real = provider_updates.found
+
+    async def scenario():
+        async def slow():
+            await asyncio.sleep(0.1)
+            return await real()
+        monkeypatch.setattr(provider_updates, "found", slow)
+        cli_update_check.begin("claude")
+        cli_update_check.end("claude")
+        assert await provider_updates.report() == {"providers": [], "providers_checking": True}
+        await asyncio.sleep(0.3)
+        after = await provider_updates.report()  # as slow again, but this answer is known now
+        assert [row["state"] for row in after["providers"]] == ["available"] and after["providers_checking"] is False
+        await provider_updates._reading
+    asyncio.run(scenario())
 
 
 def test_the_provider_only_action_never_touches_the_app_update(claude):

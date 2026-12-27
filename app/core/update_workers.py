@@ -529,7 +529,7 @@ async def peer_action(body, from_device):
     if body.get("operation") == "status":
         state = await run_sync(updates.status)
         return {**state, **await _async_waiting_status(state), **_build(), "deferred": _deferred is not None,
-                "providers": await provider_updates.status(for_peer=True), "providers_checking": provider_updates.checking()}
+                **await provider_updates.report(for_peer=True)}
     if body.get("operation") != "action":
         raise ValueError("Unknown update operation")
     if not isinstance(body.get("request_id"), str) or not body["request_id"]:
@@ -640,13 +640,15 @@ def _offers(rows, all_workers):
             and row.get("version") and not _same(row["version"], row.get("running_version"))]
 
 
+def _newer_offers(row, offers):
+    """The ``offers`` on this worker's channel that it does not run."""
+    return [offer for offer in offers if not _same(offer["version"], row.get("running_version"))
+            and not (offer["channel"] and row.get("channel") and offer["channel"] != row["channel"])]
+
+
 def _not_checked(row, offers):
     """An idle worker that has not read its feed since another worker found ``offers``."""
-    for offer in offers:
-        if _same(offer["version"], row.get("running_version")):
-            continue
-        if offer["channel"] and row.get("channel") and offer["channel"] != row["channel"]:
-            continue
+    for offer in _newer_offers(row, offers):
         checked, found = row.get("checked_at"), offer["checked_at"]
         if not isinstance(checked, (int, float)) or (isinstance(found, (int, float)) and checked < found):
             return True
@@ -687,11 +689,13 @@ def classify(row, all_workers, offers=(), refusals=None):
         if row.get("request_pending"):
             return {"role": "preparing", "label": "Request queued; waiting for the updater"}
         return {"role": "available", "label": "Check for updates before restarting"}
-    # Containers name the RUNNING revision while idle, checking or after a failed
-    # check. That says "current" only once their feed was read as recently as
-    # the offer another worker found.
-    unseen = phase in ("idle", "checking", "error") and _not_checked(row, offers)
-    if _same(row.get("version"), row.get("running_version")) and phase != "downloading" and not unseen:
+    # Containers name the RUNNING revision while idle, checking or after an error.
+    # Only a check that succeeded says "current", and only one as recent as the
+    # offer another worker found. An error is never that: the feed may have been
+    # read just before the download it names failed.
+    names_running = _same(row.get("version"), row.get("running_version"))
+    unseen = phase in ("idle", "checking") and _not_checked(row, offers)
+    if names_running and phase not in ("downloading", "error") and not unseen:
         return {"role": "excluded", "label": "Already up to date"}
     # Queued but not yet taken (a desktop takes requests on its 30 s report).
     if row.get("request_pending") and phase != "ready":
@@ -716,7 +720,8 @@ def classify(row, all_workers, offers=(), refusals=None):
         return ({"role": "available", "label": label} if row.get("version")
                 else {"role": "excluded", "label": "No update offered"})
     if phase == "error":
-        return ({"role": "available", "label": row.get("error") or "Download failed; retry"} if row.get("version")
+        return ({"role": "available", "label": row.get("error") or "Download failed; retry"}
+                if row.get("version") and (not names_running or _newer_offers(row, offers))
                 else {"role": "unknown", "label": row.get("error") or "Update check failed"})
     if phase == "idle" and unseen:
         return {"role": "available", "label": NOT_CHECKED}
@@ -824,7 +829,7 @@ def _discover(rows, busy):
 async def _own_row(local, listing):
     return {"device_id": listing.get("self_device_id") or "local", "device_name": "Current worker", "is_self": True,
             "online": True, **local, **await _async_waiting_status(local), "deferred": _deferred is not None,
-            "providers": await provider_updates.status(), "providers_checking": provider_updates.checking()}
+            **await provider_updates.report()}
 
 
 async def _rows_in_scope(all_workers):

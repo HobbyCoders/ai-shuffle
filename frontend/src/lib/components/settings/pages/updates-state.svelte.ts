@@ -115,7 +115,8 @@ export function describeWorker(worker: UpdateWorker, receipt?: UpdateReceipt): {
 	// A downloaded update held by running work, or a retained download behind a newer offer (#344).
 	const wait = worker.phase !== 'checking' ? waitingView(worker) : null;
 	if (wait && wait.state !== 'ready') return { tone: wait.tone, text: waitingSummary(wait) };
-	if (worker.phase !== 'checking' && sameVersion(worker.version, worker.running_version)) {
+	// A container names the running version after an error too: a failed check or download is not "up to date".
+	if (worker.phase !== 'checking' && worker.phase !== 'error' && sameVersion(worker.version, worker.running_version)) {
 		return { tone: 'ok', text: 'Up to date' };
 	}
 	switch (worker.phase) {
@@ -390,8 +391,10 @@ export class UpdatesState {
 						continue;
 					}
 					// Queued counts as started: once it is neither queued nor checking, the check ran.
-					const busy = worker.online && (worker.phase === 'checking' || !!worker.request_pending || !!worker.providers_checking);
-					if (busy) seenChecking.add(worker.device_id);
+					const ownCheck = worker.online && (worker.phase === 'checking' || !!worker.request_pending);
+					if (ownCheck) seenChecking.add(worker.device_id);
+					// The vendors' answers are waited for, but say nothing about the app's own check.
+					const busy = ownCheck || (worker.online && !!worker.providers_checking);
 					// A refusal from a worker seen checking is not its answer; its own check is.
 					const own = receipt?.accepted === false && seenChecking.has(worker.device_id) ? undefined : receipt;
 					const refused = own?.accepted === false || !worker.online;

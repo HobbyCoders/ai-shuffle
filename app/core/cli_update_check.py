@@ -23,6 +23,8 @@ _found: Dict[str, Dict[str, Any]] = {}
 # Vendors being asked now: {provider: when to stop believing it}.
 _asking: Dict[str, float] = {}
 ASKING_SECONDS = 60
+# Checks that ended, so a reader can tell whether it has seen the latest answer.
+_answers = 0
 
 
 def _key(provider: str) -> str:
@@ -120,8 +122,15 @@ def begin(provider: str) -> None:
 
 
 def end(provider: str) -> None:
+    global _answers
     with _lock:
         _asking.pop(provider, None)
+        _answers += 1
+
+
+def answers() -> int:
+    with _lock:
+        return _answers
 
 
 def checking() -> bool:
