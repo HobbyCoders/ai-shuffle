@@ -29,6 +29,7 @@ import {
 	IN_PROGRESS_REASON,
 	OUTCOME_PHASES
 } from './update-check';
+import { providerLine, providerNames, type ProviderUpdate } from './update-providers';
 import { waitingSummary, waitingView, type WaitingFields } from './update-waiting';
 
 export { DATA_KEPT, INSTALLER_ACTION, INSTALLER_LINK, INSTALLER_RECOMMENDED, INSTALLER_URL, installerHint } from './update-remedy';
@@ -56,6 +57,8 @@ export interface UpdateWorker extends WaitingFields, UpdateRuntimeStatus {
 	remedy?: 'installer' | null;
 	/** The launcher said the previous files and data were kept. */
 	data_kept?: boolean;
+	/** Claude Code and Antigravity updates there; older workers omit them. */
+	providers?: ProviderUpdate[] | null;
 }
 
 /** One worker's answer to POST /settings/application-updates {action: 'check'}. */
@@ -129,6 +132,18 @@ export function describeWorker(worker: UpdateWorker, receipt?: UpdateReceipt): {
 		default:
 			return { tone: 'ok', text: 'Up to date' };
 	}
+}
+
+/** Adds the provider updates the same check found; the update button installs both. */
+export function withProviders(view: { tone: StatusTone; text: string }, worker: UpdateWorker): { tone: StatusTone; text: string } {
+	const items = (worker.online && worker.providers) || [];
+	const found = items.filter((item) => item.state === 'available');
+	const said = [
+		...(found.length ? [`${providerNames(found)} update available`] : []),
+		...items.filter((item) => item.state === 'updating' || item.state === 'failed').map(providerLine)
+	];
+	if (!said.length) return view;
+	return { tone: view.tone === 'ok' || view.tone === 'off' ? 'warn' : view.tone, text: [view.text, ...said].join('. ') };
 }
 
 /** A build's version and the running one match (either may carry a suffix). */
@@ -385,7 +400,7 @@ export class UpdatesState {
 							OUTCOME_PHASES.has(worker.phase) ||
 							elapsed >= CHECK_IDLE_SETTLE_MS);
 					if (!done) settled = false;
-					const view = done ? describeWorker(worker, own) : { tone: 'busy' as const, text: 'Checking' };
+					const view = done ? withProviders(describeWorker(worker, own), worker) : { tone: 'busy' as const, text: 'Checking' };
 					const hint = done ? (installerHint(worker) ?? imageHint(worker)) : undefined;
 					const link = done && installerHint(worker) ? INSTALLER_LINK : undefined;
 					rows.push({ id, name, ...view, ...('updater' in worker || 'diagnostics' in worker ? { runtime: normalizeUpdateRuntimeStatus(worker) } : {}), ...(hint ? { hint } : {}), ...(link ? { link } : {}) });

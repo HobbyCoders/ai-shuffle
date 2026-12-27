@@ -125,7 +125,8 @@
 
 	// A newer Claude Code or Antigravity the worker found when it started: the
 	// owner gets a small banner with Update. The worker itself never installs one.
-	const cliUpdateNotice = $derived(initialized && $auth.status?.authenticated === true
+	// The phone app only: the sidebar's update button covers them everywhere else.
+	const cliUpdateNotice = $derived(mobileApp && initialized && $auth.status?.authenticated === true
 		&& $auth.status.is_admin === true && !$auth.status.setup_required
 		&& $auth.status.onboarding_complete !== false && !ownerPasswordBlocking);
 	$effect(() => {

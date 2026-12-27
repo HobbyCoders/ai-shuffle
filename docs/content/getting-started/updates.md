@@ -24,7 +24,7 @@ For one release, existing `edge` settings are accepted as an alias of `nightly` 
 
 Most releases install from inside AI Shuffle:
 
-1. When a new release is out, the update button appears in the sidebar with its release notes.
+1. When a new release is out, the update button appears in the sidebar with its release notes. With **Update all workers** on, it updates only the workers that are behind. The others keep running, and their work is never asked to stop.
 2. Choose **Download update**, then **Update and restart**. Agents stop, the update installs, and AI Shuffle starts again.
 
 If a chat is still working, or a service it started (such as a preview server) is still running, the restart waits. Click the update button to see what is running: each service shows its port, when it started and when its chat's turn ended. Choose **Restart when work finishes**, or **Stop running work and restart**. **Stop running work and restart** stops every chat on that worker, including the subagents its chats started; anything still running a minute later is force-stopped and the restart goes ahead, naming what it had to force. A scheduled restart shows when it gives up waiting and can be cancelled with **Cancel schedule**; restarting the worker drops it. A worker that refuses the restart is named with its reason, and an update that finished on only some workers says which ones were not restarted.
@@ -146,9 +146,11 @@ Without an agent: on Docker, [update the Docker image](#updating-the-docker-imag
 
 AI Shuffle does not install, update or remove the Claude Code CLI or Google's Antigravity agent on its own. You do that in **Settings → Providers**, or by hand outside the app. Updating AI Shuffle does not reinstall either one.
 
-When a worker starts, it checks for newer versions of installed providers. It asks Anthropic for the latest Claude Code version and Google for the latest Antigravity version. One notice lists the available updates. Choose **Update** for a single provider or **Update all** to update every provider listed on this worker. To update just one of several, go to **Settings → Providers**. Closing the notice hides the listed versions in this browser until a newer version comes out.
+When a worker starts, it checks for newer versions of installed providers. It asks Anthropic for the latest Claude Code version and Google for the latest Antigravity version. **Check for updates** asks again. The sidebar's update button installs what it finds, together with AI Shuffle's own update: its card lists each worker that is behind and what it needs, and one click updates all of it. With **Update all workers** on, that includes the other workers. A Claude Code install that AI Shuffle did not make is updated only from its own worker.
 
-Each provider's page in **Settings → Providers** has a **Check for updates at startup** switch. It is on by default and applies to that worker only. Turning it off stops the check and the notice; **Check for update** on the same page still works.
+A provider update needs no restart. If the same worker also has an AI Shuffle update, its providers are updated first and **Update and restart** comes after. A provider update that fails is named with its reason, the button offers it again, and it never holds back AI Shuffle's update. To update just one provider, go to **Settings → Providers**. The phone app has no update button and shows one notice for its worker instead.
+
+Each provider's page in **Settings → Providers** has a **Check for updates at startup** switch. It is on by default and applies to that worker only. Turning it off stops the check, so the update button no longer offers that provider; **Check for update** on the same page still works.
 
 Claude Code can also update itself. That is Claude Code's own setting, and AI Shuffle leaves it as you set it.
 

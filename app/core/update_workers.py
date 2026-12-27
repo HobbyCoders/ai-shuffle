@@ -11,6 +11,7 @@ import uuid
 from collections import OrderedDict
 
 from app.core import application_updates as updates
+from app.core import provider_updates
 from app.core import update_progress as progress
 from app.db.async_database import run_sync
 from app.network import control, engine, membership, runners
@@ -40,6 +41,9 @@ DISCOVERY_SECONDS = 600
 _discovery = {}
 _discovery_tasks = set()
 NOT_CHECKED = "Not checked yet; will check and download"
+# Starts a worker's outstanding Claude Code and Antigravity updates. Internal to
+# the network: owners send "download", which prepares everything a worker needs.
+PROVIDERS_ACTION = "update-providers"
 # "Restart when they finish" (#1818): this worker's waiting restart, if any:
 # {"id", "expires_at", "task"}. In memory only; a restart of the worker drops it.
 _deferred = None
@@ -56,7 +60,23 @@ logger = logging.getLogger(__name__)
 
 
 class UpdateNotSent(ValueError):
-    """A preflight refusal, before any update action was delivered."""
+    """A preflight refusal, before any update action was delivered.
+
+    ``targets`` names the workers it was meant for, when they are known."""
+
+    def __init__(self, reason, targets=None):
+        super().__init__(reason)
+        self.targets = targets
+
+
+def _restart_pending(state):
+    """Whether a restart would install something here now, or one is under way.
+
+    Only then can running work hold it: a worker that is up to date has nothing
+    to stop for, however busy it is."""
+    if _stop_tasks or _deferred:
+        return True
+    return state.get("phase") == "ready" and not _same(state.get("version"), state.get("running_version"))
 
 
 def waiting_status(state, *, busy_rows=None):
@@ -75,9 +95,14 @@ def waiting_status(state, *, busy_rows=None):
     from app.core.monitor_spawn import serving_idle_budget_seconds
 
     staged = state.get("staged_version") or (state.get("version") if state.get("phase") == "ready" else None)
+    if _same(staged, state.get("running_version")):
+        staged = None  # what runs already is not waiting for a restart
     blocked = []
     executing = set(active_executions().values())
-    rows = busy_work() if busy_rows is None else _fresh_busy_rows(busy_rows, set(active_session_ids()))
+    if not _restart_pending(state):
+        rows = []
+    else:
+        rows = busy_work() if busy_rows is None else _fresh_busy_rows(busy_rows, set(active_session_ids()))
     for row in rows:
         sid = row["session_id"]
         base = {"session_id": sid, "title": row["title"],
@@ -192,15 +217,27 @@ def _fresh_busy_rows(rows, active):
 async def _async_waiting_status(state):
     from app.core.desktop_lifecycle import busy_work, reconciled_active_session_ids
     try:
-        await reconciled_active_session_ids()
-        rows = await run_sync(busy_work)
+        rows = []
+        if _restart_pending(state):
+            await reconciled_active_session_ids()
+            rows = await run_sync(busy_work)
     except Exception as exc:
         logger.warning("Application update: waiting state unavailable (%s)", type(exc).__name__)
         return _waiting_unavailable()
     return _safe_waiting_status(state, rows)
 
 
-async def _local_action(action, request_id, mode=None):
+async def _local_action(action, request_id, mode=None, *, for_peer=False):
+    if action == PROVIDERS_ACTION:
+        previous = _receipts.get(request_id)
+        if previous and previous[0] > time.monotonic():
+            return previous[1]
+        result = await provider_updates.start(for_peer=for_peer)
+        _receipts[request_id] = (time.monotonic() + 60, result)
+        return result
+    if action == "check":
+        # One "Check for updates" covers everything the update button installs.
+        provider_updates.check()
     # Keep registry/engine decisions and atomic enqueue on the loop; only the
     # optional owner-display DB reads run in a thread. Recheck busy after await.
     from app.core.desktop_lifecycle import busy_work, reconciled_active_session_ids
@@ -407,6 +444,8 @@ def local_action(action, request_id, mode=None, *, busy_rows=None):
                   **_safe_waiting_status(state, busy_rows or [])}
         _receipts[request_id] = (time.monotonic() + 60, result)
         return result
+    elif action == "install" and state["phase"] == "ready" and not _restart_pending(state):
+        reason = "Already up to date; nothing to install"
     elif action == "install" and state["phase"] != "ready":
         reason = ("A previous download is retained; finish checking or downloading the offered update before restarting"
                   if state.get("staged_version") else "No staged update; current version left running")
@@ -484,7 +523,8 @@ async def peer_action(body, from_device):
         return await apply_once(request, from_device)
     if body.get("operation") == "status":
         state = await run_sync(updates.status)
-        return {**state, **await _async_waiting_status(state), **_build(), "deferred": _deferred is not None}
+        return {**state, **await _async_waiting_status(state), **_build(), "deferred": _deferred is not None,
+                "providers": await provider_updates.status(for_peer=True)}
     if body.get("operation") != "action":
         raise ValueError("Unknown update operation")
     if not isinstance(body.get("request_id"), str) or not body["request_id"]:
@@ -492,7 +532,8 @@ async def peer_action(body, from_device):
     expiry = body.get("expires_at")
     if type(expiry) not in (int, float) or not time.time() <= expiry <= time.time() + 15:
         raise ValueError("Update request expired; offline commands are not replayed")
-    result = await _local_action(body.get("action"), from_device + ":" + body["request_id"], body.get("mode"))
+    result = await _local_action(body.get("action"), from_device + ":" + body["request_id"], body.get("mode"),
+                                 for_peer=True)
     logger.info("Application update action=%s mode=%s scope=current requested by worker %s: %s",
                 body.get("action"), body.get("mode"), from_device, result["reason"])
     return result
@@ -507,7 +548,10 @@ async def _remote(row, body):
                   "request_pending", "checked_at", "channel", "release", "notes", "kind", "updater", "diagnostics",
                   "revision", "app_version", "busy", "deferred", "notice", "installer_newer", "retry_start", "installer_recommended",
                   "staged_version", "install_state", "blocked_by", "wait_reason", "restart_expires_at", "monitor_serving_idle_seconds", "stop_result")
-        return updates.safe_update_metadata({key: result[key] for key in fields if key in result})
+        safe = updates.safe_update_metadata({key: result[key] for key in fields if key in result})
+        if "providers" in result:  # peers that predate provider updates send none
+            safe["providers"] = provider_updates.safe_rows(result["providers"])
+        return safe
     except control.ControlRefused:
         # The peer answered and declined (an older build without the updater
         # endpoint answers 404): it is definitively outside this update.
@@ -521,13 +565,26 @@ async def _remote(row, body):
 
 
 def _peer_entry(device_id):
-    return _peer_status.setdefault(device_id, {"at": 0.0, "value": None, "task": None})
+    return _peer_status.setdefault(device_id, {"at": float("-inf"), "value": None, "task": None})
+
+
+def _expire_peer(device_id, accepted=True):
+    """An action was sent: read this peer anew, without forgetting it meanwhile.
+
+    Dropping the reading made the next snapshot call the peer "Status
+    unavailable" and hold the restart for it. Until the new reading lands, a
+    peer that took the request shows it as queued. The new entry also orphans a
+    read that started before the action."""
+    value = _peer_entry(device_id)["value"]
+    if value is not None and accepted:
+        value = {**value, "request_pending": True}
+    _peer_status[device_id] = {"at": float("-inf"), "value": value, "task": None, "changed": True}
 
 
 async def _read_peer(device_id, entry):
     try:
         value = await _remote({"device_id": device_id}, {"operation": "status"})
-        entry.update(at=time.monotonic(), value=value)
+        entry.update(at=time.monotonic(), value=value, changed=False)
         return value
     finally:
         entry["task"] = None
@@ -547,12 +604,15 @@ async def _peer_status_for(device_id, *, fresh):
     task = entry["task"]
     if fresh:
         return await asyncio.shield(task)
-    if value is not None:
+    if value is not None and not entry.get("changed"):
         return value
     # A cold sidebar poll need not wait for the tunnel. The shared read
     # continues; only a real answer can include or exclude this worker.
+    # ``reading`` tells the sidebar to ask again soon rather than report it.
     done, _ = await asyncio.wait({task}, timeout=0.1)
-    return task.result() if done else {"supported": False, "phase": "unknown", "reason": "Checking worker status"}
+    if done:
+        return task.result()
+    return value or {"supported": False, "phase": "unknown", "reason": "Checking worker status", "reading": True}
 
 
 def _verifying(operation):
@@ -608,7 +668,7 @@ def classify(row, all_workers, offers=(), refusals=None):
         return {"role": "excluded", "label": row.get("reason") or "Offline; not included"}
     # A failed status read is not proof the worker sits this update out.
     if phase == "unknown":
-        return {"role": "unknown", "label": "Status unavailable"}
+        return {"role": "unknown", "label": "Checking worker status…" if row.get("reading") else "Status unavailable"}
     if not row.get("supported"):
         return {"role": "excluded", "label": row.get("reason") or "No application updater; not included"}
     if not row.get("allow_updates"):
@@ -651,8 +711,10 @@ def classify(row, all_workers, offers=(), refusals=None):
     if phase == "idle" and _not_checked(row, offers):
         return {"role": "available", "label": NOT_CHECKED}
     message = row.get("message")
+    # An idle desktop names no version; its own check having run is the answer.
+    checked = phase == "idle" and isinstance(row.get("checked_at"), (int, float)) and not row.get("error")
     return {"role": "excluded", "label": (message if message and not updates.IN_PROGRESS.search(message) else "")
-            or "No update offered"}
+            or ("Already up to date" if checked else "No update offered")}
 
 
 # The desktop launcher's own words when only a newer installer can finish the
@@ -706,13 +768,21 @@ def plan(rows, operation=None):
     available = any(row["role"] == "available" and not _check_first(row) for row in targets)
     staged = sum(row["role"] == "staged" for row in targets)
     unknown = [row for row in targets if row["role"] == "unknown"]
+    # A restart ends a provider update running on that worker, so its own come
+    # first. A provider update on any other worker holds nothing back.
+    own = [(row, item) for row in targets if row["role"] == "staged"
+           for item in provider_updates.outstanding(row, "available", "updating")]
+    outstanding = any(provider_updates.outstanding(row) for row in rows)
     # Restart is offered only once EVERY included worker is staged, never on the first one.
-    ready = staged > 0 and not preparing and not available and not unknown and not check_first
+    ready = staged > 0 and not preparing and not available and not unknown and not check_first and not own
     waits = ", ".join(f"{row['device_name']} ({row['label']})" for row in unknown)
     held = f"Restart waits for {waits}." if staged and not preparing and not available and unknown else ""
+    if own and not held:
+        held = f"Restart waits for {', '.join(f'{item['name']} on {row['device_name']}' for row, item in own)}."
     if check_first:
         held = f"Check for updates needed on {', '.join(row['device_name'] for row in check_first)}; nothing was installed"
-    return {"action": "check" if check_first else "install" if ready else "download" if available else "check",
+    return {"action": "check" if check_first else "install" if ready
+            else "download" if available or outstanding else "check",
             "ready": ready, "preparing": preparing, "available": available, "staged": staged,
             "included": len(targets), "held": held,
             "waiting": bool(operation and operation.get("phase") == "waiting")}
@@ -738,14 +808,28 @@ def _discover(rows, busy):
         _discovery_tasks.add(task)
         task.add_done_callback(_discovery_tasks.discard)
         # Its next status read must show the check rather than the cached idle.
-        _peer_status.pop(row["device_id"], None)
+        _expire_peer(row["device_id"])
+
+
+async def _own_row(local, listing):
+    return {"device_id": listing.get("self_device_id") or "local", "device_name": "Current worker", "is_self": True,
+            "online": True, **local, **await _async_waiting_status(local), "deferred": _deferred is not None,
+            "providers": await provider_updates.status()}
+
+
+async def _rows_in_scope(all_workers):
+    """The rows an action may reach, already classified. Never reads a peer for
+    an action that stays on this worker."""
+    if all_workers:
+        return [row for row in (await snapshot(fresh=True))["workers"] if row["online"]]
+    row = await _own_row(await run_sync(updates.status), await run_sync(runners.directory))
+    return [{**row, **classify(row, False, _offers([row], False), _refusals)}]
 
 
 async def snapshot(*, fresh=False):
     local = await run_sync(updates.status)
     listing = await run_sync(runners.directory)
-    rows = [{"device_id": listing.get("self_device_id") or "local", "device_name": "Current worker", "is_self": True,
-             "online": True, **local, **await _async_waiting_status(local), "deferred": _deferred is not None}]
+    rows = [await _own_row(local, listing)]
     operation = await run_sync(progress.load)
     # A completed install is terminal (progress.observe returns it as saved), so
     # its cohort no longer needs reading.
@@ -784,12 +868,16 @@ async def snapshot(*, fresh=False):
     offers = _offers(rows, all_workers)
     for row in rows:
         row.update(classify(row, all_workers, offers, _refusals), **remedy(row), installer_recommended=installer_recommended(row))
+        if not (all_workers or row.get("is_self")):
+            row["providers"] = []  # read only to verify an earlier install
+        if row.get("install_state") == "idle" and row.get("phase") != "ready":
+            row["blocked_by"] = []  # older peers list their running work with nothing to restart for
     if all_workers:
         _discover(rows, verifying)
     # Only return display fields, never peer endpoints/certificates.
     fields = ("device_id", "device_name", "is_self", "online", "supported", "allow_updates", "phase", "version", "running_version", "percent", "message", "error", "reason",
               "request_pending", "checked_at", "channel", "release", "notes", "role", "label", "deferred", "notice", "updater", "diagnostics",
-              "remedy", "data_kept", "installer_recommended", "staged_version", "install_state", "blocked_by", "wait_reason", "restart_expires_at", "monitor_serving_idle_seconds", "stop_result")
+              "providers", "reading", "remedy", "data_kept", "installer_recommended", "staged_version", "install_state", "blocked_by", "wait_reason", "restart_expires_at", "monitor_serving_idle_seconds", "stop_result")
     # server_time lets a browser judge how recent a completion is without
     # trusting its own clock (completed_at is stamped by this worker).
     return {"allow_updates": local["allow_updates"], "update_all_workers": all_workers,
@@ -804,17 +892,23 @@ async def dispatch(action, mode=None, scope=None):
     """``scope`` "current" acts on this worker only, even when "Update all
     workers" is on (an agent updating its own worker must not restart peers)."""
     async with _dispatch_lock:
+        accepted = set()
         try:
-            return await _dispatch(action, mode, scope)
+            result = await _dispatch(action, mode, scope)
+            if result.get("sent") != "cancel":
+                accepted = {row["device_id"] for row in result["results"] if row.get("accepted")}
+            return result
         except ValueError as exc:
             resolved_scope = "all" if await _in_scope(scope) else "current"
             logger.info("Application update refusal action=%s mode=%s scope=%s delivery=%s: %s",
                         action, mode, resolved_scope, "not_sent" if isinstance(exc, UpdateNotSent) else "unknown", exc)
             if not isinstance(exc, UpdateNotSent) or action != "install" or mode not in ("stop", "when_idle") or scope not in (None, "current"):
                 raise
-            listing = await run_sync(runners.directory)
-            targets = [row for row in listing["runners"] if resolved_scope == "all" and not row["is_self"]]
-            targets.append({"device_id": listing.get("self_device_id") or "local", "device_name": "Current worker"})
+            targets = exc.targets
+            if not targets:
+                listing = await run_sync(runners.directory)
+                targets = [row for row in listing["runners"] if resolved_scope == "all" and not row["is_self"]]
+                targets.append({"device_id": listing.get("self_device_id") or "local", "device_name": "Current worker"})
             results = [{"device_id": row["device_id"], "device_name": row["device_name"], "accepted": False,
                         "request_state": "not_sent", "mode": mode,
                         "reason": str(exc)} for row in targets]
@@ -824,7 +918,8 @@ async def dispatch(action, mode=None, scope=None):
                     "request_state": "not_sent", "results": results}
         finally:
             # An action changes peer phases: the next snapshot must read them anew.
-            _peer_status.clear()
+            for device_id in list(_peer_status):
+                _expire_peer(device_id, device_id in accepted)
 
 
 async def _dispatch(action, mode=None, scope=None):
@@ -838,7 +933,12 @@ async def _dispatch(action, mode=None, scope=None):
     if action == "cancel":
         return await _send_cancel(scope)
     if not await run_sync(updates.allowed):
-        raise UpdateNotSent("Application updates are disabled in Account settings")
+        # The switch covers AI Shuffle itself. Provider updates have their own,
+        # and the button still installs those.
+        result = await _update_providers(scope) if action == "download" else None
+        if result is None:
+            raise UpdateNotSent("Application updates are disabled in Account settings")
+        return result
     result = await _send(action, mode, scope)
     # A refused check holds nothing back: the usual reason is a check or download
     # already running there, whose own result must still show. Disabled or
@@ -847,7 +947,7 @@ async def _dispatch(action, mode=None, scope=None):
     # downloading at the time (#519): what it then finds is its answer.
     refused = {} if result.get("sent", action) == "check" else {
         row["device_id"]: row.get("reason") or "Refused" for row in result["results"]
-        if not row.get("accepted") and row.get("device_id") and not _preparing_refusal(row)}
+        if not row.get("accepted") and row.get("device_id") and not row.get("providers_only") and not _preparing_refusal(row)}
     _refusals.clear()
     _refusals.update(refused)
     _refusals_at = time.time()
@@ -904,26 +1004,50 @@ async def _send(action, mode=None, scope=None):
     all_workers = await _in_scope(scope)
     request_id = uuid.uuid4().hex
     self_row = {"device_id": listing.get("self_device_id") or "local", "device_name": "Current worker"}
+    if action == "download":
+        rows = await _rows_in_scope(all_workers)
+        # Only the workers that are behind. When none is known to be, a download
+        # asks every worker to look again, as a plain request always did.
+        behind = [row for row in rows if row["role"] in ("available", "unknown", "preparing")]
+        providers = [row for row in rows if provider_updates.outstanding(row)]
+        if not behind and not providers:
+            behind = rows
+        return {"scope": "all" if all_workers else "current", "sent": action,
+                "results": await _prepare(behind, providers, request_id)}
+    staged = None
     if action == "install" and all_workers:
         # Never restart part of the fleet: a worker that still has to download
         # (often one that has not checked yet) is sent the download instead,
         # and nothing installs until every included worker is staged.
         current = await snapshot(fresh=True)
         if not current["plan"]["ready"]:
+            included = [row for row in current["workers"] if row["role"] != "excluded"]
             if mode in ("stop", "when_idle"):
-                raise UpdateNotSent(current["plan"]["held"] or "Not every worker is staged yet; nothing was installed")
+                raise UpdateNotSent(current["plan"]["held"] or "Not every worker is staged yet; nothing was installed", included)
             check_first = [row for row in current["workers"] if row["role"] == "available" and _check_first(row)]
             behind = check_first or [row for row in current["workers"] if row["role"] == "available"]
-            if not behind:
-                raise UpdateNotSent(current["plan"]["held"] or "Not every worker is staged yet; nothing was installed")
+            providers = [row for row in current["workers"] if provider_updates.outstanding(row)]
+            if not behind and not providers:
+                raise UpdateNotSent(current["plan"]["held"] or "Not every worker is staged yet; nothing was installed", included)
             action = "check" if check_first else "download"
-            results = await asyncio.gather(*(_act(row, action, request_id) for row in behind))
+            results = (await asyncio.gather(*(_act(row, action, request_id) for row in behind)) if check_first
+                       else await _prepare(behind, providers, request_id))
             return {"scope": "all", "sent": action,
                     "held": current["plan"]["held"] or "Not every worker is staged yet; nothing was installed",
                     "results": list(results)}
+        # Restart the staged workers only. One that is up to date has nothing to
+        # install: sending it the restart anyway got back a refusal listing its
+        # running work, which read as work this update had to stop.
+        staged = {row["device_id"] for row in current["workers"] if row["role"] == "staged"}
+        listing = {**listing, "runners": [row for row in listing["runners"] if row["device_id"] in staged]}
+        # Provider updates elsewhere need no restart and go along with it.
+        elsewhere = [row for row in current["workers"]
+                     if row["device_id"] not in staged and provider_updates.outstanding(row, "available")]
+        await asyncio.gather(*(_act(row, PROVIDERS_ACTION, f"{request_id}:providers") for row in elsewhere))
+    include_self = staged is None or self_row["device_id"] in staged
     if action == "install":
         targets = [row for row in listing["runners"] if all_workers and not row["is_self"] and row["online"]]
-        await run_sync(progress.begin, request_id, [*targets, self_row])
+        await run_sync(progress.begin, request_id, [*targets, *([self_row] if include_self else [])])
     results = []
     if all_workers:
         semaphore = asyncio.Semaphore(8)
@@ -945,14 +1069,15 @@ async def _send(action, mode=None, scope=None):
             return {"device_id": row["device_id"], "device_name": row["device_name"], **result}
         results = await asyncio.gather(*(send(row) for row in listing["runners"] if not row["is_self"]))
     # Queue the initiating worker LAST so its restart cannot strand the fanout.
-    if action == "install":
-        state = await run_sync(updates.status)
-        await run_sync(progress.record, request_id, self_row["device_id"], target_version=state.get("version"),
-                       from_version=state.get("running_version"))
-    local = await _local_action(action, request_id, mode)
-    if action == "install":
-        await run_sync(progress.record, request_id, self_row["device_id"], result=_tracked(local))
-    results.append({**self_row, **local})
+    if include_self:
+        if action == "install":
+            state = await run_sync(updates.status)
+            await run_sync(progress.record, request_id, self_row["device_id"], target_version=state.get("version"),
+                           from_version=state.get("running_version"))
+        local = await _local_action(action, request_id, mode)
+        if action == "install":
+            await run_sync(progress.record, request_id, self_row["device_id"], result=_tracked(local))
+        results.append({**self_row, **local})
     if action == "install" and all(_later(row) for row in results if row.get("reason") != "Offline; not queued"):
         # Nothing restarts now: no install to verify, so no "startup could
         # not be confirmed" error hides the busy reason (#1818).
@@ -963,6 +1088,35 @@ async def _send(action, mode=None, scope=None):
 def _tracked(result):
     """What install verification records: a waiting restart is not one to verify now."""
     return {**result, "accepted": False} if result.get("deferred") else result
+
+
+async def _update_providers(scope):
+    """Only the provider updates, for an account whose app updates are off."""
+    all_workers = await _in_scope(scope)
+    rows = [row for row in await _rows_in_scope(all_workers) if provider_updates.outstanding(row)]
+    if not rows:
+        return None
+    return {"scope": "all" if all_workers else "current", "sent": "download",
+            "results": await _prepare([], rows, uuid.uuid4().hex)}
+
+
+async def _prepare(app, providers, request_id):
+    """Get workers ready: the app's download and each outstanding provider
+    update. One result per worker; ``providers_only`` marks one that was not
+    asked to download AI Shuffle, whose refusal says nothing about the app."""
+    download = {row["device_id"] for row in app}
+    update = {row["device_id"] for row in providers}
+    rows = {row["device_id"]: row for row in [*app, *providers]}
+
+    async def send(row):
+        device_id, result = row["device_id"], None
+        if device_id in update:
+            result = {**await _act(row, PROVIDERS_ACTION, f"{request_id}:providers"), "providers_only": True}
+        if device_id in download:
+            result = await _act(row, "download", request_id)
+        return result
+
+    return list(await asyncio.gather(*(send(row) for row in rows.values())))
 
 
 async def _act(row, action, request_id):

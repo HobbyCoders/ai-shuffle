@@ -441,6 +441,11 @@ def install_state() -> Dict[str, Any]:
             "error": _install.error, "message": _install.message}
 
 
+def last_job() -> Dict[str, Any]:
+    """The running or last job, with when it ended (epoch seconds)."""
+    return {**install_state(), "finished_at": _install.finished_at}
+
+
 def update_check_state(installed: Optional[str] = None) -> Dict[str, Any]:
     """The start-time update check: whether it is on, and the newer version it
     found. With ``installed``, an answer that version has caught up with (agy

@@ -110,6 +110,18 @@ def latest_version(provider: str, installed: Optional[str] = None) -> Optional[s
         return found["latest_version"]
 
 
+def pending() -> bool:
+    """Whether any check has an answer worth reading. Never touches a CLI."""
+    with _lock:
+        return bool(_found)
+
+
+def checked_at(provider: str) -> float:
+    """When the check that found ``provider``'s update ran; 0 without one."""
+    with _lock:
+        return _found.get(provider, {}).get("checked_at", 0.0)
+
+
 def available() -> List[Dict[str, Any]]:
     """The updates to tell the owner about, for the notice the app shows."""
     with _lock:

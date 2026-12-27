@@ -54,6 +54,12 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - A browser that cannot sign in at the remote access address now offers **Connect with a code**, and no longer points to a HobbyCoders account sign-in that browsers do not have. The Vault message and the [Remote access](/docs/getting-started/remote-access) page now say where the Vault works, including for a Docker worker.
 - Settings on a browser or phone paired with a code say that the device is not the owner, instead of asking for an approval that nothing can give.
 
+### Updates
+
+- The update button updates only the workers that are behind. A worker that is already up to date is not restarted, and you are no longer asked to stop the work running on it.
+- Claude Code and Antigravity updates are part of the same button instead of a separate notice. One click updates AI Shuffle and the providers on every worker in scope, and the card shows what each worker still needs.
+- The update button no longer says **Status unavailable** for a worker it is still asking, or flips back to **Download update** for a moment after you click it.
+
 ### Search
 
 - An agent's search through past chats puts the right chat first more often, and no longer fails when a large history takes too long to search: it returns the best matches found so far and says they are partial.

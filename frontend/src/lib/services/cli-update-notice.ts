@@ -1,5 +1,8 @@
 /**
- * One notice for all the provider updates this worker found at startup.
+ * One notice for all the provider updates this worker found at startup, in the
+ * phone app only: it has no update button. Everywhere else the sidebar update
+ * button installs them with AI Shuffle's own update (DesktopUpdateButton.svelte),
+ * and asking here only tells that button to look again.
  *
  * The worker only looks. Nothing is installed until the owner presses Update
  * here or in Settings > Providers, where each provider also has the switch
@@ -19,6 +22,8 @@ export const SETTLE_MS = 30_000;
 const POLL_MS = 2000;
 const JOB_LIMIT_MS = 15 * 60_000;
 const RESULT_MS = 8000;
+/** The sidebar update button re-reads every worker's status on this. */
+const BUTTON_EVENT = 'application-update-policy';
 
 /** The action always applies to the exact list the owner saw. */
 let shown: { id: string; updates: CliUpdate[]; stage: 'offer' | 'progress' | 'result' } | null = null;
@@ -154,7 +159,11 @@ async function runUpdates(updates: CliUpdate[]): Promise<void> {
 
 /** Ask the worker what its start-time check found and show what is new. */
 export async function checkCliUpdates(): Promise<void> {
-	if (!installed || asking) return;
+	if (!installed) {
+		if (typeof window !== 'undefined') window.dispatchEvent(new Event(BUTTON_EVENT));
+		return;
+	}
+	if (asking) return;
 	if (running) {
 		recheckAfterUpdate = true;
 		return;
@@ -174,7 +183,6 @@ export async function checkCliUpdates(): Promise<void> {
 
 /** The worker may have just started (first load, or live sync came back): ask now and once it has settled. */
 export function recheckCliUpdates(): void {
-	if (!installed) return;
 	void checkCliUpdates();
 	if (timer) clearTimeout(timer);
 	timer = setTimeout(() => { timer = null; void checkCliUpdates(); }, SETTLE_MS);

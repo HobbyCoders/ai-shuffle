@@ -8,7 +8,13 @@ import pytest
 from app.core import application_updates as updates
 from app.core import update_workers as fleet
 from app.core import desktop_lifecycle
+from app.core import provider_updates
 from app.core.desktop_lifecycle import active_session_ids as real_active_session_ids
+
+
+A, B = "a" * 40, "b" * 40
+# A peer that has an update downloaded; an install is sent to no other kind.
+STAGED = {"supported": True, "allow_updates": True, "phase": "ready", "version": B[:12], "running_version": A}
 
 
 @pytest.fixture
@@ -37,6 +43,8 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(fleet.runners, "directory", lambda: {"self_device_id": "self", "runners": rows})
     remote = AsyncMock(return_value={"accepted": True, "reason": "Request queued"})
     monkeypatch.setattr(fleet.control, "call", remote)
+    monkeypatch.setattr(provider_updates, "_last", [])
+    monkeypatch.setattr(provider_updates, "_reading", None)
     updates.desktop_exchange({"phase": "ready"})
     return values, remote
 
@@ -48,14 +56,13 @@ def test_all_scope_targets_online_once_and_local_last(setup, monkeypatch):
         assert updates._desktop_request is None  # requester must remain up through fanout
         assert args[0] == "peer" and args[1] == "application-update"
         if args[2]["operation"] == "status":
-            return {"phase": "ready", "version": "b" * 12}
+            return dict(STAGED)
         assert args[2]["expires_at"] > time.time()
         return {"accepted": True, "reason": "Request queued"}
     remote.side_effect = sent
     result = asyncio.run(fleet.dispatch("install"))
     assert result["scope"] == "all"
-    assert [r["device_id"] for r in result["results"]] == ["peer", "offline", "self"]
-    assert result["results"][1]["reason"] == "Offline; not queued"
+    assert [r["device_id"] for r in result["results"]] == ["peer", "self"]  # nothing is sent to offline workers
     assert updates._desktop_request["action"] == "install"
     # The install guard's fresh reading, the staged target, then the action.
     assert remote.await_count == 3
@@ -88,7 +95,7 @@ def test_disabled_busy_and_unavailable_do_not_receive_commands(setup, monkeypatc
 def test_all_scope_respects_individual_refusals_without_aborting_others(setup):
     values, remote = setup
     values[updates.ALL_KEY] = "true"
-    remote.return_value = {"accepted": False, "reason": "Updates disabled"}
+    remote.return_value = {**STAGED, "accepted": False, "reason": "Updates disabled"}
     result = asyncio.run(fleet.dispatch("install"))
     assert not result["results"][0]["accepted"]
     assert result["results"][-1]["accepted"]
@@ -157,7 +164,7 @@ def test_installer_worker_revision_reaches_deploy_status_with_no_shell_revision(
 def test_peer_cannot_replace_target_identity_in_receipts(setup):
     values, remote = setup
     values[updates.ALL_KEY] = "true"
-    remote.return_value = {"device_id": "self", "device_name": "spoofed", "accepted": True, "reason": "Request queued"}
+    remote.return_value = {**STAGED, "device_id": "self", "device_name": "spoofed", "accepted": True, "reason": "Request queued"}
     result = asyncio.run(fleet.dispatch("install"))
     assert result["results"][0]["device_id"] == "peer"
     assert result["results"][0]["device_name"] == "Peer"
@@ -207,9 +214,6 @@ def test_peer_that_answers_with_a_refusal_is_excluded_not_unknown(setup):
     peer = result["workers"][1]
     assert peer["phase"] == "unsupported" and not peer["supported"]
     assert peer["reason"] == "Worker declined application updates; not included"
-
-
-A, B = "a" * 40, "b" * 40
 
 
 def test_completed_install_stops_reading_its_cohort(setup):
@@ -300,7 +304,7 @@ def test_install_survives_restart_and_waits_for_every_included_worker(setup, mon
 def test_missing_worker_and_stale_available_version_cannot_complete(setup, monkeypatch):
     values, remote = setup
     values[updates.ALL_KEY] = "true"
-    remote.return_value = {"accepted": True, "supported": True, "version": B[:12], "running_version": A}
+    remote.return_value = {**STAGED, "accepted": True}
     updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
     asyncio.run(fleet.dispatch("install"))
     updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": B})
@@ -318,7 +322,7 @@ def test_lost_action_reply_remains_unconfirmed_not_skipped(setup):
     values[updates.ALL_KEY] = "true"
     async def call(_device, _kind, body, **kwargs):
         if body["operation"] == "status":
-            return {"supported": True, "version": B[:12], "running_version": A}
+            return dict(STAGED)
         raise TimeoutError("reply lost after command delivery")
     remote.side_effect = call
     updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
@@ -569,7 +573,7 @@ def test_never_checked_peer_is_downloaded_before_anything_installs(setup):
         assert state["plan"]["ready"] and state["plan"]["action"] == "install"
         done = await fleet.dispatch("install")
         assert done["sent"] == "install"
-        assert [row["device_id"] for row in done["results"]] == ["peer", "offline", "self"]
+        assert [row["device_id"] for row in done["results"]] == ["peer", "self"]
         assert actions[-1] == "install"
         assert updates._desktop_request["action"] == "install"
     asyncio.run(scenario())

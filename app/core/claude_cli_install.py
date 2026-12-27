@@ -132,6 +132,17 @@ def _clear_orphan():
     _forget_job()
 
 
+def last_job():
+    """The running or last job, without probing the CLI."""
+    with _lock:
+        return dict(_job) if _job else None
+
+
+def owned():
+    """Whether AI Shuffle made this install (another worker may then update it)."""
+    return _owned(claude_cli_status.get_status())
+
+
 def payload():
     cli = claude_cli_status.get_status()
     with _lock:

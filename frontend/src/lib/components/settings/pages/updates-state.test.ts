@@ -12,7 +12,8 @@ import {
 	UpdatesState,
 	describeWorker,
 	installerHint,
-	normalizeUpdateRuntimeStatus
+	normalizeUpdateRuntimeStatus,
+	withProviders
 } from './updates-state.svelte';
 
 const self = (phase: string, extra: Record<string, unknown> = {}) => ({
@@ -259,5 +260,16 @@ describe('a desktop whose launcher only the latest installer updates (installer_
 		expect(normalizeUpdateRuntimeStatus({ phase: 'idle', installer_recommended: true }).installer_recommended).toBe(true);
 		expect(normalizeUpdateRuntimeStatus({ phase: 'idle', installer_recommended: 'true' }).installer_recommended).toBe(false);
 		expect(normalizeUpdateRuntimeStatus({ phase: 'idle' }).installer_recommended).toBe(false);
+	});
+});
+
+describe('withProviders', () => {
+	const claude = { provider: 'claude', name: 'Claude Code', installed_version: '2.1.3', latest_version: '2.1.9' };
+	const worker = (state: string, message?: string) => ({ device_name: 'Studio', online: true, phase: 'idle', providers: [{ ...claude, state, message }] }) as never;
+	it('adds what the update button would also install to an up-to-date worker', () => {
+		const ok = { tone: 'ok' as const, text: 'Up to date' };
+		expect(withProviders(ok, worker('available'))).toEqual({ tone: 'warn', text: 'Up to date. Claude Code update available' });
+		expect(withProviders(ok, worker('failed', 'Claude Code update failed'))).toEqual({ tone: 'warn', text: 'Up to date. Claude Code update failed' });
+		expect(withProviders(ok, worker('updated'))).toBe(ok);
 	});
 });

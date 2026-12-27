@@ -1246,7 +1246,7 @@ curl -X POST http://localhost:8000/api/v1/settings/application-updates \
 }
 ```
 
-With `update_all_workers` on, `scope` is `all` and the action also goes to every other worker on the account; this worker is always queued last. A `download` sent to a worker that has not found the update yet (phase `idle`) is still queued: that worker checks first and downloads only if the check finds an update, and its `reason` says so. Each worker decides for itself and says why in `reason` when it declines: updates disabled, an update already in progress, an update already downloaded, a newer runtime required, nothing downloaded to install, or sessions still running. Offline workers are reported as not queued, and `accepted` is `null` for a worker that could not be reached.
+With `update_all_workers` on, `scope` is `all` and the action also goes to the other workers on the account that need it; this worker is always queued last. `download` goes only to workers that are behind, or to every online worker when none is known to be, and also starts their Claude Code and Antigravity updates; a worker asked only for those has `providers_only: true` in its result. `install` goes only to workers with a downloaded update. A `download` sent to a worker that has not found the update yet (phase `idle`) is still queued: that worker checks first and downloads only if the check finds an update, and its `reason` says so. Each worker decides for itself and says why in `reason` when it declines: updates disabled, an update already in progress, an update already downloaded, a newer runtime required, nothing downloaded to install, or sessions still running. A `check` reports offline workers as not queued; the other actions leave them out, and `accepted` is `null` for a worker that could not be reached.
 
 An `install` on a worker with running chats or background tasks is refused, and that worker's result carries `busy`: a list of `{"session_id", "title", "tasks"}` naming the work. Send `mode: "when_idle"` to restart that worker once its work ends (its result has `deferred: true`, and its status row in `/workers` shows `deferred: true`), or `mode: "stop"` to stop the work the way each chat's Stop button does and then restart. `cancel` drops a waiting `when_idle` restart. A waiting restart lives in the worker's memory: it expires after 12 hours and a worker restart drops it. Returns `409` when updates are turned off or a previous install is still waiting for workers to finish starting.
 
@@ -1262,10 +1262,12 @@ Update status of this worker and, when `update_all_workers` is on or an install 
   "update_all_workers": true,
   "operation": null,
   "workers": [
-    {"device_id": "…", "device_name": "Current worker", "is_self": true, "online": true, "supported": true, "allow_updates": true, "phase": "ready", "version": "…", "running_version": "…", "percent": null, "message": null, "error": null, "reason": null, "request_pending": false}
+    {"device_id": "…", "device_name": "Current worker", "is_self": true, "online": true, "supported": true, "allow_updates": true, "phase": "ready", "version": "…", "running_version": "…", "percent": null, "message": null, "error": null, "reason": null, "request_pending": false, "providers": [{"provider": "claude", "name": "Claude Code", "state": "available", "installed_version": "2.1.3", "latest_version": "2.1.9", "message": null}]}
   ]
 }
 ```
+
+`providers` lists the Claude Code and Antigravity updates on that worker, and is empty when there are none. `state` is `available`, `updating`, `updated` (for ten minutes) or `failed`. A worker on an older version omits the field.
 
 `operation` tracks the most recent install across workers (`null` when there is none). Its `phase` is `waiting`, `complete` or `error`, and each entry in its `workers` has a `status` and `message`.
 
