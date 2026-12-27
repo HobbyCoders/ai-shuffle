@@ -229,6 +229,10 @@ def _push_refspec(branch: str) -> str:
     return f"refs/heads/{branch}:refs/heads/{branch}"
 
 
+class StashRefused(Exception):
+    """Stashing could delete another checkout; the message says why, for the user."""
+
+
 class GitCommitMixin:
     """Mixin providing commit/staging operations for GitService."""
 
@@ -613,6 +617,40 @@ class GitCommitMixin:
             logger.error(f"Error pushing: {e}")
             return False, str(e)
 
+    def _stash_refusal(self, working_dir: str) -> Optional[str]:
+        """Why ``git stash push`` must not run, or None.
+
+        Stashing restores every changed tracked path to HEAD, in the whole
+        repository, so each one follows the rule for discarding it. A submodule
+        that only moved is left alone by both.
+        """
+        unlisted = "Git could not list the changed files, so nothing was stashed."
+        try:
+            top = self._run_git(working_dir, ["rev-parse", "--show-toplevel"])
+            if top.returncode != 0 or not top.stdout.strip():
+                return unlisted
+            root = os.path.realpath(top.stdout.rstrip("\n"))
+            changed = self._run_git(
+                root,
+                ["diff", "--name-only", "--no-renames", "--no-relative",
+                 "--ignore-submodules=all", "-z", "HEAD"],
+            )
+            if changed.returncode != 0:
+                return unlisted
+            for name in filter(None, changed.stdout.split("\0")):
+                # Not UTF-8, or a line break that _run_git may have changed from
+                # a carriage return: the path checked could be another one.
+                shown = name.replace("\n", "\ufffd")
+                if "\ufffd" in shown:
+                    return f"The name of {shown} could not be read, so nothing was stashed."
+                reason = self._restore_refusal(root, name, staged=True)
+                if reason:
+                    return reason
+        except (subprocess.SubprocessError, OSError) as e:
+            logger.warning(f"Listing changed files in {working_dir} failed: {e}")
+            return unlisted
+        return None
+
     def stash_push(self, working_dir: str, message: str = "auto-stash") -> bool:
         """
         Stash uncommitted changes.
@@ -623,7 +661,14 @@ class GitCommitMixin:
 
         Returns:
             True if changes were stashed, False if nothing to stash or error
+
+        Raises:
+            StashRefused: stashing could delete another checkout. Nothing was
+                stashed, and the caller must stop too.
         """
+        refusal = self._stash_refusal(working_dir)
+        if refusal:
+            raise StashRefused(refusal)
         try:
             result = self._run_git(
                 working_dir, ["stash", "push", "-m", message], timeout=30
@@ -789,6 +834,8 @@ class GitCommitMixin:
             error_msg = result.stderr.strip() if result.stderr else "Unknown error"
             logger.warning(f"Pull failed: {error_msg}")
             return False, error_msg, [], target
+        except StashRefused as e:
+            return False, f"Pull stopped: {e} Your branch and files were not changed.", [], target
         except Exception as e:
             # Restore stash on any exception
             if stashed:

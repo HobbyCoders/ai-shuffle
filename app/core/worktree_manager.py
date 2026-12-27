@@ -1073,7 +1073,9 @@ class WorktreeManager:
 
         await run_sync(forget)
 
-    async def cleanup_worktree(self, worktree_id: str, keep_branch: bool = True) -> bool:
+    async def cleanup_worktree(
+        self, worktree_id: str, keep_branch: bool = True, expected_path: Optional[str] = None,
+    ) -> bool:
         """
         Remove a worktree and optionally delete its branch.
 
@@ -1084,6 +1086,7 @@ class WorktreeManager:
         Args:
             worktree_id: The worktree to remove
             keep_branch: If True, keep the branch after removing worktree
+            expected_path: The folder the caller checked; any other is refused
 
         Returns:
             True if successful
@@ -1128,6 +1131,8 @@ class WorktreeManager:
             main_dir = owner["root"] if owner else get_project_working_dir(project)
             expected_common = owner["common"] if owner else None
             worktree_abs_path = get_worktree_working_dir(worktree)
+            if expected_path is not None and worktree_abs_path != expected_path:
+                raise WorktreeError("the worktree no longer points at the folder that was checked")
         except WorktreeError as exc:
             raise WorktreeError(f"Cleanup refused: {exc}; directory and registry record preserved.") from exc
         except (ValueError, TypeError, KeyError) as exc:

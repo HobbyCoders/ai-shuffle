@@ -795,6 +795,20 @@ class GitWorktreeMixin:
         force_rmtree(path)
         return True
 
+    def nested_worktrees(self, root: str) -> List[str]:
+        """This repository's other worktrees that exist inside the worktree *root*.
+
+        They are Git-ignored, so ``git worktree remove`` deletes them together
+        with *root*, uncommitted work included and even without ``--force``.
+        Unlike :meth:`list_worktrees`, raises when Git cannot say.
+        """
+        result = self._run_git(root, ["worktree", "list", "--porcelain"], timeout=10)
+        if result.returncode != 0:
+            raise ValueError(f"Cannot list the worktrees of {root!r}")
+        top = Path(root).resolve()
+        paths = [Path(line[9:].strip()).resolve() for line in result.stdout.split("\n") if line.startswith("worktree ")]
+        return [str(path) for path in paths if path != top and path.is_relative_to(top) and path.is_dir()]
+
     def _registered_worktree_path(self, main_dir: str, path: str) -> str:
         """Return the path git itself has registered for this worktree.
 

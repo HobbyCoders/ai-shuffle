@@ -216,6 +216,94 @@ async def test_an_approver_that_fails_denies_instead_of_hanging(tmp_path):
     assert run.records("decision")[0]["response"]["behavior"] == "deny"
 
 
+@pytest.mark.asyncio
+async def test_a_permission_the_cli_withdraws_takes_its_prompt_along(tmp_path, mock_db):
+    """A hook in the CLI's own settings decided the call. Its prompt goes at
+    once, while the tool still runs; a question open beside it stays (#2261)."""
+    from unittest.mock import AsyncMock
+
+    from app.core.permission_handler import permission_handler
+    from app.db import database, interactions
+
+    sid = "cli-withdraws"
+    database.create_session(session_id=sid, profile_id="default")
+    pending = lambda: [r["payload"]["request_id"] for r in interactions.get_pending_interactions(sid)]  # noqa: E731
+    args = {"command": "make clean"}
+
+    async def can_use_tool(name, tool_input, context):
+        return await permission_handler.request_permission(
+            request_id=context.tool_use_id, session_id=sid, profile_id="p", tool_name=name,
+            tool_input=tool_input, broadcast_func=AsyncMock(), cards=context.cards)
+
+    run = Run(tmp_path, {"turns": [[
+        {"op": "tool_use", "id": "t1", "name": "Bash", "input": args},
+        {"op": "frame", "frame": {"type": "control_request", "request_id": "r1", "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash", "input": args, "tool_use_id": "t1"}}},
+        {"op": "sleep", "s": 1.5},
+        {"op": "cancel", "id": "r1"},
+        {"op": "sleep", "s": 3},
+        {"op": "tool_result", "tool_use_id": "t1", "content": "cleaned"},
+        {"op": "text", "text": "Cleaned up."}, {"op": "result"},
+    ]]})
+    run.adapter._can_use_tool = can_use_tool
+
+    async def watch() -> list:
+        seen = []
+        while len(seen) < 3:
+            if not seen or pending() != seen[-1]:
+                seen.append(pending())
+            await asyncio.sleep(0.02)
+            if len(seen) == 3:
+                break
+        return seen
+
+    question = asyncio.create_task(asyncio.Event().wait())
+    run.adapter._open_prompts["q1"] = (question, None)
+    async with run:
+        watching = asyncio.create_task(watch())
+        turn = asyncio.create_task(run.turn("clean up"))
+        assert await asyncio.wait_for(watching, 10) == [[], ["t1"], []]
+        assert not turn.done()  # before the call had its result
+        messages = await turn
+    assert not question.done()
+    question.cancel()
+    [result] = _tool_results(messages)
+    assert _result_text(result) == "cleaned"
+    assert _text(messages) == "Cleaned up."
+
+
+@pytest.mark.asyncio
+async def test_a_permission_withdrawn_before_the_app_read_it_is_not_asked(tmp_path):
+    from fluid.events.model import PermissionRequest
+
+    asked: list = []
+
+    async def can_use_tool(name, tool_input, context):
+        asked.append(context.tool_use_id)
+        return PermissionResultAllow()
+
+    run = Run(tmp_path, {"turns": [_bash_turn()]})
+    run.adapter._can_use_tool = can_use_tool
+    async with run:
+        emit = run.adapter._engine._emit
+
+        async def withdrawn_first(event):
+            if isinstance(event, PermissionRequest):
+                run.adapter._permission_abandoned(event.request_id)
+                asyncio.get_running_loop().call_later(0.5, answer, event.request_id)
+            return await emit(event)
+
+        def answer(request_id):
+            from fluid.events import RespondPermission
+
+            run.adapter._engine._pending_permissions[request_id].set_result(
+                RespondPermission(request_id=request_id, decision="allow"))
+
+        run.adapter._engine._emit = withdrawn_first
+        await run.turn("status?")
+    assert asked == [] and run.adapter._perm_requests == {}
+
+
 # ─── Pre-approved tools per permission mode ─────────────────────────────────
 
 

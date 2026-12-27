@@ -1705,6 +1705,10 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # Set by release_abandoned(): another engine may own this session now.
         self._abandoned = False
         self._pending_permissions: dict[str, asyncio.Future] = {}
+        # Told the request_id of a PermissionRequest that ended with no answer
+        # from the host (the CLI withdrew it, the wait timed out or the turn
+        # was stopped), so the host can take its own prompt down.
+        self.on_permission_abandoned: Callable[[str], None] | None = None
         # Loop-issued control_requests awaiting their control_response, by
         # request_id (the outbound mirror of _pending_permissions).
         self._pending_controls: dict[str, asyncio.Future] = {}
@@ -5702,9 +5706,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         (``_watch_parked_stdout``). Its frames are queued for the turn's
         reader, in order. A ``control_cancel_request`` for this request (a
         ``PermissionRequest`` hook in the CLI's own settings answered first,
-        say) ends the wait with no reply: the CLI has moved on. The host's
-        prompt is not withdrawn (fluid has no event for that); its late answer
-        finds no pending request and is dropped. EOF ends the wait the same
+        say) ends the wait with no reply: the CLI has moved on. The host is
+        told (``on_permission_abandoned``); an answer that still comes finds no
+        pending request and is dropped. EOF ends the wait the same
         way, and the turn's reader reports the closed stream.
 
         With no host subscribed to the session's events nobody can see the
@@ -5775,6 +5779,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             await asyncio.gather(watch, return_exceptions=True)
             self._pending_permissions.pop(bridge.fluid_request_id, None)
             self._parked_permission = None
+            if not fut.done() and self.on_permission_abandoned is not None:
+                self.on_permission_abandoned(bridge.fluid_request_id)
         allow = resp.decision in ("allow", "allow_always")
         # An allow may carry a rewritten input (the SDK's ``updatedInput``) —
         # that is how a decider feeds data back into the tool call, e.g. the

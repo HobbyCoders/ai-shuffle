@@ -90,7 +90,7 @@ import weakref
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, List, NamedTuple, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, List, NamedTuple, Optional, Set, Tuple, cast
 
 import httpx
 
@@ -516,6 +516,8 @@ class HarnessAdapter:
         # app and what it put up (_close_prompt). And, with their call, those of
         # the app tools served to the claude CLI (_withdraw_dropped).
         self._open_prompts: Dict[str, Tuple[asyncio.Task, Any]] = {}
+        # Requests the engine gave up on before the app had read them.
+        self._abandoned_permissions: Set[str] = set()
         self._bridged_asks: List[Tuple[str, Any]] = []
         self._is_delegated: bool = False
         self._provider_kind: Optional[str] = None
@@ -1029,6 +1031,7 @@ class HarnessAdapter:
             from app.core.owner_confirm import deny_carries_steers
 
             self._engine.deny_carries_steers = deny_carries_steers
+            self._engine.on_permission_abandoned = self._permission_abandoned
         else:
             provider_client, provider_http = await _build_provider_client(kind, options)
             timer.step("provider_client")
@@ -3733,7 +3736,7 @@ class HarnessAdapter:
 
         A "Send now" that ends the call takes its card down with it, and no
         answer revives it. Any other cancellation (an evicted session, a
-        shutdown) leaves the card open.
+        shutdown) takes down a permission prompt and leaves a question open.
         """
         from types import SimpleNamespace
 
@@ -3756,6 +3759,18 @@ class HarnessAdapter:
             raise
         finally:
             self._bridged_asks.remove(asking)
+
+    def _permission_abandoned(self, request_id: str) -> None:
+        """The engine stopped waiting for this permission without an answer
+        (the CLI's own hook decided it, say): end the app's wait, and its
+        prompt goes with it. Only that call's; questions never come here."""
+        call = next((c for c, r in self._perm_requests.items() if r == request_id), None)
+        prompt = self._open_prompts.get(call) if call is not None else None
+        if call is None or prompt is None:
+            self._abandoned_permissions.add(request_id)  # its event is still on the way
+            return
+        self._perm_requests.pop(call, None)
+        prompt[0].cancel()
 
     async def _close_prompt(self, event: Any) -> None:
         """Take down the prompt of a call that a mid-turn message skipped or
@@ -3859,6 +3874,10 @@ class HarnessAdapter:
                     # and mode it runs in and whether or not an approver is
                     # attached: its ceiling answers every prompt here.
                     await self._answer_work_run(translated)
+                    continue
+                if isinstance(translated, PermissionRequestEvent) and translated.request_id in self._abandoned_permissions:
+                    self._abandoned_permissions.discard(translated.request_id)
+                    self._perm_requests.pop(translated.tool_use_id, None)
                     continue
                 if isinstance(translated, PermissionRequestEvent) and self._can_use_tool:
                     # SDK parity: permission prompts (and fluid QuestionRequest
