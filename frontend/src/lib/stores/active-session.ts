@@ -153,6 +153,8 @@ export interface ActiveSessionState {
 	 *  targets that turn — a stop delivered after its turn settled then no-ops
 	 *  server-side instead of interrupting the successor turn (GitHub #585). */
 	liveTurnId: string | null;
+	/** The thinking row the v2 feed is still writing, by message id. */
+	liveThoughtId?: string | null;
 	/** The turn this device pressed Stop on, or STOP_TURN_NOT_NAMED before the feed names it (see not-sent-hold). */
 	stopRequestedTurnId?: string | null;
 	/** The sends that waiting Stop was pressed on that may still run, oldest first. An

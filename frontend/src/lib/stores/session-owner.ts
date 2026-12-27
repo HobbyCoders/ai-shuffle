@@ -1,6 +1,7 @@
 import { TAB_ACTIVE_SESSION_KEY } from './device-id';
 import { EMPTY_CHAT_KEY } from './session/empty-chat-memory';
 import { sessionEphemeralCache } from './session-cache';
+import { thoughtChoices } from './session/thought-choices';
 import { writable } from 'svelte/store';
 
 /** A per-tab marker: another tab changing accounts must not relabel this tab's draft. */
@@ -35,6 +36,7 @@ export function bindSessionOwner(
  if (changed) {
   epoch++;
   sessionEphemeralCache.clear();
+  thoughtChoices.clear();
   try {
    sessionStorage.removeItem(TAB_ACTIVE_SESSION_KEY);
    sessionStorage.removeItem(EMPTY_CHAT_KEY);

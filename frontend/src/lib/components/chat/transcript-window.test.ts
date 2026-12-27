@@ -39,6 +39,19 @@ describe('bounded transcript range controller', () => {
 		expect(window.extendNewer()).toEqual(before);
 	});
 
+	it('asks for the selection only when it could change what is mounted', () => {
+		// The read forces a layout, and a short nested list is recounted in the
+		// middle of a commit that also evicts rows above it.
+		const getPinnedRange = vi.fn(() => ({ start: 0, end: 1 }));
+		const window = createTranscriptWindow({ cap: 60, step: 20, getPinnedRange });
+		expect(window.setItemCount(59)).toEqual({ start: 0, end: 59 });
+		expect(window.setItemCount(60, { followTail: false })).toEqual({ start: 0, end: 60 });
+		expect(getPinnedRange).not.toHaveBeenCalled();
+		expect(window.setItemCount(61, { followTail: true })).toEqual({ start: 0, end: 60 });
+		expect(getPinnedRange).toHaveBeenCalled();
+		expect(window.selectionLimited).toBe(true);
+	});
+
 	it('centres jumps, keeps historical readers in place on append, and returns to latest', () => {
 		const window = createTranscriptWindow();
 		window.setItemCount(2000);

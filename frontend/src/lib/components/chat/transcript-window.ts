@@ -140,7 +140,11 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 	let front: { start: number; rows: number } | null = null;
 	function commit(start: number, end: number, readingIndex?: number | null): TranscriptRange {
 		selectionLimited = false;
-		const selected = getPinnedRange?.();
+		// Nothing to pin when every row is mounted. Do not ask: reading the native
+		// selection forces a layout, and a nested list asks in the commit that
+		// evicts the transcript's oldest rows, before their gap is there to hold
+		// the scroll position.
+		const selected = start === 0 && end === count ? null : getPinnedRange?.();
 		let pinned = selected;
 		// Explicit selection keeps its existing stronger budget priority. A soft
 		// viewport key must not enlarge that span and admit unselected content.

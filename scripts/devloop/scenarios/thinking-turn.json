@@ -1,0 +1,18 @@
+{
+  "description": "One turn that thinks, runs a command, thinks again at length, runs another, thinks for a moment and answers.",
+  "tps": 12,
+  "steps": [
+    {
+      "reasoning": "The request names a folder, so the first thing to know is what is in it. A plain listing is enough: names and sizes tell me which file to read next. I will keep the command small, so its output stays easy to check against the question.\n\nThen I can decide what to read.",
+      "tool_calls": [{"name": "Bash", "input": {"command": "sleep 3; ls -la"}}]
+    },
+    {
+      "reasoning": "The listing shows a small repository with a readme and a source folder.\n\n**What matters here**\n\nThe question is about the setup, so the readme comes first. The source folder only matters if the readme leaves something open.\n\n- The readme is short, so reading all of it costs little.\n- The source folder has one entry point, which makes the second step cheap too.\n- Nothing here suggests a build step that has to run first.\n\n**What could go wrong**\n\nThe readme may be older than the code. If it names a command that no longer exists, the answer has to say so rather than repeat it. The history would show when each file last changed, and that settles which one to trust.\n\n**Order of work**\n\nRead the history first, because it is one command and it decides how much the readme can be relied on. After that the answer is either a direct quote from the readme or a correction of it.\n\nOne more point: the reply should stay short. The person asked a small question, and the evidence fits in two sentences.",
+      "tool_calls": [{"name": "Bash", "input": {"command": "sleep 3; git log --oneline -5"}}]
+    },
+    {
+      "reasoning": "That settles it.",
+      "text": "The folder is a small repository. Its history and its readme agree, so the setup steps in the readme still hold. Start with the readme, then open the source folder for the entry point."
+    }
+  ]
+}

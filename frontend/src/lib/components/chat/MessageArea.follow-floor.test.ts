@@ -538,7 +538,7 @@ const readerTouch = between('let touchLastY = 0;', '/**\n\t * Put a reader').rep
 const readerLoadOlder = between('function loadOlderItems()', 'function loadNewerItems()');
 function readerEdgeProbe(kind: 'scroll' | 'wheel' | 'touch' | 'explicit', top: number, gap: number, overrides = {}) {
 	const env = { top, gap, up: true, shifting: false, held: false, older: 0, follows: true, preserveReading: false, start: 10, leftOut: false, loads: 0, ...overrides };
-	new Function('env', 'kind', 'isUserScrollUpGesture', `
+	new Function('env', 'kind', 'isUserScrollUpGesture', 'overOpenThought', `
 		let leadingGap = env.gap, windowShifting = env.shifting, mountedStart = env.start, mountedEnd = 100;
 		const $activeSession = { olderHistory: env.failed ? 'failed' : env.leftOut ? 'available' : null };
 		const earlierShown = mountedStart > 0 || env.leftOut, pageOlderOnceLoaded = () => { env.loads++; };
@@ -562,7 +562,7 @@ function readerEdgeProbe(kind: 'scroll' | 'wheel' | 'touch' | 'explicit', top: n
 			handleTouchStart({ touches: [{ clientY: 100 }] });
 			handleTouchMove({ touches: [{ clientY: env.up ? 120 : 80 }] });
 		}
-	`)(env, kind, isUserScrollUpGesture);
+	`)(env, kind, isUserScrollUpGesture, () => false);
 	return env;
 }
 
