@@ -48,9 +48,9 @@
 	const facts = $derived.by(() => {
 		if (!inbox) return '';
 		const count = `${shown.length} ${serverState === 'all' ? (shown.length === 1 ? 'pull request' : 'pull requests') : serverState}`;
-		const passed = rows.filter((row) => row.stands.order === 0).length;
-		const failed = rows.filter((row) => row.stands.mark === 'failed').length;
-		return [count, passed ? `${passed} passed` : '', failed ? `${failed} failed` : ''].filter(Boolean).join(', ');
+		const checked = (checks: string) => shown.filter((pr) => pr.state === 'open' && pr.checks === checks).length;
+		const passed = checked('passing'), failed = checked('failing');
+		return [count, passed ? `checks passed on ${passed}` : '', failed ? `checks failed on ${failed}` : ''].filter(Boolean).join(', ');
 	});
 	const filterCount = $derived(Number(filters.review !== 'any') + Number(filters.checks !== 'any') + Number(filters.project !== 'any') + Number(filters.hideDrafts));
  const filtered = $derived(filterCount > 0);

@@ -55,6 +55,15 @@ describe('PrInboxCard', () => {
 	});
 	afterEach(() => { cleanup(); platform.set('desktop'); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+	it('counts every pull request whose checks passed, waiting for a review or not', async () => {
+		getPullRequestInbox.mockResolvedValue({ skipped: [], repos: ['o/alpha'], items: [
+			pr({ number: 1, review: 'approved', checks: 'passing' }), pr({ number: 2, review: 'review_required', checks: 'passing' }),
+			pr({ number: 3, checks: 'failing' }), pr({ number: 4, checks: 'pending' })
+		] });
+		render(PrInboxCard);
+		expect(await screen.findByText('4 open, checks passed on 2, checks failed on 1')).toBeTruthy();
+	});
+
 	it('asks the server again when the state changes', async () => {
 		render(PrInboxCard);
 		await screen.findByRole('list', { name: 'Pull requests' });
