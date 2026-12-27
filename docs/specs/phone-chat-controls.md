@@ -267,12 +267,22 @@ Counted from the composer to the change being made. What a person reads or chang
 ## Implementation shape
 
 - `phone/MobileComposerControlsSheet.svelte` draws one question at a time: Model (`ModelPickerPanel` in `sheet` mode), Permission, Usage (`ContextUsageBar inline`, which shows `UsagePanel`), Agent, Runs on, Project, and the task list (`RunningTasksList`). For Agent, Runs on and Project it is the host of the shared selector's own menu: the selector is in the panel or on the page, and opening its menu opens the sheet (`phone/picker-hosts.svelte.ts`). Layers that Back closes first are kept in `ui/sheet-layers.ts`.
-- `ModelPickerPanel`'s `sheet` mode lifts its height limit, makes its search row sticky with the "Context limit" jump, puts Context limit after the list under a heading that names the model, scrolls the sheet (not a list of its own) to the checked row as it opens, and outlines the Enter target while a search is typed. The desktop picker does not use the mode and is as it was.
-- `phone/ComposerLine.svelte` draws the status line, and the effort bar in its place. `phone/EffortControl.svelte` is that bar with its bolt and notes, used there and in a new chat's panel. `phone/ComposerPanel.svelte` is the panel. `SpeedBolt.svelte` (the bolt, its steps and names), `speed-energy.css` (the glow and sweep behind it) and `SpeedLabel.svelte` are shared with the desktop's effort card. `phone/ComposerToolButton.svelte` is the button, and `phone/composer-tools.ts` holds its marks and the motion. `phone/phone-composer.css` places the parts. `phone/NewChatStart.svelte` is what sits under the words of a new chat, with its rules in `phone/context-line.ts`; `phone/ProjectNames.svelte` is the names along the top.
+- `ModelPickerPanel`'s `sheet` mode lifts its height limit, makes its search row sticky with the "Context limit" jump, puts Context limit after the list under a heading that names the model, scrolls the sheet (not a list of its own) to the checked row as it opens, and outlines the Enter target while a search is typed. The desktop's floating picker does not use the mode.
+- `phone/ComposerLine.svelte` draws the status line, and the effort bar in its place. `phone/EffortControl.svelte` is that bar with its bolt and notes, used there and in a new chat's panel. `phone/ComposerPanel.svelte` is the panel. `SpeedBolt.svelte` (the bolt, its steps and names), `speed-energy.css` (the glow and sweep behind it) and `SpeedLabel.svelte` are its parts. `phone/ComposerToolButton.svelte` is the button, and `phone/composer-tools.ts` holds its marks and the motion. `phone/phone-composer.css` places the parts. `phone/NewChatStart.svelte` is what sits under the words of a new chat, with its rules in `phone/context-line.ts`; `phone/ProjectNames.svelte` is the names along the top.
 - `composer-shell.ts` names the sheets (`ComposerSheetKind`: model, permissions, usage, agent, runner, project, tasks) and what the composer is told about tasks (`ComposerTasksState`), the chat's run (`ComposerSetupState`, with its speed in `ComposerSpeedState`) and its reading (`ComposerUsageState`, from the sheet's own `ContextUsageBar`, so the line and the Usage page show one number). `ControlsDock` opens a sheet by kind (`setMobileSheet`).
 - `phone/quick-controls.ts` keeps the slide's end point (`slideAnswer`), the labels and `taskSummary`.
 
-The desktop composer does not change.
+## On the desktop
+
+The desktop has the same composer since 2026-12-27 (owner's design), from the same components. `phoneLayout.active` now decides touch or mouse, not which composer: `phone/desktop-composer.css` fits the parts to a large screen, and these things differ.
+
+- **The lists float.** What rises as a sheet on the phone stands next to the word or tile that opened it (`MobileComposerControlsSheet`'s `floating`): no scrim, no handle and no Back step. Escape, a press elsewhere or the opener again closes it, and focus returns to the opener. Branch and Folders float beside their tiles too.
+- **Bypass** is one click. The phone asks again because of double taps.
+- **The panel** is four tiles wide in a chat under way. In a new chat the model, usage and effort are one card beside the tiles, under the page's buttons.
+- **A running chat without a project** has a Project tile that attaches one. The phone keeps that in its top bar.
+- **A new chat** has the picker with its search on "More" and Ctrl+P (⌘P). A sideways swipe is the phone's alone.
+- **What waits on you** stands on the composer's card, and the status line stays above both. The cards are the desktop's own, with their keys: Enter approves, Escape denies. Vault requests keep their own card above the line.
+- **Keys** in the text are as they were: Enter sends, Shift+Enter breaks the line.
 
 ## Acceptance
 

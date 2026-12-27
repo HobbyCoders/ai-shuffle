@@ -64,6 +64,16 @@ export const JUMP_TO_LATEST_DELAY_MS = 150;
 /** Current-turn prompt offset from the top edge of the transcript viewport. */
 export const CURRENT_TURN_ANCHOR_OFFSET = 16;
 
+/**
+ * Where a prompt rests below the top of the view. `topRoom` is what the chat's
+ * top edge (its small title, the Git pill) covers there; `headEnd` is where the
+ * large title above the first prompt ends, or 0 without one. That prompt rests
+ * right under the title: the chat starts at its start.
+ */
+export function promptRestOffset(anchorTop: number, topRoom = 0, headEnd = 0): number {
+	return headEnd > 0 && anchorTop <= headEnd ? Math.max(0, anchorTop) : CURRENT_TURN_ANCHOR_OFFSET + topRoom;
+}
+
 /** Quiet end breathing room once a growing response has consumed its reserve. */
 export const MIN_TRANSCRIPT_TAIL_RESERVE = 24;
 
@@ -291,6 +301,8 @@ export interface DisclosureGeometry {
 	promptTop: number | null;
 	/** At the click, the latest prompt was at its resting place or above it. */
 	pastPrompt: boolean;
+	/** Where the latest prompt rests below the top of the view (promptRestOffset). */
+	anchorOffset?: number;
 }
 
 /**
@@ -303,7 +315,7 @@ export interface DisclosureGeometry {
 export function resolveDisclosureScrollTop(g: DisclosureGeometry): number {
 	const held = g.scrollTop + g.edgeShift;
 	if (!g.closed) return Math.max(0, held);
-	const promptRest = g.promptTop === null ? 0 : resolveCurrentTurnAnchorScrollTop(g.promptTop);
+	const promptRest = g.promptTop === null ? 0 : resolveCurrentTurnAnchorScrollTop(g.promptTop, g.anchorOffset);
 	const rest = Math.max(promptRest, g.contentEnd + MIN_TRANSCRIPT_TAIL_RESERVE - g.clientHeight);
 	return Math.max(0, Math.min(rest, g.pastPrompt ? Math.max(held, promptRest) : held));
 }

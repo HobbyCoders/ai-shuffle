@@ -47,10 +47,12 @@ export interface CardParts {
 	line: () => HTMLElement | null;
 	/** A new chat is written on the page: there is no card yet. */
 	onPage: () => boolean;
+	/** The status line stays above the card while it holds a prompt (a desktop). */
+	lineOnTop?: () => boolean;
 }
 
 /** Follow the card's size for as long as it is on screen. */
-export function followCard({ island, surface, text, line, onPage }: CardParts): () => void {
+export function followCard({ island, surface, text, line, onPage, lineOnTop }: CardParts): () => void {
 	if (typeof ResizeObserver === 'undefined') return () => {};
 	let total = 0;
 	let shown = 0;
@@ -70,9 +72,15 @@ export function followCard({ island, surface, text, line, onPage }: CardParts): 
 			return;
 		}
 		const above = line()?.offsetHeight ?? 0;
-		const lift = prompt?.isConnected ? prompt.offsetHeight + above : 0;
+		const held = prompt?.isConnected ? prompt.offsetHeight : 0;
+		// A line that keeps its place above the card is not in it.
+		const lift = !held ? 0 : lineOnTop?.() ? held : held + above;
 		const own = island.offsetHeight - above;
 		if (own <= 0) return;
+		const view = lineOnTop?.() ? island.closest<HTMLElement>('.chat-view') : null;
+		view?.style.setProperty('--prompt-lift', `${held}px`);
+		view?.style.setProperty('--line-drop', `${held ? above : 0}px`);
+		island.toggleAttribute('data-holds-prompt', !!view && held > 0);
 		const next = own + lift;
 		surface.style.setProperty('--card-lift', `${lift - above}px`);
 		// The first size, and a size read while hidden, is where it starts.
@@ -105,9 +113,13 @@ export function followCard({ island, surface, text, line, onPage }: CardParts): 
 		textLeft = left;
 		running = play(surface, [{ clipPath: clip(total - before, radius) }, { clipPath: clip(total - next, radius) }]);
 		const travel = next - before;
-		if (running && answered instanceof HTMLElement && !lift) leaveWith(surface, answered, island.offsetHeight);
+		const onTop = !!lineOnTop?.();
+		if (running && answered instanceof HTMLElement && !lift) {
+			answered.style.translate = 'none';
+			leaveWith(surface, answered, onTop ? own : island.offsetHeight);
+		}
 		// The line above the card rides on its edge.
-		if (lift) lineRunning = play(prompt?.previousElementSibling, [{ transform: `translateY(${travel}px)` }, { transform: 'none' }]);
+		if (lift || (onTop && answered)) lineRunning = play(onTop ? line() : prompt?.previousElementSibling, [{ transform: `translateY(${travel}px)` }, { transform: 'none' }]);
 		if (lift) {
 			// The prompt shows only as far as the card has grown.
 			if (travel > 0) promptRunning = play(prompt, [{ clipPath: `inset(${Math.min(lift, travel)}px 0px 0px 0px)` }, { clipPath: 'inset(0px)' }]);

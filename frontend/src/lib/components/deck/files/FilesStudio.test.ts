@@ -12,6 +12,9 @@ import { files, type FileItem } from '$lib/stores/files.svelte';
 import FilesStudio from './FilesStudio.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 
+// No router: closing a file is the in-page step back.
+vi.mock('$app/navigation', () => ({ pushState: () => { throw new Error('No router in this component test'); } }));
+
 function item(name: string, type: 'file' | 'directory' = 'file', dir = ''): FileItem {
 	return {
 		name, type, size: 2048, sizeFormatted: '2 KB', path: dir ? `${dir}/${name}` : name,
@@ -146,6 +149,13 @@ describe('FilesStudio listing', () => {
 		await fireEvent.keyDown(fileRow, { key: 'Enter' });
 		expect(screen.getByRole('region', { name: 'Preview of notes.md' })).toBeTruthy();
 		expect(sent('GET', '/workspace/files')).toHaveLength(before);
+
+		// The file has the page; closing it brings back the folder, at its row.
+		expect(screen.getByRole('heading', { level: 2, name: 'notes.md' })).toBeTruthy();
+		expect(screen.queryByRole('region', { name: 'File list' })).toBeNull();
+		await new Promise((done) => setTimeout(done));
+		await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+		await waitFor(() => expect(document.activeElement?.getAttribute('data-file')).toBe('notes.md'));
 	});
 });
 

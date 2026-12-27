@@ -239,12 +239,16 @@
   </ViewPanel>
  {/snippet}
  {#snippet main()}
-  <DetailPane width="data" contentFirst name={`Last ${parseInt(selectedPreset)} days`} subtitle={`${formatDisplayDate(startDate)} — ${formatDisplayDate(endDate)} · Usage, estimated spend and activity`}>
-   {#snippet heading()}<h2 class="stats-title">Last {parseInt(selectedPreset)} days</h2>{/snippet}
-   {#if stacked}
+  {#snippet pageActions()}
+   <button type="button" class="st-btn icon" title="Export usage by provider as CSV" aria-label="Export usage by provider as CSV" onclick={handleExport} disabled={exportLoading}>{#if exportLoading}<Loader2 size={16} class="stats-spin" />{:else}<Download size={16} />{/if}</button>
+   <button type="button" class="st-btn icon" title="Refresh" aria-label="Refresh" onclick={handleRefresh} disabled={refreshing || loading}><RefreshCw size={16} class={refreshing ? 'stats-spin' : ''} /></button>
+  {/snippet}
+  <DetailPane width="data" contentFirst primary={platform.isDesktop ? pageActions : undefined} name={platform.isDesktop ? 'Stats' : `Last ${parseInt(selectedPreset)} days`} subtitle={platform.isDesktop ? `${formatDisplayDate(startDate)} to ${formatDisplayDate(endDate)}` : `${formatDisplayDate(startDate)} — ${formatDisplayDate(endDate)} · Usage, estimated spend and activity`}>
+   {#snippet heading()}<h2 class="stats-title">{#if platform.isDesktop}Stats{:else}Last {parseInt(selectedPreset)} days{/if}</h2>{/snippet}
+   {#if stacked || platform.isDesktop}
     <div class="stats-controls">
      <Segmented label="Date range" options={PRESETS.map(p => ({value: p.id, label: p.label}))} value={selectedPreset} onchange={selectPreset} />
-
+     {#if platform.isDesktop && !loading && !allEmpty}<nav class="stats-jump" aria-label="Jump to">{#each sections as section}<button type="button" onclick={() => jump(section.id)}>{section.label}</button>{/each}</nav>{/if}
     </div>
    {/if}
    {#if error}<div role="alert"><InlineBanner>{error}</InlineBanner></div>{/if}
@@ -640,4 +644,27 @@
 	@container st-detail (max-width: 350px) {
 		.prov-row { grid-template-areas: 'label label val' 'track track track' 'turns tokens tokens' 'tags tags note'; }
 	}
+	/* The desktop page: figures on the page itself, no frames and no rules between them. */
+	:global(html[data-platform='desktop']) .stats-controls { gap: 12px; margin-bottom: 28px; }
+	:global(html[data-platform='desktop']) .stats-controls :global(.st-seg button) { min-height: 28px; }
+	.stats-jump { display: flex; flex-wrap: wrap; gap: 2px; margin-right: -10px; }
+	.stats-jump button { height: 32px; padding: 0 10px; border: 0; border-radius: 16px; background: none; color: var(--st-mfg); font-size: 14px; }
+	.stats-jump button:hover { background: var(--st-hover); color: var(--st-fg); }
+	:global(html[data-platform='desktop']) .metrics { gap: 24px 0; }
+	:global(html[data-platform='desktop']) .metrics > .metric { padding: 0 16px; border: 0; }
+	:global(html[data-platform='desktop']) .blabel { margin-bottom: 2px; font-size: 14px; }
+	:global(html[data-platform='desktop']) .bignum { font-size: min(34px, 15.5cqi); font-weight: 640; letter-spacing: -0.032em; line-height: 42px; }
+	:global(html[data-platform='desktop']) .bsub { margin-top: 2px; font-size: 13.5px; line-height: 20px; }
+	:global(html[data-platform='desktop']) .stats-section { margin-top: 52px; }
+	:global(html[data-platform='desktop']) .stats-section h3 { margin-bottom: 14px; font-size: 18px; font-weight: 620; line-height: 26px; letter-spacing: -0.016em; }
+	:global(html[data-platform='desktop']) .stats-content { padding: 4px 16px; }
+	:global(html[data-platform='desktop']) .stats-empty-row { padding: 0 16px; }
+	:global(html[data-platform='desktop']) .stats-empty-row h3 { margin: 0; }
+	:global(html[data-platform='desktop']) :is(.prov-name, .brk-name, .top-name, .prov-cost-val, .brk-val, .top-val) { font-size: 14.5px; }
+	:global(html[data-platform='desktop']) .prov-row { border-top: 0; min-height: 44px; }
+	:global(html[data-platform='desktop']) .prov-head { min-height: 0; }
+	:global(html[data-platform='desktop']) .top-row { border-radius: 12px; }
+	:global(.stats-spin) { animation: stats-spin 1s linear infinite; }
+	@keyframes stats-spin { to { transform: rotate(360deg); } }
+	@media (prefers-reduced-motion: reduce) { :global(.stats-spin) { animation: none; } }
 </style>

@@ -16,6 +16,8 @@
 	interface Props {
 		projectName: string;
 		sheetMode?: boolean;
+		/** With `sheetMode`: the list floats next to its tile (a desktop) instead of opening in place. */
+		floating?: boolean;
 		/**
 		 * `sentence`: the new-session hero's project word. The trigger reads as
 		 * a word ("ai-shuffle +1") and the same panel drops down centred under it.
@@ -30,7 +32,7 @@
 		onSwitch?: (trigger: HTMLElement) => void;
 	}
 
-	let { projectName, sheetMode = false, variant = 'chip', onClear, onSwitch }: Props = $props();
+	let { projectName, sheetMode = false, floating = false, variant = 'chip', onClear, onSwitch }: Props = $props();
 	const shortcutHint = projectPickerShortcutHint();
 	const sentence = $derived(variant === 'sentence' && !sheetMode);
 	let panel = $state<HTMLDivElement>();
@@ -158,8 +160,8 @@
 	</button>
 	{/if}
 	{#if open}
-		<div class="workspace-dropdown" class:floating={sentence} role="dialog" aria-label="Workspace folders" aria-busy={saving}
-			bind:this={panel} use:floatingMenu={{ anchor: trigger, align: 'start', enabled: sentence }}>
+		<div class="workspace-dropdown" class:floating={sentence || floating} role="dialog" aria-label="Workspace folders" aria-busy={saving} data-composer-owned-overlay={floating ? 'true' : undefined}
+			bind:this={panel} use:floatingMenu={{ anchor: trigger, align: 'start', enabled: sentence || floating }}>
 			<div class="menu-heading">Workspace folders</div>
 			<div class="folder-list">
 				<div class="folder-row" title={mainProject?.path ?? projectName}>

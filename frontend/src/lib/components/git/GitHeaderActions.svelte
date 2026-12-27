@@ -1,33 +1,29 @@
 <script lang="ts">
 	import '$lib/components/ui/surfaces.css';
 	/**
-	 * GitHeaderActions - the chat header's git cluster, folded into one button.
+	 * GitHeaderActions - the chat's Git, as one button that opens a panel.
 	 *
-	 * The header shows a single button whose label is whatever needs the user
-	 * first (merge conflicts, commits behind, uncommitted
-	 * changes, commits to push, an open PR, or "up to date" — see
-	 * computeHeaderSummary). It opens a panel that tells the whole story in
-	 * order: the branch against its base, the Ship It pipeline with the next
-	 * step lit, each git action as a row with an in-panel editor, and the
-	 * changed files. It is Git only: swarms and agent transcripts live in the
-	 * running-tasks list, and Vault on the header's Vault icon and
-	 * in the chat's own prompt (#1816).
+	 * On the desktop the button is a pill at the chat's top right. It says the
+	 * one thing worth knowing now (computePill: conflicts, commits behind, changed
+	 * lines, commits to push, the pull request and how far it is) and is absent
+	 * when there is nothing to say and nothing to do. Clicked, it grows into its
+	 * panel, and closing sends it back (pill-motion.ts). The panel has the next
+	 * step as one large button with Ship It beside it, the changed files, and a
+	 * More for each action's options (GitActionOptionsDropdown, in the same
+	 * panel). It is Git only: Vault has its own place in the chat (#1816).
 	 *
-	 * Each mutating action (Commit / Push / Pull / Create PR / Ship It) keeps
-	 * its split shape inside the panel: the row runs the action immediately
-	 * with saved defaults, and its chevron opens a compact
-	 * GitActionOptionsDropdown for per-invocation overrides. Editors and operation
-	 * progress share the same surface, with Back returning to the overview.
-	 *
-	 * In a narrow web window the panel becomes a bottom sheet behind a scrim; the
-	 * phone app shows the next step and a More menu in its shared PhoneSheet. A real Git load failure keeps a
-	 * direct "Git unavailable" retry. Confirmed non-repositories render nothing.
+	 * `compact` is the phone width's icon in the bar: there the same panel is a
+	 * bottom sheet, and in the phone app the shared PhoneSheet with its own short
+	 * overview. A Git load failure keeps a direct "Git unavailable" retry.
+	 * Confirmed non-repositories render nothing.
 	 */
-	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { flushSync, onDestroy, onMount, tick, untrack } from 'svelte';
 	import { obscuresTranscript } from '$lib/components/chat/transcript-reading-area';
 	import GitProgressPopover from './GitProgressPopover.svelte';
 	import { gitOperationState, gitOperations } from '$lib/stores/gitOperations.svelte';
-	import { GitBranch, GitCommitHorizontal, GitPullRequest, ChevronDown, ArrowDownToLine, ArrowUpFromLine, Rocket, TriangleAlert, ExternalLink, X, GitMerge, Eye } from 'lucide-svelte';
+	import { GitBranch, GitPullRequest, ChevronDown, ArrowDownToLine, ArrowUpFromLine, TriangleAlert, ExternalLink, X, GitMerge } from 'lucide-svelte';
+	import { growPanel, shrinkPanel } from './pill-motion';
+	import { prChecks } from '$lib/stores/pr-checks.svelte';
 	import { autoMerge } from '$lib/stores/auto-merge.svelte';
 	import { prWatches, repoFromPrUrl, watchKey, watchSummary } from '$lib/stores/pr-watches.svelte';
 	import { git, gitSnapshot, gitMode } from '$lib/stores/git.svelte';
@@ -37,7 +33,7 @@
 	import { computeShowShipIt } from '$lib/stores/derived/ship-it-visibility';
 	import { isCurrentHeadMerged } from '$lib/stores/derived/merged-pr';
 	import { computePrimaryAction, mergeBlockedByMergeability, type PrimaryGitAction } from '$lib/stores/derived/git-primary-action';
-	import { computeCompactBadge, computeHeaderSummary, computeOperationLabel, computePipeline, computeUncommittedChanges, computeUnreadableCheckoutSummary } from '$lib/stores/derived/git-header-summary';
+	import { computeCompactBadge, computeHeaderSummary, computeOperationLabel, computePill, computePipeline, computePrPhase, computeUncommittedChanges, computeUnreadableCheckoutSummary } from '$lib/stores/derived/git-header-summary';
 	import { gitWritesBlocked, shouldShowGitPanelTrigger } from '$lib/components/layout/git-header-visibility';
 	import GitActionOptionsDropdown, { editorTitles } from './GitActionOptionsDropdown.svelte';
 	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
@@ -69,7 +65,7 @@
 		 *  This ensures the correct branch shows immediately without waiting for the store to load. */
 		worktreeBranch?: string | null;
 		/** Existing PR to merge through Ship It */
-		openPR?: { number: number; title: string; url: string; mergeable?: boolean | null } | null;
+		openPR?: { number: number; title: string; url: string; mergeable?: boolean | null; draft?: boolean } | null;
 		/** Mutating actions. A bare row click passes no options (falling back to
 		 *  the gitActionPreferences defaults); the option popover passes an
 		 *  explicit bag. Pass the MainPanel handlers directly so both paths flow
@@ -213,27 +209,31 @@
 		const op = $gitOperationState;
 		if (!panelOpen && op.active && op.status === 'done' && !op.pinned) untrack(() => gitOperations.dismiss());
 	});
-	const commitOptsOpen = $derived($openHeaderDropdown === 'git-commit');
-	const pushOptsOpen = $derived($openHeaderDropdown === 'git-push');
-	const pullOptsOpen = $derived($openHeaderDropdown === 'git-pull');
-	const prOptsOpen = $derived($openHeaderDropdown === 'git-pr');
-	const shipItOptsOpen = $derived($openHeaderDropdown === 'git-shipit');
 	let triggerRef = $state<HTMLButtonElement | null>(null);
 	let panelRef = $state<HTMLDivElement | null>(null);
-	// The native mobile build stays a sheet on foldables at ANY width. Web
-	// windows use a sheet on phones and coarse-pointer tablets.
-	let sheetLayout = $state(platform.isMobile);
-	onMount(() => {
-		if (typeof window.matchMedia !== 'function') return;
-		const media = window.matchMedia('(max-width: 700px), (pointer: coarse)');
-		const update = () => { sheetLayout = platform.isMobile || media.matches; };
-		update();
-		media.addEventListener('change', update);
-		return () => media.removeEventListener('change', update);
-	});
+	/** At phone width the panel is a sheet at the bottom, whatever the pointer. */
+	const sheetLayout = $derived(platform.isMobile || compact);
 	/** The phone app shows the panel in its shared bottom sheet, which owns
 	 *  dismissal, focus and Android Back. */
 	const phone = $derived(platform.isMobile);
+	let numbersRef = $state<HTMLElement | null>(null);
+	let panelWasOpen = false;
+	let shrink: (() => void) | null = null;
+	$effect.pre(() => {
+		const open = panelOpen;
+		untrack(() => {
+			if (panelWasOpen && !open && panelRef && triggerRef && !sheetLayout) shrink = shrinkPanel(panelRef, triggerRef);
+		});
+	});
+	$effect(() => {
+		const open = panelOpen;
+		untrack(() => {
+			if (open && !panelWasOpen && panelRef && triggerRef && !sheetLayout) growPanel(panelRef, triggerRef, numbersRef);
+			panelWasOpen = open;
+			shrink?.();
+			shrink = null;
+		});
+	});
 	let sheetOffset = $state(0);
 	let draggingSheet = $state(false);
 	let dragPointer: number | null = null;
@@ -263,10 +263,7 @@
 		if (e.pointerId !== dragPointer) return;
 		const dismiss = sheetOffset >= Math.min(120, (panelRef?.offsetHeight ?? 600) * 0.2);
 		cancelSheetDrag();
-		if (dismiss) {
-			closePanel();
-			triggerRef?.focus({ preventScroll: true });
-		}
+		if (dismiss) dismissPanel();
 	}
 
 	function cancelSheetDrag() {
@@ -278,8 +275,7 @@
 	function activateSheetHandle(e: MouseEvent) {
 		// Suppress the click synthesized after dragging, not keyboard activation.
 		if (suppressHandleClick && e.detail > 0) return;
-		closePanel();
-		triggerRef?.focus({ preventScroll: true });
+		dismissPanel();
 	}
 
 	// Use worktreeBranch prop as immediate fallback while store is loading
@@ -354,7 +350,7 @@
 	// context has not fully loaded, the header keeps showing that action (greyed
 	// and disabled) instead of re-deriving from half-filled state — this is what
 	// stops "Merge PR #12 → Create PR → Merge PR #12" flicker on a switch.
-	type HeaderOpenPr = { number: number; title: string; url: string; mergeable?: boolean | null };
+	type HeaderOpenPr = { number: number; title: string; url: string; mergeable?: boolean | null; draft?: boolean };
 	let heldPrimaryAction = $state<PrimaryGitAction>('clean');
 	let heldShowShipIt = $state(false);
 	let heldOpenPr = $state<HeaderOpenPr | null>(null);
@@ -461,6 +457,22 @@
 		prNumber: namedPr?.number ?? null,
 		defaultBranch
 	}));
+	const canCreatePr = $derived(primaryAction === 'create-pr');
+	const merged = $derived(!snapshotPending && isHeadMerged && !hasChanges);
+	const requestWord = $derived(isGitlab ? 'Merge request' : 'Pull request');
+	const prSign = $derived(isGitlab ? '!' : '#');
+	/** What the forge says about the open PR's checks. Asked only while it shows. */
+	const checksRow = $derived(prIsLastKnown ? null : prChecks.find(watchRepo, shownPr?.number));
+	$effect(() => {
+		const repo = watchRepo, number = shownPr?.number;
+		if (repo && number && !isGitlab && !compact && (summary.tone === 'pr' || panelOpen)) return prChecks.watch(repo, number);
+	});
+	const prPhase = $derived(shownPr ? computePrPhase(shownPr, checksRow) : namedPr ? 'open' as const : null);
+	/** The desktop pill, or null when it has nothing to say. */
+	const pill = $derived(!isGitRepo ? summary : computePill(summary, {
+		prPhase, prSign, prNumber: namedPr?.number ?? null, canCreatePr, merged, request: requestWord
+	}));
+	const said = $derived(compact ? summary : pill ?? summary);
 	/** Why the panel's actions wait, in words. */
 	const lockReason = $derived(isStreaming ? 'Git actions wait until this reply finishes.'
 		: showShipIt && mergeBlocked ? `PR #${shownPr?.number} has merge conflicts. Resolve them before shipping.` : null);
@@ -474,17 +486,29 @@
 		canPush,
 		hasOpenPr: !!shownPr,
 		showShipIt,
-		mergeBlocked
+		mergeBlocked,
+		needsPull,
+		canCreatePr,
+		merged
 	}));
 
-	function togglePanel() {
-		if (panelOpen) closePanel();
-		else openDropdown('git-panel');
+	async function togglePanel() {
+		if (panelOpen) return closePanel();
+		openDropdown('git-panel');
+		if (phone) return;
+		await tick();
+		panelRef?.focus({ preventScroll: true });
 	}
 	/** Close the panel and any popover inside it. */
 	function closePanel() {
 		cancelSheetDrag();
 		openHeaderDropdown.update((cur) => (isPanelId(cur) ? null : cur));
+	}
+	/** Close it from inside: the focus goes back to what opened it. */
+	function dismissPanel() {
+		closePanel();
+		flushSync(); // the pill is there again, so it can take the focus
+		triggerRef?.focus({ preventScroll: true });
 	}
 	/** Run an action in this workspace; progress remains inside its surface. */
 	function fire<T>(fn: ((opts?: T) => void) | undefined, opts?: T) {
@@ -496,13 +520,14 @@
 		else fn?.(opts);
 	}
 
-	function leaveForReview(fn: (() => void) | undefined) { closePanel(); fn?.(); }
+	function leaveForReview(fn: (() => void) | undefined) { if (sheetLayout) closePanel(); else dismissPanel(); fn?.(); }
 
 	// Chevron handler for a git-action row: toggle its option popover.
 	// The shared store guarantees single-open, so this also closes any sibling
 	// popover. Never fires when actions are busy.
 	function toggleActionDropdown(id: GitActionDropdownId) {
 		if (actionsBusy) return;
+		phoneMessage = '';
 		if ($openHeaderDropdown === id) closeActionDropdown(id);
 		else openDropdown(id);
 	}
@@ -541,6 +566,9 @@
 		const view: string | null = $openHeaderDropdown;
 		if (view !== 'git-panel' || !panelRef) return;
 		const focusable = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)';
+		if (!phone && !panelRef.querySelector(`[data-editor="${id}"]`)) moreOpen = true;
+		await tick();
+		if (!panelRef) return;
 		const candidates = [
 			panelRef.querySelector<HTMLElement>(`[data-editor="${id}"]:not(:disabled)`),
 			...Array.from(panelRef.querySelectorAll<HTMLElement>(focusable)).filter(
@@ -569,7 +597,7 @@
 	function handleKeydown(e: KeyboardEvent) {
 		// A popover closes itself on Escape (back to the panel); the panel only
 		// closes when it is the thing on top.
-		if (!phone && e.key === 'Escape' && $openHeaderDropdown === 'git-panel') { e.preventDefault(); closePanel(); }
+		if (!phone && e.key === 'Escape' && $openHeaderDropdown === 'git-panel') { e.preventDefault(); dismissPanel(); }
 	}
 
 	// Clear our shared-store flag on unmount so the panel doesn't re-open on remount.
@@ -577,7 +605,7 @@
 		openHeaderDropdown.update((cur) => (isPanelId(cur) ? null : cur));
 	});
 
-	// ── The phone's overview ────────────────────────────────────────────────
+	// ── What can be done now ────────────────────────────────────────────────
 	type PhoneStep = 'pull' | 'commit' | 'push' | 'create-pr' | 'pr';
 	/** What can be done now, the next step first. */
 	const phoneSteps = $derived<PhoneStep[]>([
@@ -595,24 +623,68 @@
 	const fileLabel = (n: number) => `${n} file${n === 1 ? '' : 's'}`;
 	const commitLabel = (n: number) => `${n} commit${n === 1 ? '' : 's'}`;
 	const MAX_FILES = 6;
+
+	// ── The desktop panel's overview ────────────────────────────────────────
+	/** The commit message being typed, kept per chat until it has been used. */
+	let messages = $state<Record<string, string>>({});
+	const messageKey = $derived(sessionId ?? 'draft');
+	const message = $derived(messages[messageKey] ?? '');
+	/** The phone app has no such field: its commit settings start empty each time. */
+	let phoneMessage = $state('');
+	let committing: string | null = null;
+	function commitNow(opts?: CommitOptions) {
+		if (actionsBusy) return;
+		committing = messageKey;
+		fire(onClickCommit, opts);
+	}
+	$effect(() => {
+		const committed = $gitOperationState.steps.some((step) => step.id === 'commit' && step.status === 'done');
+		if (committed && committing !== null) untrack(() => { delete messages[committing!]; committing = null; });
+	});
+	/** What the saved flow really does: one press may push and open a pull request too. */
+	const commitWords = $derived.by(() => {
+		const saved = quickCommitNeedsChoice ? 'commit' : $gitActionPreferences.nextStep;
+		const then = saved === 'pr' && !namedPr ? ` and open ${isGitlab ? 'an MR' : 'a PR'}` : saved === 'commit' ? '' : ' and push';
+		return `Commit ${fileLabel(filesChanged)}${then}`;
+	});
+	const mainStep = $derived(phoneSteps[0]);
+	const canMerge = $derived(mainStep === 'pr' && showShipIt);
+	let moreOpen = $state(false);
+	$effect(() => { if (!panelOpen) moreOpen = false; });
+	const optionRows = $derived<[GitActionDropdownId, string][]>([
+		...(phoneSteps.includes('pull') ? [['git-pull', 'Pull options'] as [GitActionDropdownId, string]] : []),
+		...(phoneSteps.includes('commit') ? [['git-commit', 'Commit options'] as [GitActionDropdownId, string]] : []),
+		...(phoneSteps.includes('push') ? [['git-push', 'Push options'] as [GitActionDropdownId, string]] : []),
+		...(phoneSteps.includes('create-pr') ? [['git-pr', `${requestWord} options`] as [GitActionDropdownId, string]] : []),
+		...(showShipIt ? [['git-shipit', 'Ship It options'] as [GitActionDropdownId, string]] : [])
+	]);
+	const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+	const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 </script>
 
 <svelte:window onclick={handleClickOutside} onkeydown={handleKeydown} />
 
-{#snippet statusLine()}
-	<div class="gp-sum">
-		<span class="light tone-{summary.tone}" class:pending={snapshotPending}></span>
-		<span class="gp-sum-text">{summary.summary}</span>
-		{#if namedPr}
-			<a class="pr-pill" class:conflict={mergeBlocked} href={namedPr.url} target="_blank" rel="noopener noreferrer" title={namedPr.title}>
-				PR #{namedPr.number} {mergeBlocked ? 'conflicts' : 'open'}{#if prIsLastKnown}?{/if}
-			</a>
-		{/if}
-	</div>
+<!-- The one next step, as a large button. -->
+{#snippet mainButton()}
+	{#if mainStep === 'pull'}
+		<button class="gp-do main" class:stale={snapshotPending} disabled={primaryDisabled} onclick={() => fire(onClickPull)}
+			title={isDiverged ? `${commitsAheadUpstream} ahead, ${commitsBehindUpstream} behind upstream` : 'Uses your saved pull settings'}>{isDiverged ? 'Sync' : 'Pull'} {commitLabel(commitsBehindUpstream)}</button>
+	{:else if mainStep === 'commit'}
+		<button class="gp-do main" class:stale={snapshotPending} disabled={primaryDisabled}
+			onclick={() => quickCommitNeedsChoice ? toggleActionDropdown('git-commit') : commitNow(message.trim() ? { message: message.trim() } : undefined)}
+			title={quickCommitNeedsChoice ? `On ${defaultBranch}: choose a new branch or an explicit push` : 'Uses your saved commit settings'}>{commitWords}</button>
+	{:else if mainStep === 'push'}
+		<button class="gp-do main" class:stale={snapshotPending} disabled={primaryDisabled} onclick={() => fire(onClickPush)}>Push {commitLabel(commitsAheadUpstream)}</button>
+	{:else if mainStep === 'create-pr'}
+		<button class="gp-do main" class:stale={snapshotPending} disabled={primaryDisabled} onclick={() => fire(onClickCreatePR)}>Open a {requestWord.toLowerCase()}</button>
+	{:else if canMerge}
+		<button class="gp-do main" class:stale={snapshotPending} disabled={primaryDisabled || mergeBlocked} onclick={() => fire(onClickShipIt)}
+			title={mergeBlocked ? `PR #${shownPr?.number} has merge conflicts` : `${shipItSummary}${lastKnownSuffix}`}>{mergeBlocked ? 'Fix conflicts first' : `Merge ${prSign}${shownPr?.number}`}</button>
+	{/if}
 {/snippet}
 
 <!-- The panel's contents: one copy for the desktop panel, the narrow web sheet
-     and the phone app's PhoneSheet, so every lock applies to all three. -->
+     and (editors and an unreadable checkout) the phone app's PhoneSheet. -->
 {#snippet panelBody()}
 	{#if activeEditor}
 		{#key activeEditor}
@@ -628,8 +700,9 @@
 					: snapshotPending ? 'Checking the latest Git state…' : null}
 				prPendingNote={lastKnownPr ? pendingPrNotice(lastKnownPr) : null}
 				titled={phone}
+				bind:message={() => phone ? phoneMessage : message, (text) => { if (phone) phoneMessage = text; else messages[messageKey] = text; }}
 				onClose={() => leaveEditor(`git-${activeEditor}` as GitActionDropdownId)}
-				onCommit={(o) => submitEditor('git-commit', onClickCommit, o)} onPush={(o) => submitEditor('git-push', onClickPush, o)}
+				onCommit={(o) => { committing = messageKey; submitEditor('git-commit', onClickCommit, o); }} onPush={(o) => submitEditor('git-push', onClickPush, o)}
 				onPull={(o) => submitEditor('git-pull', onClickPull, o)} onCreatePR={(o) => submitEditor('git-pr', onClickCreatePR, o)}
 				onShipIt={(o) => submitEditor('git-shipit', onClickShipIt, o)} />
 		{/key}
@@ -639,227 +712,97 @@
 		<div class="gp-unreadable">
 			<!-- The head above already says what is wrong; this says what it means. -->
 			{#if snapshotPending}
-				<p class="gp-empty">Git actions appear once it loads.</p>
+				<p class="gp-note">Git actions appear once it loads.</p>
 			{:else}
-				<p class="gp-empty">Git actions are paused until it can be read again.</p>
+				<p class="gp-note">Git actions are paused until it can be read again.</p>
 				<button class="gp-review" onclick={() => git.retryLoad()}>Check again</button>
 			{/if}
 		</div>
 	{:else}
-	<!-- Ship It pipeline: one-click commit → push → PR → merge → cleanup -->
-	<div class="gp-pipe" class:blocked={showShipIt && mergeBlocked}>
-		{#if showShipIt && mergeBlocked}<TriangleAlert size={15} strokeWidth={1.6} />{:else}<Rocket size={15} strokeWidth={1.6} />{/if}
-		<ol class="steps" aria-label="Ship It steps">
-			{#each pipeline as step (step.id)}
-				<li class="step {step.state}"><i></i>{step.label}</li>
-			{/each}
-		</ol>
-		{#if showShipIt}
-			<div class="split-btn-group ship-go" class:blocked={mergeBlocked}>
-				<button
-					class="split-main"
-					class:stale={snapshotPending}
-					onclick={() => fire(onClickShipIt)}
-					disabled={primaryDisabled || mergeBlocked}
-					aria-label="Ship It"
-					title={isStreaming ? 'Cannot ship during streaming' : mergeBlocked
-						? `PR #${shownPr?.number} has merge conflicts — resolve them before shipping`
-						: `${shipItSummary}${lastKnownSuffix}`}
-				>
-					{mergeBlocked ? 'Fix conflicts first' : 'Ship It'}
-				</button>
-				<button
-					class="split-chevron"
-					class:active={shipItOptsOpen}
-					onclick={() => toggleActionDropdown('git-shipit')}
-					data-editor="git-shipit"
-					disabled={actionsBusy}
-					aria-label="Ship It options"
-					aria-controls={editorId}
-					aria-expanded={shipItOptsOpen}
-					title="Ship It options"
-				>
-					<ChevronDown size={11} strokeWidth={1.5} />
-				</button>
-			</div>
-		{:else}
-			<span class="ship-off">{!githubAvailable ? 'Needs GitHub or GitLab' : lastKnownPr ? `Waiting for ${forgeName}` : 'Nothing to ship'}</span>
-		{/if}
-	</div>
+	<ol class="steps" aria-label="Steps">
+		{#each pipeline as step (step.id)}
+			<li class="step {step.state}" aria-current={step.state === 'next' ? 'step' : undefined}><i></i><span>{step.label}</span></li>
+		{/each}
+	</ol>
 
-	<div class="gp-rows">
-		<!-- Commit -->
-		{#if primaryAction === 'commit'}
-			<div class="row-group">
-				<button class="row" aria-label="Commit" class:stale={snapshotPending} disabled={primaryDisabled}
-					onclick={() => quickCommitNeedsChoice ? toggleActionDropdown('git-commit') : fire(onClickCommit)}
-					title={isStreaming ? 'Cannot commit during streaming' : quickCommitNeedsChoice ? `On ${defaultBranch}: choose a new branch or an explicit push` : 'Quick commit with saved settings'}>
-					<GitCommitHorizontal size={14} strokeWidth={1.5} />
-					<span class="row-text"><span class="row-title">Commit</span><span class="row-sub"><span class="count">{fileLabel(filesChanged)}</span>{#if quickCommitNeedsChoice}<span class="on-default"> · on {defaultBranch}</span>{/if}</span></span>
-				</button>
-				<button class="row-opts" class:active={commitOptsOpen} onclick={() => toggleActionDropdown('git-commit')} data-editor="git-commit" disabled={actionsBusy}
-					aria-label="Commit options" aria-controls={editorId} aria-expanded={commitOptsOpen} title="Commit options">
-					<ChevronDown size={12} strokeWidth={1.5} />
-				</button>
-			</div>
-		{:else}
-			<div class="row-group off">
-				<button class="row" aria-label="Commit" disabled>
-					<GitCommitHorizontal size={14} strokeWidth={1.5} />
-					<span class="row-text"><span class="row-title">Commit</span><span class="row-sub">{hasChanges ? 'pull first' : 'nothing new'}</span></span>
-				</button>
-			</div>
-		{/if}
-
-		<!-- Push -->
-		{#if canPush}
-			<div class="row-group">
-				<button class="row" aria-label="Push" class:stale={snapshotPending} disabled={primaryDisabled}
-					onclick={() => fire(onClickPush)}
-					title={isStreaming ? 'Cannot push during streaming' : `${commitLabel(commitsAheadUpstream)} to push`}>
-					<ArrowUpFromLine size={14} strokeWidth={1.5} />
-					<span class="row-text"><span class="row-title">Push</span><span class="row-sub"><span class="count">{commitLabel(commitsAheadUpstream)}</span></span></span>
-				</button>
-				<button class="row-opts" class:active={pushOptsOpen} onclick={() => toggleActionDropdown('git-push')} data-editor="git-push" disabled={actionsBusy}
-					aria-label="Push options" aria-controls={editorId} aria-expanded={pushOptsOpen} title="Push options">
-					<ChevronDown size={12} strokeWidth={1.5} />
-				</button>
-			</div>
-		{:else}
-			<div class="row-group off">
-				<button class="row" aria-label="Push" disabled>
-					<ArrowUpFromLine size={14} strokeWidth={1.5} />
-					<span class="row-text"><span class="row-title">Push</span><span class="row-sub">{!hasUpstream ? 'no upstream yet' : needsPull ? 'pull first' : hasChanges ? 'commit first' : 'up to date'}</span></span>
-				</button>
-			</div>
-		{/if}
-
-		<!-- Pull (when behind upstream, including diverged state) -->
-		{#if needsPull}
-			<div class="row-group">
-				<button class="row" aria-label={isDiverged ? 'Sync' : 'Pull'} class:stale={snapshotPending} class:diverged={isDiverged} disabled={primaryDisabled}
-					onclick={() => fire(onClickPull)}
-					title={isStreaming
-						? 'Cannot pull during streaming'
-						: isDiverged
-							? `Quick sync — ${commitsAheadUpstream} ahead, ${commitsBehindUpstream} behind upstream`
-							: `Quick pull ${commitLabel(commitsBehindUpstream)} with saved settings`}>
-					<ArrowDownToLine size={14} strokeWidth={1.5} />
-					<span class="row-text"><span class="row-title">{isDiverged ? 'Sync' : 'Pull'}</span><span class="row-sub"><span class="count warn">{commitsBehindUpstream} behind</span></span></span>
-				</button>
-				<button class="row-opts" class:active={pullOptsOpen} onclick={() => toggleActionDropdown('git-pull')} data-editor="git-pull" disabled={actionsBusy}
-					aria-label="Pull options" aria-controls={editorId} aria-expanded={pullOptsOpen} title="Pull options">
-					<ChevronDown size={12} strokeWidth={1.5} />
-				</button>
-			</div>
-		{:else}
-			<div class="row-group off">
-				<button class="row" aria-label="Pull" disabled>
-					<ArrowDownToLine size={14} strokeWidth={1.5} />
-					<span class="row-text"><span class="row-title">Pull</span><span class="row-sub">{hasUpstream ? 'nothing to pull' : 'no upstream yet'}</span></span>
-				</button>
-			</div>
-		{/if}
-
-		<!-- Create PR / open PR -->
-		{#if primaryAction === 'create-pr'}
-			<div class="row-group">
-				<button class="row" aria-label="Create PR" class:stale={snapshotPending} disabled={primaryDisabled}
-					onclick={() => fire(onClickCreatePR)}
-					title={isStreaming ? 'Cannot create PR during streaming' : `Quick create PR (${commitLabel(commitsAhead)} ahead)`}>
-					<GitPullRequest size={14} strokeWidth={1.5} />
-					<span class="row-text"><span class="row-title">Create PR</span><span class="row-sub">into {defaultBranch}</span></span>
-				</button>
-				<button class="row-opts" class:active={prOptsOpen} onclick={() => toggleActionDropdown('git-pr')} data-editor="git-pr" disabled={actionsBusy}
-					aria-label="Pull request options" aria-controls={editorId} aria-expanded={prOptsOpen} title="Pull request options">
-					<ChevronDown size={12} strokeWidth={1.5} />
-				</button>
-			</div>
-		{:else if shownPr}
-			<div class="row-group">
-				<a class="row link" href={shownPr.url} target="_blank" rel="noopener noreferrer" aria-label="Open {isGitlab ? 'MR !' : 'PR #'}{shownPr.number} on {forgeName}" title={shownPr.title}>
-					<GitPullRequest size={14} strokeWidth={1.5} />
-					<span class="row-text"><span class="row-title">{isGitlab ? 'Open merge request' : 'Open pull request'}</span><span class="row-sub">{isGitlab ? '!' : '#'}{shownPr.number} on {forgeName}</span></span>
-					<ExternalLink size={12} strokeWidth={1.5} class="row-trail" />
-				</a>
-			</div>
-			<!-- Merge when green reads CI through gh: GitHub projects only. -->
-			{#if sessionId && !isGitlab}
-				<div class="row-group">
-					<button class="row" role="switch" aria-checked={mergeWhenGreen}
-						disabled={!!autoMerge.busy[sessionId]}
-						onclick={() => sessionId && autoMerge.toggle(sessionId)}
-						title="Merge this PR automatically once every CI check passes and no session is working in its branch">
-						<GitMerge size={14} strokeWidth={1.5} />
-						<span class="row-text">
-							<span class="row-title">Merge when green{mergeWhenGreen ? ': on' : ''}</span>
-							<span class="row-sub">{autoMerge.error[sessionId] || (mergeWhenGreen ? 'watching CI, merges when it passes' : 'merge after CI passes')}</span>
-						</span>
-					</button>
-				</div>
+	{#if summary.tone === 'behind' && hasChanges || summary.tone === 'blocked'}<p class="gp-note tone-{summary.tone}">{summary.summary}{#if mergeBlocked}. Resolve them before shipping.{/if}</p>{/if}
+	{#if isStreaming}<p class="gp-note">{lockReason}</p>{/if}
+	{#if mainStep === 'commit' && !quickCommitNeedsChoice}
+		<input class="gp-message" type="text" aria-label="Commit message" placeholder="Commit message, written for you if empty" maxlength="5000" autocomplete="off"
+			value={message} oninput={(e) => { messages[messageKey] = e.currentTarget.value; }}
+			onkeydown={(e) => { if (e.key === 'Enter' && !e.isComposing && !primaryDisabled) commitNow(message.trim() ? { message: message.trim() } : undefined); }} />
+	{/if}
+	{#if mainStep || showShipIt}
+		<div class="gp-go">
+			{@render mainButton()}
+			{#if showShipIt && !canMerge}
+				<button class="gp-do" class:stale={snapshotPending} disabled={primaryDisabled || mergeBlocked} onclick={() => fire(onClickShipIt)}
+					title={mergeBlocked ? `PR #${shownPr?.number} has merge conflicts` : `${shipItSummary}${lastKnownSuffix}`}>Ship It</button>
 			{/if}
-			{#if watchRepo}
-				<div class="row-group">
-					<button class="row" role="switch" aria-checked={!!prWatch}
-						disabled={!!prWatches.busy[watchBusyKey]}
-						onclick={() => watchRepo && shownPr && prWatches.toggle({ repo: watchRepo, number: shownPr.number, url: shownPr.url, title: shownPr.title, sessionId })}
-						title="Check this PR for failed CI, reviews and conflicts, and wake this chat when it needs attention. Limits are in Settings > Usage > PR watch.">
-						<Eye size={14} strokeWidth={1.5} />
-						<span class="row-text">
-							<span class="row-title">Watch PR{prWatch ? ': on' : ''}</span>
-							<span class="row-sub">{prWatches.error[watchBusyKey] || watchSummary(prWatch)}</span>
-						</span>
-					</button>
-				</div>
-			{/if}
-		{:else if lastKnownPr}
-			<!-- Last-known PR only: a link, with no merge, watch or other write. -->
-			<div class="row-group">
-				<a class="row link" href={lastKnownPr.url} target="_blank" rel="noopener noreferrer" aria-label="Open {isGitlab ? 'MR !' : 'PR #'}{lastKnownPr.number} on {forgeName} (last known)" title={lastKnownPr.title}>
-					<GitPullRequest size={14} strokeWidth={1.5} />
-					<span class="row-text"><span class="row-title">{isGitlab ? 'Open merge request' : 'Open pull request'}</span><span class="row-sub">{isGitlab ? '!' : '#'}{lastKnownPr.number} · last known, {forgeName} unreachable</span></span>
-					<ExternalLink size={12} strokeWidth={1.5} class="row-trail" />
-				</a>
-			</div>
-		{:else}
-			<div class="row-group off">
-				<button class="row" aria-label="Create PR" disabled>
-					<GitPullRequest size={14} strokeWidth={1.5} />
-					<span class="row-text"><span class="row-title">Create PR</span><span class="row-sub">{!githubAvailable ? 'needs GitHub or GitLab' : hasChanges ? 'commit first' : isOnDefaultBranch ? `${phone ? 'already ' : ''}on ${defaultBranch}` : 'nothing to open'}</span></span>
-				</button>
-			</div>
-		{/if}
-	</div>
-
-	<!-- Changed files (each opens the review panel) -->
-	<div class="gp-files">
-		<div class="gp-files-head">
-			<span>{hasChanges ? `Changed files · ${filesChanged}` : 'Changed files'}</span>
-			{#if hasChanges && onOpenDiffReview}
-				<button class="gp-review" onclick={() => leaveForReview(onOpenDiffReview)}>Review all</button>
+			{#if namedPr && mainStep === 'pr'}
+				<a class="gp-do" href={namedPr.url} target="_blank" rel="noopener noreferrer" title={namedPr.title}
+					aria-label="Open {isGitlab ? 'MR !' : 'PR #'}{namedPr.number} on {forgeName}{lastKnownPr ? ' (last known)' : ''}">See {prSign}{namedPr.number}<ExternalLink size={14} strokeWidth={1.8} aria-hidden="true" /></a>
 			{/if}
 		</div>
-		{#if hasChanges && changedFiles.length > 0}
+	{/if}
+	{#if showShipIt && message.trim() && mainStep === 'commit' && !quickCommitNeedsChoice}<p class="gp-note">Ship It writes its own message. Commit first to use yours.</p>{/if}
+	{#if quickCommitNeedsChoice && mainStep === 'commit'}<p class="gp-note">This is {defaultBranch}. Choose first where the commit goes.</p>{/if}
+	{#if prIsLastKnown}<p class="gp-note">{forgeName} cannot be reached. This is how it was last time.</p>
+	{:else if !githubAvailable}<p class="gp-note">Pull requests need GitHub or GitLab.</p>{/if}
+
+	{#if hasChanges}
+		<div class="gp-files">
+			<div class="gp-files-head">
+				<span>{fileLabel(filesChanged)}</span>
+				{#if onOpenDiffReview}<button class="gp-review" onclick={() => leaveForReview(onOpenDiffReview)}>Review all</button>{/if}
+			</div>
 			<!-- A file staged and then edited again is listed once per category. -->
 			{#each changedFiles.slice(0, MAX_FILES) as f (`${f.category}:${f.file}`)}
-				<button class="file" onclick={() => leaveForReview(onOpenDiffReview)} disabled={!onOpenDiffReview} title={f.file}>
-					<span class="file-path">{f.file}</span>
+				<button class="gp-row file" onclick={() => leaveForReview(onOpenDiffReview)} disabled={!onOpenDiffReview} title={f.file}>
+					<span class="file-path"><span>{nameOf(f.file)}</span> <small>{folderOf(f.file)}</small></span>
 					<span class="file-counts">
 						{#if f.additions > 0}<span class="additions">+{f.additions}</span>{/if}
 						{#if f.deletions > 0}<span class="deletions">−{f.deletions}</span>{/if}
-						{#if f.is_binary}<span class="binary">binary</span>{/if}
+						{#if f.is_binary}<span>binary</span>{/if}
 					</span>
 				</button>
 			{/each}
 			{#if changedFiles.length > MAX_FILES}
-				<button class="file more" onclick={() => leaveForReview(onOpenDiffReview)} disabled={!onOpenDiffReview}>
-					<span class="file-path">{changedFiles.length - MAX_FILES} more…</span>
-				</button>
+				<button class="gp-row file" onclick={() => leaveForReview(onOpenDiffReview)} disabled={!onOpenDiffReview}><span class="file-path"><small>{changedFiles.length - MAX_FILES} more</small></span></button>
 			{/if}
-		{:else if hasChanges}
-			<p class="gp-empty">{fileLabel(filesChanged)} changed.</p>
-		{:else}
-			<p class="gp-empty">Working tree is clean.</p>
+		</div>
+	{/if}
+
+	<div class="gp-more">
+		<!-- An open PR that is not the next step stays one click away. -->
+		{#if namedPr && mainStep !== 'pr'}
+			<a class="gp-row" href={namedPr.url} target="_blank" rel="noopener noreferrer" title={namedPr.title}
+				aria-label="Open {isGitlab ? 'MR !' : 'PR #'}{namedPr.number} on {forgeName}{lastKnownPr ? ' (last known)' : ''}"><span class="grow">{requestWord} {prSign}{namedPr.number}</span><span class="value">{lastKnownPr ? 'last known' : prPhase}</span><ExternalLink size={14} strokeWidth={1.8} aria-hidden="true" /></a>
+		{/if}
+		<!-- Merge when green reads CI through gh: GitHub projects only. -->
+		{#if shownPr && sessionId && !isGitlab}
+			<button class="gp-row" role="switch" aria-checked={mergeWhenGreen} disabled={!!autoMerge.busy[sessionId]} onclick={() => sessionId && autoMerge.toggle(sessionId)}
+				title="Merge this PR automatically once every CI check passes and no session is working in its branch">
+				<span class="grow">Merge when green{#if autoMerge.error[sessionId]}<small class="failed">{autoMerge.error[sessionId]}</small>{:else if mergeWhenGreen}<small>Merges once every check passes</small>{/if}</span><span class="ctl-switch" class:on={mergeWhenGreen} aria-hidden="true"></span></button>
+		{/if}
+		{#if shownPr && watchRepo}
+			<button class="gp-row" role="switch" aria-checked={!!prWatch} disabled={!!prWatches.busy[watchBusyKey]}
+				onclick={() => watchRepo && shownPr && prWatches.toggle({ repo: watchRepo, number: shownPr.number, url: shownPr.url, title: shownPr.title, sessionId })}
+				title="Check this PR for failed CI, reviews and conflicts, and wake this chat when it needs attention. Limits are in Settings > Usage > PR watch.">
+				<span class="grow">Watch PR{#if prWatches.error[watchBusyKey]}<small class="failed">{prWatches.error[watchBusyKey]}</small>{:else if prWatch}<small>{watchSummary(prWatch)}</small>{/if}</span><span class="ctl-switch" class:on={!!prWatch} aria-hidden="true"></span></button>
+		{/if}
+		{#if optionRows.length || phoneSteps.includes('create-pr') && mainStep !== 'create-pr'}
+			<button class="gp-row quiet" aria-expanded={moreOpen} aria-controls="{editorId}-more" onclick={() => { moreOpen = !moreOpen; }}><span class="grow">More</span><ChevronDown size={15} strokeWidth={1.8} aria-hidden="true" /></button>
+			{#if moreOpen}
+				<div id="{editorId}-more">
+					{#if phoneSteps.includes('create-pr') && mainStep !== 'create-pr'}
+						<button class="gp-row" disabled={primaryDisabled} onclick={() => fire(onClickCreatePR)}><span class="grow">Open a {requestWord.toLowerCase()}</span></button>
+					{/if}
+					{#each optionRows as [id, label] (id)}
+						<button class="gp-row" data-editor={id} disabled={actionsBusy} onclick={() => toggleActionDropdown(id)}><span class="grow">{label}</span></button>
+					{/each}
+				</div>
+			{/if}
 		{/if}
 	</div>
 	{/if}
@@ -926,7 +869,7 @@
 {/snippet}
 
 {#if !repositoryAbsent}
-<div class="git-actions" class:sheet-layout={sheetLayout}>
+<div class="git-actions" class:sheet-layout={sheetLayout} class:pills={!compact}>
 	{#if refusal}
 		<details class="enclosing-repository checkout-elsewhere">
 			{#if compact}
@@ -971,19 +914,20 @@
 				Chat uses this project folder. Open the repository root as a project to use Git controls;
 				changes outside this folder are not shown or modified here.</p>
 		</details>
-	{:else if panelTriggerShown || editorHeld}
+	{:else if (panelTriggerShown || editorHeld) && (compact || pill || doing || panelOpen)}
 	<button
-		class="git-btn trigger tone-{summary.tone}"
+		class="git-btn trigger tone-{said.tone}"
 		class:compact-btn={compact}
 		class:stale={snapshotPending}
 		class:open={panelOpen}
 		class:op-failed={doing?.state === 'failed'}
 		bind:this={triggerRef}
 		onclick={togglePanel}
+		tabindex={panelOpen && !sheetLayout ? -1 : undefined}
 		aria-expanded={panelOpen}
 		aria-haspopup="dialog"
-		aria-label="Git actions: {doing?.label ?? summary.summary + lastKnownSuffix}"
-		title={doing?.label ?? summary.summary + lastKnownSuffix}
+		aria-label="Git actions: {doing?.label ?? said.summary + lastKnownSuffix}"
+		title={doing?.label ?? said.summary + lastKnownSuffix}
 	>
 		{#if compact}
 			<span class="cg-glyph">
@@ -997,24 +941,24 @@
 				{#if prIsLastKnown}<span class="last-known-dot cg-last-known" aria-hidden="true"></span>{/if}
 			</span>
 		{:else}
-		{#if doing}<StateIcon state={doing.state} size={14} />
-		{:else if summary.icon === 'alert'}<TriangleAlert size={14} strokeWidth={1.6} />
-		{:else if summary.icon === 'pull'}<ArrowDownToLine size={14} strokeWidth={1.6} />
-		{:else if summary.icon === 'push'}<ArrowUpFromLine size={14} strokeWidth={1.6} />
-		{:else if summary.icon === 'pr'}<GitPullRequest size={14} strokeWidth={1.6} />
-		{:else}<GitBranch size={14} strokeWidth={1.6} />{/if}
-		{#if !doing && summary.tone === 'changes' && (additions > 0 || deletions > 0)}
+		{#if doing}<StateIcon state={doing.state} size={16} />
+		{:else if said.icon === 'alert'}<TriangleAlert size={16} strokeWidth={1.8} />
+		{:else if said.icon === 'pull'}<ArrowDownToLine size={16} strokeWidth={1.8} />
+		{:else if said.icon === 'push'}<ArrowUpFromLine size={16} strokeWidth={1.8} />
+		{:else if said.icon === 'pr'}<GitPullRequest size={16} strokeWidth={1.8} />
+		{:else if said.icon === 'merged'}<GitMerge size={16} strokeWidth={1.8} />
+		{:else}<GitBranch size={16} strokeWidth={1.8} />{/if}
+		{#if !doing && said.tone === 'changes' && (additions > 0 || deletions > 0)}
 			<span class="stat-line">
 				{#if additions > 0}<span class="stat additions">+{additions}</span>{/if}
 				{#if deletions > 0}<span class="stat deletions">−{deletions}</span>{/if}
 			</span>
 		{/if}
-		{#if doing || summary.label}<span class="btn-label" class:branch-label={!isGitRepo && !doing}><RollingText text={doing?.label ?? summary.label ?? ''} /></span>{/if}
-		{#if !doing && summary.detail}<span class="btn-detail">{summary.detail}</span>{/if}
+		{#if doing || said.label}<span class="btn-label" class:branch-label={!isGitRepo && !doing}><RollingText text={doing?.label ?? said.label ?? ''} /></span>{/if}
+		{#if !doing && said.detail}<span class="btn-detail">{said.detail}</span>{/if}
 		{#if prIsLastKnown}
 			<span class="last-known-dot" aria-label="Last known PR state — {forgeName} unreachable"></span>
 		{/if}
-		<ChevronDown size={12} strokeWidth={1.6} class="trigger-chev" />
 		{/if}
 	</button>
 
@@ -1029,7 +973,7 @@
 	{:else if panelOpen}
 		<!-- Scrim only takes effect in the bottom-sheet layout (see CSS). -->
 		<div class="git-scrim" aria-hidden="true"></div>
-		<div class="git-panel ui-surface" use:obscuresTranscript={sheetLayout} class:dragging-sheet={draggingSheet} style:--sheet-offset={`${sheetOffset}px`} bind:this={panelRef} role="dialog" aria-label="Git actions">
+		<div class="git-panel ui-surface" use:obscuresTranscript={sheetLayout} class:dragging-sheet={draggingSheet} style:--sheet-offset={`${sheetOffset}px`} bind:this={panelRef} role="dialog" aria-label="Git actions" tabindex="-1">
 			<button
 				class="sheet-handle"
 				aria-label="Close Git panel (drag down or tap)"
@@ -1040,19 +984,22 @@
 				onlostpointercapture={cancelSheetDrag}
 				onclick={activateSheetHandle}
 			><span></span></button>
-			<div class="gp-head">
-				<button class="gp-close" onclick={closePanel} aria-label="Close Git panel"><X size={16} /></button>
-				<div class="gp-branch" title={currentBranch ?? ''}>
-					<GitBranch size={13} strokeWidth={1.6} />
-					<span class="gp-branch-name">
-						{#if projectName}<span class="gp-project">{projectName} / </span>{/if}{currentBranch ?? 'no branch'}
-					</span>
-					{#if currentBranch && !isOnDefaultBranch}
-						<span class="gp-base">into <b>{defaultBranch}</b></span>
-					{/if}
+			<button class="gp-close" onclick={dismissPanel} aria-label="Close Git panel"><X size={18} strokeWidth={1.8} /></button>
+			{#if !activeEditor}
+				<div class="gp-head">
+					<h2 class="gp-sum">
+						{#if hasChanges && (additions > 0 || deletions > 0)}
+							<span class="gp-numbers" bind:this={numbersRef}>{#if additions > 0}<span class="additions">+{additions}</span>{/if}{#if deletions > 0}<span class="deletions">−{deletions}</span>{/if}</span>
+						{:else if hasChanges}{fileLabel(filesChanged)} changed
+						{:else if namedPr && (mainStep === 'pr' || summary.tone === 'blocked')}{requestWord} {prSign}{namedPr.number}
+						{:else}{said.summary}{/if}
+					</h2>
+					<p class="gp-branch" title={currentBranch ?? ''}>
+						{#if compact && projectName}{`${projectName} / `}{/if}<b class="gp-branch-name">{currentBranch ?? 'no branch'}</b>
+						{#if currentBranch && !isOnDefaultBranch}into {defaultBranch}{/if}{#if !hasChanges && namedPr && prPhase}, {prPhase}{/if}
+					</p>
 				</div>
-				{@render statusLine()}
-			</div>
+			{/if}
 
 			{@render panelBody()}
 		</div>
@@ -1063,689 +1010,111 @@
 {/if}
 
 <style>
+	.git-actions { position: relative; display: flex; align-items: center; }
 	.checkout-elsewhere summary { list-style: none; }
 	.checkout-elsewhere summary::-webkit-details-marker { display: none; }
 	.checkout-label { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
-
-	.enclosing-repository > p,
-	.checkout-popover {
-		position: absolute;
-		right: 0;
-		z-index: 40;
-		width: min(340px, calc(100vw - 32px));
-		padding: 12px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		background: var(--background);
-		color: var(--foreground);
-		font-size: 12px;
-		overflow-wrap: anywhere;
-	}
+	.enclosing-repository > p, .checkout-popover { position: absolute; right: 0; z-index: 40; width: min(340px, calc(100vw - 32px)); padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: var(--foreground); font-size: 12px; overflow-wrap: anywhere; }
 	.checkout-popover p { margin: 0 0 8px; }
 	.checkout-popover .git-btn { margin-left: auto; }
-	.git-actions {
-		position: relative;
-		display: flex;
-		align-items: center;
-		gap: 4px;
-	}
+	.pills :is(.enclosing-repository > p, .checkout-popover) { top: calc(100% + 8px); margin: 0; padding: 14px 16px; border-color: transparent; border-radius: var(--float-radius, 20px); background: var(--popover); box-shadow: var(--float-edge), var(--float-shadow); font-size: 13px; line-height: 20px; }
 
-	/* The action shown belongs to the previous coherent snapshot while the
-	   current checkout revalidates — indicate it rather than flashing empty. */
-	.stale {
-		opacity: 0.55;
-	}
+	/* The value belongs to the last complete reading while this checkout loads. */
+	.stale { opacity: 0.55; }
+	/* The value is real but was not confirmed this time. */
+	.last-known-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--warning); opacity: 0.8; }
 
-	/* Subtle "this value is real but unconfirmed this cycle" marker. */
-	.last-known-dot {
-		width: 5px;
-		height: 5px;
-		border-radius: 50%;
-		background: var(--warning);
-		opacity: 0.8;
-	}
+	.git-btn { display: flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: calc(var(--radius, 0.75rem) * 0.7); background: transparent; color: var(--muted-foreground); font-size: 0.6875rem; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color 150ms ease, color 150ms ease; }
+	.git-btn:hover { background: var(--hover-overlay); color: var(--foreground); }
+	.git-btn :global(svg) { flex-shrink: 0; }
 
-	.git-btn {
-		display: flex;
-		align-items: center;
-		gap: 5px;
-		height: 28px;
-		padding: 0 8px;
-		background: transparent;
-		border: 1px solid var(--border);
-		border-radius: calc(var(--radius, 0.75rem) * 0.7);
-		color: var(--muted-foreground);
-		font-size: 0.6875rem;
-		font-weight: 500;
-		cursor: pointer;
-		transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
-		white-space: nowrap;
-	}
+	/* ── The pill ── */
+	.pills .git-btn { gap: 9px; height: 40px; padding: 0 16px; border-color: transparent; border-radius: 20px; background: var(--popover); color: var(--foreground); font-size: 14px; font-weight: 600; letter-spacing: -0.01em; box-shadow: var(--float-edge), var(--shadow-m); }
+	.pills .git-btn:hover { background: color-mix(in oklab, var(--foreground) 4%, var(--popover)); }
+	.pills .git-btn:active { background: color-mix(in oklab, var(--foreground) 8%, var(--popover)); }
+	.pills .git-btn :global(svg) { color: var(--muted-foreground); }
+	.git-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+	.pills .trigger.open { visibility: hidden; }
+	.pills .trigger:is(.op-failed, .tone-blocked), .pills .trigger.tone-blocked .btn-detail, .pills .trigger:is(.op-failed, .tone-blocked) :global(svg) { color: var(--destructive); }
+	.pills .trigger.tone-behind :global(svg:first-child) { color: var(--warning); }
+	/* A branch stands in for the state of an unreadable checkout; its full name is in the panel. */
+	.branch-label { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+	.btn-detail { font-weight: 500; color: var(--muted-foreground); }
+	.stat-line { display: inline-flex; gap: 5px; font-variant-numeric: tabular-nums; }
+	.additions { color: var(--success); }
+	.deletions { color: var(--destructive); }
 
-	.git-btn:hover:not(:disabled) {
-		background: var(--hover-overlay);
-		color: var(--foreground);
-	}
-
-	.git-btn:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-
-	.git-btn :global(svg) {
-		flex-shrink: 0;
-	}
-
-	.init-btn {
-		border-color: var(--primary);
-		color: var(--primary);
-	}
-
-	.init-btn:hover:not(:disabled) {
-		background: var(--row-selected);
-	}
-
-	.btn-label {
-		line-height: 1;
-	}
-
-	/* A branch name stands in for the git state; keep a long one from
-	   crowding the header. The full name is in the panel head. */
-	.branch-label {
-		max-width: 180px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		/* overflow clips at the line box; 1 would cut descenders. */
-		line-height: 1.3;
-	}
-
-	.project-name {
-		max-width: 120px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-
-	/* ── The one header button ─────────────────────────────────────────────── */
-	.trigger {
-		gap: 6px;
-		padding: 0 7px 0 9px;
-		font-size: 12px;
-	}
-
-	/* A phone-width window: the icon carries the state, the words stay for
-	   assistive tech. */
-	@media (max-width: 480px) {
-		:global(html[data-platform='desktop']) .trigger .btn-label,
-		:global(html[data-platform='desktop']) .trigger .btn-detail {
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			overflow: hidden;
-			clip: rect(0 0 0 0);
-			white-space: nowrap;
-		}
-	}
-
-	.trigger.op-failed { color: var(--destructive); }
-	.trigger.open {
-		background: var(--accent);
-		color: var(--foreground);
-		border-color: var(--border-strong, var(--border));
-	}
-
-	.trigger :global(.trigger-chev) {
-		color: var(--subtle-foreground, var(--muted-foreground));
-		transition: transform 200ms ease;
-	}
-
-	.trigger.open :global(.trigger-chev) {
-		transform: rotate(180deg);
-	}
-
-	.btn-detail {
-		color: var(--subtle-foreground, var(--muted-foreground));
-		line-height: 1;
-	}
-
-	.stat-line {
-		display: inline-flex;
-		gap: 5px;
-		font-family: var(--font-sans);
-	}
-
-	.stat {
-		font-weight: 600;
-		font-variant-numeric: tabular-nums;
-		line-height: 1;
-	}
-
-	.additions {
-		color: var(--success);
-	}
-
-	.deletions {
-		color: var(--destructive);
-	}
-
-	/* Tone: the colour says what kind of attention the branch needs. */
-	.trigger.tone-blocked {
-		color: var(--destructive);
-		border-color: color-mix(in oklch, var(--destructive) 50%, transparent);
-	}
-
-	.trigger.tone-blocked:hover:not(:disabled) {
-		color: var(--destructive);
-		background: color-mix(in oklch, var(--destructive) 10%, transparent);
-	}
-
-	.trigger.tone-behind :global(svg:first-child) {
-		color: var(--warning);
-	}
-
-	/* ── Panel ─────────────────────────────────────────────────────────────── */
-	.git-panel {
-		position: absolute;
-		top: calc(100% + 8px);
-		right: 0;
-		width: min(440px, calc(100vw - 24px));
-		max-height: calc(100vh - 80px);
-		overflow-y: auto;
-		background: var(--popover);
-		border: 0;
-		border-radius: calc(var(--radius) + 8px);
-		box-shadow: var(--ui-dialog-shadow);
-		z-index: 150;
-		text-align: left;
-		animation: panel-in var(--dur-move) var(--spring-move);
-		transform-origin: top right;
-	}
-
-	@keyframes panel-in {
-		from { opacity: 0; transform: translateY(-10px) scale(0.92); }
-		40% { opacity: 1; }
-		to { opacity: 1; transform: none; }
-	}
-
-	.git-scrim, .sheet-handle {
-		display: none;
-	}
-
-	.gp-close { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: .5rem; background: transparent; color: var(--muted-foreground); cursor: pointer; }
+	/* ── The panel: the pill, grown from its own corner ── */
+	.git-panel { position: absolute; top: 0; right: calc(-1 * var(--git-shift, 0px)); z-index: 150; box-sizing: border-box; width: min(400px, calc(100vw - 32px)); max-height: calc(100dvh - var(--pill-top, 14px) - 32px); padding: 20px 22px 14px; overflow-y: auto; overscroll-behavior: contain; border: 0; border-radius: var(--float-radius, 20px); background: var(--popover); color: var(--foreground); box-shadow: var(--float-edge), var(--float-shadow); text-align: left; outline: none; }
+	.git-actions:global(.growing) { filter: drop-shadow(0 0 0.5px color-mix(in oklab, var(--foreground) 30%, transparent)) drop-shadow(0 10px 18px oklch(0 0 0 / 0.14)); }
+	.git-panel:global(.leaving) { pointer-events: none; overflow: hidden; }
+	.git-scrim, .sheet-handle { display: none; }
+	.gp-close { position: absolute; top: 14px; right: 14px; z-index: 2; display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 50%; background: transparent; color: var(--muted-foreground); cursor: pointer; }
 	.gp-close:hover { background: var(--hover-overlay); color: var(--foreground); }
-	.gp-close:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-	.sheet-layout .gp-close { width: 44px; height: 44px; }
-	.gp-head {
-		position: sticky;
-		top: 0;
-		z-index: 2;
-		background: var(--popover, var(--card));
-		padding: 12px 54px 10px 14px;
-		border-bottom: 1px solid var(--border);
-		display: grid;
-		gap: 6px;
-	}
-
-	.gp-branch {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		min-width: 0;
-		font-family: var(--font-mono);
-		font-size: 0.75rem;
-		font-weight: 500;
-		color: var(--foreground);
-	}
-
-	.gp-branch :global(svg) {
-		color: var(--subtle-foreground, var(--muted-foreground));
-		flex-shrink: 0;
-	}
-
-	.gp-branch-name {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.gp-project {
-		color: var(--muted-foreground);
-		font-weight: 400;
-	}
-
-	.gp-base {
-		flex: none;
-		color: var(--subtle-foreground, var(--muted-foreground));
-		font-weight: 400;
-	}
-
-	.gp-base b {
-		font-weight: 500;
-		color: var(--muted-foreground);
-	}
-
-	.gp-sum {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		font-size: 0.75rem;
-		color: var(--muted-foreground);
-		min-width: 0;
-	}
-
-	.gp-sum-text {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.light {
-		flex: none;
-		width: 7px;
-		height: 7px;
-		border-radius: 50%;
-		background: var(--subtle-foreground, var(--muted-foreground));
-	}
-
-	.light.tone-changes, .light.tone-push { background: var(--primary); }
-	.light.tone-behind { background: var(--warning); }
-	.light.tone-blocked { background: var(--destructive); }
-	.light.tone-pr { background: var(--success); }
-	.light.pending { opacity: 0.5; }
-
-	.pr-pill {
-		margin-left: auto;
-		flex: none;
-		font-size: 0.6875rem;
-		padding: 1px 8px;
-		border-radius: 999px;
-		border: 1px solid color-mix(in oklch, var(--success) 40%, transparent);
-		color: var(--success);
-		text-decoration: none;
-	}
-
-	.pr-pill:hover {
-		background: color-mix(in oklch, var(--success) 10%, transparent);
-	}
-
-	.pr-pill.conflict {
-		color: var(--destructive);
-		border-color: color-mix(in oklch, var(--destructive) 40%, transparent);
-	}
-
-	.pr-pill.conflict:hover {
-		background: color-mix(in oklch, var(--destructive) 10%, transparent);
-	}
-
-	/* Pipeline strip */
-	.gp-pipe {
-		display: grid;
-		grid-template-columns: auto 1fr auto;
-		align-items: center;
-		gap: 10px;
-		padding: 11px 14px;
-		border-bottom: 1px solid var(--border);
-	}
-
-	.gp-pipe > :global(svg) {
-		color: var(--primary);
-	}
-
-	.gp-pipe.blocked > :global(svg) {
-		color: var(--destructive);
-	}
-
-	.steps {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-		display: flex;
-		align-items: center;
-		min-width: 0;
-		overflow: hidden;
-		font-size: 0.6875rem;
-		color: var(--subtle-foreground, var(--muted-foreground));
-		white-space: nowrap;
-	}
-
-	.step {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-
-	.step::after {
-		content: '';
-		width: 14px;
-		height: 1px;
-		background: var(--border-strong, var(--border));
-		margin: 0 6px;
-	}
-
-	.step:last-child::after {
-		display: none;
-	}
-
-	.step i {
-		width: 6px;
-		height: 6px;
-		border-radius: 50%;
-		background: var(--border-strong, var(--border));
-	}
-
-	.step.done { color: var(--muted-foreground); }
-	.step.done i { background: var(--success); }
-	.step.next { color: var(--foreground); font-weight: 500; }
-	.step.next i { background: var(--primary); }
-	.step.stop { color: var(--destructive); }
-	.step.stop i { background: var(--destructive); }
-
-	/* Split button: main action + chevron, sharing a seam. The chevron swaps
-	   the panel to the inline GitActionOptionsDropdown editor; nothing is
-	   positioned against the group. */
-	.split-btn-group {
-		position: relative;
-		display: inline-flex;
-		align-items: stretch;
-	}
-
-	.ship-go {
-		height: 26px;
-		border-radius: calc(var(--radius, 0.75rem) * 0.7);
-		overflow: visible;
-	}
-
-	.ship-go .split-main,
-	.ship-go .split-chevron {
-		display: flex;
-		align-items: center;
-		gap: 5px;
-		box-sizing: border-box;
-		height: 100%;
-		padding: 0 9px;
-		border: 1px solid var(--border);
-		background: var(--action);
-		color: var(--action-foreground);
-		font-size: 0.71875rem;
-		font-weight: 600;
-		cursor: pointer;
-		white-space: nowrap;
-		transition: background-color 150ms ease;
-	}
-
-	.ship-go .split-main {
-		border-radius: calc(var(--radius, 0.75rem) * 0.7) 0 0 calc(var(--radius, 0.75rem) * 0.7);
-	}
-
-	.ship-go .split-chevron {
-		border-radius: 0 calc(var(--radius, 0.75rem) * 0.7) calc(var(--radius, 0.75rem) * 0.7) 0;
-		border-left: 0;
-		padding: 0 5px;
-	}
-
-	.ship-go .split-main:hover:not(:disabled),
-	.ship-go .split-chevron:hover:not(:disabled),
-	.ship-go .split-chevron.active {
-		background: var(--row-selected);
-	}
-
-	.ship-go .split-main:disabled,
-	.ship-go .split-chevron:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-
-	.ship-go.blocked .split-main,
-	.ship-go.blocked .split-chevron {
-		border-color: color-mix(in oklch, var(--destructive) 55%, transparent);
-		background: color-mix(in oklch, var(--destructive) 10%, transparent);
-		color: var(--destructive);
-	}
-
-	.ship-off {
-		font-size: 0.6875rem;
-		color: var(--subtle-foreground, var(--muted-foreground));
-		padding: 0 4px;
-	}
-
-	/* Action rows */
-	.gp-rows {
-		padding: 6px;
-		display: grid;
-		gap: 1px;
-		border-bottom: 1px solid var(--border);
-	}
-
-	.row-group {
-		position: relative;
-		display: grid;
-		grid-template-columns: 1fr auto;
-		align-items: stretch;
-	}
-
-	.row-group.off {
-		opacity: 0.45;
-	}
-
-	.row {
-		display: grid;
-		grid-template-columns: 22px 1fr auto;
-		align-items: center;
-		gap: 10px;
-		height: 36px;
-		padding: 0 8px;
-		border: 0;
-		border-radius: calc(var(--radius, 0.75rem) * 0.8);
-		background: transparent;
-		color: var(--foreground);
-		font: inherit;
-		text-align: left;
-		cursor: pointer;
-		text-decoration: none;
-		min-width: 0;
-	}
-
-	.row:hover:not(:disabled) {
-		background: var(--hover-overlay);
-	}
-
-	.row:disabled {
-		cursor: default;
-	}
-
-	.row > :global(svg) {
-		color: var(--muted-foreground);
-		justify-self: center;
-	}
-
-	.row.diverged > :global(svg) {
-		color: var(--warning);
-	}
-
-	.row :global(.row-trail) {
-		color: var(--subtle-foreground, var(--muted-foreground));
-	}
-
-	.row-text {
-		display: flex;
-		align-items: baseline;
-		gap: 8px;
-		min-width: 0;
-		font-size: 0.78125rem;
-	}
-
-	.row-title {
-		flex: none;
-	}
-
-	.row-sub {
-		font-size: 0.6875rem;
-		color: var(--subtle-foreground, var(--muted-foreground));
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.on-default { color: var(--warning); }
-	.count {
-		font-family: var(--font-sans);
-		font-size: 0.65625rem;
-		font-weight: 600;
-		color: var(--foreground);
-		background: var(--row-selected);
-		padding: 1px 5px;
-		border-radius: calc(var(--radius, 0.75rem) * 0.5);
-	}
-
-	.count.warn {
-		color: var(--warning);
-		background: color-mix(in oklch, var(--warning) 14%, transparent);
-	}
-
-	.row-opts {
-		width: 30px;
-		margin-left: 2px;
-		border: 0;
-		border-radius: calc(var(--radius, 0.75rem) * 0.6);
-		background: transparent;
-		color: var(--subtle-foreground, var(--muted-foreground));
-		display: grid;
-		place-items: center;
-		cursor: pointer;
-	}
-
-	.row-opts:hover:not(:disabled),
-	.row-opts.active {
-		background: var(--active-overlay, var(--hover-overlay));
-		color: var(--foreground);
-	}
-
-	.row-opts:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
-	}
-
-	/* Files */
-	.gp-files {
-		padding: 8px 6px 6px;
-	}
-
-	.gp-files-head {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		padding: 0 8px 4px;
-		font-size: 0.6875rem;
-		color: var(--subtle-foreground, var(--muted-foreground));
-	}
-
-	.gp-review {
-		border: 0;
-		background: transparent;
-		color: var(--primary);
-		font: inherit;
-		font-size: 0.6875rem;
-		font-weight: 500;
-		cursor: pointer;
-		padding: 2px 4px;
-		border-radius: 4px;
-	}
-
-	.gp-review:hover {
-		text-decoration: underline;
-	}
-
-	.file {
-		display: grid;
-		grid-template-columns: 1fr auto;
-		gap: 10px;
-		align-items: center;
-		width: 100%;
-		height: 26px;
-		padding: 0 8px;
-		border: 0;
-		border-radius: calc(var(--radius, 0.75rem) * 0.6);
-		background: transparent;
-		color: var(--muted-foreground);
-		font-family: var(--font-mono);
-		font-size: 0.6875rem;
-		text-align: left;
-		cursor: pointer;
-	}
-
-	.file:hover:not(:disabled) {
-		background: var(--hover-overlay);
-		color: var(--foreground);
-	}
-
-	.file:disabled {
-		cursor: default;
-	}
-
-	.file-path {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		direction: rtl;
-		text-align: left;
-	}
-
-	.file.more .file-path {
-		direction: ltr;
-		color: var(--subtle-foreground, var(--muted-foreground));
-	}
-
-	.file-counts {
-		display: flex;
-		gap: 6px;
-		font-weight: 600;
-		font-size: 0.65625rem;
-		font-variant-numeric: tabular-nums;
-	}
-
-	.binary {
-		color: var(--subtle-foreground, var(--muted-foreground));
-		font-weight: 400;
-	}
-
-	.gp-empty {
-		margin: 0;
-		padding: 2px 8px 4px;
-		font-size: 0.75rem;
-		color: var(--subtle-foreground, var(--muted-foreground));
-	}
-
-	.gp-unreadable {
-		display: grid;
-		justify-items: start;
-		gap: 4px;
-		padding: 12px 6px 10px;
-	}
-
-	.gp-unreadable .gp-review {
-		margin-left: 4px;
-	}
-
-	:global(.spin) {
-		animation: spin 1s linear infinite;
-	}
-
-	@keyframes spin {
-		from { transform: rotate(0deg); }
-		to { transform: rotate(360deg); }
-	}
-
-	/* ── Narrow screens: the panel becomes a bottom sheet ──────────────────── */
-	/* Native mobile builds and touch/narrow web windows use a bottom sheet. */
-	.sheet-layout .git-btn.trigger {
-		height: 36px;
-		padding: 0 10px 0 12px;
-		font-size: 0.75rem;
-		border-radius: calc(var(--radius, 0.75rem) * 0.9);
-	}
-
+	.gp-head { padding-right: 36px; }
+	.gp-sum { margin: 0; font-size: 26px; line-height: 32px; font-weight: 640; letter-spacing: -0.032em; text-wrap: balance; }
+	.gp-numbers { display: inline-flex; gap: 10px; font-variant-numeric: tabular-nums; }
+	.gp-branch { margin: 3px 0 0; font-size: 14px; line-height: 20px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+	.gp-branch-name { font-weight: 560; color: var(--foreground); }
+
+	/* Four stops on a line; the line stops at the last one. */
+	.steps { display: grid; grid-template-columns: 1fr 1fr 1fr auto; margin: 22px 0 18px; padding: 0; list-style: none; font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
+	.step { position: relative; padding-top: 19px; white-space: nowrap; }
+	.step i { position: absolute; top: 0; left: 0; box-sizing: border-box; width: 10px; height: 10px; border: 2px solid var(--border-strong, var(--border)); border-radius: 50%; }
+	.step:not(:last-child)::after { content: ''; position: absolute; top: 4px; left: 16px; right: 6px; height: 2px; border-radius: 1px; background: var(--border); }
+	.step.done i { border-color: var(--success); background: var(--success); }
+	.step.done:not(:last-child)::after { background: color-mix(in oklab, var(--success) 45%, var(--border)); }
+	.step.next { color: var(--foreground); font-weight: 600; }
+	.step.next i { border-color: var(--foreground); }
+	.step.stop { color: var(--destructive); font-weight: 600; }
+	.step.stop i { border-color: var(--destructive); background: var(--destructive); }
+
+	.gp-note { margin: 0 0 12px; font-size: 13.5px; line-height: 19px; color: var(--muted-foreground); }
+	.gp-go + .gp-note { margin-top: 12px; margin-bottom: 0; }
+	.gp-note.tone-behind { color: var(--warning); }
+	.gp-note.tone-blocked { color: var(--destructive); }
+	.gp-message { box-sizing: border-box; display: block; width: 100%; height: 42px; margin-bottom: 12px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--muted); color: var(--foreground); font: inherit; font-size: 14.5px; }
+	.gp-message::placeholder { color: var(--muted-foreground); }
+	.gp-go { display: flex; gap: 8px; }
+	.gp-do { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box; min-height: 40px; padding: 8px 18px; border: 0; border-radius: 20px; background: var(--muted); color: var(--foreground); font: inherit; font-size: 14px; line-height: 20px; font-weight: 600; text-decoration: none; cursor: pointer; }
+	.gp-do:hover:not(:disabled) { background: color-mix(in oklab, var(--foreground) 6%, var(--muted)); }
+	.gp-do.main { flex: 1; min-width: 0; background: var(--action); color: var(--action-foreground); }
+	.gp-do.main:hover:not(:disabled) { background: var(--action-hover); }
+	.gp-do:active:not(:disabled) { transform: translateY(1px); }
+	.gp-do:disabled { opacity: 0.45; cursor: default; }
+	a.gp-do:only-child { flex: 1; }
+
+	.gp-files { margin-top: 20px; }
+	.gp-files-head { display: flex; justify-content: space-between; margin-bottom: 4px; font-size: 13.5px; line-height: 20px; color: var(--muted-foreground); }
+	.gp-review { padding: 0; border: 0; border-radius: 6px; background: none; color: var(--foreground); font: inherit; font-size: 13.5px; font-weight: 560; cursor: pointer; }
+	.gp-review:hover { text-decoration: underline; text-underline-offset: 3px; }
+	.gp-row { box-sizing: border-box; display: flex; align-items: center; gap: 12px; width: calc(100% + 20px); min-height: 34px; margin: 0 -10px; padding: 6px 10px; border: 0; border-radius: 9px; background: none; color: var(--foreground); font: inherit; font-size: 14px; line-height: 20px; text-align: left; text-decoration: none; cursor: pointer; }
+	.gp-row:hover:not(:disabled) { background: var(--hover-overlay); }
+	.gp-row:disabled { cursor: default; }
+	.gp-row:disabled:not(.file) { opacity: 0.5; }
+	.gp-row .grow { flex: 1; min-width: 0; }
+	.gp-row :global(svg), .gp-row .value { flex: none; color: var(--muted-foreground); }
+	.gp-row small { font-size: 12.5px; color: var(--muted-foreground); }
+	.gp-row .grow small { display: block; line-height: 17px; }
+	.gp-row small.failed { color: var(--destructive); }
+	.gp-row.quiet { color: var(--muted-foreground); }
+	.gp-row.quiet :global(svg) { transition: transform 200ms ease; }
+	.gp-row.quiet[aria-expanded='true'] :global(svg) { transform: rotate(180deg); }
+	.gp-more { margin-top: 14px; }
+	.gp-more:empty { display: none; }
+	.file-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.file-path small { margin-left: 4px; }
+	.file-counts { flex: none; display: flex; gap: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+	.gp-unreadable { margin-top: 14px; }
+	/* An unreadable checkout in the phone app's own sheet. */
+	.git-sheet .gp-unreadable { display: grid; justify-items: start; gap: 4px; margin: 0; padding: 12px 6px 10px; }
+	.git-sheet .gp-note { margin: 0; padding: 2px 8px 4px; font-size: 0.75rem; }
+	.git-sheet .gp-review { min-height: 44px; margin-left: 4px; padding: 2px 4px; color: var(--primary); font-size: 0.6875rem; font-weight: 500; }
+	:is(.gp-close, .gp-do, .gp-row, .gp-review, .gp-message):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+	.gp-row:focus-visible { outline-offset: -2px; }
+	@media (pointer: coarse) { .gp-row { min-height: 44px; } .gp-close { width: 44px; height: 44px; top: 9px; right: 9px; } .gp-review { min-height: 44px; } }
+
+	/* ── Phone width: the panel is a bottom sheet ── */
 	.sheet-layout .git-scrim {
 		display: block;
 		position: fixed;
@@ -1768,9 +1137,10 @@
 		bottom: 0;
 		width: auto;
 		max-height: 88dvh;
+		padding-top: 0;
 		border-radius: 18px 18px 0 0;
 		border-bottom: 0;
-		padding-bottom: env(safe-area-inset-bottom);
+		padding-bottom: calc(14px + env(safe-area-inset-bottom));
 		transform-origin: bottom center;
 		transform: translateY(var(--sheet-offset, 0px));
 		transition: transform 180ms ease;
@@ -1809,84 +1179,11 @@
 		background: var(--border-strong, var(--border));
 	}
 
-	.sheet-layout .gp-head {
-		/* Right inset clears the 44px close control (8px offset + 8px gap). */
-		padding: 10px 60px 12px 16px;
-	}
-
-	.sheet-layout .gp-branch {
-		font-size: 0.78125rem;
-	}
-
-	.sheet-layout .gp-pipe {
-		grid-template-columns: auto 1fr;
-		padding: 12px 16px;
-	}
-
-	.sheet-layout .ship-go, .sheet-layout .ship-off {
-		grid-column: 1 / -1;
-		justify-self: stretch;
-	}
-
-	.sheet-layout .ship-go { height: 44px; }
-
-	.sheet-layout .ship-go .split-main {
-		flex: 1;
-		justify-content: center;
-		font-size: 0.8125rem;
-	}
-
-	.sheet-layout .ship-go .split-chevron {
-		width: 44px;
-		justify-content: center;
-		padding: 0;
-	}
-
-	.sheet-layout .gp-rows, .sheet-layout .gp-files {
-		padding: 6px 10px;
-	}
-
-	.sheet-layout .row {
-		height: 44px;
-	}
-
-	.sheet-layout .row-text {
-		font-size: 0.875rem;
-	}
-
-	.sheet-layout .row-sub {
-		font-size: 0.75rem;
-	}
-
-	.sheet-layout .row-opts {
-		width: 44px;
-	}
-
-	.sheet-layout .gp-review { min-height: 44px; }
-
-	.sheet-layout .file {
-		height: 44px;
-		font-size: 0.75rem;
-	}
-
-	/* Phones keep a short label: the same one desktop shows (or the +/−
-	   numbers), or the branch name for an unreadable checkout. It truncates so
-	   the session title and download keep their room; the dimmer detail drops.
-	   The button's title, accessible name and panel carry the full status. */
-	@media (max-width: 500px) {
-		.sheet-layout .trigger .btn-detail { display: none; }
-		.sheet-layout .trigger .btn-label {
-			min-width: 0;
-			max-width: min(24vw, 112px);
-			overflow: hidden;
-			text-overflow: ellipsis;
-			/* overflow clips at the line box; 1 would cut descenders. */
-			line-height: 1.3;
-		}
-	}
+	.sheet-layout .gp-close { top: 28px; width: 44px; height: 44px; }
+	.sheet-layout .gp-do { min-height: 44px; border-radius: 22px; }
+	.sheet-layout .gp-row { min-height: 44px; }
 
 	/* ── Phone one-bar: icon-sized trigger with a count badge ─────────────── */
-	/* Placed last so it outranks the sheet layout's pill sizing. */
 	.git-actions .git-btn.compact-btn {
 		position: relative;
 		justify-content: center;
@@ -1905,7 +1202,6 @@
 	.git-actions .git-btn.compact-btn.open { background: var(--active-overlay, var(--hover-overlay)); color: var(--foreground); }
 	.git-actions .git-btn.compact-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 	.git-actions .git-btn.compact-btn.tone-blocked { color: var(--destructive); }
-	.git-actions .git-btn.compact-btn.init-btn { color: var(--primary); }
 	.cg-glyph { position: relative; display: grid; place-items: center; width: 20px; height: 20px; }
 	/* The ring in the bar's own colour keeps the badge legible over the glyph. It
 	   rides the icon's outer corner, so the branch stays readable under it. */
@@ -1935,12 +1231,7 @@
 	.cg-last-known { position: absolute; bottom: -3px; right: -4px; }
 
 	@media (prefers-reduced-motion: reduce) {
-		.git-btn, .trigger :global(.trigger-chev), .row-opts, .ship-go .split-main, .ship-go .split-chevron {
-			transition: none;
-		}
-		.git-panel, .git-scrim {
-			animation: none;
-			transition: none;
-		}
+		.git-btn, .gp-row.quiet :global(svg) { transition: none; }
+		.git-panel, .git-scrim { animation: none; transition: none; }
 	}
 </style>

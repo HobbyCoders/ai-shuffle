@@ -70,7 +70,7 @@
 
 <style>
 	.mirror-content { display: contents; }
-	.mirror-sync { position: absolute; inset: 0; z-index: 1; overflow: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: calc(2rem + var(--chat-status-offset, 0px)) 1.25rem 2rem; text-align: center; color: var(--muted-foreground); }
+	.mirror-sync { position: absolute; inset: 0; z-index: 1; overflow: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: calc(2rem + var(--chat-top-room, 0px) + var(--chat-status-offset, 0px)) 1.25rem 2rem; text-align: center; color: var(--muted-foreground); }
 	.mirror-sync strong { color: var(--foreground); font-size: 1rem; }
 	.mirror-sync p { margin: 0; max-width: 42ch; font-size: 0.875rem; }
 	/* Anchored to ChatView's stable .message-area-wrapper, including during its
@@ -78,7 +78,7 @@
 	   ChatView sets --chat-status-offset while its reconnect pill holds this spot. */
 	.mirror-status-slot {
 		position: absolute;
-		top: calc(0.5rem + var(--chat-status-offset, 0px));
+		top: calc(0.5rem + var(--chat-top-room, 0px) + var(--chat-status-offset, 0px));
 		transition: top 160ms ease-out;
 		left: 0.75rem;
 		right: 0.75rem;

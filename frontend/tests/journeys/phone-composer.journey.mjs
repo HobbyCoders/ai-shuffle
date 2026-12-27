@@ -488,7 +488,8 @@ await runJourney({
 				await mark('an account\'s Hide and its link');
 				await page.setViewportSize({ width: 390, height: 844 });
 				await sheet('Usage').locator('[data-pane="all"]').click();
-				await sheet('All accounts').locator('.account').filter({ hasText: /^Claude/ }).click();
+				// The signed-in plan: another journey may have left the Claude API key on.
+				await sheet('All accounts').locator('.account[data-pane="plan"]').click();
 				const meta = sheet(/^Claude/).locator('.meta :is(a, button)');
 				await meta.first().waitFor({ timeout: 5000 });
 				const heights = await meta.evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().height)));

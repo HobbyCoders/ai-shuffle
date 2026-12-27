@@ -1,9 +1,8 @@
 <script lang="ts">
 	import type { TerminalToggle } from '$lib/components/chat/composer-shell';
-	/** Chat surface for every session. A new session opens on the centred
-	 * agent and the "Runs on …" sentence (NewSessionHero) above the composer;
-	 * heroes share one persistent editor. A live voice call adds compact
-	 * controls alongside it. */
+	/** Chat surface for every session. A new session is written on the page
+	 * itself (ChatInput's `newSession`); every state shares one persistent
+	 * editor. A live voice call adds compact controls alongside it. */
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { NO_CALL_ROOM, nextCallRoom, type CallRoom } from './callDockRoom';
@@ -37,8 +36,7 @@
 	import VaultPanel from '$lib/components/chat/VaultPanel.svelte';
 	import WaitingStrip from '$lib/components/chat/WaitingStrip.svelte';
 	import { subagentChats } from '$lib/stores/subagent-chats';
-	import NewSessionHero from './NewSessionHero.svelte';
-	import StateLine from '$lib/components/ui/StateLine.svelte';
+	import { cardPrompt } from '$lib/components/chat/phone/card-motion';
 	import { movePrompt, promptSpot } from './prompt-motion';
 	import AgentGreeting from './AgentGreeting.svelte';
 	import { ownerAgent } from '$lib/stores/agent.svelte';
@@ -348,7 +346,7 @@
 	});
 	function slideComposerToDock(from: DOMRect | null): Animation | null {
 		const slot = inputSlot;
-		// No box: the phone's New chat page, which moves its own parts.
+		// No box: the new chat page, which moves its own parts.
 		if (!slot || !from || from.height === 0 || typeof slot.animate !== 'function') return null;
 		if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return null;
 		const to = slot.getBoundingClientRect();
@@ -403,9 +401,7 @@
 			$activeSession.pendingPermissions.find(req => req.request_id === request_id)?.session_id ??
 			$activeSession.sessionId ??
 			undefined;
-		const sent = activeSession.sendPermissionResponse(request_id, decision, remember, pattern, sessionId, shown_scope);
-		if (sent) approved = decision === 'allow';
-		return sent;
+		return activeSession.sendPermissionResponse(request_id, decision, remember, pattern, sessionId, shown_scope);
 	}
 
 	// Handle question response
@@ -442,7 +438,6 @@
 	const promptShown = $derived(showEmptyHero || PromptDock ? '' : showPermissionModal ? `approval:${dialogPermissions[0]?.request_id}`
 		: openQuestions.length ? 'question' : '');
 	let promptWas: { shown: string; session: string | null | undefined } | null = null;
-	let approved = false;
 	$effect.pre(() => {
 		const now = { shown: promptShown, session: $activeSession.sessionId };
 		untrack(() => {
@@ -450,9 +445,7 @@
 			promptWas = now;
 			if (!was || !viewEl || (was.shown === now.shown && was.session === now.session)) return;
 			const spot = was.session === now.session && !chatOpening ? promptSpot(viewEl) : null;
-			const yes = approved;
-			approved = false;
-			void tick().then(() => { if (viewEl) movePrompt(viewEl, spot, yes); });
+			void tick().then(() => { if (viewEl) movePrompt(viewEl, spot); });
 		});
 	});
 	/** History still loading: what it brings is not news, so nothing moves. */
@@ -523,7 +516,7 @@
 </script>
 
 <div class="chat-view" bind:this={viewEl} bind:clientHeight={surfaceHeight} style:--chat-surface-height={surfaceHeight ? `${surfaceHeight}px` : undefined}
-	style:--call-dock-room={callRoom.room ? `${callRoom.room}px` : undefined} style:--call-dock-height={voiceCallActive && callDockHeight ? `${callDockHeight}px` : undefined} class:transitioning-from-empty={transitioningFromEmpty} class:glide={!platform.isMobile} class:is-empty={showEmptyHero} class:phone-new={showNewSessionHero && phoneLayout.active}
+	style:--call-dock-room={callRoom.room ? `${callRoom.room}px` : undefined} style:--call-dock-height={voiceCallActive && callDockHeight ? `${callDockHeight}px` : undefined} class:transitioning-from-empty={transitioningFromEmpty} class:glide={!platform.isMobile} class:is-empty={showEmptyHero} class:phone-new={showNewSessionHero}
 	data-ui-state={UI_STATE_CHAT}
 	data-ui-mount={UI_MOUNT.chatView}
 	data-ui-surface={paintedSurface}
@@ -592,10 +585,6 @@
 							{/if}
 						</p>
 					</div>
-				{:else if !phoneLayout.active}
-					<!-- New session: one question, directly above the composer. A phone's
-					     composer asks it in its own field and fills the screen. -->
-					<NewSessionHero />
 				{/if}
 			</div>
 		</div>
@@ -636,12 +625,12 @@
 		</div>
 	{/if}
 
-	<!-- What waits on the person stands in a box of its own above the composer's.
-	     The transcript gives up the room, so the composer's box stays where it is
-	     when a prompt comes or goes. The phone app keeps its notices clear of
-	     `data-thumb-bar`. -->
+	<!-- What waits on the person stands on the composer, which grows to hold it.
+	     The transcript gives up the room, so the composer's buttons stay where
+	     they are when a prompt comes or goes. The phone app keeps its notices
+	     clear of `data-thumb-bar`. -->
 	{#if showComposer}
-		<div class="prompt-stack" data-thumb-bar="prompt" inert={!!recovery?.adopt} class:checking-opening={!!recovery?.adopt} class:empty-input-layout={showEmptyHero} style:--composer-height={`${composerHeight}px`} style:margin-bottom={approvalShown ? `-${composerHeight}px` : undefined}>
+		<div class="prompt-stack" data-thumb-bar="prompt" inert={!!recovery?.adopt} class:checking-opening={!!recovery?.adopt} class:empty-input-layout={showEmptyHero}>
 			{#if voiceCallActive && $activeSession.sessionId}
 				<div class="call-dock-slot" bind:clientHeight={callDockHeight}><VoiceCallPanel sessionId={$activeSession.sessionId} compact working={$activeSession.isStreaming} /></div>
 			{/if}
@@ -666,22 +655,22 @@
 							onPermission={handlePermissionResponse}
 							onQuestion={handleQuestionResponse}
 						/>
-					{:else}
-						<QuestionTray requests={$activeSession.pendingQuestions ?? []} sent={$sentQuestions} working={$activeSession.isStreaming} connected={$activeWsConnected} onRespond={handleQuestionResponse} />
 					{/if}
 					<!-- What the owner's agent is waiting on (#2261), in its conversation only. -->
 					{#if ownerAgent.isConversation($activeSession.sessionId)}<WaitingStrip />{/if}
-					<!-- An approval stands where the composer is until it is answered: it
-					     reaches down over it by the composer's height. The composer stays
-					     mounted under it with its draft (and takes the focus back), and the
-					     transcript stays readable. A shell prompt dock answers approvals
-					     itself. -->
-					{#if approvalShown}
-						<div class="approval-dock">
-							<StateLine state="needs" width="100%" height={10} gap={2.5} />
-							<div class="approval-card">
-								<PermissionQueue requests={dialogPermissions} connected={$activeWsConnected} onRespond={handlePermissionResponse} />
-							</div>
+					<!-- Questions and an approval join the top of the composer's box, one
+					     surface with it (`cardPrompt`). The composer keeps its draft and
+					     takes the focus back. A shell prompt dock answers both itself. -->
+					{#if !PromptDock && (approvalShown || $activeSession.pendingQuestions?.length)}
+						<div class="desk-prompts" use:cardPrompt>
+							<QuestionTray requests={$activeSession.pendingQuestions ?? []} sent={$sentQuestions} working={$activeSession.isStreaming} connected={$activeWsConnected} onRespond={handleQuestionResponse} />
+							{#if approvalShown}
+								<div class="approval-dock">
+									<div class="approval-card">
+										<PermissionQueue requests={dialogPermissions} connected={$activeWsConnected} onRespond={handlePermissionResponse} />
+									</div>
+								</div>
+							{/if}
 						</div>
 					{/if}
 				{/key}
@@ -694,7 +683,7 @@
 	     prop and the surrounding layout classes change between states. All three
 	     lanes keep this same editor. -->
 	{#if showComposer}
-		<div class="input-slot" inert={!!recovery?.adopt} class:checking-opening={!!recovery?.adopt} bind:this={inputSlot} bind:clientHeight={composerHeight} class:composer-overflow={surfaceHeight > 0 && composerHeight > surfaceHeight} class:input-wrapper={!showEmptyHero} class:empty-input-layout={showEmptyHero} class:answering={approvalShown}>
+		<div class="input-slot" inert={!!recovery?.adopt} class:checking-opening={!!recovery?.adopt} bind:this={inputSlot} bind:clientHeight={composerHeight} class:composer-overflow={surfaceHeight > 0 && composerHeight > surfaceHeight} class:input-wrapper={!showEmptyHero} class:empty-input-layout={showEmptyHero}>
 				{#key $sessionOwnerBoundary}
 					<ChatInput compact={!showEmptyHero} newSession={showNewSessionHero} {onBrowserToggle} {onBrowserPreload} {browserOpen} {terminal} />
 				{/key}
@@ -999,23 +988,22 @@
 	}
 
 	/* ========================================
-	   An approval in the composer's place
+	   A question or an approval on the composer
 	   ======================================== */
-	/* Under the card, not hidden: focus must be able to return to it. */
-	.input-slot.answering { opacity: 0; pointer-events: none; }
-	.approval-dock { position: relative; z-index: 1; display: flex; flex-direction: column; padding: 0 1.5rem 1.25rem; }
-	.approval-dock > :global(*) { width: 100%; max-width: var(--column-width); margin-inline: auto; }
-	.approval-dock > :global(.state-line) { max-width: calc(var(--column-width) - 2 * var(--radius-composer)); margin-bottom: 6px; }
+	/* No surface of its own: the composer's card is painted up behind it
+	   (card-motion.ts). The status line keeps its place above the card, so the
+	   two trade places: the line rises by the prompt's height (--prompt-lift,
+	   desktop-composer.css) and the prompt comes down by the line's. */
+	.desk-prompts { position: relative; z-index: 1; translate: 0 var(--line-drop, 0px); }
+	.approval-dock { padding: 0 1.5rem; }
 	.approval-card {
-		max-height: calc(var(--chat-surface-height, 100dvh) - 5rem);
+		max-width: var(--column-width);
+		max-height: calc(var(--chat-surface-height, 100dvh) - 11rem);
+		margin-inline: auto;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		border: 1px solid var(--composer-border, var(--border));
-		border-radius: var(--radius-composer);
-		background: var(--composer-bg, var(--card));
-		box-shadow: var(--composer-shadow, var(--shadow-s));
 	}
-	@media (max-width: 639px) { .approval-dock { padding: 0 0.75rem 0.75rem; } }
+	@media (max-width: 480px) { .approval-dock { padding: 0 10px; } }
 
 	/* ========================================
 	   MESSAGE STYLING (inherited from ChatCard)

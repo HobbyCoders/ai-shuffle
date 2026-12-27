@@ -54,7 +54,7 @@ async function openPermissions(dock: Dock) {
 }
 async function openControls() {
 	// A compose screen, as ChatInput renders it.
-	const view = render(ControlsDock, { props: { newChat: true, onSetupChange: (state) => { named = state.accessMode ? ACCESS_LABEL[state.accessMode] : ''; } } });
+	const view = render(ControlsDock, { props: { onSetupChange: (state) => { named = state.accessMode ? ACCESS_LABEL[state.accessMode] : ''; } } });
 	return { ...view, access: await openPermissions(view.component) };
 }
 

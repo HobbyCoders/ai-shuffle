@@ -13,6 +13,10 @@
 	 * pass a null sessionId and render as a plain non-interactive title with
 	 * the same visual weight.
 	 *
+	 * `head` and `edge` (the desktop chat, which has no bar) are the same trigger
+	 * and menu as the large title that starts the transcript (ChatHead) and as
+	 * the small one on its top edge (ChatEdge).
+	 *
 	 * `sheet` (the phone's one-bar AppTopBar): one button fills the bar's middle,
 	 * the title and its chevron on line one; the bar lays the worker's name over
 	 * the button's second line. It opens a PhoneSheet named after the chat with a
@@ -53,7 +57,7 @@
 		/** Bound session id. Null/empty → no menu, just the title text. */
 		sessionId: string | null;
 		/** Desktop breadcrumb menu, or the phone bar's title button + bottom sheet. */
-		variant?: 'crumb' | 'sheet';
+		variant?: 'crumb' | 'head' | 'edge' | 'sheet';
 		/** Sheet only: the project named after the chat's title. */
 		projectLabel?: string | null;
 		/** Sheet only: the worker this phone is connected to, in words, and what its row opens. */
@@ -72,8 +76,14 @@
 	}: Props = $props();
 
 	const bound = $derived(!!sessionId);
-	const open = $derived($openHeaderDropdown === 'session-title');
+	/** The large and the small title are both there while one takes over from the other. */
+	const menuId = $derived(variant === 'edge' ? 'session-title-edge' as const : 'session-title' as const);
+	const open = $derived($openHeaderDropdown === menuId);
 	const sheet = $derived(variant === 'sheet');
+	const headWords = $derived.by(() => {
+		const at = title.trimEnd().lastIndexOf(' ') + 1;
+		return { rest: title.slice(0, at), last: title.slice(at) };
+	});
 	/** Exports need this chat's transcript loaded, with something in it. */
 	const canExport = $derived(
 		!!sessionId && $activeSession.sessionId === sessionId && ($activeSession.messages?.length ?? 0) > 0
@@ -135,12 +145,12 @@
 	let moreOpen = $state(false);
 
 	function closeMenu() {
-		closeDropdown('session-title');
+		closeDropdown(menuId);
 	}
 
 	function toggleMenu() {
 		if (!bound || (renaming && !sheet)) return;
-		toggleDropdown('session-title');
+		toggleDropdown(menuId);
 	}
 
 	/** Sheet: every way of closing drops an unsaved rename. PhoneSheet hands focus back. */
@@ -365,7 +375,7 @@
 		await retireAgent(sessionId);
 	}
 
-	onDestroy(() => closeDropdown('session-title'));
+	onDestroy(() => closeDropdown(menuId));
 </script>
 
 {#if sheet}
@@ -444,8 +454,11 @@
 	bind:this={rootRef}
 	class="title-menu"
 	class:crumb={variant === 'crumb'}
+	class:head={variant === 'head'}
+	class:edge={variant === 'edge'}
+	class:long={variant === 'head' && title.length > 64}
 >
-	<div class="title-anchor">
+	<div class="title-anchor" role={variant === 'head' ? 'heading' : undefined} aria-level={variant === 'head' ? 1 : undefined}>
 		{#if renaming && bound}
 			<input
 				class="rename-input"
@@ -468,8 +481,13 @@
 				aria-expanded={open}
 				aria-current="page"
 			>
-				<span class="title-text">{title}</span>
-				<ChevronDown class="title-caret" size={13} strokeWidth={2} aria-hidden="true" />
+				{#if variant === 'head'}
+					<!-- The caret stays with the last word, wherever the line breaks. -->
+					<span class="title-text">{headWords.rest}<span class="nb">{headWords.last}<ChevronDown class="title-caret" size={20} strokeWidth={2} aria-hidden="true" /></span></span>
+				{:else}
+					<span class="title-text">{title}</span>
+					<ChevronDown class="title-caret" size={variant === 'edge' ? 15 : 13} strokeWidth={2} aria-hidden="true" />
+				{/if}
 			</button>
 		{:else}
 			<span class="title-trigger" aria-current="page">{title}</span>
@@ -577,6 +595,22 @@
 		padding: 3px 6px;
 		margin: -3px -6px;
 	}
+	/* The desktop chat's own titles: large at the start of the transcript, small
+	   on its top edge. */
+	.title-menu.head { --head-size: 30px; --head-line: 38px; }
+	.title-menu.head.long { --head-size: 24px; --head-line: 32px; }
+	.head .title-trigger { display: block; width: fit-content; font-size: var(--head-size); line-height: var(--head-line); font-weight: 640; letter-spacing: -0.032em; text-align: left; white-space: normal; color: var(--foreground); }
+	.head button.title-trigger .title-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+	.head .nb { white-space: nowrap; }
+	.head .nb :global(.title-caret) { display: inline-block; margin-left: 6px; vertical-align: -2px; color: var(--muted-foreground); }
+	.edge .title-trigger { font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; color: var(--foreground); }
+	.title-menu.edge { flex: 0 1 auto; }
+	.edge button.title-trigger { gap: 5px; height: 32px; padding: 0 8px; margin: 0 -8px; max-width: calc(100% + 16px); }
+	.edge button.title-trigger:hover, .edge button.title-trigger.open { background: var(--accent); }
+	.edge button.title-trigger :global(.title-caret) { color: var(--muted-foreground); }
+	.head .rename-input { height: calc(var(--head-line) + 8px); width: calc(100% + 18px); margin: -4px -9px; padding: 0 8px; font-size: var(--head-size); font-weight: 640; letter-spacing: -0.032em; border-radius: 12px; }
+	.edge .rename-input { width: min(420px, 60vw); height: 32px; margin: 0 -8px; padding: 0 8px; font-size: 14.5px; font-weight: 600; }
+
 	button.title-trigger:hover,
 	button.title-trigger.open {
 		color: var(--foreground);

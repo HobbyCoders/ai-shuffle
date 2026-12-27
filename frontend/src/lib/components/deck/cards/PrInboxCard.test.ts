@@ -8,7 +8,7 @@ vi.mock('$lib/api/github', () => ({ getPullRequestInbox: (...args: [string?, num
 import PrInboxCard from './PrInboxCard.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 import { page } from '$app/state';
-import { filterInbox, DEFAULT_FILTERS } from './pr-inbox';
+import { filterInbox, prStanding, DEFAULT_FILTERS } from './pr-inbox';
 
 const pr = (over: Partial<InboxPullRequest>): InboxPullRequest => ({
 	repo: 'o/alpha', number: 1, title: 'PR', url: 'https://github.com/o/alpha/pull/1', author: 'me',
@@ -29,6 +29,15 @@ describe('pr-inbox helpers', () => {
 		expect(filterInbox(items, { ...DEFAULT_FILTERS, project: 'p-b' }).map((p) => p.number)).toEqual([3]);
 		expect(filterInbox(items, { ...DEFAULT_FILTERS, hideDrafts: true }).map((p) => p.number)).toEqual([1, 2]);
 	});
+	it('says how each stands and puts what has nothing left to wait for first', () => {
+		expect(items.map((item) => prStanding(item).note)).toEqual(['Approved, checks passed', 'Changes requested, checks failed', 'Draft, checks running']);
+		const order = (over: Partial<InboxPullRequest>) => prStanding(pr(over)).order;
+		expect(order({ review: 'none', checks: 'passing' })).toBeLessThan(order({ checks: 'failing' }));
+		expect(order({ checks: 'failing' })).toBeLessThan(order({ checks: 'pending' }));
+		expect(order({ checks: 'pending' })).toBeLessThan(order({ review: 'review_required' }));
+		// Nothing says a pull request with no checks and no review is good to go.
+		expect(prStanding(pr({ checks: 'none', review: 'none' }))).toMatchObject({ note: 'No checks or reviews', strong: false });
+	});
 });
 
 describe('PrInboxCard', () => {
@@ -45,6 +54,15 @@ describe('PrInboxCard', () => {
 		});
 	});
 	afterEach(() => { cleanup(); platform.set('desktop'); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+	it('counts every pull request whose checks passed, waiting for a review or not', async () => {
+		getPullRequestInbox.mockResolvedValue({ skipped: [], repos: ['o/alpha'], items: [
+			pr({ number: 1, review: 'approved', checks: 'passing' }), pr({ number: 2, review: 'review_required', checks: 'passing' }),
+			pr({ number: 3, state: 'draft', checks: 'passing' }), pr({ number: 4, checks: 'failing' }), pr({ number: 5, checks: 'pending' })
+		] });
+		render(PrInboxCard);
+		expect(await screen.findByText('5 open, checks passed on 3, checks failed on 1')).toBeTruthy();
+	});
 
 	it('asks the server again when the state changes', async () => {
 		render(PrInboxCard);

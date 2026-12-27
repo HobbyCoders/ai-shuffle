@@ -1,11 +1,15 @@
 <script lang="ts">
 	/**
-	 * NewChatStart: what a new chat on the phone has under its words. The line
+	 * NewChatStart: what a new chat has under its words. The line
 	 * they are written on, which is also the branch (ForkLine); the branch and the
 	 * worktree in words, with the plain list a tap on the branch opens; and one
 	 * quiet note when the plan runs low, the chat will not run in the usual place
 	 * or Send waits for an agent. The projects are at the top (ProjectNames); model,
 	 * effort and the rest are in the panel behind the tool button (ComposerPanel).
+	 *
+	 * On a desktop, "More" and Cmd/Ctrl+P (AppPage's shortcut) open the project
+	 * picker with its search next to "More". Focus returns to the message editor
+	 * after a pick or Escape.
 	 */
 	import { onMount } from 'svelte';
 	import { TriangleAlert } from 'lucide-svelte';
@@ -14,6 +18,7 @@
 	import NewChatSetupCallout from '$lib/components/layout/NewChatSetupCallout.svelte';
 	import WorkspaceSelector from '$lib/components/layout/WorkspaceSelector.svelte';
 	import { selfWorkerName, workerDisplayName } from '$lib/components/ui/worker-name';
+	import { provideProjectPicker } from '$lib/services/project-picker';
 	import { closeOnBack } from '$lib/navigation/close-on-back.svelte';
 	import { activeSession } from '$lib/stores/active-session';
 	import { profiles } from '$lib/stores/app-data.svelte';
@@ -24,11 +29,13 @@
 	import { workerInstalls } from '$lib/stores/worker-presence';
 	import { UI_MOUNT } from '$lib/utils/ui-signature';
 	import BranchSelector from '../BranchSelector.svelte';
+	import { composerReturn } from '../composer-editors';
 	import type { ComposerSheetKind, ComposerUsageState } from '../composer-shell';
 	import { composerIsGitRepo, draftIsGitRepo, ownsGitStatus, shouldShowEmptyStateBranchPill } from '../contextPills';
 	import { newChatNotes, type NewChatNote } from './context-line';
 	import ForkLine from './ForkLine.svelte';
 	import { projectPicker } from './new-chat-projects.svelte';
+	import { phoneLayout } from './phone-layout.svelte';
 	import { pickerHosts } from './picker-hosts.svelte';
 
 	interface Props {
@@ -61,7 +68,7 @@
 	}
 
 	const hasProject = $derived(!!($activeSession.project || $activeSession.projectV2Id));
-	// The controls' own gates (ExecutionModeBar, NewSessionSentence): a worktree
+	// The controls' own gates (ExecutionModeBar): a worktree
 	// for a git project, the checkout's branch where it can be changed.
 	const canFork = $derived(hasProject && draftIsGitRepo($git, $activeSession));
 	const forked = $derived(canFork && $activeSession.worktreeIntent === 'worktree');
@@ -89,10 +96,23 @@
 	});
 	closeOnBack('branchList', { key: () => null, isOpen: () => listOpen, close: () => openTrigger()?.click(), reopen: () => false, afterOthers: true });
 
+	/** A desktop's picker, on "More"; false when this page cannot take it now. */
+	function openFloating(returnFocus: HTMLElement | (() => void) | null): boolean {
+		if (phoneLayout.active || $activeSession.sessionId || !root?.isConnected || !picker) return false;
+		const anchor = root.closest('.chat-input-wrapper')?.querySelector<HTMLElement>('[data-project-control]') ?? null;
+		// Hidden under another page (Settings, Agents), or a dialog owns the keys.
+		if (!anchor || (typeof anchor.checkVisibility === 'function' && !anchor.checkVisibility()) || document.querySelector('[aria-modal="true"]')) return false;
+		picker.openPicker({ anchor, returnFocus });
+		return true;
+	}
 	onMount(() => {
-		const open = () => picker?.openPicker();
+		const open = () => { if (phoneLayout.active) picker?.openPicker(); else openFloating(composerReturn()); };
 		projectPicker.open = open;
-		return () => { if (projectPicker.open === open) projectPicker.open = null; };
+		const withdraw = provideProjectPicker(() => openFloating(composerReturn()));
+		return () => {
+			withdraw();
+			if (projectPicker.open === open) projectPicker.open = null;
+		};
 	});
 
 	const intentName = $derived($activeSession.deviceIntent?.name ? workerDisplayName($activeSession.deviceIntent.name) : null);
@@ -147,7 +167,8 @@
 	{/if}
 	<!-- The names at the top open this one from "More": every project, and adding one. -->
 	{#key hasProject}
-		<WorkspaceSelector bind:this={picker} variant="sentence" headless sheetMode menuHost={pickerHosts.project}
+		<WorkspaceSelector bind:this={picker} variant="sentence" headless sheetMode={phoneLayout.active} menuHost={phoneLayout.active ? pickerHosts.project : null}
+			onClearProject={phoneLayout.active ? undefined : () => activeSession.clearProject({ user: true })}
 			selectedProject={$activeSession.project} selectedProjectV2Id={$activeSession.projectV2Id}
 			onSelectProject={(projectId, projectV2Id) => activeSession.setProject(projectId, projectV2Id ?? null, { user: true })} />
 	{/key}

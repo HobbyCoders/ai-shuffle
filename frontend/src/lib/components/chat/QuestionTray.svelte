@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { ChevronDown } from 'lucide-svelte';
 	import { dockHeight } from './dock-height';
-	import StateLine from '$lib/components/ui/StateLine.svelte';
 	import UserQuestion, { type UserQuestionData, type QuestionResponse } from '$lib/components/UserQuestion.svelte';
 
 	interface Props {
@@ -60,7 +59,6 @@
 
 {#if requests.length > 0}
 	<div class="question-tray-dock" hidden={open.length === 0}>
-		<div class="tray-line"><StateLine state="needs" width="100%" height={10} gap={2.5} /></div>
 		<section class="question-tray" aria-label="Questions for you">
 			<button type="button" class="tray-toggle" aria-expanded={expanded} aria-controls={`${id}-content`} onclick={() => expanded = !expanded}>
 				<span class="title">Questions for you</span>{#if count > 1}<span class="count">{count}</span>{/if}
@@ -88,10 +86,10 @@
 {/if}
 
 <style>
-	.question-tray-dock { padding: 0 0.75rem 0.625rem; }
-	:global(html[data-platform='desktop']) .question-tray-dock { padding-right: 1.5rem; padding-left: 1.5rem; }
-	.question-tray { max-width: var(--column-width); margin: 0 auto; border: 1px solid var(--composer-border, var(--border)); border-radius: var(--radius-composer); background: var(--composer-bg, var(--card)); box-shadow: var(--composer-shadow, var(--shadow-s)); color: var(--foreground); overflow: hidden; }
-	.tray-line { max-width: calc(var(--column-width) - 2 * var(--radius-composer)); margin: 0 auto 6px; }
+	/* On the composer's own card (ChatView's .desk-prompts): no surface here. */
+	.question-tray-dock { padding: 0 1.5rem; }
+	@media (max-width: 480px) { .question-tray-dock { padding: 0 10px; } }
+	.question-tray { max-width: var(--column-width); margin: 0 auto; color: var(--foreground); overflow: hidden; }
 	.tray-toggle { width: 100%; display: flex; align-items: center; gap: 0.5rem; min-height: 40px; padding: 0.625rem 1rem 0.375rem 1.25rem; border: 0; background: none; color: var(--muted-foreground); cursor: pointer; text-align: left; font: inherit; font-size: 0.8125rem; }
 	.tray-toggle:hover { color: var(--foreground); }
 	.count { font-variant-numeric: tabular-nums; }

@@ -3,6 +3,7 @@
  * Review / Checks / Project filters and the labels each value shows.
  */
 import type { InboxChecks, InboxPullRequest, InboxReview } from '$lib/api/github';
+import type { LineState } from '$lib/components/ui/StateLine.svelte';
 
 export type ServerState = 'open' | 'merged' | 'closed' | 'all';
 
@@ -67,4 +68,36 @@ export function activityAge(iso: string, now: number = Date.now()): string {
 	const days = Math.floor(hours / 24);
 	if (days < 30) return `${days}d`;
 	return new Date(then).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+export interface PrStanding {
+	mark: LineState;
+	note: string;
+	/** The note is something to act on. */
+	strong: boolean;
+	/** Nothing left to wait for first, then what is broken, what runs, what waits for a review, and drafts. */
+	order: number;
+}
+
+/**
+ * How a pull request stands, in one line. GitHub's list does not say whether a
+ * branch has conflicts, so a passed one is told as that, never as mergeable.
+ */
+export function prStanding(pr: Pick<InboxPullRequest, 'state' | 'review' | 'checks'>): PrStanding {
+	if (pr.state === 'merged') return { mark: 'done', note: 'Merged', strong: false, order: 5 };
+	if (pr.state === 'closed') return { mark: 'done', note: 'Closed without merging', strong: false, order: 6 };
+	const checks = pr.checks === 'none' ? '' : { passing: 'checks passed', failing: 'checks failed', pending: 'checks running' }[pr.checks];
+	const say = (...parts: string[]) => {
+		const text = parts.filter(Boolean).join(', ');
+		return text.charAt(0).toUpperCase() + text.slice(1);
+	};
+	const mark: LineState = pr.checks === 'failing' ? 'failed' : pr.checks === 'pending' ? 'working' : 'done';
+	if (pr.state === 'draft') return { mark, note: say('draft', checks), strong: false, order: 4 };
+	if (pr.review === 'changes_requested') return { mark: pr.checks === 'failing' ? 'failed' : 'needs', note: say('changes requested', checks), strong: true, order: 1 };
+	const review = pr.review === 'approved' ? 'approved' : pr.review === 'review_required' ? 'waiting for a review' : '';
+	if (pr.checks === 'failing') return { mark, note: say('checks failed', review), strong: true, order: 1 };
+	if (pr.checks === 'pending') return { mark, note: say('checks running', review), strong: false, order: 2 };
+	if (pr.review === 'review_required') return { mark, note: say(review, checks), strong: false, order: 3 };
+	if (!checks && !review) return { mark, note: 'No checks or reviews', strong: false, order: 3 };
+	return { mark, note: say(review, checks), strong: true, order: 0 };
 }

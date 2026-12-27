@@ -22,7 +22,7 @@ vi.mock('$lib/stores/auth.svelte', () => ({auth: accessAuth}));
 const settingsNav = vi.hoisted(() => ({openSettings: vi.fn()}));
 vi.mock('$lib/settings/navigation.svelte', () => settingsNav);
 import VaultPanel from './VaultPanel.svelte';
-import VaultChip from './VaultChip.svelte';
+import VaultTrigger from '../../test-stubs/VaultTrigger.svelte';
 import { get } from 'svelte/store';
 import { vaultPending, vaultSummary } from '$lib/stores/vault';
 import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
@@ -42,8 +42,8 @@ beforeEach(() => {
  m.patch.mockResolvedValue({updated: true, revoked: 0, host_key_cleared: false});
 });
 afterEach(() => { cleanup(); resourceSync.clear(); vi.useRealTimers(); });
-// The panel and the composer's chip that opens it, as ChatView mounts them.
-const mount = (props: {sessionId: string}) => { render(VaultChip); return render(VaultPanel, props); };
+// The panel and the button that opens it, as ChatView mounts them.
+const mount = (props: {sessionId: string}) => { render(VaultTrigger); return render(VaultPanel, props); };
 const trigger = () => screen.getByRole('button', {name: /^Vault/});
 const openAccess = () => fireEvent.click(trigger());
 const panel = () => screen.queryByRole('dialog', {name: 'Vault'});
@@ -64,7 +64,7 @@ describe('Vault panel above the composer', () => {
   expect(within(lane()!).getByLabelText('Address')).toBeTruthy();
   expect(get(vaultPending).get('s1')).toBe(1);
   expect(panel()).toBeNull();
-  // The chip's click reaches the window too; it must not close what it opened.
+  // The button's click reaches the window too; it must not close what it opened.
   await openAccess();
   expect(panel()).toBeTruthy();
   expect(trigger().getAttribute('aria-expanded')).toBe('true');
@@ -74,7 +74,7 @@ describe('Vault panel above the composer', () => {
   resourceSync.invalidate(['vault:s1']); await vi.advanceTimersByTimeAsync(100); await tick();
   expect(lane()).toBeNull();
   expect(get(vaultPending).has('s1')).toBe(false);
-  // Nothing left to show: the panel and its chip go away together.
+  // Nothing left to show: the panel and its button go away together.
   expect(panel()).toBeNull();
   expect(screen.queryByRole('button', {name: /^Vault/})).toBeNull();
   expect(get(openHeaderDropdown)).toBeNull();

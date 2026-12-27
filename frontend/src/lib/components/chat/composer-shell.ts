@@ -71,7 +71,7 @@ export interface ComposerModelOption extends ComposerControlOption {
 	groupSubtext: string | null;
 }
 
-/** The phone's sheets, one per question (docs/specs/phone-chat-controls.md). */
+/** The composer's lists, one per question (docs/specs/phone-chat-controls.md). */
 export type ComposerSheetKind = 'model' | 'permissions' | 'usage' | 'tasks' | 'agent' | 'runner' | 'project';
 
 /** What Tasks among the phone composer's tools needs to know. */
@@ -105,6 +105,8 @@ export interface ComposerSetupState {
 	model: string;
 	/** The model cannot be changed in this chat. */
 	modelLocked?: boolean;
+	/** Another model than the picked one runs, and why (a desktop's tooltip on the name). */
+	modelWarn?: string;
 	/** The effort it runs at, or empty for a model without levels. */
 	effort?: string;
 	/** The levels the effort bar offers; empty when the effort cannot be changed. */
@@ -154,6 +156,8 @@ export interface ComposerPlanLow {
 /** Props `ControlsDock` hands the mobile controls sheet. */
 export interface ComposerSheetProps {
 	open: boolean;
+	/** A desktop window: it floats next to what opened it instead of rising from the bottom. */
+	floating?: boolean;
 	/** The sheet the composer's line, tools or settings asked for. */
 	sheet?: ComposerSheetKind | null;
 	/** The task list gained or lost its rows, or the running count changed. */

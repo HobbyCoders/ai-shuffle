@@ -2,7 +2,7 @@
 	/**
 	 * ProjectNames: the projects of a new chat, along the top of its page. Tap a
 	 * name, or swipe sideways anywhere on the page. The phone app has them in its
-	 * top bar beside Back (AppTopBar), a phone-wide web window on the page.
+	 * top bar beside Back (AppTopBar), a web window on the page.
 	 */
 	import { tick } from 'svelte';
 	import { reducedMotion } from '$lib/motion/spring';
@@ -35,7 +35,7 @@
 		{#each list.names as name (name.id)}
 			<button type="button" data-name={name.name} aria-pressed={name.id === list.picked} onmousedown={keepFocus} onclick={() => { if (name.id !== list.picked) pickProject(name); }}>{name.name}</button>
 		{/each}
-		{#if projectPicker.open}<button type="button" data-name="More" aria-haspopup="dialog" aria-label="More projects" onclick={(event) => { event.stopPropagation(); projectPicker.open?.(); }}>More</button>{/if}
+		{#if projectPicker.open}<button type="button" class="more" data-name="More" data-project-control aria-haspopup="dialog" aria-label="More projects" onclick={(event) => { event.stopPropagation(); projectPicker.open?.(); }}>More</button>{/if}
 	</div>
 {/if}
 

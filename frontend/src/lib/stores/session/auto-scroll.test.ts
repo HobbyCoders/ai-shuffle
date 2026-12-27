@@ -26,6 +26,7 @@ import {
 	isScrollUpKey,
 	isUserScrollUpGesture,
 	nextStickToBottom,
+	promptRestOffset,
 	readingAnchorOf,
 	resolveAnchoredTailReserve,
 	resolveDisclosureScrollTop,
@@ -349,5 +350,17 @@ describe('resolveDisclosureScrollTop', () => {
 	it('uses the content end alone while the latest prompt is not mounted', () => {
 		expect(resolveDisclosureScrollTop({ ...turn, promptTop: null, pastPrompt: false, closed: true }))
 			.toBe(1200 + MIN_TRANSCRIPT_TAIL_RESERVE - 600);
+	});
+});
+
+describe('promptRestOffset', () => {
+	it('rests a prompt under what lies on the top edge', () => {
+		expect(promptRestOffset(4000)).toBe(CURRENT_TURN_ANCHOR_OFFSET);
+		expect(promptRestOffset(4000, 48)).toBe(CURRENT_TURN_ANCHOR_OFFSET + 48);
+		expect(promptRestOffset(4000, 48, 160)).toBe(CURRENT_TURN_ANCHOR_OFFSET + 48);
+	});
+
+	it('leaves the first prompt under the large title, so the chat stays at its start', () => {
+		expect(promptRestOffset(160, 48, 160)).toBe(160);
 	});
 });

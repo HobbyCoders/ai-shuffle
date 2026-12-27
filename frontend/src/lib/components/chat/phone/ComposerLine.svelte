@@ -1,6 +1,6 @@
 <script lang="ts">
 	/**
-	 * The status line above the phone composer's box, in a running chat
+	 * The status line above the composer's box, in a running chat
 	 * (docs/specs/phone-chat-controls.md): the model, its effort and how full
 	 * this chat's context is, each one tap from changing or reading more. The
 	 * track under it fills with the context. A plan limit is named only when it
@@ -139,7 +139,7 @@
 	<div class="status" class:aside={effortOpen} role="group" aria-label="Model and usage" inert={effortOpen}>
 		<div class="words">
 			{#if setup?.model}
-				<button type="button" class="word model" data-line="model" aria-haspopup="dialog" aria-controls={panelId} aria-expanded={sheetOpen && openSheet === 'model'}
+				<button type="button" class="word model" class:other={!!setup.modelWarn} title={setup.modelWarn} data-line="model" aria-haspopup="dialog" aria-controls={panelId} aria-expanded={sheetOpen && openSheet === 'model'}
 					aria-label={`Model: ${setup.model}${setup.modelLocked ? ', locked for this chat' : ''}`} onmousedown={keepFocus} onclick={() => onOpenSheet?.('model')}
 				>{#if setup.modelLocked}<Lock size={13} strokeWidth={2} aria-hidden="true" />{/if}<span class="cut">{setup.model}</span></button>
 			{/if}

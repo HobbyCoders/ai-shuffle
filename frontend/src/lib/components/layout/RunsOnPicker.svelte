@@ -4,7 +4,7 @@
 	import WorkerStatusDot from '$lib/components/ui/WorkerStatusDot.svelte';
 	/**
 	 * RunsOnPicker — the worker control in the new-session row ("Runs on
-	 * <worker> in …", NewSessionSentence). The trigger is the worker's name as
+	 * <worker> in …", NewChatStart). The trigger is the worker's name as
 	 * a quiet label led by its status dot, as in the row under a running chat,
 	 * and the menu drops down centred under it.
 	 *

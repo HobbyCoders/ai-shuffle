@@ -8,10 +8,11 @@
 	 */
 
 	import {
-		ViewShell, ViewPanel, ViewMain, PanelSearch, PanelIconButton, ListItem,
+		ViewShell, ViewPanel, ViewMain, PanelSearch, ListItem,
 		ListGroupLabel, DetailPane, EmptyDetail, SelectField, InlineBanner
 	} from '$lib/components/layout/view';
 	import { tick } from 'svelte';
+	import { platform } from '$lib/stores/platform.svelte';
 	import { Marked } from 'marked';
 	import { renderInlineCode } from '$lib/utils/inline-code';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
@@ -147,6 +148,11 @@
 
 	// Side-by-side list grouping.
 	const pinnedNotes = $derived(notes.filter((n) => n.is_pinned));
+	const noteFacts = $derived.by(() => {
+		if (loading) return '';
+		const all = `${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`;
+		return pinnedNotes.length ? `${all}, ${pinnedNotes.length} pinned` : all;
+	});
 	const recentNotes = $derived(notes.filter((n) => !n.is_pinned));
 
 	// Debounce for auto-save
@@ -372,8 +378,12 @@
 		apply();
 	}
 
+	let titleEl = $state<HTMLTextAreaElement>();
 	function startNewNote() {
-		void changeEditor(resetNewNote);
+		void changeEditor(() => {
+			resetNewNote();
+			if (platform.isDesktop) void tick().then(() => titleEl?.focus());
+		});
 	}
 
 	function resetNewNote() {
@@ -387,6 +397,7 @@
 		attachments = [];
 		showPreview = false;
 		moreOpen = false;
+		remoteChange = '';
 		closeAutocomplete();
 	}
 
@@ -420,6 +431,7 @@
 		attachments = [];
 		showPreview = !!note.content.trim();
 		moreOpen = false;
+		remoteChange = '';
 		closeAutocomplete();
 		loadAttachments(note.id);
 		// The list comes from the non-reconciling endpoint, so it may hold stale
@@ -451,7 +463,8 @@
 		isCreatingNew = false;
 		attachments = [];
 		closeAutocomplete();
-		loadData();
+		// Quietly: the list comes back at once, with the note's row still in it.
+		loadData(notes.length > 0);
 	}
 
 	// Save the current note (create or update)
@@ -818,23 +831,25 @@
 
 {#snippet noteItem(note: Note)}
 	<ListItem id={note.id} name={note.title || 'Untitled'}
-		summary={[noteExcerpt(note.content), ...note.tags.slice(0, 3)].filter(Boolean).join(' · ')}
-		meta={formatRelativeTime(note.updated_at)} icon={note.is_pinned ? Pin : Notebook}
-		selected={editingNote?.id === note.id} onselect={() => openNote(note)} lead={note.is_pinned ? pinMark : undefined} />
+		note={noteExcerpt(note.content) || 'Empty'}
+		summary={platform.isDesktop ? note.tags.slice(0, 3).join(', ') || undefined : [noteExcerpt(note.content), ...note.tags.slice(0, 3)].filter(Boolean).join(' · ')}
+		meta={formatRelativeTime(note.updated_at)} icon={note.is_pinned && platform.isMobile ? Pin : Notebook}
+		selected={editingNote?.id === note.id} onselect={() => openNote(note)} lead={note.is_pinned && platform.isMobile ? pinMark : undefined} />
 {/snippet}
 
 <svelte:window onclick={(event) => { if (!(event.target as Element)?.closest?.('.note-more')) closeMore(); }} onkeydown={(event) => { if (moreOpen && event.key === 'Escape') { event.preventDefault(); closeMore(true); } }} />
 
 <ViewShell label="Notes" detailOpen={!!(editingNote || isCreatingNew)} detailKey={editorSession} onBack={closeEditor}>
 	{#snippet panel()}
-		<ViewPanel title="Notes" count={loading ? undefined : notes.length} {loading} listLabel="Notes list">
-			{#snippet actions()}<PanelIconButton label="New note" icon={Plus} onclick={startNewNote} />{/snippet}
+		<ViewPanel title="Notes" count={loading ? undefined : notes.length} {loading} listLabel="Notes list"
+			facts={noteFacts} main={{ label: 'New note', icon: Plus, onclick: startNewNote }}>
 			{#snippet search()}<PanelSearch placeholder="Search notes" bind:value={searchQuery} />{/snippet}
 			{#snippet filters()}
 				<SelectField label="Filter by tag" value={selectedTag ?? ''}
 					onchange={(value) => { selectedTag = value || null; }}
 					options={[{ value: '', label: 'All tags' }, ...tags.map(tag => ({ value: tag.name, label: `${tag.name} (${tag.count})` }))]} />
 			{/snippet}
+			{#if remoteChange && platform.isDesktop && !editingNote && !isCreatingNew}<InlineBanner>{remoteChange}</InlineBanner>{/if}
 			{#if loading}
 				<p role="status">Loading notes…</p>
 			{:else if error && !editingNote && !isCreatingNew}
@@ -853,7 +868,7 @@
 					<div class="list-group">{#each pinnedNotes as note (note.id)}{@render noteItem(note)}{/each}</div>
 				{/if}
 				{#if recentNotes.length > 0}
-					<ListGroupLabel compact label={pinnedNotes.length ? 'Recent' : 'All notes'} />
+					{#if pinnedNotes.length || platform.isMobile}<ListGroupLabel compact label={pinnedNotes.length ? 'Recent' : 'All notes'} />{/if}
 					<div class="list-group">{#each recentNotes as note (note.id)}{@render noteItem(note)}{/each}</div>
 				{/if}
 			{/if}
@@ -865,7 +880,7 @@
 				tabs={[{ id: 'edit', label: 'Edit' }, { id: 'preview', label: 'Preview' }]}
 				tab={showPreview ? 'preview' : 'edit'} onTabChange={(tab) => { showPreview = tab === 'preview'; }}>
 				{#snippet heading()}
-					<h1 class="note-title"><span class="sr-only" aria-hidden="true">{editorTitle || 'New note'}</span><textarea aria-label="Note title" placeholder="New note" rows="1" value={editorTitle} use:sizeTitle={editorTitle} oninput={inputTitle} onkeydown={titleKeydown}></textarea></h1>
+					<h1 class="note-title"><span class="sr-only" aria-hidden="true">{editorTitle || 'New note'}</span><textarea bind:this={titleEl} data-item-title aria-label="Note title" placeholder="New note" rows="1" value={editorTitle} use:sizeTitle={editorTitle} oninput={inputTitle} onkeydown={titleKeydown}></textarea></h1>
 				{/snippet}
 				{#snippet primary()}
 					<button class="st-btn icon" title="Attach file" aria-label="Attach file" onclick={triggerFilePicker} disabled={uploading}><Paperclip /></button>
@@ -933,7 +948,7 @@
 			</DetailPane>
 		{:else}
 			<ViewMain width="reading">
-				{#if remoteChange}<InlineBanner>{remoteChange}</InlineBanner>{/if}
+				{#if remoteChange && platform.isMobile}<InlineBanner>{remoteChange}</InlineBanner>{/if}
 				<EmptyDetail title={notes.length ? 'Select a note' : 'No notes yet'} message={notes.length ? 'Pick a note from the list, or start a new one.' : 'Keep ideas, plans and files together.'} icon={Notebook}>
 					<button class="st-btn primary" onclick={startNewNote}><Plus />New note</button>
 				</EmptyDetail>
@@ -993,6 +1008,15 @@
 	.note-preview :global(li input[type='checkbox']:checked::after) { content: ''; position: absolute; left: 4px; top: 1px; width: 5px; height: 9px; border: solid var(--st-pfg); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 	.note-preview :global(.note-ref) { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
 	.note-preview :global(.note-ref--missing) { color: var(--st-mfg); text-decoration: none; }
+	/* Desktop: a note is a page of text, written and read at one size and with no frame around it. */
+	:global(html[data-platform='desktop']) .note-title { font-size: 31px; font-weight: 640; line-height: 38px; letter-spacing: -0.032em; }
+	:global(html[data-platform='desktop']) .note-title textarea:hover { background: none; }
+	:global(html[data-platform='desktop']) .note-title textarea:focus-visible { outline: none; }
+	:global(html[data-platform='desktop']) .note-textarea { min-height: 50vh; padding: 0; border: 0; border-radius: 0; background: none; font-size: 16px; line-height: 1.7; }
+	:global(html[data-platform='desktop']) .note-textarea:focus-visible { outline: none; }
+	:global(html[data-platform='desktop']) .note-preview { font-size: 16px; }
+	:global(html[data-platform='desktop']) .note-writing { gap: 16px; }
+	:global(html[data-platform='desktop']) .note-save { font-size: inherit; }
 	@media (pointer: coarse), (max-width: 600px) {
 		.note-title { font-size: 22px; line-height: 1.3; }
 		/* Same place as desktop: Tags & files directly under the tabs, the

@@ -1,0 +1,125 @@
+/*
+ * The desktop's one page pattern, as far as it is shared by everything a page
+ * draws: ViewPanel and ListItem hold the page's name and its rows. Every colour
+ * is a theme token. The phone builds from the same components and keeps its own
+ * look, so each rule names the desktop.
+ */
+html[data-platform='desktop'] .settings-shell {
+	--st-page-top: 38px;
+	--st-radius-md: 10px;
+	--st-shadow: var(--float-edge), var(--float-shadow);
+	--menu-shadow: var(--float-edge), var(--float-shadow);
+	--menu-radius: 14px;
+	--menu-border: transparent;
+}
+html[data-platform='desktop'] .settings-shell .st-btn { border-radius: 16px; padding-inline: 14px; }
+html[data-platform='desktop'] .settings-shell .st-btn.icon { padding: 0; }
+html[data-platform='desktop'] .settings-shell .st-btn.dense { border-radius: 13px; }
+
+/* An open item's name, and a page without a list its own. */
+html[data-platform='desktop'] .settings-shell :is(.st-dhn h2, .st-page-title h1) { font-size: 31px; font-weight: 640; line-height: 38px; letter-spacing: -0.032em; }
+html[data-platform='desktop'] .view-shell[data-mode='page'] .st-dhn h2 { font-size: 40px; line-height: 50px; letter-spacing: -0.036em; }
+html[data-platform='desktop'] .settings-shell .st-dhs { font-size: 14.5px; line-height: 21px; }
+html[data-platform='desktop'] .settings-shell :is(.st-gt, .st-lg:not(.compact)) { font-size: 18px; font-weight: 620; line-height: 26px; letter-spacing: -0.016em; }
+
+/* No boxes around rows: the card's frame goes and its rows' own 16px inset takes
+   its place, so their text starts on the page's text edge and a hovered row
+   reaches past it. Rows keep a hairline as wide as the text. */
+html[data-platform='desktop'] .settings-shell .st-card { margin-inline: -16px; border: 0; background: none; }
+html[data-platform='desktop'] .settings-shell .st-card .st-card { margin-inline: 0; }
+html[data-platform='desktop'] .settings-shell .st-card > :is(.st-row, .st-rowx) + .st-row,
+html[data-platform='desktop'] .settings-shell .st-card > .st-it + .st-it {
+	border-top: 0;
+	background-image: linear-gradient(var(--st-border), var(--st-border));
+	background-position: 16px 0;
+	background-size: calc(100% - 32px) 1px;
+	background-repeat: no-repeat;
+}
+html[data-platform='desktop'] .settings-shell .st-card > .st-it { border-radius: 12px; }
+
+@media (max-width: 600px) {
+	html[data-platform='desktop'] .settings-shell .st-card { margin-inline: 0; }
+}
+
+/* Rows inside an item (a project's chats): the page's rows, one size down. */
+html[data-platform='desktop'] .settings-shell .page-rows { margin: 16px -16px 0; }
+html[data-platform='desktop'] .settings-shell .page-rows .st-it.has-lead { grid-template-columns: 26px minmax(0, 1fr) auto; column-gap: 14px; min-height: 54px; padding: 7px 16px; border-radius: 12px; }
+html[data-platform='desktop'] .settings-shell .page-rows .st-it .nm { font-size: 15.5px; line-height: 22px; }
+html[data-platform='desktop'] .settings-shell .page-rows .st-it .sm { font-size: 14px; line-height: 20px; }
+html[data-platform='desktop'] .settings-shell .page-rows .st-it .meta { font-size: 13px; color: var(--st-mfg); }
+
+/* The actions beside a name are pills of one height; only the main one is filled. */
+html[data-platform='desktop'] .settings-shell :is(.st-dha, .st-page-title) .st-btn { height: 38px; min-width: 38px; border-radius: 19px; font-size: 14px; }
+html[data-platform='desktop'] .settings-shell :is(.st-dha, .st-page-title) .st-btn:not(.icon) { padding-inline: 16px; }
+html[data-platform='desktop'] .settings-shell :is(.st-dha, .st-page-title) .st-btn:not(.primary) { border-color: transparent; background: color-mix(in oklab, var(--foreground) 6%, transparent); }
+html[data-platform='desktop'] .settings-shell :is(.st-dha, .st-page-title) .st-btn:not(.primary):hover:not(:disabled) { background: color-mix(in oklab, var(--foreground) 11%, transparent); }
+
+/* A search field is a quiet tinted pill, wherever a page has one. */
+html[data-platform='desktop'] .settings-shell :is(.panel-search-field, .st-filter, .st-search) { height: 36px; border-color: transparent; border-radius: 18px; background: color-mix(in oklab, var(--foreground) 5%, transparent); }
+html[data-platform='desktop'] .settings-shell :is(.panel-search-field, .st-filter) input { font-size: 14px; }
+html[data-platform='desktop'] .settings-shell .st-tabs button { font-size: 14.5px; }
+
+/* A narrow card is still a desktop: one pane at a time, but the mouse's sizes. */
+html[data-platform='desktop'] .settings-shell[data-stacked] { --st-gutter: 24px; --phone-action-radius: 19px; }
+html[data-platform='desktop'] .settings-shell[data-stacked] .st-row:has(> .st-rt) { padding-inline: 16px; }
+html[data-platform='desktop'] .settings-shell[data-stacked] .st-rowx { padding-inline: 16px; }
+html[data-platform='desktop'] .settings-shell[data-stacked] :is(.st-gt, .st-lg:not(.compact)) { color: var(--st-fg); }
+@media (pointer: fine) {
+	html[data-platform='desktop'] .settings-shell[data-stacked] { --phone-action-height: 38px; }
+	html[data-platform='desktop'] .settings-shell[data-stacked] :is(input.st-txt, select.st-sel, .st-num, button.st-vbtn) { height: 34px; min-height: 34px; font-size: 13px; }
+	html[data-platform='desktop'] .settings-shell[data-stacked] :is(.st-num input, textarea) { font-size: 13.5px; }
+	html[data-platform='desktop'] .settings-shell[data-stacked] .st-seg button { min-height: 28px; }
+}
+
+/* Menus and dialogs a page opens are the shared floating surfaces (app.css --float-*). */
+html[data-platform='desktop'] .settings-shell :is(.note-menu, .project-pop, .fs-more-menu, .fwp-menu, .detail-actions, .st-tip) {
+	border: 0;
+	border-radius: 14px;
+	background: var(--popover);
+	box-shadow: var(--float-edge), var(--float-shadow);
+}
+html[data-platform='desktop'] .settings-shell .dlg { border-radius: var(--float-radius); box-shadow: var(--float-edge), var(--float-shadow); }
+
+/* A choice of a few: one quiet track, the picked one raised off it. */
+html[data-platform='desktop'] .settings-shell .st-seg { padding: 3px; border-radius: 17px; background: color-mix(in oklab, var(--foreground) 7%, transparent); box-shadow: none; }
+html[data-platform='desktop'] .settings-shell .st-seg button { border-radius: 14px; padding-inline: 13px; }
+html[data-platform='desktop'] .settings-shell .st-seg.sm { border-radius: 15px; }
+html[data-platform='desktop'] .settings-shell .st-seg.sm button { border-radius: 12px; padding-inline: 10px; }
+
+/* Group names on the page itself line up with the rows' text. */
+html[data-platform='desktop'] .view-panel.index .st-lg.compact { padding: 18px 0 6px; font-size: 14px; }
+html[data-platform='desktop'] .view-panel.index .st-lg.compact:first-child { padding-top: 4px; }
+
+/* Filters beside the page's search field match it. */
+html[data-platform='desktop'] .view-panel .panel-filters select.st-sel { height: 36px; border-color: transparent; border-radius: 18px; background-color: color-mix(in oklab, var(--foreground) 5%, transparent); padding: 0 34px 0 14px; font-size: 14px; }
+html[data-platform='desktop'] .view-panel .panel-filters .st-sel-wrap svg.lucide { right: 12px; }
+html[data-platform='desktop'] .view-panel.slim .panel-filters select.st-sel { height: 32px; font-size: 13px; }
+
+/* Notices are tinted, not framed, with room before what follows. */
+html[data-platform='desktop'] .settings-shell .st-banner { margin: 6px 0 18px; padding: 10px 14px; border-color: transparent; border-radius: 14px; }
+
+/* Settings' places. */
+html[data-platform='desktop'] .settings-shell .st-nav-item { border-radius: 12px; }
+html[data-platform='desktop'] .settings-shell[data-stacked] .st-search { height: 36px; }
+html[data-platform='desktop'] .settings-shell[data-stacked] .st-search input { height: 36px; font-size: 14px; }
+html[data-platform='desktop'] .settings-shell[data-stacked] .st-search .st-search-icon { top: 10px; }
+html[data-platform='desktop'] .settings-shell[data-stacked] .st-nav-g { padding: 20px 0 4px; }
+html[data-platform='desktop'] .settings-shell[data-stacked] .st-nav-item { width: calc(100% + 24px); height: 44px; gap: 12px; margin-inline: -12px; padding: 0 12px; color: var(--st-fg); font-weight: 500; }
+html[data-platform='desktop'] .settings-shell[data-stacked] .st-nav-item > svg:first-child { color: var(--st-mfg); }
+
+/* An item in a narrow card starts on the page's own text edge, its way back too, with no rule under it. */
+html[data-platform='desktop'] .settings-shell[data-stacked] .st-dwrap { padding-inline: var(--st-gutter); }
+html[data-platform='desktop'] .settings-shell[data-stacked] .st-back-row { margin-bottom: 4px; padding-inline: calc(var(--st-gutter) - 8px); border-bottom: 0; }
+/* A Settings item that takes the page has its way back above its name. */
+html[data-platform='desktop'] .settings-shell:not([data-stacked]) .st-coll[data-replace='detail'] .st-dwrap { padding-top: 58px; }
+html[data-platform='desktop'] .settings-shell .st-vbtn { justify-content: space-between; }
+
+/* The guides' contents page (Docs): subjects in the page's section type, plain rows under them. */
+html[data-platform='desktop'] .view-panel.index .docs-cat .st-lg.compact { padding: 0 0 6px; color: var(--st-fg); font-size: 17px; font-weight: 620; letter-spacing: -0.014em; }
+html[data-platform='desktop'] .view-panel.index .docs-cat .st-it.navigation { grid-template-columns: minmax(0, 1fr); width: calc(100% + 20px); min-height: 34px; margin-inline: -10px; padding: 4px 10px; border-radius: 10px; }
+html[data-platform='desktop'] .view-panel.index .docs-cat .st-it.navigation > .tx { grid-column: 1; }
+html[data-platform='desktop'] .view-panel.index .docs-cat .st-it.navigation .nm { font-size: 15px; font-weight: 400; line-height: 22px; }
+
+/* A page without a list starts exactly where one with a list does (ViewPanel .index). */
+html[data-platform='desktop'] .view-shell[data-mode='page'] > .view-main-slot { scrollbar-gutter: stable; }
+html[data-platform='desktop'] .view-shell[data-mode='page'] .st-dwrap { --page-inset: clamp(20px, 4.6cqi, 48px); max-width: calc(1180px + 2 * var(--page-inset)); margin-inline: auto; padding: 34px var(--page-inset) 96px; }

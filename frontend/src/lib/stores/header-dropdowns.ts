@@ -30,8 +30,10 @@ type HeaderDropdownId =
 	// The new-session row's searchable project picker (Cmd/Ctrl+P).
 	| 'new-project'
 	| 'notifications'
-	// Bound-chat session title in the header breadcrumb (rename / fork / export / delete).
+	// The open chat's title (rename / fork / export / delete), and the small one
+	// on the desktop transcript's top edge.
 	| 'session-title'
+	| 'session-title-edge'
 	// A sidebar row's right-click menu (SessionContextMenu): the same actions
 	// for any chat in the list, so opening it closes the title menu and back.
 	| 'session-row-menu'

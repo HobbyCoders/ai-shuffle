@@ -14,24 +14,18 @@
 	import type { ComposerSetupState, ComposerSheetKind, ComposerTasksState, ComposerUsageState, TerminalToggle } from './composer-shell';
 	import { noteSend } from './send-flight';
 	/**
-	 * ChatInput - the split-chips composer (mockup: docs/design/composer-split-chips.mockup.html).
+	 * ChatInput - the composer (docs/specs/phone-chat-controls.md), one design for
+	 * the phone and the desktop.
 	 *
-	 * Two stacked parts, top to bottom:
-	 *   1. The box — a raised filled surface. The Tiptap editor (with the
-	 *      @/slash autocomplete panels) across the top; under it attach, the
-	 *      ControlsDock's text controls and the circles on the right: dictate,
-	 *      then one slot that shows Talk while there is nothing to send and Send
-	 *      once there is (a spinner while a worktree is created), then Stop while
-	 *      work runs.
-	 *   2. The context row under the box. ContextPillBar's chips (agent / runner /
-	 *      repository / branch / worktree) in a chat; NewSessionSentence's
-	 *      controls on a new session (`newSession`).
-	 *
-	 * The phone has a status line (phone/ComposerLine.svelte) over a slim box:
-	 * attach, the tool button, the text, the mic and one circle. The text gets lines of
-	 * its own above the buttons once it no longer fits between them
-	 * (phone/phone-composer.css). A new chat is written on the page itself, with
-	 * no box: the same editor, set large (phone/NewChatStart.svelte).
+	 * A status line (phone/ComposerLine.svelte) over a slim box: attach, the tool
+	 * button, the text, the mic and one circle (Talk, Send, a spinner or Stop).
+	 * The text gets lines of its own above the buttons once it no longer fits
+	 * between them (phone/phone-composer.css). The tools and every setting are in
+	 * the panel behind the tool button (phone/ComposerPanel.svelte). A new chat is
+	 * written on the page itself, with no box: the same editor, set large
+	 * (phone/NewChatStart.svelte). A desktop window has the same parts, sized for
+	 * a mouse (phone/desktop-composer.css), and its lists float next to what
+	 * opened them instead of rising as sheets.
 	 *
 	 * Delegates voice recording to VoiceRecorder, calls to VoiceCallButton,
 	 * controls to ControlsDock, and drag-and-drop to the inline overlay.
@@ -93,10 +87,11 @@
 	import { projectSwipe, writtenLarge } from './phone/context-line';
 	import { flyFirstMessage, followCard, turnSign } from './phone/card-motion';
 	import { followMenuRoom } from './phone/menu-room';
-	import { play } from '$lib/motion/move';
+	import { flyText, play } from '$lib/motion/move';
 	import { springs } from '$lib/motion/spring';
 	import { draftIsGitRepo } from './contextPills';
 	import './phone/phone-composer.css';
+	import './phone/desktop-composer.css';
 	import { platform } from '$lib/stores/platform.svelte';
 	import Banner from '$lib/components/Banner.svelte';
 	import CommandAutocomplete from '$lib/components/CommandAutocomplete.svelte';
@@ -111,10 +106,8 @@
 	import VoiceCallButton from './VoiceCallButton.svelte';
 	import StopButton from './StopButton.svelte';
 	import ControlsDock from './ControlsDock.svelte';
-	import ContextPillBar from './ContextPillBar.svelte';
-	import NewSessionSentence from '$lib/components/layout/NewSessionSentence.svelte';
-	import { ArrowUp, Paperclip, Plus } from 'lucide-svelte';
-	import { ARRIVAL_GUARD_MS, composerCircles, createArrivalGuard, createPressTracker, phoneRow, phoneSeats, phoneTextBeside, type RowButton } from './composer-wrap';
+	import { ArrowUp, Paperclip } from 'lucide-svelte';
+	import { ARRIVAL_GUARD_MS, createArrivalGuard, createPressTracker, phoneRow, phoneSeats, phoneTextBeside, type RowButton } from './composer-wrap';
 	import { hasAtMention, findLastAtMentionIndex, extractAtMentionQuery, extractFileChips, isUploadChip } from './tiptap/serialization';
 
 	interface Command {
@@ -441,7 +434,7 @@
 		return null;
 	}));
 	// A new chat with exactly one agent uses it; with several and none chosen,
-	// Send waits and the row says why (NewSessionSentence), not a toast after.
+	// Send waits and the row says why (NewChatStart), not a toast after.
 	// A pick the refreshed list no longer holds (deleted in another tab) is
 	// cleared, so Send never carries a dead agent ID.
 	$effect(() => {
@@ -692,14 +685,14 @@
 			// Further presses would only show this prompt again: go on once, when
 			// the older ones are in, unless another key came in between.
 			const stillWanted = recall.wait();
-			if (stillWanted) void activeSession.loadFullHistory().then((loaded) => {
+			if (stillWanted) void activeSession.loadOlderPage().then((loaded) => {
 				if (!stillWanted()) return;
 				recall.stopWaiting();
 				if (loaded && sessionId === get(activeSession).sessionId) recallPrompt('up');
 			});
 			return true;
 		}
-		if (olderHistory && composerIsEmpty()) void activeSession.loadFullHistory();
+		if (olderHistory && composerIsEmpty()) void activeSession.loadOlderPage({ automatic: true });
 		const step = recall.step(direction, history, composerIsEmpty());
 		if (!step) return false;
 		if (step.text) editorRef?.setPlainText(step.text);
@@ -840,12 +833,12 @@
 		const now = {
 			callAvailable,
 			// A send just went from here: Send keeps its seat (holdSendCircle).
-			// Its seat on the phone goes to Stop, so there it holds only until work starts.
-			hasContent: hasMessageContent || (sendCircleHolds > 0 && !(phoneLayout.active && stoppableWork)),
+			// Its seat goes to Stop, so it holds only until work starts.
+			hasContent: hasMessageContent || (sendCircleHolds > 0 && !stoppableWork),
 			working: stoppableWork,
 			busy: $activeSession.isCreatingWorktree || heldForCatalog || heldForSetup
 		};
-		return phoneLayout.active ? phoneRow(now) : ['mic', ...composerCircles(now)];
+		return phoneRow(now);
 	});
 	const circles = $derived(actionRow.filter((button) => button !== 'mic'));
 	const showTalk = $derived(circles.includes('talk'));
@@ -855,9 +848,7 @@
 	// aimed at it must not start a call or dictation, or stop the turn on a
 	// Stop that just took a spinner's place. Only seats count, never what moved
 	// the row (composer-wrap.ts). Seats carry over only within one chat's
-	// composer: on the desktop's start screen nothing is guarded but a double
-	// click (the composer moves away as the chat opens), and another chat's
-	// row is a new row.
+	// composer: another chat's row is a new row.
 	const arrivals = createArrivalGuard();
 	/** When the person last typed: a draft that shows up without it came from dictation or an upload (a large paste is one). */
 	let typedAt = -Infinity;
@@ -867,7 +858,9 @@
 		const now = { inChat: compact, chat: $activeSession.sessionId };
 		const newRow = !placed || placed.inChat !== now.inChat || placed.chat !== now.chat;
 		placed = now;
-		arrivals.update(phoneLayout.active ? phoneSeats(row) : row, !(compact || phoneLayout.active) || newRow, phoneLayout.active && performance.now() - typedAt < ARRIVAL_GUARD_MS);
+		// A desktop's composer leaves the start page for the foot of the chat, so
+		// nothing arrives under the pointer that pressed Send there.
+		arrivals.update(phoneSeats(row), newRow || (!phone && !compact), performance.now() - typedAt < ARRIVAL_GUARD_MS);
 	});
 	const presses = createPressTracker<HTMLButtonElement>();
 	const rowButtonAt = (target: EventTarget | null) =>
@@ -876,7 +869,7 @@
 		return button?.classList.contains('voice-btn') ? 'mic'
 			: button?.classList.contains('call-circle') ? 'talk'
 			: button?.classList.contains('stop-btn') ? 'stop'
-			: phoneLayout.active && button?.classList.contains('send-btn') ? 'send' : null;
+			: button?.classList.contains('send-btn') ? 'send' : null;
 	}
 	// Event times, clamped to now: a busy main thread that handles a press
 	// late must not let it through.
@@ -934,7 +927,7 @@
 
 	let sendClusterRef = $state<HTMLDivElement | null>(null);
 
-	// ===== The phone's movement (phone/card-motion.ts) =====
+	// ===== How the composer moves (phone/card-motion.ts) =====
 	const SEAT_BUTTON: Record<RowButton, string> = { mic: '.voice-btn', talk: '.call-circle', send: '.send-btn', busy: '.send-btn', stop: '.stop-btn' };
 	const seatButton = (kind: RowButton) => sendClusterRef?.querySelector<HTMLElement>(SEAT_BUTTON[kind]) ?? null;
 	let rowBefore: { chat: string | null; row: RowButton[]; sign: SVGElement | null } | null = null;
@@ -950,8 +943,8 @@
 		const chat = $activeSession.sessionId;
 		const was = rowBefore;
 		rowBefore = { chat, row, sign: null };
-		// Another chat's row is a new row, and the desktop's keeps its own ways.
-		if (!phone || !was || (was.chat !== chat && was.chat !== null)) return;
+		// Another chat's row is a new row.
+		if (!was || (was.chat !== chat && was.chat !== null)) return;
 		if (was.row.at(-1) !== row.at(-1)) turnSign(seatButton(row.at(-1)!), was.sign);
 		// Stop makes room for Send by stepping over to the mic's other side.
 		if (row[0] === 'stop' && was.row[0] !== 'stop') {
@@ -959,12 +952,13 @@
 		}
 	});
 
-	/** The phone composer: the phone app, or a web window at phone width. */
+	/** The phone app, or a web window at phone width. The composer is the same one
+	 *  on a desktop; this decides sheets or floating lists, and touch or mouse. */
 	const phone = $derived(phoneLayout.active);
-	/** The phone composer is still hearing or writing down words. */
-	const dictating = $derived(phone && (isRecording || isTranscribing));
-	/** A new chat on the phone: the text is written on the page, not in the card. */
-	const newPage = $derived(phone && newSession);
+	/** The composer is still hearing or writing down words. */
+	const dictating = $derived(isRecording || isTranscribing);
+	/** A new chat: the text is written on the page, not in the card. */
+	const newPage = $derived(newSession);
 	let surfaceRef = $state<HTMLDivElement | null>(null);
 	let newChatStartRef = $state<NewChatStart | null>(null);
 	const editorDom = () => (editorRef?.getEditor()?.view.dom as HTMLElement | undefined) ?? null;
@@ -977,7 +971,9 @@
 			surface,
 			text: () => (newPage ? null : editorDom()?.closest<HTMLElement>('.editor-shell') ?? null),
 			line: () => island.querySelector<HTMLElement>('.composer-line'),
-			onPage: () => newPage
+			onPage: () => newPage,
+			// The phone app's prompt dock holds the line itself.
+			lineOnTop: () => !platform.isMobile
 		});
 	});
 
@@ -999,7 +995,7 @@
 	let placedChat: string | null | undefined;
 	let areaRef = $state<HTMLDivElement | null>(null);
 	let fitRef = $state<HTMLSpanElement | null>(null);
-	const oneLine = $derived(phone && !newPage && textBeside);
+	const oneLine = $derived(!newPage && textBeside);
 	const shownChat = $derived($activeSession.sessionId);
 	$effect(() => {
 		const chat = shownChat;
@@ -1007,7 +1003,7 @@
 		const area = areaRef;
 		const words = fitRef;
 		const cluster = sendClusterRef;
-		if (!phone || !area || !words || !cluster || typeof ResizeObserver === 'undefined') return;
+		if (!area || !words || !cluster || typeof ResizeObserver === 'undefined') return;
 		// Reports once at the start too, so also when the words changed and no width did.
 		const observer = new ResizeObserver(() => {
 			textBeside = phoneTextBeside({
@@ -1062,9 +1058,9 @@
 		for (const part of area.children) observer.observe(part);
 		return () => observer.disconnect();
 	});
-	// The panel and the list need the room the keyboard takes.
+	// The panel and the list need the room the phone's keyboard takes.
 	$effect(() => {
-		if (newPage && (toolsOpen || branchListOpen)) untrack(() => editorRef?.blur());
+		if (phone && newPage && (toolsOpen || branchListOpen)) untrack(() => editorRef?.blur());
 	});
 	/** Words that no longer fit above their line in the large size take the small one; then they scroll, with the end in view. */
 	let fitsUpTo = Infinity;
@@ -1108,6 +1104,25 @@
 		if (!newPage || !view?.hasFocus()) return;
 		newChatStartRef?.ripple(view.coordsAtPos(view.state.selection.head).left);
 	}
+	/**
+	 * A new chat that someone opened takes the caret at once, and the words of the
+	 * side panel's bar fly from where they stand into the page. A page that only
+	 * loaded does neither.
+	 */
+	let onNewPage = false;
+	$effect(() => {
+		const now = newPage;
+		untrack(() => {
+			const opened = now && !onNewPage;
+			onNewPage = now;
+			if (!opened || phone || !navigator.userActivation?.hasBeenActive) return;
+			// A finger's keyboard stays down until the words are tapped.
+			if (window.matchMedia?.('(pointer: fine)').matches) void tick().then(() => { if (newPage && !document.querySelector('[aria-modal="true"]:not([inert], [aria-hidden="true"])')) editorRef?.focus(); });
+			if (written.text) return;
+			const words = document.querySelector<HTMLElement>('[data-ask-words]');
+			if (words) void flyText(words, () => (newPage && !written.text ? editorDom() : null));
+		});
+	});
 	/** The first message is on its way from the page to its bubble. */
 	let flying = $state(false);
 	function flyFromPage() {
@@ -1131,7 +1146,7 @@
 	let showCommandAutocomplete = $state(false);
 	let showFileAutocomplete = $state(false);
 	$effect(() => {
-		if (phone && areaRef && (showCommandAutocomplete || showFileAutocomplete)) return followMenuRoom(areaRef, newPage);
+		if (areaRef && (showCommandAutocomplete || showFileAutocomplete)) return followMenuRoom(areaRef, newPage);
 	});
 	let composerFocused = $state(false);
 	let mobileControlsOpen = $state(false);
@@ -1148,7 +1163,8 @@
 	const composerUid = $props.id();
 	const controlsPanelId = `${composerUid}-chat-controls`;
 	const toolPanelId = `${composerUid}-tools`;
-	const openMobileSheet = (kind: ComposerSheetKind) => controlsDockRef?.setMobileSheet(kind);
+	/** On a desktop the same press closes the list again: there is no scrim over its opener. */
+	const openMobileSheet = (kind: ComposerSheetKind) => controlsDockRef?.setMobileSheet(!phone && mobileLineSheet === kind ? null : kind);
 	let commandJustSelected = false;
 	let commandAutocompleteRef = $state<CommandAutocomplete | null>(null);
 	let fileAutocompleteRef = $state<FileAutocomplete | null>(null);
@@ -1156,31 +1172,6 @@
 	// Island ref
 	let islandRef = $state<HTMLDivElement | null>(null);
 
-	// A narrow column (a side panel open beside the chat on a desktop window)
-	// gives the controls row a second line: see `.composer-narrow` here, in
-	// ControlsDock and in ContextPillBar. The window can be wide while the
-	// column is not, so this reads the column's own width. It never reads the
-	// contents, so chips and labels arriving after the first paint cannot flip
-	// it and move the composer.
-	const NARROW_COMPOSER_PX = 520;
-	let columnRef = $state<HTMLDivElement | null>(null);
-	let composerNarrow = $state(false);
-	$effect(() => {
-		const column = columnRef;
-		if (!column || phone) {
-			composerNarrow = false;
-			return;
-		}
-		const read = () => {
-			const width = column.clientWidth;
-			composerNarrow = width > 0 && width < NARROW_COMPOSER_PX;
-		};
-		read();
-		if (typeof ResizeObserver === 'undefined') return;
-		const observer = new ResizeObserver(read);
-		observer.observe(column);
-		return () => observer.disconnect();
-	});
 	let mobileComposerExpanded = $state(false);
 	// Mobile buttons can lose focus when disabled (voice preparation), and touch
 	// browsers need not focus them at all. Retain interaction ownership until the
@@ -1193,10 +1184,10 @@
 	// `compact` means "not the empty-hero layout" and is true on desktop as soon
 	// as a session has messages. Collapse / toolbar-inert is mobile-shell only.
 	const mobileViewport = $derived(platform.isMobile);
-	// A draft in a non-git folder runs Local. The desktop row's mode bar enforces
-	// this while mounted; the phone's sits in the sheet, unmounted until opened.
+	// A draft in a non-git folder runs Local. The mode bar enforces this only
+	// while it is mounted, and it sits in a list that opens on request.
 	$effect(() => {
-		if (phone && newSession && ($activeSession.project || $activeSession.projectV2Id) && !draftIsGitRepo($git, $activeSession) && $activeSession.worktreeIntent !== 'local') {
+		if (newSession && ($activeSession.project || $activeSession.projectV2Id) && !draftIsGitRepo($git, $activeSession) && $activeSession.worktreeIntent !== 'local') {
 			activeSession.setWorktreeIntent('local', { persist: false });
 		}
 	});
@@ -1784,7 +1775,7 @@
 		uploadedFiles = [];
 		recall.reset();
 
-		if (!phone) noteSend(editorRef?.getEditor()?.view.dom, finalPrompt);
+		if (!phone && !newPage) noteSend(editorRef?.getEditor()?.view.dom, finalPrompt);
 		// Clear editor content. Words an earlier refused send put back go out
 		// with this one.
 		editorRef?.clear();
@@ -2302,7 +2293,7 @@
 <div
 	class="chat-input-wrapper"
 	data-ui-mount={UI_MOUNT.chatInput}
-	class:phone-composer={phone}
+	class:phone-composer={true}
 	class:desktop-composer={!phone}
 	class:new-page={newPage}
 	class:written-small={newPage && !large}
@@ -2324,8 +2315,6 @@
 >
 	<div
 		class="chat-input-container"
-		class:composer-narrow={composerNarrow}
-		bind:this={columnRef}
 		role="region"
 		aria-label="File drop zone"
 		ondragenter={handleDragEnter}
@@ -2397,13 +2386,13 @@
 			}}
 			onpointerdown={handleComposerPointerDown}
 		>
-			<!-- The box: the text across the top, and under it attach, the controls
-			     row and the circles. The text never changes the layout around
-			     it. The phone draws the box as a layer of its own, so its edge
-			     can move without moving anything else (card-motion.ts). -->
+			<!-- The box: attach, the tool button, the text and the circles on one
+			     line; text that needs more takes lines of its own above the
+			     buttons. The box is drawn as a layer of its own, so its edge can
+			     move without moving anything else (card-motion.ts). -->
 			<div class="chat-island" class:voice-live={auraMode !== 'off'} bind:this={islandRef}>
 				{#if newPage && !platform.isMobile}<div class="page-projects"><ProjectNames /></div>{/if}
-				{#if phone}<div class="composer-surface" bind:this={surfaceRef} aria-hidden="true"></div>{/if}
+				<div class="composer-surface" bind:this={surfaceRef} aria-hidden="true"></div>
 				<VoiceAura mode={newPage ? 'off' : auraMode} level={() => levelFromBands(get(globalSttAudio).bands)}
 					origin={() => sendClusterRef?.querySelector('.voice-btn')} />
 				<!-- The editor. The whole area forwards pointer events to the Tiptap
@@ -2414,47 +2403,45 @@
 				<!-- svelte-ignore a11y_click_events_have_key_events -->
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div class="input-area" onclick={handleEditorAreaClick} bind:this={areaRef}>
-					{#if phone}
-						<!-- Before the text in the page, as they are on the screen. -->
-						{#if !newPage}
-							<ComposerLine
-								sheetOpen={mobileControlsOpen}
-								openSheet={mobileLineSheet}
-								panelId={controlsPanelId}
-								setup={mobileSetup}
-								usage={mobileUsage}
-								onEffort={(value) => { void controlsDockRef?.setEffort(value); }}
-								onToggleFast={() => controlsDockRef?.toggleFast()}
-								onSelectSpeed={(speed) => controlsDockRef?.setSpeed(speed)}
-								onNoEffort={() => composerPanelRef?.toggle()}
-								onOpenSheet={openMobileSheet}
-							/>
-						{/if}
-						<ComposerPanel
-							bind:this={composerPanelRef}
-							bind:open={toolsOpen}
-							id={toolPanelId}
-							newChat={newSession}
-							toolButton={() => areaRef?.querySelector<HTMLElement>('[data-tools-toggle]') ?? null}
+					<!-- Before the text in the page, as they are on the screen. -->
+					{#if !newPage}
+						<ComposerLine
 							sheetOpen={mobileControlsOpen}
 							openSheet={mobileLineSheet}
-							sheetId={controlsPanelId}
-							{agentNeeded}
+							panelId={controlsPanelId}
 							setup={mobileSetup}
 							usage={mobileUsage}
 							onEffort={(value) => { void controlsDockRef?.setEffort(value); }}
 							onToggleFast={() => controlsDockRef?.toggleFast()}
 							onSelectSpeed={(speed) => controlsDockRef?.setSpeed(speed)}
-							onToggleAway={() => { void controlsDockRef?.toggleAway(); }}
-							tasks={mobileTasks}
-							{browserOpen}
-							{onBrowserToggle}
-							{onBrowserPreload}
-							{terminal}
+							onNoEffort={() => composerPanelRef?.toggle()}
 							onOpenSheet={openMobileSheet}
 						/>
-						<span class="words-fit" aria-hidden="true"><span bind:this={fitRef}>{(written.text || ghostReply || composerPlaceholder).slice(0, 120)}</span></span>
 					{/if}
+					<ComposerPanel
+						bind:this={composerPanelRef}
+						bind:open={toolsOpen}
+						id={toolPanelId}
+						newChat={newSession}
+						toolButton={() => areaRef?.querySelector<HTMLElement>('[data-tools-toggle]') ?? null}
+						sheetOpen={mobileControlsOpen}
+						openSheet={mobileLineSheet}
+						sheetId={controlsPanelId}
+						{agentNeeded}
+						setup={mobileSetup}
+						usage={mobileUsage}
+						onEffort={(value) => { void controlsDockRef?.setEffort(value); }}
+						onToggleFast={() => controlsDockRef?.toggleFast()}
+						onSelectSpeed={(speed) => controlsDockRef?.setSpeed(speed)}
+						onToggleAway={() => { void controlsDockRef?.toggleAway(); }}
+						tasks={mobileTasks}
+						{browserOpen}
+						{onBrowserToggle}
+						{onBrowserPreload}
+						{terminal}
+						onOpenSheet={openMobileSheet}
+					/>
+					<span class="words-fit" aria-hidden="true"><span bind:this={fitRef}>{(written.text || ghostReply || composerPlaceholder).slice(0, 120)}</span></span>
 					<!-- Attach: a circle left of the text (bottom-left once it wraps).
 					     A code-lane upload lands in the project's or worktree's
 					     uploads dir; a chat-lane one in the workspace's shared
@@ -2463,15 +2450,11 @@
 						aria-label={isUploading ? 'Uploading' : 'Attach files'} title={attachTitle}>
 						{#if isUploading}
 							<svg class="composer-attach-spin" width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-width="2" stroke-dasharray="40" stroke-dashoffset="12" /></svg>
-						{:else if phone}
-							<Paperclip size={20} strokeWidth={1.75} aria-hidden="true" />
 						{:else}
-							<Plus size={18} strokeWidth={2} aria-hidden="true" />
+							<Paperclip size={phone ? 20 : 17} strokeWidth={1.75} aria-hidden="true" />
 						{/if}
 					</button>
-					{#if phone}
-						<ComposerToolButton open={toolsOpen} newChat={newSession} setup={mobileSetup} panelId={toolPanelId} onToggle={(byKeys) => composerPanelRef?.toggle(byKeys)} />
-					{/if}
+					<ComposerToolButton open={toolsOpen} newChat={newSession} setup={mobileSetup} panelId={toolPanelId} onToggle={(byKeys) => composerPanelRef?.toggle(byKeys)} />
 					<!-- Textarea with autocomplete -->
 					<div class="textarea-wrapper">
 						<CommandAutocomplete
@@ -2594,15 +2577,10 @@
 					</div>
 				</div>
 
-				<!-- Controls row. ControlsDock owns access mode, the browser and
-				     terminal toggles, model, effort and the context ring. -->
+				<!-- ControlsDock owns what the line, the tools and the tiles show and
+				     set, and the lists they open. -->
 				<ControlsDock
 					bind:this={controlsDockRef}
-					newChat={newSession}
-					{onBrowserToggle}
-					{onBrowserPreload}
-					{browserOpen}
-					{terminal}
 					panelId={controlsPanelId}
 					inertToolbar={toolbarPointerBlocked}
 					onTasksChange={(state) => { mobileTasks = state; }}
@@ -2616,21 +2594,7 @@
 					}}
 				/>
 			</div>
-
-			<!-- The context row under the box: a chat under way has its chips
-			     (ContextPillBar decides which are selectors and which are read-only).
-			     The phone composer has the selectors in its panel: a second,
-			     hidden copy would share their dropdown state. -->
-			{#if !phone && !newSession}
-				<ContextPillBar />
-			{/if}
 		</form>
-
-		{#if !phone && newSession}
-			<!-- A new session's row: the `New session` region. Outside the form, since
-			     its menus hold inputs and a modal of their own. -->
-			<NewSessionSentence />
-		{/if}
 	</div>
 </div>
 
@@ -2648,7 +2612,7 @@
 			const editor = editorRef?.getEditor();
 			if (editor) startComposerDictation(editor, get(activeSession).sessionId);
 		}}
-		disabled={!$anyCredential || (isUploading && !(phone && isRecording))}
+		disabled={!$anyCredential || (isUploading && !isRecording)}
 		bind:isRecording
 		bind:isTranscribing
 		bind:error={dictationError}
@@ -2671,16 +2635,11 @@
 {/snippet}
 
 <style>
-	/* ===== DOCK =====
-	   Mirrors the mockup's `.dock`: the composer floats over the transcript with
-	   generous bottom padding and no surface of its own. */
+	/* The layout is phone/phone-composer.css, fitted to a mouse and a large
+	   screen by phone/desktop-composer.css. Here is what the parts share. */
 	.chat-input-wrapper {
 		padding: 0 0.75rem 0.75rem;
 		flex-shrink: 0;
-	}
-
-	.chat-input-wrapper.desktop-composer {
-		padding: 0 1.5rem 1.25rem;
 	}
 
 	/* The transcript's column. Also the positioning context for the drag overlay. */
@@ -2724,12 +2683,9 @@
 	}
 
 	/* ===== THE BOX =====
-	   A raised filled surface with a soft border. It deliberately establishes
-	   NO stacking context (no backdrop-filter, no z-index) so the rows order
-	   themselves: input area (z 20) < controls row (z 30, set in ControlsDock;
-	   its popovers paint over the text) < the context row under the box (z 40,
-	   set in ContextPillBar; its dropdowns open up over the box). `overflow`
-	   stays VISIBLE: every popover in the composer opens out of these bounds. */
+	   It deliberately establishes NO stacking context (no backdrop-filter, no
+	   z-index), and `overflow` stays VISIBLE: every list in the composer opens
+	   out of these bounds. */
 	.chat-island {
 		/* The composer's round buttons follow the theme's corners, capped at
 		   half the 32px button (a full circle). Themes write --radius in rem
@@ -2782,81 +2738,12 @@
 		from { opacity: 0; filter: blur(4px); }
 	}
 
-	/* An empty box still looks ready for a sentence or two. */
-	.desktop-composer .textarea-wrapper :global(.tiptap-editor) {
-		min-height: 2.6em;
-	}
-
 	/* Textarea wrapper — the autocomplete panels anchor to this. */
 	.textarea-wrapper {
 		flex: 1;
 		min-width: 0;
 		position: relative;
 		background: transparent;
-	}
-
-	/* ===== THE LAYOUT =====
-	   [ text ............................................................ ]
-	   [+] [ access · browser · terminal      model · effort · ring ] [circles]
-	   The editor row's box steps aside (display: contents) so attach, the
-	   text and the circles are grid items of the box itself. */
-	.desktop-composer .chat-island {
-		display: grid;
-		grid-template-columns: auto minmax(0, 1fr) auto;
-		align-items: center;
-	}
-	.desktop-composer .input-area {
-		display: contents;
-	}
-	.desktop-composer .textarea-wrapper {
-		grid-row: 1;
-		grid-column: 1 / -1;
-		z-index: 20;
-		padding: 14px 16px 2px;
-	}
-	.desktop-composer .composer-attach {
-		position: relative;
-		z-index: 20;
-		grid-row: 2;
-		grid-column: 1;
-		margin: 0 0 8px 8px;
-	}
-	.desktop-composer .chat-island > :global(.controls-dock) {
-		grid-row: 2;
-		grid-column: 2;
-		align-self: stretch;
-		padding: 0 4px 8px;
-	}
-	.desktop-composer .send-cluster {
-		grid-row: 2;
-		grid-column: 3;
-		position: relative;
-		z-index: 20;
-		margin: 0 8px 8px 0;
-	}
-	/* A narrow column: the controls get the box's full width on their own row
-	   (wrapping in ControlsDock if they still need more), and attach and the
-	   circles take the row under them, Send still in the bottom-right corner.
-	   The circles (Stop and the stash included) never take width from the
-	   controls this way.
-	   [ text ...................................... ]
-	   [ access · browser · terminal  model · effort ]
-	   [+]                                 [circles] */
-	.desktop-composer .composer-narrow .chat-island > :global(.controls-dock) {
-		grid-row: 2;
-		grid-column: 1 / -1;
-		padding: 0 8px 0 9px;
-	}
-	.desktop-composer .composer-narrow .composer-attach,
-	.desktop-composer .composer-narrow .send-cluster {
-		grid-row: 3;
-	}
-	/* The circles now sit under the controls row (z 30), and the stash menu
-	   opens upward over it: lift the circles above that row so the menu takes
-	   its own clicks. The two rows' boxes never overlap, so this lifts only
-	   what opens out of the circles. */
-	.desktop-composer .composer-narrow .send-cluster {
-		z-index: 31;
 	}
 
 	/* ===== THE CIRCLES =====

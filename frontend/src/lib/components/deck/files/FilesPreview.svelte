@@ -3,7 +3,8 @@
 	import { X, Download, Loader2 } from 'lucide-svelte';
 	import { withAuth } from '$lib/api/runtime';
 	import { files, type FileItem } from '$lib/stores/files.svelte';
-	let { item, base, onClose }: { item: FileItem; base: string; onClose: () => void } = $props();
+	/** `page`: the file has the page, whose header names it and holds its actions. */
+	let { item, base, onClose, page = false }: { item: FileItem; base: string; onClose: () => void; page?: boolean } = $props();
 	let loading = $state(false);
 	let error = $state('');
 	let text = $state<string | null>(null);
@@ -36,8 +37,8 @@
 		return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
 	});
 </script>
-<section class="fs-preview" aria-label="Preview of {item.name}">
-	<header><h3>{item.name}</h3><button class="st-btn touch icon ghost" aria-label="Download {item.name} preview" onclick={() => files.downloadFile(item.path, item.name)}><Download size={16} /></button><button class="st-btn touch icon ghost" aria-label="Close preview" onclick={onClose}><X size={16} /></button></header>
+<section class="fs-preview" class:page aria-label="Preview of {item.name}">
+	{#if !page}<header><h3>{item.name}</h3><button class="st-btn touch icon ghost" aria-label="Download {item.name} preview" onclick={() => files.downloadFile(item.path, item.name)}><Download size={16} /></button><button class="st-btn touch icon ghost" aria-label="Close preview" onclick={onClose}><X size={16} /></button></header>{/if}
 	{#if loading}<p role="status"><Loader2 size={16} class="fs-spin" />Loading preview…</p>
 	{:else if error}<p role="alert">{error} <button class="st-btn touch" onclick={() => retry++}>Try again</button></p>
 	{:else if !supported}<p>Preview is not available for this file. Download it to open it on your device.</p>
@@ -51,4 +52,7 @@
 	p { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; color: var(--st-mfg); padding: 16px 0; }
 	pre { max-height: 360px; overflow: auto; padding: 16px; background: var(--st-code-bg); white-space: pre; }
 	img { display: block; max-width: 100%; max-height: 360px; object-fit: contain; margin: 16px auto; }
+	.page { margin: 4px 0 0; border: 0; }
+	.page pre { max-height: none; margin: 0; border-radius: 14px; }
+	.page img { max-height: 70vh; margin: 0; border-radius: 14px; }
 </style>

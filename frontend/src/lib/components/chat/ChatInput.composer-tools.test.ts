@@ -97,7 +97,7 @@ describe('ArrowUp prompt recall', () => {
 
 	it('waits at the oldest prompt it holds for the ones before it', async () => {
 		let arrive!: (loaded: boolean) => void;
-		const load = vi.spyOn(activeSession, 'loadFullHistory').mockReturnValue(new Promise((resolve) => (arrive = resolve)));
+		const load = vi.spyOn(activeSession, 'loadOlderPage').mockReturnValue(new Promise((resolve) => (arrive = resolve)));
 		Object.assign(activeSession.current, { olderHistory: 'available' });
 		const { editor } = renderComposer();
 		for (let i = 0; i < 12; i++) await fireEvent.keyDown(editor, { key: 'ArrowUp' });
@@ -121,7 +121,7 @@ describe('ArrowUp prompt recall', () => {
 		['an edit', async (editor: HTMLElement) => { await fireEvent.input(editor); }, 'first prompt'],
 	])('takes no late step after %s', async (_name, press, shown) => {
 		let arrive!: (loaded: boolean) => void;
-		vi.spyOn(activeSession, 'loadFullHistory').mockReturnValue(new Promise((resolve) => (arrive = resolve)));
+		vi.spyOn(activeSession, 'loadOlderPage').mockReturnValue(new Promise((resolve) => (arrive = resolve)));
 		Object.assign(activeSession.current, { olderHistory: 'available' });
 		const { editor } = renderComposer();
 		for (let i = 0; i < 3; i++) await fireEvent.keyDown(editor, { key: 'ArrowUp' });

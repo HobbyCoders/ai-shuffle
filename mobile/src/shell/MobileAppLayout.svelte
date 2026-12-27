@@ -327,7 +327,6 @@
 				onNewSession={newChat}
 				{onSettledOpenSession}
 				{onOpenSession}
-				{onOpenFeature}
 				onOpenUpdates={worker.onOpen}
 			>
 				{#snippet homeBar({ ask: start, askLabel }: { ask: () => void; askLabel: string })}

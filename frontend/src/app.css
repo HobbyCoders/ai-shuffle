@@ -1335,10 +1335,10 @@ html.desktop .topbar:not(.no-rule) {
 }
 /* A page without a top bar starts under an empty strip of the card's own, so
    its actions need not step aside for the window buttons. */
-html.desktop .with-rail .main-panel .st-dtop {
+html.desktop .carded .main-panel .st-dtop {
 	inset-inline-end: var(--st-gutter);
 }
-html.desktop .with-rail .page-terminal > .bar {
+html.desktop .carded .page-terminal > .bar {
 	padding-right: 14px;
 }
 /* Page actions lent to the strip keep their own button styles; only the

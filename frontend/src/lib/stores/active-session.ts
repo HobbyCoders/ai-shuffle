@@ -383,10 +383,14 @@ export interface ActiveSessionState {
 	/** A long chat opened on its newest turns: 'available' while the earlier
 	 *  ones are not in `messages`, 'loading' while they are being read, 'failed'
 	 *  when that did not work (the reader may ask again), null
-	 *  once the whole history is here. Whatever needs an earlier turn, or
-	 *  counts over the whole chat, awaits `feedController.loadFullHistory`
-	 *  first. Written only by feed-controller. */
+	 *  once the whole history is here. Whatever needs an earlier turn awaits
+	 *  `loadOlderPage` first, and what counts over the whole chat
+	 *  `loadFullHistory`. Written only by feed-controller. */
 	olderHistory?: 'available' | 'loading' | 'failed' | null;
+	/** The log position `messages` starts at while earlier turns are left out.
+	 *  It moves back when a page of them came in, in front of the rows that were
+	 *  already here. Written only by feed-controller. */
+	historyStart?: number | null;
 	/** Whether `messages` starts later than the chat does: only the newest turns
 	 *  are open, or a compacted chat left its early part out. Counting from the
 	 *  first row is then not counting from the start of the chat. Written only
@@ -504,6 +508,7 @@ function defaultState(): ActiveSessionState {
 		isLoadingSession: false,
 		historyStall: null,
 		olderHistory: null,
+		historyStart: null,
 		historyPartial: false,
 		earlierLaunches: [],
 		isHydrationSlow: false,
@@ -1740,8 +1745,10 @@ export const activeSession = {
 	clearWorktreeError: draftManager.clearWorktreeError,
 	catchUpTranscript: draftManager.catchUpTranscript,
 	reloadSession: draftManager.reloadSession,
-	/** Bring in the turns a long chat left out when it opened (`olderHistory`).
-	 *  True once the open chat's transcript is whole. */
+	/** Bring in the page of turns before the ones a long chat holds
+	 *  (`olderHistory`). True once they are in. */
+	loadOlderPage: (options?: { automatic?: boolean }) => feedController.loadOlderPage(_state.sessionId, options),
+	/** The same until the open chat's transcript is whole. */
 	loadFullHistory: () => feedController.loadFullHistory(_state.sessionId),
 	addSystemMessage: draftManager.addSystemMessage,
 

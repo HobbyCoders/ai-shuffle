@@ -11,7 +11,7 @@
 		{#if handle}
 			<LazyPanel {handle} label="changed files" skeletonDelayMs={0} fallbackActions={panelActions} />
 		{:else}
-			<header aria-label="Content toolbar">Panel content {@render panelActions()}</header>
+			<header aria-label="Content toolbar">Panel content {@render panelActions?.()}</header>
 		{/if}
 	{/snippet}
 </SessionSidePanel>

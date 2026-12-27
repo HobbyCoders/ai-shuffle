@@ -130,7 +130,10 @@ export function slidePanel(content: HTMLElement, was: PanelSpot | null): void {
 	const move = play(panel, [{ transform: `translateX(${was.edge - box.left}px)` }, { transform: `translateX(${still ? box.width : 0}px)` }], { spring: springs.move, fill: still ? 'both' : 'backwards' });
 	const slide = {
 		still,
-		animations: [move, play(surface, [{ transform: `translateX(${was.column - columnLeft(content)}px)` }, { transform: 'none' }], { spring: springs.move })]
+		animations: [move,
+			// The Git pill floats at the chat's right end, so it goes with this edge.
+			play(content.querySelector(':scope > .chat-corner'), [{ transform: `translateX(${was.edge - (still ? content.getBoundingClientRect().right : box.left)}px)` }, { transform: 'none' }], { spring: springs.move }),
+			play(surface, [{ transform: `translateX(${was.column - columnLeft(content)}px)` }, { transform: 'none' }], { spring: springs.move })]
 	};
 	panelSlide = slide;
 	void settled(move).then(() => { if (panelSlide === slide) panelSlide = null; still?.remove(); });

@@ -114,7 +114,8 @@
 	   pill's visual language; empty while connected. ── */
 	.reconnect-status-slot {
 		position: absolute;
-		top: 0.5rem;
+		/* Under what lies on the desktop chat's top edge. */
+		top: calc(0.5rem + var(--chat-top-room, 0px));
 		left: 0.75rem;
 		right: 0.75rem;
 		z-index: 6;
