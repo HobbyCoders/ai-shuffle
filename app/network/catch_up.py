@@ -5,21 +5,25 @@ every record and every streamed fragment, a batch at a time, with each batch
 redrawing the app. The time grew with everything that had happened. Now a
 worker that is far behind (``wanted``) names its position and the peer answers
 with the current version of each record that changed past it. A chat that ran
-all day is one row, not thousands. The transcripts among them are only named,
-and follow in the background from where this worker's copies end, an open chat
-first (``app.network.transcripts``).
+all day is one row, not thousands.
+
+The steps
+    1. Every changed record except transcript events, in a few replies. The
+       app is told once and shows the current state.
+    2. The transcript events that changed, deletions included, chat by chat:
+       the ones on someone's screen first, then the newest.
+    3. This worker's position moves to the peer's watermarks ``W``, and the
+       signed operations others may ask it for are kept (``stream_evidence``).
 
 Why nothing is lost or applied twice
-    The rules are those of a state copy (``peer_snapshot``), whose pages this
-    reuses. The answer names the peer's watermarks ``W``, read in the same view
-    as the list of changed records. Records go through the snapshot rules (last
-    writer wins by clock, unsigned local edits are signed first), so a page
-    read later than ``W`` or applied twice does no harm. ``W`` is adopted, and
-    the transcripts owed are recorded, only in the last page's transaction. The
-    sync loop then tails every stream from ``W``.
-
-    A catch-up cut off before that leaves records that are merely newer than
-    this worker's position; the next one, or the log, continues from there.
+    ``W`` and the list of what changed are read in one view. Records go
+    through the rules of a state copy (last writer wins by clock, unsigned
+    local edits are signed first), so one read later than ``W`` or applied
+    twice does no harm. The position moves only once everything up to ``W`` is
+    here, so this worker never claims, or passes on, what it does not hold. A
+    catch-up cut off before that leaves records that are merely newer than the
+    position; the next one, or the log, continues from there. Operations past
+    ``W`` that arrive meanwhile wait in ``sync_pending``.
 
 Gaps in the log
     A worker that caught up this way holds no operations for what it skipped,
@@ -37,6 +41,8 @@ import logging
 import threading
 import time
 import uuid
+from array import array
+from bisect import bisect_right
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, ContextManager, Dict, List, Optional, Tuple
@@ -56,26 +62,45 @@ MIN_OPERATIONS = 250
 #: Record bytes (before compression) in one reply, and records per sealed page.
 REPLY_BYTES = 4 * 1024 * 1024
 PAGE_ITEMS = 500
+#: What a record counts for beyond its content, so a reply of deletions (which
+#: carry none) is bounded too: they apply one by one, fresh events in bulk.
+RECORD_COST = 2048
+EVENT_COST = 512
+#: Chats asked for in one request.
+REQUEST_SESSIONS = 32
 REQUEST_TIMEOUT = 60.0
-#: How long a peer keeps the list of changed records between two replies.
+#: How long after a reply the peer still knows what the catch-up is about.
 LISTING_SECONDS = 300.0
 LISTINGS_MAX = 8
 
+Marks = Dict[str, Dict[str, int]]
 
-def deficit(marks: Dict[str, Dict[str, int]], theirs: Dict[str, Dict[str, int]], own_device: str) -> int:
+
+def deficit(marks: Marks, theirs: Marks, own_device: str) -> int:
     """Operations the holder of ``marks`` lacks of ``theirs``, its own streams aside."""
     missing = 0
-    for origin, streams in theirs.items():
-        if origin == own_device:
-            continue
+    for origin, streams in _missing(marks, theirs, own_device).items():
         held = marks.get(origin) or {}
-        newest = max((int(inc) for inc in held), default=0)
-        missing += sum(max(0, int(head) - int(held.get(str(inc), 0)))
-                       for inc, head in streams.items() if int(inc) >= newest)
+        missing += sum(max(0, int(head) - int(held.get(str(inc), 0))) for inc, head in streams.items())
     return missing
 
 
-def wanted(marks: Dict[str, Dict[str, int]], theirs: Dict[str, Dict[str, int]], own_device: str) -> bool:
+def _missing(marks: Marks, theirs: Marks, own_device: str) -> Marks:
+    """The streams of ``theirs`` that the holder of ``marks`` may still take.
+
+    Not its own, and none of an incarnation older than the newest it knows:
+    those are refused for good (``store.ops_since``), so it must not come to
+    claim their operations either.
+    """
+    streams = {}
+    for origin, heads in theirs.items():
+        if origin != own_device:
+            newest = max((int(inc) for inc in marks.get(origin) or {}), default=0)
+            streams[origin] = {str(inc): int(head) for inc, head in heads.items() if int(inc) >= newest}
+    return streams
+
+
+def wanted(marks: Marks, theirs: Marks, own_device: str) -> bool:
     return deficit(marks, theirs, own_device) >= MIN_OPERATIONS
 
 
@@ -83,16 +108,17 @@ def wanted(marks: Dict[str, Dict[str, int]], theirs: Dict[str, Dict[str, int]], 
 # Serving side
 # ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
+@dataclass
 class _Listing:
-    """The changed records of one catch-up, between its replies."""
+    """What one catch-up is about, between its replies."""
 
     recipient: str
     network_id: str
     generation: int
-    watermarks: Dict[str, Dict[str, int]]
-    records: List[Tuple[str, str]]  # (collection, record id), parents first
-    created: float
+    watermarks: Marks
+    records: List[Tuple[str, str]]  # (collection, record id), what others refer to first
+    events: Dict[str, array]  # session id -> changed seqs, newest session first
+    used: float
 
 
 _lock = threading.Lock()
@@ -104,20 +130,65 @@ def reset_for_tests() -> None:
         _listings.clear()
 
 
-def _positions(value: Any, what: str) -> Dict[str, Dict[str, int]]:
+def _positions(value: Any, what: str) -> Marks:
     """A ``{origin: {incarnation: number}}`` map from a peer, checked."""
     if not isinstance(value, dict) or len(value) > 1000:
         raise ValueError(f"Invalid {what}")
-    for origin, streams in value.items():
+    for streams in value.values():
         if not isinstance(streams, dict) or len(streams) > 1000 or any(
                 not str(inc).isdigit() or type(number) is not int or number < 0 for inc, number in streams.items()):
             raise ValueError(f"Invalid {what}")
     return {origin: {str(int(inc)): number for inc, number in streams.items()} for origin, streams in value.items()}
 
 
-def _changed(cursor, conn, recipient: str, watermarks: dict, clocks: dict, ctx: engine.NetworkContext):
-    heads = store.local_watermarks(conn)
-    changed, events = store.changed_since(cursor, watermarks, heads=heads, exclude_origin=recipient, clocks=clocks)
+def _in_order(cursor, name: str, ids: List[str]) -> List[str]:
+    """``ids`` with each record after the ones of its collection it refers to."""
+    if name == "membership":
+        # A device issues records only once it holds its own certificate, at a later clock.
+        clocks: Dict[str, Tuple[int, str]] = {}
+        for start in range(0, len(ids), PAGE_ITEMS):
+            for record_id, row in store.records_for_ids(cursor, name, ids[start:start + PAGE_ITEMS]).items():
+                clocks[record_id] = (int(row["clock"]), row["origin_device_id"])
+        return sorted(ids, key=lambda record_id: (clocks.get(record_id, (0, "")), record_id))
+    if name != "sessions":
+        return ids
+    parents: Dict[str, Optional[str]] = {}
+    for start in range(0, len(ids), PAGE_ITEMS):
+        part = ids[start:start + PAGE_ITEMS]
+        cursor.execute(f"SELECT id, parent_session_id FROM sessions WHERE id IN ({', '.join(['%s'] * len(part))})",
+                       tuple(part))
+        parents.update((row["id"], row["parent_session_id"]) for row in cursor.fetchall())
+    ordered: Dict[str, None] = {}
+    for record_id in ids:
+        line = []
+        while record_id is not None and record_id not in ordered and record_id not in line:
+            line.append(record_id)
+            parent = parents.get(record_id)
+            record_id = parent if parent in parents else None
+        ordered.update(dict.fromkeys(reversed(line)))
+    return list(ordered)
+
+
+def _newest_first(cursor, events: Dict[str, array]) -> Dict[str, array]:
+    """``events`` by chat, the last used first; without the chats that are deleted here."""
+    ids = sorted(events)
+    order: List[Tuple[str, str]] = []
+    for start in range(0, len(ids), PAGE_ITEMS):
+        part = ids[start:start + PAGE_ITEMS]
+        cursor.execute(f"SELECT id, updated_at FROM sessions WHERE id IN ({', '.join(['%s'] * len(part))})",
+                       tuple(part))
+        held = {row["id"]: str(row["updated_at"] or "") for row in cursor.fetchall()}
+        absent = [session_id for session_id in part if session_id not in held]
+        # As the recipient decides it (``engine._lock_mirror_event_counters``).
+        gone = set(store.records_for_ids(cursor, "sessions", absent)) if absent else set()
+        gone |= store.deleted_session_ids(cursor, absent)
+        order += [(held.get(session_id, ""), session_id) for session_id in part if session_id not in gone]
+    return {session_id: events[session_id] for _, session_id in sorted(order, reverse=True)}
+
+
+def _list_changes(cursor, conn, recipient: str, marks: Marks, clocks: Marks, ctx: engine.NetworkContext) -> _Listing:
+    heads = _missing(marks, store.local_watermarks(conn), recipient)
+    changed, events = store.changed_since(cursor, marks, heads=heads, clocks=clocks)
     preserved = store.preserved_builtin_ids(_conn=conn)
     if preserved and changed.get("permission_rules"):
         # These agents were kept locally without an operation of their own;
@@ -126,17 +197,19 @@ def _changed(cursor, conn, recipient: str, watermarks: dict, clocks: dict, ctx: 
     if "system_settings" in changed:
         changed["system_settings"] -= set(policy.RETIRED_SHARED_SETTING_KEYS)
     records = [(coll.name, record_id) for coll in policy.ordered_collections()
-               for record_id in sorted(changed.get(coll.name, ()))]
-    listing = _Listing(recipient, ctx.network_id, ctx.generation, heads, records, time.monotonic())
-    return listing, events
+               for record_id in _in_order(cursor, coll.name, sorted(changed.get(coll.name, ())))]
+    return _Listing(recipient, ctx.network_id, ctx.generation, heads, records, _newest_first(cursor, events),
+                    time.monotonic())
 
 
-def _chunks(cursor, records: List[Tuple[str, str]], position: int, recipient: str,
-            ctx: engine.NetworkContext) -> Tuple[List[dict], int]:
+def _cost(item: dict, base: int) -> int:
+    return base if item["record"] is None else base + len(envelope_mod.record_bytes(item["record"]))
+
+
+def _record_pages(cursor, listing: _Listing, position: int, ctx: engine.NetworkContext) -> Tuple[List[dict], int]:
     """Sealed pages from ``position`` on, one collection each, and the position after them."""
     from app.network import nested_secret_sync
-    chunks: List[dict] = []
-    budget = REPLY_BYTES
+    records, chunks, budget = listing.records, [], REPLY_BYTES
     while position < len(records) and budget > 0:
         name = records[position][0]
         coll = policy.collection(name)
@@ -147,77 +220,127 @@ def _chunks(cursor, records: List[Tuple[str, str]], position: int, recipient: st
             ids.append(record_id)
         rekey = None
         if coll.map_secrets is not None:
-            rekey = nested_secret_sync.enabled(cursor) and nested_secret_sync.enabled(cursor, recipient=recipient)
+            rekey = (nested_secret_sync.enabled(cursor)
+                     and nested_secret_sync.enabled(cursor, recipient=listing.recipient))
         versions = store.records_for_ids(cursor, name, ids)
         items = []
         for record_id in ids:
             if budget <= 0:
                 break
             position += 1
+            budget -= RECORD_COST
             version = versions.get(record_id)
             if version is None:
                 continue
             item = engine.snapshot_item(cursor, coll, version, nested_rekey=rekey)
             if item["deleted"] and not bool(version["deleted"]):
                 continue  # no readable row here is not a deletion (``engine._snapshot_page``)
-            if item["record"] is not None:
-                budget -= len(envelope_mod.record_bytes(item["record"]))
+            budget -= _cost(item, 0)
             items.append(item)
         if items:
             chunks.append(engine.seal_snapshot_chunk(name, 0, items, False, ctx=ctx, encoding="zlib"))
     return chunks, position
 
 
+def _event_parts(cursor, listing: _Listing, wanted_sessions: Any, ctx: engine.NetworkContext) -> List[dict]:
+    """The changed events of the named chats after the given seqs, one sealed page per chat."""
+    if not isinstance(wanted_sessions, list) or not 0 < len(wanted_sessions) <= REQUEST_SESSIONS:
+        raise ValueError("Ask for 1 to %d sessions" % REQUEST_SESSIONS)
+    coll = policy.collection("session_events")
+    parts, budget = [], REPLY_BYTES
+    for entry in wanted_sessions:
+        session_id, after = (entry.get("id"), entry.get("after")) if isinstance(entry, dict) else (None, None)
+        if not isinstance(session_id, str) or session_id not in listing.events or type(after) is not int:
+            raise ValueError("Invalid catch-up request")
+        if budget <= 0:
+            break
+        seqs, items = listing.events[session_id], []
+        position = bisect_right(seqs, after)
+        while position < len(seqs) and budget > 0:
+            page = list(seqs[position:position + PAGE_ITEMS])
+            versions = store.records_for_ids(cursor, coll.name, [f"{session_id}|{seq}" for seq in page])
+            cursor.execute(f"SELECT * FROM session_events WHERE session_id = %s AND seq IN "
+                           f"({', '.join(['%s'] * len(page))})", (session_id, *page))
+            rows = {int(row["seq"]): dict(row) for row in cursor.fetchall()}
+            for seq in page:
+                if budget <= 0:
+                    break
+                position += 1
+                version, row = versions.get(f"{session_id}|{seq}"), rows.get(seq)
+                if version is None or (row is None and not version["deleted"]):
+                    continue  # merged into a later event of the list, or not published yet
+                item = (engine.snapshot_item(cursor, coll, version) if version["deleted"]
+                        else engine.snapshot_item(cursor, coll, version, row=row, row_known=True))
+                if item["deleted"] and not version["deleted"]:
+                    continue
+                budget -= _cost(item, RECORD_COST if item["deleted"] else EVENT_COST)
+                items.append(item)
+        parts.append({"session_id": session_id, "after": after, "next": seqs[position - 1] if position else after,
+                      "more": position < len(seqs),
+                      "chunk": engine.seal_snapshot_chunk(coll.name, 0, items, False, ctx=ctx, encoding="zlib")})
+    return parts
+
+
 def serve(recipient: str, body: Any) -> dict:
-    """One signed reply: records that changed past the caller's position.
+    """One signed reply about what changed past the caller's position.
 
     The first request carries ``watermarks`` and ``clocks``. While ``next`` is
-    set, the caller repeats it with the reply's ``token`` and ``position``.
+    set, the caller goes on with the reply's ``token`` and that ``position``;
+    then it asks for the events with ``token`` and ``sessions``.
     """
     if not isinstance(body, dict):
         raise ValueError("Body must be an object")
-    token, position = body.get("token"), body.get("position", 0)
+    token, position, sessions = body.get("token"), body.get("position", 0), body.get("sessions")
     if type(position) is not int or position < 0 or not (token is None or isinstance(token, str)):
         raise ValueError("Invalid catch-up request")
-    ctx = engine.require_context()
     peer_snapshot._refuse_partial()
-    member = ctx.member(recipient)
-    if member is None or member.status != membership.STATUS_ACTIVE:
-        raise ValueError("Peer is no longer a member")
     listing = None
     if token is not None:
         with _lock:
             listing = _listings.get(token)
-        if (listing is None or listing.recipient != recipient or listing.network_id != ctx.network_id
-                or listing.generation != ctx.generation or time.monotonic() - listing.created > LISTING_SECONDS):
+        if listing is None or listing.recipient != recipient or time.monotonic() - listing.used > LISTING_SECONDS:
             raise ValueError("This catch-up expired; start again")
-    events: Dict[str, int] = {}
     with get_db() as conn:
         cursor = conn.cursor()
         # The watermarks must describe exactly what the list below was read from.
         cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         if transcripts.has_backfill(cursor):
             raise ValueError("This worker is still receiving its transcripts")
+        ctx = engine.load_context(conn, publish=False)
+        member = ctx.member(recipient) if ctx is not None else None
+        if member is None or member.status != membership.STATUS_ACTIVE:
+            raise ValueError("Peer is no longer a member")
+        if listing is not None and (listing.network_id, listing.generation) != (ctx.network_id, ctx.generation):
+            raise ValueError("Membership changed during the catch-up; start again")
+        reply = {"format": VERSION, "network_id": ctx.network_id, "publisher": ctx.device_id, "recipient": recipient,
+                 "generation": ctx.generation}
         if listing is None:
-            token, position = uuid.uuid4().hex, 0
-            listing, events = _changed(cursor, conn, recipient, _positions(body.get("watermarks"), "watermarks"),
-                                       _positions(body.get("clocks") or {}, "clocks"), ctx)
-        chunks, after = _chunks(cursor, listing.records, position, recipient, ctx)
-    more = after < len(listing.records)
+            token, position, sessions = uuid.uuid4().hex, 0, None
+            marks = _positions(body.get("watermarks"), "watermarks")
+            listing = _list_changes(cursor, conn, recipient, marks, _positions(body.get("clocks") or {}, "clocks"), ctx)
+            reply["keyring"] = keyring.for_recipient(ctx, member.encryption_public)
+            reply["transcripts"] = [[session_id, len(seqs)] for session_id, seqs in listing.events.items()]
+            reply["operations"] = store.stream_evidence(cursor, marks, heads=listing.watermarks)
+        if sessions is None:
+            reply["chunks"], after = _record_pages(cursor, listing, position, ctx)
+            reply.update(position=position, next=after if after < len(listing.records) else None)
+        else:
+            reply["parts"] = _event_parts(cursor, listing, sessions, ctx)
+    reply.update(token=token, watermarks=listing.watermarks)
+    # Reading took a while. Look again right before handing out keys and
+    # content, as ``peer_snapshot.state`` does.
+    current = engine.load_context(publish=False)
+    member = current.member(recipient) if current is not None else None
+    if (member is None or member.status != membership.STATUS_ACTIVE
+            or (current.network_id, current.generation) != (ctx.network_id, ctx.generation)):
+        raise ValueError("Membership changed during the catch-up; start again")
     with _lock:
-        now = time.monotonic()
-        for key in [k for k, held in _listings.items() if now - held.created > LISTING_SECONDS or k == token]:
+        now = listing.used = time.monotonic()
+        for key in [key for key, held in _listings.items() if now - held.used > LISTING_SECONDS]:
             del _listings[key]
-        if more:
-            while len(_listings) >= LISTINGS_MAX:
-                del _listings[min(_listings, key=lambda k: _listings[k].created)]
-            _listings[token] = listing
-    reply = {"format": VERSION, "network_id": ctx.network_id, "publisher": ctx.device_id, "recipient": recipient,
-             "generation": ctx.generation, "token": token, "position": position, "next": after if more else None,
-             "total": len(listing.records), "watermarks": listing.watermarks, "chunks": chunks}
-    if position == 0:
-        reply["keyring"] = keyring.for_recipient(ctx, member.encryption_public)
-        reply["transcripts"] = events
+        while token not in _listings and len(_listings) >= LISTINGS_MAX:
+            del _listings[min(_listings, key=lambda key: _listings[key].used)]
+        _listings[token] = listing
     reply["signature"] = crypto.b64u_encode(crypto.sign(ctx.identity.signing_private, crypto.canonical_json(reply)))
     return reply
 
@@ -226,34 +349,54 @@ def serve(recipient: str, body: Any) -> dict:
 # Receiving side
 # ---------------------------------------------------------------------------
 
+def _on_screen() -> List[str]:
+    from app.core.event_gateway import get_gateway
+    return get_gateway().subscribed_sessions()
+
+
 @dataclass
 class CatchUp:
-    """One catch-up from ``publisher``, over all its replies."""
+    """One catch-up from ``publisher``, over all its replies.
+
+    It survives a lost connection: the next pass goes on with the same object
+    (``usable``) and asks for what is still missing.
+    """
 
     publisher: str
-    marks: Dict[str, Dict[str, int]]
+    marks: Marks
     trusted: Optional[engine.NetworkContext] = None
     token: Optional[str] = None
-    position: int = 0
-    floor: Dict[str, Dict[str, int]] = field(default_factory=dict)
-    events: Dict[str, int] = field(default_factory=dict)
-    touched: List[Tuple[str, str, str]] = field(default_factory=list)
+    position: Optional[int] = 0  # in the records; None once all of them are here
+    floor: Marks = field(default_factory=dict)
+    operations: List[dict] = field(default_factory=list)
+    events: Dict[str, int] = field(default_factory=dict)  # chats still to fetch -> copied up to
+    asked: Dict[str, int] = field(default_factory=dict)
+    touched: List[Tuple[str, str, str]] = field(default_factory=list)  # not announced yet
     applied: int = 0
-    queued: int = 0
     done: bool = False
+    used: float = field(default_factory=time.monotonic)
+
+    def usable(self, ctx: engine.NetworkContext) -> bool:
+        return (not self.done and self.trusted is not None and self.trusted.network_id == ctx.network_id
+                and time.monotonic() - self.used < LISTING_SECONDS - REQUEST_TIMEOUT)
 
     def request(self) -> dict:
-        if self.token is not None:
+        if self.token is None:
+            return {"watermarks": self.marks, "clocks": store.stream_clocks(self.marks)}
+        if self.position is not None:
             return {"token": self.token, "position": self.position}
-        return {"watermarks": self.marks, "clocks": store.stream_clocks(self.marks)}
+        first = [session_id for session_id in _on_screen() if session_id in self.events]
+        chosen = list(dict.fromkeys([*first, *self.events]))[:REQUEST_SESSIONS]
+        self.asked = {session_id: self.events[session_id] for session_id in chosen}
+        return {"token": self.token, "sessions": [{"id": sid, "after": after} for sid, after in self.asked.items()]}
 
-    def _verify(self, reply: Any) -> List[dict]:
-        """The reply's opened pages, once it proves to be the publisher's answer to our request."""
+    def _verify(self, reply: Any) -> None:
+        """Check that the reply is the publisher's answer to our request."""
         ctx = engine.require_context()
         member = ctx.member(self.publisher)
         if member is None or member.status != membership.STATUS_ACTIVE:
             raise ValueError("Catch-up source is not an active member")
-        if not isinstance(reply, dict) or not isinstance(reply.get("chunks"), list):
+        if not isinstance(reply, dict):
             raise ValueError("Malformed catch-up reply")
         try:
             signed = crypto.verify(member.signing_public,
@@ -264,69 +407,150 @@ class CatchUp:
         if (not signed or reply.get("format") != VERSION or reply.get("network_id") != ctx.network_id
                 or reply.get("publisher") != self.publisher or reply.get("recipient") != ctx.device_id):
             raise ValueError("Catch-up reply did not verify")
-        after = reply.get("next")
-        if (reply.get("position") != self.position or not isinstance(reply.get("token"), str)
-                or (self.token is not None and reply["token"] != self.token)
-                or not (after is None or (type(after) is int and after > self.position))):
-            raise ValueError("Catch-up reply does not answer the request")
         floor = _positions(reply.get("watermarks"), "watermarks")
-        if self.trusted is None:
-            events = reply.get("transcripts")
-            if not isinstance(events, dict) or any(type(seq) is not int or seq < 0 for seq in events.values()):
-                raise ValueError("Malformed catch-up reply")
-            trusted = copy_module.deepcopy(ctx)
-            peer_snapshot.adopt_keys(trusted, reply.get("keyring") or {})
-            self.trusted, self.token, self.floor, self.events = trusted, reply["token"], floor, events
-        elif floor != self.floor:
-            raise ValueError("Catch-up reply does not answer the request")
-        bodies = []
-        for chunk in reply["chunks"]:
-            opened = engine.open_snapshot_chunk(chunk, ctx=self.trusted)
-            if opened["device_id"] != self.publisher or opened["collection"] in transcripts.DEFERRED_COLLECTIONS:
-                raise ValueError("Malformed catch-up reply")
-            bodies.append(opened)
-        return bodies
+        if self.trusted is not None:
+            if reply.get("token") != self.token or floor != self.floor:
+                raise ValueError("Catch-up reply does not answer the request")
+            return
+        events, operations = reply.get("transcripts"), reply.get("operations")
+        if (not isinstance(reply.get("token"), str) or not isinstance(operations, list) or not isinstance(events, list)
+                or any(not isinstance(entry, list) or not entry or not isinstance(entry[0], str) for entry in events)):
+            raise ValueError("Malformed catch-up reply")
+        trusted = copy_module.deepcopy(ctx)
+        peer_snapshot.adopt_keys(trusted, reply.get("keyring") or {})
+        self.trusted, self.token, self.floor, self.operations = trusted, reply["token"], floor, operations
+        self.events = {entry[0]: 0 for entry in events}
+
+    def _open(self, chunk: Any, *, events: bool) -> dict:
+        body = engine.open_snapshot_chunk(chunk, ctx=self.trusted)
+        if body["device_id"] != self.publisher or (body["collection"] == "session_events") is not events:
+            raise ValueError("Malformed catch-up reply")
+        return body
+
+    def _lock(self, conn) -> None:
+        """Take the state lock and check that the publisher is still in this network."""
+        state = store.lock_state(conn.cursor())
+        current = engine.load_context(conn, publish=False)
+        member = current.member(self.publisher) if current is not None else None
+        if (state is None or state["network_id"] != self.trusted.network_id
+                or member is None or member.status != membership.STATUS_ACTIVE):
+            raise ValueError("Membership changed during the catch-up")
+        # Members this worker learned meanwhile, from this catch-up or another peer.
+        self.trusted.members = copy_module.deepcopy(current.members)
+        self.trusted.generation = current.generation
 
     def apply(self, reply: Any, *, signing: Optional[ContextManager] = None) -> None:
-        """Apply one reply in one transaction; the last one also moves this worker's position."""
-        first = self.trusted is None
-        bodies = self._verify(reply)
-        trusted, last = self.trusted, reply["next"] is None
+        """Apply one reply; the last one also moves this worker's position."""
+        self._verify(reply)
+        with signing or nullcontext():
+            if self.position is not None:
+                self._apply_records(reply)
+            else:
+                self._apply_events(reply)
+            if self.position is None and not self.events:
+                self._adopt()
+        self.used = time.monotonic()
+
+    def _apply_records(self, reply: dict) -> None:
+        after, chunks = reply.get("next"), reply.get("chunks")
+        if (reply.get("position") != self.position or not isinstance(chunks, list)
+                or not (after is None or (type(after) is int and after > self.position))):
+            raise ValueError("Catch-up reply does not answer the request")
+        bodies = [self._open(chunk, events=False) for chunk in chunks]
         touched: List[Tuple[str, str, str]] = []
-        with signing or nullcontext(), get_db() as conn:
-            cursor = conn.cursor()
-            state = store.lock_state(cursor)
-            current = engine.load_context(conn, publish=False)
-            member = current.member(self.publisher) if current is not None else None
-            if (state is None or state["network_id"] != trusted.network_id
-                    or member is None or member.status != membership.STATUS_ACTIVE):
-                raise ValueError("Membership changed during the catch-up")
-            if first:
-                trusted.members = copy_module.deepcopy(current.members)
-                trusted.generation = current.generation
+        with get_db() as conn:
+            self._lock(conn)
             # Before any page (#1399), as for a state copy.
-            engine._lock_deleted_connectors(cursor, [
+            engine._lock_deleted_connectors(conn.cursor(), [
                 {**item, "collection": body["collection"]} for body in bodies
                 if body["collection"] == "connectors" for item in body["items"] if item.get("deleted")])
-            applied = 0
-            for chunk, body in zip(reply["chunks"], bodies):
-                applied += engine.apply_snapshot_chunk(chunk, ctx=trusted, _conn=conn, body=body, _touched=touched)
-            queued = 0
-            if last:
-                engine.adopt_watermarks(self.floor, ctx=trusted, _conn=conn)
-                queued = transcripts.extend(cursor, publisher=self.publisher, floor=self.floor, changed=self.events,
-                                            ctx=trusted)
+            applied = sum(engine.apply_snapshot_chunk(chunk, ctx=self.trusted, _conn=conn, body=body, _touched=touched)
+                          for chunk, body in zip(chunks, bodies))
         # Committed from here on.
         self.touched.extend(touched)
         self.applied += applied
-        self.position, self.done, self.queued = reply["next"] or 0, last, queued
+        self.position = after
+        if after is None:
+            self.announce()
 
-    def finish(self) -> None:
-        """Tell the app once about everything that was applied, also when a later reply failed."""
-        if self.touched:
+    def _apply_events(self, reply: dict) -> None:
+        from app.db.session_events import note_log_rewritten
+        parts = reply.get("parts")
+        if not isinstance(parts, list) or not parts:
+            raise ValueError("Catch-up reply does not answer the request")
+        coll = policy.collection("session_events")
+        for part in parts:
+            session_id, last, more = ((part.get("session_id"), part.get("next"), part.get("more"))
+                                      if isinstance(part, dict) else (None, None, None))
+            after = self.asked.pop(session_id, None) if isinstance(session_id, str) else None
+            if (after is None or part.get("after") != after or type(last) is not int or not isinstance(more, bool)
+                    or last < after or (more and last == after)):
+                raise ValueError("Catch-up reply does not answer the request")
+            body = self._open(part.get("chunk") or {}, events=True)
+            if any(not str(item.get("record_id", "")).startswith(session_id + "|") for item in body["items"]):
+                raise ValueError("Catch-up reply does not answer the request")
+            touched: List[Tuple[str, str, str]] = []
+            with get_db() as conn:
+                self._lock(conn)
+                cursor = conn.cursor()
+                cursor.execute("SELECT 1 FROM sessions WHERE id = %s", (session_id,))
+                existed = [session_id] if cursor.fetchone() is not None else []
+                cursor.execute("SELECT MAX(seq) AS s FROM session_events WHERE session_id = %s", (session_id,))
+                top = int(cursor.fetchone()["s"] or 0)
+                applied, touched = engine.apply_snapshot_items(cursor, coll, body["items"], ctx=self.trusted,
+                                                               existed=existed, publisher=self.publisher)
+                if any(int(record_id.rsplit("|", 1)[1]) < top for _, record_id, _ in touched):
+                    # Below what a reader has seen: it reloads, or it would never show this.
+                    note_log_rewritten(cursor, session_id)
+            self.applied += applied
+            if more:
+                self.events[session_id] = last
+            else:
+                del self.events[session_id]
+            if touched:
+                engine._notify(touched)
+
+    def _adopt(self) -> None:
+        """Everything up to the publisher's watermarks is here: say so."""
+        with get_db() as conn:
+            self._lock(conn)
+            cursor = conn.cursor()
+            admitting = {self._keep_operation(cursor, data) for data in self.operations} - {None}
+            engine.adopt_watermarks(self.floor, ctx=self.trusted, _conn=conn)
+            # The records came without their place in the stream, so an
+            # admission by a device removed before it could not be judged yet.
+            for origin in sorted(admitting):
+                member = self.trusted.member(origin)
+                if (member.status == membership.STATUS_REVOKED and member.last_seq_accepted is not None
+                        and member.last_incarnation_accepted is not None):
+                    engine._withdraw_late_admissions(cursor, self.trusted, self.trusted.members, member,
+                                                     self.trusted.generation)
+        self.done = True
+        engine.load_context()
+        engine._wake_pending()  # what arrived past the new position
+
+    def _keep_operation(self, cursor, data: Any) -> Optional[str]:
+        """Store one signed operation; its origin if it is a membership one new to this worker."""
+        try:
+            env = envelope_mod.Envelope.from_dict(data)
+        except envelope_mod.EnvelopeError:
+            return None
+        member = self.trusted.member(env.origin_device_id)
+        within = int((self.floor.get(env.origin_device_id) or {}).get(str(env.origin_incarnation), 0))
+        if (member is None or env.network_id != self.trusted.network_id
+                or env.origin_device_id == self.trusted.device_id or not 0 < env.origin_seq <= within
+                or not env.verify_signature(member.signing_public)):
+            return None
+        lane = (engine._lane(policy.collection(env.collection)) if env.collection in policy.COLLECTIONS
+                else store.LANE_SETTINGS)
+        added = store.insert_op(cursor, env.to_dict(), lane)
+        return env.origin_device_id if added and env.collection == "membership" else None
+
+    def announce(self) -> None:
+        """Tell the app once about the records applied so far, also when a later reply failed."""
+        touched, self.touched = self.touched, []
+        if touched:
             ctx = engine.load_context()
-            if any(collection in ("membership", "member_names") for collection, _, _ in self.touched):
+            if any(collection in ("membership", "member_names") for collection, _, _ in touched):
                 engine._ensure_safe_write_key(ctx)
-        if self.queued:
-            transcripts.after_commit()
-        engine._notify(self.touched)
+            engine._notify(touched)

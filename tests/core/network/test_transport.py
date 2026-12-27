@@ -5,6 +5,7 @@ TestClient of worker A's router, entered under A's context. Everything else
 is the real code: tokens, exchange, push, snapshot copy, join polling.
 """
 import asyncio
+import json
 from unittest.mock import patch
 
 import httpx
@@ -54,8 +55,9 @@ def _app():
 class ServedBy:
     """An httpx transport that answers as worker ``server`` for a base URL."""
 
-    def __init__(self, server: Worker, base_url: str):
+    def __init__(self, server: Worker, base_url: str, *, catch_up: bool = True):
         self.server = server
+        self.catch_up = catch_up  # False: a worker on a build that does not offer ``catch_up`` yet
         self.base_url = base_url.rstrip("/")
         self.client = TestClient(_app())
         self.requests = []
@@ -87,7 +89,10 @@ class ServedBy:
                     job.result()
                 except ValueError:
                     pass  # Leave the failure for the next poll to expose through the API.
-        return httpx.Response(response.status_code, content=response.content,
+        content = response.content
+        if not self.catch_up and path.split("?")[0].endswith("/peer/exchange") and response.status_code == 200:
+            content = json.dumps({k: v for k, v in response.json().items() if k != "catch_up"}).encode()
+        return httpx.Response(response.status_code, content=content,
                               headers={"content-type": response.headers.get("content-type", "application/json")})
 
     def transport(self) -> httpx.MockTransport:

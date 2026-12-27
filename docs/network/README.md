@@ -261,11 +261,14 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
   position to `POST /api/v1/network/peer/catch-up` and gets the *current*
   version of each record that changed past it, in signed, sealed pages under the
   state-copy rules (last writer wins, unsigned local edits are signed first). A
-  chat that ran all day is one record, not thousands of versions. The peer's
-  watermarks are adopted with the last page and the app is told once. The
-  transcripts among the changes are only named; they follow in the background
-  from where this worker's copies end, an open chat first. A peer holding such
-  a backlog waits 20 seconds to be asked before it pushes operations, for a
+  chat that ran all day is one record, not thousands of versions. The app is
+  told once and shows the current state; the transcript events that changed,
+  deletions included, follow chat by chat, an open chat first. Only then does
+  the worker adopt the peer's watermarks, so it never claims (or relays) what
+  it does not hold, and it keeps the signed operations others may ask it for:
+  each skipped stream's newest one and the membership ones. A lost connection
+  continues where it stopped. A peer holding such a backlog waits 20 seconds
+  to be asked before it pushes operations, for a
   worker that cannot dial it. If a catch-up fails, sync goes on with
   operations; a log gap takes the full state copy only after three failures in
   a row. The exchange answer offers this as `catch_up`; older peers sync as

@@ -171,36 +171,11 @@ def register(cursor, *, publisher: str, floor: Dict[str, Dict[str, int]], ctx: e
     return len(session_ids)
 
 
-def extend(cursor, *, publisher: str, floor: Dict[str, Dict[str, int]], changed: Dict[str, int],
-           ctx: engine.NetworkContext) -> int:
-    """Record the transcripts a returning worker still lacks (``app.network.catch_up``).
-
-    ``changed`` is ``{session id: lowest seq that changed while it was away}``:
-    everything below is already here, so each session is copied from there.
-    Runs in the catch-up's last transaction. Returns how many are queued.
-    """
-    cursor.execute("SELECT id, owner_device_id, instance_id FROM sessions "
-                   "ORDER BY (updated_at IS NULL), updated_at DESC, id")
-    sessions = [(row["id"], max(0, int(changed[row["id"]]) - 1)) for row in cursor.fetchall()
-                if row["id"] in changed and not _runs_here(row, ctx)]
-    if not sessions:
-        return 0
-    floor = {origin: streams for origin, streams in (floor or {}).items() if origin != ctx.device_id}
-    store.extend_backfill(cursor, publisher=publisher, floor=floor, sessions=sessions)
-    _set_active(None)  # as in ``register``
-    return len(sessions)
-
-
 def after_commit() -> None:
-    """A registration committed: start copying, with the chats on someone's screen."""
-    from app.core.event_gateway import get_gateway
+    """A registration committed: start copying."""
     _set_active(None)
-    opened = get_gateway().subscribed_sessions()
     with _lock:
         _progress.clear()
-        # ``store.backfill_next`` skips the ones that owe nothing.
-        _wanted.extend(session_id for session_id in opened if session_id not in _wanted)
-        del _wanted[REQUEST_SESSIONS:]
     kick()
 
 
@@ -459,7 +434,6 @@ def apply_reply(reply: Any, source: str, asked: Dict[str, int], *, generation: i
     applied only while that generation is current: ``restarted`` in the
     result says a later copy replaced it and the rest was left alone.
     """
-    from app.db.session_events import note_log_rewritten
     ctx = ctx or engine.require_context()
     state = store.backfill_state()
     if state is None or state["generation"] != generation:
@@ -487,17 +461,11 @@ def apply_reply(reply: Any, source: str, asked: Dict[str, int], *, generation: i
             cursor.execute("SELECT owner_device_id, instance_id FROM sessions WHERE id = %s", (session_id,))
             local = cursor.fetchone()
             if local is not None and not _runs_here(local, ctx):
-                cursor.execute("SELECT MAX(seq) AS s FROM session_events WHERE session_id = %s", (session_id,))
-                top = int(cursor.fetchone()["s"] or 0)
                 # The row read above proves the chat existed: a delete
                 # committing before the reservation drops this page (#1222).
                 applied, touched = engine.apply_snapshot_items(cursor, coll, body["items"], ctx=ctx,
                                                                existed=[session_id])
                 events += applied
-                if any(int(record_id.rsplit("|", 1)[1]) < top for _, record_id, _ in touched):
-                    # A live event overtook these: a reader already past
-                    # them reloads, or it would never show them.
-                    note_log_rewritten(cursor, session_id)
                 store.backfill_advance(cursor, session_id, after_seq=last, done=not more)
             else:
                 # Deleted since the copy (its events would be orphans), or

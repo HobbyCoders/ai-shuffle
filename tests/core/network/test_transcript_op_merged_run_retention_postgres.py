@@ -121,7 +121,8 @@ async def test_fragments_of_a_marked_merged_run_retire(pg_workers, monkeypatch):
     assert event_ops(source) == after
 
 
-async def test_state_copy_and_transcript_backfill_still_deliver_the_merged_text(pg_workers, monkeypatch):
+@pytest.mark.parametrize("current", [True, False], ids=["catch-up", "older-peer"])
+async def test_recovery_still_delivers_the_merged_text(pg_workers, monkeypatch, current):
     source = network("source", pg_workers)
     peer = pg_workers("peer")
     admit(source, peer)
@@ -133,10 +134,14 @@ async def test_state_copy_and_transcript_backfill_still_deliver_the_merged_text(
     await prune_once(source, monkeypatch)
     assert not set(FRAGMENTS) & set(event_ops(source))
     served.requests.clear()
-    assert (await sync(peer, served))["snapshot_required"]
-    await fill(peer, served, monkeypatch)
-    assert any(path.endswith("/state") for _, path in served.requests)
-    assert any(path.endswith("/transcripts") for _, path in served.requests)
+    served.catch_up = current
+    if current:
+        assert (await sync(peer, served))["caught_up"]
+    else:
+        assert (await sync(peer, served))["snapshot_required"]
+        await fill(peer, served, monkeypatch)
+    for route in ("/state", "/transcripts"):
+        assert any(path.endswith(route) for _, path in served.requests) is not current
     assert frames(peer) == frames(source) == REPLY
     assert transcript(peer) == transcript(source)
     # Later writes still flow by ops.

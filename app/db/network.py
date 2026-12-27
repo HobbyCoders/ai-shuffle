@@ -14,6 +14,7 @@ import json
 import logging
 import math
 import os
+from array import array
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -921,40 +922,33 @@ def _clock_at(cursor, origin: str, incarnation: int, last: int) -> int:
 
 
 def changed_since(cursor, watermarks: Dict[str, Dict[str, int]], *, heads: Dict[str, Dict[str, int]],
-                  exclude_origin: str, clocks: Optional[Dict[str, Dict[str, int]]] = None,
-                  ) -> Tuple[Dict[str, set], Dict[str, int]]:
+                  clocks: Optional[Dict[str, Dict[str, int]]] = None,
+                  ) -> Tuple[Dict[str, set], Dict[str, array]]:
     """What changed past ``watermarks`` up to ``heads``: ``(records, transcripts)``.
 
     ``records`` is ``{collection: record ids}`` without transcript events;
-    ``transcripts`` is ``{session id: lowest changed event seq}``. A stream
-    whose ops are all still in the log is read from it. One with a gap
-    (pruned, compacted, or adopted from a copy) is read from the current
-    records instead: an op past the caller's position left a version with a
-    later clock of that origin, or lost to a version that did. The caller
-    names its position by clock (``stream_clocks``); without one the answer
-    is only wider than needed, never short.
+    ``transcripts`` is ``{session id: its changed event seqs, ascending}``,
+    deletions included. A stream whose ops are all still in the log is read
+    from it. One with a gap (pruned, compacted, or adopted from a copy) is
+    read from the current records instead: an op past the caller's position
+    left a version with a later clock of that origin, or lost to a version
+    that did. The caller names its position by clock (``stream_clocks``);
+    without one the answer is only wider than needed, never short.
     """
     records: Dict[str, set] = {}
-    transcripts: Dict[str, int] = {}
-    newest = {origin: max((n for n in map(_canonical_incarnation, held or {}) if n is not None), default=0)
-              for origin, held in watermarks.items()}
+    events: Dict[str, set] = {}
 
     def collect(table: str, where: str, params: tuple) -> None:
         cursor.execute(f"SELECT DISTINCT collection, record_id FROM {table} WHERE {where} "
                        "AND collection <> 'session_events'", params)
         for row in cursor.fetchall():
             records.setdefault(row["collection"], set()).add(row["record_id"])
-        for session_id, seq in _lowest_event_seqs(cursor, table, where, params):
-            transcripts[session_id] = min(seq, transcripts.get(session_id, seq))
+        for session_id, seqs in _event_seqs(cursor, table, where, params):
+            events.setdefault(session_id, set()).update(seqs)
 
     gaps: Dict[str, int] = {}  # origin -> clock its changed records are above
     for origin, streams in heads.items():
-        if origin == exclude_origin:
-            continue
         for incarnation, head in streams.items():
-            # An incarnation older than the caller's is refused there for good (``ops_since``).
-            if int(incarnation) < newest.get(origin, 0):
-                continue
             last = int((watermarks.get(origin) or {}).get(str(incarnation), 0))
             if last >= int(head):
                 continue
@@ -971,24 +965,49 @@ def changed_since(cursor, watermarks: Dict[str, Dict[str, int]], *, heads: Dict[
         # All in one scan: no index serves this, and the table can be large.
         collect("sync_records", "(" + " OR ".join(["(origin_device_id = %s AND clock > %s)"] * len(gaps)) + ")",
                 tuple(value for gap in gaps.items() for value in gap))
-    return records, transcripts
+    return records, {session_id: array("q", sorted(seqs)) for session_id, seqs in events.items()}
 
 
-def _lowest_event_seqs(cursor, table: str, where: str, params: tuple) -> List[Tuple[str, int]]:
+def _event_seqs(cursor, table: str, where: str, params: tuple) -> List[Tuple[str, List[int]]]:
     if type(cursor).__module__.startswith("psycopg2"):
         # Grouped in the database: a long absence is hundreds of thousands of events.
         cursor.execute(
-            "SELECT split_part(record_id, '|', 1) AS session_id, MIN(split_part(record_id, '|', 2)::bigint) AS seq "
+            "SELECT split_part(record_id, '|', 1) AS session_id, "
+            "array_agg(DISTINCT split_part(record_id, '|', 2)::bigint) AS seqs "
             f"FROM {table} WHERE {where} AND collection = 'session_events' "
             "AND split_part(record_id, '|', 2) ~ '^[0-9]{1,18}$' GROUP BY 1", params)
-        return [(row["session_id"], int(row["seq"])) for row in cursor.fetchall()]
+        return [(row["session_id"], row["seqs"]) for row in cursor.fetchall()]
     cursor.execute(f"SELECT record_id FROM {table} WHERE {where} AND collection = 'session_events'", params)
-    lowest: Dict[str, int] = {}
+    found: Dict[str, List[int]] = {}
     for row in cursor.fetchall():
         session_id, _, seq = row["record_id"].partition("|")
         if seq.isdigit():
-            lowest[session_id] = min(int(seq), lowest.get(session_id, int(seq)))
-    return list(lowest.items())
+            found.setdefault(session_id, []).append(int(seq))
+    return list(found.items())
+
+
+def stream_evidence(cursor, watermarks: Dict[str, Dict[str, int]], *,
+                    heads: Dict[str, Dict[str, int]]) -> List[dict]:
+    """Signed operations a worker that skips from ``watermarks`` to ``heads`` still needs.
+
+    The newest one held of each stream proves how far it went, should its
+    origin be restored from a backup (``transport._check_rollback``). The
+    membership ones say where in its stream a device admitted another, which
+    a later removal is reconciled against (``membership_ops_after``).
+    """
+    envelopes: List[dict] = []
+    for origin, streams in heads.items():
+        for incarnation, head in streams.items():
+            last = int((watermarks.get(origin) or {}).get(str(incarnation), 0))
+            if last >= int(head):
+                continue
+            stream = (origin, int(incarnation), last, int(head))
+            where = "WHERE origin_device_id = %s AND incarnation = %s AND seq > %s AND seq <= %s"
+            cursor.execute(f"SELECT envelope FROM sync_ops {where} AND collection = 'membership' ORDER BY seq", stream)
+            rows = list(cursor.fetchall())
+            cursor.execute(f"SELECT envelope FROM sync_ops {where} ORDER BY seq DESC LIMIT 1", stream)
+            envelopes += [_load(row["envelope"], {}) for row in rows + list(cursor.fetchall())]
+    return envelopes
 
 
 def ops_after_ingest(ingest_id: int, *, limit: int = 200, _conn=None) -> List[Tuple[int, dict]]:
@@ -2226,45 +2245,6 @@ def start_backfill(cursor, *, publisher: str, floor: Dict[str, Dict[str, int]], 
     cursor.execute("DELETE FROM network_transcript_backfill")
     _insert_rows(cursor, "network_transcript_backfill", ("session_id", "priority", "after_seq", "done", "updated_at"),
                  [(session_id, priority, 0, False, now) for priority, session_id in enumerate(session_ids)], batch=500)
-    return generation
-
-
-def extend_backfill(cursor, *, publisher: str, floor: Dict[str, Dict[str, int]],
-                    sessions: List[Tuple[str, int]]) -> int:
-    """Add transcripts owed from a seq on (``(session id, copied up to)``, newest first). Returns the generation.
-
-    Unlike ``start_backfill`` nothing already copied is fetched again: only
-    these sessions changed since this worker's own position. One still owed
-    from before keeps the lower position. The floor rises and the generation
-    moves on, so a reply fetched for the old floor does not count. The caller
-    holds the ``network_state`` lock.
-    """
-    current = lock_backfill(cursor, exclusive=True)
-    merged = merge_watermarks(current["floor"] if current else {}, floor)
-    generation = (current["generation"] + 1) if current else 1
-    now = _now()
-    cursor.execute(
-        """INSERT INTO network_transcript_backfill_state (id, publisher, floor, generation, stalled_since,
-                                                          created_at, updated_at)
-           VALUES (1, %s, %s, %s, NULL, %s, %s)
-           ON CONFLICT (id) DO UPDATE SET publisher = EXCLUDED.publisher, floor = EXCLUDED.floor,
-               generation = EXCLUDED.generation, stalled_since = NULL, updated_at = EXCLUDED.updated_at""",
-        (publisher, _json(merged), generation, now, now))
-    if current is None:
-        cursor.execute("DELETE FROM network_transcript_backfill")
-    owed: Dict[str, int] = {}
-    ids = [session_id for session_id, _ in sessions]
-    for start in range(0, len(ids), 500):
-        part = ids[start:start + 500]
-        marks = ", ".join(["%s"] * len(part))
-        cursor.execute("SELECT session_id, after_seq FROM network_transcript_backfill WHERE done = FALSE "
-                       f"AND session_id IN ({marks})", tuple(part))
-        owed.update((row["session_id"], int(row["after_seq"])) for row in cursor.fetchall())
-        cursor.execute(f"DELETE FROM network_transcript_backfill WHERE session_id IN ({marks})", tuple(part))
-    # Ahead of what an earlier copy still owes: these are the chats that moved.
-    _insert_rows(cursor, "network_transcript_backfill", ("session_id", "priority", "after_seq", "done", "updated_at"),
-                 [(session_id, index - len(sessions), min(after, owed.get(session_id, after)), False, now)
-                  for index, (session_id, after) in enumerate(sessions)], batch=500)
     return generation
 
 

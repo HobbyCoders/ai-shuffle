@@ -297,6 +297,35 @@ def note_served(device_id: str, ops: Sequence[Mapping[str, Any]], *, limit: int)
     _served[device_id] = _Served(time.monotonic(), len(ops) >= limit, frontier)
 
 
+def _without_gaps(ops: Sequence[dict], theirs: Mapping[str, Mapping[str, Any]]) -> List[dict]:
+    """The operations that directly follow what the peer holds, stream by stream."""
+    sent: Dict[tuple[str, str], int] = {}
+    kept = []
+    for env in ops:
+        stream = (env["origin_device_id"], str(env["origin_incarnation"]))
+        last = sent.get(stream, int((theirs.get(stream[0]) or {}).get(stream[1], 0)))
+        if int(env["origin_seq"]) == last + 1:
+            sent[stream] = last + 1
+            kept.append(env)
+    return kept
+
+
+async def _finish_in_thread(work: Callable[[], None]) -> None:
+    """Run ``work`` in a thread to its end, also when this task is cancelled meanwhile.
+
+    The thread cannot be stopped: what it commits must be noted before anyone
+    goes on, or another copy starts beside it.
+    """
+    job = asyncio.ensure_future(asyncio.to_thread(work))
+    try:
+        await asyncio.shield(job)
+    except asyncio.CancelledError:
+        await asyncio.wait({job})
+        if not job.cancelled() and job.exception() is not None:
+            logger.info("A cancelled catch-up step failed: %s", job.exception())
+        raise
+
+
 def note_catch_up(device_id: str, frontier: Mapping[str, Mapping[str, int]]) -> None:
     """A peer fetched everything up to ``frontier`` in one answer (``catch_up.serve``)."""
     _served[device_id] = _Served(time.monotonic(), True,
@@ -696,7 +725,9 @@ class PeerLink:
         # A required state copy from this peer is pending while our outbox is
         # held; its own exchange opens the hold once it applied.
         self.copying_held = False
-        # Catch-ups from this peer that failed in a row, and when to ask again.
+        # The catch-up from this peer that a lost connection cut off, the ones
+        # that failed in a row, and when to ask again.
+        self._catch_up_run: Optional[catch_up_mod.CatchUp] = None
         self._catch_up_failures = 0
         self._catch_up_retry_at = 0.0
         # Since when a push has waited for this peer to fetch a large backlog itself.
@@ -1153,7 +1184,7 @@ class PeerLink:
                 ctx, received = await self._catch_up(client, ctx, marks, theirs)
                 if received is not None:
                     summary["received"] += received
-                    self.batches += 1
+                    summary["caught_up"] = True
                     # What arrived since, and what this peer named meanwhile.
                     marks = await asyncio.to_thread(store.local_watermarks)
                     continue
@@ -1268,16 +1299,20 @@ class PeerLink:
                     break
             outbound, held, snapshot = await asyncio.to_thread(
                 store.exchange_batch, theirs, limit=BATCH_LIMIT, exclude_origin=self.device_id)
-            if snapshot:
-                # The other worker's next pull requests our state. Do not send
-                # an incomplete log prefix and pretend it was acknowledged.
-                break
             if not outbound:
                 self._push_waits_since = None  # nothing is waiting: the next absence waits anew
                 break
             if not catch_up and self._leaves_push_to_peer(exchange, held, theirs):
                 summary["unsettled"] = True
                 break
+            full = len(outbound) >= BATCH_LIMIT
+            if snapshot:
+                # The other worker's next pull requests what our log lacks. Send
+                # the streams that are complete (our own, say): it may only
+                # ever hear from us. Never an incomplete log prefix.
+                outbound = _without_gaps(outbound, theirs)
+                if not outbound:
+                    break
             current = engine.context()
             member = current.member(self.device_id) if current is not None else None
             if current is None or (member is not None and member.status != membership.STATUS_ACTIVE):
@@ -1297,7 +1332,7 @@ class PeerLink:
                 bucket[key] = max(int(bucket.get(key, 0)), seq)
                 sent = sent_to.setdefault(env["origin_device_id"], {})
                 sent[key] = max(sent.get(key, 0), seq)
-            if len(outbound) < BATCH_LIMIT:
+            if not full:
                 break
             if pushed.get("rejected", 0) == len(outbound):
                 summary["unsettled"] = True  # a full batch was refused; the rest follows on the next pass
@@ -1347,12 +1382,13 @@ class PeerLink:
             if _receiving_state is not None:
                 return ctx, None
             started = time.monotonic()
-            run = None
+            run, self._catch_up_run = self._catch_up_run, None
+            if run is None or not run.usable(ctx):
+                run = catch_up_mod.CatchUp(self.device_id, marks)
             _receiving_state = self.device_id
             self.syncing = True
             try:
                 ctx, held_view = await self._before_copy(client, ctx, theirs)
-                run = catch_up_mod.CatchUp(self.device_id, marks)
                 while not run.done:
                     reply = await self.call(client, ctx, "POST", catch_up_mod.PATH,
                                             json_body=await asyncio.to_thread(run.request),
@@ -1361,9 +1397,19 @@ class PeerLink:
                     def apply(reply=reply) -> None:
                         run.apply(reply, signing=_copy_signing(self.device_id, held_view))
 
-                    await asyncio.to_thread(apply)
+                    await _finish_in_thread(apply)
+                    self.batches += 1
+                    self._catch_up_failures = 0
+            except asyncio.CancelledError:
+                self._catch_up_run = run  # the launch's time limit, say: the next pass goes on with it
+                raise
             except (PeerStateUnavailable, httpx.HTTPError, PeerError, ValueError, KeyError, TypeError,
                     psycopg2.Error, engine.ApplyError) as exc:
+                if isinstance(exc, httpx.HTTPError):
+                    self._catch_up_run = run
+                    if self._catch_up_failures + 1 < CATCH_UP_ATTEMPTS:
+                        self._catch_up_failures += 1
+                        raise  # as for any request of the pass; it is tried again soon
                 if not isinstance(exc, PeerStateUnavailable):
                     self._catch_up_failures += 1  # else it is still filling its own copy: only wait
                 self._catch_up_retry_at = time.monotonic() + min(
@@ -1375,13 +1421,12 @@ class PeerLink:
                 self.copying_held = False
                 if _receiving_state == self.device_id:
                     _receiving_state = None
-                if run is not None:
-                    await asyncio.to_thread(run.finish)
+                await _finish_in_thread(run.announce)
             self._catch_up_failures, self._catch_up_retry_at = 0, 0.0
             _snapshot_peers.discard(self.device_id)
-            logger.info("Caught up with %s in %.1fs: %d records for %d operations, %d transcripts to follow",
-                        self.device_id, time.monotonic() - started, run.applied,
-                        catch_up_mod.deficit(marks, run.floor, ctx.device_id), run.queued)
+            logger.info("Caught up with %s in %.1fs: %d records for %d operations", self.device_id,
+                        time.monotonic() - started, run.applied,
+                        catch_up_mod.deficit(marks, run.floor, ctx.device_id))
             return engine.require_context(), run.applied
 
     def _leaves_push_to_peer(self, exchange: dict, held: dict, theirs: dict) -> bool:

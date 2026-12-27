@@ -2376,33 +2376,7 @@ def _apply_membership(cursor, ctx: NetworkContext, plaintext: Mapping[str, Any])
                             last_incarnation_accepted=int(last_incarnation), _conn=conn)
         # Nothing buffered from the removed device will ever apply.
         store.clear_pending_origin(cursor, member.device_id)
-        # Certificates the removed device issued past the point its revoker
-        # honours were applied here but rejected by the revoker: unwind them
-        # so every member agrees on who is in the network.
-        for op in store.membership_ops_after(cursor, member.device_id, int(last_incarnation),
-                                             int(member.last_seq_accepted or 0)):
-            parts = str(op.get("record_id") or "").split(":")
-            if len(parts) != 3 or parts[0] != "cert":
-                continue
-            late = members.get(parts[1])
-            if late is None or late.status != membership.STATUS_ACTIVE or late.device_id == ctx.device_id:
-                continue
-            row = store.get_member(late.device_id, _conn=conn)
-            if not row or row.get("added_by") != member.device_id:
-                continue
-            members[late.device_id] = membership.Member(
-                device_id=late.device_id, signing_public=late.signing_public,
-                encryption_public=late.encryption_public, name=late.name, kind=late.kind,
-                generation=generation, status=membership.STATUS_REVOKED, last_seq_accepted=0,
-                last_incarnation_accepted=0)
-            store.upsert_member(device_id=late.device_id, name=late.name, kind=late.kind,
-                                signing_public=crypto.b64u_encode(late.signing_public),
-                                encryption_public=crypto.b64u_encode(late.encryption_public),
-                                generation=generation, status=membership.STATUS_REVOKED,
-                                last_seq_accepted=0, last_incarnation_accepted=0, _conn=conn)
-            store.clear_pending_origin(cursor, late.device_id)
-            logger.warning("Device %s was admitted by %s after its revocation point; membership withdrawn",
-                           late.device_id, member.device_id)
+        _withdraw_late_admissions(cursor, ctx, members, member, generation)
         if member.device_id == ctx.device_id:
             logger.error("This device was removed from network %s", ctx.network_id)
         # A recovery certificate under a predecessor key is no longer an
@@ -2424,6 +2398,38 @@ def _apply_membership(cursor, ctx: NetworkContext, plaintext: Mapping[str, Any])
         store.update_state(_conn=conn, generation=generation)
     ctx.members = members
     # The membership record itself is materialized by the generic path.
+
+
+def _withdraw_late_admissions(cursor, ctx: NetworkContext, members: Dict[str, Member], removed: Member,
+                              generation: int) -> None:
+    """Certificates a removed device issued past the point its revoker honours
+    were applied here but rejected by the revoker: unwind them so every
+    member agrees on who is in the network."""
+    conn = _CursorConn(cursor)
+    for op in store.membership_ops_after(cursor, removed.device_id, int(removed.last_incarnation_accepted or 0),
+                                         int(removed.last_seq_accepted or 0)):
+        parts = str(op.get("record_id") or "").split(":")
+        if len(parts) != 3 or parts[0] != "cert":
+            continue
+        late = members.get(parts[1])
+        if late is None or late.status != membership.STATUS_ACTIVE or late.device_id == ctx.device_id:
+            continue
+        row = store.get_member(late.device_id, _conn=conn)
+        if not row or row.get("added_by") != removed.device_id:
+            continue
+        members[late.device_id] = membership.Member(
+            device_id=late.device_id, signing_public=late.signing_public,
+            encryption_public=late.encryption_public, name=late.name, kind=late.kind,
+            generation=generation, status=membership.STATUS_REVOKED, last_seq_accepted=0,
+            last_incarnation_accepted=0)
+        store.upsert_member(device_id=late.device_id, name=late.name, kind=late.kind,
+                            signing_public=crypto.b64u_encode(late.signing_public),
+                            encryption_public=crypto.b64u_encode(late.encryption_public),
+                            generation=generation, status=membership.STATUS_REVOKED,
+                            last_seq_accepted=0, last_incarnation_accepted=0, _conn=conn)
+        store.clear_pending_origin(cursor, late.device_id)
+        logger.warning("Device %s was admitted by %s after its revocation point; membership withdrawn",
+                       late.device_id, removed.device_id)
 
 
 def _ensure_safe_write_key(ctx: NetworkContext) -> NetworkContext:

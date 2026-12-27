@@ -139,7 +139,8 @@ async def test_superseded_memory_ops_compact_and_online_replica_converges(pg_wor
     assert peer_before > len(memory_ops(peer)) == 1
 
 
-async def test_lagging_peer_pins_then_expired_peer_converges_by_state_copy(pg_workers, monkeypatch):
+@pytest.mark.parametrize("current", [True, False], ids=["catch-up", "older-peer"])
+async def test_lagging_peer_pins_then_expired_peer_converges(pg_workers, monkeypatch, current):
     source, online, offline = (pg_workers(name) for name in ("source", "online", "offline"))
     with source.active():
         engine.create_network("Memory")
@@ -179,8 +180,9 @@ async def test_lagging_peer_pins_then_expired_peer_converges_by_state_copy(pg_wo
         marks = store.local_watermarks()
     with source.active():
         assert store.requires_snapshot(marks, exclude_origin=offline.device_id)
+    served.catch_up = current
     recovered = await sync(offline, served)
-    assert recovered["snapshot_required"]
+    assert recovered["caught_up" if current else "snapshot_required"]
     assert memory_records_of(offline) == memory_records_of(source)
     assert texts(offline) == texts(source) == texts(online)
 
