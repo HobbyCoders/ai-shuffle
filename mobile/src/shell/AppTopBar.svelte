@@ -3,6 +3,7 @@
 	 * AppTopBar - the phone's bar at the top of a chat or a page (56px).
 	 *
 	 *   chat: ‹ 2 | title ⌄ | parent | Git
+	 *   new:  ‹   | the projects, by name
 	 *   page: Large title            | the page's own actions
 	 *
 	 * Rendered by MobileAppLayout; the mobile shell is selected by build
@@ -30,6 +31,7 @@
 	import { activeSession } from '$lib/stores/active-session';
 	import { needsYouElsewhere } from '$lib/stores/needs-you.svelte';
 	import SessionBreadcrumbs from '$lib/components/layout/SessionBreadcrumbs.svelte';
+	import ProjectNames from '$lib/components/chat/phone/ProjectNames.svelte';
 	import SessionTitleMenu from '$lib/components/layout/SessionTitleMenu.svelte';
 	import { projects } from '$lib/stores/app-data.svelte';
 	import { chatHeaderTitle } from '$lib/components/layout/chat-empty-state';
@@ -110,9 +112,12 @@
 			</div>
 			{#if worker.notable}<span class="tb-sub" aria-hidden="true">{worker.notable}</span>{/if}
 		{:else if inChat}
-			<!-- The question is the page's title; this one is for a screen reader. -->
 			<span class="sr-only">{title}</span>
-			{#if worker.notable}<button type="button" class="tb-worker" aria-haspopup="dialog" onclick={worker.onOpen}>{worker.notable}</button>{/if}
+			<div class="tb-new">
+				<!-- Once it is sent, its project is settled; the title comes in a moment. -->
+				{#if !$activeSession.messages.length}<ProjectNames />{/if}
+				{#if worker.notable}<button type="button" class="tb-worker" aria-haspopup="dialog" onclick={worker.onOpen}>{worker.notable}</button>{/if}
+			</div>
 		{:else}
 			<h1 class="tb-title" class:sr-only={detail}>{title}</h1>
 		{/if}
@@ -186,7 +191,9 @@
 	.tb-chat { height: 100%; font-size: 17px; font-weight: 600; line-height: 21px; letter-spacing: -0.018em; }
 	.tb-chat:not(.two) :global(.chev-trigger) { align-items: center; padding-block: 0; }
 	.tb-sub { position: absolute; left: 4px; right: 4px; bottom: 7px; overflow: hidden; color: var(--muted-foreground); font-size: 13px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
-	.tb-worker { height: 100%; min-height: 44px; max-width: 100%; padding: 0 4px; border: 0; background: none; color: var(--muted-foreground); font: inherit; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.tb-new { display: flex; align-items: center; height: 100%; min-width: 0; }
+	.tb-new > :global(.project-names) { flex: 1 1 50%; }
+	.tb-worker { flex: 0 1 auto; height: 100%; min-height: 44px; min-width: 0; max-width: 100%; padding: 0 4px; border: 0; background: none; color: var(--muted-foreground); font: inherit; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.tb-title { margin: 0; overflow: hidden; font-size: 34px; line-height: 44px; font-weight: 600; letter-spacing: -0.032em; text-overflow: ellipsis; white-space: nowrap; }
 
 	:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }

@@ -26,9 +26,12 @@ from app.db.async_database import run_sync
 from app.api.auth import require_auth, get_api_user_from_request
 from app.api.common import ATTACHMENTS_NEED_LOCAL_CHECKOUT, require_origin_access
 from app.api.sessions_helpers import (
+    ChatMayExist,
+    CreateChatRoute,
     CreateWorktreeSessionRequest,
     WorktreeSessionResponse,
     resolve_api_user_profile,
+    stored_away,
 )
 
 import logging
@@ -383,6 +386,7 @@ def _insert_branch_session(
         "session_id": session_id, "profile_id": profile_id, "project_id": body.project_id or None,
         "project_v2_id": project_v2_id, "branch": body.branch_name, "title": title,
         "api_user_id": api_user_id, "is_active": True, "target_instance_id": target_instance_id,
+        "away_mode": body.away_mode or None,
     }, overrides)
     database.create_session(**fields)
     if creator:
@@ -497,12 +501,11 @@ async def _create_remote_branch_session(
             # The label travels in the request, not the copy: the worker that
             # runs a chat never takes its label from a copy (#1873, #1877).
             label = (creator or {}).get("owner") or row.get("provenance_owner")
-            await control.call(remote_device, "sessions", {
-                "session": {**row, "branch": branch_name, "provenance_owner": label},
-                "uploads": await network_git.export_uploads(upload_blob_ids),
-            })
+            await control.create_session(
+                remote_device, {**row, "branch": branch_name, "provenance_owner": label}, None,
+                uploads=await network_git.export_uploads(upload_blob_ids))
         except (control.RunnerUnreachable, control.ControlRefused) as exc:  # maybe-applied: "did not confirm"
-            raise HTTPException(
+            raise ChatMayExist(
                 status_code=503 if isinstance(exc, control.RunnerUnreachable) else 409,
                 detail=(f"The other worker did not confirm session creation. Session {session_id} "
                         + ("keeps your submitted message. " if prompt else "is still listed here. ")
@@ -599,6 +602,7 @@ async def _create_remote_branch_session(
         status="active",
         query_started=query_started,
         upload_migration_errors=None,
+        away_mode=await stored_away(body.away_mode, session_id),
     )
 
 
@@ -847,6 +851,7 @@ async def _create_v2_branch_session(
         status="active",
         query_started=query_started,
         upload_migration_errors=upload_migration_errors,
+        away_mode=await stored_away(body.away_mode, session_id),
     )
 
 
@@ -875,7 +880,6 @@ async def opening_receipt(request: Request, body: OpeningReceipt, token: str = D
     return {"session_id": session_id}
 
 
-@worktree_router.post("/with-worktree", response_model=WorktreeSessionResponse)
 async def create_session_with_worktree(
     request: Request,
     body: CreateWorktreeSessionRequest,
@@ -940,3 +944,9 @@ async def create_session_with_worktree(
     if response.query_started and body.client_message_id:
         _opening_receipts.set(_receipt_key(token, body), response.session_id)
     return response
+
+
+worktree_router.add_api_route(
+    "/with-worktree", create_session_with_worktree, methods=["POST"],
+    response_model=WorktreeSessionResponse, route_class_override=CreateChatRoute,
+)

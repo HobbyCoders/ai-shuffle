@@ -1,48 +1,41 @@
 import { describe, expect, it } from 'vitest';
 import { draftSetupPending, workerGitTargetFromKey, workerGitTargetKey } from './worker-git-target';
 
+type Draft = NonNullable<Parameters<typeof workerGitTargetKey>[0]>;
+const draft = (over: Partial<Draft> = {}): Draft => ({
+	sessionId: null, project: 'a', projectV2Id: 'pv2-a', deviceIntent: null, worktreeIntent: 'worktree', worktreeMode: 'new',
+	worktreeId: null, worktreeBranch: '', worktreeCreateNewBranch: false, selectedWorktreeBranch: null, ...over,
+});
+const PEER = { id: 'dev-b', name: 'Other worker' };
+/** This worker has feat/x in a worktree, the other one has none. */
+const onDisk = { '["local","pv2-a"]': ['feat/x'], '["dev-b","pv2-a"]': [] };
+const target = (over: Partial<Draft>, worktrees: Parameters<typeof workerGitTargetKey>[1] = onDisk) =>
+	workerGitTargetFromKey(workerGitTargetKey(draft(over), worktrees));
+
 describe('workerGitTargetKey', () => {
 	it('gives equal keys for equal targets, so a replaced tab does not reload Git', () => {
-		const first = { projectV2Id: 'pv2-a', deviceIntent: { id: 'dev-b' }, selectedWorktreeBranch: 'main' };
-		const second = { ...first, deviceIntent: { ...first.deviceIntent }, draft: 'typing' } as typeof first;
-		expect(workerGitTargetKey(second)).toBe(workerGitTargetKey(first));
-		expect(workerGitTargetFromKey(workerGitTargetKey(first))).toEqual({ workerId: 'dev-b', branch: 'main' });
+		expect(workerGitTargetKey(draft({ deviceIntent: { ...PEER } }))).toBe(workerGitTargetKey(draft({ deviceIntent: { ...PEER } })));
+		expect(target({ deviceIntent: PEER })).toEqual({ workerId: 'dev-b', branch: null });
 	});
 
-	it('changes when the worker or branch changes', () => {
-		const base = { projectV2Id: 'pv2-a' };
-		expect(workerGitTargetKey(base)).not.toBe(workerGitTargetKey({ ...base, deviceIntent: { id: 'dev-b' } }));
-		expect(workerGitTargetKey(base)).not.toBe(workerGitTargetKey({ ...base, worktreeBranch: 'feat/x' }));
-		expect(workerGitTargetFromKey(workerGitTargetKey(base))).toEqual({ workerId: 'local', branch: null });
+	it('reads the worktree the chat will work in, and only one that is there', () => {
+		expect(target({ worktreeBranch: 'feat/x' })).toEqual({ workerId: 'local', branch: 'feat/x' });
+		// Not on that worker, not known, or made by the first send (#803, #949).
+		expect(target({ worktreeBranch: 'feat/x', deviceIntent: PEER })).toEqual({ workerId: 'dev-b', branch: null });
+		expect(target({ worktreeBranch: 'feat/x' }, {})).toEqual({ workerId: 'local', branch: null });
+		expect(target({ worktreeBranch: 'feat/y' })).toEqual({ workerId: 'local', branch: null });
+		expect(target({ worktreeBranch: 'feat/x', worktreeCreateNewBranch: true })).toEqual({ workerId: 'local', branch: null });
+		expect(target({})).toEqual({ workerId: 'local', branch: null });
 	});
 
-	it('does not target a branch the first send is still creating (#803)', () => {
-		// Auto worktree: the send names the new branch before its checkout exists.
-		const draft = { projectV2Id: 'pv2-a' };
-		const sending = { ...draft, worktreeBranch: 'feat/from-prompt', worktreeCreateNewBranch: true };
-		expect(workerGitTargetKey(sending)).toBe(workerGitTargetKey(draft));
-		expect(workerGitTargetFromKey(workerGitTargetKey(sending))).toEqual({ workerId: 'local', branch: null });
-		// A legacy-project draft keeps its legacy load: no worker target at all.
-		expect(workerGitTargetKey({ worktreeBranch: 'feat/new', worktreeCreateNewBranch: true })).toBeNull();
-		// An existing branch picked for the worktree is still that checkout.
-		expect(workerGitTargetFromKey(workerGitTargetKey({ ...draft, worktreeBranch: 'feat/x' })))
-			.toEqual({ workerId: 'local', branch: 'feat/x' });
+	it('never reads a worktree for a draft with Worktree off', () => {
+		expect(target({ worktreeIntent: 'local', worktreeBranch: 'feat/x' })).toEqual({ workerId: 'local', branch: null });
 	});
 
-	it('does not target a real branch whose checkout the first send creates (#949)', () => {
-		const draft = { projectV2Id: 'pv2-a' };
-		const staged = { ...draft, worktreeBranch: 'feat/picked', worktreeCheckoutPending: true };
-		expect(workerGitTargetKey(staged)).toBe(workerGitTargetKey(draft));
-		expect(workerGitTargetFromKey(workerGitTargetKey(staged))).toEqual({ workerId: 'local', branch: null });
-		// An existing checkout picked from the list is still targeted.
-		expect(workerGitTargetFromKey(workerGitTargetKey({ ...staged, worktreeCheckoutPending: false })))
-			.toEqual({ workerId: 'local', branch: 'feat/picked' });
-	});
-
-	it('has no worker target for a started chat or a legacy worktree draft', () => {
-		expect(workerGitTargetKey({ sessionId: 's1', projectV2Id: 'pv2-a' })).toBeNull();
-		expect(workerGitTargetKey({ projectV2Id: 'pv2-a', worktreeId: 'wt-1' })).toBeNull();
-		expect(workerGitTargetKey({})).toBeNull();
+	it('has no worker target for a started chat, an older project or a worktree picked by its row', () => {
+		expect(target({ sessionId: 's1' })).toBeNull();
+		expect(target({ projectV2Id: null, worktreeBranch: 'feat/new', worktreeCreateNewBranch: true })).toBeNull();
+		expect(target({ worktreeId: 'wt-1', worktreeMode: 'existing' })).toBeNull();
 		expect(workerGitTargetKey(null)).toBeNull();
 		expect(workerGitTargetFromKey(null)).toBeNull();
 	});

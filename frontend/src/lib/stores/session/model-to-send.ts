@@ -4,12 +4,13 @@
  */
 import { getDefaultModel, getServerDefaultModel } from '$lib/constants/models';
 import type { ActiveSessionState } from '../active-session';
+import { pickOf } from './draft-checkout';
 
 /** A first send that makes a worktree and leaves its branch name to be generated. */
 export function autoNamesWorktree(
 	state: Pick<ActiveSessionState, 'sessionId' | 'worktreeIntent' | 'worktreeMode' | 'worktreeBranch'>
 ): boolean {
-	return !state.sessionId && state.worktreeIntent === 'worktree' && state.worktreeMode !== 'existing' && !state.worktreeBranch;
+	return !state.sessionId && pickOf(state).kind === 'auto';
 }
 
 /** The model the request names, or null: the worker that runs the chat then uses the chat's own, else its default. */

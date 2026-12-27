@@ -18,7 +18,9 @@
 	import { checkoutBranchWithToast } from '$lib/stores/gitCheckoutAction';
 	import { openHeaderDropdown, openDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
 	import { floatingMenu } from '$lib/components/ui/floating-menu';
+	import { menuHost as hostMenu } from '$lib/components/ui/menu-host';
 	import { remoteRefParts } from '$lib/api/git';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	interface Props {
 		/** Project name shown before the branch (combined pill). */
@@ -29,19 +31,25 @@
 		sheetMode?: boolean;
 		/**
 		 * `sentence`: the new-session hero's branch word ("on main"). The same
-		 * menu drops down centred under it.
+		 * menu drops down centred under it. `line`: plain words under the line of
+		 * the phone's New chat page, with the list inside `menuHost`.
 		 */
-		variant?: 'chip' | 'sentence';
+		variant?: 'chip' | 'sentence' | 'line';
+		menuHost?: HTMLElement | null;
 	}
 
-	let { projectName = null, onClickNewBranch, sheetMode = false, variant = 'chip' }: Props = $props();
+	let { projectName = null, onClickNewBranch, sheetMode = false, variant = 'chip', menuHost = null }: Props = $props();
+	const line = $derived(variant === 'line');
 	const sentence = $derived(variant === 'sentence' && !sheetMode);
 	let sentenceTrigger = $state<HTMLButtonElement | null>(null);
 	/** The open menu; the sentence variant floats it to <body>, outside dropdownRef. */
 	let menuRef = $state<HTMLDivElement | null>(null);
 
 	// Worktree mode locks the branch to the session's worktree branch.
-	const isWorktreeMode = $derived(!!($activeSession.worktreeId || $activeSession.worktreeBranch) || $gitMode === 'worktree');
+	// A new chat without a worktree runs in the project's own checkout, whatever
+	// a draft restored from before still names.
+	const isWorktreeMode = $derived(($activeSession.sessionId || $activeSession.worktreeIntent === 'worktree')
+		&& (!!($activeSession.worktreeId || $activeSession.worktreeBranch) || $gitMode === 'worktree'));
 	const worktreeBranch = $derived(
 		$activeSession.selectedWorktreeBranch || $activeSession.worktreeBranch || null
 	);
@@ -107,6 +115,9 @@
 		closeDropdown(dropdownId);
 	}
 
+	// In the phone's panel; the New chat page's own list is a Back step already.
+	closeOnPhoneBack('panelBranch', () => sheetMode && showDropdown, closeBranchDropdown);
+
 	function toggleDropdown(event: MouseEvent) {
 		event.stopPropagation();
 		if (branchLocked) return;
@@ -116,7 +127,8 @@
 			openDropdown(dropdownId);
 			branchSearch = '';
 			git.loadBranches();
-			requestAnimationFrame(() => searchInputRef?.focus());
+			// A phone's keyboard would come up over the list it filters.
+			if (!line) requestAnimationFrame(() => searchInputRef?.focus());
 		}
 	}
 
@@ -155,7 +167,7 @@
 
 <svelte:window onclick={handleClickOutside} onkeydown={handleKeydown} />
 
-<div class="branch-selector" class:sheet-mode={sheetMode} class:sentence bind:this={dropdownRef}>
+<div class="branch-selector" class:sheet-mode={sheetMode} class:sentence class:where-branch={line} bind:this={dropdownRef}>
 	{#if sentence}
 	<button
 		bind:this={sentenceTrigger}
@@ -169,6 +181,10 @@
 		aria-expanded={showDropdown}
 		title={isStreaming ? 'Branch locked during streaming' : currentBranch ? `Branch: ${currentBranch}` : 'Select branch'}
 	><GitBranch size={14} strokeWidth={1.75} aria-hidden="true" /><span class="sentence-tok-label">{displayBranch ?? 'Current branch'}</span></button>
+	{:else if line}
+	<button type="button" class="where-tok" onclick={toggleDropdown} disabled={branchLocked} aria-label={displayBranch ? `Branch: ${displayBranch}` : 'Select branch'}
+		aria-haspopup="menu" aria-expanded={showDropdown}
+	><span>{displayBranch ? `On ${displayBranch}` : 'Current branch'}</span>{#if !branchLocked}<ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" />{/if}</button>
 	{:else}
 	<button
 		type="button"
@@ -209,7 +225,7 @@
 
 	{#if showDropdown}
 		<div class="branch-dropdown" class:floating={sentence} role="menu" aria-label="Branch selection"
-			bind:this={menuRef} use:floatingMenu={{ anchor: sentenceTrigger, align: 'start', enabled: sentence }}>
+			bind:this={menuRef} use:hostMenu={line ? menuHost : null} use:floatingMenu={{ anchor: sentenceTrigger, align: 'start', enabled: sentence }}>
 			{#if showSearch}
 				<div class="dropdown-search">
 					<input

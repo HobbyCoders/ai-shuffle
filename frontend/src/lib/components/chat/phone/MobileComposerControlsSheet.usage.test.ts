@@ -56,7 +56,6 @@ function props(): ComposerSheetProps {
 	return {
 		open: true, sheet: 'usage', onClose: vi.fn(), modelOptions: [], modelValue: 'sonnet', modelLabel: 'Sonnet', onModelSelect: vi.fn(),
 		contextChoice: 'standard', onContextChoiceSelect: vi.fn(),
-		effortValue: null, effortKnown: true,
 		permissionOptions: [{ value: 'default', label: 'Ask', description: 'Ask first' }],
 		permissionValue: 'default', onPermissionSelect: vi.fn()
 	};

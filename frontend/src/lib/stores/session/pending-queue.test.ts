@@ -1,4 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
+import { restoreMessageDocument } from '$lib/components/chat/tiptap/serialization';
 import { pendingQueue, LOCAL_PENDING_PREFIX, DELIVERY_HOLD_MS, type PendingEntry } from './pending-queue';
 
 /**
@@ -250,19 +251,20 @@ describe('pendingQueue — bounded transactions', () => {
 });
 
 describe('recovery-only sends', () => {
+	const doc = (text: string) => JSON.stringify(restoreMessageDocument(text));
 	it('does not let a refusal destination claim a New Chat command', () => {
 		pendingQueue.trackSend(null, { ...row('user-b', 'B'), clientMessageId: 'client-b' });
 		pendingQueue.rejectSend('s2', 'client-b');
 		expect(pendingQueue.takeWithdrawnDraft('s2')).toBeNull();
 		pendingQueue.rejectSend(null, 'client-b');
-		expect(pendingQueue.takeWithdrawnDraft(null)).toBe('B');
+		expect(pendingQueue.takeKeptWords()[0]?.doc).toBe(doc('B'));
 	});
 	it('never projects an idle recovery record as a pending row in any session', () => {
 		pendingQueue.trackSend(null, { ...row('user-a', 'A'), clientMessageId: 'client-a' });
 		expect(pendingQueue.reconcile(null, [])).toEqual([]);
 		expect(pendingQueue.reconcile('s1', [])).toEqual([]);
 		pendingQueue.rejectSend(null, 'client-a');
-		expect(pendingQueue.takeWithdrawnDraft(null)).toBe('A');
+		expect(pendingQueue.takeKeptWords()[0]?.doc).toBe(doc('A'));
 	});
 	it.each(['ack', 'receipt'] as const)('clears the first-send recovery by command on an assigned-session %s', kind => {
 		pendingQueue.trackSend(null, { ...row('user-a', 'A'), clientMessageId: 'client-a' });
@@ -270,9 +272,9 @@ describe('recovery-only sends', () => {
 		if (kind === 'ack') pendingQueue.acknowledgeSend('s1', 'client-a');
 		else pendingQueue.noteDelivered('s1', 'A', 'turn-a', true, 'client-a');
 		pendingQueue.rejectSend(null, 'client-a');
-		expect(pendingQueue.takeWithdrawnDraft(null)).toBeNull();
+		expect(pendingQueue.takeKeptWords()).toEqual([]);
 		pendingQueue.rejectSend(null, 'client-b');
-		expect(pendingQueue.takeWithdrawnDraft(null)).toBe('B');
+		expect(pendingQueue.takeKeptWords()[0]?.doc).toBe(doc('B'));
 		expect(pendingQueue.reconcile(null, [])).toEqual([]);
 	});
 });

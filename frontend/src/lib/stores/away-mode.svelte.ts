@@ -15,6 +15,7 @@
  * the per-chat toggle reads the first.
  */
 import { api } from '$lib/api/client';
+import { notify } from '$lib/stores/notifications';
 
 /**
  * Performance kill switch VITE_PERF_SLIM_SESSION_READ (default on; see
@@ -103,9 +104,18 @@ class AwayModeStore {
 		return !!sessionId && !!this.values[sessionId];
 	}
 
-	/** Whether this chat's agent is away right now, whichever switch says so. A new chat counts. */
+	/** Whether this chat's agent is away right now, whichever switch says so. */
 	isEffectivelyAway(sessionId: string | null | undefined): boolean {
 		return this.globalAway || this.isChatAway(sessionId);
+	}
+
+	/** The worker's answer to a chat created with Away on. A worker too old to
+	 *  store it with the chat does not confirm it. */
+	created(sessionId: string, stored: boolean | undefined): void {
+		this.observe(sessionId, stored === true);
+		if (stored) return;
+		notify.banner('Away could not be turned on for the new chat because its worker needs an update. The agent there will ask before it goes on.',
+			{ title: 'Away mode', severity: 'warning', persist: true, duration_ms: 12000, session_id: sessionId });
 	}
 
 	/** Only admins may read or change the global switch; everyone else never asks. */

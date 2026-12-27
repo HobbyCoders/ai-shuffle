@@ -4,7 +4,7 @@
 // produced by real UI sends through the devloop's fake providers; the long
 // error/Stop case specifically requires the seeded Claude Code CLI project.
 import { writeFileSync } from 'node:fs';
-import { ERROR_ROW_PROBE, api, closeChatSetup, composer, errorRow, expect, gotoApp, openChatSetup, pick, pickAgent, pickProject, scriptTag, seededChatId, typeAndSend, uniq, waitChat, waitChatOpen, waitSeated, waitTurnSettled } from './lib/app.mjs';
+import { ERROR_ROW_PROBE, api, composer, composerPanel, errorRow, expect, gotoApp, pick, pickAgent, pickProject, scriptTag, seededChatId, typeAndSend, uniq, waitChat, waitChatOpen, waitSeated, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 import { runJourney } from './runner.mjs';
 
@@ -169,11 +169,7 @@ async function openHistory(ctx) {
 
 async function pickNativeAgent({ page, variant }) {
 	const inMobileShell = mobile && variant.viewport === 'phone';
-	// Setup's tool names the agent too: pick in the Setup sheet.
-	const setup = page.locator('.mcp.shown[data-sheet="setup"]');
-	const opened = inMobileShell && await openChatSetup(page);
-	await pickAgent(page, inMobileShell ? setup : page);
-	await closeChatSetup(page, opened);
+	await pickAgent(page, inMobileShell ? composerPanel(page) : page);
 }
 
 // These cases measure established queue/handoff geometry, not rapid-start

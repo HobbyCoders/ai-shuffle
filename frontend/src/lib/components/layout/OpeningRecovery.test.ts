@@ -37,7 +37,7 @@ function restoreComposeMidOpening() {
 	Object.assign(activeSession.current, {
 		sessionId: null, mode: 'code', title: 'New Chat', draft: '', messages: [],
 		profile: 'claude-code', project: PROJECT, projectV2Id: null, worktreeIntent: 'worktree',
-		worktreeBranch: OPENING_BRANCH, worktreeCreateNewBranch: true, worktreeCheckoutPending: false,
+		worktreeBranch: OPENING_BRANCH, worktreeCreateNewBranch: true,
 		worktreeId: null, selectedWorktreeBranch: null, worktreeMode: 'new', isCreatingWorktree: false,
 	});
 }
@@ -113,7 +113,7 @@ describe('OpeningRecovery confirming a reloaded opening (#1756)', () => {
 		activeSession.newChat();
 
 		expect(activeSession.current).toMatchObject({ sessionId: null, worktreeBranch: '',
-			worktreeCreateNewBranch: false, worktreeCheckoutPending: false });
+			worktreeCreateNewBranch: false });
 		expect(savedTabSlot()).toMatchObject({ worktreeBranch: '', worktreeCreateNewBranch: false });
 	});
 

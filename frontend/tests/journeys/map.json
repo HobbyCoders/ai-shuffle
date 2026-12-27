@@ -147,7 +147,7 @@
 		{
 			"why": "Model tuning persists the supported speed tiers as defaults for new chats; the bolt on the phone's effort bar steps through them on one spot; at phone width, after a reload onto a model and a New chat, reopened Settings' Back returns to the model list",
 			"journeys": ["model-tuning-speed"],
-			"globs": ["frontend/tests/journeys/model-tuning-speed.journey.mjs", "frontend/src/lib/components/chat/SpeedBolt.svelte", "frontend/src/lib/components/chat/speed-energy.css", "frontend/src/lib/components/chat/phone/ComposerLine.svelte", "frontend/src/lib/components/settings/tuning/**", "frontend/src/lib/stores/composer-preferences.ts", "frontend/src/lib/navigation/**", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/settings/shell/SettingsShell.svelte"]
+			"globs": ["frontend/tests/journeys/model-tuning-speed.journey.mjs", "frontend/src/lib/components/chat/SpeedBolt.svelte", "frontend/src/lib/components/chat/speed-energy.css", "frontend/src/lib/components/chat/phone/ComposerLine.svelte", "frontend/src/lib/components/chat/phone/EffortControl.svelte", "frontend/src/lib/components/settings/tuning/**", "frontend/src/lib/stores/composer-preferences.ts", "frontend/src/lib/navigation/**", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/settings/shell/SettingsShell.svelte"]
 		},
 		{
 			"why": "Settings > Memory lists, edits and deletes saved memories without losing a draft",
@@ -771,15 +771,20 @@
 				"frontend/src/lib/components/chat/phone/phone-composer.css",
 				"frontend/src/lib/components/chat/phone/menu-room*",
 				"frontend/src/lib/components/chat/phone/NewChatStart*",
+				"frontend/src/lib/components/chat/phone/ForkLine*",
+				"frontend/src/lib/components/chat/phone/ProjectNames*",
+				"frontend/src/lib/components/chat/phone/new-chat-projects*",
 				"frontend/src/lib/components/chat/phone/context-line*"
 			]
 		},
 		{
-			"why": "the phone composer's status line, tool button and their motion: these journeys press them on the way to a sheet or a panel",
+			"why": "the phone composer's status line, tool button, panel and their motion: these journeys press them on the way to a sheet or a tool",
 			"journeys": ["phone-composer", "back-navigation", "model-picker-provider-artwork"],
 			"globs": [
 				"frontend/src/lib/components/chat/phone/ComposerLine*",
 				"frontend/src/lib/components/chat/phone/ComposerToolButton*",
+				"frontend/src/lib/components/chat/phone/ComposerPanel*",
+				"frontend/src/lib/components/chat/phone/picker-hosts*",
 				"frontend/src/lib/components/chat/phone/composer-tools*",
 				"frontend/src/lib/components/chat/phone/card-motion*"
 			]

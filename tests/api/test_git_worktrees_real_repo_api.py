@@ -20,7 +20,10 @@ from app.core import config
 from app.core.worktree_manager import worktree_manager
 from app.db import database
 from app.db.base import WorktreeStatus
+from tests.api import test_ws_device_selection as ws_device
+from tests.api.helpers import not_streaming  # noqa: F401  (autouse fixture)
 from tests.git_repo_helpers import git, hermetic_git_env, init_repo, write
+from tests.helpers import sent_frames
 
 BASE = "/api/v1/projects/p1/git/worktrees"
 
@@ -51,6 +54,73 @@ def wt_api(mock_db, tmp_path, monkeypatch):
     git_worktrees.checkout_events.close()
     git_worktrees._worktree_status_cache.clear()
     git_helpers.invalidate_working_dir_cache()
+
+
+async def test_a_first_message_on_a_legacy_worktree_runs_in_it(wt_api):
+    """Typed instead of a call: the same rule, with every other pick intact."""
+    from app.core import project_resolver
+
+    _client, _repo, path, tmp = wt_api
+    database.create_profile(profile_id="agent-a", name="Agent", description=None, config={})
+    database.create_project("p2", "Other", None, str(tmp / "other"))
+    picks = {"model": "opus", "effort": "high", "speed": "fast", "permission_mode": "plan",
+             "additional_directories": [str(tmp)]}
+    query = {"prompt": "hi", "session_id": None, "profile": "agent-a", "project": "p1",
+             "client_message_id": "client-" + "a" * 32, "run_in_worktree": "wt-1", "overrides": picks}
+    with ws_device._Patches() as ws:
+        handler = ws_device._make_handler()
+        await handler.handle_query(query)
+    assert not sent_frames(handler, "error")
+    row = database.get_session(sent_frames(handler, "session_created")[0]["session_id"])
+    assert (row["worktree_id"], row["worktree_branch"], row["worktree_path"]) == ("wt-1", "feature/api", str(path))
+    assert row["profile_id"] == "agent-a"
+    assert os.path.realpath(project_resolver.resolve_cwd(row)) == os.path.realpath(path)
+    turn = ws.submit.await_args.kwargs["overrides"]
+    assert {key: turn.get(key) for key in picks} == picks
+
+    for refused in ({"project": "p2"}, {"project": None}, {"run_in_worktree": "gone"},
+                    {"target_instance_id": "peer-1"}):
+        with ws_device._Patches() as ws:
+            handler = ws_device._make_handler()
+            await handler.handle_query({**query, **refused})
+        assert sent_frames(handler, "error"), refused
+        assert not sent_frames(handler, "session_created")
+        ws.submit.assert_not_awaited()
+
+
+def test_a_chat_created_on_a_legacy_worktree_runs_in_it(wt_api):
+    """The composer's pick, stored: the chat's folder is that worktree (S16)."""
+    from app.api.sessions import router
+    from app.core import checkout_manager, project_resolver, upload_transfer
+    from app.core.config import settings
+
+    _client, repo, path, _tmp = wt_api
+    database.create_profile(profile_id="agent-a", name="Agent", description=None, config={})
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[git_api.require_auth] = lambda: "test-token"
+    with TestClient(app) as sessions:
+        created = sessions.post("/api/v1/sessions", json={
+            "project_id": "p1", "profile_id": "agent-a", "worktree_id": "wt-1"})
+    assert created.status_code == 200, created.text
+    row = database.get_session(created.json()["session_id"])
+    assert (row["worktree_id"], row["worktree_branch"], row["worktree_path"]) == ("wt-1", "feature/api", str(path))
+
+    # What the composer is told about the branch is what the chat then gets.
+    project = project_resolver.resolve_project_v2({"project_id": "p1"})
+    assert checkout_manager.branches_with_checkout(project, settings.effective_instance_id) == ["feature/api"]
+    assert os.path.realpath(project_resolver.resolve_cwd(row)) == os.path.realpath(path)
+
+    # Files attached before the chat existed are in the project's uploads folder,
+    # and its first message, sent next, may name them.
+    uploads = repo / "uploads"
+    uploads.mkdir()
+    (uploads / "note.txt").write_text("hello")
+    staged = str(uploads / "note.txt")
+    assert upload_transfer.partition_upload_paths([staged], row) == ([staged], [])
+
+    shutil.rmtree(path)
+    assert checkout_manager.branches_with_checkout(project, settings.effective_instance_id) == []
 
 
 def test_list_worktrees_with_git_status(wt_api):

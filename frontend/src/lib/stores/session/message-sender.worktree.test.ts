@@ -11,6 +11,8 @@ import { ATTACHMENTS_NEED_RUNS_ON } from '$lib/components/chat/attach-disable';
 import { composerPreferences } from '../composer-preferences';
 import { bindSessionOwner } from '../session-owner';
 import { bumpInitGeneration } from './session-init';
+import { awayMode } from '../away-mode.svelte';
+import { notify } from '../notifications';
 
 vi.mock('$lib/services/voiceCall', () => ({ isCallActiveFor: vi.fn(() => false), sendVoiceText: vi.fn() }));
 vi.mock('$lib/services/voiceExecutionContext', () => ({ persistVoiceContext: vi.fn(async () => {}), voiceContextFor: vi.fn(() => ({})) }));
@@ -283,6 +285,21 @@ describe('autoCreateWorktree', () => {
 		expect(body.client_message_id).toMatch(/^client-[0-9a-f]{32}$/);
 		expect(state().messages).toHaveLength(1);
 		expect(state().messages[0].commandId).toBe(body.client_message_id);
+	});
+
+	it.each([[true, 0], [undefined, 1]])('a chat created after its page was left keeps its Away, or says it could not (stored %s)', async (stored, notices) => {
+		const warned = vi.spyOn(notify, 'banner').mockImplementation(() => '');
+		let finish!: (value: unknown) => void;
+		post.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+		const { sender, internal } = setup({ worktreeBranch: '', newChatAway: true });
+		const pending = sender.autoCreateWorktree('work alone');
+		internal.worktreeCreationGeneration++;
+		finish({ session_id: `left-${notices}`, branch_name: 'feature/auto', base_branch: null, worktree_path: '/w', status: 'ok', query_started: true, away_mode: stored });
+		await pending;
+		expect(post.mock.calls[0][1].away_mode).toBe(true);
+		expect(awayMode.isChatAway(`left-${notices}`)).toBe(!!stored);
+		expect(warned).toHaveBeenCalledTimes(notices);
+		warned.mockRestore();
 	});
 
 	it('leaves the view the user switched to alone, and sends the turn itself only if the backend did not', async () => {

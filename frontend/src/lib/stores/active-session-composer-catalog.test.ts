@@ -58,7 +58,7 @@ it('restores a known remote-only project branch without requiring a local clone'
 it.each(['draft', 'branch'])('preserves a local %s staged while catalogs are loading', async kind => {
  await receiveDefaults();
  if (kind === 'draft') active.setDraft('Do not reroute this draft');
- else active.setWorktreeBranch('topic/mine');
+ else active.setCheckout({kind:'branch',branch:'topic/mine'});
  mocks.catalog.projects = [{ id: 'local-clone' }]; mocks.catalog.clusterProjects = [linked];
  active.applyComposerDefaults();
  expect(active.current.project).toBe('');
@@ -228,7 +228,7 @@ it('moves a New Chat compose parked behind an open chat, keeping its draft and b
  const previous = { ...linked, project_v2_id: 'local-identity', origin: 'local:local-clone' };
  mocks.catalog.projects = [{ id: 'local-clone' }]; mocks.catalog.clusterProjects = [previous]; mocks.catalogLoaded = true;
  active.setProject('local-clone', 'local-identity', { user: true });
- active.setDraft('parked draft'); active.setWorktreeBranch('topic/parked');
+ active.setDraft('parked draft'); active.setCheckout({kind:'branch',branch:'topic/parked'});
  active.newChat(); // Caches the compose under the New Chat key.
  Object.assign(active.current, { sessionId: 'open-chat', draft: '' }); // Another chat on the same project is open.
  active.linkDiscoveredProjects([linked]);

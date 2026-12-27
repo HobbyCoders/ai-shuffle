@@ -25,19 +25,19 @@ beforeEach(async () => {
  Object.assign(active.current, {mode:'code', sessionId:null, project:'', projectV2Id:null, draft:'', worktreeBranch:'', messages:[]});
 });
 it('remembers A without enabling B, and re-reads branch/base/new-branch picks on project switches', () => {
- status('a',true); active.setProject('a'); active.setWorktreeIntent('worktree');
- active.setWorktreeBranch('topic/a'); active.setWorktreeBaseBranch('develop'); active.setWorktreeCreateNewBranch(true);
+ status('a',true); active.setProject('a');
+ active.setCheckout({kind:'branch',branch:'topic/a',create:true,from:'develop'});
  status('b',true); active.setProject('b');
  expect(active.current).toMatchObject({project:'b',worktreeIntent:'local',worktreeBranch:'',worktreeBaseBranch:'',worktreeCreateNewBranch:false});
- active.setWorktreeIntent('worktree'); active.setWorktreeBranch('topic/b');
+ active.setCheckout({kind:'branch',branch:'topic/b'});
  status('a',true); active.setProject('a');
  expect(active.current).toMatchObject({project:'a',worktreeIntent:'worktree',worktreeBranch:'topic/a',worktreeBaseBranch:'develop',worktreeCreateNewBranch:true});
  status('b',true); active.setProject('b');
  expect(active.current).toMatchObject({project:'b',worktreeBranch:'topic/b',worktreeBaseBranch:'',worktreeCreateNewBranch:false});
 });
 it('restores project settings after reload and late Git status, including under a typed draft', async () => {
- status('a',true); active.setProject('a'); active.setWorktreeIntent('worktree');
- active.setWorktreeBranch('topic/a'); active.setWorktreeBaseBranch('develop');
+ status('a',true); active.setProject('a');
+ active.setCheckout({kind:'branch',branch:'topic/a',from:'develop'});
  vi.resetModules(); mocks.gitListeners.clear(); mocks.git={projectId:null, hydrated:true, stale:false, status:null};
  active=(await import('./active-session')).activeSession;
  // The reload restores this tab's own compose, project included.
@@ -113,7 +113,7 @@ it('keeps an explicit On while Git is unknown, but refuses a confirmed non-repo'
 });
 it('applies B’s remembered branch while A has a branch claim in flight', async () => {
  const {composerPreferences:p}=await import('./composer-preferences');
- status('a',true); active.setProject('a'); active.setWorktreeIntent('worktree'); active.setWorktreeBranch('topic/a');
+ status('a',true); active.setProject('a'); active.setCheckout({kind:'branch',branch:'topic/a'});
  const claim=p.claimBranchChoice({projectId:'a',projectV2Id:null},'topic/a',false);
  const b={projectId:'b',projectV2Id:null};
  p.rememberWorktreeIntent(b,'worktree');
@@ -131,4 +131,20 @@ it('links A’s discovered shared ID while B is selected without switching the c
  expect(p.worktreeForProject({projectId:'a',projectV2Id:'shared-a'}).intent).toBe('worktree');
  expect(p.current.project).toEqual({projectId:'b',projectV2Id:null});
  expect(active.current).toMatchObject({project:'b',projectV2Id:null,worktreeIntent:'local'});
+});
+it('turning the worktree off drops the checkout staged for it, and turning it on again starts clean', () => {
+ const staged = [
+  () => active.setCheckout({kind:'branch',branch:'feature'}),
+  () => active.setCheckout({kind:'branch',branch:'picked',create:true}),
+  () => active.setCheckout({kind:'row',id:'wt-7',branch:'legacy'})
+ ];
+ for (const stage of staged) {
+  status('a',true); active.setProject('a'); active.setCheckout({kind:'auto',from:'develop'});
+  stage();
+  active.setWorktreeIntent('local');
+  const clean = {worktreeId:null,worktreeBranch:'',selectedWorktreeBranch:null,worktreeCreateNewBranch:false,worktreeMode:'new',worktreeBaseBranch:'develop'};
+  expect(active.current).toMatchObject({worktreeIntent:'local', ...clean});
+  active.setWorktreeIntent('worktree');
+  expect(active.current).toMatchObject({worktreeIntent:'worktree', ...clean});
+ }
 });

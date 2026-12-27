@@ -432,14 +432,14 @@ For one project, which installs can run a worktree session (`eligible`) and what
 
 **Auth:** Required. API users can query only their assigned project.
 
-Query: exactly one of `project_id` or `project_v2_id` (`400` for both or neither).
+Query: exactly one of `project_id` or `project_v2_id` (`400` for both or neither). `worker` (optional) asks one install only: its `id`, or `local` for the one that answers.
 
 ```bash
 curl "http://localhost:8000/api/v1/cluster/git-state?project_id=my-web-app" \
   -H "Authorization: Bearer aih_your_key"
 ```
 
-**Response:** `{"project_v2_id": "..." | null, "installs": [...], "recent_ops": [...]}`. Each install row adds `eligible`, `checkouts` (`branch`, `path`, `head_sha`, `dirty`, `status`, `updated_at`) and, when its state could not be read, `availability_error`. A project that is not a Git repository returns `project_v2_id: null` with every install ineligible.
+**Response:** `{"project_v2_id": "..." | null, "installs": [...], "recent_ops": [...]}`. Each install row adds `eligible`, `checkouts` (`branch`, `path`, `head_sha`, `dirty`, `status`, `updated_at`) and, when its state could not be read, `availability_error`. `worktree_branches` lists the branches that have a worktree on that install's disk: a session created on one of them works in that worktree instead of getting a new one. It is absent when the install could not be asked or runs a version that does not report it, which does not mean it has none. A project that is not a Git repository returns `project_v2_id: null` with every install ineligible.
 
 ## Pairing codes
 

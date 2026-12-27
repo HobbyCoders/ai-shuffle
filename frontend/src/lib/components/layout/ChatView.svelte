@@ -348,7 +348,8 @@
 	});
 	function slideComposerToDock(from: DOMRect | null): Animation | null {
 		const slot = inputSlot;
-		if (!slot || !from || typeof slot.animate !== 'function') return null;
+		// No box: the phone's New chat page, which moves its own parts.
+		if (!slot || !from || from.height === 0 || typeof slot.animate !== 'function') return null;
 		if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return null;
 		const to = slot.getBoundingClientRect();
 		const travel = from.top - to.top;

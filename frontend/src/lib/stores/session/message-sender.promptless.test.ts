@@ -9,6 +9,7 @@ import { createMessageSender, type MessageSenderDeps } from './message-sender';
 import type { ActiveSessionState } from '../active-session';
 import type { InternalMutableState } from './ws-message-handlers';
 import { composerPreferences } from '../composer-preferences';
+import { awayMode } from '../away-mode.svelte';
 
 vi.mock('$lib/services/voiceCall', () => ({ isCallActiveFor: vi.fn(() => false), sendVoiceText: vi.fn() }));
 vi.mock('$lib/services/voiceExecutionContext', () => ({ persistVoiceContext: vi.fn(async () => {}), voiceContextFor: vi.fn(() => ({})) }));
@@ -116,6 +117,14 @@ describe('a local or chat compose', () => {
 		}));
 		expect(post.mock.calls[0][1].worktree_id).toBeUndefined();
 		expectAdopted(h, 'new-1');
+	});
+
+	it.each(['local', 'worktree'] as const)('a call takes the Away picked for the new chat (%s)', async (worktreeIntent) => {
+		post.mockResolvedValueOnce({ session_id: 'away-1', mode: 'code', branch_name: 'call/auto-x1', away_mode: true });
+		const h = setup({ newChatAway: true, worktreeIntent });
+		await expect(h.sender.startSessionWithoutPrompt()).resolves.toBe('away-1');
+		expect(post.mock.calls[0][1].away_mode).toBe(true);
+		expect(awayMode.isChatAway('away-1')).toBe(true);
 	});
 
 	it('creates a projectless chat-lane conversation', async () => {

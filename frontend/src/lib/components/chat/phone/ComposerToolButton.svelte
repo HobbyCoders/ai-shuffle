@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
-	 * The phone composer's one tool button. The tools come out of it into the
-	 * status line's place (ComposerLine) and go back into it. Put away, it
+	 * The phone composer's one tool button. The panel of tools and settings
+	 * (ComposerPanel) springs out of it and goes back into it. Put away, it
 	 * carries at most one small mark for something the person must know; its name
 	 * says that in words.
 	 */
@@ -14,13 +14,13 @@
 		open: boolean;
 		newChat: boolean;
 		setup?: ComposerSetupState | null;
-		/** The DOM id of the row it opens. */
-		trayId: string;
+		/** The DOM id of the panel it opens. */
+		panelId: string;
 		/** `byKeys`: opened by a keyboard or a screen reader, so focus goes along. */
 		onToggle: (byKeys: boolean) => void;
 	}
 
-	let { open, newChat, setup = null, trayId, onToggle }: Props = $props();
+	let { open, newChat, setup = null, panelId, onToggle }: Props = $props();
 
 	const marks = $derived(toolMarks(vaultTool($vaultSummary, newChat), setup));
 	const mark = $derived(open ? undefined : marks[0]);
@@ -33,7 +33,7 @@
 	data-tools-toggle
 	aria-label={toolButtonLabel(marks)}
 	aria-expanded={open}
-	aria-controls={open ? trayId : undefined}
+	aria-controls={open ? panelId : undefined}
 	onmousedown={(event) => event.preventDefault()}
 	onclick={(event) => onToggle(event.detail === 0)}
 >

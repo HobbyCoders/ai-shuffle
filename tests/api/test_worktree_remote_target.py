@@ -297,6 +297,47 @@ async def test_remote_create_sends_title_in_owner_payload(project):
     assert payload["session"]["title"] == "Fix remote session titles"
 
 
+@pytest.mark.parametrize("answer, stored", [({"away_mode": True}, True), ({}, False)])
+async def test_away_travels_with_a_remote_create_and_the_reply_says_what_was_kept(project, answer, stored):
+    """An owner too old to take Away does not name it in its answer."""
+    from types import SimpleNamespace
+    from app.network import control, engine, git as network_git
+
+    _give_peer_a_base_checkout(project)
+    with _Patches(), patch.object(
+        engine, "context", return_value=SimpleNamespace(device_id="local-device")
+    ), patch.object(
+        network_git, "device_id", return_value="remote-device"
+    ), patch.object(
+        network_git, "eligible", new=AsyncMock(return_value=True)
+    ), patch.object(
+        network_git, "enqueue", new=AsyncMock()
+    ), patch.object(
+        control, "call", new=AsyncMock(return_value=answer)
+    ) as create_owner, patch.object(
+        control, "submit_turn", new=AsyncMock()
+    ):
+        resp = await _create(project, _body(prompt="Work alone", away_mode=True))
+
+    assert create_owner.call_args.args[2]["session"]["away_mode"]
+    assert resp.away_mode is stored
+    assert bool(_row(resp.session_id)["away_mode"]) is stored
+
+
+async def test_a_local_branch_chat_is_created_with_its_away(project):
+    from app.core import checkout_manager
+
+    with _Patches(), patch.object(
+        checkout_manager, "ensure_checkout", return_value=str(project["path"])
+    ), patch.object(checkout_manager, "local_branch_exists", return_value=False), patch(
+        "app.core.turn_manager.submit_async", new=AsyncMock()
+    ):
+        on = await _create(project, _body(prompt="Work alone", away_mode=True, target_instance_id=None))
+        off = await _create(project, _body(prompt="Ask me", branch_name="feat/y", target_instance_id=None))
+    assert (on.away_mode, off.away_mode) == (True, False)
+    assert _row(on.session_id)["away_mode"] and _row(off.session_id)["away_mode"] is None
+
+
 @pytest.mark.parametrize("refused", [False, True])
 async def test_remote_create_failure_keeps_prompt_without_sending_turn(project, refused):
     from types import SimpleNamespace

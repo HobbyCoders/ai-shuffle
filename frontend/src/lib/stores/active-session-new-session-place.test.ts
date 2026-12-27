@@ -56,8 +56,7 @@ beforeEach(async () => {
 it('keeps the worker, project, base branch and worktree of a typed draft after opening another chat', () => {
 	active.setDeviceIntent(PEER);
 	gitRepo('a'); active.setProject('a');
-	active.setWorktreeIntent('worktree');
-	active.setWorktreeBaseBranch('develop');
+	active.setCheckout({ kind: 'auto', from: 'develop' });
 	active.setDraft(typed);
 
 	awayAndBack();
@@ -71,8 +70,7 @@ it('keeps the worker, project, base branch and worktree of a typed draft after o
 it('starts an untyped compose left for another chat over without a project, keeping its worker', () => {
 	active.setDeviceIntent(PEER);
 	gitRepo('a'); active.setProject('a', null, { user: true });
-	active.setWorktreeIntent('worktree');
-	active.setWorktreeBaseBranch('develop');
+	active.setCheckout({ kind: 'auto', from: 'develop' });
 
 	awayAndBack();
 
@@ -84,8 +82,7 @@ it('starts an untyped compose left for another chat over without a project, keep
 
 it('keeps the worktree and base branch while Git status still describes the chat that was open', () => {
 	gitRepo('a'); active.setProject('a');
-	active.setWorktreeIntent('worktree');
-	active.setWorktreeBaseBranch('develop');
+	active.setCheckout({ kind: 'auto', from: 'develop' });
 	active.setDraft(typed);
 	active.switchSession('other-chat', null, null, 'Other chat', null);
 	// The other chat's status replaced the project's.
@@ -109,8 +106,8 @@ it('drops the worktree when the kept project turns out not to be a Git repositor
 
 it('keeps a picked branch and a one-time new branch until a session spends it', () => {
 	active.setDeviceIntent(PEER);
-	gitRepo('a'); active.setProject('a'); active.setWorktreeIntent('worktree');
-	active.setWorktreeBranch('topic/a'); active.setWorktreeMode('new'); active.setWorktreeCreateNewBranch(true);
+	gitRepo('a'); active.setProject('a');
+	active.setCheckout({ kind: 'branch', branch: 'topic/a', create: true });
 
 	awayAndBack();
 
@@ -121,17 +118,17 @@ it('keeps a picked branch and a one-time new branch until a session spends it', 
 });
 
 it('stages a local worktree moved to another worker as a checkout still to be made', () => {
-	gitRepo('a'); active.setProject('a'); active.setWorktreeIntent('worktree');
-	active.selectWorktreeBranch('feat/local', 'wt-1');
+	gitRepo('a'); active.setProject('a');
+	active.setCheckout({ kind: 'row', id: 'wt-1', branch: 'feat/local' });
 
 	active.setDeviceIntent(PEER);
 
-	expect(active.current).toMatchObject({ worktreeId: null, worktreeBranch: 'feat/local', worktreeCheckoutPending: true, worktreeCreateNewBranch: false });
+	expect(active.current).toMatchObject({ worktreeId: null, worktreeBranch: 'feat/local', worktreeCreateNewBranch: false });
 	expect(workerGitTargetKey(active.current)).toBe(JSON.stringify([PEER.id, null]));
 
 	awayAndBack();
 
-	expect(active.current).toMatchObject({ worktreeBranch: 'feat/local', worktreeCheckoutPending: true });
+	expect(active.current).toMatchObject({ worktreeBranch: 'feat/local' });
 	expect(workerGitTargetKey(active.current)).toBe(JSON.stringify([PEER.id, null]));
 });
 
@@ -176,9 +173,8 @@ it('drops a project this worker no longer lists from a compose, without adding a
 describe('one-time new branch picked, sent, and left while the session is still being created', () => {
 	async function sendAndLeave() {
 		const { composerPreferences } = await import('./composer-preferences');
-		gitRepo('a'); active.setProject('a'); active.setWorktreeIntent('worktree');
-		active.setWorktreeBranch('topic/new'); active.setWorktreeMode('new');
-		active.setWorktreeCreateNewBranch(true); active.setWorktreeBaseBranch('develop');
+		gitRepo('a'); active.setProject('a');
+		active.setCheckout({ kind: 'branch', branch: 'topic/new', create: true, from: 'develop' });
 		// The send claims the pick and spends the compose (message-sender).
 		const claim = composerPreferences.claimBranchChoice({ projectId: 'a', projectV2Id: null }, 'topic/new', true);
 		ephemeral.remove('__new_chat__');

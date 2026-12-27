@@ -54,7 +54,7 @@ reached) is unchanged.
 | Root layout | `src/routes/+layout.svelte` → shared `RootLayout` | `src/routes/+layout.svelte` → `RootLayout` with `mobileApp` |
 | `<html data-platform>` | `desktop`, static in `src/app.html` | `mobile`, static in `src/app.html` |
 | Mobile CSS | none | `src/mobile.css` (global rules) |
-| Mobile-only modules | none | `src/shell/*` (AppTopBar, ThumbBar, PlacesSheet, WorkerSwitcher, UpdateChoices, MobileComposerControlsSheet, mobile-composer-collapse) |
+| Mobile-only modules | none | `src/shell/*` (AppTopBar, ThumbBar, PlacesSheet, WorkerSwitcher, UpdateChoices, mobile-composer-collapse) |
 | Build flag | `VITE_SHUFFLE_SHELL` unset → desktop | `VITE_SHUFFLE_SHELL=mobile` (set by `vite.config.js`) |
 | Dependencies | `node_modules` | linked to `../frontend/node_modules` (`npm run deps`) |
 
@@ -81,7 +81,7 @@ real implementations at startup. A new chat on the phone
 is part of the shared composer (`chat/phone/NewChatStart.svelte`). `MainPanel` takes an optional `header`
 snippet so the mobile app can put its `AppTopBar` where the web UI renders
 `StudioTopBar`. In a chat that bar holds Back, the title (Chat actions), Git and
-New chat; on a page, the page's name and its own actions.
+New chat; on a new chat's page, Back and the project names; on a page, the page's name and its own actions.
 Chats have a dedicated second action row: transcript download pinned to the left
 and the single Git dropdown pinned to the right. Other pages keep just the title
 bar. The action row does not use an overflow rail that could clip the Git panel.
@@ -375,7 +375,8 @@ offers Try again. The same surface carries a switch from one worker to another.
 
 What the app says over the page (a file saved or not, another worker opened, a
 switch refused) rests just above the page's bottom bar or composer, whose place
-it reads from `[data-thumb-bar]` and `.input-slot`, and above a headline standing
+it reads from `[data-thumb-bar]` and `.input-slot` (a new chat's page fills the
+screen, so its buttons carry `data-thumb-bar` and its slot has no box), and above a headline standing
 right over those. It is announced once and leaves after about five seconds or on
 a tap; "Saving file…" stays until the save ends. Keep those two hooks when the
 page's bottom changes: without them the app leaves room for the usual bar. What

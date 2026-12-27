@@ -64,8 +64,10 @@
  * empty queue, so parked bubbles stay up, marked stale, until one that is.
  */
 
-import type { ChatMessage, PendingPeerMessage, QueuedMessage } from '../types';
+import type { ChatMessage, DeviceIntent, PendingPeerMessage, QueuedMessage } from '../types';
 import type { UploadReference } from '$lib/api/rewind';
+import { joinDrafts, restoreMessageDocument } from '$lib/components/chat/tiptap/serialization';
+import { writable } from 'svelte/store';
 
 /** Peer delivery uses durable turn ids ONLY, never the user's text/unsend arbiter. */
 /** A send the owner may have taken with its answer lost: it may still run. */
@@ -209,6 +211,27 @@ export function restoredDraftFields(s: RestoreSlots, restore: WithdrawnRestore |
 		...(paths.length ? { pendingRestoreUploadPaths: paths } : {}),
 		...(references.length ? { pendingRestoreUploadReferences: references } : {}) };
 }
+/** Words of a New chat whose page was left, or whose composer is gone: a message
+ *  that made no chat, a late paste or upload. The one place they wait in, until
+ *  New chat's composer collects them (`collectKeptWords`). Words, files and Away
+ *  come back, the worker and the worktree do not. `at`: when they were sent. */
+export interface KeptWords { doc: string; at: number; away?: boolean }
+export const KEPT_UNSENT_MESSAGE = 'Message not sent. It is kept as a draft in New chat. Check the worker and branch before you send it again.';
+// Mirrored like a draft: a reload keeps them, and an account change clears them.
+const KEPT_KEY = '__aihub_draft_kept-words';
+let kept: KeptWords[] = [];
+try { kept = JSON.parse(sessionStorage.getItem(KEPT_KEY) || '[]'); } catch { /* storage unavailable */ }
+const keptChanged = writable(0);
+/** Ticks when kept words may be collectable: one was added, or a page stopped waiting. */
+export const keptWords = { subscribe: keptChanged.subscribe, recheck: () => keptChanged.update(n => n + 1) };
+function setKept(words: KeptWords[]): void {
+	kept = words;
+	try {
+		if (words.length) sessionStorage.setItem(KEPT_KEY, JSON.stringify(words));
+		else sessionStorage.removeItem(KEPT_KEY);
+	} catch { /* storage unavailable */ }
+	keptWords.recheck();
+}
 // A send's attachments, by command id (unique across chats), kept past admission
 // until its receipt: the chip keeps only text, and a confirmed withdrawal must hand
 // back the file chips and upload fields too, or the resend cannot transfer the file.
@@ -227,7 +250,9 @@ function draftOf(key: string, content: string, recordedPaths: string[] = []): Wi
 }
 // Idle transcript echoes are recoverable drafts, not queue authority. The
 // command survives null -> assigned-session adoption; receipts clear it by id.
-const recoverySends = new Map<string, { sessionId: string | null; content: string; expiresAt: number }>();
+/** `creation`: this send asks for a new chat, by its request id, with the Away and worker it took from the page. Ends when that chat exists. */
+interface RecoverySend { sessionId: string | null; content: string; expiresAt: number; creation?: { requestId: string; away?: boolean; worker: DeviceIntent | null } }
+const recoverySends = new Map<string, RecoverySend>();
 const MAX_RECOVERY_SENDS = 50;
 const RECOVERY_SEND_TTL_MS = 30 * 60_000;
 function pruneRecoverySends(): void {
@@ -329,7 +354,18 @@ export const pendingQueue = {
 			returnSnapshot = null;
 			recoverySends.clear();
 			sendUploads.clear();
+			setKept([]);
 		}
+	},
+
+	keepWords: (words: KeptWords) => setKept([...kept, words]),
+	hasKeptWords: () => kept.length > 0,
+	/** A look, for the phone's worker switch: they stay kept. */
+	peekKeptWords: (): readonly KeptWords[] => kept,
+	takeKeptWords(): KeptWords[] {
+		const words = kept;
+		setKept([]);
+		return words.sort((a, b) => a.at - b.at);
 	},
 
 	/**
@@ -664,12 +700,12 @@ export const pendingQueue = {
 
 	/** Keep recoverable words until admission/refusal/receipt. Without a timeout
 	 * callback this is an idle transcript draft, never an optimistic queue row. */
-	trackSend(id: string | null, entry: PendingEntry, onTimeout?: () => void): void {
+	trackSend(id: string | null, entry: PendingEntry, onTimeout?: () => void, creation?: RecoverySend['creation']): void {
 		const key = removalKey(entry);
 		if (!onTimeout) {
 			pruneRecoverySends();
 			recoverySends.delete(key);
-			recoverySends.set(key, { sessionId: id, content: entry.content, expiresAt: Date.now() + RECOVERY_SEND_TTL_MS });
+			recoverySends.set(key, { sessionId: id, content: entry.content, expiresAt: Date.now() + RECOVERY_SEND_TTL_MS, ...(creation ? { creation } : {}) });
 			if (recoverySends.size > MAX_RECOVERY_SENDS) recoverySends.delete(recoverySends.keys().next().value!);
 			return;
 		}
@@ -701,12 +737,23 @@ export const pendingQueue = {
 	},
 
 	/** Refusals follow the command's compose, not the socket's current session. */
-	sendOwner(key: string): { sessionId: string | null } | undefined {
+	sendOwner(key: string): { sessionId: string | null; creating?: string; worker?: DeviceIntent | null } | undefined {
 		pruneRecoverySends();
 		const send = recoverySends.get(key);
-		if (send) return { sessionId: send.sessionId };
+		if (send) return { sessionId: send.sessionId, creating: send.creation?.requestId, worker: send.creation?.worker };
 		for (const [sessionId, state] of cancellations) {
 			if (state.sends.has(key) || state.removals.has(key)) return { sessionId };
+		}
+	},
+
+	/** The chat a send asked for exists, whichever chat is open now: its picks are
+	 *  that chat's for good. Returns whether it was sent with Away. */
+	creationMade(requestId: string): boolean | undefined {
+		for (const send of recoverySends.values()) {
+			if (send.creation?.requestId !== requestId) continue;
+			const { away } = send.creation;
+			delete send.creation;
+			return away;
 		}
 	},
 
@@ -732,12 +779,20 @@ export const pendingQueue = {
 		state?.sends.delete(key);
 	},
 
-	rejectSend(id: string | null, key: string, fallback?: string | null): void {
+	/** `notCreated`: the worker said that this send made no chat. Without that the
+	 *  chat may exist with its Away, so only the words and files come back. */
+	rejectSend(id: string | null, key: string, fallback?: string | null, notCreated = false): void {
 		const owner = this.sendOwner(key);
 		if (owner && owner.sessionId !== id) return;
 		const state = cancellationState(id);
 		const content = state.sends.get(key)?.content ?? recoverySend(id, key)?.content ?? fallback;
-		if (content != null && !state.withdrawn.has(key)) state.drafts.push(draftOf(key, content));
+		if (content != null && !state.withdrawn.has(key)) {
+			const draft = draftOf(key, content);
+			if (id !== null) state.drafts.push(draft);
+			else this.keepWords({ doc: JSON.stringify(restoreMessageDocument(content, draft.uploads?.paths, draft.uploads?.references)),
+				at: (recoverySend(id, key)?.expiresAt ?? Date.now() + RECOVERY_SEND_TTL_MS) - RECOVERY_SEND_TTL_MS,
+				away: notCreated && recoverySend(id, key)?.creation?.away });
+		}
 		sendUploads.delete(key);
 		state.withdrawn.add(key);
 		this.acknowledgeSend(id, key);

@@ -1,9 +1,9 @@
 /**
  * The phone's chat controls (docs/specs/phone-chat-controls.md): the sheets the
- * composer opens. The behaviours the
- * one-panel layout guaranteed (Away before the first message, the shared searchable model
- * picker with its context limit, one Back entry per sheet) are pinned here
- * against the sheet that now owns each.
+ * composer opens, one question each: the shared searchable model picker with
+ * its context limit, the permission, the tasks, and one Back entry per sheet.
+ * What the panel behind the tool button holds is pinned in
+ * ComposerPanel.test.ts.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
@@ -51,7 +51,6 @@ function props(overrides: Record<string, unknown> = {}) {
 	return {
 		open: false,
 		onClose: vi.fn(),
-		onOpenChange: vi.fn(),
 		modelOptions: [
 			{ value: 'sonnet', label: 'Sonnet', description: 'Balanced', group: 'Claude', groupKey: 'claude', groupSubtext: 'Pro' },
 			{ value: 'opus', label: 'Opus', description: 'Deep', group: 'Claude', groupKey: 'claude', groupSubtext: 'Pro' }
@@ -65,9 +64,6 @@ function props(overrides: Record<string, unknown> = {}) {
 		permissionOptions: ACCESS,
 		permissionValue: 'default',
 		onPermissionSelect: vi.fn(),
-		onToggleAway: vi.fn(),
-		awayAvailable: true,
-		showSetup: false,
 		...overrides
 	};
 }
@@ -83,17 +79,9 @@ async function openSheet(sheet: 'model' | 'permissions', overrides: Record<strin
 	return { view, given };
 }
 
-/** Setup as its tool opens it. */
-async function openSetup(overrides: Record<string, unknown> = {}) {
-	const given = props({ open: true, sheet: 'setup', ...overrides });
-	const view = render(MobileComposerControlsSheet, { props: given });
-	await tick();
-	return { view, given };
-}
-
 describe('the sheets', () => {
 	it('asks once more before Bypass, which one stray tap never turns on', async () => {
-		const { given } = await openSheet('permissions', { newChat: true });
+		const { given } = await openSheet('permissions', {});
 		expect(panel().getAttribute('aria-label')).toBe('Permission');
 		const access = within(panel()).getByRole('radiogroup', { name: 'Permission' });
 		expect(within(access).getAllByRole('radio').map((r) => r.getAttribute('aria-label'))).toEqual(['Ask first', 'Auto', 'Accept edits', 'Bypass']);
@@ -106,67 +94,37 @@ describe('the sheets', () => {
 		// Escape takes the question back and leaves the sheet open.
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(within(panel()).queryByRole('button', { name: 'Turn on Bypass' })).toBeNull();
-		expect(given.onOpenChange).not.toHaveBeenCalled();
+		expect(given.onClose).not.toHaveBeenCalled();
 		// A double tap on the word only asks.
 		await fireEvent.click(bypass);
 		await fireEvent.click(bypass);
 		expect(given.onPermissionSelect).not.toHaveBeenCalled();
 		await fireEvent.click(within(panel()).getByRole('button', { name: 'Turn on Bypass' }));
 		expect(given.onPermissionSelect).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
-		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
+		expect(given.onClose).toHaveBeenCalled();
 	});
 
-	it('reopened during its closing slide, it starts from the list, not the page it closed on', async () => {
-		// Setup among the tools reopens the sheet from outside it: the task
-		// list, a page with no way back, must not come back with it.
-		const onOpenChange = vi.fn();
-		const view = render(MobileComposerControlsSheet, { props: props({ onOpenChange, open: true, sheet: 'tasks' }) });
+	it('reopened during its closing slide, it shows what was asked for, not the sheet it closed on', async () => {
+		const onClose = vi.fn();
+		const view = render(MobileComposerControlsSheet, { props: props({ onClose, open: true, sheet: 'tasks' }) });
 		await tick();
 		expect(shownPage()).toBe('tasks');
-		await view.rerender(props({ onOpenChange, open: false, sheet: null }));
-		onOpenChange.mockClear();
-		await view.rerender(props({ onOpenChange, open: true, sheet: 'setup' }));
+		await view.rerender(props({ onClose, open: false, sheet: null }));
+		onClose.mockClear();
+		await view.rerender(props({ onClose, open: true, sheet: 'permissions' }));
 		await tick();
 		expect(panel().getAttribute('aria-hidden')).toBe('false');
-		expect(panel().getAttribute('aria-label')).toBe('Setup');
-		expect(shownPage()).toBe('main');
-		expect(onOpenChange).not.toHaveBeenCalled();
-	});
-
-	it('Setup holds only what has no control of its own on the composer', async () => {
-		// The dock hands the sheet no speed, and one handed to it draws nothing.
-		const { given } = await openSetup({ fastSupported: true, ultrafastSupported: true, onToggleFast: vi.fn(), onSelectSpeed: vi.fn() });
-		expect(within(panel()).getAllByRole('switch').map((s) => s.getAttribute('aria-label'))).toEqual(['Away mode']);
-		expect(panel().querySelector('[data-row="speed"]')).toBeNull();
-		const main = panel().querySelector<HTMLElement>('[data-page="main"]')!;
-		// The model, its effort and speed, usage and the permission are one tap away on the composer.
-		expect(main.querySelector('[data-model-in-use], [data-row="usage"], [role="radiogroup"], [role="slider"]')).toBeNull();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
+		expect(panel().getAttribute('aria-label')).toBe('Permission');
+		expect(shownPage()).toBe('permissions');
+		expect(onClose).not.toHaveBeenCalled();
 	});
 
 	it('a permission pick is done in one tap: it applies and closes', async () => {
 		const { given } = await openSheet('permissions');
 		await fireEvent.click(within(panel()).getByRole('radio', { name: 'Accept edits' }));
 		expect(given.onPermissionSelect).toHaveBeenCalledExactlyOnceWith('acceptEdits');
-		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
+		expect(given.onClose).toHaveBeenCalled();
 	});
-
-	it('lists Away only once the chat has started', async () => {
-		const { view, given } = await openSetup({ awayAvailable: false });
-		expect(within(panel()).queryByRole('switch', { name: /^Away mode/ })).toBeNull();
-		await view.rerender({ ...given, awayAvailable: true });
-		expect(within(panel()).getByRole('switch', { name: 'Away mode' }).getAttribute('aria-checked')).toBe('false');
-	});
-
-
-	it('turns Away on and stays open: a switch is not a pick', async () => {
-		const { given } = await openSetup();
-		await fireEvent.click(within(panel()).getByRole('switch', { name: 'Away mode' }));
-		expect(given.onToggleAway).toHaveBeenCalledOnce();
-		expect(given.onOpenChange).not.toHaveBeenCalled();
-	});
-
 
 	it('shows the app\'s model picker in Model, with its context limit, and closes on a pick', async () => {
 		vi.spyOn(api, 'get').mockResolvedValueOnce({
@@ -181,16 +139,15 @@ describe('the sheets', () => {
 			modelValue: 'prov:codex:gpt-6.1-sol', modelLabel: 'Sol 6.1'
 		});
 		expect(screen.getByRole('dialog', { name: 'Model' })).toBe(panel());
-		// One sheet, no page behind it: the search and the context limit are both here.
-		expect(within(panel()).queryByRole('button', { name: 'Back to Setup' })).toBeNull();
+		// The search and the context limit are both here.
 		expect(within(panel()).getByRole('textbox', { name: /Search models/i })).toBeTruthy();
 		expect(within(panel()).getByRole('button', { name: 'Go to Context limit for Sol 6.1' })).toBeTruthy();
 		await fireEvent.click(within(panel()).getByRole('radio', { name: '1M · Extended' }));
 		expect(given.onContextChoiceSelect).toHaveBeenLastCalledWith('1m');
-		expect(given.onOpenChange).not.toHaveBeenCalled();
+		expect(given.onClose).not.toHaveBeenCalled();
 		// Escape closes the sheet: there is no list to go back to.
 		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
+		expect(given.onClose).toHaveBeenCalled();
 	});
 
 	// The composer keeps its text field focused through the tap that opens a
@@ -236,7 +193,7 @@ describe('the sheets', () => {
 		const { given } = await openSheet('model');
 		await fireEvent.click(await within(panel()).findByRole('option', { name: /Sonnet/ }));
 		expect(given.onModelSelect).toHaveBeenCalledExactlyOnceWith('sonnet');
-		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
+		expect(given.onClose).toHaveBeenCalled();
 	});
 
 	it('says why a locked model cannot be changed, with nothing to pick', async () => {
@@ -306,7 +263,7 @@ describe('the sheets', () => {
 
 	it('pops its one history entry when it closes (#705)', async () => {
 		page.state = { mobileControls: true };
-		const { rerender } = render(MobileComposerControlsSheet, { props: props({ open: true, sheet: 'setup' }) });
+		const { rerender } = render(MobileComposerControlsSheet, { props: props({ open: true, sheet: 'permissions' }) });
 		await appHistory.settled();
 		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
 		const go = vi.spyOn(history, 'go').mockImplementation(() => {});
@@ -316,35 +273,35 @@ describe('the sheets', () => {
 	});
 
 	it('closes when Android Back pops its entry, without popping again', async () => {
-		const onOpenChange = vi.fn();
-		render(MobileComposerControlsSheet, { props: props({ open: true, sheet: 'setup', onOpenChange }) });
+		const onClose = vi.fn();
+		render(MobileComposerControlsSheet, { props: props({ open: true, sheet: 'permissions', onClose }) });
 		await appHistory.settled();
 		page.state = { mobileControls: true };
 		await tick();
 		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
 		page.state = {};
 		await tick();
-		expect(onOpenChange).toHaveBeenLastCalledWith(false);
+		expect(onClose).toHaveBeenCalled();
 		expect(back).not.toHaveBeenCalled();
 	});
 
 	it('a navigation from inside it (a chat opened) closes it, popping its entry once (#2261)', async () => {
-		// "Start your agent" in the Setup sheet's Runs on menu opens the agent's
+		// "Start your agent" in the Runs on menu opens the agent's
 		// chat: the sheet must leave first, not stay up over the new chat.
 		page.state = { mobileControls: true };
-		const onOpenChange = vi.fn();
-		const view = render(MobileComposerControlsSheet, { props: props({ open: true, sheet: 'setup', onOpenChange }) });
+		const onClose = vi.fn();
+		const view = render(MobileComposerControlsSheet, { props: props({ open: true, sheet: 'permissions', onClose }) });
 		await appHistory.settled();
 		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
 		const go = vi.spyOn(history, 'go').mockImplementation(() => {});
 		leaveOverlays();
-		expect(onOpenChange).toHaveBeenLastCalledWith(false);
-		await view.rerender(props({ open: false, onOpenChange }));
+		expect(onClose).toHaveBeenCalled();
+		await view.rerender(props({ open: false, onClose }));
 		await waitFor(() => expect(back).toHaveBeenCalledOnce());
 		expect(go).not.toHaveBeenCalled();
 		// Closed, it holds nothing: a later navigation leaves it alone.
-		onOpenChange.mockClear();
+		onClose.mockClear();
 		leaveOverlays();
-		expect(onOpenChange).not.toHaveBeenCalled();
+		expect(onClose).not.toHaveBeenCalled();
 	});
 });

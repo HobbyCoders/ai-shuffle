@@ -68,6 +68,7 @@
 	import NoProjectPill from './NoProjectPill.svelte';
 	import GitHeaderActions from '$lib/components/git/GitHeaderActions.svelte';
 	import { draftSetupPending, workerGitTargetFromKey, workerGitTargetKey } from './worker-git-target';
+	import { loadWorkerWorktrees, workerWorktrees } from '$lib/stores/session/draft-checkout';
 	import { forgeSignedIn, shouldShowHeaderGitActions } from './git-header-visibility';
 	import { chatHeaderTitle, NEW_CHAT_LABEL } from './chat-empty-state';
 	import { warmHighlighter } from '$lib/utils/shiki';
@@ -395,7 +396,13 @@
 	const activeWorktreeDeleted = $derived(activeSessionRow?.worktree_deleted ?? activeTab?.worktreeDeleted ?? false);
 	// Keyed by value so the Git load effect below re-runs only when the
 	// target really changes (see worker-git-target.ts).
-	const selectedWorkerTargetKey = $derived(workerGitTargetKey(activeTab));
+	const selectedWorkerTargetKey = $derived(workerGitTargetKey(activeTab, $workerWorktrees));
+	// Which worktrees its worker has decides where a draft with Worktree on runs.
+	const draftPlaceKey = $derived(activeTab && !activeTab.sessionId && activeTab.worktreeIntent === 'worktree'
+		? JSON.stringify([activeTab.project, activeTab.projectV2Id, activeTab.deviceIntent?.id]) : null);
+	$effect(() => {
+		if (draftPlaceKey) untrack(() => { void loadWorkerWorktrees($activeSession); });
+	});
 	const selectedWorkerTarget = $derived(workerGitTargetFromKey(selectedWorkerTargetKey));
 	const workerSetupPending = $derived(!!$newChatSetupNeed);
 	// A sent draft whose project is being set up, or whose chat is being created,

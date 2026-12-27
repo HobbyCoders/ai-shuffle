@@ -99,7 +99,9 @@ export async function waitChat(page, want, { timeout = 60_000 } = {}) {
 }
 
 /** The control that names the model: the model chip, or the model on a phone's status line. */
-const modelShown = (page) => page.getByRole('button', { name: /^Model: (?!model loading)/ }).first();
+const modelShown = (page) => page.getByRole('button', { name: /^Model: (?!model loading)/ })
+		// A phone's new chat keeps the model in its panel; its projects are in by then.
+		.or(page.locator('.project-names [aria-pressed="true"]')).first();
 
 /** Wait for the app's first screen: a chat with its model named, or the phone app's home. */
 export async function waitApp(page) {
@@ -241,7 +243,7 @@ export async function pick(trigger, popup, item, done) {
 		}
 		await done.waitFor({ timeout: 1000 });
 	};
-	// A phone keeps the new chat's setup controls in the Setup sheet.
+	// A phone keeps the new chat's setup controls in the panel.
 	if (await trigger.isVisible()) await steps();
 	else await withChatSetup(trigger.page(), steps);
 }
@@ -261,58 +263,62 @@ export async function openPopup(trigger, popup) {
 	throw new Error('popup never opened');
 }
 
-/** The phone's Setup sheet (agent, project, branch, worker), open. */
-const setupSheet = (page) => page.locator('.mcp.shown[data-sheet="setup"]');
+/** The panel behind the phone composer's tool button (tools and settings), open. */
+export const composerPanel = (page) => page.locator('.composer-panel:not([inert])');
 
 /** The phone composer's one tool button. */
 export const toolButton = (page) => page.locator('.phone-composer [data-tools-toggle]');
 
-/** Phone composer: run one of the tools (`data-tool`), out of the tool button. */
-export async function useTool(page, tool) {
-	// Not a tool still on its way back into the button: a closing row is inert.
-	const chip = page.locator(`.composer-line .tray:not([inert]) [data-tool="${tool}"]`);
-	for (let attempt = 0; attempt < 3 && !(await chip.isVisible()); attempt++) {
-		await toolButton(page).click();
-		await chip.waitFor({ timeout: 3000 }).catch(() => {});
-	}
-	await chip.click();
-}
+/**
+ * The new chat's controls: in place on a wide screen; on a phone its branch and
+ * worktree are on the page and the rest is in the panel.
+ */
+export const newChatHero = (page) => page.getByRole('region', { name: 'New chat' }).or(composerPanel(page));
 
 /**
- * Phone width keeps the selectors in the Setup sheet, reached from Setup among
- * the composer's tools. Does nothing on a wider window.
- * Returns whether it opened one, so the caller can close it again.
+ * Phone width keeps the selectors in the panel behind the tool button. Does
+ * nothing on a wider window.
+ * Returns whether it opened the panel, so the caller can close it again.
  */
 export async function openChatSetup(page) {
-	if (await setupSheet(page).isVisible()) return false;
+	if (await composerPanel(page).isVisible()) return false;
 	if (!(await toolButton(page).isVisible())) return false;
-	await useTool(page, 'setup');
-	await setupSheet(page).waitFor({ timeout: 10_000 });
+	for (let attempt = 0; attempt < 3 && !(await composerPanel(page).isVisible()); attempt++) {
+		await toolButton(page).click();
+		await composerPanel(page).waitFor({ timeout: 3000 }).catch(() => {});
+	}
+	await composerPanel(page).waitFor({ timeout: 10_000 });
 	return true;
 }
 
-/** Phone: the Permission sheet's modes, open. */
+/** Phone composer: run one of the tools (`data-tool`), out of the panel. */
+export async function useTool(page, tool) {
+	await openChatSetup(page);
+	await composerPanel(page).locator(`[data-tool="${tool}"]`).click();
+}
+
+/** Phone: the Permission sheet's modes, open over the panel. */
 async function openPhoneAccess(page) {
-	await useTool(page, 'permission');
+	await composerPanel(page).locator('[data-setting="permissions"]').click();
 	const sheet = page.locator('.mcp.shown[data-sheet="permissions"]');
 	await sheet.waitFor({ timeout: 10_000 });
 	return sheet;
 }
 const phoneMode = (sheet, name, checked) => sheet.getByRole('radiogroup', { name: 'Permission' }).getByRole('radio', { name, checked });
 
-/** Close the sheet `openChatSetup` opened. */
+/** Close the panel `openChatSetup` opened. */
 export async function closeChatSetup(page, opened) {
 	if (!opened) return;
-	// Escape steps back from a selector's page, then closes the sheet.
-	for (let press = 0; press < 4 && (await setupSheet(page).isVisible()); press++) {
+	// Escape closes a selector's sheet, then the panel.
+	for (let press = 0; press < 4 && (await composerPanel(page).isVisible()); press++) {
 		await page.keyboard.press('Escape');
-		await setupSheet(page).waitFor({ state: 'hidden', timeout: 1000 }).catch(() => {});
+		await composerPanel(page).waitFor({ state: 'hidden', timeout: 1000 }).catch(() => {});
 	}
-	await setupSheet(page).waitFor({ state: 'hidden', timeout: 5000 });
+	await composerPanel(page).waitFor({ state: 'hidden', timeout: 5000 });
 }
 
 /**
- * Run `steps` against the new chat's setup controls: inside the Setup sheet on
+ * Run `steps` against the new chat's setup controls: inside the panel on
  * a phone, in place on a wider screen. Nests safely; the outermost call closes it.
  */
 export async function withChatSetup(page, steps) {
@@ -325,6 +331,8 @@ export async function withChatSetup(page, steps) {
 /** Pick the seed's Dev agent on the new-session hero (the preview cookie cannot persist a default). */
 export async function pickAgent(page, hero) {
 	const agentMenu = page.getByRole('menu', { name: 'Agent selection' });
+	// On a phone the agent is in the panel, outside the hero. A caller may also pass the whole page.
+	if (hero !== page) hero = hero.or(composerPanel(page));
 	await pick(
 		hero.getByRole('button', { name: /^Agent:/ }),
 		agentMenu,
@@ -370,16 +378,18 @@ export async function withoutSavedAgentPick(page) {
 	}, 'composer.profile');
 }
 
-/** The mode in use reads `mode`; `reselect` picks it once more. On a phone it is among the tools. */
+/** The mode in use reads `mode`; `reselect` picks it once more. On a phone it is in the panel. */
 export async function expectAccess(page, mode, { reselect = false } = {}) {
 	const name = new RegExp(`^${mode}\\b`);
 	if (await toolButton(page).isVisible()) {
+		const panel = await openChatSetup(page);
 		const sheet = await openPhoneAccess(page);
 		await phoneMode(sheet, name, true).waitFor({ timeout: 10_000 });
 		// A pick closes the sheet, as Escape does.
 		if (reselect) await phoneMode(sheet, name, true).click();
 		else await page.keyboard.press('Escape');
 		await sheet.waitFor({ state: 'hidden', timeout: 5000 });
+		await closeChatSetup(page, panel);
 		return;
 	}
 	const access = page.getByRole('button', { name: new RegExp(`^Permission mode: ${mode}`) }).first();
@@ -399,6 +409,7 @@ export async function expectAccess(page, mode, { reselect = false } = {}) {
 export async function pickAccess(page, mode) {
 	if (await toolButton(page).isVisible()) {
 		const name = new RegExp(`^${mode}\\b`, 'i');
+		const panel = await openChatSetup(page);
 		const sheet = await openPhoneAccess(page);
 		const radio = phoneMode(sheet, name);
 		const already = (await radio.getAttribute('aria-checked')) === 'true';
@@ -406,6 +417,7 @@ export async function pickAccess(page, mode) {
 		await radio.click();
 		if (!already && /^bypass/i.test(mode)) await sheet.getByRole('button', { name: 'Turn on Bypass' }).click();
 		await sheet.waitFor({ state: 'hidden', timeout: 5000 });
+		await closeChatSetup(page, panel);
 		if (!already) await expectAccess(page, mode);
 		return;
 	}
@@ -434,7 +446,18 @@ export async function slideToApprove(prompt) {
 export const projectPickerItem = (page, project = PROJECT) =>
 	page.locator('.picker-dropdown').getByRole('button', { name: project, exact: true });
 
+/** The new chat has no project: "No project" on a wide screen's row, or picked among a phone's names. */
+export const noProjectPicked = (page) => page.getByRole('region', { name: 'New chat' }).getByRole('button', { name: /^No project/ })
+	.or(page.locator('.project-names [data-name="No project"][aria-pressed="true"]'));
+
 export async function pickProject(page, hero, project = PROJECT) {
+	// A phone has the project names along the top of the page.
+	const name = page.locator(`.project-names [data-name="${project}"]`);
+	if (await toolButton(page).isVisible()) {
+		await name.click();
+		await name.and(page.locator('[aria-pressed="true"]')).waitFor({ timeout: 10_000 });
+		return;
+	}
 	const item = projectPickerItem(page, project);
 	await pick(hero.getByRole('button', { name: /^No project/ }), item, item, hero.getByRole('button', { name: `Workspace folders: ${project}` }));
 }
@@ -446,7 +469,7 @@ export async function pickProject(page, hero, project = PROJECT) {
 export async function openNewChat({ page, status }, { project = null } = {}) {
 	await gotoApp(page, status);
 	await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
-	const hero = page.getByRole('region', { name: 'New chat' });
+	const hero = newChatHero(page);
 	await hero.waitFor();
 	await pickAgent(page, hero);
 	if (project) await pickProject(page, hero, project);

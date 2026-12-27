@@ -1,142 +1,226 @@
 <script lang="ts">
 	/**
-	 * NewChatStart: what sits under the words of a new chat on the phone. The
-	 * line they are written on, the recent projects as plain words, and one quiet
-	 * note when the chat will not run in the usual place or Send waits for an
-	 * agent. The question above it is the empty composer's own text (ChatInput).
+	 * NewChatStart: what a new chat on the phone has under its words. The line
+	 * they are written on, which is also the branch (ForkLine); the branch and the
+	 * worktree in words, with the plain list a tap on the branch opens; and one
+	 * quiet note when the plan runs low, the chat will not run in the usual place
+	 * or Send waits for an agent. The projects are at the top (ProjectNames); model,
+	 * effort and the rest are in the panel behind the tool button (ComposerPanel).
 	 */
+	import { onMount } from 'svelte';
 	import { TriangleAlert } from 'lucide-svelte';
+	import CreateBranchModal from '$lib/components/git/CreateBranchModal.svelte';
+	import ExecutionModeBar from '$lib/components/layout/ExecutionModeBar.svelte';
 	import NewChatSetupCallout from '$lib/components/layout/NewChatSetupCallout.svelte';
-	import { buildWorkspacePickerItems, projectRecency, rankPickerItems, selectedPickerId, type WorkspacePickerItem } from '$lib/components/layout/workspace-catalog';
-	import WritingLine from '$lib/components/ui/WritingLine.svelte';
+	import WorkspaceSelector from '$lib/components/layout/WorkspaceSelector.svelte';
 	import { selfWorkerName, workerDisplayName } from '$lib/components/ui/worker-name';
+	import { closeOnBack } from '$lib/navigation/close-on-back.svelte';
 	import { activeSession } from '$lib/stores/active-session';
-	import { clusterProjects, profiles, projectCatalogReady, projects, sessions } from '$lib/stores/app-data.svelte';
+	import { profiles } from '$lib/stores/app-data.svelte';
+	import { sourceControlAuthenticated as githubAuthenticated } from '$lib/stores/auth.svelte';
+	import { git } from '$lib/stores/git.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
+	import { newChatSetupNeed } from '$lib/stores/project-setup';
 	import { workerInstalls } from '$lib/stores/worker-presence';
 	import { UI_MOUNT } from '$lib/utils/ui-signature';
-	import type { ComposerSetupRow } from '../composer-shell';
-	import { newChatNotes } from './context-line';
+	import BranchSelector from '../BranchSelector.svelte';
+	import type { ComposerSheetKind, ComposerUsageState } from '../composer-shell';
+	import { composerIsGitRepo, draftIsGitRepo, ownsGitStatus, shouldShowEmptyStateBranchPill } from '../contextPills';
+	import { newChatNotes, type NewChatNote } from './context-line';
+	import ForkLine from './ForkLine.svelte';
+	import { projectPicker } from './new-chat-projects.svelte';
+	import { pickerHosts } from './picker-hosts.svelte';
 
 	interface Props {
-		question: string;
 		/** A sheet is open, so the sheet is the region now. */
 		sheetOpen: boolean;
 		agentNeeded?: string | null;
-		panelId?: string;
-		/** Open Setup on the selector for the tapped note. */
-		onOpen: (row: ComposerSetupRow) => void;
+		usage?: ComposerUsageState | null;
+		sheetId?: string;
+		onOpenSheet: (kind: ComposerSheetKind) => void;
+		/** Open the agent's or the worker's list, over the panel that holds it. */
+		onOpenSetting: (setting: 'agent' | 'worker') => void;
+		listening?: boolean;
+		level?: () => number;
+		/** The branch list is open: it needs the room under the line. */
+		listOpen?: boolean;
 	}
 
-	let { question, sheetOpen, agentNeeded = null, panelId, onOpen }: Props = $props();
+	let { sheetOpen, agentNeeded = null, usage = null, sheetId, onOpenSheet, onOpenSetting, listening = false, level, listOpen = $bindable(false) }: Props = $props();
 
-	const MAX_PROJECTS = 8;
 	let root = $state<HTMLElement | null>(null);
-	let writing = $state<WritingLine | null>(null);
+	let line = $state<ForkLine | null>(null);
+	let picker = $state<ReturnType<typeof WorkspaceSelector> | null>(null);
+	let listHost = $state<HTMLElement | null>(null);
 
-	/** Send a ripple along the line from a point on the screen. */
 	export function ripple(clientX: number, power = 1): void {
-		if (root) writing?.pluck(clientX - root.getBoundingClientRect().left, power);
+		line?.pluck(clientX, power);
 	}
 	export function lineElement(): HTMLElement | null {
-		return root?.querySelector('.writing-line') ?? null;
+		return root?.querySelector('.fork-line') ?? null;
 	}
 
-	// The composer's own picker list. A project that is only on another worker
-	// stays in Setup, where the worker is named.
-	const items = $derived(buildWorkspacePickerItems($projects, $clusterProjects));
-	const picked = $derived(selectedPickerId($activeSession.project, $activeSession.projectV2Id, items));
-	const recent = $derived.by(() => {
-		if (!$projectCatalogReady) return [];
-		const ranked = rankPickerItems(items, '', projectRecency(items, $sessions)).filter((item) => !item.remoteOnly);
-		const shown = ranked.slice(0, MAX_PROJECTS);
-		const chosen = items.find((item) => item.id === picked);
-		return chosen && !shown.includes(chosen) ? [chosen, ...shown.slice(0, MAX_PROJECTS - 1)] : shown;
+	const hasProject = $derived(!!($activeSession.project || $activeSession.projectV2Id));
+	// The controls' own gates (ExecutionModeBar, NewSessionSentence): a worktree
+	// for a git project, the checkout's branch where it can be changed.
+	const canFork = $derived(hasProject && draftIsGitRepo($git, $activeSession));
+	const forked = $derived(canFork && $activeSession.worktreeIntent === 'worktree');
+	const showCheckoutBranch = $derived(shouldShowEmptyStateBranchPill({
+		messageCount: 0,
+		project: $activeSession.project || null,
+		githubAuthenticated: $githubAuthenticated,
+		worktreeIntent: $activeSession.worktreeIntent,
+		isGitRepo: composerIsGitRepo($git, $activeSession)
+	}));
+	// Setting the project up on a worker clones it, so it starts on that branch.
+	// Else it is the chosen worker's own, never one still shown for the place before.
+	const checkoutBranchName = $derived($newChatSetupNeed ? 'the default branch' : hasProject && ownsGitStatus($git, $activeSession) ? $git.status?.current_branch ?? null : null);
+	let creatingBranch = $state(false);
+
+	// The list is a Back step of its own.
+	let where = $state<HTMLElement | null>(null);
+	const openTrigger = () => where?.querySelector<HTMLElement>('[aria-expanded="true"]') ?? null;
+	$effect(() => {
+		const host = listHost;
+		if (!host || typeof MutationObserver === 'undefined') return;
+		const observer = new MutationObserver(() => { listOpen = host.childElementCount > 0; });
+		observer.observe(host, { childList: true });
+		return () => observer.disconnect();
 	});
-	function pick(item: WorkspacePickerItem, event: MouseEvent) {
-		const word = event.currentTarget as HTMLElement;
-		const box = word.getBoundingClientRect();
-		ripple(box.left + box.width / 2, 1.4);
-		word.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
-		if (item.id !== picked) activeSession.setProject(item.project, item.projectV2Id, { user: true });
-	}
+	closeOnBack('branchList', { key: () => null, isOpen: () => listOpen, close: () => openTrigger()?.click(), reopen: () => false, afterOthers: true });
+
+	onMount(() => {
+		const open = () => picker?.openPicker();
+		projectPicker.open = open;
+		return () => { if (projectPicker.open === open) projectPicker.open = null; };
+	});
 
 	const intentName = $derived($activeSession.deviceIntent?.name ? workerDisplayName($activeSession.deviceIntent.name) : null);
 	const notes = $derived(newChatNotes({
 		agentNeeded,
-		pickedWorkerName: intentName !== selfWorkerName($workerInstalls) ? intentName : null,
-		pickedBranch: $activeSession.selectedWorktreeBranch
+		plan: usage?.plan ?? null,
+		pickedWorkerName: intentName !== selfWorkerName($workerInstalls) ? intentName : null
 	}));
-	function openNote(row: ComposerSetupRow) {
+	function openNote(note: NewChatNote) {
+		if (note.about === 'usage') onOpenSheet('usage');
 		// No agent to choose from: the page that makes one.
-		if (row === 'agent' && $profiles.length === 0) layout.openFeaturePage('profile');
-		else onOpen(row);
+		else if (note.about === 'agent' && $profiles.length === 0) layout.openFeaturePage('profile');
+		else onOpenSetting(note.about);
 	}
 </script>
 
 <section class="new-chat-start" bind:this={root} aria-label={sheetOpen ? undefined : 'New chat'} data-ui-mount={UI_MOUNT.newSessionHero}>
-	<h1 class="sr-only">{question}</h1>
-	<WritingLine bind:this={writing} />
-	{#if recent.length}
-		<div class="projects" role="group" aria-label="Project" data-no-drawer-swipe>
-			{#each recent as item (item.id)}
-				<button type="button" class="project" data-name={item.name} aria-pressed={item.id === picked} onclick={(event) => pick(item, event)}>{item.name}</button>
-			{/each}
+	<h1 class="sr-only">New chat</h1>
+	<ForkLine bind:this={line} {forked} {listening} {level} onFork={canFork ? (next) => activeSession.setWorktreeIntent(next ? 'worktree' : 'local') : undefined} />
+	{#if canFork}
+		<div class="where" role="group" aria-label="Branch and worktree" bind:this={where}>
+			<ExecutionModeBar variant="line" branchMenuHost={listHost}>
+				{#snippet checkoutBranch()}
+					{#if showCheckoutBranch && !$newChatSetupNeed}
+						<BranchSelector variant="line" menuHost={listHost} onClickNewBranch={() => (creatingBranch = true)} />
+					{:else if checkoutBranchName}
+						<span class="where-tok still">On {checkoutBranchName}</span>
+					{/if}
+				{/snippet}
+			</ExecutionModeBar>
 		</div>
 	{/if}
-	{#if notes.length}
-		<div class="notes">
-			{#each notes as note (note.row)}
-				<button type="button" class="note" class:needed={note.needed} data-row={note.row} data-agent-requirement={note.needed ? '' : undefined}
-					aria-haspopup="dialog" aria-controls={panelId} onclick={() => openNote(note.row)}>
-					{#if note.needed}<TriangleAlert size={16} strokeWidth={2} aria-hidden="true" />{/if}{note.text}
-				</button>
-			{/each}
+	<div class="list" bind:this={listHost}></div>
+	{#if !listOpen}
+		<!-- Scrolls where the page is too low for it: a phone on its side, large text. -->
+		<div class="under">
+			{#if notes.length}
+				<div class="notes">
+					{#each notes as note (note.about)}
+						<button type="button" class="note {note.tone ?? ''}" data-note={note.about} data-agent-requirement={note.about === 'agent' ? '' : undefined}
+							aria-haspopup="dialog" aria-controls={note.about === 'usage' ? sheetId : undefined} onclick={() => openNote(note)}>
+							{#if note.tone}<TriangleAlert size={16} strokeWidth={2} aria-hidden="true" />{/if}{note.text}
+						</button>
+					{/each}
+				</div>
+			{/if}
+			{#if hasProject}
+				<!-- The picked worker lacks the project: say so, and that Send sets it up first. -->
+				<NewChatSetupCallout />
+			{/if}
 		</div>
 	{/if}
-	{#if $activeSession.project || $activeSession.projectV2Id}
-		<!-- The picked worker lacks the project: say so, and that Send sets it up first. -->
-		<NewChatSetupCallout />
-	{/if}
+	<!-- The names at the top open this one from "More": every project, and adding one. -->
+	{#key hasProject}
+		<WorkspaceSelector bind:this={picker} variant="sentence" headless sheetMode menuHost={pickerHosts.project}
+			selectedProject={$activeSession.project} selectedProjectV2Id={$activeSession.projectV2Id}
+			onSelectProject={(projectId, projectV2Id) => activeSession.setProject(projectId, projectV2Id ?? null, { user: true })} />
+	{/key}
 </section>
 
+{#if showCheckoutBranch}
+	<CreateBranchModal open={creatingBranch} onClose={() => (creatingBranch = false)} onCreated={() => git.refreshStatus()} />
+{/if}
+
 <style>
-	.new-chat-start { min-width: 0; }
-	/* Plain words, edge to edge: they scroll out under the screen's own edge. */
-	.projects {
-		display: flex;
-		gap: 4px;
-		margin: 0 calc(var(--new-chat-edge, 24px) * -1);
-		padding: 0 calc(var(--new-chat-edge, 24px) - 12px);
-		overflow-x: auto;
-		scrollbar-width: none;
-	}
-	.projects::-webkit-scrollbar { display: none; }
-	button {
+	.new-chat-start { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+	/* The line runs off the screen's right edge; the words under it keep to the margin. */
+	.new-chat-start > :global(.fork-line) { flex: none; width: calc(100% + var(--new-chat-edge, 24px)); }
+	.where { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; min-height: 44px; margin-top: -6px; }
+	.where :global(.where-tok) {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+		max-width: 100%;
+		min-height: 44px;
+		padding: 0;
 		border: 0;
 		background: transparent;
-		color: var(--muted-foreground);
+		color: var(--foreground);
 		font: inherit;
+		font-size: 1rem;
+		text-align: left;
 		cursor: pointer;
 		-webkit-tap-highlight-color: transparent;
 	}
-	button:focus-visible { outline: 2px solid var(--ring); outline-offset: -4px; border-radius: var(--radius-control); }
-	.project {
-		display: inline-flex;
-		flex-direction: column;
-		justify-content: center;
-		flex: none;
-		min-width: 44px;
-		height: 44px;
-		padding: 0 12px;
-		font-size: 1rem;
-		white-space: nowrap;
+	.where :global(.where-tok > span) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.where :global(.where-branch) { flex: 0 1 auto; min-width: 0; display: flex; }
+	.where :global(.where-tok:active:not(:disabled)) { opacity: 0.55; }
+	.where :global(.where-tok:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 8px; }
+	.where :global(.where-tok > svg) { flex: none; color: var(--muted-foreground); transition: transform var(--dur-quick) ease; }
+	.where :global(.where-tok[aria-expanded='true'] > svg) { transform: rotate(180deg); }
+	.where :global(.where-tok.still), .where :global(.where-tok:disabled) { cursor: default; }
+	.where :global(.where-fork) { flex: none; margin-left: auto; color: var(--muted-foreground); }
+	.where :global(.where-fork[aria-checked='true']) { color: var(--primary); }
+
+	/* ── The plain list a tap on the branch opens ── */
+	.list { flex: 0 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; }
+	.list:empty { display: none; }
+	.list::-webkit-scrollbar { display: none; }
+	.list :global(.branch-dropdown) { position: static; width: auto; min-width: 0; max-width: none; max-height: none; margin: 0; padding: 0 0 8px; overflow: visible; border: 0; border-radius: 0; background: none; box-shadow: none; animation: list-in var(--dur-move) var(--spring-move); }
+	@keyframes list-in { from { opacity: 0; transform: translateY(-10px); } }
+	.list :global(:is(.branch-item, .dropdown-item)) { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; margin: 0; padding: 6px 0; border-radius: 0; background: none; color: var(--muted-foreground); font-size: 1rem; }
+	.list :global(:is(.branch-item, .dropdown-item):is(.active)) { color: var(--foreground); }
+	.list :global(:is(.branch-item, .dropdown-item):active:not(:disabled)) { opacity: 0.55; }
+	.list :global(:is(.branch-item, .dropdown-item):focus-visible) { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: 8px; }
+	/* A short line before each name, lit on the one that is picked. */
+	.list :global(:is(.branch-item, .dropdown-item)::before) { content: ''; flex: none; width: 30px; height: 2px; border-radius: 1px; background: currentColor; opacity: 0.5; }
+	.list :global(:is(.branch-item, .dropdown-item).active::before) { opacity: 1; }
+	.list :global(:is(.branch-item, .dropdown-item) > svg) { display: none; }
+	.list :global(:is(.branch-section-label, .dropdown-section-label)) { padding: 8px 0 2px; font-size: 0.8125rem; font-weight: 400; letter-spacing: normal; text-transform: none; color: var(--muted-foreground); }
+	.list :global(:is(.branch-divider, .dropdown-divider)) { display: none; }
+	.list :global(:is(.branch-loading, .branch-empty, .dropdown-empty)) { padding: 12px 0; font-size: 1rem; text-align: left; justify-content: flex-start; }
+	.list :global(:is(.branch-location-badge, .auto-hint)) { padding: 0; background: none; color: var(--muted-foreground); font-size: 0.8125rem; font-weight: 400; }
+	.list :global(.dropdown-search) { padding: 0; border: 0; }
+	.list :global(.branch-search-input) { min-height: 44px; font-size: 16px; }
+
+	.under { flex: 0 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; }
+	.under :global(.ncs-btn) { min-height: 44px; }
+	.notes { display: flex; flex-wrap: wrap; column-gap: 20px; }
+	.note { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--muted-foreground); font: inherit; font-size: 0.9375rem; text-align: start; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+	.note:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 8px; }
+	.note :global(svg) { flex: none; }
+	.note.warning { color: color-mix(in oklab, var(--warning) 68%, var(--foreground)); }
+	.note.danger { color: var(--destructive); }
+
+	@media (prefers-reduced-motion: reduce) {
+		.where :global(.where-tok > svg) { transition: none; }
+		.list :global(.branch-dropdown) { animation: none; }
 	}
-	.project[aria-pressed='true'] { color: var(--foreground); font-weight: 600; }
-	/* Holds the bold width, so a pick never shifts the words beside it. */
-	.project::after { content: attr(data-name); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
-	.notes { display: flex; flex-wrap: wrap; margin-left: -12px; }
-	.note { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px; font-size: 0.9375rem; text-align: start; }
-	.note.needed { color: var(--foreground); }
-	.note.needed :global(svg) { flex: none; color: var(--warning); }
 </style>

@@ -47,7 +47,11 @@ def local_state(project_v2_id: str, *, public: bool = False) -> dict[str, Any]:
         if not public:
             entry.update(params=row.get("params"), result=row.get("result"))
         recent.append(entry)
+    from app.core.checkout_manager import branches_with_checkout
+    from app.db.projects_v2 import get_project_v2
+    project = get_project_v2(project_v2_id)
     return {"eligible": checkouts.has_active_base_checkout(project_v2_id, runtime_id),
+            "worktree_branches": branches_with_checkout(project, runtime_id) if project else [],
             "checkouts": summaries, "recent_ops": recent}
 
 

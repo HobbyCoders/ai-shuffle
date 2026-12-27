@@ -33,17 +33,18 @@ import {
 	getPersistedWorktreeIntent, setPersistedWorktreeIntent, projectRejectsWorktrees,
 	getPersistedModel, getPersistedEffort, getPersistedPermissionMode, normalizePermissionMode, getPersistedFastMode, getPersistedUltrafastMode,
 	getPersistedContextWindowChoice, setPersistedRunBinding,
-	reconciledSessionMode, attachedSinceSaved, listedComposeMode, sessionModelBinding, type AttachRowFields, SPENT_CHECKOUT,
+	reconciledSessionMode, attachedSinceSaved, listedComposeMode, sessionModelBinding, type AttachRowFields,
 } from './session/session-switcher';
 import { sessionRuntimeReset } from './session/session-reset';
 
 // Extracted sub-modules
 import type { SendReservation } from './session/send-order';
 import type { Creation } from './session/message-sender';
+import { pendingQueue, type KeptWords } from './session/pending-queue';
 import type { HandedNewChat } from './session/handed-drafts';
 import { resolveSessionProject } from './session/session-project';
 import { createSessionInit, setSkipRestore, bumpInitGeneration, getInitGeneration, tabWillRestoreChat, noteBootProjectPick } from './session/session-init';
-import { holdsDispatchedOpening } from './session/worktree-opening';
+import { holdsDispatchedOpening, pendingOpening, returnOpening } from './session/worktree-opening';
 // V2 Phase 1: SSE-fed reducer store for v2_stream sessions (single writer).
 import { markChatUnavailable, clearUnavailableChat } from './unavailable-chat';
 import { feedController } from './session/v2/feed-controller';
@@ -52,6 +53,7 @@ import { queueHydration } from './session/queue-hydration';
 import { markBindingHydrated, markBindingPicked, type ComposerBindingFlags } from './session/composer-binding';
 import { createPermissionHandler } from './session/permission-handler';
 import { createDraftManager } from './session/draft-manager';
+import { checkoutFields, pickOf, spentCheckout, type CheckoutPick } from './session/draft-checkout';
 import { hasComposerDraft } from './session/composer-suggestion';
 import { readDraft } from './session/draft-persistence';
 import { registerReloadBlocker } from '$lib/services/app-update';
@@ -320,14 +322,15 @@ export interface ActiveSessionState {
 	 *  its own disk via the durable git-ops queue. Cleared as soon as the query
 	 *  is sent: the session row itself then carries the ownership. */
 	deviceIntent: DeviceIntent | null;
+	/** Away as picked on the New chat page: a part of its draft, stored with the
+	 *  chat when the send or call creates it. Meaningless once `sessionId` is set. */
+	newChatAway?: boolean;
 	/** This view composed this conversation, rather than opening existing history.
 	 *  Ephemeral: navigation/reload must check a mirror's opening checkpoint. */
 	createdFromComposer?: boolean;
 	worktreeBranch: string;
 	worktreeBaseBranch: string;
 	worktreeCreateNewBranch: boolean;
-	/** The staged `worktreeBranch` exists but its checkout is only created by the first send. */
-	worktreeCheckoutPending: boolean;
 	worktreeId: string | null;
 	worktreeMode: 'new' | 'existing';
 	selectedWorktreeBranch: string | null;
@@ -431,11 +434,11 @@ export interface PersistedSession {
 	/** `worktreeBranch` has no checkout yet (see ActiveSessionState). Without
 	 *  them a reload mid-opening treats the branch as an existing checkout. */
 	worktreeCreateNewBranch?: boolean;
-	worktreeCheckoutPending?: boolean;
 	worktreeBaseBranch?: string;
 	selectedWorktreeBranch?: string | null;
 	worktreeMode?: 'new' | 'existing';
 	worktreeDeleted?: boolean;
+	newChatAway?: boolean;
 }
 
 // ─── Module-Level Helpers ────────────────────────────────────────────────────
@@ -492,18 +495,10 @@ function defaultState(): ActiveSessionState {
 		draft: '',
 		scrollTop: 0,
 		streamStartTime: null,
-		worktreeIntent: 'local',
+		...checkoutFields({ kind: 'off' }),
 		deviceIntent: getPersistedDeviceIntent(),
-		worktreeBranch: '',
-		worktreeBaseBranch: '',
-		worktreeCreateNewBranch: false,
-		worktreeCheckoutPending: false,
-		worktreeId: null,
-		worktreeMode: 'new',
-		selectedWorktreeBranch: null,
 		isCreatingWorktree: false,
 		worktreeError: null,
-		worktreeDeleted: false,
 		pendingRestorePrompt: null,
 		isRestoringSession: false,
 		isLoadingSession: false,
@@ -918,16 +913,6 @@ feedController.attach({
 
 // ─── Exported Store ──────────────────────────────────────────────────────────
 
-/** Remember the staged branch until a session is created on it (one-time, #1528). */
-function rememberBranchIntent() {
-	composerPreferences.rememberCheckout({projectId:_state.project, projectV2Id:_state.projectV2Id}, _state.worktreeBranch ? {
-		kind:'branch', projectId:_state.project, projectV2Id:_state.projectV2Id,
-		branch:_state.worktreeBranch, baseBranch:_state.worktreeBaseBranch,
-		createNew:_state.worktreeCreateNewBranch,
-		...(_state.worktreeCheckoutPending ? {checkoutPending:true} : {}),
-	} : null);
-}
-
 /** The owner's fast-mode pick for `model`; a never-picked model keeps `current`. Off where unsupported. */
 function fastModeForModel(model: string | null, current: boolean): boolean {
 	if (!isFastModeCapable(model || getDefaultModel())) return false;
@@ -1119,25 +1104,28 @@ function composerCheckoutDefaults(code: boolean, selectedProject: {projectId:str
 	const checkout = intent === 'worktree' && picks.checkout && !composerPreferences.checkoutClaimed
 		&& (picks.checkout.projectV2Id ? picks.checkout.projectV2Id === project.projectV2Id : picks.checkout.projectId === project.project)
 		? picks.checkout : null;
-	// A legacy worktree ID belongs to its original checkout. Never transplant
-	// it into a different runner's clone, even when both share a Git origin.
-	const existing = checkout?.kind === 'existing' ? checkout : null;
+	const worker = _state.deviceIntent;
 	// Staging a branch protects this composer from later defaults. Wait for
 	// its project to resolve first, or that guard also blocks a late catalog
 	// from mapping a shared UUID to this worker's local clone.
 	const projectResolved = !!project.project || (!!project.projectV2Id
 		&& appData.current.clusterProjects.some(p => p.project_v2_id === project.projectV2Id
 			&& p.local_project_id === null));
-	const branch = checkout?.kind === 'branch' && projectResolved ? checkout : null;
-	const localCheckout = existing && existing.projectId === project.project && !!project.project;
+	// A legacy worktree ID belongs to its original checkout. Never transplant
+	// it into a different runner's clone, even when both share a Git origin.
+	const pick: CheckoutPick = intent !== 'worktree' ? { kind: 'off' }
+		: checkout?.kind === 'branch' && projectResolved
+			? { kind: 'branch', branch: checkout.branch, create: checkout.createNew, from: checkout.baseBranch }
+		: checkout?.kind === 'existing' && (projectResolved || !worker?.id)
+			? checkout.projectId === project.project && project.project
+				? { kind: 'row', id: checkout.worktreeId, branch: checkout.branch }
+				: { kind: 'unavailable', branch: checkout.branch }
+		: { kind: 'auto' };
+	const fields = checkoutFields(pick, worker);
 	return {
 		...(code ? project : {project:'', projectV2Id:null}),
-		worktreeIntent:intent,
-		worktreeId:localCheckout ? existing!.worktreeId : null,
-		selectedWorktreeBranch:existing?.branch ?? null,
-		worktreeBranch:branch?.branch ?? '', worktreeBaseBranch:branch?.baseBranch ?? '',
-		worktreeCreateNewBranch:branch?.createNew ?? false, worktreeCheckoutPending:branch?.checkoutPending ?? false, worktreeMode:existing ? 'existing' as const : 'new' as const,
-		worktreeError:existing && !localCheckout ? 'The selected worktree belongs to another device. Select an available worktree to continue.' : null,
+		...fields,
+		worktreeError:pickOf(fields).kind === 'unavailable' ? 'The selected worktree belongs to another device. Select an available worktree to continue.' : null,
 	};
 }
 
@@ -1190,7 +1178,7 @@ export const activeSession = {
 	 * While a link opens another chat, "New chat" finds it.
 	 */
 	keepNewChat({ draft, ...place }: HandedNewChat) {
-		const compose = { ...place, draft, worktreeIntent: getPersistedWorktreeIntent(place.project, place.projectV2Id) };
+		const compose = { ...place, draft, ...spentCheckout({ worktreeIntent: getPersistedWorktreeIntent(place.project, place.projectV2Id) }) };
 		if (tabWillRestoreChat()) sessionEphemeralCache.save('__new_chat__', { ..._state, ...compose });
 		else _update(s => ({ ...s, ...compose, mode: place.project || place.projectV2Id ? 'code' : 'chat' }));
 	},
@@ -1199,6 +1187,7 @@ export const activeSession = {
 		bumpInitGeneration();
 		setSkipRestore(false);
 		sessionInitModule.destroy();
+		pendingQueue.reset(null, true); // Refused words still waiting for their chat.
 	},
 
 	// ── Session Navigation (delegated to session-switcher) ─────────
@@ -1214,6 +1203,7 @@ export const activeSession = {
 		const leavingOpening = holdsDispatchedOpening(_state, getInitGeneration());
 		if (!(options.reopen && _state.sessionId === sessionId)) bumpInitGeneration();
 		void switcher.switchSession(sessionId, projectId, worktreeInfo, title, projectV2Id, leavingOpening);
+		if (leavingOpening) void returnOpening(pendingOpening()!);
 	},
 
 	newChat: (options?: { initialLanding?: boolean }) => {
@@ -1223,6 +1213,7 @@ export const activeSession = {
 		const leavingOpening = holdsDispatchedOpening(_state, getInitGeneration());
 		bumpInitGeneration();
 		const { restoredDraft } = switcher.newChat({ ...options, leavingOpening });
+		if (leavingOpening) void returnOpening(pendingOpening()!);
 		// The run binding follows the account defaults; the compose starts
 		// without a project. A kept draft keeps its place and binding as picked.
 		if (!restoredDraft) activeSession.applyComposerDefaults();
@@ -1230,7 +1221,7 @@ export const activeSession = {
 
 	// ── Messaging (delegated to message-sender) ─────────────────────
 
-	sendMessage: (prompt: string, options?: { skipWorktreeSetup?: boolean; skipMessageAppend?: boolean; pendingUploadPaths?: string[]; compactFirst?: boolean; stillAtDestination?: () => boolean; notesForm?: { pathPrompt: string; runsHere: () => Promise<boolean> }; onDispatched?: () => void; turn?: SendReservation }) =>
+	sendMessage: (prompt: string, options?: { skipWorktreeSetup?: boolean; skipMessageAppend?: boolean; pendingUploadPaths?: string[]; compactFirst?: boolean; stillAtDestination?: () => boolean; notesForm?: { pathPrompt: string; runsHere: () => Promise<boolean> }; onDispatched?: () => void; turn?: SendReservation; onAwayRefused?: () => void }) =>
 		messageSender.sendMessage(prompt, options),
 	/** Take a send's place in line before awaiting, then pass it as
 	 *  `options.turn` (#1444; see send-order.ts). */
@@ -1393,7 +1384,7 @@ export const activeSession = {
 		if (cached) sessionEphemeralCache.save(sessionId!, { ...cached, permissionModeOverride: permissionMode, bindingHydrated: { ...cached.bindingHydrated, permission: true } });
 		_update(s => ({
 			...s, mode, project, projectV2Id,
-			worktreeIntent: 'local', worktreeId: null, worktreeBranch: '', worktreeCheckoutPending: false, selectedWorktreeBranch: null,
+			...checkoutFields({ kind: 'off' }),
 			permissionModeOverride: permissionMode,
 			...markBindingHydrated(s, 'permission'),
 		}));
@@ -1603,10 +1594,7 @@ export const activeSession = {
 			mode: 'code',
 			project: projectId,
 			projectV2Id,
-			worktreeIntent: 'local',
-			worktreeId: null,
-			worktreeBranch: '',
-			selectedWorktreeBranch: null,
+			...checkoutFields({ kind: 'off' }),
 			permissionModeOverride: permissionMode,
 			...markBindingHydrated(s, 'permission'),
 		}));
@@ -1762,14 +1750,36 @@ export const activeSession = {
 	setWorktreeIntent(mode: ExecutionMode, { persist = true }: { persist?: boolean } = {}) {
 		// Only explicit choices change this project's default for future chats.
 		if (mode === 'worktree' && !_state.sessionId && projectRejectsWorktrees(_state.project, _state.projectV2Id)) {
-			_update(s => ({...s, worktreeIntent:'local'}));
+			activeSession.setCheckout({ kind: 'off' }, { remember: false });
 			return;
 		}
-		if (persist) setPersistedWorktreeIntent(mode, _state.project, _state.projectV2Id);
-		_update(s => ({
-			...s,
-			worktreeIntent: mode,
-		}));
+		if (_state.worktreeIntent !== mode || mode === 'local') activeSession.setCheckout({ kind: mode === 'local' ? 'off' : 'auto' }, { remember: persist });
+	},
+	/**
+	 * The one place a new chat's checkout is picked. The pick replaces the one
+	 * before it; without a `from` of its own it keeps the base branch. An
+	 * explicit pick (`remember`) is also what this project opens with next,
+	 * a named branch until a chat is created on it (#1528). Saved to the tab's
+	 * slot at once: a reload shows, and runs in, the same checkout.
+	 */
+	setCheckout(pick: CheckoutPick, { remember = true }: { remember?: boolean } = {}) {
+		if (_state.sessionId) return;
+		pick = { ...pick, from: pick.from ?? _state.worktreeBaseBranch };
+		const place = { projectId: _state.project, projectV2Id: _state.projectV2Id };
+		if (remember) {
+			setPersistedWorktreeIntent(pick.kind === 'off' ? 'local' : 'worktree', _state.project, _state.projectV2Id);
+			const saved = pick.kind === 'branch' ? { kind: 'branch' as const, ...place, branch: pick.branch, baseBranch: pick.from ?? '', createNew: !!pick.create }
+				: pick.kind === 'row' ? { kind: 'existing' as const, ...place, worktreeId: pick.id, branch: pick.branch ?? '' } : null;
+			if (saved || composerPreferences.worktreeForProject(place).checkout) composerPreferences.rememberCheckout(place, saved);
+		}
+		_update(s => ({ ...s, ...checkoutFields(pick, s.deviceIntent) }));
+		persistSession();
+	},
+	/** Turn Away on or off for the chat being written, before it exists. */
+	setNewChatAway(away: boolean) {
+		if (_state.sessionId) return;
+		_update(s => ({ ...s, newChatAway: away }));
+		persistSession();
 	},
 	/**
 	 * Pick the device a NEW session runs on (`null` = this device).
@@ -1778,34 +1788,9 @@ export const activeSession = {
 	 */
 	setDeviceIntent(intent: DeviceIntent | null) {
 		setPersistedDeviceIntent(intent);
-		// A checkout on the worker being left says nothing about the new one, so
-		// whichever branch was staged is now a checkout the first send has to make.
-		const branch = _state.sessionId || !intent ? null
-			: _state.worktreeId ? _state.selectedWorktreeBranch || _state.worktreeBranch
-			: _state.worktreeCreateNewBranch ? null : _state.worktreeBranch || null;
-		_update(s => ({ ...s, deviceIntent: intent, ...(branch ? {
-			worktreeId: null, selectedWorktreeBranch: null, worktreeBranch: branch,
-			worktreeMode: 'new' as const, worktreeCreateNewBranch: false, worktreeCheckoutPending: true,
-		} : {}) }));
-		if (branch) rememberBranchIntent();
-	},
-
-	setWorktreeBranch(branch: string, options: { checkoutPending?: boolean } = {}) {
-		_update(s => ({ ...s, worktreeBranch: branch, worktreeCheckoutPending: options.checkoutPending ?? false }));
-		rememberBranchIntent();
-	},
-	setWorktreeBaseBranch(branch: string) { _update(s => ({ ...s, worktreeBaseBranch: branch })); if (_state.worktreeBranch) rememberBranchIntent(); },
-	setWorktreeMode(mode: 'new' | 'existing') { _update(s => ({ ...s, worktreeMode: mode })); if (mode === 'new') rememberBranchIntent(); },
-	setWorktreeCreateNewBranch(val: boolean) { _update(s => ({ ...s, worktreeCreateNewBranch: val })); if (_state.worktreeBranch) rememberBranchIntent(); },
-
-	selectWorktreeBranch(branch: string, worktreeId: string) {
-		composerPreferences.rememberCheckout({projectId:_state.project, projectV2Id:_state.projectV2Id}, {kind:'existing',projectId:_state.project, projectV2Id:_state.projectV2Id, worktreeId, branch});
-		_update(s => ({ ...s, worktreeId, worktreeBranch:'', worktreeCheckoutPending: false, selectedWorktreeBranch: branch, worktreeMode: 'existing' as const }));
-	},
-
-	clearWorktreeSelection() {
-		composerPreferences.rememberCheckout({projectId:_state.project, projectV2Id:_state.projectV2Id}, null);
-		_update(s => ({ ...s, worktreeId: null, selectedWorktreeBranch: null, worktreeBranch: '', worktreeCheckoutPending: false, worktreeMode: 'new' as const }));
+		_update(s => ({ ...s, deviceIntent: intent }));
+		// The same pick, as the new worker has it.
+		activeSession.setCheckout(pickOf(_state), { remember: false });
 	},
 
 	/**
@@ -1816,7 +1801,7 @@ export const activeSession = {
 	 */
 	dropSpentCheckout() {
 		if (_state.sessionId) return;
-		_update(s => ({ ...s, ...SPENT_CHECKOUT }));
+		_update(s => ({ ...s, ...spentCheckout(s) }));
 		persistSession();
 	},
 
@@ -1917,6 +1902,19 @@ export const activeSession = {
 
 	autoCreateWorktree: (prompt: string, pendingUploadPaths?: string[], creation?: Creation) =>
 		withHeldSwaps(() => messageSender.autoCreateWorktree(prompt, pendingUploadPaths, creation)),
+
+	/** The words kept for New chat (pending-queue.ts), for its composer to take,
+	 *  once, with their Away: worker, project and checkout stay as picked here.
+	 *  None while this page waits for its own chat, which would take them along. */
+	collectKeptWords(): KeptWords[] {
+		if (!pendingQueue.hasKeptWords() || _state.sessionId || _state.isRestoringSession || messageSender.newChatWaits()) return [];
+		const words = pendingQueue.takeKeptWords();
+		if (words.some(({ away }) => away)) {
+			_update(s => ({ ...s, newChatAway: true }));
+			persistSession();
+		}
+		return words;
+	},
 
 	/** Create the composed session with no first message (the call button). */
 	startSessionWithoutPrompt: () => messageSender.startSessionWithoutPrompt(),

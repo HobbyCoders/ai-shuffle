@@ -220,7 +220,7 @@ export interface GitRepoSession {
 }
 
 /** Whether the git status loaded for this composer is its own (not a cache miss for another one). */
-function ownsGitStatus(git: GitRepoSignal, session: GitRepoSession): boolean {
+export function ownsGitStatus(git: GitRepoSignal, session: GitRepoSession): boolean {
 	return git.hydrated
 		&& (git.projectId === session.projectV2Id || git.projectId === session.project)
 		&& git.worktreeId === session.worktreeId

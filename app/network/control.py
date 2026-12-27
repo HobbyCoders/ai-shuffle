@@ -554,8 +554,17 @@ async def announce_owner_settings(session_id: str, submitted: Any) -> None:
         logger.warning("Could not announce the owner's run settings for %s", session_id, exc_info=True)
 
 
-async def create_session(device_id: str, session: Dict[str, Any], turn: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    return await call(device_id, "sessions", {"session": session, "turn": turn})
+async def create_session(device_id: str, session: Dict[str, Any], turn: Optional[Dict[str, Any]],
+                         uploads: Optional[list] = None) -> Dict[str, Any]:
+    result = await call(device_id, "sessions", {"session": session, "turn": turn,
+                                                **({"uploads": uploads} if uploads is not None else {})})
+    if session.get("away_mode") and not (result or {}).get("away_mode"):
+        # An owner from before Away travelled with the create drops it, so our
+        # copy must not say the agent there works without asking.
+        from app.db import database
+        from app.db.async_database import run_sync
+        await run_sync(database.set_session_run_binding, session["id"], away_mode=False)
+    return result
 
 
 async def interrupt(device_id: str, session_id: str, mode: str, *, stop_background: bool = False,
@@ -1239,7 +1248,7 @@ async def _sessions(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
         # existing-row lookup so a peer cannot open one either.
         raise ValueError("Session ids under 'watch-work-' are reserved for background work runs")
     allowed = {"profile_id", "project_v2_id", "title", "model", "effort", "permission_mode",
-               "context_window", "fast", "speed", "mode", "hidden"}
+               "context_window", "fast", "speed", "mode", "hidden", "away_mode"}
     fields = {k: v for k, v in session.items() if k in allowed}
     profile_id = fields.pop("profile_id", None) or "default"
     # The session keeps the API key that started it on the member (api_users
@@ -1251,6 +1260,8 @@ async def _sessions(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
         fields["hidden"] = bool(fields["hidden"])
     if "permission_mode" in fields:
         fields["permission_mode"] = _valid_permission_mode(fields["permission_mode"])
+    from app.core.away_mode import picked_away
+    fields["away_mode"] = picked_away(fields.get("away_mode"))
     branch = _valid_branch(session.get("branch"))
     label = session.get("provenance_owner")
     label = label if isinstance(label, str) and label else None
@@ -1284,7 +1295,8 @@ async def _sessions(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
     if body.get("uploads"):
         from app.network import git
         await run_sync(git.import_uploads, session_id, body["uploads"])
-    result = {"session_id": row["id"], "owner_device_id": row.get("owner_device_id")}
+    result = {"session_id": row["id"], "owner_device_id": row.get("owner_device_id"),
+              "away_mode": bool(row.get("away_mode"))}
     turn = body.get("turn")
     if turn:
         result["turn"] = await _turns({**turn, "session_id": session_id}, from_device)

@@ -67,8 +67,7 @@ if (mode === 'code') {
 	const { git } = await import('../../frontend/src/lib/stores/git.svelte');
 	await appData.loadProjects();
 	activeSession.setProject(project.id);
-	activeSession.setWorktreeIntent(params.get('worktree') === 'off' ? 'local' : 'worktree');
-	activeSession.setWorktreeBaseBranch(branch);
+	activeSession.setCheckout({ kind: params.get('worktree') === 'off' ? 'off' : 'auto', from: branch });
 	await git.loadRepository(project.id);
 	// Exercise ContextPillBar's active-session row separately from ExecutionModeBar.
 	if (params.get('context') === 'active') activeSession.addSystemMessage('Fixture conversation already has a message.');

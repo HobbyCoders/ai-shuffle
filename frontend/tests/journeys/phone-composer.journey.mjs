@@ -10,8 +10,9 @@
 //
 // Cases:
 //   type-and-send        focus, type, send in an open chat; reply settles
-//   setup-sheet          Setup opens from the tools, fits the screen and closes with
-//                        Escape without moving the composer
+//   panel-settings       the panel holds the tools and every setting with its value, fits
+//                        the screen; a setting's sheet opens over it and Escape steps
+//                        back through both without moving the composer
 //   one-control-row      attach, the tool button, the mic and one circle share the
 //                        text's row under the status line: 44px targets, nothing
 //                        overlaps, down to 320 px, and typing swaps the circle
@@ -19,26 +20,34 @@
 //   mic-stays            while work runs, a draft puts Stop left of the mic: the mic and
 //                        the circle keep their places; tapped, the mic adds what it hears to
 //                        the draft; the text has 100 px beside them, or goes above them (320 px)
-//   tools-pop-out        the tools come out over the status line and go back: the
-//                        button, Escape, Back and a tap elsewhere; a sideways swipe
-//                        scrolls them and opens no drawer; nothing else moves; a
-//                        quick double tap never starts a tool, and attach
-//                        answers while they move
+//   panel-pop-out        the panel springs out of the tool button and goes back: the
+//                        button, Escape, Back and a tap elsewhere; nothing else moves; a
+//                        quick double tap starts nothing, and attach answers while it moves
 //   menus-low-screen     with the keyboard's height gone, every row of the slash and @
 //                        menus can be reached: a new chat and one under way, a long draft
 //   status-line          the model, the effort and usage each open what they name
 //   usage-panes          the Usage sheet's panes: named by its header, left one at a time
 //   usage-narrow-window  the same sheet in a narrow desktop window, and with 200% text at 320 px
 //                        by the arrow and by Back, never out of the chat; 44px targets
+//   new-chat-page        the New chat page: projects along the top (tap and swipe), the
+//                        words above their line and clear of the names, the branch, the
+//                        panel and the keyboard; the worktree by switch and by pull; no
+//                        model, effort or usage; Back closes the panel, the list, the page;
+//                        and the chat starts on the picked branch in its worktree
 //   new-chat-needs-agent several agents, none picked: Send waits and a note under
 //                        the words says why before any tap; pick one, send, text kept
 import { fakeAiTag, runJourney } from './runner.mjs';
 import {
 	AGENT,
+	api,
+	chatIdByToken,
+	closeChatSetup,
 	composer,
+	composerPanel,
 	countUserRows,
 	expect,
 	gotoApp,
+	openChatSetup,
 	openNewChat,
 	PROJECT,
 	scriptTag,
@@ -159,33 +168,35 @@ await runJourney({
 			}
 		},
 		{
-			name: 'setup-sheet',
+			name: 'panel-settings',
 			throttles: ['fast'],
-			setup: openSeededChat,
+			setup: (ctx) => openSeededChat(ctx, 'worktree'),
 			async act({ page, mark, start }) {
 				const shown = page.locator('.mcp.shown');
-				await mark('open Setup');
-				await toolButton(page).tap();
-				await page.locator('.composer-line [data-controls-trigger]').tap();
-				const sheet = page.getByRole('dialog', { name: 'Setup', exact: true });
-				await sheet.waitFor({ timeout: 10_000 });
-				expect((await shown.count()) === 1, 'one sheet is open, not two');
-				// The sheet's box against the screen, once its slide has finished.
-				const box = await shown.evaluate(async (el) => {
+				const box = (locator) => locator.evaluate(async (el) => {
 					await Promise.all(el.getAnimations().map((animation) => animation.finished.catch(() => {})));
 					const r = el.getBoundingClientRect();
-					return { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), vw: innerWidth, vh: innerHeight };
+					const small = [...el.querySelectorAll('button')].filter((b) => b.getClientRects().length && b.getBoundingClientRect().height < 44).map((b) => b.innerText);
+					return { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), vw: innerWidth, vh: innerHeight, small };
 				});
-				expect(
-					box.left >= -1 && box.right <= box.vw + 1 && box.top >= -1 && box.bottom <= box.vh + 1,
-					`the sheet fits the screen (${JSON.stringify(box)})`
-				);
-				expect((await sheet.getByRole('heading', { name: 'Setup', exact: true, level: 2 }).count()) === 1, 'the sheet says what it is');
-				expectSameBottom(start, await composerGeometry(page), 'with Setup open');
+				const fits = (b) => b.left >= -1 && b.right <= b.vw + 1 && b.top >= -1 && b.bottom <= b.vh + 1;
+				await mark('open the panel');
+				await openChatSetup(page);
+				const panel = await box(composerPanel(page));
+				expect(fits(panel) && panel.small.length === 0, `the panel fits the screen, in 44px targets (${JSON.stringify(panel)})`);
+				const names = await composerPanel(page).locator('[aria-label]').evaluateAll((all) => all.map((el) => el.getAttribute('aria-label')));
+				for (const name of [/browser/, /^Permission mode: /, /^Agent: /, /^Runner: /, /^Workspace folders: /, /^Branch /, /^Worktree /, /^Away mode/]) expect(names.some((said) => name.test(said)), `the panel has ${name} (${JSON.stringify(names)})`);
+				await mark('a setting opens its sheet over the panel');
+				await composerPanel(page).locator('[data-setting="permissions"]').tap();
+				const sheet = page.getByRole('dialog', { name: 'Permission', exact: true });
+				await sheet.waitFor({ timeout: 10_000 });
+				expect((await shown.count()) === 1 && fits(await box(shown)), 'one sheet is open and fits the screen');
 				await page.keyboard.press('Escape');
 				await shown.waitFor({ state: 'hidden', timeout: 5000 });
+				expect(await composerPanel(page).isVisible(), 'Escape closes the sheet and keeps the panel');
+				await closeChatSetup(page, true);
 				await page.waitForTimeout(300);
-				expectSameBottom(start, await composerGeometry(page), 'after Setup closed');
+				expectSameBottom(start, await composerGeometry(page), 'after the panel closed');
 			}
 		},
 		{
@@ -320,12 +331,12 @@ await runJourney({
 			}
 		},
 		{
-			name: 'tools-pop-out',
+			name: 'panel-pop-out',
 			viewports: ['phone'],
 			throttles: ['fast'],
 			setup: (ctx) => openSeededChat(ctx, 'worktree'),
 			async act({ page, mark, start }) {
-				const tray = page.locator('.composer-line [role="toolbar"]');
+				const tray = page.locator('.composer-panel');
 				const attach = page.locator('.composer-attach');
 				const seat = JSON.stringify(await attach.boundingBox());
 				const gone = () => tray.waitFor({ state: 'detached', timeout: 5000 });
@@ -333,22 +344,20 @@ await runJourney({
 					expect(JSON.stringify(await attach.boundingBox()) === seat, `${what}: attach stayed where it was`);
 					expectSameBottom(start, await composerGeometry(page), what);
 				};
-				await mark('open the tools');
+				await mark('open the panel');
 				await toolButton(page).tap();
 				await tray.waitFor({ timeout: 5000 });
 				await page.waitForTimeout(700);
-				const names = await tray.getByRole('button').evaluateAll((all) => all.map((b) => b.getAttribute('aria-label')));
-				expect(names.some((n) => /^Permission mode: /.test(n)) && /^Setup: .*branch /.test(names.at(-1)), `the tools, Setup last (${JSON.stringify(names)})`);
-				expect(!names.some((n) => /attach/i.test(n)), 'attach has its own button and is not among them');
-				await expectStill('with the tools out');
-				await mark('put them back with the button');
+				expect((await tray.getByRole('button', { name: /attach files/i }).count()) === 0, 'attach has its own button and is not in the panel');
+				await expectStill('with the panel open');
+				await mark('put it back with the button');
 				await toolButton(page).tap();
 				await gone();
-				await expectStill('with the tools back');
+				await expectStill('with the panel closed');
 				for (const [how, act] of [
 					['Escape', () => page.keyboard.press('Escape')],
 					['Back', () => page.goBack()],
-					['a tap elsewhere', () => page.touchscreen.tap(120, 220)]
+					['a tap elsewhere', () => page.touchscreen.tap(120, 100)]
 				]) {
 					await mark(`close with ${how}`);
 					await toolButton(page).tap();
@@ -358,7 +367,7 @@ await runJourney({
 					await gone();
 					expect(await page.locator('.composer-line [data-line="usage"]').isVisible(), `${how}: still in the chat, with its status line`);
 				}
-				await mark('double tap, faster than the tools leave the button');
+				await mark('double tap, faster than the panel leaves the button');
 				const at = await toolButton(page).boundingBox();
 				const doubleTap = async (gap) => {
 					const tap = () => page.touchscreen.tap(at.x + at.width / 2, at.y + at.height / 2);
@@ -369,8 +378,8 @@ await runJourney({
 				};
 				for (const gap of [0, 30, 60]) await doubleTap(gap);
 				await page.waitForTimeout(300);
-				expect((await page.locator('.mcp.shown').count()) === 0 && (await toolButton(page).getAttribute('aria-expanded')) === 'false', 'a double tap opened and closed them, and started none');
-				await mark('attach while the tools come out and go back');
+				expect((await page.locator('.mcp.shown').count()) === 0 && (await toolButton(page).getAttribute('aria-expanded')) === 'false', 'a double tap opened and closed it, and started nothing');
+				await mark('attach while the panel comes out and goes back');
 				const clip = await attach.boundingBox();
 				const tapAttach = () => Promise.all([page.waitForEvent('filechooser', { timeout: 5000 }), page.touchscreen.tap(clip.x + clip.width / 2, clip.y + clip.height / 2)]);
 				await toolButton(page).tap();
@@ -383,29 +392,7 @@ await runJourney({
 				await page.waitForTimeout(40);
 				await tapAttach();
 				await gone();
-				expect((await page.locator('.mcp.shown').count()) === 0, 'attach took the tap and no tool started');
-				await mark('swipe along them at 320 px');
-				const size = page.viewportSize();
-				await page.setViewportSize({ width: 320, height: size.height });
-				await toolButton(page).tap();
-				await page.waitForTimeout(700);
-				const box = await tray.getByRole('button').first().boundingBox();
-				const touch = await page.context().newCDPSession(page);
-				const swipe = async (from, to) => {
-					const y = box.y + box.height / 2;
-					await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from, y }] });
-					for (let i = 1; i <= 10; i++) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from + ((to - from) * i) / 10, y }] });
-					await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-					await page.waitForTimeout(400);
-				};
-				await swipe(260, 40);
-				const end = await tray.evaluate((el) => ({ at: el.scrollLeft, max: el.scrollWidth - el.clientWidth }));
-				expect(end.max > 0 && end.at >= end.max - 2, `the row scrolls to its end (${JSON.stringify(end)})`);
-				await swipe(40, 280);
-				expect((await tray.evaluate((el) => el.scrollLeft)) <= 2, 'and back');
-				const left = await page.locator('.phone-composer').evaluate((el) => el.getBoundingClientRect().left);
-				expect(left === 0 && await tray.isVisible(), `the swipe opened no drawer (${left})`);
-				await page.setViewportSize(size);
+				expect((await page.locator('.mcp.shown').count()) === 0, 'attach took the tap and nothing else started');
 			}
 		},
 		{
@@ -561,6 +548,89 @@ await runJourney({
 			}
 		},
 		{
+			name: 'new-chat-page',
+			throttles: ['fast'],
+			setup: (ctx) => openNewChat(ctx, { project: PROJECT }),
+			async act({ page, mark, variant }) {
+				const size = page.viewportSize();
+				const fork = page.getByRole('switch', { name: 'Use a worktree' });
+				const forked = () => fork.getAttribute('aria-checked').then((on) => on === 'true');
+				const picked = () => page.locator('.project-names [aria-pressed="true"]').getAttribute('data-name');
+				const touch = await page.context().newCDPSession(page);
+				const drag = async (from, to) => {
+					await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] });
+					for (let i = 1; i <= 8; i++) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x + ((to.x - from.x) * i) / 8, y: from.y + ((to.y - from.y) * i) / 8 }] });
+					await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+					await page.waitForTimeout(700);
+				};
+				const place = (selector) => page.locator(selector).first().evaluate((el) => { const r = el.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left) }; });
+				// Names, words, line, branch, then the panel or the buttons: top to bottom, none over another.
+				const expectStacked = async (where, last = '.send-cluster') => {
+					await page.waitForTimeout(700);
+					const names = ['.project-names', '.new-page .tiptap-editor', '.fork-line', '.where', last];
+					const boxes = await Promise.all(names.map(place));
+					// The branch's own 44px target reaches a little up into the line's box.
+					for (let i = 1; i < boxes.length; i++) expect(boxes[i].top >= boxes[i - 1].bottom - 8, `${where}: ${names[i]} is under ${names[i - 1]} (${JSON.stringify(boxes)})`);
+					return boxes;
+				};
+
+				await mark('the page at rest');
+				expect((await page.locator('.composer-line').count()) === 0, 'no model, effort or usage on the page');
+				await expectStacked('at rest');
+				await mark('long words over a low screen');
+				await composer(page).tap();
+				const token = `tok-${uniq()}`;
+				await page.keyboard.type(`${token} ${'and one more thing to keep in mind '.repeat(9)}`);
+				await page.setViewportSize({ width: size.width, height: 420 });
+				await expectStacked('with the keyboard up');
+				await page.setViewportSize(size);
+				await composer(page).fill(`${token} ${fakeAiTag(variant)}`.trim());
+
+				await mark('swipe to the next project and back');
+				const middle = Math.round(size.height * 0.75);
+				await drag({ x: size.width - 60, y: middle }, { x: 60, y: middle });
+				expect((await picked()) !== PROJECT, 'a swipe left picks the next project');
+				await drag({ x: 60, y: middle }, { x: size.width - 60, y: middle });
+				expect((await picked()) === PROJECT, 'and a swipe right goes back');
+
+				await mark('the worktree by pull and by switch');
+				await fork.waitFor({ timeout: 10_000 });
+				const line = await place('.fork-line');
+				const grip = { x: line.left + 200, y: line.top + 14 };
+				await drag(grip, { x: grip.x, y: grip.y - 40 });
+				expect(await forked(), 'pulling the line up forks it');
+				await drag(grip, { x: grip.x, y: grip.y + 40 });
+				expect(!(await forked()), 'pushing it down undoes that');
+				await fork.tap();
+				expect(await forked(), 'the switch does the same');
+
+				await mark('the branch list, the panel, and Back out of each');
+				const list = page.getByRole('dialog', { name: 'Worktree branch' });
+				await page.getByRole('button', { name: /^Worktree branch:/ }).tap();
+				await list.waitFor({ timeout: 5000 });
+				await page.waitForTimeout(500);
+				await page.goBack();
+				await list.waitFor({ state: 'detached', timeout: 5000 });
+				await openChatSetup(page);
+				for (const setting of ['model', 'usage', 'permissions', 'away']) expect((await composerPanel(page).locator(`[data-setting="${setting}"]`).count()) === 1, `the panel has ${setting}`);
+				await expectStacked('with the panel open', '.composer-panel');
+				await page.goBack();
+				await composerPanel(page).waitFor({ state: 'hidden', timeout: 5000 });
+				await waitChat(page, { surface: 'new' });
+
+				await mark('start on the picked branch, in its worktree');
+				await page.getByRole('button', { name: /^Worktree branch:/ }).tap();
+				await list.getByRole('button', { name: /^feature\/second local/ }).tap();
+				await page.getByRole('button', { name: 'Worktree branch: a new branch from feature/second' }).waitFor({ timeout: 10_000 });
+				await sendButton(page).tap();
+				await waitTurnSettled(page, { text: `You said: “${token}`, messagesAtLeast: 2 });
+				expect((await countUserRows(page, token)) === 1, 'the message shows once');
+				const stored = await api(page, 'GET', `/sessions/${await chatIdByToken(page, token)}`);
+				const branch = stored.branch;
+				expect(branch && !['main', 'feature/second'].includes(branch), `the chat is on a new branch (${branch})`);
+			}
+		},
+		{
 			name: 'new-chat-needs-agent',
 			viewports: ['phone'],
 			throttles: ['fast'],
@@ -587,7 +657,7 @@ await runJourney({
 				// Readable, not just in the DOM: whole, on screen, clear of the card.
 				const fit = await reason.evaluate((button) => {
 					const r = button.getBoundingClientRect();
-					const row = document.querySelector('.composer-line').getBoundingClientRect();
+					const row = document.querySelector('.send-cluster').getBoundingClientRect();
 					return { clipped: button.scrollWidth > button.clientWidth + 1, left: Math.round(r.left), right: Math.round(r.right), bottom: Math.round(r.bottom), vw: innerWidth, rowTop: Math.round(row.top) };
 				});
 				expect(!fit.clipped && fit.left >= -1 && fit.right <= fit.vw + 1 && fit.bottom <= fit.rowTop, `the reason is shown whole (${JSON.stringify(fit)})`);
@@ -601,6 +671,7 @@ await runJourney({
 				await agents.getByRole('button', { name: AGENT, exact: true }).tap({ timeout: 10_000 });
 				await reason.waitFor({ state: 'detached', timeout: 5000 });
 				await page.locator('.mcp.shown').waitFor({ state: 'hidden', timeout: 5000 });
+				await closeChatSetup(page, true);
 				expect((await composer(page).innerText()).includes(token), 'the typed text is kept');
 				await sendButton(page).tap();
 				await waitTurnSettled(page, { text: `You said: “no agent yet ${token}`, messagesAtLeast: 2 });

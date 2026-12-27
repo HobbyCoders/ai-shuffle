@@ -72,19 +72,17 @@ function newProjectChat() {
 
 /**
  * ExecutionModeBar stages both a branch the New branch modal just created and a
- * branch picked from the list with these same calls.
+ * branch picked from the list with this same call.
  */
 function stagePick(name = BRANCH) {
-	activeSession.setWorktreeBranch(name);
-	activeSession.setWorktreeMode('new');
-	activeSession.setWorktreeCreateNewBranch(false);
+	activeSession.setCheckout({ kind: 'branch', branch: name });
 	expect(activeSession.current).toMatchObject({ worktreeBranch: name, worktreeCreateNewBranch: false, worktreeMode: 'new' });
 }
 
 describe('one-time branch choice (#1528)', () => {
 	it.each([BRANCH, 'feature/existing'])('%s is consumed after the session is created; the next New Chat falls back to Auto', async (branch) => {
 		stagePick(branch);
-		activeSession.setWorktreeBaseBranch('develop');
+		activeSession.setCheckout({ kind: 'branch', branch, from: 'develop' });
 		expect(composerPreferences.current.checkout).toEqual({ kind: 'branch', projectId: PROJECT, projectV2Id: null,
 			branch, baseBranch: 'develop', createNew: false });
 		post.mockResolvedValueOnce(created('session-c', branch));

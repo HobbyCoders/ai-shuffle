@@ -5,10 +5,12 @@ Extracted from sessions.py for maintainability.
 """
 
 from datetime import datetime
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, Request, status
-from pydantic import BaseModel, Field, field_validator
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 import threading
 import time
@@ -204,6 +206,8 @@ class CreateWorktreeSessionRequest(BaseModel):
     # response's ``worktree_path`` is None for a remote target — the path does
     # not exist on this machine and never will.
     target_instance_id: Optional[str] = None
+    # Away as picked in the composer: stored with the chat, before any turn.
+    away_mode: Optional[StrictBool] = None
 
     @field_validator("base_branch")
     @classmethod
@@ -229,6 +233,66 @@ class WorktreeSessionResponse(BaseModel):
     # ``query`` message.
     query_started: bool = False
     upload_migration_errors: Optional[List[str]] = None
+    # What was stored: False when the worker that runs the chat can't take it.
+    away_mode: bool = False
+
+
+class ChatMayExist(HTTPException):
+    """A create that failed with its chat perhaps made: the worker that runs it
+    was reached and its answer was lost, or the chat is stored here."""
+
+
+class CreateChatRoute(APIRoute):
+    """A route that creates a chat. A refusal says that no chat was made
+    (``not_created``), so its sender may use the draft's one-time picks again.
+    Anything else, :class:`ChatMayExist` or a server error, does not say so."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def run(request: Request):
+            try:
+                return await handler(request)
+            except ChatMayExist:
+                raise
+            except HTTPException as exc:
+                return JSONResponse({"detail": exc.detail, "not_created": True},
+                                    status_code=exc.status_code, headers=exc.headers)
+
+        return run
+
+
+LEGACY_WORKTREE_ELSEWHERE = "A legacy worktree cannot be moved to another runner."
+
+
+def legacy_worktree_fields(project_id: Optional[str], worktree_id: str) -> Dict[str, Any]:
+    """What a new chat stores to run in a legacy worktree of its project.
+
+    Shared by both creates without a new checkout: ``POST /sessions`` and a
+    first message on the chat socket. Blocking.
+    """
+    if not project_id:
+        raise HTTPException(400, "A worktree needs its project_id.")
+    worktree = database.get_worktree(worktree_id)
+    repository = database.get_git_repository_by_project(project_id)
+    if not worktree or not repository or worktree.get("repository_id") != repository.get("id"):
+        raise HTTPException(404, "Worktree not found in this project.")
+    return {
+        "worktree_id": worktree_id,
+        # The branch is what the chat's folder is resolved from.
+        "worktree_branch": worktree["branch_name"],
+        "worktree_path": worktree["worktree_path"],
+    }
+
+
+async def stored_away(asked: Optional[bool], session_id: str) -> bool:
+    """Whether a chat created with Away on has it, for the reply to its sender.
+
+    Its owner may be a worker too old to take Away with the create
+    (``control.create_session`` then unset it here); the composer says so.
+    """
+    row = await run_sync(database.get_session, session_id) if asked else None
+    return bool((row or {}).get("away_mode"))
 
 
 # ---------------------------------------------------------------------------

@@ -51,7 +51,8 @@ export interface SendReservation {
 	cancel(): void;
 }
 
-export function createSendOrder() {
+/** `onRelease`: a turn has ended. */
+export function createSendOrder(onRelease?: () => void) {
 	type OpenTurn = { lane: SendLane; done: Promise<void> };
 	const open: OpenTurn[] = [];
 	/** A compose lane joined to the chat lane it made, while it has turns. */
@@ -96,6 +97,7 @@ export function createSendOrder() {
 						joinedTo.delete(lane);
 						onJoin.delete(lane);
 					}
+					onRelease?.();
 				},
 			};
 		},

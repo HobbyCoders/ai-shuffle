@@ -19,7 +19,7 @@ vi.mock('$lib/stores/active-session', async () => {
 });
 vi.mock('$lib/stores/app-data.svelte', async () => {
 	const { writable } = await import('svelte/store');
-	return { projects: writable([]) };
+	return { projects: writable([{ id: 'shop', name: 'Storefront' }]), clusterProjects: writable([]), sessions: writable([]), projectCatalogReady: writable(true) };
 });
 vi.mock('$lib/stores/hotkeyPreferences.svelte', async () => {
 	const { writable } = await import('svelte/store');
@@ -91,6 +91,16 @@ describe('AppTopBar in a chat', () => {
 		activeSession.set(chat);
 		await tick();
 		expect(screen.queryByRole('button', { name: 'New chat' })).toBeNull();
+	});
+
+	it('names the projects over a new chat until its first message is on its way', async () => {
+		renderBar();
+		activeSession.set({ ...empty, project: 'shop' });
+		await tick();
+		expect(screen.getAllByRole('button').map((b) => [b.textContent?.trim(), b.getAttribute('aria-pressed')])).toEqual([['', null], ['Storefront', 'true'], ['No project', 'false']]);
+		activeSession.set({ ...empty, project: 'shop', messages: chat.messages });
+		await tick();
+		expect(screen.queryByRole('group', { name: 'Project' })).toBeNull();
 	});
 
 	it('shows the worker only when there is something to say about it', async () => {

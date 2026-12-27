@@ -99,7 +99,7 @@ Object.assign(window, {
 		},
 		state(patch: Record<string, unknown>) {
 			Object.assign(activeSession.current, patch);
-			activeSession.setWorktreeBranch('fixture');
+			activeSession.setTitle(activeSession.current.sessionId!, 'fixture');
 		},
 		async start() {
 			latestTurn.set(activeSession.current.sessionId!, `turn-${++serial}`);

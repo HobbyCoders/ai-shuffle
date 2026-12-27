@@ -11,19 +11,22 @@ import { isBundledMobile } from '$lib/api/runtime';
 import { TAB_ACTIVE_SESSION_KEY } from '../device-id';
 import { sessionEphemeralCache } from '../session-cache';
 import { TAB_SESSION_OWNER_KEY } from '../session-owner';
+import { joinDrafts } from '$lib/components/chat/tiptap/serialization';
 import { hasComposerDraft } from './composer-suggestion';
 import { draftKey, flushPendingDraft, readDraft } from './draft-persistence';
+import { pendingQueue } from './pending-queue';
 
 const HANDED_KEY = 'ai-shuffle:parked-drafts';
-/** A chat's own draft: not the new chat's, nor the notes of sends under way. */
-const CHAT_DRAFT = /^__aihub_draft_(?!new$|worktree-opening$|pending-send:)/;
+/** A chat's own draft: not the new chat's or the words kept for it, nor the notes of sends under way. */
+const CHAT_DRAFT = /^__aihub_draft_(?!new$|kept-words$|worktree-opening$|pending-send:)/;
 
-/** A new chat's words and the project they are for: one thing. */
+/** A new chat's words, the project they are for and its Away: one thing. */
 export interface HandedNewChat {
 	draft: string;
 	project: string;
 	projectV2Id: string | null;
 	workspaceProjectIds: string[];
+	newChatAway?: boolean;
 }
 
 /** Whether the copy there is this page's own. */
@@ -38,9 +41,14 @@ export function handOverDrafts(open: Partial<HandedNewChat> & { sessionId: strin
 		const chats = Object.fromEntries(Object.entries(sessionStorage).filter(([key, text]) => CHAT_DRAFT.test(key) && hasComposerDraft(text)));
 		// Behind an open chat, the new chat waits in memory, and typing in that chat may have cleared its stored words.
 		const waiting = open.sessionId ? sessionEphemeralCache.restore('__new_chat__') : null;
-		const { project = '', projectV2Id = null, workspaceProjectIds = [] } = open.sessionId ? waiting ?? {} : open;
-		const draft = hasComposerDraft(waiting?.draft) ? waiting!.draft : readDraft(null) ?? '';
-		const newChat = hasComposerDraft(draft) ? { draft, project, projectV2Id, workspaceProjectIds } : null;
+		const { project = '', projectV2Id = null, workspaceProjectIds = [], newChatAway = false } = open.sessionId ? waiting ?? {} : open;
+		const typed = hasComposerDraft(waiting?.draft) ? waiting!.draft : readDraft(null) ?? '';
+		// Words still kept for the new chat go in its draft, so the next page opens on it.
+		const kept = pendingQueue.peekKeptWords();
+		const drafts = [...kept.map(({ doc }) => doc), typed].filter(hasComposerDraft);
+		const draft = drafts.length ? drafts.reduce((earlier, later) => joinDrafts(earlier, later)) : '';
+		const away = newChatAway || kept.some(words => words.away);
+		const newChat = draft ? { draft, project, projectV2Id, workspaceProjectIds, ...(away ? { newChatAway: true } : {}) } : null;
 		dropHandedDrafts();
 		if (!owner || !(newChat || Object.keys(chats).length)) return;
 		localStorage.setItem(HANDED_KEY, JSON.stringify({ owner, chats, newChat }));

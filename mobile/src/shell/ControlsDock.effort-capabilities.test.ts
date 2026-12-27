@@ -23,7 +23,7 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 });
 beforeEach(() => composerPreferences.set('modelEfforts', {}));
 import { effortRegistryFixture as payload } from '$lib/test-stubs/effort-registry';
-type DockHandle = { setMobileSheetOpen(open: boolean, row?: null, kind?: 'setup' | null): void; setEffort(value: string): void; toggleFast(): void };
+type DockHandle = { setEffort(value: string): void; toggleFast(): void };
 let dock: { component: DockHandle } | null = null;
 /** What the phone's status line draws its effort word and bar from. */
 let setup: ComposerSetupState | null = null;
@@ -35,12 +35,8 @@ const renderDock = () => {
 const lineLevels = () => setup?.effortOptions?.length ?? 0;
 /** The level the line's bar stands on: what the chat runs at. */
 const shownEffort = () => setup?.effortOptions?.find((o) => o.value === (setup?.effortValue ?? setup?.effortDefault))?.label;
-/** What Setup says where there is no level to pick. */
-const effortNote = () => document.querySelector('.mcp p[data-row="effort"]')?.textContent?.trim();
-const openPanel = async () => {
- dock!.component.setMobileSheetOpen(true, null, 'setup');
- await tick();
-};
+/** What the panel says where there is no level to pick. */
+const effortNote = () => setup?.effortNote;
 /** Pick a level on the line's bar. */
 const pickLevel = async (index: number) => {
  dock!.component.setEffort(setup!.effortOptions![index].value);
@@ -249,16 +245,14 @@ describe('ControlsDock dynamic effort', () => {
   expect(screen.getAllByText(/Reasoning effort capabilities are not known yet/)).toHaveLength(1);
   expect(get(activeSession).effortLevelOverride).toBe('minimal');
   // The phone keeps the unknown pin visible and offers no levels to pick.
-  await openPanel();
-  expect(document.querySelector('.mcp [data-effort-pinned]')?.textContent?.trim()).toBe('Effort: minimal');
+  expect(effortNote()).toBe('Effort: minimal');
   expect(lineLevels()).toBe(0);
   expect(get(activeSession).effortLevelOverride).toBe('minimal');
   activeSession.setModelOverride('prov:or:unsupported');
   await tick();
   expect(get(activeSession).effortLevelOverride).toBeNull();
   // No pin is left to show, and a model without levels has no effort row at all.
-  expect(document.querySelector('.mcp [data-effort-pinned]')).toBeNull();
-  expect(effortNote()).toBeUndefined();
+  expect(effortNote()).toBeFalsy();
   expect(lineLevels()).toBe(0);
  });
 });

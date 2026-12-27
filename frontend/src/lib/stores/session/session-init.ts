@@ -13,6 +13,7 @@ import type { InternalMutableState } from './ws-message-handlers';
 // V2 Phase 1: the SSE-fed reducer owns the transcript; destroy() tears its feed down.
 import { feedController } from './v2/feed-controller';
 import { TAB_ACTIVE_SESSION_KEY } from '../device-id';
+import { checkoutFields, pickOf } from './draft-checkout';
 import { resolvePersistedProject } from './session-project';
 import { normalizeSessionMode } from '../sessionMode.svelte';
 import { DEFAULT_CONTEXT_WINDOW_CHOICE } from '$lib/constants/model-context';
@@ -44,6 +45,7 @@ export interface SessionInitDeps {
 		getPersistedProfile: () => string;
 		getPersistedProject: () => string;
 		getPersistedWorktreeIntent: (projectId:string, projectV2Id:string | null) => 'local' | 'worktree';
+		projectRejectsWorktrees: (projectId: string, projectV2Id?: string | null) => boolean;
 		refreshSessionMetadata: (sessionId: string) => Promise<void>;
 		destroy: () => void;
 	};
@@ -191,9 +193,9 @@ export function hasBootProjectPick(generation: number): boolean {
 /** The lane, project and checkout a boot project pick set on the compose. */
 function pickedCheckout(s: ActiveSessionState) {
 	const { mode, project, projectV2Id, workspaceProjectIds, worktreeIntent, worktreeBranch, worktreeCreateNewBranch,
-		worktreeCheckoutPending, worktreeBaseBranch, worktreeId, worktreeMode, selectedWorktreeBranch, worktreeDeleted } = s;
+		worktreeBaseBranch, worktreeId, worktreeMode, selectedWorktreeBranch, worktreeDeleted } = s;
 	return { mode, project, projectV2Id, workspaceProjectIds, worktreeIntent, worktreeBranch, worktreeCreateNewBranch,
-		worktreeCheckoutPending, worktreeBaseBranch, worktreeId, worktreeMode, selectedWorktreeBranch, worktreeDeleted };
+		worktreeBaseBranch, worktreeId, worktreeMode, selectedWorktreeBranch, worktreeDeleted };
 }
 
 export function finishBootReconciliation(generation: number): void {
@@ -244,22 +246,35 @@ export function createSessionInit(deps: SessionInitDeps) {
 	 * below puts them back (a compose is a project session only when it was
 	 * saved with the project the user picked there).
 	 */
-	function savedComposePlace(saved: PersistedSession) {
+	/** The checkout a saved chat or compose holds. A compose keeps its own
+	 *  Worktree on or off, unless its project is known not to have worktrees;
+	 *  off means there is no checkout to come back. */
+	function savedCheckout(saved: PersistedSession, worker: ActiveSessionState['deviceIntent']) {
+		const place = resolvePersistedProject(saved, '');
+		if (!saved.sessionId) {
+			const worktreeIntent = !saved.worktreeIntent ? switcher.getPersistedWorktreeIntent(place.project, place.projectV2Id)
+				: switcher.projectRejectsWorktrees(place.project, place.projectV2Id) ? 'local' : saved.worktreeIntent;
+			return checkoutFields(pickOf({ ...saved, worktreeIntent }), worker);
+		}
+		return {
+			worktreeIntent: saved.worktreeIntent || 'local',
+			worktreeBranch: saved.worktreeBranch || '',
+			worktreeCreateNewBranch: saved.worktreeCreateNewBranch ?? false,
+			worktreeId: saved.worktreeId ?? null,
+			worktreeMode: saved.worktreeMode || 'new',
+			selectedWorktreeBranch: saved.selectedWorktreeBranch ?? null,
+			worktreeDeleted: saved.worktreeDeleted ?? false,
+			worktreeBaseBranch: saved.worktreeBaseBranch || '',
+		};
+	}
+
+	function savedComposePlace(saved: PersistedSession, worker: ActiveSessionState['deviceIntent']) {
 		const place = resolvePersistedProject(saved, '');
 		return {
 			mode: (place.project || place.projectV2Id ? 'code' : 'chat') as ActiveSessionState['mode'],
 			...place,
 			workspaceProjectIds: saved.workspaceProjectIds ?? [],
-			worktreeIntent: switcher.getPersistedWorktreeIntent(place.project, place.projectV2Id),
-			worktreeBranch: saved.worktreeBranch || '',
-			// A branch the first send creates has no checkout to ask Git about.
-			worktreeCreateNewBranch: saved.worktreeCreateNewBranch ?? false,
-			worktreeCheckoutPending: saved.worktreeCheckoutPending ?? false,
-			worktreeBaseBranch: saved.worktreeBaseBranch || '',
-			worktreeId: saved.worktreeId ?? null,
-			worktreeMode: saved.worktreeMode || 'new',
-			selectedWorktreeBranch: saved.selectedWorktreeBranch ?? null,
-			worktreeDeleted: saved.worktreeDeleted ?? false,
+			...savedCheckout(saved, worker),
 		};
 	}
 
@@ -359,9 +374,10 @@ export function createSessionInit(deps: SessionInitDeps) {
 						...s,
 						isRestoringSession: false,
 						profile: s.profile || defaultProfile,
+						newChatAway: s.newChatAway || (!s.sessionId && !hasBootSendClaim(initGen) && savedTabCompose()?.newChatAway === true),
 						// A new session starts without a project (owner decision
 						// 2026-11-13); a compose keeps exactly the project it holds.
-						...(restoreOwn && ownCompose ? savedComposePlace(ownCompose)
+						...(restoreOwn && ownCompose ? savedComposePlace(ownCompose, s.deviceIntent)
 							: s.mode === 'chat' || !s.sessionId ? {} : resolvePersistedProject(
 								{ project: s.project, projectV2Id: s.projectV2Id },
 								defaultProject,
@@ -441,16 +457,8 @@ export function createSessionInit(deps: SessionInitDeps) {
 						contextWindowChoice:
 							persisted.contextWindowChoice ??
 							(persisted.sessionId ? DEFAULT_CONTEXT_WINDOW_CHOICE : s.contextWindowChoice),
-						worktreeIntent: persisted.sessionId ? persisted.worktreeIntent || 'local'
-							: switcher.getPersistedWorktreeIntent(resolvePersistedProject(persisted, '').project, persisted.projectV2Id ?? null),
-						worktreeBranch: persisted.worktreeBranch || '',
-						worktreeCreateNewBranch: persisted.worktreeCreateNewBranch ?? false,
-						worktreeCheckoutPending: persisted.worktreeCheckoutPending ?? false,
-						worktreeBaseBranch: persisted.worktreeBaseBranch || '',
-						worktreeId: persisted.worktreeId ?? null,
-						worktreeMode: persisted.worktreeMode || 'new',
-						selectedWorktreeBranch: persisted.selectedWorktreeBranch ?? null,
-						worktreeDeleted: persisted.worktreeDeleted ?? false,
+						...savedCheckout(persisted, s.deviceIntent),
+						newChatAway: !persisted.sessionId && (s.newChatAway || persisted.newChatAway === true),
 						...(keepPick ? pickedCheckout(s) : {}),
 					}));
 

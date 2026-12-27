@@ -19,11 +19,17 @@ import uuid
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 
 from app.api.auth import get_api_user_from_request, require_auth
 from app.api.common import require_origin_access
-from app.api.sessions_helpers import resolve_api_user_profile
+from app.api.sessions_helpers import (
+    LEGACY_WORKTREE_ELSEWHERE,
+    ChatMayExist,
+    legacy_worktree_fields,
+    resolve_api_user_profile,
+    stored_away,
+)
 from app.api.sessions_worktree import (
     _broadcast_session_created,
     _resolve_default_profile_id,
@@ -54,6 +60,8 @@ class CreateSessionRequest(BaseModel):
     overrides: Optional[QueryOverrides] = None
     # The worker that runs the conversation ("Runs on"); None runs it here.
     target_instance_id: Optional[str] = None
+    # Away as picked in the composer: stored with the chat, before any turn.
+    away_mode: Optional[StrictBool] = None
     # Explicit test-owned evidence: retained by id/export, never ordinary history.
     disposable_test: bool = False
 
@@ -61,6 +69,8 @@ class CreateSessionRequest(BaseModel):
 class CreateSessionResponse(BaseModel):
     session_id: str
     mode: str
+    # What was stored: False when the worker that runs the chat can't take it.
+    away_mode: bool = False
 
 
 async def create_empty_session(
@@ -100,23 +110,8 @@ async def create_empty_session(
         project_v2_id = (access.get("project_v2") or {}).get("id")
     project_id = (project or {}).get("id")
 
-    worktree_fields = {}
-    if body.worktree_id:
-        if not project_id:
-            raise HTTPException(400, "A worktree needs its project_id.")
-        worktree = await run_sync(database.get_worktree, body.worktree_id)
-        repository = await run_sync(database.get_git_repository_by_project, project_id)
-        if (
-            not worktree
-            or not repository
-            or worktree.get("repository_id") != repository.get("id")
-        ):
-            raise HTTPException(404, "Worktree not found in this project.")
-        worktree_fields = {
-            "worktree_id": body.worktree_id,
-            "worktree_branch": worktree.get("branch"),
-            "worktree_path": worktree.get("path") or worktree.get("worktree_path"),
-        }
+    worktree_fields = (await run_sync(legacy_worktree_fields, project_id, body.worktree_id)
+                       if body.worktree_id else {})
 
     # Assigned agents bind the agent before the project-default fallback.
     requested_profile = resolve_api_user_profile(api_user, body.profile_id)
@@ -157,6 +152,7 @@ async def create_empty_session(
                 context_window=window,
                 fast=overrides.get("fast"),
                 speed=overrides.get("speed"),
+                away_mode=body.away_mode or None,
                 mode=mode,
                 target_instance_id=target,
                 _conn=txn,
@@ -189,7 +185,8 @@ async def create_empty_session(
             logger.debug("V2 project bind failed for new session %s", session_id, exc_info=True)
 
     _broadcast_session_created(session_id)
-    return CreateSessionResponse(session_id=session_id, mode=mode)
+    return CreateSessionResponse(session_id=session_id, mode=mode,
+                                 away_mode=await stored_away(body.away_mode, session_id))
 
 
 async def _resolve_target(raw: Optional[str], project_v2_id: Optional[str],
@@ -217,7 +214,7 @@ async def _resolve_target(raw: Optional[str], project_v2_id: Optional[str],
     if preview_access.grant(request) is not None:
         raise HTTPException(403, PREVIEW_ELSEWHERE)
     if worktree_fields:
-        raise HTTPException(400, "A legacy worktree cannot be moved to another runner.")
+        raise HTTPException(400, LEGACY_WORKTREE_ELSEWHERE)
     install = await run_sync(database.get_install, target)
     if not install:
         raise HTTPException(409, "Unknown device — pick another device.")
@@ -270,7 +267,7 @@ async def _create_on_owner(session_id: str, request: Request, *, api_user_id: Op
         # The pair as stored here, so an owner that predates ``speed`` still
         # gets the ``fast`` a speed-only pick implies.
         "fast": row.get("fast"), "speed": row.get("speed"), "mode": mode,
-        "hidden": bool(row.get("hidden")),
+        "hidden": bool(row.get("hidden")), "away_mode": row.get("away_mode"),
         # Who started it; the worker that runs it labels it (#1877).
         "provenance_owner": (principal or {}).get("owner"),
     }
@@ -295,5 +292,5 @@ async def _create_on_owner(session_id: str, request: Request, *, api_user_id: Op
         # the owner runs. But if the owner never got to create it, this copy
         # never syncs and every send to it is refused (#706), so the message
         # does not promise it will appear; it says how to clear it instead.
-        raise HTTPException(409, f"{exc} The conversation may or may not have been created on that device. "
+        raise ChatMayExist(409, f"{exc} The conversation may or may not have been created on that device. "
                                  "If it doesn't respond, delete it and start a new one.") from exc

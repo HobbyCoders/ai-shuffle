@@ -181,7 +181,7 @@
 		closeMenu(false);
 		try {
 			const agent = await ownerAgent.start(target);
-			// As a pick from a chat list: open overlays (the phone's Setup sheet)
+			// As a pick from a chat list: open overlays (the phone's panel)
 			// leave first, and Back returns to New chat.
 			if (agent.conversation_session_id) openSessionFromList(agent.conversation_session_id);
 		} catch (e) {

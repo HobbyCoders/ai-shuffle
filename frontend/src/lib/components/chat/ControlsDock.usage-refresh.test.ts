@@ -142,7 +142,7 @@ describe('the phone’s line at turn end, with the Usage sheet closed', () => {
 		activeSession.setModelOverride(model);
 		let usage: ComposerUsageState | null = null;
 		render(ControlsDock, { onUsageChange: (state) => { usage = state; } });
-		const line = render(ComposerLine, { newChat: false, sheetOpen: false, usage: null });
+		const line = render(ComposerLine, { sheetOpen: false, usage: null });
 		await settle();
 		return async () => {
 			await line.rerender({ usage });

@@ -1,18 +1,15 @@
 <script lang="ts">
 	/**
-	 * The phone's chat controls (docs/specs/phone-chat-controls.md): one sheet
-	 * with a page for each question, in the shape of every phone submenu.
+	 * The phone's sheets (docs/specs/phone-chat-controls.md): one question each,
+	 * in the shape of every phone submenu.
 	 *
-	 * The composer's status line opens Model and Usage; its tools open Permission,
-	 * Tasks (RunningTasksList) and Setup, the plain list of everything else: agent,
-	 * worker, project, branch, worktree, context window and Away. The effort
-	 * has its bar on the status line itself, with the speed's bolt on it.
-	 *
-	 * Agent, "Runs on" and Project are pages of Setup that host the shared
-	 * selector's own menu (menuHost). Asked for by name (`sheet`, `setupRow`), a
-	 * page opens on its own and closes to the composer. A pick on a page goes back
-	 * one step; one on Setup stays. Bypass asks once more before it is on.
-	 * Prompts never render here: they dock above the composer (MobilePromptDock).
+	 * The composer's status line opens Model and Usage; the panel behind the tool
+	 * button (ComposerPanel) opens them on a new chat, and Permission, Tasks
+	 * (RunningTasksList), Agent, "Runs on" and Project in any. Those last three
+	 * host the shared selector's own menu (menuHost, picker-hosts): the selector
+	 * on the panel opens it, and the sheet follows. A pick closes the sheet to
+	 * what is under it. Bypass asks once more before it is on. Prompts never
+	 * render here: they dock above the composer (MobilePromptDock).
 	 *
 	 * ControlsDock (shared $lib) computes every value and owns the open state;
 	 * this component only renders and reports intent.
@@ -38,7 +35,6 @@
 		watchesForChat
 	} from '$lib/components/chat/running-tasks';
 	import { closeDropdown } from '$lib/stores/header-dropdowns';
-	import ContextPillBar from '$lib/components/chat/ContextPillBar.svelte';
 	import ContextUsageBar from '$lib/components/chat/ContextUsageBar.svelte';
 	import RunningTasksList from '$lib/components/chat/RunningTasksList.svelte';
 	import ModelPickerPanel from '$lib/components/settings/ModelPickerPanel.svelte';
@@ -46,61 +42,41 @@
 	import { wrapTabWithin } from '$lib/components/ui/focus-trap';
 	import { shieldTaps } from '$lib/components/ui/tap-shield';
 	import { portal } from '$lib/components/ui/portal';
-	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
 	import { growsWithContent, provideSheetLayers } from '$lib/components/ui/sheet-layers';
 	import '$lib/components/ui/phone-sheet.css';
-	import { formatContextTokens, getModelContextControl } from '$lib/constants/model-context';
 	import type { PickerGroup } from '$lib/constants/model-picker';
-	import type { ComposerPlanLow, ComposerSetupRow, ComposerSheetProps as Props } from '$lib/components/chat/composer-shell';
+	import type { ComposerPlanLow, ComposerSheetProps as Props } from '$lib/components/chat/composer-shell';
 	import { usageSeverity } from '../context-usage';
-	import { UNKNOWN_EFFORT } from '$lib/constants/model-effort';
 	import {
 		ACCESS_LABEL, ACCESS_LINE, BYPASS, VelocityTracker, dragAxis, settlesClosed, taskSummary
 	} from './quick-controls';
 	import type { ComposerSheetKind } from '$lib/components/chat/composer-shell';
+	import { pickerHosts } from './picker-hosts.svelte';
 	import type { UsagePane } from '$lib/components/chat/usage-account';
 
 	let {
-		open, sheet = null, setupRow = null, onTasksChange, onUsageChange, newChat = false, onClose, onOpenChange, panelId = 'mobile-composer-panel',
+		open, sheet = null, onTasksChange, onUsageChange, onClose, onOpenSheet, panelId = 'mobile-composer-panel',
 		modelOptions, modelGroups, modelValue, modelLabel, modelNotice, onModelSelect, modelLocked = false,
-		contextChoice, onContextChoiceSelect, contextStandardTokens, onContextStandardChange, effortValue, effortKnown = true,
-		showCodeControls = true, showSetup = true, permissionOptions, permissionValue, permissionPending = false, permissionUpdating = false, onPermissionSelect,
-		awayEnabled = false, awayAvailable = false, awayBusy = false, awayGlobal = false, onToggleAway,
+		contextChoice, onContextChoiceSelect, contextStandardTokens, onContextStandardChange,
+		showCodeControls = true, permissionOptions, permissionValue, permissionPending = false, permissionUpdating = false, onPermissionSelect,
 		onUsageOpenChange
 	}: Props = $props();
 	const uid = $props.id();
 
-	type Page = 'main' | 'model' | 'permissions' | 'usage' | 'agent' | 'runner' | 'project' | 'tasks';
-	/** What the sheet was asked for: a page of its own, or Setup. */
-	let kind = $state<ComposerSheetKind>('setup');
-	/** The control that opened the sheet, so closing returns focus to it. */
-	let openedFromRow: ComposerSetupRow | null = null;
-	const KIND_PAGE: Partial<Record<ComposerSheetKind, Page>> = { model: 'model', permissions: 'permissions', usage: 'usage', tasks: 'tasks' };
-	/** The control on the composer that opens each sheet: focus returns there. The tools close as they run, so theirs is the button that holds them. */
+	/** The sheet that is up, or was last. */
+	let kind = $state<ComposerSheetKind>('model');
+	/** The control on the composer that opens each sheet: focus returns there. A tool closes the panel, so Tasks returns to the button that holds it. */
 	const TOOLS = '.phone-composer [data-tools-toggle]';
+	const PANEL = '.composer-panel';
 	const KIND_OPENER: Record<ComposerSheetKind, string> = {
-		model: '.composer-line [data-line="model"]',
-		usage: '.composer-line [data-line="usage"]',
-		permissions: TOOLS,
-		setup: TOOLS,
-		tasks: TOOLS
+		model: `.composer-line [data-line="model"], ${PANEL} [data-setting="model"]`,
+		usage: `.composer-line [data-line="usage"], ${PANEL} [data-setting="usage"]`,
+		permissions: `${PANEL} [data-setting="permissions"]`,
+		tasks: TOOLS,
+		agent: `${PANEL} .context-selector-btn`,
+		runner: `${PANEL} :is(.ctx-chip.runner, .mode-trigger)`,
+		project: TOOLS
 	};
-	/**
-	 * A saved chat's "Runs on" row opens the shared Move menu (#645): its page
-	 * says so. A new chat's row picks where the chat will run.
-	 */
-	const PAGE_TITLE = $derived<Record<Exclude<Page, 'tasks'>, string>>({
-		main: 'Setup',
-		model: 'Model',
-		permissions: 'Permission',
-		usage: 'Usage',
-		agent: 'Agent',
-		runner: $activeSession.sessionId ? 'Move to another worker' : 'Runs on',
-		project: 'Project'
-	});
-	/** How long a page takes to slide; content stays mounted until it is off screen. */
-	const PAGE_SLIDE_MS = 320;
-
 	// ── Derived state ─────────────────────────────────────────────────────
 	const railGroups = $derived.by<PickerGroup[]>(() => {
 		if (modelGroups?.length) return modelGroups;
@@ -118,9 +94,6 @@
 	// While the chat's own access is still loading (#418) no mode is selected:
 	// showing Ask would be a guess.
 	const accessValue = $derived(permissionPending ? '' : (permissionValue ?? 'default'));
-	const awayShown = $derived(accessShown && !!onToggleAway);
-	const awayChecked = $derived(awayGlobal || (awayEnabled && awayAvailable));
-
 	// Count the rows the running-tasks list shows: a swarm is one row, and
 	// chats this one started are rows of their own.
 	const launches = $derived(launchRows($activeSession));
@@ -167,96 +140,61 @@
 		runningCount ? `${runningCount} ${runningCount === 1 ? 'task' : 'tasks'} running` : runHead
 	);
 	const showRunChip = $derived(runningCount > 0 || liveWatches > 0 || preferenceOnly);
-	/** The task list's title says what its button promised: tasks, or watches only. */
-	const tasksTitle = $derived(runningCount ? 'Running tasks' : 'Watches');
-	/** The model's adjustable context window, as its row reads it out. */
-	const contextControl = $derived(!modelLocked && contextChoice ? getModelContextControl(modelValue) : null);
-	const contextValue = $derived(
-		!contextControl ? '' : contextChoice === '1m' ? contextControl.extendedLabel : formatContextTokens(contextStandardTokens ?? contextControl.standardTokens)
-	);
-	/** Measured by the sheet's own copy of the usage bar, whatever the composer shows. */
+	/**
+	 * A saved chat's "Runs on" opens the shared Move menu (#645): its sheet says
+	 * so. A new chat's picks where the chat will run.
+	 */
+	const TITLE = $derived<Record<ComposerSheetKind, string>>({
+		model: 'Model',
+		permissions: 'Permission',
+		usage: 'Usage',
+		tasks: runningCount ? 'Running tasks' : 'Watches',
+		agent: 'Agent',
+		runner: $activeSession.sessionId ? 'Move to another worker' : 'Runs on',
+		project: 'Project'
+	});	/** Measured by the sheet's own copy of the usage bar, whatever the composer shows. */
 	let contextFull = $state(0);
 	let contextOver = $state(false);
 	let contextUsed = $state<string | null>(null);
 	let contextRead = $state(false);
 	let planLow = $state<ComposerPlanLow | null>(null);
+	let planLeftText = $state<string | null>(null);
 	/** The composer's status line shows the reading taken here. */
 	$effect(() => {
-		onUsageChange?.({ read: contextRead, percent: contextFull, over: contextOver, used: contextUsed, severity: usageSeverity(contextFull), plan: planLow });
+		onUsageChange?.({ read: contextRead, percent: contextFull, over: contextOver, used: contextUsed, severity: usageSeverity(contextFull), plan: planLow, left: planLeftText });
 	});
-	/** Away can be changed here, or is on for every chat. A new chat has nothing to set yet. */
-	const awayListed = $derived(awayShown && (awayGlobal || awayAvailable));
-
 	/** Tell the composer whether Tasks is among its tools, and what it says. */
 	$effect(() => {
 		onTasksChange?.({ shown: showRunChip, running: runningCount, label: `${runChipLabel}: ${runSummary}` });
 	});
 
-	// ── Panel open state, pages and Android Back ──────────────────────────
-	let pageName = $state<Page>('main');
-	/** The page sliding out after Back: kept mounted until it is off screen. */
-	let leaving = $state<Page | null>(null);
-	let leaveTimer: ReturnType<typeof setTimeout> | undefined;
-	/** Opened straight to a page, by the status line, a tool or a new chat's note: Escape and Android Back close the sheet. */
-	let direct = $state(false);
-	/** The row that opened the current page, focused again on the way back. */
-	let opener: HTMLElement | null = null;
+	// ── Open state and Android Back ───────────────────────────────────────
 	let panelRef = $state<HTMLElement | null>(null);
-	let bodyRef = $state<HTMLElement | null>(null);
 	let modelBody = $state<HTMLElement | null>(null);
 	const layers = provideSheetLayers();
-	let backRef = $state<HTMLButtonElement | null>(null);
-	/** The Agent and "Runs on" pages host the shared selectors' own menus. */
-	let agentHost = $state<HTMLElement | null>(null);
-	let runnerHost = $state<HTMLElement | null>(null);
-	let projectHost = $state<HTMLElement | null>(null);
-	const menuHosts = $derived({ agent: agentHost, runner: runnerHost, project: projectHost });
 	/** Stays true through the closing slide so content does not vanish mid-move. */
 	let rendered = $state(false);
 	let renderTimer: ReturnType<typeof setTimeout> | undefined;
-	const onSubPage = $derived(pageName !== 'main');
-	/** The usage page has panes of its own: this header names the one that is open and goes back from it. */
+	/** The usage sheet has panes of its own: this header names the one that is open and goes back from it. */
 	let openPane = $state<UsagePane | null>(null);
-	/** Counts the openings: each starts on the usage page's main screen. */
+	/** Counts the openings: each starts on the usage sheet's main screen. */
 	let opening = $state(0);
-	const usagePane = $derived(pageName === 'usage' ? openPane : null);
-	const pageTitle = $derived(usagePane?.title ?? (pageName === 'tasks' ? tasksTitle : PAGE_TITLE[pageName]));
+	const usagePane = $derived(kind === 'usage' ? openPane : null);
+	const title = $derived(usagePane?.title ?? TITLE[kind]);
 	/** The model list is full height so it does not resize while searching; the others fit their content. */
-	const tall = $derived(pageName === 'model');
-	/** Opened with no list behind it. The agent, worker and project pages show menus Setup's own rows own, so those rows stay. */
-	const standsAlone = $derived(direct && (pageName === 'model' || pageName === 'permissions' || pageName === 'usage' || pageName === 'tasks'));
-	const mounted = (p: Page) => pageName === p || leaving === p;
+	const tall = $derived(kind === 'model');
+	const mounted = (which: ComposerSheetKind) => kind === which && (rendered || open);
 
-	function requestOpen(next: boolean) {
-		if (onOpenChange) onOpenChange(next);
-		else if (!next) onClose();
-	}
-
-	/** Set from a close until the page state goes back to the list (after the slide, or on reopening). */
-	let resetPending = false;
-	function resetPages() {
-		resetPending = false;
-		setPage('main');
-		leaving = null;
-		direct = false;
-		opener = null;
-		bypassAsked = false;
-	}
-
-	/** Start on what was asked for: a page on its own, with no list behind it, or Setup. */
 	function startOn(next: ComposerSheetKind) {
 		kind = next;
 		opening++;
-		const own = KIND_PAGE[next];
-		setPage(own ?? 'main');
-		direct = !!own;
-		opener = null;
+		bypassAsked = false;
 	}
 
 	/** The dock polls provider limits while the usage details are on screen. */
 	let usageShown = false;
 	$effect(() => {
-		const next = open && pageName === 'usage';
+		const next = open && kind === 'usage';
 		if (next === usageShown) return;
 		usageShown = next;
 		onUsageOpenChange?.(next);
@@ -269,71 +207,28 @@
 		if (open) shieldTaps();
 		closingPanel = true;
 		dismissHostedMenus();
-		requestOpen(false);
+		onClose();
 	}
 
 	async function focusPanel() {
 		await tick();
 		// The sheet itself, not its Close: the keyboard may just have been in the
 		// message, and the browser would ring Close under a finger.
-		(pageName === 'main' || direct ? panelRef : backRef)?.focus({ preventScroll: true });
-	}
-
-	function setPage(next: Page) {
-		pageName = next;
-	}
-
-	function goTo(target: Page, from: HTMLElement | null = null) {
-		clearTimeout(leaveTimer);
-		leaving = null;
-		clearGhosts();
-		if (from) opener = from;
-		setPage(target);
-		direct = false;
-		pushPageEntry(target);
-		void tick().then(() => {
-			panelRef?.querySelector<HTMLElement>(`[data-page="${target}"] .mcp-scroll`)?.scrollTo?.({ top: 0 });
-			backRef?.focus({ preventScroll: true });
-		});
-	}
-
-	/** Back from a page to the main list; `fromHistory` when Android Back already popped its entry. */
-	function backToMain(fromHistory = false) {
-		if (pageName === 'main') return;
-		if (pageEntry && !closingPanel) {
-			pageEntry = false;
-			if (!fromHistory) void appHistory.back(1, (current) => !!current.mobileControlsPage);
-		}
-		const from = pageName;
-		dismissHostedMenus();
-		leaving = from;
-		setPage('main');
-		direct = false;
-		clearTimeout(leaveTimer);
-		leaveTimer = setTimeout(() => {
-			if (leaving !== from) return;
-			leaving = null;
-			clearGhosts();
-		}, PAGE_SLIDE_MS);
-		const row = opener;
-		opener = null;
-		void tick().then(() => (row?.isConnected ? row : panelRef)?.focus({ preventScroll: true }));
+		panelRef?.focus({ preventScroll: true });
 	}
 
 	/** What is open in place (the Bypass question) closes before the sheet. */
 	const closesInPlace = () => layers.closeTop();
 
-	/** Escape: a page opened on its own closes the sheet. */
+	/** Escape. */
 	function back() {
-		if (closesInPlace()) return;
-		if (direct || pageName === 'main') { closePanel(); return; }
-		backToMain();
+		if (!closesInPlace()) closePanel();
 	}
 
 	/**
-	 * Close the selector menus hosted on the Agent and "Runs on" pages. Each
-	 * one's open state is a shared dropdown id: the agent menu, the saved
-	 * chat's Move menu and the new chat's runner picker.
+	 * Close the selector menus hosted here. Each one's open state is a shared
+	 * dropdown id: the agent menu, the saved chat's Move menu and the new chat's
+	 * runner and project pickers.
 	 */
 	function dismissHostedMenus() {
 		closeDropdown('sheet-profile');
@@ -352,106 +247,42 @@
 	}
 
 	/**
-	 * A hosted menu leaves the DOM as soon as it closes (a pick, Back, closing
-	 * the panel), while its page still has a slide to run. Put the removed node
-	 * back as an inert copy until the page is off screen, so the page does not
-	 * go blank mid-move. The shared selector has already let go of it.
+	 * A hosted menu leaves the DOM as soon as it closes (a pick, Back), while the
+	 * sheet still has its slide to run. Put the removed node back as an inert
+	 * copy until the sheet is off screen, so it does not go blank mid-move. The
+	 * shared selector has already let go of it.
 	 */
 	function keepGhost(host: HTMLElement, removed: Node) {
 		if (!(removed instanceof HTMLElement) || removed.dataset.mcpGhost) return;
-		const hostPage: Page = host === agentHost ? 'agent' : host === projectHost ? 'project' : 'runner';
-		const sliding = leaving === hostPage || ((closingPanel || !open) && pageName === hostPage);
-		if (!sliding) return;
+		if ((!closingPanel && open) || !isHosted(kind) || host !== pickerHosts[kind]) return;
 		removed.dataset.mcpGhost = 'true';
 		removed.inert = true;
 		removed.setAttribute('aria-hidden', 'true');
 		host.appendChild(removed);
 	}
 
+	const HOSTED = ['agent', 'runner', 'project'] as const;
+	type Hosted = (typeof HOSTED)[number];
+	const isHosted = (which: ComposerSheetKind): which is Hosted => (HOSTED as readonly string[]).includes(which);
+
 	function clearGhosts() {
-		for (const host of [agentHost, runnerHost, projectHost]) host?.querySelectorAll(':scope > [data-mcp-ghost]').forEach((n) => n.remove());
+		for (const which of HOSTED) pickerHosts[which]?.querySelectorAll(':scope > [data-mcp-ghost]').forEach((n) => n.remove());
 	}
 
-	/** A hosted menu opened (its row was tapped) or closed (a pick, Escape). */
-	function syncHostedPage() {
-		const hosted: Page | null = hostedMenuCount(runnerHost) ? 'runner' : hostedMenuCount(agentHost) ? 'agent' : hostedMenuCount(projectHost) ? 'project' : null;
-		if (hosted && pageName !== hosted) {
-			if (setupDirect) {
-				// Opened from a new chat's note: show the page at once,
-				// with no Back to the list (Escape and Android Back close the panel).
-				setupDirect = false;
-				setPage(hosted);
-				direct = true;
-				opener = null;
-				void focusPanel();
-				return;
-			}
-			const row = panelRef?.querySelector<HTMLElement>(
-				hosted === 'agent' ? '.mcp-setup .context-selector-btn'
-					: hosted === 'project' ? '.mcp-setup .repo-chip'
-					: '.mcp-setup .ctx-chip.runner, .mcp-setup .mode-trigger'
-			);
-			goTo(hosted, row ?? null);
-		} else if (!hosted && (pageName === 'agent' || pageName === 'runner' || pageName === 'project')) {
-			// A pick on a page opened from a new chat's note is done: back to the composer.
-			if (direct) {
-				if (open && !closingPanel) closePanel();
-			} else {
-				backToMain();
-			}
-		}
-	}
-
-	/** Each note's row in Setup: the shared selectors' triggers. */
-	const SETUP_TRIGGERS: Record<ComposerSetupRow, string> = {
-		agent: '.context-selector-btn',
-		project: '.repo-chip',
-		branch: '.branch-btn, .branch-trigger, .ctx-chip.readonly:has(.branch-name)',
-		worker: '.ctx-chip.runner, .mode-trigger, .ctx-chip.readonly:has(.lucide-monitor), .ctx-chip.readonly:has(.lucide-monitor-off)'
-	};
-	/** Set while a tap on a note opens its row: the hosted page it opens shows directly. */
-	let setupDirect = false;
-
-	/**
-	 * Open the Setup row a new chat's note stands for, as a tap on that row
-	 * would: a selector whose menu has a page opens it straight away; one whose
-	 * menu opens in place (workspace folders, branch) or a fixed row is brought
-	 * into view on the list.
-	 */
-	async function openSetupRow(row: ComposerSetupRow) {
-		// After the tap that opened the sheet has finished: it is still bubbling,
-		// and the menus close on any document click outside them.
-		await new Promise((resolve) => setTimeout(resolve));
-		if (!open || closingPanel || pageName !== 'main') return;
-		const trigger = panelRef?.querySelector<HTMLElement>(`.mcp-setup :is(${SETUP_TRIGGERS[row]})`);
-		if (!trigger) return;
-		const actionable = trigger instanceof HTMLButtonElement && !trigger.disabled && trigger.getAttribute('aria-disabled') !== 'true';
-		if (actionable) {
-			setupDirect = true;
-			trigger.click();
-			// The hosted page, if any, shows once its menu mounts (syncHostedPage).
-			await new Promise((resolve) => setTimeout(resolve));
-			if (!setupDirect) return;
-			setupDirect = false;
-		}
-		if (!open || pageName !== 'main') return;
-		// Scroll the list only (scrollIntoView would also move the page behind).
-		const list = bodyRef?.getBoundingClientRect();
-		const rowBox = trigger.getBoundingClientRect();
-		if (bodyRef && list && (rowBox.bottom > list.bottom || rowBox.top < list.top)) {
-			bodyRef.scrollTop += rowBox.top - list.top - Math.max(0, (list.height - rowBox.height) / 2);
-		}
-		// A fixed row takes focus too (it is focusable from code only): the ring
-		// marks the row the tapped name stands for.
-		if (actionable || trigger.hasAttribute('tabindex')) trigger.focus({ preventScroll: true });
+	/** A hosted menu opened (its setting was tapped) or closed (a pick, Escape). */
+	function syncHosted() {
+		const hosted = HOSTED.find((which) => hostedMenuCount(pickerHosts[which]));
+		if (hosted) {
+			if (!open || kind !== hosted) onOpenSheet?.(hosted);
+		} else if (open && !closingPanel && isHosted(kind)) closePanel();
 	}
 
 	$effect(() => {
-		const hosts = [agentHost, runnerHost, projectHost].filter((h): h is HTMLElement => !!h);
+		const hosts = HOSTED.map((which) => pickerHosts[which]).filter((h): h is HTMLElement => !!h);
 		if (!hosts.length || typeof MutationObserver === 'undefined') return;
 		const observer = new MutationObserver((records) => {
-			// Sync first: a menu that closed on a pick starts its page's slide here.
-			syncHostedPage();
+			// Sync first: a menu that closed on a pick starts the sheet's slide here.
+			syncHosted();
 			for (const record of records) {
 				for (const node of record.removedNodes) keepGhost(record.target as HTMLElement, node);
 			}
@@ -460,30 +291,20 @@
 		return () => observer.disconnect();
 	});
 
-	/** Set by an Escape that closes the panel while focus is on the page, not a control. */
+	/** Set by an Escape that closes the sheet while focus is on the page, not a control. */
 	let escapeLostFocus = false;
-	/** Set by an Android Back that closes the panel: a finger's step, so the opener gets no ring. */
+	/** Set by an Android Back that closes the sheet: a finger's step, so the opener gets no ring. */
 	let closedByBack = false;
 
 	let historyEntry = false;
-	/** A page has its own history entry over the panel's, so Android Back returns to the list. */
-	let pageEntry = false;
-
-	// The panel's entries are its own: a chat entry never copies them.
-	registerOverlayKeys('mobileControls', 'mobileControlsPage');
+	// The sheet's entry is its own: a chat entry never copies it.
+	registerOverlayKeys('mobileControls');
 
 	/** Releases the panel's hold on its entry (`holdEntry`), while it has one. */
 	let releaseHold: (() => void) | null = null;
 
-	/**
-	 * Pop the panel's entry and what stands on it: its page, or the Workspace
-	 * folders list, which a tap outside closes together with the panel.
-	 */
-	function popPanelEntries(hadPage: boolean) {
-		void appHistory.back(
-			() => 1 + (hadPage && page.state?.mobileControlsPage ? 1 : 0) + (page.state?.workspaceFolders ? 1 : 0),
-			(current) => !!current.mobileControls
-		);
+	function popEntry() {
+		void appHistory.back(1, (current) => !!current.mobileControls);
 	}
 
 	/**
@@ -495,9 +316,8 @@
 		releaseHold = null;
 		if (historyEntry) {
 			historyEntry = false;
-			popPanelEntries(pageEntry);
+			popEntry();
 		}
-		pageEntry = false;
 		closePanel();
 	}
 
@@ -509,15 +329,6 @@
 		});
 	}
 
-	function pushPageEntry(target: Page) {
-		if (!historyEntry || pageEntry) return;
-		pageEntry = true;
-		void appHistory.push((current) => ({ ...current, mobileControls: true, mobileControlsPage: target }), undefined, { cover: true }).then((ok) => {
-			// Router not ready (tests): Back closes the panel instead.
-			if (!ok) pageEntry = false;
-		});
-	}
-
 	$effect(() => {
 		const isOpen = open;
 		untrack(() => {
@@ -525,14 +336,7 @@
 			if (isOpen) {
 				closingPanel = false;
 				escapeLostFocus = false;
-				// Reopened inside the closing slide by a trigger outside the sheet
-				// (Setup among the tools): start from the list, not the page
-				// it closed on, which would close it again (a direct page with no menu).
-				if (resetPending) resetPages();
-				// The status line or a tool asked for a sheet.
-				if (setupRow) startOn('setup');
-				else if (sheet) startOn(sheet);
-				openedFromRow = setupRow;
+				if (sheet) startOn(sheet);
 				clearGhosts();
 				rendered = true;
 				void focusPanel();
@@ -541,59 +345,42 @@
 					releaseHold = holdEntry(leaveForNavigation);
 					pushPanelEntry();
 				}
-				void tick().then(() => {
-					if (bodyRef && pageName === 'main') bodyRef.scrollTop = 0;
-				});
-				// A new chat's note: go straight to its selector.
-				if (setupRow && kind === 'setup' && pageName === 'main') void openSetupRow(setupRow);
 			} else {
 				releaseHold?.();
 				releaseHold = null;
-				setupDirect = false;
 				dismissHostedMenus();
-				resetPending = true;
 				renderTimer = setTimeout(() => {
 					rendered = false;
 					clearGhosts();
-					resetPages();
+					bypassAsked = false;
 				}, 400);
 				// Focus on another control is never taken back.
 				const holds = escapeLostFocus ? pickerHoldsFocus(panelRef) : panelRef?.contains(document.activeElement);
 				escapeLostFocus = false;
 				if (holds) {
-					// Focus goes back to the control that opened this sheet: the name
-					// that was tapped, else the sheet's own button. Tasks leaves the
-					// line with its last task: "Setup" is the nearest then.
-					const opener = (openedFromRow && document.querySelector<HTMLElement>(`.new-chat-start [data-row="${openedFromRow}"]`))
-						|| document.querySelector<HTMLElement>(KIND_OPENER[kind])
-						|| document.querySelector<HTMLElement>(KIND_OPENER.setup);
+					// Focus goes back to the control that opened this sheet, or to the
+					// tool button once that one is gone (the panel was put away).
+					const opener = document.querySelector<HTMLElement>(KIND_OPENER[kind]) || document.querySelector<HTMLElement>(TOOLS);
 					opener?.focus({ preventScroll: true, ...(closedByBack ? { focusVisible: false } : {}) });
 				}
 				closedByBack = false;
 				if (historyEntry) {
 					historyEntry = false;
-					// Pop the page's entry too, so no dead Back press is left behind.
-					popPanelEntries(pageEntry);
+					popEntry();
 				}
-				pageEntry = false;
 			}
 		});
 	});
 
-	$effect(() => () => {
-		clearTimeout(leaveTimer);
-		clearTimeout(renderTimer);
-		releaseHold?.();
+	// Another one is asked for while this one is up (a setting's menu opened).
+	$effect(() => {
+		const next = sheet;
+		untrack(() => { if (open && next && next !== kind) startOn(next); });
 	});
 
-	// Android Back on a page pops that page's entry: return to the list.
-	$effect(() => {
-		const pageInHistory = !!page.state?.mobileControlsPage;
-		untrack(() => {
-			// A step the shared queue is still landing is the app's, not Back.
-			if (appHistory.busy) return;
-			if (!pageInHistory && pageEntry && open) backToMain(true);
-		});
+	$effect(() => () => {
+		clearTimeout(renderTimer);
+		releaseHold?.();
 	});
 
 	// Android Back pops the entry the panel pushed: close without popping again.
@@ -620,7 +407,7 @@
 		event.stopPropagation();
 		// A touch tap on plain panel text drops focus to the page; Escape from
 		// a keyboard still hands it back to the opener when this closes the panel.
-		escapeLostFocus = (direct || pageName === 'main') && pickerHoldsFocus();
+		escapeLostFocus = pickerHoldsFocus();
 		back();
 	}
 
@@ -706,10 +493,6 @@
 	// transcript list to load them (the store counts its users).
 	$effect(() => watches.track());
 
-	function toggleAway() {
-		if (!awayGlobal && awayAvailable && !awayBusy) onToggleAway?.();
-	}
-
 	/** Bypass runs everything unasked, so its row only asks: the button under it turns it on. A double tap on the row must not. */
 	let bypassAsked = $state(false);
 	$effect(() => {
@@ -740,34 +523,18 @@
 		items[(at + step + items.length) % items.length]?.focus({ preventScroll: true });
 	}
 
-	/** A picked model is one step done: out, or back to Setup when its context window row led here. */
 	function pickModel(value: string) {
 		onModelSelect(value);
-		if (direct) closePanel();
-		else backToMain();
-	}
-
-	/** The context window is set at the end of the model list. */
-	async function openContextWindow(from: HTMLElement) {
-		goTo('model', from);
-		await tick();
-		const control = modelBody?.querySelector<HTMLElement>('[data-model-context-control]');
-		if (modelBody && control) modelBody.scrollTop += control.getBoundingClientRect().top - modelBody.getBoundingClientRect().top - 16;
+		closePanel();
 	}
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
 
-{#snippet switchRow(name: string, label: string, on: boolean, busy: boolean, toggle: () => void)}
-	<button type="button" class="phone-sheet-row" role="switch" aria-label={label} aria-checked={on} aria-busy={busy || undefined} disabled={busy} onclick={toggle}>
-		<span class="grow">{name}</span><span class="ctl-switch" aria-hidden="true"></span>
-	</button>
-{/snippet}
-
 <!-- The sheet, portaled to <body>. -->
 <div class="mcp-portal" use:portal data-composer-owned-overlay="true" data-no-drawer-swipe>
 	<!-- Measures this chat's context in every chat, sheet open or not. -->
-	<div hidden><ContextUsageBar bind:percent={contextFull} bind:overLimit={contextOver} bind:unknownWindowUsed={contextUsed} bind:hasReading={contextRead} bind:planLow /></div>
+	<div hidden><ContextUsageBar bind:percent={contextFull} bind:overLimit={contextOver} bind:unknownWindowUsed={contextUsed} bind:hasReading={contextRead} bind:planLow bind:planLeftText /></div>
 	{#if panelVisible || rendered}
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -785,7 +552,7 @@
 		data-sheet={kind}
 		role="dialog"
 		aria-modal="true"
-		aria-label={pageTitle}
+		aria-label={title}
 		aria-hidden={!panelVisible}
 		inert={!open}
 		tabindex="-1"
@@ -797,45 +564,16 @@
 		<header class="phone-sheet-head mcp-head" onpointerdown={startHeadDrag}>
 			<span class="phone-sheet-grab" aria-hidden="true"></span>
 			<div class="phone-sheet-bar">
-				{#if usagePane || (onSubPage && !direct)}
-					<button bind:this={backRef} type="button" class="phone-sheet-btn back" aria-label={usagePane ? 'Back' : 'Back to Setup'} onclick={() => (usagePane ? usagePane.back() : backToMain())}><ChevronLeft size={20} strokeWidth={1.8} aria-hidden="true" /></button>
+				{#if usagePane}
+					<button type="button" class="phone-sheet-btn back" aria-label="Back" onclick={() => usagePane?.back()}><ChevronLeft size={20} strokeWidth={1.8} aria-hidden="true" /></button>
 				{/if}
-				<div class="phone-sheet-titles"><h2 class="phone-sheet-title" aria-live="polite">{pageTitle}{#if usagePane?.subtitle}{' '}<span class="phone-sheet-subtitle">{usagePane.subtitle}</span>{/if}</h2></div>
+				<div class="phone-sheet-titles"><h2 class="phone-sheet-title" aria-live="polite">{title}{#if usagePane?.subtitle}{' '}<span class="phone-sheet-subtitle">{usagePane.subtitle}</span>{/if}</h2></div>
 				<button type="button" class="phone-sheet-btn close" aria-label="Close" onclick={closePanel}><X size={20} strokeWidth={1.8} aria-hidden="true" /></button>
 			</div>
 		</header>
 
 		<div class="mcp-pages">
-			<!-- ═══ Setup ═══ -->
-			<section class="mcp-page" data-page="main" class:active={!onSubPage} class:under={onSubPage} inert={onSubPage} aria-label={PAGE_TITLE.main}>
-				<div class="mcp-scroll phone-sheet-body" bind:this={bodyRef}>
-					{#if (rendered || panelVisible) && !standsAlone}
-						<PhoneMenu label="Setup">
-							{#if showSetup && rendered}
-								<section class="mcp-setup" aria-label={newChat ? 'New chat' : 'Where it runs'}><ContextPillBar sheetMode {menuHosts} /></section>
-							{/if}
-							{#if contextControl}
-								<button type="button" class="phone-sheet-row" data-row="context-window" onclick={(e) => void openContextWindow(e.currentTarget)}>Context window<span class="value">{contextValue}</span></button>
-							{/if}
-							{#if awayListed}
-								{#if awayGlobal}
-									<button type="button" class="phone-sheet-row" role="switch" aria-label="Away mode, on for all chats" aria-checked="true" aria-disabled="true">Away<span class="value">On for all chats</span></button>
-								{:else}
-									{@render switchRow('Away', 'Away mode', awayChecked, awayBusy, toggleAway)}
-									{#if awayChecked}<p class="phone-menu-note">Answers questions for you. Approval requests are declined.</p>{/if}
-								{/if}
-							{/if}
-							{#if !effortKnown && !modelLocked}
-								<!-- A level pinned before the model's levels are known still runs: say it. -->
-								<p class="phone-menu-note" data-row="effort" data-effort-pinned={effortValue}>{effortValue ? `Effort: ${effortValue}` : UNKNOWN_EFFORT}</p>
-							{/if}
-						</PhoneMenu>
-					{/if}
-				</div>
-			</section>
-
-			<!-- ═══ Pages: slide in from the right ═══ -->
-			<section class="mcp-page" data-page="model" class:active={pageName === 'model'} inert={pageName !== 'model'} aria-label="Model">
+			<section class="mcp-page" data-page="model" class:active={kind === 'model'} inert={kind !== 'model'} aria-label="Model">
 				<div class="mcp-scroll phone-sheet-body" bind:this={modelBody}>
 					{#if mounted('model') && modelLocked}
 						<p class="phone-menu-lead" data-row="model-locked">{modelLabel}</p>
@@ -861,7 +599,7 @@
 				</div>
 			</section>
 
-			<section class="mcp-page" data-page="permissions" class:active={pageName === 'permissions'} inert={pageName !== 'permissions'} aria-label="Permission">
+			<section class="mcp-page" data-page="permissions" class:active={kind === 'permissions'} inert={kind !== 'permissions'} aria-label="Permission">
 				<div class="mcp-scroll phone-sheet-body">
 					{#if mounted('permissions') && accessShown}
 						<!-- What each mode does is read before the tap, not after it. -->
@@ -882,31 +620,31 @@
 				</div>
 			</section>
 
-			<section class="mcp-page" data-page="usage" class:active={pageName === 'usage'} inert={pageName !== 'usage'} aria-label="Usage">
+			<section class="mcp-page" data-page="usage" class:active={kind === 'usage'} inert={kind !== 'usage'} aria-label="Usage">
 				<div class="mcp-scroll phone-sheet-body">
 					{#if mounted('usage')}{#key opening}<ContextUsageBar inline bind:pane={openPane} />{/key}{/if}
 				</div>
 			</section>
 
-			<section class="mcp-page" data-page="agent" class:active={pageName === 'agent'} inert={pageName !== 'agent'} aria-label="Agent">
+			<section class="mcp-page" data-page="agent" class:active={kind === 'agent'} inert={kind !== 'agent'} aria-label="Agent">
 				<div class="mcp-scroll phone-sheet-body">
-					<div class="mcp-host agent-host" bind:this={agentHost}></div>
+					<div class="mcp-host agent-host" bind:this={pickerHosts.agent}></div>
 				</div>
 			</section>
 
-			<section class="mcp-page" data-page="runner" class:active={pageName === 'runner'} inert={pageName !== 'runner'} aria-label={PAGE_TITLE.runner}>
+			<section class="mcp-page" data-page="runner" class:active={kind === 'runner'} inert={kind !== 'runner'} aria-label={TITLE.runner}>
 				<div class="mcp-scroll phone-sheet-body">
-					<div class="mcp-host runner-host" bind:this={runnerHost}></div>
+					<div class="mcp-host runner-host" bind:this={pickerHosts.runner}></div>
 				</div>
 			</section>
 
-			<section class="mcp-page" data-page="project" class:active={pageName === 'project'} inert={pageName !== 'project'} aria-label="Project">
+			<section class="mcp-page" data-page="project" class:active={kind === 'project'} inert={kind !== 'project'} aria-label="Project">
 				<div class="mcp-scroll phone-sheet-body">
-					<div class="mcp-host project-host" bind:this={projectHost}></div>
+					<div class="mcp-host project-host" bind:this={pickerHosts.project}></div>
 				</div>
 			</section>
 
-			<section class="mcp-page" data-page="tasks" class:active={pageName === 'tasks'} inert={pageName !== 'tasks'} aria-label={tasksTitle}>
+			<section class="mcp-page" data-page="tasks" class:active={kind === 'tasks'} inert={kind !== 'tasks'} aria-label={TITLE.tasks}>
 				{#if mounted('tasks')}
 					<RunningTasksList sessionId={$activeSession.sessionId} variant="page" onClose={closePanel} />
 				{/if}
@@ -960,107 +698,14 @@
 	.mcp[data-sheet='usage'] .phone-sheet-title { padding: 6px 0; white-space: normal; overflow-wrap: anywhere; }
 	.mcp[data-sheet='usage'] .phone-sheet-subtitle { margin-left: 2px; }
 
-	/* The page in view gives the sheet its height; the others wait to the right,
-	   and Setup shifts left under a page. `clip`, not only `hidden`: a hidden box
-	   can still be scrolled by script, and focusing a control on a page that is
-	   still sliding in would push every page sideways. */
-	.mcp-pages { position: relative; display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; overflow: clip; }
-	.mcp-page {
-		position: absolute;
-		inset: 0;
-		display: flex;
-		flex-direction: column;
-		background: var(--popover);
-		transform: translateX(100%);
-		transition: transform var(--dur-move) var(--spring-move), opacity var(--dur-move) ease;
-	}
-	.mcp-page.active { position: relative; inset: auto; flex: 1 1 auto; min-width: 0; min-height: 0; transform: none; }
-	.mcp-page.under { transform: translateX(-24%); opacity: 0; }
-	.mcp-page:not(.active):not(.under) { visibility: hidden; transition: transform var(--dur-move) var(--spring-move), visibility 0s linear 0.32s; }
+	/* The menus' pages stay in the document: a selector's menu mounts in one before the sheet opens. */
+	.mcp-pages { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; overflow: clip; }
+	.mcp-page { display: none; }
+	.mcp-page.active { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
 
-	/* ── Setup ─────────────────────────────────────────────────────────── */
 	.mcp-mode { min-height: 64px; }
 	.mcp-mode > :global(svg) { color: currentColor; }
 	.mcp-bypass { margin: 10px 0 6px; }
-
-	/* The shared ContextPillBar selectors (sheet mode), drawn as plain rows: a
-	   name and its value. The names are generated so the selectors stay the
-	   shared components; their own aria-labels already name each one. */
-	.mcp-setup :global(.context-pill-bar.sheet-mode) { display: flex; flex-direction: column; gap: 0; margin: 0; }
-	.mcp-setup :global(.sheet-mode :is(.selector-wrapper, .runner-badge-wrap, .execution-mode-bar, .mode-bar-row, .branch-wt-row, .mode-selector, .branch-selector, .workspace-selector)) {
-		display: flex;
-		flex-direction: column;
-		align-items: stretch;
-		width: 100%;
-		gap: 0;
-		margin: 0;
-		padding: 0;
-	}
-	.mcp-setup :global(.sheet-mode .runner-badge-wrap) { flex-direction: row; flex-wrap: wrap; align-items: center; }
-	.mcp-setup :global(.sheet-mode .ctx-chip) {
-		position: relative;
-		display: flex;
-		align-items: center;
-		gap: 16px;
-		width: 100%;
-		height: auto;
-		min-height: 52px;
-		margin: 0;
-		padding: 8px 0;
-		border: 0;
-		border-radius: 0;
-		background: transparent;
-		color: var(--foreground);
-		font-size: 17px;
-		font-weight: 400;
-		text-align: left;
-		box-shadow: none;
-	}
-	.mcp-setup :global(.sheet-mode button.ctx-chip:not(:disabled)) { cursor: pointer; }
-	.mcp-setup :global(.sheet-mode button.ctx-chip:active:not(:disabled)) { opacity: 0.45; }
-	.mcp-setup :global(.sheet-mode .ctx-chip:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 10px; }
-	/* A fixed row is focused from code only (a name under the composer was tapped): always ringed. */
-	.mcp-setup :global(.sheet-mode .ctx-chip.readonly:focus) { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 10px; }
-	/* No icon, chevron or lock: the words say it. */
-	.mcp-setup :global(.sheet-mode .ctx-chip > svg),
-	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-chev) { display: none; }
-	.mcp-setup :global(.sheet-mode .ctx-chip::before) { flex: 1; min-width: 0; position: static; font-size: 17px; font-weight: 400; color: var(--foreground); }
-	.mcp-setup :global(.sheet-mode .ctx-chip .ctx-chip-label),
-	.mcp-setup :global(.sheet-mode .wt-indicator .wt-value) {
-		flex: 0 1 auto;
-		max-width: 62%;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: 15px;
-		font-weight: 400;
-		color: var(--muted-foreground);
-		text-align: right;
-	}
-	.mcp-setup :global(.sheet-mode .context-selector-btn::before) { content: 'Agent'; }
-	.mcp-setup :global(.sheet-mode .ctx-chip.runner::before),
-	.mcp-setup :global(.sheet-mode .mode-trigger::before),
-	.mcp-setup :global(.sheet-mode .ctx-chip.readonly:not(.wt-indicator):has(.lucide-monitor)::before),
-	.mcp-setup :global(.sheet-mode .ctx-chip.readonly:not(.wt-indicator):has(.lucide-monitor-off)::before),
-	.mcp-setup :global(.sheet-mode .degraded::before) { content: 'Runs on'; }
-	.mcp-setup :global(.sheet-mode .repo-chip::before) { content: 'Project'; }
-	.mcp-setup :global(.sheet-mode .branch-btn::before),
-	.mcp-setup :global(.sheet-mode .branch-trigger::before),
-	.mcp-setup :global(.sheet-mode .ctx-chip.readonly:has(.branch-name)::before) { content: 'Branch'; }
-	/* Worktree's label is real text: the checkbox takes its name from it. */
-	.mcp-setup :global(.sheet-mode :is(.wt-indicator, .wt-chip)::before) { content: none; }
-	.mcp-setup :global(.sheet-mode :is(.wt-indicator, .wt-chip) .ctx-chip-label) { flex: 1; max-width: none; font-size: 17px; color: var(--foreground); text-align: left; }
-	/* The Project row names the project; the Branch row shows the branch alone. */
-	.mcp-setup :global(.sheet-mode .branch-btn .project-name),
-	.mcp-setup :global(.sheet-mode .branch-btn .separator) { display: none; }
-	.mcp-setup :global(.sheet-mode .ctx-chip:is(.runner.busy, .degraded) .ctx-chip-label) { color: var(--warning); }
-	.mcp-setup :global(.sheet-mode .runner-badge-wrap > .ctx-chip.runner) { flex: 1 1 0; width: auto; }
-	.mcp-setup :global(.sheet-mode .branch-wt-row > .ctx-chip.readonly) { flex: none; }
-	/* "Fixed for this chat", "Move to another worker": heard, not shown. */
-	.mcp-setup :global(.sheet-mode .ctx-chip > .ctx-chip-sub) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-	.mcp-setup :global(.sheet-mode .queued-cancel) { width: 44px; height: 44px; margin: 0 -12px 0 0; border-radius: 50%; }
-	/* A selector that still opens in place (project, branch) drops below its row. */
-	.mcp-setup :global(.sheet-mode :is(.branch-dropdown, .selector-dropdown, .wf-menu)) { margin: 0 0 10px; }
 
 	/* ── Pages hosting a selector's own menu, as a plain list ──────────── */
 	.mcp-page .mcp-host:empty { display: none; }
@@ -1103,7 +748,7 @@
 	.mcp-page .mcp-host :global(.menu-item .item-desc) { overflow: hidden; font-size: 15px; font-weight: 400; margin-top: 1px; text-overflow: ellipsis; white-space: nowrap; }
 	.mcp-page .mcp-host :global(.panel-label) { padding: 10px 0 2px; font-size: 15px; font-weight: 400; }
 	/* A worker that cannot take the chat keeps its greyed name and says why. */
-	.mcp-page .mcp-host :global(.worker-row-note) { padding: 0; background: transparent; font-size: 15px; }
+	.mcp-page .mcp-host :global(.worker-row-note) { padding: 0; border: 0; background: transparent; font-size: 15px; }
 	.mcp-page .mcp-host :global(:is(.runner-busy, .runner-error, .runner-loading)) { padding: 12px 0; font-size: 15px; }
 	.mcp-page .mcp-host :global(.runner-item.primary) { color: var(--primary); }
 	.mcp-page .mcp-host :global(.runner-item.danger) { color: var(--destructive); }
@@ -1118,7 +763,7 @@
 	@keyframes mcc-spin { to { transform: rotate(360deg); } }
 
 	@media (prefers-reduced-motion: reduce) {
-		.mcp, .mcp.shown, .mcp-scrim, .mcp-page, .mcp-page:not(.active):not(.under) { transition: none; }
+		.mcp, .mcp.shown, .mcp-scrim { transition: none; }
 		:global(.mcc-spin) { animation-duration: 2.4s; }
 	}
 </style>

@@ -45,7 +45,7 @@ CHROMIUM_PATH=/usr/bin/chromium node tests/verify-composer-gesture.mjs
 
 `tests/chat-controls.html` mounts the phone's chat controls on fixture data:
 the worker's name and its Workers sheet, the docked prompts (permission, one-shot access,
-question), the composer, and the sheets it opens (Setup and the task list).
+question), the composer, the panel behind its tool button and the sheets it opens.
 Every request is answered inside the page. `tests/shoot-chat-controls.mjs`
 drives it at 390x844 in both themes (rest, each sheet, keyboard up, sliding a
 prompt, Runs on while running, Workers, dragging a sheet closed) and

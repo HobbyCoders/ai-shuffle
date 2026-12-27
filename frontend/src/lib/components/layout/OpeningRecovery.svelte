@@ -23,14 +23,15 @@
 			const id = await admittedOpening(note);
 			if (cancelled || !current()) return;
 			if (id) {
-				const attemptId = note.id; // Adopting changes the view and invalidates these props.
-				// `adopt` makes this compose the chat. Otherwise the compose is left,
-				// maybe a frame later (phone drawer), once note and recovery are
-				// gone: it gives up the spent branch now (#1756).
-				if (adopt) adopt(id);
-				else { activeSession.dropSpentCheckout(); openSession(id); }
-				finishOpening(attemptId);
+				const adopts = adopt; // Ending the recovery invalidates these props.
+				// First: a compose left with its opening unresolved gets the words back.
+				finishOpening(note.id);
 				recoveringOpening.set(null);
+				// `adopt` makes this compose the chat. Otherwise the compose is left,
+				// maybe a frame later (phone drawer): it gives up the spent branch now
+				// (#1756).
+				if (adopts) adopts(id);
+				else { activeSession.dropSpentCheckout(); openSession(id); }
 			} else {
 				unknown = true;
 				if (++rounds < 4) timer = setTimeout(reconcile, 4000 * rounds);

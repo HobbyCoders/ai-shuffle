@@ -1,15 +1,16 @@
 /**
- * #418 on the phone: the controls sheet of a hidden Task worker opened from
- * its parent shows the worker's own agent, tool access and Fast — loading
+ * #418 on the phone: the controls of a hidden Task worker opened from
+ * its parent show the worker's own agent, tool access and Fast — loading
  * while its `/live` metadata is in flight, never the parent's agent, Ask or
  * Fast off. Drives the real store through the switch and the hydration.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, waitFor, within } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import type { ComposerSetupState } from '$lib/components/chat/composer-shell';
 import ControlsDock from '$lib/components/chat/ControlsDock.svelte';
+import ProfileSelector from '$lib/components/chat/ProfileSelector.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { appData } from '$lib/stores/app-data.svelte';
 import { appMode } from '$lib/stores/sessionMode.svelte';
@@ -65,29 +66,28 @@ afterEach(() => {
 });
 afterAll(() => vi.unstubAllGlobals());
 
-type SheetKind = 'setup' | 'permissions' | 'model';
 let dock: {
-	setMobileSheetOpen(open: boolean, row?: null, kind?: SheetKind | null): void;
+	setMobileSheet(kind: 'permissions' | null): void;
 	toggleFast(): void;
 	setSpeed(speed: 'fast'): unknown;
 };
-/** Show one sheet, as its control on the composer does: one sheet is up at a time. */
-async function show(kind: SheetKind) {
-	dock.setMobileSheetOpen(false);
+/** Show the permission sheet afresh, as its setting on the panel does. */
+async function showPermission() {
+	dock.setMobileSheet(null);
 	await tick();
-	dock.setMobileSheetOpen(true, null, kind);
+	dock.setMobileSheet('permissions');
 	await tick();
 }
 async function openControls() {
 	const view = render(ControlsDock, { props: { onSetupChange: (state) => { setup = state; } } });
 	dock = view.component;
-	await show('setup');
+	render(ProfileSelector, { props: { sheetMode: true } });
 	return view;
 }
 
 const panel = () => document.querySelector<HTMLElement>('.mcp')!;
 const panelAccess = () => within(panel().querySelector<HTMLElement>('[role="radiogroup"][aria-label="Permission"]')!);
-const agentChip = () => within(panel()).getByRole('button', { name: /^Agent:/ });
+const agentChip = () => screen.getByRole('button', { name: /^Agent:/ });
 /** What the dock tells the composer: its status line and the bolt on it draw from this. */
 let setup: ComposerSetupState | null = null;
 
@@ -114,7 +114,7 @@ describe('phone controls on a hidden Task worker (#418)', () => {
 		expect(agentChip().getAttribute('aria-busy')).toBe('true');
 		// The composer claims no mode, Ask included.
 		expect(setup).toMatchObject({ accessMode: null, bypass: false });
-		await show('permissions');
+		await showPermission();
 		expect(panelAccess().getAllByRole('radio').filter(r => r.getAttribute('aria-checked') === 'true')).toHaveLength(0);
 		// Fast is neither On nor Off and cannot be flipped from a guess.
 		expect(setup!.speed).toMatchObject({ fastPending: true });
@@ -125,9 +125,8 @@ describe('phone controls on a hidden Task worker (#418)', () => {
 		releaseLive!({ session_meta: WORKER_META });
 		await waitFor(() => expect(setup!.speed).toMatchObject({ fastEnabled: true, fastPending: false }));
 		expect(setup).toMatchObject({ accessMode: 'bypassPermissions', bypass: true });
-		await show('permissions');
+		await showPermission();
 		expect(panelAccess().getByRole('radio', { name: 'Bypass' }).getAttribute('aria-checked')).toBe('true');
-		await show('setup');
 		expect(agentChip().getAttribute('aria-label')).toBe('Agent: Investigator');
 	});
 });

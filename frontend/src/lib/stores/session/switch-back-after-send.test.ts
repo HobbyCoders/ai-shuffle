@@ -51,7 +51,6 @@ const AT = '2026-11-10T07:00:00.000Z';
 
 function baseState(): ActiveSessionState {
 	return {
-		worktreeCheckoutPending: false,
 		sessionId: null, mode: 'code', title: '', messages: [], isStreaming: false,
 		liveTurnId: null, liveModel: null, liveRequestedModel: null, liveProvider: null,
 		wsConnected: true, wsReconnectRequired: false, wsManualReconnect: 'idle', error: null, profile: 'default',
