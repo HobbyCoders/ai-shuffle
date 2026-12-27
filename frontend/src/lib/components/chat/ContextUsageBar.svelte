@@ -140,6 +140,8 @@
 		planLeftText?: string | null;
 		/** The panel alone, always open and with no ring: a page of the phone's sheet. */
 		inline?: boolean;
+		/** With `inline`: in a desktop's floating panel, so in its sizes and with its own way back. */
+		floating?: boolean;
 		/** With `inline`: the pane that is open, for the sheet's header. */
 		pane?: UsagePane | null;
 	}
@@ -153,6 +155,7 @@
 		planLow = $bindable(null),
 		planLeftText = $bindable(null),
 		inline = false,
+		floating = false,
 		pane = $bindable(null)
 	}: Props = $props();
 
@@ -1312,7 +1315,7 @@
 			onHide: (id: string) => setProviderHidden(id, true),
 			onShow: (id: string) => setProviderHidden(id, false)
 		}}
-		{#if inline}<UsagePanel {...panel} sheet bind:pane />
+		{#if inline}<UsagePanel {...panel} sheet={!floating} bind:pane />
 		{:else}<UsagePopover {...panel} shift={popShift} bind:element={popoverEl} />{/if}
 	{/if}
 </div>

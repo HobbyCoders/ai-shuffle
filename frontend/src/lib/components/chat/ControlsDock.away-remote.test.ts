@@ -9,7 +9,7 @@ import { get } from 'svelte/store';
 import { activeSession } from '$lib/stores/active-session';
 import { appData } from '$lib/stores/app-data.svelte';
 import { appMode } from '$lib/stores/sessionMode.svelte';
-import ControlsDock from './ControlsDock.svelte';
+import ComposerControls from '../../test-stubs/ComposerControls.svelte';
 import '../../test-stubs/composer-dom';
 import { api } from '$lib/api/client';
 import { getModels, hydrateModelRegistry } from '$lib/constants/models';
@@ -72,10 +72,10 @@ afterAll(() => vi.unstubAllGlobals());
 async function openRemote(id: string) {
 	await activeSession.switchSession(id);
 	await waitFor(() => expect(get(activeSession).sessionId).toBe(id));
-	render(ControlsDock, { props: {} });
+	render(ComposerControls);
 }
 
-const permission = () => screen.getByRole('button', { name: /^Permission mode:/ });
+const away = () => screen.getByRole('switch', { name: 'Away mode' }).getAttribute('aria-checked');
 
 describe('ControlsDock Away mode on a remote-owned session', () => {
 	it('follows a toggle made on another device or worker while the chat is open', async () => {
@@ -83,17 +83,17 @@ describe('ControlsDock Away mode on a remote-owned session', () => {
 		rows = [remoteRow('remote-live', false)];
 		await appData.loadSessions();
 		await openRemote('remote-live');
-		await waitFor(() => expect(permission().getAttribute('aria-label')).not.toContain('Away'));
+		await waitFor(() => expect(away()).toBe('false'));
 
 		// The owner published Away on; this worker's mirror applied it and the
 		// session list reloaded (resources_changed "sessions").
 		rows = [remoteRow('remote-live', true)];
 		await appData.loadSessions();
-		await waitFor(() => expect(permission().getAttribute('aria-label')).toContain('Away mode on'));
+		await waitFor(() => expect(away()).toBe('true'));
 
 		rows = [remoteRow('remote-live', false)];
 		await appData.loadSessions();
-		await waitFor(() => expect(permission().getAttribute('aria-label')).not.toContain('Away'));
+		await waitFor(() => expect(away()).toBe('false'));
 	});
 
 	it('reads as off when the owning worker is too old to send the flag', async () => {
@@ -101,7 +101,7 @@ describe('ControlsDock Away mode on a remote-owned session', () => {
 		rows = [remoteRow('remote-old', undefined)];
 		await appData.loadSessions();
 		await openRemote('remote-old');
-		await waitFor(() => expect(permission().getAttribute('aria-label')).toMatch(/^Permission mode:/));
-		expect(permission().getAttribute('aria-label')).not.toContain('Away');
+		await screen.findByRole('button', { name: /^Permission mode:/ });
+		expect(away()).toBe('false');
 	});
 });

@@ -34,12 +34,12 @@ const stripComments = (source: string) =>
 const codeOnly = stripComments(chatView);
 
 describe('ChatView — the new-session hero (#371 step 4)', () => {
-	it('keeps the cleared-session hero ahead of the new-session hero', () => {
+	it('keeps the cleared-session hero apart from the new chat page', () => {
 		// Every bound hero (cleared, loading from the hero layout, a mirrored
-		// chat's first sync) comes first; only an unbound chat gets the new one.
+		// chat's first sync) shows its own hero; only an unbound chat is written on the page.
 		const cleared = codeOnly.search(/\{(?:#if|:else if) heroKind !== 'new'\}/);
-		const card = codeOnly.indexOf('<NewSessionHero');
 		expect(cleared).toBeGreaterThan(-1);
-		expect(card).toBeGreaterThan(cleared);
+		expect(codeOnly).toMatch(/showNewSessionHero = \$derived\([^)]*heroKind === 'new'/);
+		expect(codeOnly).toContain('newSession={showNewSessionHero}');
 	});
 });

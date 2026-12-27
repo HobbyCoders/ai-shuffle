@@ -1,7 +1,7 @@
 /*
- * The phone composer, in one place: the phone app and a web window at phone
- * width (ChatInput's `phone-composer`, from phone-layout.svelte.ts) are one
- * layout. The status line stands on the page (ComposerLine). Under it one slim
+ * The composer, in one place: the phone app and every web window are one layout
+ * (ChatInput's `phone-composer`; desktop-composer.css fits it to a large screen
+ * and a mouse). The status line stands on the page (ComposerLine). Under it one slim
  * box: attach, the tool button, the text, the mic and one filled circle (and a
  * quiet Stop before the mic when a draft waits behind running work). Words
  * that no longer fit between the buttons get lines of their own above them, and
@@ -132,7 +132,7 @@ html:root .phone-composer .send-cluster .voice-btn-wrapper { margin: 0; border-r
 html:root .phone-composer .send-cluster .voice-btn svg { width: 20px; height: 20px; }
 
 /* Drafts save and restore by themselves; the phone shows no stash control. */
-html:root .phone-composer .send-cluster .stash { display: none; }
+html:root .phone-composer:not(.desktop-composer) .send-cluster .stash { display: none; }
 
 /* The circle: 40px drawn in a 44px seat. Talk, Send and Stop share the seat and
    its fill, so only the sign on it changes (turnSign). */

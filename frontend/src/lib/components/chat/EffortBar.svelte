@@ -1,7 +1,6 @@
 <script lang="ts">
 	/**
-	 * EffortBar: the reasoning-effort bar of the desktop card and the phone's
-	 * Model sheet. One tick per level; the level's name sits over the thumb,
+	 * EffortBar: the reasoning-effort bar of the composer (EffortControl). One tick per level; the level's name sits over the thumb,
 	 * travels with it and rolls to the next name at each stop. Faster and Smarter
 	 * mark the ends and step aside for it. A surface that shows the name itself
 	 * turns that line off with `names` and reads `level`.

@@ -5,7 +5,7 @@ import { get } from 'svelte/store';
 import { activeSession } from '$lib/stores/active-session';
 import { appMode } from '$lib/stores/sessionMode.svelte';
 import { getContextUsage } from '$lib/api/sessions';
-import ControlsDock from './ControlsDock.svelte';
+import ComposerControls from '../../test-stubs/ComposerControls.svelte';
 import '../../test-stubs/composer-dom';
 
 vi.hoisted(() => {
@@ -37,29 +37,29 @@ async function openSession(mode: 'code' | 'chat' | 'voice') {
 	expect(get(activeSession).mode).toBe(mode);
 }
 function mount() {
-	return render(ControlsDock, { props: {} });
+	return render(ComposerControls);
 }
 
 describe('ControlsDock single responsive context producer', () => {
-	it('retains the ring, focus and open popover across resize without remounting or rereading', async () => {
+	it('retains the word, focus and open panel across resize without remounting or rereading', async () => {
 		await openSession('chat');
-		const { container } = mount();
+		mount();
 		await waitFor(() => expect(getContextUsage).toHaveBeenCalledTimes(1));
-		const ring = screen.getByRole('button', { name: /^Context and usage/ });
-		ring.focus();
-		await fireEvent.click(ring);
-		const popover = container.querySelector('.usage-popover');
-		expect(popover).not.toBeNull();
+		const word = screen.getByRole('button', { name: /^(Context and usage|Usage)/ });
+		await fireEvent.click(word);
+		const panel = await screen.findByRole('dialog', { name: 'Usage' });
+		await waitFor(() => expect(panel.contains(document.activeElement)).toBe(true));
+		const focused = document.activeElement;
 		// Unavailable load permits one retry on open. Resizing must not trigger another.
 		await waitFor(() => expect(getContextUsage).toHaveBeenCalledTimes(2));
 		Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
 		await fireEvent(window, new Event('resize'));
 		await tick();
-		expect(screen.getByRole('button', { name: /^Context and usage/ })).toBe(ring);
-		expect(container.querySelector('.usage-popover')).toBe(popover);
-		expect(document.activeElement).toBe(ring);
+		expect(screen.getByRole('button', { name: /^(Context and usage|Usage)/ })).toBe(word);
+		expect(screen.getByRole('dialog', { name: 'Usage' })).toBe(panel);
+		expect(document.activeElement).toBe(focused);
 		expect(getContextUsage).toHaveBeenCalledTimes(2);
 		await fireEvent.keyDown(document, { key: 'Escape' });
-		expect(container.querySelector('.usage-popover')).toBeNull();
+		await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Usage' })).toBeNull());
 	});
 });
