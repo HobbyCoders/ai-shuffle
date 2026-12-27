@@ -40,7 +40,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import groupby
-from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 from uuid import uuid4
 
 from app.core import encryption, gemini_provider, native_providers
@@ -3655,6 +3655,24 @@ def _chat_stream(data: Any) -> Optional[Tuple[Any, Any]]:
     return None
 
 
+def _chunk_chat_stream(chunk: Sequence[Any]) -> Optional[Tuple[Any, Any]]:
+    """The one stream all of a chunk's chat records come from, or None."""
+    stream = _chat_stream(chunk[0])
+    return stream if all(_chat_stream(data) == stream for data in chunk) else None
+
+
+def _chat_run_pieces(chunks: Iterable[List[Any]]) -> Iterator[List[List[Any]]]:
+    """Consecutive whole chunks, up to CHAT_RUN_CHUNK records together."""
+    piece: List[List[Any]] = []
+    for chunk in chunks:
+        if piece and sum(map(len, piece)) + len(chunk) > CHAT_RUN_CHUNK:
+            yield piece
+            piece = []
+        piece.append(chunk)
+    if piece:
+        yield piece
+
+
 def _superseded_versions(prepared: Sequence[_PreparedEvent]) -> Set[int]:
     """Positions whose record a later one in ``prepared`` replaces without a trace."""
     # A chat that moved to another worker and back: who may set its owner-only
@@ -4007,32 +4025,21 @@ def _apply_batch(envelopes: Iterable[Mapping[str, Any]], *,
     }
     _own_ahead_batch.found = _own_ahead_proof(items, ctx)
     try:
-        ordinary: List[Any] = []
-
-        def apply_ordinary() -> None:
-            # Keep wire order, but do not let a session header force the event
-            # tail behind it onto the per-envelope path.
-            for events, run in groupby(ordinary, key=_is_event_upsert):
-                _apply_run(list(run), ctx, result, size=EVENT_APPLY_CHUNK if events else APPLY_CHUNK)
-            ordinary.clear()
-
-        for chat, group in groupby(items, key=_chat_stream):
-            records = list(group)
-            events = [index for index, data in enumerate(records) if _is_event_upsert(data)]
-            if chat is None or not events or events[-1] - events[0] + 1 == len(events):
-                ordinary += records
-                continue
-            # From the first event to the last. The records around them stay
-            # in one chunk with their neighbours: which records share a chunk
-            # decides the clock an unsigned local edit to one of them gets.
-            ordinary += records[:events[0]]
-            for start in range(events[0], events[-1] + 1, CHAT_RUN_CHUNK):
-                part = records[start:min(start + CHAT_RUN_CHUNK, events[-1] + 1)]
-                apply_ordinary()  # what comes before it on the wire
-                if not _apply_chat_run(part, ctx, result):
-                    ordinary += part
-            ordinary += records[events[-1] + 1:]
-        apply_ordinary()
+        # Which records share a chunk decides what clock an unsigned local edit
+        # gets, so the cuts never depend on what a chat run takes: it takes
+        # whole chunks, and one it cannot apply goes on as these same chunks.
+        cut: List[List[Any]] = []
+        for events, group in groupby(items, key=_is_event_upsert):
+            run, size = list(group), EVENT_APPLY_CHUNK if events else APPLY_CHUNK
+            cut += [run[start:start + size] for start in range(0, len(run), size)]
+        for stream, group in groupby(cut, key=_chunk_chat_stream):
+            for piece in _chat_run_pieces(group) if stream is not None else ([chunk] for chunk in group):
+                # Events alone, or rows alone, are already applied in bulk.
+                mixed = len({_is_event_upsert(chunk[0]) for chunk in piece}) == 2
+                if mixed and _apply_chat_run([data for chunk in piece for data in chunk], ctx, result):
+                    continue
+                for chunk in piece:
+                    _apply_run(chunk, ctx, result, size=len(chunk))
         chunks = 0
         # Budget only request-side continuation, not the incoming wire batch.
         # Finish any started transaction; never cancel it while holding the lock.
