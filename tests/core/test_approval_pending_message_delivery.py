@@ -129,6 +129,30 @@ async def test_another_message_lets_the_waiting_call_go_and_keeps_the_card(
     assert "Not run yet" in away_mode.turn_note(home_id)
 
 
+async def test_a_stop_while_the_call_is_let_go_keeps_the_card(
+    home: Home, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """Once released, the request outlives its call however the call ends."""
+    home_id, _ = home
+    handing_over = asyncio.Event()
+
+    async def steer(session_id: str) -> int:
+        handing_over.set()
+        await asyncio.Event().wait()
+        return 0
+
+    monkeypatch.setattr(session_runtime, "try_steer_pending", steer)
+    task = _own_call(home_id)
+    await _pending(home_id)
+    await owner_says(home_id, OTHER)
+    await asyncio.wait_for(handing_over.wait(), 12.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    [still] = confirm.pending_requests(home_id)
+    assert still["released"]
+
+
 async def test_more_messages_neither_answer_nor_release_twice(
     home: Home, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:

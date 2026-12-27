@@ -650,6 +650,7 @@ class PermissionHandler:
             if await asyncio.to_thread(interactions.mark_interaction_released, interaction_id):
                 from app.core import session_runtime
 
+                cards.keep()
                 # Handed to the engine FIRST, so the engine folds it into this
                 # very result.
                 await session_runtime.try_steer_pending(session_id)
@@ -1437,33 +1438,13 @@ class PermissionHandler:
         return cancelled
 
     async def cancel_all_requests(self, session_id: str) -> int:
-        """Cancel all pending requests for a session: those it holds, and those
-        it raised on another chat (a Task worker's on its parent, a started
-        chat's on the assistant's conversation), whose asker is this session."""
-        from app.core import interaction_wait, provider_agent_approvals
-        from app.db import interactions
+        """Cancel every prompt that ends with this session's calls, here and on
+        the chats it was raised on (``provider_agent_approvals.may_cancel``).
+        What others ask on this chat, and what it let go "not run yet", stay."""
+        from app.core import provider_agent_approvals
 
-        rows = self._v2_pending_permissions(session_id)
-        raised = await asyncio.to_thread(provider_agent_approvals.prompts_asked_by, session_id)
-        count = 0
-        cancelled_rows: List[tuple] = []
-        for row in rows:
-            if await run_sync(interactions.cancel_interaction, row["id"]):
-                count += 1
-                cancelled_rows.append(
-                    (row["id"], (row.get("payload") or {}).get("request_id"))
-                )
-        if count:
-            interaction_wait.notify_changed(session_id)
-            # Durable lifecycle events: one interaction.expired
-            # (reason="cancelled") per row whose guarded cancel won.
-            from app.core import interaction_events
-
-            for cancelled_interaction_id, rid in cancelled_rows:
-                await interaction_events.emit_interaction_expired(
-                    session_id, cancelled_interaction_id, rid, "cancelled",
-                )
-        return count + await provider_agent_approvals.close_prompts(raised)
+        return await provider_agent_approvals.close_prompts(
+            await asyncio.to_thread(provider_agent_approvals.prompts_asked_by, session_id))
 
     def clear_session_rules(self, session_id: str):
         """Clear session-level rules when session ends"""

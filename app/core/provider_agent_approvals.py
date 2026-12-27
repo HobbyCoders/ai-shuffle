@@ -580,12 +580,12 @@ def _sweep_worker_prompts(
     for row in rows:
         if row.get("kind") != PERMISSION_KIND:
             continue
-        if worker_id_of(row) != worker_session_id:
-            continue
         if match is not None and not match(row):
             continue
         try:
-            if interactions.cancel_interaction(row["id"]):
+            # ``relay``: this is the parent's worker, where a stopped remote
+            # child's proxies end too (and the relay's own withdrawals run).
+            if may_cancel(row, worker_session_id, relay=True) and interactions.cancel_interaction(row["id"]):
                 cancelled.append((row["id"], (row.get("payload") or {}).get("request_id")))
         except Exception:  # noqa: BLE001
             logger.warning(
@@ -695,49 +695,71 @@ async def _close_cards(worker_session_id: str, parent_session_id: str, cancelled
         )
 
 
+def asker_of(row: Dict[str, Any]) -> str:
+    """The session whose call waits on this prompt: the Task worker or started
+    chat it was raised for, else the chat that holds it."""
+    return worker_id_of(row) or row["session_id"]
+
+
+def may_cancel(row: Dict[str, Any], asker: str, *, relay: bool = False) -> bool:
+    """The one rule for ending a pending permission prompt without an answer.
+    Blocking.
+
+    A prompt lives exactly as long as the call that waits on its answer, so
+    only the end of that call may cancel it: on behalf of its ``asker``, never
+    of a chat that merely shows it. And even then not:
+
+    * a prompt already let go "not run yet" (``owner_confirm``). It outlives
+      its call by design, and its answer or expiry wakes the agent;
+    * a proxy for a Task child on another worker. That child's call waits over
+      there, so only its own ``relay`` (``remote_task_approvals``) and the
+      teardown of that child on the parent's worker end it;
+    * one held by a chat another worker owns. The row here is a read-only copy.
+
+    Every sweep selects its rows here. A single call that is cut takes down
+    just its own prompts (``interaction_wait.Cards``).
+    """
+    from app.core.owner_confirm import is_released
+    from app.db import sessions
+    from app.network import control
+
+    if asker_of(row) != asker or is_released(row):
+        return False
+    if not relay and ((row.get("payload") or {}).get("provider_agent") or {}).get("remote_approval_id"):
+        return False
+    holder = sessions.get_session(row["session_id"])
+    return holder is None or control.owner_of(holder) is None
+
+
 def prompts_asked_by(session_id: str) -> list:
-    """The pending prompts ``session_id`` has on OTHER chats: a Task worker's on
-    its parent, a started chat's on the assistant's conversation. Read by the
-    tag each row carries, so a chat snoozed, moved or unlinked since is still
-    found. Blocking."""
+    """The pending prompts that end with ``session_id``'s calls, on whichever
+    chat holds them. Read by the tag each row carries, so a chat snoozed, moved
+    or unlinked since is still found. Blocking."""
     from app.core.permission_handler import PERMISSION_KIND
     from app.db import interactions
 
-    return [row for row in interactions.get_all_pending(PERMISSION_KIND)
-            if worker_id_of(row) == session_id and row["session_id"] != session_id]
+    return [row for row in interactions.get_all_pending(PERMISSION_KIND) if may_cancel(row, session_id)]
 
 
 def abandoned_prompts() -> list:
     """The pending prompts whose asking call died with an earlier run of this
-    install, for :func:`close_prompts` at startup. Blocking.
-
-    A prompt's answer reaches only the call that waits on it, in this process.
-    Left alone:
-
-    * a prompt a turn of THIS process is waiting on already;
-    * one whose call was let go "not run yet" (``owner_confirm``): its answer
-      or expiry wakes the agent, across restarts too;
-    * a proxy for a Task child on another worker: that child may still wait,
-      and ``remote_task_approvals`` restores or withdraws it;
-    * a chat that another install runs.
-    """
+    install, for :func:`close_prompts` at startup: :func:`may_cancel`, less any
+    a turn of THIS process waits on already and any asked by a chat another
+    install runs. Blocking."""
     from app.core.config import settings
-    from app.core.owner_confirm import is_released
     from app.core.permission_handler import PERMISSION_KIND, permission_handler
     from app.db import interactions, sessions
     from app.network import control
 
+    here = settings.effective_instance_id
     dead = []
     for row in interactions.get_all_pending(PERMISSION_KIND):
-        payload = row.get("payload") or {}
-        if (is_released(row) or (payload.get("provider_agent") or {}).get("remote_approval_id")
-                or permission_handler.is_waiting(row["session_id"], payload.get("request_id"))):
+        asker = asker_of(row)
+        if (permission_handler.is_waiting(row["session_id"], (row.get("payload") or {}).get("request_id"))
+                or not may_cancel(row, asker)):
             continue
-        chat = (sessions.get_session(worker_id_of(row) or row["session_id"])
-                or sessions.get_session(row["session_id"]))
-        if chat is None or (chat.get("instance_id") or settings.effective_instance_id) != settings.effective_instance_id:
-            continue
-        if control.owner_of(chat) is None:
+        chat = sessions.get_session(asker) or sessions.get_session(row["session_id"])
+        if chat and (chat.get("instance_id") or here) == here and control.owner_of(chat) is None:
             dead.append(row)
     return dead
 
@@ -751,8 +773,7 @@ async def close_prompts(rows: list) -> int:
     closed: Dict[tuple, list] = {}
     for row in rows:
         if await asyncio.to_thread(interactions.cancel_interaction, row["id"]):
-            holder = row["session_id"]
-            closed.setdefault((worker_id_of(row) or holder, holder), []).append(
+            closed.setdefault((asker_of(row), row["session_id"]), []).append(
                 (row["id"], (row.get("payload") or {}).get("request_id")))
     for (asker, holder), cancelled in closed.items():
         interaction_wait.notify_changed(holder)

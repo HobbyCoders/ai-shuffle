@@ -170,21 +170,23 @@ async function checkNarrowest(page, variant, where, also = null) {
 }
 
 /**
- * Scroll an older card's last button to the transcript's foot, where "Jump to
- * latest" floats, then on past it: the button is off every card button at each
- * stop, and is back once the card has moved on.
+ * Scroll a card's button (its last, unless named) to the transcript's foot,
+ * where "Jump to latest" floats, then on past it: the button is off every card
+ * button at each stop, and is back once the card has moved on.
  */
-async function checkJumpClear(page, id, where) {
+async function checkJumpClear(page, id, where, button = '.actions button') {
 	const jump = page.locator('.jump-latest');
-	const last = cardOf(page, id).locator('.actions button').last();
-	const scrollBy = (px) => page.evaluate((px) => {
+	const last = cardOf(page, id).locator(button).last();
+	const scrollBy = (px, to = null) => page.evaluate(([px, to]) => {
 		let el = document.querySelector('[data-agent-action]');
 		while (el && !(el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement;
+		// The gesture first, as a reader's: until then the chat follows its end,
+		// and a slow frame would take a scripted scroll back down.
 		el.dispatchEvent(new WheelEvent('wheel', { deltaY: px, bubbles: true }));
+		to?.scrollIntoView({ block: 'end' });
 		el.scrollTop += px;
-	}, px);
-	await last.evaluate((el) => el.scrollIntoView({ block: 'end' }));
-	await scrollBy(-60);
+	}, [px, to]);
+	await scrollBy(-60, await last.elementHandle());
 	await jump.waitFor({ state: 'attached', timeout: 5_000 });
 	let shown = 0;
 	for (let step = 0; step < 20; step++) {
@@ -194,7 +196,7 @@ async function checkJumpClear(page, id, where) {
 			const button = document.querySelector('.jump-latest');
 			if (!button || getComputedStyle(button).visibility === 'hidden') return null;
 			const j = button.getBoundingClientRect();
-			return [...document.querySelectorAll('[data-agent-action] .actions button')].filter((b) => {
+			return [...document.querySelectorAll('[data-agent-action] button')].filter((b) => {
 				const r = b.getBoundingClientRect();
 				return r.left < j.right && r.right > j.left && r.top < j.bottom && r.bottom > j.top;
 			}).map((b) => b.textContent.trim());
@@ -373,6 +375,7 @@ await runJourney({
 				const unfold = run.getByTestId('action-unfold');
 				expect(((await unfold.textContent()) || '').includes(`Show the whole prompt (${PROMPT.length.toLocaleString('en-US')} characters)`), 'the button says how long it is');
 				await checkLayout(page, `${variant.viewport} session folded`);
+				await checkJumpClear(page, 'act-run', `${variant.viewport} session folded`, '.unfold');
 				await unfold.click();
 				const opened = await body.evaluate((el) => ({ folded: el.classList.contains('folded'), clipped: el.scrollHeight > el.clientHeight + 1 }));
 				expect(!opened.folded && !opened.clipped, `opened, the whole prompt shows, got ${JSON.stringify(opened)}`);

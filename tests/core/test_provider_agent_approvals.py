@@ -851,6 +851,36 @@ class TestPromptsNobodyCanAnswer:
         assert _state(mine["id"]) == "cancelled"
         assert _state(sibling["id"]) == _state(plain["id"]) == "pending"
 
+    @pytest.mark.parametrize("end", ["stop", "eviction"])
+    async def test_a_chat_that_ends_closes_only_what_it_asked_itself(self, end):
+        """The chat also shows what others ask, and what it asked but let go:
+        those have their own ends (#523, #2261)."""
+        from app.core.resource_monitor import _on_pool_eviction
+
+        own = _raise_plain_prompt("r-own")
+        kept = [
+            interactions.create_interaction(PARENT, "permission", {
+                "request_id": "r-let-go", "tool_name": "Bash", "released": True}, 900),
+            _raise_worker_prompt(WORKER_A, "r-started-chat"),
+            _raise_worker_prompt(WORKER_B, "r-remote", remote_approval_id="x" * 32),
+        ]
+        if end == "stop":  # session_runtime.request_interrupt's own step
+            assert await ph.permission_handler.cancel_all_requests(PARENT) == 1
+        else:
+            await _on_pool_eviction(PARENT, "idle")
+        assert _state(own["id"]) == "cancelled"
+        assert [_state(r["id"]) for r in kept] == ["pending"] * 3
+
+    async def test_a_prompt_on_a_chat_another_worker_owns_is_never_written(self, monkeypatch):
+        from app.network import control
+
+        monkeypatch.setattr(control, "owner_of",
+                            lambda chat: "dev-2" if chat["id"] == PARENT else None)
+        shown = _raise_worker_prompt(WORKER_A, "r-mirror")
+        assert await ph.permission_handler.cancel_all_requests(WORKER_A) == 0
+        assert await approvals.dismiss_worker_prompts(WORKER_A, PARENT) == 0
+        assert _state(shown["id"]) == "pending"
+
     @pytest.mark.parametrize("remote", [False, True])
     async def test_a_cut_call_takes_its_prompt_along(self, remote):
         """Not a proxy's: its Task child still waits on another worker."""
