@@ -158,6 +158,45 @@ async def _resolve_gateway(
     return instance, context, None
 
 
+async def mail_recipients(session_id: Optional[str], args: Dict[str, Any]) -> str:
+    """Who a ``gmail_invoke`` call that sends mail writes to, for the owner's
+    approval card: what the action itself will use. An action that takes ``to``
+    mails its own to, cc and bcc; one that takes only a message answers that
+    message's sender. ``LookupError`` (a sentence for the model) when that
+    can't be told, or when the call carries a field the action ignores: the
+    card shows the whole call, and an ignored ``to`` there would name someone
+    who gets nothing."""
+    from app.core.connectors.gmail import GmailConnector
+    from app.core.connectors.gmail_actions import ACTIONS_BY_ID
+
+    action_id = str(args.get("action") or "").strip()
+    action = ACTIONS_BY_ID.get(action_id)
+    if action is None:
+        return f"Unknown Gmail action {action_id!r}: it may send mail"
+    params = args.get("params")
+    params = params if isinstance(params, dict) else {}
+    fields = action.input_schema["properties"]
+    ignored = sorted({*params} - {*fields} | {*args} - {"action", "params", "account"})
+    if ignored:
+        raise LookupError(f"Not sent: {action_id} does not take {', '.join(ignored)}. Leave it out and call again.")
+    if "to" in fields:
+        shown = [f"{label} {params[key]}" for key, label in (("to", "to"), ("cc", "Cc"), ("bcc", "Bcc"))
+                 if key in fields and params.get(key)]
+        if not params.get("to"):
+            raise LookupError("Not sent: the mail names no recipient in to.")
+        return f"Sends mail {', '.join(shown)}"
+    instance, context, err = await _resolve_gateway(
+        session_id, "gmail", True, str(args.get("account") or "").strip())
+    if err or instance is None:
+        raise LookupError(json.loads(err["content"][0]["text"])["error"] if err else "Gmail is not connected.")
+    original = await instance.execute_action("read_message", {"message_id": params.get("message_id")}, context=context)
+    sender = str(((original or {}).get("message") or {}).get("from") or "")
+    address = GmailConnector._parse_sender(sender)[1]
+    if not address:
+        raise LookupError("Not sent: could not read who this reply would go to, so the owner can't be asked about it.")
+    return f"Sends mail to {address}, the sender of the message it answers"
+
+
 async def _work_run_gate(
     session_id: Optional[str], connector_type: str
 ) -> Tuple[Optional[frozenset], Optional[Dict[str, Any]]]:

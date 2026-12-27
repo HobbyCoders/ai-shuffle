@@ -2657,7 +2657,8 @@ async def _stream_to_websocket_turn(
                 # The Google fence (app.core.background_permissions): this
                 # conversation has held Google's tools (a stored fact), so a
                 # tool that could carry that text out asks on EACH call and
-                # shows what would go, before the mode (Bypass too), the
+                # shows what would go; so does the owner agent's every call
+                # that sends mail. Before the mode (Bypass too), the
                 # profile's allows and saved rules below; a turn nobody can
                 # answer is refused, never waited on. Decided here whichever
                 # leg asked and whether or not it flagged an owner check;
@@ -2677,7 +2678,11 @@ async def _stream_to_websocket_turn(
                         or _turn.turn_source in PERSON_PRESENT_TURN_SOURCES)
                     if not _present:
                         logger.info("[WS] %s refused: Google fence on a turn nobody can answer", tool_name)
-                        return PermissionResultDeny(message=_bp.GOOGLE_FENCE_NO_OWNER)
+                        return PermissionResultDeny(message=_bp.fence_no_owner(tool_name, tool_input))
+                    try:
+                        _fence_title, _fence_text = await _bp.fence_card(tool_name, tool_input, _sid)
+                    except LookupError as exc:
+                        return PermissionResultDeny(message=str(exc))
                     result = await _request_permission(
                         request_id=f"perm-{_sid}-{uuid.uuid4().hex[:8]}",
                         session_id=_sid,
@@ -2687,15 +2692,15 @@ async def _stream_to_websocket_turn(
                         broadcast_func=_broadcast,
                         tool_use_id=_ctx_tool_use_id,
                         agent_id=_ctx_agent_id,
-                        title="Text leaving this worker",
+                        title=_fence_title,
                         display_name=_ctx_display_name,
-                        description=_bp.fence_prompt(tool_input),
-                        decision_reason=_bp.GOOGLE_FENCE_REASON,
+                        description=_fence_text,
+                        decision_reason=_bp.fence_reason(tool_name, tool_input),
                         blocked_path=_ctx_blocked_path,
                         skip_saved_rules=True,
                     )
                     if isinstance(result, _DeferSentinel):
-                        return PermissionResultDeny(message=_bp.GOOGLE_FENCE_NO_OWNER)
+                        return PermissionResultDeny(message=_bp.fence_no_owner(tool_name, tool_input))
                     if isinstance(result, PermissionResultAllow):
                         if not isinstance(getattr(result, "updated_input", None), dict):
                             result = PermissionResultAllow(updated_input=tool_input)

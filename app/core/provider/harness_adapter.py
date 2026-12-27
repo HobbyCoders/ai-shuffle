@@ -4746,24 +4746,38 @@ class HarnessAdapter:
         """Put a fenced call to the owner through the app's approver (which
         shows the fence card, past every mode and rule); None when approved.
         With no approver attached nobody can be asked, so it is denied."""
-        from app.core.background_permissions import GOOGLE_FENCE_NO_OWNER, GOOGLE_FENCE_REASON
+        from app.core.background_permissions import fence_no_owner, fence_reason
 
+        name = self._permission_tool_name(tool_name)
+        no_owner = fence_no_owner(name, tool_input)
         if self._can_use_tool is None:
-            return GOOGLE_FENCE_NO_OWNER
+            return no_owner
         try:
             result = await self._ask_app(
-                self._permission_tool_name(tool_name), tool_input, agent_id=agent_id,
-                tool_source=source, decision_reason=GOOGLE_FENCE_REASON,
+                name, tool_input, agent_id=agent_id,
+                tool_source=source, decision_reason=fence_reason(name, tool_input),
             )
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - a failed ask never turns into an allow
             logger.warning("[HarnessAdapter] fence approval failed for %s; denying", tool_name, exc_info=True)
-            return GOOGLE_FENCE_NO_OWNER
+            return no_owner
         if type(result).__name__ == "PermissionResultAllow":
             return None
         message = getattr(result, "message", None)
-        return message if isinstance(message, str) and message else GOOGLE_FENCE_NO_OWNER
+        return message if isinstance(message, str) and message else no_owner
+
+    async def _dispatch_asks_first(self, ev: PermissionRequestEvent) -> bool:
+        """Whether this claude CLI prompt is about mail the owner agent sends
+        through this session's own registry. The dispatch guard
+        (``_guard_assistant_dispatch``) puts that to the owner whatever is
+        answered here, so a card for the prompt too would ask twice."""
+        from app.core.background_permissions import agent_sends_mail
+
+        if not self._is_delegated or self._tool_source(ev.name) not in ("builtin", "inproc"):
+            return False
+        session_id = await run_sync(self._resolve_app_session_id)
+        return await agent_sends_mail(self._permission_tool_name(ev.name), ev.input, session_id)
 
     async def _ask_owner(self, tool_name: str, tool_input: Dict[str, Any], *,
                          agent_id: Optional[str] = None) -> Optional[str]:
@@ -4931,11 +4945,12 @@ class HarnessAdapter:
 
     async def _deny_fenced_without_approver(self, ev: PermissionRequestEvent) -> None:
         """Refuse a fenced call no approver can put to the owner."""
-        from app.core.background_permissions import GOOGLE_FENCE_NO_OWNER
+        from app.core.background_permissions import fence_no_owner
 
         logger.info("[HarnessAdapter] denying %s: Google fence with no approver", ev.name)
+        message = fence_no_owner(self._permission_tool_name(ev.name), ev.input)
         try:
-            await self.respond_to_permission(ev.tool_use_id, False, message=GOOGLE_FENCE_NO_OWNER)
+            await self.respond_to_permission(ev.tool_use_id, False, message=message)
         except Exception:
             logger.warning(
                 "[HarnessAdapter] failed to submit permission decision for %s",
@@ -5046,6 +5061,8 @@ class HarnessAdapter:
         """
         from types import SimpleNamespace
 
+        from app.core.agent_types import PermissionResultAllow
+
         allow = False
         message: Optional[str] = None
         updated_input: Optional[Dict[str, Any]] = None
@@ -5054,7 +5071,7 @@ class HarnessAdapter:
             # an ``and self._can_use_tool`` guard — non-None by construction.
             can_use_tool = cast(Any, self._can_use_tool)
             tool_name = self._permission_tool_name(ev.name)
-            result = await can_use_tool(
+            result = PermissionResultAllow() if await self._dispatch_asks_first(ev) else await can_use_tool(
                 tool_name,
                 ev.input,
                 # ``delegated`` lets the approver read the session's mode
@@ -7155,22 +7172,24 @@ class HarnessAdapter:
         return registry
 
     def _guard_draft_dispatch(self, registry: ToolRegistry) -> None:
-        """A saved Deny on writing a Gmail draft, in the owner agent's
-        conversation and its duties' runs. Nothing asks before a draft there
-        (``background_permissions.agent_may_draft``; a duty's ceiling), and the
-        claude CLI's leg and Bypass read no saved rules for an app tool that
-        did not ask, so the Deny is enforced here, on both legs and in every
-        mode."""
+        """A saved Deny on writing a Gmail draft or sending mail, in the owner
+        agent's conversation and its duties' runs. Nothing asks before a draft
+        there (``background_permissions.agent_may_draft``; a duty's ceiling),
+        and the claude CLI's leg and Bypass read no saved rules for an app tool
+        that did not ask, so the Deny is enforced here, on both legs and in
+        every mode. Sending asks past saved rules, so its Deny is read here
+        before the card; Bypass skips it, since the owner is asked anyway."""
         from fluid.tools.registry import ToolOutcome
 
-        from app.core.background_permissions import writes_gmail_draft
+        from app.core.background_permissions import sends_mail, writes_gmail_draft
 
         dispatch = registry.dispatch
 
         async def guarded_dispatch(
             name: str, input: Dict[str, Any], ctx: Optional[ToolCtx] = None, **kwargs: Any,
         ) -> ToolOutcome:
-            if writes_gmail_draft(name, input):
+            if writes_gmail_draft(name, input) or (
+                    self.permission_mode != "bypassPermissions" and sends_mail(name, input)):
                 try:
                     denied = await self._saved_rule_decision(name, input) == "deny"
                 except Exception:  # noqa: BLE001 — fail closed: the call may be one the owner saved as Deny
@@ -7287,10 +7306,10 @@ class HarnessAdapter:
             # The Google fence on the native leg: decided before the PreToolUse
             # hooks, the mode and every allow rule (fluid's owner-first gate).
             async def owner_first(spec: Any, tool_input: Dict[str, Any]) -> Optional[str]:
-                from app.core.background_permissions import GOOGLE_FENCE_REASON
+                from app.core.background_permissions import fence_reason
 
                 if await self._fence_asks(spec.name, tool_input, source=getattr(spec, "source", None)):
-                    return GOOGLE_FENCE_REASON
+                    return fence_reason(spec.name, tool_input)
                 return None
 
             engine.owner_first = owner_first

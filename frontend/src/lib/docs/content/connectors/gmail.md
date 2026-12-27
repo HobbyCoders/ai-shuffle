@@ -83,7 +83,7 @@ You can also enter a client ID, client secret and refresh token yourself under *
 
 While Gmail is on, every chat can use it. See [How AI actions work](/docs/connectors#how-ai-actions-work). With more than one account connected, tell your agent which one to use; it has to pick one before it can read or send.
 
-- **Write:** send, reply in the same thread and save drafts. Email is sent as plain text. The always-on agent saves a draft in its own conversation without asking first; other chats follow their permission mode.
+- **Write:** send, reply in the same thread and save drafts. Email is sent as plain text. The always-on agent saves a draft in its own conversation without asking first, and never sends without asking: each send or reply there shows a card with the recipients (Cc and Bcc included) and the whole text, in every permission mode, Bypass included, and past any saved **Always allow**. When nobody can answer, such as on a scheduled wake-up, it is refused. Other chats, including ones the agent starts and forks of its conversation, follow their permission mode.
 - **Read:** search with Gmail search terms such as `from:alice is:unread newer_than:7d`, and read whole messages, including ones sent only as HTML. Attachments are not read.
 - **Organize:** create and apply labels, mark read or unread, archive, and move to Trash or back.
 
