@@ -798,7 +798,13 @@ describe('only the workers that need it', () => {
   const scheduled = { ...behind, phase: 'ready', role: 'staged', label: 'Restarts when work finishes', deferred: true, install_state: 'waiting_for_idle', wait_reason: 'running_work', blocked_by: work };
   api.get.mockResolvedValue({ ...all({ ...current, phase: 'unknown', supported: false, role: 'unknown', label: 'Status unavailable' }, scheduled), plan: { action: 'check', ready: false } });
   render(DesktopUpdateButton);
-  await fireEvent.click((await screen.findAllByRole('button'))[0]);
+  const button = (await screen.findAllByRole('button'))[0];
+  await fireEvent.focus(button);
+  for (const said of [announcedStatus(), (await screen.findByRole('tooltip')).textContent]) {
+   expect(said).toContain('The scheduled restart still happens when its work finishes.');
+   expect(said).not.toContain('Restart waits for');
+  }
+  await fireEvent.click(button);
   const panel = await screen.findByRole('dialog');
   expect(panel.textContent).toContain('The scheduled restart still happens when its work finishes. Restarting sooner waits for Studio (Status unavailable).');
   expect(panel.textContent).not.toContain('Restart waits for');

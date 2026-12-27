@@ -200,7 +200,9 @@
 	// A worker whose first status read is still on its way is not a problem to report.
 	const unreadable = $derived(unknown.filter(row => !row.worker.reading));
 	const waitedFor = $derived(unreadable.map(row => `${row.worker.device_name} (${row.label})`).join(', '));
-	const held = $derived(staged > 0 && !downloading && !available && waitedFor ? `Restart waits for ${waitedFor}.` : '');
+	// A restart already scheduled on a worker goes ahead by itself: only a new request is held.
+	const held = $derived(staged > 0 && !downloading && !available && waitedFor
+		? deferred ? `The scheduled restart still happens when its work finishes. Restarting sooner waits for ${waitedFor}.` : `Restart waits for ${waitedFor}.` : '');
 	// Release notes travel in the signed manifest and describe the offered version.
 	// A staged build that differs from that offer never wears its name or notes.
 	const offered = $derived(targets.find(row => row.role !== 'unknown' && !!row.worker.notes?.trim()
@@ -266,11 +268,8 @@
 	// A worker that must check first holds the restart: stop and restart would not be sent (#361).
 	// So does one whose state is unknown (a failed check, a refusal, no answer): a new check is the way on.
 	const restartHeld = $derived(checkHeld || (staged > 0 && !preparing && unknown.length > 0));
-	// A restart already scheduled on a worker goes ahead by itself: only a new request is held.
 	const holdNote = $derived(checkHeld ? `${checkWhy} Restart controls return once every worker is staged.`
-		: !waitedFor ? 'Checking worker status…'
-		: deferred ? `The scheduled restart still happens when its work finishes. Restarting sooner waits for ${waitedFor}.`
-		: `${held} Restart controls return once every worker has answered.`);
+		: deferred && held ? held : `${held || 'Checking worker status…'} Restart controls return once every worker has answered.`);
 	// Checking again cannot help a worker that needs the installer.
 	const checkHelps = $derived(checkHeld || unknown.some(row => row.worker.remedy !== 'installer'));
 	const offerStop = $derived(!restartHeld && !preparing && (restartWaits.some(w => w.view.controls.stop) || restartLocked));
