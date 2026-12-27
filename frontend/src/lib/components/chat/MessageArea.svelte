@@ -66,10 +66,10 @@
 	import { createAgentMessageProjection } from '$lib/utils/agent-message-projection';
 	import { createNotSentHold, createNotSentRowsArrival, createStopBubbleHold, restingOnNotSentRows, restingOnNotSentTurn, stopPressedOn, stopRecoveryAppliesToTurn, withHeldBubbles } from '$lib/utils/not-sent-hold';
 	import AgentMessage from './AgentMessage.svelte';
+	import { clearOfActions } from './clear-of-actions';
 	import AssistantMessage from './AssistantMessage.svelte';
 	import TurnActivity from './TurnActivity.svelte';
 	import TurnNavigator from './TurnNavigator.svelte';
-	import { clearOfActions } from './clear-of-actions';
 	import { streamingAnchorId, shouldShowGapIndicator, shouldRenderAssistantText } from '$lib/stores/session/gap-indicator';
 	import { visibleTurnError } from '$lib/stores/session/turn-error-banner';
 	import {
