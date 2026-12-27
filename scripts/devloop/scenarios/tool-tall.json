@@ -1,0 +1,11 @@
+{
+  "description": "Three Bash calls whose output fills each tool card, then a one-line answer. With the work log and its cards open the turn is taller than the view; closed again it is shorter than the view, so the prompt rests at the top with free room under the answer. Calls Bash directly when the request offers it, else from one run_python cell (the native engine's code mode).",
+  "steps": [
+    { "text": "Let me print some numbers.", "tool_calls": [
+      { "name": "Bash", "input": { "command": "seq 1 60" } },
+      { "name": "Bash", "input": { "command": "seq 101 160" } }
+    ] },
+    { "text": "One more list.", "tool_calls": [ { "name": "Bash", "input": { "command": "seq 201 260" } } ] },
+    { "text": "I printed three lists. Done." }
+  ]
+}

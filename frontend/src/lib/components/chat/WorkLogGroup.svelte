@@ -36,6 +36,7 @@
 	import type { ChatMessage } from '$lib/stores/types';
 	import MediaGallery from './MediaGallery.svelte';
 	import BoundedTranscriptRows from './BoundedTranscriptRows.svelte';
+	import { DISCLOSURE_CLOSED } from './reader-disclosure';
 	import { trackRunHeader } from './run-header-placement';
 	import { play, settled } from '$lib/motion/move';
 	import { reducedMotion } from '$lib/motion/spring';
@@ -372,6 +373,20 @@
 		observer.observe(el);
 		apply();
 		return () => observer.disconnect();
+	});
+
+	// The room held above is what the turn's own work left. A row the reader
+	// closed leaves none: whatever it added to the held height goes with it.
+	$effect(() => {
+		const el = sectionEl;
+		if (!el) return;
+		const release = () => {
+			const height = contentEl?.getBoundingClientRect().height ?? 0;
+			if (reservedPx > height) setFloor(height);
+			measuredPx = height;
+		};
+		el.addEventListener(DISCLOSURE_CLOSED, release);
+		return () => el.removeEventListener(DISCLOSURE_CLOSED, release);
 	});
 
 	$effect(() => {

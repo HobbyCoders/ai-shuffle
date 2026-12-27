@@ -278,6 +278,36 @@ export function resolveAnchoredRevealDelta(
 	return Math.max(0, Math.ceil(contentEnd - visibleEnd));
 }
 
+export interface DisclosureGeometry {
+	/** scrollTop once the rows opened or closed. */
+	scrollTop: number;
+	/** How far the reader's toggle has moved down the screen since the click. */
+	toggleShift: number;
+	closed: boolean;
+	clientHeight: number;
+	/** End of the real content, tail controls included. */
+	contentEnd: number;
+	/** Top of the latest prompt; null when it is not mounted. */
+	promptTop: number | null;
+	/** At the click, the latest prompt was at its resting place or above it. */
+	pastPrompt: boolean;
+}
+
+/**
+ * Where a row the reader opened or closed leaves them. The toggle they pressed
+ * stays under their pointer. Closing also gives back all the room the open row
+ * took: the view goes no further down than a transcript at rest does (latest
+ * prompt at the top, or the end of a longer reply), and a reader who was inside
+ * the latest turn does not end up looking at the turn before it.
+ */
+export function resolveDisclosureScrollTop(g: DisclosureGeometry): number {
+	const held = g.scrollTop + g.toggleShift;
+	if (!g.closed) return Math.max(0, held);
+	const promptRest = g.promptTop === null ? 0 : resolveCurrentTurnAnchorScrollTop(g.promptTop);
+	const rest = Math.max(promptRest, g.contentEnd + MIN_TRANSCRIPT_TAIL_RESERVE - g.clientHeight);
+	return Math.max(0, Math.min(rest, g.pastPrompt ? Math.max(held, promptRest) : held));
+}
+
 /** Continue following the live edge when a turn settles. Completion is not
  * navigation to the prompt: a follower keeps reading the final lines, and a
  * reader who scrolled up is left alone (#1112, owner decision 2026-11-04). */

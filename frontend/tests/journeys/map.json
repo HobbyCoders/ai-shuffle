@@ -879,6 +879,18 @@
 			]
 		},
 		{
+			"why": "opening and closing transcript rows gives their room back",
+			"journeys": ["tool-close-scroll"],
+			"globs": [
+				"frontend/tests/journeys/tool-close-scroll*",
+				"scripts/devloop/scenarios/tool-tall*.json",
+				"frontend/src/lib/components/chat/reader-disclosure*",
+				"frontend/src/lib/components/chat/WorkLogGroup*",
+				"frontend/src/lib/components/chat/ToolUseMessage*",
+				"frontend/src/lib/components/chat/ThinkingBlock*"
+			]
+		},
+		{
 			"why": "per-frame transcript/composer stability regression cases",
 			"journeys": ["chat-position-stability"],
 			"globs": ["frontend/tests/journeys/chat-position-stability*", "scripts/devloop/scenarios/tool-run-fold.json"]

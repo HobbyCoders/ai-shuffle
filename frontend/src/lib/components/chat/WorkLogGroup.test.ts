@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import type { ChatMessage } from '$lib/stores/types';
 import WorkLogGroup from './WorkLogGroup.svelte';
+import { DISCLOSURE_CLOSED } from './reader-disclosure';
 import { buildTranscriptModel, createTranscriptModelBuilder, type DisplayItem } from '$lib/utils/work-log';
 import { createFoldState } from '$lib/stores/session/fold-state';
 
@@ -49,6 +50,28 @@ describe('WorkLogGroup', () => {
 		// The bottom "Show fewer log entries" row (the header is covered below).
 		await fireEvent.click(screen.getByRole('button', { name: 'Hide work details' }));
 		expect(screen.getAllByTestId('work-row').map(el => el.textContent)).toEqual(['Final answer']);
+	});
+
+	it('gives up the height it holds when the reader closes a row, though not when its own work shrinks', async () => {
+		let height = 500;
+		const measured = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+			.mockImplementation(() => ({ top: 0, bottom: height, height }) as DOMRect);
+		try {
+			const props = (rows: number) => ({
+				...baseProps, mode: 'live' as const, holdHeight: true,
+				sequence: Array.from({ length: rows }, (_, index) => ({ message: { ...message, id: `tool-${index}` }, index, hiddenWhenCollapsed: true }))
+			});
+			const { rerender } = render(WorkLogGroup, { props: props(1) });
+			const section = screen.getByRole('region', { name: 'Work log' });
+			expect(section.style.minHeight).toBe('500px');
+			height = 400;
+			await rerender(props(2));
+			expect(section.style.minHeight).toBe('500px');
+			section.dispatchEvent(new CustomEvent(DISCLOSURE_CLOSED));
+			expect(section.style.minHeight).toBe('400px');
+		} finally {
+			measured.mockRestore();
+		}
 	});
 
 	it('drops gallery duplicates only from rows that fed the gallery, not from a post-steer answer', () => {

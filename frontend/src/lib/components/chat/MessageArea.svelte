@@ -46,6 +46,7 @@
 	import { TRANSCRIPT_PRESENTATION, TRANSCRIPT_ACTIONS, type TranscriptPresentation, type TranscriptActions } from './TranscriptHydrationBoundary.svelte';
 	import TranscriptLoadingSkeleton from './TranscriptLoadingSkeleton.svelte';
 	import { sessionEphemeralCache } from '$lib/stores/session-cache';
+	import { DISCLOSURE_CLOSED, disclosureOpen, disclosureSuccessor, disclosureToggle } from './reader-disclosure';
 	import { createScrollTopPersist, readLeavingScrollTop } from './scroll-top-persist';
 	import { vaultPending } from '$lib/stores/vault';
 	import { proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
@@ -84,6 +85,7 @@
 		resolveAnchoredRevealDelta,
 		resolveAnchoredTailReserve,
 		resolveCurrentTurnAnchorScrollTop,
+		resolveDisclosureScrollTop,
 		resolveReadingAnchorDelta,
 		type ReadingAnchor,
 		shouldAutoScrollOnChange,
@@ -2364,6 +2366,104 @@
 		});
 	}
 
+	// Any row the reader opens or closes (reader-disclosure.ts). Opening one
+	// releases following, like a fold, and the row stays where it was pressed.
+	// Closing one gives its room back: without this the reading floor owed the
+	// closed row's height to a reader who had scrolled into it, and left the
+	// chat resting on blank space with the latest prompt out of place.
+	let readerDisclosure: {
+		toggle: HTMLElement; successor: () => HTMLElement | null; wasOpen: boolean; top: number;
+		pastPrompt: boolean; sessionId: string | null; version: number;
+	} | null = null;
+	/** The chat was following when a disclosure released it; closing back at the end resumes. */
+	let followedBeforeDisclosure: { sessionId: string | null } | null = null;
+
+	function latestPromptTop(): number | null {
+		const id = transcript.latestUserTurnId;
+		const prompt = id ? document.getElementById(turnAnchorId(id)) : null;
+		if (!prompt || !containerRef?.contains(prompt)) return null;
+		return containerRef.scrollTop + prompt.getBoundingClientRect().top - containerRef.getBoundingClientRect().top;
+	}
+
+	/** Before the row changes: where the toggle is, and whether the reader was following. */
+	function noteReaderDisclosure(event: MouseEvent) {
+		const toggle = containerRef && disclosureToggle(event.target, containerRef);
+		const sessionId = $activeSession.sessionId;
+		if (!containerRef || !toggle || sessionId !== $liveActiveSession.sessionId ||
+			(transcriptActions && !transcriptActions.isCurrent(sessionId))) return;
+		const promptTop = latestPromptTop();
+		const noted = readerDisclosure = {
+			toggle, successor: disclosureSuccessor(toggle), wasOpen: disclosureOpen(toggle),
+			top: toggle.getBoundingClientRect().top - containerRef.getBoundingClientRect().top,
+			pastPrompt: promptTop !== null && containerRef.scrollTop >= resolveCurrentTurnAnchorScrollTop(promptTop) - 1,
+			sessionId, version: windowShiftVersion
+		};
+		// The running-tasks row below the transcript is a control: opening it
+		// keeps the follower, whose view shows the list as it grows.
+		if (toggle.closest('[data-transcript-key]')) {
+			if (shouldAutoScroll) followedBeforeDisclosure = { sessionId };
+			disengageAutoScroll();
+		}
+		// The change lands before the next paint; a click that changed nothing expires.
+		requestAnimationFrame(() => requestAnimationFrame(() => { if (readerDisclosure === noted) readerDisclosure = null; }));
+	}
+
+	/** In the commit that opened or closed the row. True once it has taken the pass over. */
+	function settleReaderDisclosure(): boolean {
+		const noted = readerDisclosure;
+		if (!noted || !containerRef || (noted.toggle.isConnected && disclosureOpen(noted.toggle) === noted.wasOpen)) return false;
+		readerDisclosure = null;
+		if (noted.sessionId !== $activeSession.sessionId || noted.version !== windowShiftVersion) return false;
+		if (noted.wasOpen) {
+			followedViewportEnd = followedProseEnd = 0;
+			noted.successor()?.closest('.worklog')?.dispatchEvent(new CustomEvent(DISCLOSURE_CLOSED));
+		}
+		// A follower (the running-tasks row) is placed by the ordinary pass.
+		if (shouldAutoScroll || currentTurnAnchorId) return false;
+		void placeAfterDisclosure(noted);
+		return true;
+	}
+
+	async function placeAfterDisclosure(noted: NonNullable<typeof readerDisclosure>) {
+		if (!containerRef) return;
+		const toggle = noted.successor();
+		const top = resolveDisclosureScrollTop({
+			scrollTop: containerRef.scrollTop,
+			toggleShift: toggle ? toggle.getBoundingClientRect().top - containerRef.getBoundingClientRect().top - noted.top : 0,
+			closed: noted.wasOpen,
+			clientHeight: containerRef.clientHeight,
+			contentEnd: transcriptContentEnd(),
+			promptTop: latestPromptTop(),
+			pastPrompt: noted.pastPrompt
+		});
+		// The reserve owes a reader their view, so move them off the closed row's
+		// room before it is measured.
+		if (top < containerRef.scrollTop) setProgrammaticScrollTop(top);
+		const tail = latestTurnTailNow();
+		if (tail !== null) latestTurnTailPx = tail;
+		await tick();
+		if (!containerRef || noted.sessionId !== $activeSession.sessionId || noted.version !== windowShiftVersion || windowShifting) return;
+		setProgrammaticScrollTop(top);
+		// Resume only where following has nothing left to reveal: it must not move them.
+		if (noted.wasOpen && followedBeforeDisclosure?.sessionId === noted.sessionId &&
+			resolveAnchoredRevealDelta(containerRef.scrollTop, containerRef.clientHeight, renderedFollowEnd()) <= 1 &&
+			mountedEnd >= displayItems.length && pinnedTranscriptRange() === null) {
+			followedBeforeDisclosure = null;
+			shouldAutoScroll = true;
+		}
+		scheduleReadingAnchorCapture();
+		updateJumpToLatestVisibility();
+		updateCurrentTurnIndex();
+	}
+
+	$effect(() => {
+		const el = containerRef;
+		if (!el) return;
+		// Capture: before the row's own handler, wherever Svelte delegates it.
+		el.addEventListener('click', noteReaderDisclosure, true);
+		return () => el.removeEventListener('click', noteReaderDisclosure, true);
+	});
+
 	// Restore scroll position only on mount - not on every reactive update
 	onMount(() => {
 		isMounted = true;
@@ -2857,7 +2957,7 @@
 	$effect(() => {
 		if (!chatColumnRef) return;
 		const observer = new MutationObserver(() => {
-			if (windowShifting) return;
+			if (windowShifting || settleReaderDisclosure()) return;
 			// Size controls for scrolled-up readers too, without moving them.
 			if (!currentTurnAnchorId) refreshLatestTurnTailReserve();
 			if (!shouldAutoScroll) return;
