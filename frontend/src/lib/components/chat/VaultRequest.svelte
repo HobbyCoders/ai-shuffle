@@ -142,7 +142,7 @@
 	<form onsubmit={submit} autocomplete="off">
 		<div class="pa-body">
 			{#if error}<p class="pa-error" role="alert">{error}</p>{/if}
-			{#if !secureContext}<p class="pa-error" role="alert">Open the desktop app, or the Android app signed in to the worker's HobbyCoders account, before entering private details.</p>{/if}
+			{#if !secureContext}<p class="pa-error" role="alert">Open the desktop app, the Android app signed in to the worker's HobbyCoders account, or this worker's remote access address in a browser signed in with that account, before entering private details.</p>{/if}
 
 			{#if savedOptions.length}
 				<VaultSignInPicker options={savedOptions} bind:value={savedId} disabled={busy} />

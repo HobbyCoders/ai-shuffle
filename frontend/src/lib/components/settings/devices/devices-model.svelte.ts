@@ -13,7 +13,8 @@
  *   cannot readmit it, then the local membership, pairing or install. When
  *   the account part succeeded and the local part failed, the error says so
  *   and a retry finishes the rest. The current worker's own registration is
- *   never revoked from here.
+ *   never revoked from here. An account browser's access here ends first, so
+ *   revoking it works even while the account service is down.
  * - Revoking a network worker rotates the network key; its copies of
  *   provider keys are assumed compromised, so a toast offers Providers.
  * - Removing a legacy install also drops its sessions from the app data.
@@ -377,10 +378,18 @@ export class DevicesModel {
 		if (accounts.some((d) => d.current)) return false;
 		this.saving = key;
 		this.error = '';
+		const client = key.startsWith('client:') ? this.clients.find((c) => `client:${c.id}` === key) : undefined;
+		const localFirst = client?.platform === 'browser';
+		let localRevoked = false;
 		let accountRevoked = false;
 		let cleanupPending = false;
 		let ok = false;
 		try {
+			if (client && localFirst) {
+				await revokePairedClient(client.id);
+				this.clients = this.clients.filter((c) => c.id !== client.id);
+				localRevoked = true;
+			}
 			// Revoke account authority first so it cannot readmit the local device.
 			for (const device of accounts) {
 				const result = await revokeAccountRegistration(device.registration, device.id);
@@ -395,7 +404,7 @@ export class DevicesModel {
 						devices: profile.devices?.filter((d) => device.registration !== 'devices' || d.id !== device.id)
 					};
 			}
-			if (key.startsWith('client:')) {
+			if (key.startsWith('client:') && !localRevoked) {
 				const id = key.slice('client:'.length);
 				await revokePairedClient(id);
 				this.clients = this.clients.filter((c) => c.id !== id);
@@ -419,7 +428,8 @@ export class DevicesModel {
 			ok = true;
 		} catch (e) {
 			this.error = getErrorMessage(e, 'Could not revoke device access');
-			if (accountRevoked) this.error += ' Account access was revoked. Retry to finish removing the remaining access.';
+			if (localRevoked) this.error += ` ${name} has no access here any more, but is still listed on your account. Revoke it there to finish.`;
+			else if (accountRevoked) this.error += ' Account access was revoked. Retry to finish removing the remaining access.';
 		} finally {
 			if (accountRevoked) await this.account.loadProfile(true);
 			this.saving = null;

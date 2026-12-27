@@ -1234,8 +1234,8 @@ async def test_vault_origins_through_real_ingress(monkeypatch, case, scheme, por
     # Actionable for the common case of a browser tab beside the desktop app.
     assert "desktop app window" in error.value.detail
     assert "Android app signed in to the worker's HobbyCoders account" in error.value.detail
-    # No browser can become the owner at the remote access address (#2264).
-    assert "remote access address" not in error.value.detail
+    # A browser signed in with the account is the owner there (#2264).
+    assert "any browser at this worker's remote access address" in error.value.detail
     api.require_session.assert_not_awaited()
 
 @pytest.mark.asyncio

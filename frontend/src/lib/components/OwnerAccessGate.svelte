@@ -10,12 +10,16 @@
 	 *   password), because until the password exists this browser cannot reach
 	 *   anything else; /setup continues from the license step.
 	 * - "login": a password exists and this browser is not signed in.
+	 * - "account": the worker's remote access address, where the owner signs in
+	 *   with the HobbyCoders account and approves the browser (AccountSignIn).
+	 * - "password-first": that address, on a worker without an owner password.
 	 * - otherwise a notice that this address cannot sign in.
 	 */
 	import { untrack } from 'svelte';
 	import { KeyRound, Loader2, ShieldCheck } from 'lucide-svelte';
 	import { getErrorMessage } from '$lib/api/client';
 	import { createOwnerPassword, ownerLogin, type OwnerStatus } from '$lib/api/owner';
+	import AccountSignIn from '$lib/components/AccountSignIn.svelte';
 	import SetupProgress from '$lib/components/SetupProgress.svelte';
 	import WelcomeStep from '$lib/components/setup/WelcomeStep.svelte';
 	import SetupViewport from '$lib/components/setup/SetupViewport.svelte';
@@ -33,12 +37,16 @@
 	}
 	let { status, authenticated, onDone, onRetry, firstRun = false }: Props = $props();
 
-	const mode = $derived<'create' | 'login' | 'notice'>(
+	const mode = $derived<'create' | 'login' | 'account' | 'password-first' | 'notice'>(
 		status && !status.password_set && (authenticated || status.setup_allowed)
 			? 'create'
 			: status && status.login_available && !authenticated
 				? 'login'
-				: 'notice'
+				: status?.account_sign_in && !authenticated
+					? 'account'
+					: status?.account_sign_in_needs_password && !authenticated
+						? 'password-first'
+						: 'notice'
 	);
 	const minLength = $derived(status?.min_length ?? 12);
 
@@ -78,6 +86,12 @@
 		}
 	}
 </script>
+
+{#snippet orConnectWithCode()}
+	<p class="mt-5 text-center text-xs text-muted-foreground">
+		Or <a href="/pair" class="underline">connect with a code</a>. That browser can start chats, but not open your other chats, the Vault or owner settings.
+	</p>
+{/snippet}
 
 <SetupViewport step={mode === 'create' && firstRun && showWelcome ? 'welcome' : 'owner'}>
 	{#if mode === 'create' && firstRun}
@@ -157,11 +171,25 @@
 				</button>
 				<p class="text-xs text-muted-foreground text-center">Forgot it? The Troubleshooting guide explains how to reset it from the server.</p>
 			</form>
+		{:else if mode === 'account'}
+			<AccountSignIn {onDone} />
+			{@render orConnectWithCode()}
+		{:else if mode === 'password-first'}
+			<div class="text-center">
+				<ShieldCheck size={28} strokeWidth={1.5} class="mx-auto mb-3 text-muted-foreground" />
+				<h1 class="text-xl font-semibold text-foreground mb-2">Set an owner password first</h1>
+				<p role="status" class="text-muted-foreground mb-4 text-sm">
+					This worker has no owner password yet, so account sign-in is not available here.
+					Open AI Shuffle on your home network, set the password, then come back to this page.
+				</p>
+				<button type="button" class="ui-button primary w-full py-3" onclick={onRetry}>Try again</button>
+			</div>
+			{@render orConnectWithCode()}
 		{:else}
 			<div class="text-center">
 				<p role="status" class="text-foreground mb-2">This browser cannot sign in to AI Shuffle at this address.</p>
 				<p class="text-muted-foreground mb-3 text-sm">To sign in with the owner password, open it from your local network or your Tailscale network, using the server's address, localhost, or a hostname allowed by SHUFFLE_LOCAL_HOSTNAMES.</p>
-				<p class="text-muted-foreground mb-4 text-sm">From anywhere else, use the Android app signed in to the worker's HobbyCoders account, or connect this browser with a code: Settings → Devices → Add device → Phone or browser. With a code you can start chats here, but not open your other chats, the Vault or owner settings.</p>
+				<p class="text-muted-foreground mb-4 text-sm">From anywhere else, open the worker's remote access address and sign in with its HobbyCoders account, use the Android app signed in to that account, or connect this browser with a code: Settings → Devices → Add device → Phone or browser. With a code you can start chats here, but not open your other chats, the Vault or owner settings.</p>
 				<div class="flex flex-wrap justify-center gap-3">
 					<a href="/pair" class="ui-button">Connect with a code</a>
 					<button type="button" class="ui-button primary" onclick={onRetry}>Try again</button>
