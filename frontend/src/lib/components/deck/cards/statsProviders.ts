@@ -10,10 +10,11 @@ import type { ProviderBilling, ProviderUsage } from '$lib/api/analytics';
 
 export function formatCost(cost: number): string {
 	if (cost > 0 && cost < 0.01) return '<$0.01';
-	return '$' + cost.toFixed(2);
+	return '$' + cost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 export function formatTokens(n: number): string {
+	if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
 	if (n >= 1000000) return (n / 1000000).toFixed(2) + 'M';
 	if (n >= 1000) return (n / 1000).toFixed(1) + 'K';
 	return n.toLocaleString();
@@ -33,19 +34,24 @@ export function billingLabel(billing: ProviderBilling): string {
 export interface ProviderCostCell {
 	/** Main cell text. */
 	text: string;
-	/** Short qualifier under/after the amount, or null. */
-	note: string | null;
+	/** Short qualifiers shown under the amount. */
+	notes: string[];
 	/** Tooltip explaining what the number is. */
 	title: string;
 	/** True when there is no amount to show (rendered muted). */
 	missing: boolean;
 }
 
+/** Turns a total leaves out because their model has no price. */
+export function unpricedNote(n: number): string {
+	return `+${n.toLocaleString('en-US')} unpriced`;
+}
+
 export function providerCostCell(item: ProviderUsage): ProviderCostCell {
 	if (item.cost_status === 'unknown') {
 		return {
 			text: 'No price',
-			note: null,
+			notes: [],
 			title: 'This model has no known price, so its cost is unknown (not zero).',
 			missing: true
 		};
@@ -61,10 +67,10 @@ export function providerCostCell(item: ProviderUsage): ProviderCostCell {
 	}
 	if (item.cost_status === 'partial') {
 		const n = item.unpriced_query_count;
-		notes.push(`+${n} unpriced`);
+		notes.push(unpricedNote(n));
 		titles.push(`${n} ${n === 1 ? 'turn has' : 'turns have'} no known price and ${n === 1 ? 'is' : 'are'} not included.`);
 	}
-	return { text, note: notes.length ? notes.join(' · ') : null, title: titles.join(' '), missing: false };
+	return { text, notes, title: titles.join(' '), missing: false };
 }
 
 /** Totals the Stats tiles need from the provider rows. */

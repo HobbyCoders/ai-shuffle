@@ -15,7 +15,7 @@
 		type TopSession,
 		type ProviderUsage
 	} from '$lib/api/client';
-	import { billingLabel, formatCost, formatTokens, providerCostCell, providerTotals } from './statsProviders';
+	import { billingLabel, formatCost, formatTokens, providerCostCell, providerTotals, unpricedNote } from './statsProviders';
 	import { fillDays, formatScale, labelIndexes, shiftDay, spendScale } from './statsChart';
 	import { tick } from 'svelte';
 	import { ViewShell, ViewPanel, PanelIconButton, ListItem, ListGroupLabel, DetailPane, Segmented, InlineBanner, EmptyDetail } from '$lib/components/layout/view';
@@ -314,15 +314,17 @@
 										<div class="prov-row" role="row" data-provider={p.key}>
 											<span class="prov-name" role="cell">
 												<span class="prov-label" title={p.name}>{p.name}</span>
-												<span class="prov-chip" data-billing={p.billing}>{billingLabel(p.billing)}</span>
-												{#if p.estimated_query_count > 0}<UsageEstimatedBadge label="Estimated" />{/if}
+												<span class="row-tags">
+													<span class="prov-chip" data-billing={p.billing}>{billingLabel(p.billing)}</span>
+													{#if p.estimated_query_count > 0}<UsageEstimatedBadge label="Estimated" />{/if}
+												</span>
 											</span>
-											<span class="prov-num prov-turns" role="cell"><span class="prov-mlabel">Turns</span>{p.query_count.toLocaleString()}</span>
-											<span class="prov-num prov-tokens" role="cell" title="{formatTokens(p.total_tokens_in)} in · {formatTokens(p.total_tokens_out)} out · {formatTokens(p.cache_read_tokens)} cache read"><span class="prov-mlabel">Tokens</span>{formatTokens(p.total_tokens_in + p.total_tokens_out)}</span>
+											<span class="prov-num prov-turns" role="cell">{p.query_count.toLocaleString()}<span class="prov-mlabel">{p.query_count === 1 ? 'turn' : 'turns'}</span></span>
+											<span class="prov-num prov-tokens" role="cell" title="{formatTokens(p.total_tokens_in)} in · {formatTokens(p.total_tokens_out)} out · {formatTokens(p.cache_read_tokens)} cache read">{formatTokens(p.total_tokens_in + p.total_tokens_out)}<span class="prov-mlabel">tokens</span></span>
 											<span class="prov-track prov-trackcol" aria-hidden="true"><span class="prov-fill" class:sub={p.billing === 'subscription'} style="width:{cell.missing ? 0 : (p.total_cost_usd / maxProviderCost) * 100}%"></span></span>
 											<span class="prov-cost" class:missing={cell.missing} role="cell" title={cell.title}>
 												<span class="prov-cost-val">{cell.text}</span>
-												{#if cell.note}<span class="prov-cost-note">{cell.note}</span>{/if}
+												{#if cell.notes.length}<span class="row-note">{#each cell.notes as note, i}{#if i}<span class="row-note-sep">{' · '}</span>{/if}<span>{note}</span>{/each}</span>{/if}
 											</span>
 										</div>
 									{/each}
@@ -397,9 +399,12 @@
 								<div class="brk">
 									{#each costBreakdown.slice(0, 5) as item}
 										<div class="brk-row">
-											<span class="brk-name"><span class="brk-label" title={item.name || 'Unknown'}>{item.name || 'Unknown'}</span>{#if item.estimated}<UsageEstimatedBadge label="Estimated" />{/if}</span>
+											<span class="brk-name"><span class="brk-label" title={item.name || 'Unknown'}>{item.name || 'Unknown'}</span>{#if item.estimated}<span class="row-tags"><UsageEstimatedBadge label="Estimated" /></span>{/if}</span>
 											<span class="brk-track"><span class="brk-fill" style="width:{(item.cost / maxProfileCost) * 100}%"></span></span>
-											<span class="brk-val">{item.unpriced ? (item.cost ? `${formatCost(item.cost)} (partial)` : 'Unpriced') : formatCost(item.cost)}</span>
+											<span class="brk-cost">
+												<span class="brk-val">{item.unpriced && !item.cost ? 'Unpriced' : formatCost(item.cost)}</span>
+												{#if item.unpriced && item.cost}<span class="row-note">{unpricedNote(item.unpriced)}</span>{/if}
+											</span>
 										</div>
 									{/each}
 								</div>
@@ -513,12 +518,19 @@
 	.stats-section :global(.usage-est) { flex-shrink: 0; padding: 1px 7px; border-radius: 999px; border-color: var(--border); font-size: 11px; line-height: 1.4; white-space: nowrap; }
 	.brk-track { height: 6px; background: var(--st-meter-track); border-radius: 999px; overflow: hidden; }
 	.brk-fill { display: block; height: 100%; background: var(--stats-fill); border-radius: 999px; transition: width 450ms ease; }
-	.brk-val { font-size: 13px; font-weight: 600; color: var(--muted-foreground); text-align: right; }
+	.brk-cost { display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
+	.brk-val { font-size: 13px; font-weight: 600; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+
+	/* Both lists: the pills flow beside the name and the note sits under the
+	   amount. A narrow pane gives each its own place in the row (below). */
+	.row-tags { display: contents; }
+	.row-note { font-size: 12px; color: var(--st-mfg); white-space: nowrap; }
+	.row-note-sep { white-space: pre; }
 
 	/* Usage-by-provider rows */
 	.prov { display: flex; flex-direction: column; }
 	.prov-row {
-		display: grid; grid-template-columns: minmax(0, 1.6fr) 64px 76px minmax(60px, 1fr) 128px;
+		display: grid; grid-template-columns: minmax(0, 1.6fr) 64px 76px minmax(60px, 1fr) 180px;
 		align-items: center; gap: 12px; padding: 8px 0;
 		border-top: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
 	}
@@ -545,7 +557,6 @@
 	.prov-cost { display: flex; flex-direction: column; align-items: flex-end; text-align: right; cursor: help; }
 	.prov-cost-val { font-size: 13px; font-weight: 600; color: var(--foreground); }
 	.prov-cost.missing .prov-cost-val { color: var(--muted-foreground); font-weight: 500; font-style: italic; }
-	.prov-cost-note { font-size: 12px; color: var(--st-mfg); white-space: nowrap; }
 	.prov-foot { margin: 10px 0 0; font-size: 12px; color: var(--st-mfg); }
 
 	/* Top-sessions rows */
@@ -576,22 +587,48 @@
 		.top-row :global(.top-arrow) { opacity: 1; }
 	}
 
-	/* Mobile: single column */
 	@media (max-width: 539px) {
 		.metrics { grid-template-columns: 1fr 1fr; }
+	}
+
+	/* A pane too narrow for table columns (every phone, a slim desktop pane):
+	   both lists use one row shape. Name and amount share the first line, the bar
+	   takes the full width under them, and the details are plain text below it. */
+	@container st-detail (max-width: 700px) {
+		.stats-content > .prov-foot:first-child { margin: 0 0 8px; }
+
+		.brk { display: flex; flex-direction: column; gap: 0; margin: 0; }
+		.prov-row.prov-head { display: none; }
+		.brk-row, .prov-row {
+			display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline; gap: 0 12px;
+			padding: 16px 0; border-top: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
+		}
+		.brk-row { grid-template-areas: 'label label val' 'track track track' 'tags tags note'; }
+		.prov-row { grid-template-areas: 'label label val' 'track track track' 'turns tokens note' 'tags tags note'; }
+		.brk-row:first-child, .prov-head + .prov-row { padding-top: 0; border-top: 0; }
+		.brk-row:last-child, .prov-row:last-child { padding-bottom: 0; }
+
+		.brk-name, .prov-name, .brk-cost, .prov-cost { display: contents; }
+		.brk-label, .prov-label { grid-area: label; font-size: 14px; line-height: 20px; }
+		.brk-val, .prov-cost-val { grid-area: val; justify-self: end; font-size: 14px; line-height: 20px; color: var(--foreground); }
+		.brk-track, .prov-track { grid-area: track; margin: 8px 0 6px; }
+
+		.row-tags { grid-area: tags; display: flex; flex-wrap: wrap; gap: 0 12px; }
+		.row-tags .prov-chip, .row-tags :global(.usage-est) {
+			padding: 0; border: 0; font-size: 12px; font-weight: 400; line-height: 18px; color: var(--st-mfg);
+		}
+		.row-note { grid-area: note; display: flex; flex-direction: column; align-items: flex-end; align-self: start; line-height: 18px; }
+		.row-note-sep { display: none; }
+		.prov-num { font-size: 12px; line-height: 18px; text-align: left; }
+		.prov-turns { grid-area: turns; }
+		.prov-tokens { grid-area: tokens; }
+		.prov-mlabel { display: inline; margin-left: 4px; }
+
 		.top-track { display: none; }
 		.top-row { grid-template-columns: 20px minmax(0, 1fr) auto 14px; }
-		/* Provider rows: name and cost on top, turns and tokens beneath. */
-		.prov-head, .prov-trackcol { display: none; }
-		.prov-row {
-			grid-template-columns: auto minmax(0, 1fr) auto;
-			grid-template-areas: 'name name cost' 'turns tokens cost';
-			row-gap: 3px; column-gap: 14px;
-		}
-		.prov-name { grid-area: name; }
-		.prov-turns { grid-area: turns; text-align: left; }
-		.prov-tokens { grid-area: tokens; text-align: left; }
-		.prov-cost { grid-area: cost; }
-		.prov-mlabel { display: inline; margin-right: 4px; }
+		/* The estimate mark goes under the title, which needs the width. */
+		.top-name { flex-direction: column; align-items: flex-start; gap: 0; }
+		.top-label { max-width: 100%; }
+		.top-name :global(.usage-est) { padding: 0; border: 0; font-size: 12px; font-weight: 400; line-height: 18px; color: var(--st-mfg); }
 	}
 </style>

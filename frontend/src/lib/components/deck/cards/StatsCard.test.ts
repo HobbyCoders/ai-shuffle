@@ -34,6 +34,17 @@ describe('Stats shared view', () => {
   expect(view.container.querySelector('.brk-val')?.textContent).toBe('Unpriced');
   expect(screen.getByText('Chat ranking unavailable without prices')).toBeTruthy();
  });
+ it('keeps a profile name, its estimate mark and its missing prices as separate parts of the row', async () => {
+  api.summary.mockResolvedValue(SUMMARY); api.providers.mockResolvedValue([]);
+  api.costs.mockResolvedValue([{name:'Writer',cost:12345.6,unpriced:1200,estimated:true}]);
+  const view = render(StatsCard);
+  await screen.findByText('Writer');
+  const text = (selector: string) => view.container.querySelector(`.brk-row ${selector}`)?.textContent?.trim();
+  expect(text('.brk-label')).toBe('Writer');
+  expect(text('.row-tags')).toBe('Estimated');
+  expect(text('.brk-val')).toBe('$12,345.60');
+  expect(text('.row-note')).toBe('+1,200 unpriced');
+ });
  it('uses the entire profile breakdown if the provider request fails', async () => {
   api.summary.mockResolvedValue({...SUMMARY, total_cost:0});
   api.providers.mockRejectedValue(new Error('offline'));
