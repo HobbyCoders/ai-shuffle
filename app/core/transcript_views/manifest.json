@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "fingerprint": "8d90a914b14c1d8e47d6aad321a755c85227935cb060b90ae60b2fceba3dbac3",
-  "bundle_sha256": "3de664da14432c0c29c3e760bd87df9e10025d8def524d29bb2e78275405ff82",
+  "fingerprint": "42109810ad01af81e17e59da4e8e349b039e9d5003d9eb4e4f2ed689d4f8e638",
+  "bundle_sha256": "c5bbc9868bba8e23f64a83cf788c5664ebaee62cf335581ed8ba8ad62d636465",
   "minimum_node_major": 22,
   "canonical_sources": {
     "app/api/events.py": "3a5494e87e216bed9b8fe307ace14193c46d7267fee8febc8a60fcb9d20b135c",
-    "app/core/harness_reminders.py": "d240a43b87a939b79f330c5d91b8a5b0400214f0e5eb595ced16a8c74f75a725",
+    "app/core/harness_reminders.py": "1bf6a910822617b611dc4ae05971c9094b672f1328b68ad6fc4bfb95860f72e9",
     "app/core/transcript_replay.py": "23af5359c20a185b2968f2ed6c8b44ece9142a3787eb3e92579ba13548884e2f",
     "app/core/transcript_views/preprocess.py": "488153378d7d27aa2fc71823268b4a5eaf7963c5208219694ebe4f3a7a76fefe",
     "app/core/turn_recorder.py": "c9ef85c945979c7987bc6598733ed76e34f319ba74c6ea60690cbf4b67ec2271",
