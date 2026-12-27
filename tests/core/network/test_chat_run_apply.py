@@ -138,11 +138,18 @@ def _deliver(worker, monkeypatch, wire, *, single=False, size=500):
                 part = engine.resume_pending()
                 engine._merge_result(total, part)
     return dict(applied=total.applied, lost=total.lost, rejected=total.rejected, duplicate=total.duplicate,
-                retry=total.retry, pending=total.pending, touched=sorted(map(list, total.touched)))
+                retry=total.retry, pending=total.pending, touched=list(map(list, total.touched)))
 
 
-def _same(left, right, ops):
+def _same(left, right, ops, *, whole=True):
     where = ops[0]["origin_device_id"], ops[0]["origin_seq"] - 1
+    clocks = []
+    for worker in (left, right):
+        with worker.active():
+            clocks.append(worker.sql("SELECT clock FROM network_state")[0]["clock"])
+    # Short of the whole backlog, any grouped apply has seen the clocks of the
+    # operations it holds back; one by one has not.
+    assert clocks[0] == clocks[1] or not whole
     left, right = _dump(left, *where), _dump(right, *where)
     for table in TABLES:
         assert left[table] == right[table], table
@@ -172,7 +179,7 @@ def test_any_chat_backlog_ends_as_one_operation_at_a_time(request, monkeypatch, 
     runs.clear()
     size = 40 + 37 * seed  # where the wire is cut must not matter either
     assert _deliver(bulk, monkeypatch, wire, size=size) == _deliver(single, monkeypatch, wire, single=True, size=size)
-    _same(bulk, single, ops)
+    _same(bulk, single, ops, whole=spoil not in ("forged", "hole"))
     if spoil == "clean":
         assert runs and all(done for _count, done in runs), runs
     # The rest, or all of it again, after an interruption.
@@ -203,9 +210,9 @@ def test_a_day_of_turns_costs_one_transaction_a_batch(request, monkeypatch, runs
     result = _deliver(away, monkeypatch, ops)
     assert [sorted(sent) for sent in wakes] == [["chat0", "chat1", "chat2"]]
     assert result["applied"] == len(ops) >= 360
-    assert runs == [(len(ops), True)]
-    assert len(opened) <= 3, opened  # it was one for each run of events and each row between them
-    assert sorted(rid for name, rid in written if name == "sessions") == ["chat0", "chat1", "chat2"]
+    assert runs == [(len(ops) - 1, True)]  # the first row stays with whatever came before it
+    assert len(opened) <= 4, opened  # it was one for each run of events and each row between them
+    assert sorted(rid for name, rid in written if name == "sessions") == ["chat0", "chat0", "chat1", "chat2"]
     with away.active():
         assert [row["title"] for row in away.sql("SELECT title FROM sessions ORDER BY id")] == [
             "Title 57", "Title 58", "Title 59"]
@@ -216,6 +223,8 @@ def test_a_failure_in_the_run_leaves_nothing_behind(request, monkeypatch, runs, 
     owner, (bulk, single) = _network(request, use_postgres)
     _turns(owner)
     ops = _backlog(owner, bulk)
+    _deliver(bulk, monkeypatch, ops[:1])  # the row ahead of the first event
+    runs.clear()
     where = owner.device_id, 0
     before = _dump(bulk, *where)
     failed, real = [], engine._materialize_op
@@ -232,12 +241,53 @@ def test_a_failure_in_the_run_leaves_nothing_behind(request, monkeypatch, runs, 
         patch.setattr(engine, "_apply_run", lambda *a, **k: None)
         with bulk.active():
             engine.apply_batch(ops)
-    assert failed and runs == [(len(ops), False)]
+    assert failed and runs == [(len(ops) - 1, False)]
     if use_postgres:  # the shim does not roll back
         assert _dump(bulk, *where) == before
         _deliver(bulk, monkeypatch, ops)
         _deliver(single, monkeypatch, ops, single=True)
-        _same(bulk, single, ops)
+        _same(bulk, single, ops, whole=False)
+
+
+@pytest.mark.parametrize("use_postgres", [False, True], ids=["shim", "pg"])
+def test_a_chat_that_moved_away_and_back_keeps_its_owners_last_word(request, monkeypatch, runs, use_postgres):
+    owner, (bulk, single) = _network(request, use_postgres)
+    mark = "?" if _shim(owner) else "%s"
+    with owner.active():
+        session_events.append_events("chat0", [{"type": "message.user", "payload": {"content": "start"}}])
+        catalog.publish_owned()
+        for columns in ({"owner_device_id": single.device_id}, {"owner_device_id": owner.device_id},
+                        {"permission_mode": "plan", "title": "Back home"}):
+            for name, value in columns.items():
+                owner.sql(f"UPDATE sessions SET {name} = {mark} WHERE id = 'chat0'", (value,))
+            with store.get_db() as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT * FROM sessions WHERE id = 'chat0'")
+                engine.record(cursor, "sessions", "chat0", dict(cursor.fetchone()))
+        session_events.append_events("chat0", [{"type": "message.user", "payload": {"content": "end"}}])
+        catalog.publish_owned()
+    ops = _backlog(owner, bulk)
+    runs.clear()
+    assert _deliver(bulk, monkeypatch, ops) == _deliver(single, monkeypatch, ops, single=True)
+    _same(bulk, single, ops)
+    assert runs and runs[0][1]
+    with bulk.active():
+        assert bulk.sql("SELECT permission_mode FROM sessions WHERE id = 'chat0'")[0]["permission_mode"] == "plan"
+
+
+def test_records_beside_a_run_keep_their_chunk(monkeypatch):
+    """Which records share a chunk decides the clock an unsigned local edit gets."""
+    def record(collection, origin="dev_a"):
+        return {"collection": collection, "op": "upsert", "origin_device_id": origin, "origin_incarnation": 1}
+
+    event, row, tag = record("session_events"), record("sessions"), record("tags")
+    wire = [tag, row, event, row, event, row, row, tag, tag, event, event]
+    taken = []
+    monkeypatch.setattr(engine, "_own_ahead_proof", lambda items, ctx: False)
+    monkeypatch.setattr(engine, "_apply_run", lambda run, ctx, result, size: taken.append(list(run)))
+    monkeypatch.setattr(engine, "_apply_chat_run", lambda run, ctx, result: taken.append(tuple(run)) or True)
+    engine._apply_batch(wire, ctx=SimpleNamespace(device_id="dev_b"))
+    assert taken == [[tag, row], (event, row, event), [row, row, tag, tag], [event, event]]
 
 
 def test_events_applied_one_by_one_wake_their_readers_once(request, monkeypatch):

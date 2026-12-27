@@ -1327,6 +1327,18 @@ describe('feedController browser-panel auto-open', () => {
 		expect(browserPanel.forSession('browser-live').open).toBe(true);
 	});
 
+	it('auto-opens on a browser tool.use in a backlog that reaches an open chat', () => {
+		const deps = makeDeps();
+		deps.state.sessionId = 'browser-backlog';
+		feedController.attach(deps);
+		feedController.start('browser-backlog');
+		hoisted.onEvent!(caughtUp(0));
+		hoisted.onEvent!({ type: 'catching_up' });
+		hoisted.onEvent!(toolUse('t1', 'mcp__browser__browser_navigate'));
+		hoisted.onEvent!(caughtUp(1));
+		expect(browserPanel.forSession('browser-backlog').open).toBe(true);
+	});
+
 	it('does NOT open during history backfill (before caught_up)', () => {
 		const deps = makeDeps();
 		deps.state.sessionId = 'browser-history';

@@ -1658,22 +1658,23 @@ export const feedController: FeedController = {
 				) {
 					deps?.resolveInteractionByRequestId(ev.request_id);
 				}
-				// During backfill (!caughtUp) accumulate — the complete fold happens
-				// on `caught_up`, however long the backfill runs. After
-				// catch-up, fold on the live cadence: throttled for streaming deltas,
-				// next-frame for everything else.
-				if (!caughtUp) return;
 				if (
+					(caughtUp || bulkArrival) &&
 					ev.type === 'tool.use' &&
 					typeof ev.name === 'string' &&
 					ev.name.startsWith(BROWSER_TOOL_PREFIX)
 				) {
 					// Auto-open the live browser panel the first time the agent drives
-					// a browser tool. LIVE events only (gated on `caughtUp`), so
+					// a browser tool. LIVE events only (a bulk arrival is news too), so
 					// replaying a session's history never pops the panel open;
 					// `autoOpenFor` no-ops if the user closed it for this session.
 					browserPanel.autoOpenFor(currentSessionId);
 				}
+				// During backfill (!caughtUp) accumulate — the complete fold happens
+				// on `caught_up`, however long the backfill runs. After
+				// catch-up, fold on the live cadence: throttled for streaming deltas,
+				// next-frame for everything else.
+				if (!caughtUp) return;
 				scheduleFlush(
 					THROTTLED_EVENT_TYPES.has(String(ev.type)) ? 'throttled' : 'immediate'
 				);

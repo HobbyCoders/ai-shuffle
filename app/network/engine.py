@@ -3614,7 +3614,8 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
     store.set_watermark(cursor, origin, incarnation, last_seq)
     if incarnation > highest and highest:
         store.clear_pending_stream(cursor, origin, highest)
-    envs += skipped
+    if skipped:
+        envs = sorted(envs + skipped, key=lambda env: env.origin_seq)
     result.applied += len(envs)
     result.touched.extend((env.collection, env.record_id, env.op) for env in envs)
     return True
@@ -3656,6 +3657,10 @@ def _chat_stream(data: Any) -> Optional[Tuple[Any, Any]]:
 
 def _superseded_versions(prepared: Sequence[_PreparedEvent]) -> Set[int]:
     """Positions whose record a later one in ``prepared`` replaces without a trace."""
+    # A chat that moved to another worker and back: who may set its owner-only
+    # columns depends on the owner before each version. Write every one.
+    moved = {item.env.record_id for item in prepared if item.env.collection == "sessions"
+             and item.row.get("owner_device_id") != item.env.origin_device_id}
     found, newer = set(), {}
     for index in range(len(prepared) - 1, -1, -1):
         env, row = prepared[index].env, prepared[index].row
@@ -3667,8 +3672,7 @@ def _superseded_versions(prepared: Sequence[_PreparedEvent]) -> Set[int]:
         if after is None or not set(row) <= set(after):
             continue
         if env.collection == "sessions" and not (
-                row.get("id") == after.get("id") == env.record_id
-                and row.get("owner_device_id") == after.get("owner_device_id") == env.origin_device_id
+                env.record_id not in moved and row.get("id") == after.get("id") == env.record_id
                 and all(not row.get(name) or row[name] == after.get(name) for name in _KEPT_SESSION_FIELDS)):
             continue
         found.add(index)
@@ -3688,6 +3692,7 @@ def _apply_chat_run(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, res
     All or nothing. False means nothing was committed, and the caller applies
     the chunk the ordinary way, which knows every unusual case.
     """
+    from app.db.session_locks import lock_multi_session_mutation
     from app.network import catalog
     prepared = _prepare_events(chunk, ctx)
     if prepared is None:
@@ -3705,7 +3710,11 @@ def _apply_chat_run(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, res
     try:
         with one_wake(), get_db() as conn:
             cursor = conn.cursor()
-            # Takes the state lock first, like every apply.
+            # Rows of several chats, some without events and so without a
+            # reserved counter: gated against a delete of a whole chat family,
+            # which takes both per chat (app/db/session_locks.py).
+            lock_multi_session_mutation(cursor)
+            # Takes the state lock before the rest, like every apply.
             store.observe_clock(cursor, max(item.env.clock for item in prepared))
             stream = _wire_stream(cursor, chunk, ctx)
             if stream is None:
@@ -4009,14 +4018,20 @@ def _apply_batch(envelopes: Iterable[Mapping[str, Any]], *,
 
         for chat, group in groupby(items, key=_chat_stream):
             records = list(group)
-            if chat is None or len(records) == 1 or all(map(_is_event_upsert, records)):
+            events = [index for index, data in enumerate(records) if _is_event_upsert(data)]
+            if chat is None or not events or events[-1] - events[0] + 1 == len(events):
                 ordinary += records
                 continue
-            for start in range(0, len(records), CHAT_RUN_CHUNK):
-                part = records[start:start + CHAT_RUN_CHUNK]
+            # From the first event to the last. The records around them stay
+            # in one chunk with their neighbours: which records share a chunk
+            # decides the clock an unsigned local edit to one of them gets.
+            ordinary += records[:events[0]]
+            for start in range(events[0], events[-1] + 1, CHAT_RUN_CHUNK):
+                part = records[start:min(start + CHAT_RUN_CHUNK, events[-1] + 1)]
                 apply_ordinary()  # what comes before it on the wire
                 if not _apply_chat_run(part, ctx, result):
                     ordinary += part
+            ordinary += records[events[-1] + 1:]
         apply_ordinary()
         chunks = 0
         # Budget only request-side continuation, not the incoming wire batch.
