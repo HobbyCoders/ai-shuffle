@@ -26,8 +26,8 @@ UNSUPPORTED_AUDIO = "[Audio omitted: this provider or model does not support aud
 INVALID_AUDIO = "[Audio omitted: expected up to 12 seconds of mono 24 kHz PCM16.]"
 CLIPS_DROPPED = f"[Earlier audio omitted: only the last {MAX_CLIPS} clips are attached.]"
 RECORDINGS_DROPPED = (
-    f"[Older recordings are no longer attached: {MAX_RECORDING_SECONDS // 60} minutes fit at once. "
-    "Read a file again to hear it.]"
+    f"[Some older recordings are no longer attached: {MAX_RECORDING_SECONDS // 60} minutes fit at once. "
+    "If you can no longer hear one, Read its file again.]"
 )
 
 
@@ -74,8 +74,7 @@ def fit_audio(items: Iterable[T], sound: Callable[[T], Any] = lambda item: item)
                 continue
         else:
             seconds += recording_seconds(audio.data)
-            # The same second of MP3 padding valid_audio allows. Past the limit
-            # every older recording goes, so what stays is the newest run.
+            # The same second of MP3 padding valid_audio allows.
             if seconds > MAX_RECORDING_SECONDS + 1:
                 recordings_dropped = True
                 continue

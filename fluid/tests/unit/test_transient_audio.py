@@ -308,6 +308,21 @@ async def test_clips_and_recordings_do_not_push_each_other_out(code_mode):
     assert "Earlier audio omitted" in result and "no longer attached" not in result
 
 
+async def test_cell_over_the_limit_keeps_an_earlier_recording_that_still_fits():
+    lengths = (60, None, 600, 600)  # The first cell plays one file, the second two.
+    songs = [n and _recording(n, bytes([i])) for i, n in enumerate(lengths, 1)]
+    results = [ToolOutcome(text=f"part {i}", audio=(
+        (ToolAudio(data=song, media_type=RECORDING_TYPE),) if song else ()))
+        for i, song in enumerate(songs)]
+    cell = "from tools.listen import listen\nfor n in range(2):\n    print(listen(n=n))"
+    calls, _, _ = await _listen(results, [1, 1, 0], cell=cell)
+    # By index: a mismatch must not print megabytes of base64.
+    heard = [[songs.index(url.partition("base64,")[2]) for url in _sent(c)] for c in calls]
+    assert heard == [[], [0], [0], [0, 3], [0, 3]]
+    told = [json.dumps(i["output"]) for i in calls[3] if i["type"] == "function_call_output"]
+    assert ["Some older recordings" in t for t in told] == [False, True]
+
+
 async def test_refused_recording_does_not_break_later_turns():
     out = ToolOutcome(text="ok", audio=(ToolAudio(data=_recording(5), media_type=RECORDING_TYPE),))
     calls, _, _ = await _listen([out], [1, 0, 0], refuse=3)
