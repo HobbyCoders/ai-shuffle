@@ -63,13 +63,15 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 		contentFirst?: boolean;
 		/** The list always stands beside the detail where there is room: it is never a page of its own. */
 		beside?: boolean;
+		/** On a `beside` page: something took the place of what the list chose (a file, of its folder), and Back leaves that first. */
+		itemOpen?: boolean;
 		/** Optional observation, e.g. a page that auto-selects its first item only on desktop. */
 		stacked?: boolean;
 		/** Identity of the open item. The detail keeps scrolling on its own beside the
 		 *  list, so when this changes the new item opens at its top. */
 		detailKey?: unknown;
 	}
-	let { panel, main, label, detailOpen = false, onBack, manageHistory = true, inheritScope = false, nestedPanes = false, contentFirst = false, beside = false,
+	let { panel, main, label, detailOpen = false, onBack, manageHistory = true, inheritScope = false, nestedPanes = false, contentFirst = false, beside = false, itemOpen = false,
 		stacked = $bindable(false), detailKey }: Props = $props();
 	const feature = getContext<FeaturePanelContext | undefined>(FEATURE_PANEL_CONTEXT);
 	const active = $derived(feature?.active ?? true);
@@ -137,7 +139,7 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 	});
 
 	/** An open item is a step of its own, and Back returns to the list: not where the list is there all the time. */
-	const steps = $derived(!contentFirst && (stacked || !beside));
+	const steps = $derived(!contentFirst && ((detailOpen && (stacked || !beside)) || itemOpen));
 	let pushed = false;
 	/** Releases this detail's entry from the navigations that must leave it first. */
 	let releaseEntry: (() => void) | null = null;
@@ -157,18 +159,21 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 	}
 	onMount(() => letGo);
 	let previousOpen = false;
+	let itemStep = false;
 	$effect(() => {
-		const open = active && steps && detailOpen;
+		const open = active && steps;
 		const retiring = detailHistory.retiring;
 		if (!manageHistory) return;
 		// Leaving a retained destination must remove its invisible Back stop.
 		if (!active && pushed) retire();
-		if (active && steps && !detailOpen && previousOpen && pushed) {
+		// Not when the card only grew wide enough to show the list beside an open detail.
+		if (active && !open && previousOpen && pushed && (itemStep || !detailOpen)) {
 			pushed = false;
 			letGo();
 			void appHistory.back(1, ours);
 		}
 		previousOpen = open;
+		itemStep = itemOpen;
 		if (open && !pushed && !retiring) {
 			let cancelled = false;
 			// Let every retained destination retire first, irrespective of effect order.
@@ -205,7 +210,7 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 	const noList = $derived(mode === 'page' || (stacked && (contentFirst || detailOpen)));
 	const noDetail = $derived(mode === 'index' || (stacked && !contentFirst && !detailOpen));
 	function back() {
-		if (manageHistory && steps && pushed) {
+		if (manageHistory && pushed) {
 			void appHistory.back(1);
 			return;
 		}
