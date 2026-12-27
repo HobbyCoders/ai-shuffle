@@ -72,6 +72,7 @@ vi.mock('$lib/constants/models', async (importOriginal) => ({
 
 vi.mock('$lib/api/client', () => ({
 	forkSession: mocks.forkSession,
+	getErrorMessage: (_e: unknown, fallback: string) => fallback,
 }));
 
 vi.mock('$lib/stores/notifications', () => ({
@@ -526,18 +527,22 @@ describe('SessionCard swipe gestures', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('says a swiped chat was settled, with an Undo that brings it back', async () => {
-		const { container } = renderCard({ is_active: true });
-		const { frame, card } = parts(container);
-		await down(card, { x: 280 });
-		await move(frame, { x: 100 });
-		await up(frame, { x: 100 });
-		await vi.advanceTimersByTimeAsync(450);
+	it('settles a swiped chat silently, and speaks up only when that is refused', async () => {
+		const swipeAway = async () => {
+			const { container, unmount } = renderCard({ is_active: true });
+			const { frame, card } = parts(container);
+			await down(card, { x: 280 });
+			await move(frame, { x: 100 });
+			await up(frame, { x: 100 });
+			await vi.advanceTimersByTimeAsync(450);
+			unmount();
+		};
+		await swipeAway();
 		expect(mocks.setSessionActive).toHaveBeenCalledExactlyOnceWith('session-a', false, null);
-		expect(mocks.banner).toHaveBeenCalledExactlyOnceWith('Chat settled', expect.objectContaining({ action: { label: 'Undo', onClick: expect.any(Function) } }));
-		const [, options] = mocks.banner.mock.calls[0] as [string, { action: { onClick: () => void } }];
-		options.action.onClick();
-		expect(mocks.setSessionActive).toHaveBeenLastCalledWith('session-a', true, null);
+		expect(mocks.banner).not.toHaveBeenCalled();
+		mocks.setSessionActive.mockRejectedValueOnce(new Error('offline'));
+		await swipeAway();
+		expect(mocks.banner).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({ severity: 'error' }));
 	});
 
 	it('says nothing when the web settles a row', async () => {

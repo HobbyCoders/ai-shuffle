@@ -78,8 +78,8 @@ const NOTICE_MS = 8000;
 
 /**
  * Settle a chat, snooze it until `until`, or bring it back (`active`), as its
- * sidebar row does, and say so with an Undo that restores where it was.
- * False when the change was refused.
+ * sidebar row does. A snooze or a return says so with an Undo that restores
+ * where it was; settling is silent. False when the change was refused.
  */
 export async function moveChat(
 	chat: Pick<Session, 'id' | 'is_active' | 'snoozed_until' | 'status'>,
@@ -99,7 +99,8 @@ export async function moveChat(
 		}
 	};
 	if (!(await apply(active, until?.toISOString() ?? null))) return false;
-	const said = active ? 'Chat moved to Active' : until ? `Chat snoozed ${snoozeLabel(until.getTime(), Date.now())}` : 'Chat settled';
+	if (!active && !until) return true;
+	const said = until ? `Chat snoozed ${snoozeLabel(until.getTime(), Date.now())}` : 'Chat moved to Active';
 	notify.banner(said, {
 		severity: 'success',
 		persist: false,

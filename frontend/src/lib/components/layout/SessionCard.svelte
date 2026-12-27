@@ -497,8 +497,7 @@
 		try {
 			switch (action) {
 				case 'settle': {
-					// The phone's swipe says so and offers Undo, like the title sheet's Settle.
-					// The list stays as it is: settling never navigates there.
+					// On the phone the list stays as it is: settling never navigates there.
 					if (platform.isMobile) {
 						await moveChat(session, false, null);
 						break;
