@@ -744,6 +744,7 @@
 	// the Claude Code CLI reports about its own sign-in). It describes this
 	// install's account, so it names another device's usage only when that one
 	// is signed in to the same account; the line under it says who reported.
+	// "Cloud" is this install's own setting and never names another device.
 	//
 	// Without it the subtext falls back to the resolved install's device
 	// name / "Other device" hint rather than dropping that disambiguation.
@@ -765,7 +766,7 @@
 	const claudeDisplay = $derived<ProviderDisplay>(
 		getClaudeDisplay({
 			planType: sameClaudeAccount ? getClaudeAuth().plan_type : null,
-			authKind: sameClaudeAccount ? getClaudeAuth().auth_kind : null
+			authKind: isSelf ? getClaudeAuth().auth_kind : null
 		})
 	);
 	const claudeSubtext = $derived(
