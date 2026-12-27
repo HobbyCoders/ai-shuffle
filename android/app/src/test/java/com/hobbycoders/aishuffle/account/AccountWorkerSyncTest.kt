@@ -50,6 +50,20 @@ class AccountWorkerSyncTest {
         assertTrue(waiting.needsAccountAuthorization)
     }
 
+    @Test fun `a refused enrollment says how to get back in`() = runBlocking {
+        fun failure(status: Int) = runBlocking {
+            runCatching {
+                AccountWorkerSync.authorizePending(listOf(pending("worker")), { true }, { fail("Must not save") }) {
+                    throw WorkerEnrollmentFailure(status, "Refused", Exception())
+                }
+            }.exceptionOrNull() as AccountWorkerSyncFailure
+        }
+        assertTrue(failure(409).refused)
+        assertTrue(failure(409).message!!.contains("sign out of your account in this app and sign in again"))
+        assertFalse(failure(503).refused)
+        assertFalse(failure(503).message!!.contains("sign out"))
+    }
+
     @Test fun `refresh authorizes only pending workers and preserves cached keys`() = runBlocking {
         val cached = pending("cached").copy(apiKey = "aim_cached")
         val waiting = pending("waiting")

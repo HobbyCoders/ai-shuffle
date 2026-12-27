@@ -1,14 +1,15 @@
 /**
- * Approval requests: devices that signed in through the Shuffle account and
- * ask this worker to approve them. A request is answered from this worker's own
- * browser or an already-approved device. A LAN connection alone cannot
- * approve.
+ * Approval requests: browsers and phones that signed in through the Shuffle
+ * account and ask this worker to approve them. A request is answered from
+ * this worker's own browser or an already-approved device. A LAN connection
+ * alone cannot approve.
  *
  * Rules kept from WorkerDeviceConfirmations:
  * - Approve and Deny each need a second, explicit Confirm.
- * - A decision carries the exact enrollment ids seen when it was armed; a
- *   refresh that shows a replaced credential disarms it.
- * - A failure stays visible and blocks further decisions until Refresh.
+ * - A decision carries the exact enrollment ids and the code seen when it was
+ *   armed; a refresh that shows another credential or code disarms it.
+ * - A failure stays visible and blocks further decisions until Refresh. When
+ *   the request itself ended or changed (409), the current one is loaded.
  * - Expired or revoked credentials are never offered for approval.
  * - Only an approved viewer reads the list.
  * - Background refresh every 10s, only while visible, nothing armed, no error.
@@ -36,14 +37,16 @@ export function requestIdentity(device: WorkerDeviceConfirmation): string {
 		device.paired_client_id,
 		device.mobile_record_id,
 		device.confirmation,
+		device.browser_sign_in?.match_code ?? '',
 		device.revoked_at ?? ''
 	].join('|');
 }
 
 export function requestExpired(device: WorkerDeviceConfirmation, now = Date.now()): boolean {
-	// A browser can only be allowed during its own sign-in, by the code it shows.
-	if (isBrowserRequest(device) && device.confirmation === 'pending' && !device.browser_sign_in) return true;
-	return Boolean(device.api_key_expires_at && Date.parse(device.api_key_expires_at) <= now);
+	// A device can only be allowed while it asks, by the code it shows.
+	if (device.confirmation === 'pending' && !device.browser_sign_in) return true;
+	const ended = (iso?: string | null) => Boolean(iso && Date.parse(iso) <= now);
+	return ended(device.api_key_expires_at) || (device.confirmation === 'pending' && ended(device.browser_sign_in?.expires_at));
 }
 
 /** A browser that signed in with the account at the remote access address. */
@@ -58,7 +61,7 @@ export function requestStatusText(device: WorkerDeviceConfirmation): string {
 			? `Wants to sign in, code ${device.browser_sign_in.match_code}`
 			: isBrowserRequest(device)
 				? 'Sign-in ended'
-				: 'Wants to be approved';
+				: 'Request ended';
 	return device.confirmation === 'approved' ? 'Approved' : 'Denied';
 }
 
@@ -159,12 +162,14 @@ export class DeviceRequests {
 					: 'Not allowed. The browser has no access.';
 			else
 				this.notice = selected.approved
-					? 'Approved on this worker. Retry the connection on the device.'
-					: 'Denied on this worker. Pair a new identity to restore access.';
+					? 'Allowed. Open this worker again on the phone.'
+					: 'Not allowed. The phone has no access.';
 		} catch (e) {
 			if (!this.#stopped) {
 				this.armed = null;
-				this.error = getErrorMessage(e, 'Could not update this device');
+				const message = getErrorMessage(e, 'Could not update this device');
+				if ((e as { status?: number })?.status === 409) this.notice = message;
+				else this.error = message;
 			}
 		} finally {
 			this.saving = false;

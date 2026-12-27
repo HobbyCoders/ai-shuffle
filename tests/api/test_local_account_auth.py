@@ -474,9 +474,18 @@ def test_owner_browser_can_authorize_only_same_account_native_targets(app, monke
     monkeypatch.setattr(account_hub, 'call', lambda binding, method, suffix, body=None:
                         {'active': True, 'account_id': ACCOUNT, 'device_id': suffix.split('/')[-1]})
     phone = mobile_hub.local_device_id(SERVER, OTHER)
-    # A verified phone on the owner's account needs no separate worker approval.
+    # A phone of the owner's account is a target once it is approved here.
+    assert identity.authorized_device_ids('browser-chat') == []
+    mobile_hub.confirm_device(mobile_hub.ownership(phone), True)
     assert identity.authorized_device_ids('browser-chat') == [phone]
-    assert mobile_hub.confirmation(mobile_hub.ownership(phone)) == 'approved'
+    # Another phone that waits, or was denied, does not take this one away.
+    second = mobile_hub.enroll(
+        {'device_id': SERVER, 'account_id': ACCOUNT, 'server_id': SERVER, 'device_name': 'New phone'},
+        DeviceInfo(device_id=SERVER, device_name='New phone', platform='android', capabilities={}),
+        'secondhash', owner_auth.now() + timedelta(days=1), list(pairing.DEFAULT_MOBILE_SCOPES), scoped=True)
+    assert identity.authorized_device_ids('browser-chat') == [phone]
+    mobile_hub.confirm_device(mobile_hub.ownership(second), False)
+    assert identity.authorized_device_ids('browser-chat') == [phone]
     # Browser never becomes a native target itself.
     assert browser['device_id'] not in identity.authorized_device_ids('browser-chat')
     mobile_hub.confirm_device(mobile_hub.ownership(phone), False)

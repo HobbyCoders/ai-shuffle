@@ -2964,6 +2964,9 @@ IS_WORKER_BACKFILL_MARKER = "migration:sessions_is_worker_backfilled"
 #: successfully run against this database (see :func:`migrations_fingerprint`).
 MIGRATIONS_FINGERPRINT_KEY = "schema_migrations_fingerprint"
 
+#: Set once a worker (instance id appended) has kept the phones it already had.
+PHONES_IN_USE_MARKER = "mobile_phones_in_use_approved:"
+
 
 def _get_marker(cursor, key: str) -> Optional[str]:
     """Read a system_settings marker, tolerating a database old enough not to
@@ -3946,6 +3949,15 @@ def init_database() -> None:
                 # a failure anywhere above rolls this back with it, so the
                 # fingerprint can only ever describe a COMPLETED migration.
                 _set_marker(cursor, MIGRATIONS_FINGERPRINT_KEY, fingerprint)
+
+        # Once per worker, not per database: a second worker on this database
+        # may start its first new version after the pass above is up to date.
+        # Never again, also not after a rollback: phones wait for the owner now.
+        phones_marker = PHONES_IN_USE_MARKER + str(settings.effective_instance_id)
+        if not _get_marker(cursor, phones_marker):
+            from app.db.mobile_hub import approve_phones_in_use
+            approve_phones_in_use(cursor)
+            _set_marker(cursor, phones_marker, "1")
 
     logger.info("Database initialized successfully")
 

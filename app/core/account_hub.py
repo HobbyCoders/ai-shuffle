@@ -613,29 +613,34 @@ def mobile_hub_ownership(device):
     return owner
 
 
+class NeedsApproval(HTTPException):
+    """A device of the owner's account that nobody has allowed on this worker yet.
+
+    Released phone apps recognize exactly this text and show their waiting
+    message for it: never reword it.
+    """
+
+    def __init__(self, owner):
+        super().__init__(status_code=403, detail='Confirm this device on the worker before connecting')
+        self.owner = owner
+
+
 def require_worker_confirmation(owner):
+    """The owner's decision on this worker. The account alone never gives access."""
     if owner is not None:
         decision = store.confirmation(owner)
         if decision == 'denied':
             raise HTTPException(status_code=403, detail='This device was denied by the worker owner')
         if decision != 'approved':
-            binding = store.get_binding()
-            if binding and binding.get('linked_by') == 'managed:' + settings.effective_instance_id:
-                binding = require_active(owner)
-                try:
-                    store.confirm_device(owner, True, account_binding=binding)
-                    return
-                except ValueError as exc:
-                    raise HTTPException(status_code=403, detail=str(exc)) from None
-            raise HTTPException(status_code=403, detail='Confirm this device on the worker before connecting')
+            raise NeedsApproval(owner)
 
 
 def check_paired_client(client):
     """Validate the device live and derive this installation owner's authority.
 
-    A verified account device on this installation's managed binding needs no
-    separate owner approval. Local denials and credential revocation still win.
-    Direct/controller-linked connections do not delegate administration.
+    An account device needs the owner's approval on this worker and a live
+    account registration. Direct/controller-linked connections do not delegate
+    administration.
     """
     from datetime import datetime, timezone
 

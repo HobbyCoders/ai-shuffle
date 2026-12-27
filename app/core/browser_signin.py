@@ -17,6 +17,9 @@ What each party holds while a sign-in is open:
   sign-in.
 - No session exists until the approved browser collects one. A waiting browser
   therefore has no credential that any route, socket or stream would accept.
+
+A new phone of that account waits for the same approval (``ask_for_phone``). It
+holds a key from its enrollment, which every route refuses until then.
 """
 import hashlib
 import logging
@@ -47,7 +50,7 @@ PASSWORD_FIRST = ('This worker has no owner password yet. Set one first: open AI
 APPROVE_PASSWORD_FIRST = 'Set an owner password for this worker first, in Settings > Security.'
 UNFINISHED = ('Several sign-ins were started from this network and not finished. '
               'Finish one, or wait up to 10 minutes and try again.')
-FULL = 'Other browsers are already waiting for approval. Allow or deny them in Settings > Devices first.'
+FULL = 'Other devices are already waiting for approval. Allow or deny them in Settings > Devices first.'
 
 _SYSTEMS = (('iPhone', 'iPhone'), ('iPad', 'iPad'), ('Android', 'Android'), ('Windows', 'Windows'),
             ('CrOS', 'ChromeOS'), ('Macintosh', 'Mac'), ('Linux', 'Linux'))
@@ -274,6 +277,18 @@ def _redeem(proof, row, binding, completion):
         return FULL
     except ValueError:
         return 'That sign-in expired. Start again.'
+
+
+def ask_for_phone(owner, client_ip):
+    """A new phone tries to open this worker: show the owner its request.
+
+    Returns the open request and whether to tell the owner now, or None when the
+    owner has just decided. Raises ``store.SignInsFull`` while every waiting
+    place is taken: the next try gets a request once one is free.
+    """
+    account_hub.require_active(owner)
+    expire()
+    return store.ask(owner, _match_code(), client_ip, _now() + timedelta(minutes=APPROVAL_MINUTES))
 
 
 def finishing(proof):

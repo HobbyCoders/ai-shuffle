@@ -123,8 +123,17 @@ final class ApiClient {
     }
 
     static func errorMessage(status: Int, body: Data, deviceId: String?) -> String {
-        let detail = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["detail"] as? String
+        let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        let detail = json?["detail"] as? String
         if status == 403 && detail == "Confirm this device on the worker before connecting" {
+            // Shown only in the shape the worker makes, as text from an error body. Workers before the code send none.
+            if let code = json?["match_code"] as? String,
+               code.range(of: "^[A-Z0-9]{3}-[A-Z0-9]{3}$", options: .regularExpression) == code.startIndex..<code.endIndex {
+                return "Waiting for approval. Code: \(code). On that worker, or on a phone or browser that already opens it, go to Settings > Devices and allow this phone only if it shows the same code. Then come back here and try again. Is this phone your only device? Open the worker's home network address in its browser and sign in there with the owner password."
+            }
+            if json?["waiting_list_full"] as? Bool == true {
+                return "Other phones or browsers are already waiting for approval on this worker, so it could not ask about this phone yet. Where the worker is already open, go to Settings > Devices and allow or deny them, or wait up to 15 minutes. Then try again here."
+            }
             // Our own saved enrollment identity, never an ID echoed by the worker.
             guard let id = deviceId, UUID(uuidString: id) != nil else {
                 return "Waiting for worker confirmation. This phone's saved device ID is unavailable; do not approve by name. Reopen this worker and retry."

@@ -233,6 +233,9 @@ def delete_mobile_device(device_id: str) -> bool:
             (SELECT paired_client_id FROM mobile_devices WHERE device_id=%s)""", (device_id,))
         cursor.execute("""DELETE FROM paired_client_web_reservations WHERE client_id IN
             (SELECT paired_client_id FROM mobile_devices WHERE device_id=%s)""", (device_id,))
+        # A request is for one key, which ends here.
+        from app.db.browser_signins import leave_place
+        leave_place(cursor, device_id)
         cursor.execute("DELETE FROM mobile_devices WHERE device_id = %s", (device_id,))
         return cursor.rowcount > 0
 

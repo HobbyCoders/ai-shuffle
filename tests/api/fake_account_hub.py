@@ -28,7 +28,7 @@ def _hash(value):
 class FakeAccountHub:
     def __init__(self, origin=ORIGIN):
         self.origin = origin
-        self.logins, self.devices, self.calls = {}, {}, []
+        self.logins, self.devices, self.tickets, self.calls = {}, {}, {}, []
         self.down = False
         self.authorization_url = None
 
@@ -44,6 +44,13 @@ class FakeAccountHub:
         self.devices[device] = {'account_id': account, 'name': login['name'], 'revoked': False}
         login.update(status='approved', completion=_hash(proof), device_id=device)
         return proof
+
+    def phone_ticket(self, device=None, name='Phone'):
+        """Sign a phone app in and hand it a one-time ticket for the worker."""
+        device, ticket = device or str(uuid.uuid4()), secrets.token_urlsafe(32)
+        self.devices.setdefault(device, {'account_id': ACCOUNT, 'name': name, 'revoked': False})
+        self.tickets[ticket] = device
+        return device, ticket
 
     def revoke_everywhere(self):
         for device in self.devices.values():
@@ -81,6 +88,11 @@ class FakeAccountHub:
             del self.logins[body['request_id']]
             return 200, {'status': 'approved', 'account_id': ACCOUNT, 'device_id': login['device_id'],
                          'device_name': login['name']}
+        if (method, route) == ('POST', 'exchange'):
+            device = self.tickets.pop(body['ticket'], None)
+            if not device:
+                return 401, {'error': 'ticket'}
+            return 200, {'account_id': ACCOUNT, 'device_id': device, 'device_name': self.devices[device]['name']}
         if method == 'GET' and route.startswith('devices/'):
             device = self.devices.get(route.rsplit('/', 1)[-1])
             if not device or device['revoked']:

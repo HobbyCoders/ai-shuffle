@@ -1,6 +1,6 @@
 /**
  * Approval requests, ported from WorkerDeviceConfirmations.test.ts. The
- * component-level confirm steps (Approve > "IDs match?" > Approve) are
+ * component-level confirm steps (Allow > "Same on the phone?" > Allow) are
  * covered in DevicesCollection.test.ts.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -27,6 +27,10 @@ const device = (extra: Partial<WorkerDeviceConfirmation> = {}): WorkerDeviceConf
 	confirmation: 'pending',
 	revoked_at: null,
 	api_key_expires_at: '2099-01-01T00:00:00Z',
+	browser_sign_in: {
+		match_code: 'K7M-4PX', client_ip: '203.0.113.7',
+		created_at: '2099-01-01T00:00:00Z', expires_at: '2099-01-01T00:15:00Z'
+	},
 	...extra
 });
 let requests: DeviceRequests;
@@ -55,7 +59,7 @@ async function loaded() {
 it('reads without caching and approves only with the observed enrollment ids', async () => {
 	await loaded();
 	expect(api.get).toHaveBeenCalledWith('/mobile/hub/devices/confirmations', { cache: 'no-store' });
-	expect(requestStatusText(requests.devices[0])).toBe('Wants to be approved');
+	expect(requestStatusText(requests.devices[0])).toBe('Wants to sign in, code K7M-4PX');
 	expect(requests.pendingCount).toBe(1);
 	await requests.decide();
 	expect(api.post).not.toHaveBeenCalled();
@@ -64,9 +68,10 @@ it('reads without caching and approves only with the observed enrollment ids', a
 	expect(api.post).toHaveBeenCalledExactlyOnceWith('/mobile/hub/devices/device%2Fa/confirmation', {
 		paired_client_id: 'paired-a',
 		mobile_record_id: 'key-a',
+		match_code: 'K7M-4PX',
 		approved: true
 	});
-	expect(requests.notice).toContain('Approved on this worker');
+	expect(requests.notice).toContain('Open this worker again on the phone');
 	expect(requestStatusText(requests.devices[0])).toBe('Approved');
 	expect(requests.pendingCount).toBe(0);
 });
@@ -94,6 +99,12 @@ it('never counts revoked or expired credentials as pending', () => {
 	expect(requestStatusText(device({ revoked_at: '2026-01-01T00:00:00Z' }))).toBe('Revoked');
 });
 
+it('a phone that stopped asking is no request any more', () => {
+	const stopped = device({ browser_sign_in: undefined });
+	expect(isPendingRequest(stopped)).toBe(false);
+	expect(requestStatusText(stopped)).toBe('Request ended');
+});
+
 it('keeps a refusal visible, blocks decisions, and clears on an explicit refresh', async () => {
 	api.post.mockRejectedValue(new Error('Device authorization changed'));
 	await loaded();
@@ -116,6 +127,40 @@ it('disarms when a refresh shows a replaced credential', async () => {
 	expect(requests.armed).toBeNull();
 	await requests.decide();
 	expect(api.post).not.toHaveBeenCalled();
+});
+
+it('disarms when the phone asks again with another code', async () => {
+	await loaded();
+	requests.arm(requests.devices[0], true);
+	const sign_in = device().browser_sign_in!;
+	// The same request, asked again: still the one on screen.
+	devices = [device({ browser_sign_in: { ...sign_in, expires_at: '2099-01-01T00:20:00Z' } })];
+	await requests.refresh();
+	expect(requests.isArmed(requests.devices[0], true)).toBe(true);
+	devices = [device({ browser_sign_in: { ...sign_in, match_code: 'ABC-234' } })];
+	await requests.refresh();
+	expect(requests.armed).toBeNull();
+});
+
+it('shows the current request when the one on screen ended or changed', async () => {
+	await loaded();
+	requests.arm(requests.devices[0], true);
+	devices = [device({ browser_sign_in: { ...device().browser_sign_in!, match_code: 'ABC-234' } })];
+	api.post.mockRejectedValue(Object.assign(new Error('This request has ended or changed.'), { status: 409 }));
+	await requests.decide();
+	expect(requests.notice).toBe('This request has ended or changed.');
+	expect(requests.error).toBe('');
+	expect(requests.devices[0].browser_sign_in?.match_code).toBe('ABC-234');
+	expect(requests.devices[0].confirmation).toBe('pending');
+	// Another look and another decision, never a repeat of the old one.
+	await requests.decide();
+	expect(api.post).toHaveBeenCalledOnce();
+});
+
+it('a request whose time is up is not offered for approval', () => {
+	const over = device({ browser_sign_in: { ...device().browser_sign_in!, expires_at: '2020-01-01T00:00:00Z' } });
+	expect(isPendingRequest(over)).toBe(false);
+	expect(isPendingRequest({ ...over, confirmation: 'approved' })).toBe(false);
 });
 
 it('does not read decisions for an unapproved viewer', async () => {

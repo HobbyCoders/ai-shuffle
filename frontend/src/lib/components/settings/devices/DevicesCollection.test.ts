@@ -1,5 +1,5 @@
 /**
- * Devices collection: the grouped list, the approval confirm ("IDs match?"),
+ * Devices collection: the grouped list, the two-step approval of a request,
  * revoke with the rotate-keys toast, Add device, the Network tab, and
  * registry coverage.
  */
@@ -23,6 +23,8 @@ import DevicesCollection from './DevicesCollection.svelte';
 import { DevicesModel } from './devices-model.svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
 import { resourceSync } from '$lib/services/resource-sync';
+import { ownerAccess } from '$lib/stores/owner-access.svelte';
+import type { OwnerStatus } from '$lib/api/owner';
 
 import { fingerprint, member, install, client, enrolled } from './test-fixtures';
 const request: WorkerDeviceConfirmation = {
@@ -34,7 +36,11 @@ const request: WorkerDeviceConfirmation = {
 	platform: 'android',
 	confirmation: 'pending',
 	revoked_at: null,
-	api_key_expires_at: '2099-01-01T00:00:00Z'
+	api_key_expires_at: '2099-01-01T00:00:00Z',
+	browser_sign_in: {
+		match_code: 'K7M-4PX', client_ip: '203.0.113.7',
+		created_at: '2099-01-01T00:00:00Z', expires_at: '2099-01-01T00:15:00Z'
+	}
 };
 const profile = {
 	account: { id: 'a', username: 'owner', profile_complete: true },
@@ -118,6 +124,22 @@ function show(item?: string, tab?: string) {
 
 describe('Devices list', () => {
 	it.each([
+		[true, /Turn it off under Settings > Security, sign in with the owner password/],
+		[false, /Set an owner password under Settings > Security/]
+	])('tells a browser that Trusted LAN let in how to become an approver (password set: %s)', async (password_set, text) => {
+		const access = vi.spyOn(ownerAccess, 'status', 'get').mockReturnValue({ trusted_lan: true, password_set } as OwnerStatus);
+		api.get.mockImplementation(async (path: string) => {
+			if (path === '/mobile/hub/devices/confirmations') throw Object.assign(new Error('worker says no'), { status: 403 });
+			return reads(path);
+		});
+		model.requests.devices = [];
+		await model.requests.refresh();
+		show();
+		expect(screen.getByText(text).closest('[role=alert]')).not.toBeNull();
+		access.mockRestore();
+	});
+
+	it.each([
 		[403, /Use the desktop app, a browser signed in with the owner password, or a phone or browser you already approved/],
 		[503, /Approval requests: worker says no/]
 	])('says in the list that requests could not load (%s) and retries', async (code, text) => {
@@ -174,12 +196,13 @@ describe('Devices list', () => {
 			decided('approved', { confirmation: 'approved' }),
 			decided('denied', { confirmation: 'denied' }),
 			decided('revoked', { confirmation: 'approved', revoked_at: '2026-10-01T00:00:00Z' }),
-			decided('expired', { api_key_expires_at: '2020-01-01T00:00:00Z' })
+			decided('expired', { api_key_expires_at: '2020-01-01T00:00:00Z' }),
+			decided('silent', { browser_sign_in: undefined })
 		];
 		await model.requests.refresh();
 		show();
-		expect(screen.getByRole('button', { name: /Phone pending/ }).textContent).toContain('Wants to be approved');
-		for (const n of ['approved', 'denied', 'revoked', 'expired']) {
+		expect(screen.getByRole('button', { name: /Phone pending/ }).textContent).toContain('Wants to sign in, code K7M-4PX');
+		for (const n of ['approved', 'denied', 'revoked', 'expired', 'silent']) {
 			expect(screen.queryByRole('button', { name: new RegExp(`Phone ${n}`) })).toBeNull();
 		}
 		// A decided item still opens by id (e.g. right after approving it).
@@ -188,68 +211,37 @@ describe('Devices list', () => {
 		expect(screen.getAllByText('Approved').length).toBeGreaterThan(0);
 	});
 
-	it.each([['Allow', 'Codes match?', true], ['Deny', 'Deny it?', false]] as const)(
-		'shows a waiting browser with its code and %ss it only after a second step (#2264)',
-		async (label, question, approved) => {
-			const waiting: WorkerDeviceConfirmation = {
-				...request, device_name: 'Safari on iPhone', platform: 'browser',
-				browser_sign_in: {
-					match_code: 'K7M-4PX', client_ip: '203.0.113.7',
-					created_at: '2099-01-01T00:00:00Z', expires_at: '2099-01-01T00:15:00Z'
-				}
-			};
-			confirmations = [waiting];
+	it.each([
+		['Safari on iPhone', 'browser', 'Allow', 'Codes match?', true], ['Safari on iPhone', 'browser', 'Deny', 'Deny it?', false],
+		['Pixel 9 Pro', 'android', 'Allow', 'Same on the phone?', true], ['Pixel 9 Pro', 'android', 'Deny', 'Deny it?', false]
+	] as const)(
+		'shows a waiting %s (%s) with its code and %ss it only after a second step (#2264)',
+		async (device_name, platform, label, question, approved) => {
+			confirmations = [{ ...request, device_name, platform }];
 			await model.requests.refresh();
 			show('req:dev-a:pc-a');
 			expect(screen.getAllByText('Wants to sign in, code K7M-4PX').length).toBeGreaterThan(0);
 			expect(screen.getByText('K7M-4PX')).toBeTruthy();
 			expect(screen.getAllByText('203.0.113.7').length).toBeGreaterThan(0);
+			// A phone app from before the code shows this instead.
+			expect(screen.queryAllByText('dv_7f3a91c2e4').length > 0).toBe(platform !== 'browser');
 			await fireEvent.click(screen.getByRole('button', { name: label }));
 			expect(api.post).not.toHaveBeenCalled();
 			expect(screen.getByText(question)).toBeTruthy();
 			await fireEvent.click(screen.getByRole('button', { name: label }));
 			expect(api.post).toHaveBeenCalledWith('/mobile/hub/devices/dev-a/confirmation', {
-				paired_client_id: 'pc-a', mobile_record_id: 'k-a', approved
+				paired_client_id: 'pc-a', mobile_record_id: 'k-a', match_code: 'K7M-4PX', approved
 			});
 		}
 	);
 
-	it('offers no Allow for a browser without a code', async () => {
-		confirmations = [{ ...request, device_name: 'Safari on iPhone', platform: 'browser' }];
+	it.each(['browser', 'android'])('offers no Allow for a %s without a code', async (platform) => {
+		confirmations = [{ ...request, platform, browser_sign_in: undefined }];
 		await model.requests.refresh();
 		show('req:dev-a:pc-a');
 		expect(screen.getAllByText('Request ended').length).toBeGreaterThan(0);
-		expect(screen.queryByText('Wants to be approved')).toBeNull();
-		for (const name of ['Allow', 'Approve']) expect(screen.queryByRole('button', { name })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
 		expect(screen.getByRole('button', { name: 'Deny' })).toBeTruthy();
-	});
-
-	it('approves a request only after "IDs match?"', async () => {
-		api.post.mockResolvedValue({ confirmation: 'approved' });
-		show('req:dev-a:pc-a');
-		expect(screen.getAllByText('dv_7f3a91c2e4').length).toBeGreaterThan(0);
-		await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-		expect(api.post).not.toHaveBeenCalled();
-		expect(screen.getByText('IDs match?')).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-		await vi.waitFor(() =>
-			expect(api.post).toHaveBeenCalledWith('/mobile/hub/devices/dev-a/confirmation', {
-				paired_client_id: 'pc-a',
-				mobile_record_id: 'k-a',
-				approved: true
-			})
-		);
-	});
-
-	it('denies a request from the danger zone', async () => {
-		api.post.mockResolvedValue({ confirmation: 'denied' });
-		show('req:dev-a:pc-a');
-		await fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
-		expect(screen.getByText('Deny Pixel 9 Pro?')).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
-		await vi.waitFor(() =>
-			expect(api.post).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ approved: false }))
-		);
 	});
 
 	it('revokes a worker and offers to rotate provider keys', async () => {
@@ -431,6 +423,7 @@ describe('Devices list', () => {
 		await model.account.refresh();
 		show('account');
 		expect(screen.getByText('https://shuffle-demo.example.com')).toBeTruthy();
+		expect(screen.getByText('One approval each')).toBeTruthy();
 	});
 
 	it('does not claim an account sign-in for a browser that used the owner password (#2264)', async () => {

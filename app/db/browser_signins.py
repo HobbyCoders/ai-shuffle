@@ -1,12 +1,17 @@
-"""Pending owner sign-ins of browsers at the remote access address.
+"""Browsers signing in at the remote access address, and phones waiting for approval.
 
 One row per sign-in in progress, keyed by the hash of the cookie the browser
 holds. ``device_id`` is empty until the account service has confirmed the
 owner's account; from then on the row belongs to a device record that waits
 for approval. The row is deleted when the browser collects its session, is
 refused, or runs out of time. See ``app.core.browser_signin``.
+
+A new phone waits in the same table and takes the same places. It has its own
+key already, so its row only says that it asks now, and with which code: the
+row goes when the owner decides, or some time after the phone stopped asking.
+The phone keeps its device record and can ask again (``ask``).
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.core.config import settings
 from app.core.request_identity import client_network
@@ -24,14 +29,24 @@ def create_schema(cursor):
     )""")
 
 
-# Browsers of the owner's account that may wait for approval at once.
+# Browsers and phones of the owner's account that may wait for approval at once.
 MAX_WAITING = 3
 # Sign-ins one address may have started and not finished.
 MAX_UNFINISHED = 3
+# A phone rings the owner's bell once, and again after this time without a decision.
+# Apps up to 1.3.10 also ask while they refresh push registrations in the background.
+TELL_AGAIN = timedelta(days=1)
+# Row key of a waiting phone. A browser's is a hash, so the two never meet.
+PHONE = 'phone:'
+# What the owner decided about the key a device holds now (a confirmations row
+# ``f`` joined to its device ``d``). A decision about an earlier key does not
+# count for a new one; a denial always does.
+DECISION = """CASE WHEN f.decision='denied' OR f.mobile_record_id=d.id
+    THEN f.decision ELSE 'pending' END"""
 
 
 class SignInsFull(ValueError):
-    """Every waiting place is taken by a browser the owner has not decided on."""
+    """Every waiting place is taken by a device the owner has not decided on."""
 
 
 class TooManyOpen(ValueError):
@@ -90,7 +105,7 @@ def attach_device(cursor, proof_hash, device_id, expires_at):
     """
     lock_device_identity(cursor, 'browser-sign-in-places:' + str(settings.effective_instance_id))
     if undecided(cursor) >= MAX_WAITING:
-        raise SignInsFull('Other browsers are already waiting for approval')
+        raise SignInsFull('Other devices are already waiting for approval')
     cursor.execute("""UPDATE owner_browser_signins SET device_id=%s, expires_at=%s
         WHERE proof_hash=%s AND instance_id=%s AND device_id IS NULL AND expires_at>%s
         RETURNING proof_hash""",
@@ -99,13 +114,75 @@ def attach_device(cursor, proof_hash, device_id, expires_at):
         raise ValueError('Browser sign-in expired or already used')
 
 
-def require_live(cursor, device_id):
-    """Hold this device's own open sign-in while the owner's approval is stored."""
-    cursor.execute("""SELECT proof_hash FROM owner_browser_signins
+def ask(owner, match_code, client_ip, expires_at):
+    """Let a phone that needs a decision wait, or keep the place it has.
+
+    Returns the row and whether to tell the owner now, or None when it needs no
+    decision any more. The code belongs to the key the phone holds
+    (``request_id``), so a code the owner has seen never stands for another key.
+    """
+    device_id = owner['device_id']
+    with get_db() as conn:
+        c = conn.cursor()
+        # Locked as a decision and a revocation lock it, so neither is missed.
+        c.execute('SELECT * FROM paired_clients WHERE id=%s FOR UPDATE', (owner['paired_client_id'],))
+        client = c.fetchone()
+        c.execute(f"""SELECT d.api_key_hash, d.revoked_at, {DECISION} AS decision FROM mobile_devices d
+            LEFT JOIN mobile_worker_confirmations f ON f.server_id=%s
+                AND f.device_id=d.device_id AND f.paired_client_id=d.paired_client_id
+            WHERE d.device_id=%s AND d.paired_client_id=%s""",
+            (owner['server_id'], device_id, owner['paired_client_id']))
+        device = c.fetchone()
+        if (not client or not device or client['revoked_at'] or device['revoked_at']
+                or device['decision'] != 'pending'):
+            return None
+        lock_device_identity(c, 'browser-sign-in-places:' + str(settings.effective_instance_id))
+        held = _waiting(c).get(device_id)
+        if held and held['request_id'] == device['api_key_hash']:
+            match_code = held['match_code']
+        if not held and undecided(c) >= MAX_WAITING:
+            raise SignInsFull('Other devices are already waiting for approval')
+        leave_place(c, device_id)
+        c.execute("""INSERT INTO owner_browser_signins
+            (proof_hash, instance_id, server_id, request_id, match_code, browser_name,
+             client_ip, created_at, expires_at, device_id)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+            (PHONE + device_id, settings.effective_instance_id, owner['server_id'], device['api_key_hash'],
+             match_code, client['device_name'], client_ip, held['created_at'] if held else _now(),
+             expires_at.isoformat(), device_id))
+        return dict(c.fetchone()), _tell_owner_now(c, owner)
+
+
+def _tell_owner_now(cursor, owner):
+    now = datetime.now(timezone.utc)
+    # A phone without a stored decision gets one for no record: still undecided.
+    cursor.execute("""INSERT INTO mobile_worker_confirmations
+        (server_id, device_id, paired_client_id, decision, mobile_record_id, decided_at, owner_told_at)
+        VALUES (%s,%s,%s,'pending','',%s,%s)
+        ON CONFLICT(server_id, device_id, paired_client_id) DO UPDATE SET owner_told_at=excluded.owner_told_at
+        WHERE mobile_worker_confirmations.owner_told_at IS NULL OR mobile_worker_confirmations.owner_told_at<=%s
+        RETURNING owner_told_at""",
+        (owner['server_id'], owner['device_id'], owner['paired_client_id'], now.isoformat(), now.isoformat(),
+         (now - TELL_AGAIN).isoformat()))
+    return cursor.fetchone() is not None
+
+
+def leave_place(cursor, device_id):
+    """A phone stops waiting. A browser's row stays until the browser learns the outcome."""
+    cursor.execute('DELETE FROM owner_browser_signins WHERE proof_hash=%s', (PHONE + device_id,))
+
+
+def require_live(cursor, device_id, match_code=None):
+    """Hold this device's own open request while the owner's approval is stored.
+
+    With ``match_code``, it must be the request that shows this code.
+    """
+    cursor.execute("""SELECT match_code FROM owner_browser_signins
         WHERE device_id=%s AND instance_id=%s AND expires_at>%s FOR UPDATE""",
         (device_id, settings.effective_instance_id, _now()))
-    if not cursor.fetchone():
-        raise ValueError('That sign-in has ended. Start again in the browser')
+    row = cursor.fetchone()
+    if not row or (match_code is not None and row['match_code'] != match_code):
+        raise ValueError('This request has ended or changed. Check the current one before you allow it.')
 
 
 def abandon(proof_hash):
@@ -144,7 +221,7 @@ def remove_expired():
 
 
 def waiting():
-    """Sign-ins whose account is verified, by device id, with the owner's ``decision``.
+    """Waiting browsers and phones, by device id, with the owner's ``decision``.
 
     A denied or revoked one is over, although its row stays until the browser
     comes back to learn that, or its time runs out.
@@ -154,17 +231,18 @@ def waiting():
 
 
 def _waiting(cursor):
-    cursor.execute("""SELECT s.*, f.decision FROM owner_browser_signins s
+    cursor.execute(f"""SELECT s.*, {DECISION} AS decision FROM owner_browser_signins s
         JOIN paired_clients p ON p.device_id=s.device_id AND p.revoked_at IS NULL
-        JOIN mobile_worker_confirmations f ON f.server_id=s.server_id
+        JOIN mobile_devices d ON d.device_id=s.device_id
+        LEFT JOIN mobile_worker_confirmations f ON f.server_id=s.server_id
             AND f.device_id=s.device_id AND f.paired_client_id=p.id
-        WHERE s.instance_id=%s AND s.expires_at>%s AND f.decision<>'denied'""",
+        WHERE s.instance_id=%s AND s.expires_at>%s""",
         (settings.effective_instance_id, _now()))
-    return {row['device_id']: dict(row) for row in cursor.fetchall()}
+    return {row['device_id']: dict(row) for row in cursor.fetchall() if row['decision'] != 'denied'}
 
 
 def undecided(cursor):
-    """How many browsers hold a waiting place: those the owner has not decided on."""
+    """How many devices hold a waiting place: those the owner has not decided on."""
     return sum(row['decision'] != 'approved' for row in _waiting(cursor).values())
 
 

@@ -59,12 +59,17 @@ def require_worker_approver(request: Request):
         if request.method not in ('GET', 'HEAD', 'OPTIONS'):
             owner_auth.same_origin(request)
         return 'local-owner'
+    if owner_auth.local_access(request):
+        raise HTTPException(403, 'Trusted LAN let this browser in without a sign-in. Turn it off in Settings > Security, '
+                                 'sign in with the owner password, then try again')
     raise HTTPException(403, 'Sign in to the local worker or use an already-confirmed owner device')
 
 
 class DeviceConfirmation(BaseModel):
     paired_client_id: str = Field(min_length=1, max_length=128)
     mobile_record_id: str = Field(min_length=1, max_length=128)
+    # The code of the request the owner looked at. An approval needs it.
+    match_code: str | None = Field(default=None, max_length=16)
     approved: bool
 
 
@@ -90,10 +95,10 @@ def confirm_device(device_id: str, body: DeviceConfirmation, _owner: Annotated[s
     try:
         from app.core import browser_signin
         from app.db import browser_signins
-        if (body.approved and browser_signins.account_browser(device_id=device_id)
-                and browser_signin.needs_password()):
+        if body.approved and browser_signin.needs_password():
             raise ValueError(browser_signin.APPROVE_PASSWORD_FIRST)
-        decision = store.confirm_device(owner, body.approved, mobile_record_id=body.mobile_record_id)
+        decision = store.confirm_device(owner, body.approved, mobile_record_id=body.mobile_record_id,
+                                        match_code=body.match_code or '')
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
     if decision == 'denied':

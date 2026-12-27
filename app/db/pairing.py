@@ -382,6 +382,9 @@ def exchange_grant_for_mobile(
             raise RuntimeError("Paired mobile client upsert returned no row")
         cursor.execute('DELETE FROM paired_client_native_sessions WHERE client_id = %s', (client['id'],))
         cursor.execute('DELETE FROM paired_client_web_reservations WHERE client_id = %s', (client['id'],))
+        # A request is for one key. The phone asks again with its new one.
+        from app.db.browser_signins import leave_place
+        leave_place(cursor, device_id)
         cursor.execute(
             """
             INSERT INTO mobile_devices

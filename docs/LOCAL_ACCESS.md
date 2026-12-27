@@ -24,10 +24,11 @@ cross-site browser requests never get access without a password.
 
 The remote listener refuses the owner password. A browser there signs in with
 the worker's Shuffle account and then waits for an approval by someone who is
-already the owner (see "Browser sign-in at the remote address"). For phone access, sign in to your Shuffle account under **Settings →
-Devices** and in the Android app; Shuffle configures its managed tunnel
-automatically. A phone signed in to the account that this worker is linked to is
-the owner there. A phone or browser paired with a code is not: it can start
+already the owner (see "Browser sign-in at the remote address"). For phone
+access, sign in to your Shuffle account under **Settings → Devices** and in the
+Android app; Shuffle configures its managed tunnel automatically. A new phone
+needs the same one approval on each worker (see "A new phone"), and is the owner
+there afterwards. A phone or browser paired with a code is not: it can start
 chats, but cannot open the owner's chats, the Vault or owner settings.
 
 ## Listener boundary
@@ -72,6 +73,41 @@ The session belongs to a device record like a phone's, so the same live check
 with the account service, revocation and socket re-checks apply. Sign-out
 revokes the device and works while the account service is unreachable. While it
 is unreachable, no browser can start, be approved or collect a session.
+
+## A new phone
+
+A phone of the account enrolls with a one-time ticket and gets its own key.
+Enrollment stores no approval, and `require_worker_confirmation` refuses the key
+on every route, WebSocket and push until the owner allows the phone. The phone
+uses the same approval as a browser: the match code, Allow and Deny in
+Settings > Devices, the notification and the three waiting places
+(`app/db/browser_signins.py`).
+
+- The request opens when the phone asks to renew its key or for a session, which
+  every app does first. The refusal carries the code. The place is free again
+  once the owner decides, or 15 minutes after the phone last asked. The phone
+  keeps its key and works as soon as it is allowed.
+- An approval names the code of the request the owner looked at. An ended or
+  replaced request answers 409. Signing in again, unregistering and a repair
+  with a pairing code end the open request.
+- Apps renew the key in the background too, for push registration on every
+  worker. They mark that with `X-Shuffle-Background`, which opens no request.
+  Choosing a worker for phone tools on the phone asks like opening it. Apps up
+  to 1.3.10 send no mark, so the bell rings once per phone and day.
+- With all places taken the refusal says `waiting_list_full`; the next try asks.
+- The refusal's `detail` text is what released apps recognize. Do not reword it.
+- An approval belongs to the key record it was given for. Key renewal and signing
+  in again on the same installation keep it. A phone that first signed in with
+  an app before 1.2 may have to sign out and in once; it is then new. A removed
+  phone that enrolls again needs a new one. A denial is final for that phone
+  identity.
+- `approve_phones_in_use` keeps the phones a worker had before this rule. It runs
+  once per worker, on its first start with the rule, and never again.
+- A phone cannot approve before it is approved itself. If a phone is the owner's
+  only device, the owner password in its browser at the worker's local address
+  is the way in; on a desktop or native install, the computer itself is too.
+  A browser that Trusted LAN let in has not signed in: turn Trusted LAN off,
+  sign in, then approve.
 
 ## Agent-browser preview access
 
