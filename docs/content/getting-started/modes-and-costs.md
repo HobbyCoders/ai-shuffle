@@ -62,6 +62,12 @@ AI Shuffle adds one daily spending limit for all background work (chats and jobs
 
 The Stats page and the cost under each reply come from the token counts your provider reports. When a provider reports none, or you stop a reply early, AI Shuffle estimates them. Estimated amounts are marked **≈** under the reply and **est.** on the Stats page. They still count toward budgets and limits. Local models are always shown as free.
 
+## Where model prices come from
+
+AI Shuffle multiplies your tokens by each provider's list price. It reads the current prices from [models.dev](https://models.dev), a public price list, about every six hours, so a new model gets its price without an app update. The request sends nothing about you or your chats. Offline, it uses the last prices it read, or the ones that came with the app.
+
+A model with no known price shows **Unpriced** under the reply, and that use does not count toward the daily spending limit. Use you already have on record keeps the cost it was recorded with. With a subscription, the cost shown is what the same use would cost at API prices, not a charge.
+
 ## When to use an API key
 
 Use an API key for anything that runs while you are not watching:
