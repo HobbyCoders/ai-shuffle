@@ -29,8 +29,10 @@ export interface UsageMeta {
 export interface UsageAccount {
 	id: string;
 	name: string;
-	/** Plan, "API" or device; null when nothing is known. */
+	/** Plan, "API" or device, or the account's own name when another reads the same; null when nothing is known. */
 	subtext: string | null;
+	/** Another account has the same brand and kind, so only `label` names this one. */
+	twin: boolean;
 	/** The name, with the subtext when another account shares the brand. */
 	label: string;
 	subscription: boolean;
@@ -84,6 +86,26 @@ export function usageFigure(account: UsageAccount): UsageFigure {
 	}
 	if (slot) return { kind: 'window', text: `${slot.pct}%`, suffix: account.suffix, severity: slot.severity, slot };
 	return { kind: 'none', text: account.note ?? '—', suffix: '', severity: 'neutral', slot: null };
+}
+
+const words = (text: string) => text.toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);
+
+/**
+ * The Antigravity quota group a model spends, of the group names its agent
+ * reports ("Gemini Models", "Claude and GPT models", "Gemini 4 Argon"): the one
+ * named after the model itself, else its family's. Null when no name says so,
+ * or when the model only shares a word with another model's own group.
+ */
+export function quotaGroupFor(groups: string[], modelId: string | null, modelLabel = ''): string | null {
+	const model = new Set(words(`${modelId ?? ''} ${modelLabel}`));
+	const isFamily = (group: string) => /\bmodels?$/i.test(group);
+	const families = groups.filter(isFamily).map((group) => ({ group, names: words(group).filter((w) => !/^(and|models?)$/.test(w)) }));
+	const own = groups.filter((group) => !isFamily(group)).map((group) => ({ group, names: words(group) }));
+	const exact = own.filter(({ names }) => names.every((w) => model.has(w))).sort((a, b) => b.names.length - a.names.length)[0];
+	if (exact) return exact.group;
+	const brands = new Set(families.flatMap(({ names }) => names));
+	if (own.some(({ names }) => names.some((w) => /^[a-z]/.test(w) && !brands.has(w) && model.has(w)))) return null;
+	return families.find(({ names }) => names.some((w) => model.has(w)))?.group ?? null;
 }
 
 /** "5-hour limit" on the large line, "5-hour" and "Week" on the narrow one. */

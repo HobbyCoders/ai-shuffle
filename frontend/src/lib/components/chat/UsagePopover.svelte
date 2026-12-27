@@ -102,8 +102,8 @@
 	function plan(a: UsageAccount): string | null {
 		return (a.subtext === 'API' || a.subtext === 'Subscription') && a.label === a.name ? null : a.subtext;
 	}
-	/** An account on the short "All accounts" line: its plan only when it shares this chat's provider. */
-	const shortName = (a: UsageAccount) => a.name === current?.name ? a.label.replace(' · ', ' ') : a.name;
+	/** An account on the short "All accounts" line: more than its brand only when that names this chat's provider or a second account too. */
+	const shortName = (a: UsageAccount) => a.twin || a.name === current?.name ? a.label.replace(' · ', ' ') : a.name;
 	const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 	/** Every percent of the whole keeps to its column. */
 	const share = (pct: number) => pct >= 99.95 ? '100%' : `${pct.toFixed(1)}%`;

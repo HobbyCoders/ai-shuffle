@@ -67,7 +67,7 @@
 		type ProviderDisplay
 	} from '$lib/constants/models';
 	import UsagePopover from './UsagePopover.svelte';
-	import type { UsageAccount, UsageMeta, UsageSlot } from './usage-account';
+	import { quotaGroupFor, usageFigure, type UsageAccount, type UsageMeta, type UsageSlot } from './usage-account';
 	import { classifyRow } from '$lib/components/settings/providers/providers-model';
 	import { getContextUsage } from '$lib/api/sessions';
 	import {
@@ -112,7 +112,7 @@
 		type UsageLink,
 		type UsageWindow,
 	} from '$lib/stores/rate-limit';
-	import { usageTargetInstance, usageTargetDeviceName } from '$lib/stores/usage-target';
+	import { UNLISTED_OWNER, usageTargetInstance, usageTargetDeviceName } from '$lib/stores/usage-target';
 	import { claudeAuthenticated } from '$lib/stores/auth.svelte';
 
 	/** The user's own usage page; AI Shuffle never fetches it. */
@@ -648,13 +648,29 @@
 		return pb.fetchedAt == null && (pb.lastErrorKind === 'timeout' || pb.lastErrorKind === 'unavailable');
 	}
 	/**
-	 * A check ran but has produced no reading yet: say how it ended (a refused
-	 * key is not retried until it changes; any other failure is "Check
+	 * Why an older good reading no longer counts, or null while it does. The
+	 * worker does not ask again after these answers until the credential changes
+	 * (`_capability_denied`), so the figure it keeps is history. The phone's page
+	 * says it for a refused key; its other rows already carry their guidance.
+	 */
+	function refusedReading(pb: ProviderUsageBucket): string | null {
+		if (pb.fetchedAt == null) return null;
+		if (pb.lastErrorKind === 'billing_access_denied') {
+			if (keyReadSource(pb)) return 'Key refused';
+			return inline ? null : reportedBalanceSource(pb) ? 'Balance unavailable' : 'Access refused';
+		}
+		if (inline) return null;
+		if (pb.lastErrorKind === 'missing_credentials') return 'Sign-in needed';
+		return pb.lastErrorKind === 'unsupported' ? 'Not supported' : null;
+	}
+	/**
+	 * A check ran but there is no reading that counts: say how it ended (a
+	 * refused key is not retried until it changes; any other failure is "Check
 	 * failed"), never "Not checked yet", in the text or the tooltip. After a
 	 * good reading the "Checked <age>" line stands.
 	 */
 	function failedCheckText(pb: ProviderUsageBucket, nowMs: number): string | null {
-		if (pb.fetchedAt != null || !pb.lastErrorKind) return null;
+		if ((pb.fetchedAt != null && !refusedReading(pb)) || !pb.lastErrorKind) return null;
 		const when = pb.lastAttemptAt != null ? ` ${formatAsOf(pb.lastAttemptAt, nowMs)}` : '';
 		if (pb.lastErrorKind === 'billing_access_denied' && keyReadSource(pb)) return `Key refused${when}`;
 		return `Check failed${when}`;
@@ -699,7 +715,7 @@
 	}
 
 	function providerMeta(pb: ProviderUsageBucket, nowMs: number): UsageMeta {
-		const checked = checkedText(pb.fetchedAt, nowMs) ?? failedCheckText(pb, nowMs) ?? 'Not checked yet';
+		const checked = failedCheckText(pb, nowMs) ?? checkedText(pb.fetchedAt, nowMs) ?? 'Not checked yet';
 		const guidance = antigravityGuidance(pb, nowMs) ?? providerGuidance(pb);
 		if (guidance) return { text: guidance, guidance: true, title: `${guidance} · ${checked}` };
 		return { text: checked, guidance: false, title: checked };
@@ -729,7 +745,12 @@
 		return creditText(providerCredits(pb), pb.providerType)?.exhausted === true;
 	}
 
-	const target = $derived($usageTargetInstance);
+	// The phone's page reads an unsent chat, or one whose worker is not known yet,
+	// as this worker's.
+	const target = $derived(
+		inline && ($activeSession.sessionId ? $usageTargetInstance === UNLISTED_OWNER : $activeSession.deviceIntent)
+			? null : $usageTargetInstance
+	);
 	const resolvedBucket = $derived(resolveBucket($rateLimit, target));
 	const resolvedKey = $derived(resolveBucketKey($rateLimit, target));
 	/** The resolved bucket is this install's own (see the header notes below). */
@@ -812,6 +833,8 @@
 	// derived from the row's auth_mode, so a `custom` row on Codex auth is
 	// classified correctly), falling back to the usage bucket's own fields when
 	// the registry hasn't hydrated.
+	const registryRow = (id: string | null) => getProviders().find((p) => p.id === id);
+
 	/**
 	 * The usage kind of a provider section: the registry row classified the
 	 * way Settings does (`classifyRow`: `auth_mode` first, so a legacy
@@ -884,6 +907,21 @@
 		name: string;
 		subtext: string | null;
 		subscription: boolean;
+		/** The name its owner gave it in Settings. */
+		rowName?: string | null;
+		twin?: boolean;
+	}
+
+	/** On the desktop, two accounts of one brand and kind go by the names their owner gave them. */
+	function withOwnNames(entries: SectionEntry[]): SectionEntry[] {
+		if (inline) return entries;
+		return entries.map((s) => {
+			if (!entries.some((o) => o !== s && o.name === s.name && o.subtext === s.subtext)) return s;
+			const full = s.rowName?.trim() ?? '';
+			const repeatsBrand = full.toLowerCase().startsWith(s.name.toLowerCase());
+			const own = repeatsBrand ? full.slice(s.name.length).replace(/^[\s·:,–-]+/, '') : full;
+			return { ...s, twin: true, subtext: own || s.subtext };
+		});
 	}
 
 	function compareText(a: string | null, b: string | null): number {
@@ -901,13 +939,16 @@
 
 	function sortedProviderBuckets() {
 		const buckets = Object.values($rateLimit.providerBuckets ?? {});
+		// OpenRouter may refuse a key its account's credits and still run it, so a
+		// refused balance never stands in for the key's own reading.
+		const balanceOf = (pb: ProviderUsageBucket) => refusedReading(pb) ? null : creditsNum(pb.credits, 'balance_remaining');
 		return buckets.filter(pb => {
 			// Also hide retired readings cached locally or sent by an older worker.
 			if (pb.providerType === 'openai' || pb.providerType === 'openai_balance') return false;
 			if (pb.providerType === 'openrouter') {
-				return !buckets.some(account => account.providerId === `openrouter-account:${pb.providerId}` && creditsNum(account.credits, 'balance_remaining') != null);
+				return !buckets.some(account => account.providerId === `openrouter-account:${pb.providerId}` && balanceOf(account) != null);
 			}
-			if (pb.providerType === 'openrouter_account' && creditsNum(pb.credits, 'balance_remaining') == null) {
+			if (pb.providerType === 'openrouter_account' && balanceOf(pb) == null) {
 				return !buckets.some(key => key.providerId === pb.providerId.replace(/^openrouter-account:/, ''));
 			}
 			return true;
@@ -1026,6 +1067,8 @@
 	 * percentage; `weekly` reads a plan's weekly window when it reports one.
 	 */
 	function providerHeadline(pb: ProviderUsageBucket, nowMs: number, weekly: boolean): Headline {
+		const refused = refusedReading(pb);
+		if (refused) return { kind: 'note', text: refused };
 		const isAntigravity = providerUsageType(pb) === 'antigravity';
 		const windows = isAntigravity ? Object.values(pb.windows) : planDisplayWindows(pb.windows, providerNoFiveHour(pb), nowMs);
 		const showsRemaining = providerShowsRemaining(pb);
@@ -1077,6 +1120,7 @@
 				name: display.name,
 				subtext: planCase(display),
 				subscription: isSubscriptionSection(display, pb.providerType),
+				rowName: registryRow(pb.providerId)?.name ?? pb.providerName,
 			};
 		});
 		// A key kind with no usage meter: the backend names the row, the line and
@@ -1094,6 +1138,7 @@
 				name: display.name,
 				subtext: display.subtext,
 				subscription: isSubscriptionSection(display, link.providerType),
+				rowName: registryRow(link.providerId)?.name ?? link.providerName,
 			});
 		}
 		if (hasClaude) {
@@ -1108,7 +1153,7 @@
 				subscription: !claudeIsApiLogin,
 			});
 		}
-		return entries.sort(compareSections);
+		return withOwnNames(entries).sort(compareSections);
 	});
 	const hiddenRows = $derived(sections.filter((s) => $hiddenUsageProviders[s.id]));
 	// The hide and restore buttons name a section by brand, plus its subtext
@@ -1144,10 +1189,20 @@
 	}
 
 	const visibleSections = $derived(sections.filter((s) => !$hiddenUsageProviders[s.id]));
+	/**
+	 * The account the next message runs on and bills. A chat keeps the account it
+	 * was pinned to; once that one is switched off, the worker runs the active
+	 * account of the same slot (`resolve_model_provider`), and names the accounts
+	 * each active row stands in for in `account_ids`. Anything else keeps its pin:
+	 * an independent gateway has no slot. The phone's page follows the pin.
+	 */
+	const payerId = $derived(inline || !effectiveProviderId || registryRow(effectiveProviderId)
+		? effectiveProviderId
+		: getProviders().find((p) => p.account_ids?.includes(effectiveProviderId))?.id ?? effectiveProviderId);
 	/** The session's own account: its provider row, or Claude when it runs natively. */
 	const sessionSection = $derived.by<SectionEntry | null>(() => {
-		if (!effectiveProviderId) return visibleSections.find((s) => s.kind === 'claude') ?? null;
-		const ids = [`provider:${effectiveProviderId}`, `provider:openrouter-account:${effectiveProviderId}`];
+		if (!payerId) return visibleSections.find((s) => s.kind === 'claude') ?? null;
+		const ids = [`provider:${payerId}`, `provider:openrouter-account:${payerId}`];
 		return visibleSections.find((s) => ids.includes(s.id)) ?? null;
 	});
 	// The fal row is this install's own FAL_KEY (every worker uses the id
@@ -1207,10 +1262,35 @@
 		return plan.length ? plan : slots.slice(0, 2);
 	}
 
+	/**
+	 * An Antigravity Google sign-in lives in each worker's own home
+	 * (`STORED_SIGN_IN`), so the reading here is of this worker's. Only a key
+	 * travels with its row and is the same account everywhere.
+	 */
+	function signedInElsewhere(pb: ProviderUsageBucket): boolean {
+		return !isSelf && providerUsageType(pb) === 'antigravity' && registryRow(pb.providerId)?.auth_mode !== 'gemini-api-key';
+	}
+
+	/** The model this chat's next message runs, on the account that runs it. */
+	const chatModel = $derived.by(() => {
+		const row = registryRow(payerId);
+		const id = overrideComposite?.modelId ?? ($activeSession.modelOverride ||
+			(defaultComposite?.providerId === effectiveProviderId ? defaultComposite?.modelId : row?.default_model) || null);
+		return { id, label: row?.models.find((m) => m.id === id)?.label ?? id ?? 'this model' };
+	});
+
+	/** The Antigravity windows this chat's model spends: weekly, then 5-hour. */
+	function chatQuota(slots: UsageSlot[]): UsageSlot[] {
+		const groupOf = (slot: UsageSlot) => slot.label.replace(/,\s*(weekly|5-hour)$/i, '');
+		const group = quotaGroupFor([...new Set(slots.map(groupOf))], chatModel.id, chatModel.label);
+		const isShort = (slot: UsageSlot) => Number(/5-hour$/i.test(slot.label));
+		return slots.filter((slot) => groupOf(slot) === group).sort((a, b) => isShort(a) - isShort(b));
+	}
+
 	function accountOf(section: SectionEntry): UsageAccount {
 		const { id, name, subtext, subscription, pb, link } = section;
 		const base = {
-			id, name, subtext, subscription,
+			id, name, subtext, subscription, twin: section.twin === true,
 			label: sectionLabels.get(id) ?? name,
 			inChat: inUseIds.has(id),
 			slots: [], main: [], suffix: ' left',
@@ -1240,37 +1320,77 @@
 				link: { href: CLAUDE_USAGE_URL, text: 'claude.ai', label: 'See all usage on claude.ai' },
 			};
 		}
+		// The popover leads with this account: its figure must be this chat's own.
+		const leads = !inline && id === sessionSection?.id;
+		if (leads && signedInElsewhere(pb)) {
+			const device = deviceLabel ?? 'That device';
+			const why = `${device} uses its own Google sign-in`;
+			const text = `Not reported from ${deviceLabel ?? 'that device'}`;
+			return {
+				...base,
+				note: 'Not reported',
+				pending: why,
+				meta: { text, guidance: false, title: `${text}. ${why}, which this worker cannot read.` },
+				link: dashboardLink(pb),
+			};
+		}
+		const refused = refusedReading(pb);
+		if (!refused) return providerAccount(base, pb, now, leads);
+		// The figure as it was read, before any reset since.
+		const last = usageFigure(providerAccount(base, { ...pb, lastErrorKind: null }, pb.fetchedAt ?? now, leads));
+		return {
+			...providerAccount(base, { ...pb, windows: {}, credits: null }, now, leads),
+			note: refused,
+			credits: last.kind === 'none' ? null : `Last reading ${formatAsOf(pb.fetchedAt, now)}: ${last.text}${last.suffix}`,
+		};
+	}
+
+	function dashboardLink({ sourceInfo }: ProviderUsageBucket): UsageAccount['link'] {
+		if (!sourceInfo?.dashboard_url) return null;
+		const label = sourceInfo.dashboard_label;
+		return {
+			href: sourceInfo.dashboard_url,
+			text: label ?? 'Dashboard',
+			label: label && label !== 'Dashboard' ? `Open the ${label}` : 'Compare on the provider dashboard',
+		};
+	}
+
+	/** A provider account from its reading as of `nowMs`; `leads` when it is this chat's own. */
+	function providerAccount(
+		base: Omit<UsageAccount, 'pending' | 'meta' | 'link'>,
+		pb: ProviderUsageBucket,
+		nowMs: number,
+		leads: boolean
+	): UsageAccount {
 		const isAntigravity = providerUsageType(pb) === 'antigravity';
 		const noFiveHour = providerNoFiveHour(pb);
-		const windows = isAntigravity ? Object.values(pb.windows) : planDisplayWindows(pb.windows, noFiveHour, now);
+		const windows = isAntigravity ? Object.values(pb.windows) : planDisplayWindows(pb.windows, noFiveHour, nowMs);
 		const showsRemaining = providerShowsRemaining(pb);
-		const slots = providerSlots(pb, windows, showsRemaining, noFiveHour, now);
+		const slots = providerSlots(pb, windows, showsRemaining, noFiveHour, nowMs);
+		const main = isAntigravity && leads ? chatQuota(slots)
+			: mainSlots(slots, isAntigravity ? antigravitySummary(windows, nowMs, showsRemaining)?.label : null);
+		const uncovered = isAntigravity && leads && slots.length > 0 && main.length === 0;
 		const credit = creditText(providerCredits(pb), pb.providerType);
 		const credits = creditsLine(pb);
-		const meta = providerMeta(pb, now);
+		const meta = providerMeta(pb, nowMs);
 		const readsBalance = keyReadBalance(pb) || reportedBalanceSource(pb);
 		const failed = !keyReadSource(pb) || pb.fetchedAt != null ? null
 			: pb.lastErrorKind === 'billing_access_denied' ? 'Key refused'
 				: transientFailure(pb) ? 'Check failed' : null;
-		const label = pb.sourceInfo?.dashboard_label;
 		return {
 			...base,
 			slots,
-			main: mainSlots(slots, isAntigravity ? antigravitySummary(windows, now, showsRemaining)?.label : null),
+			main,
 			// Not every provider reports what is left; say so where the figure stands alone.
 			suffix: showsRemaining ? ' left' : inline ? '' : ' used',
 			balance: credit?.amount ? { amount: credit.amount, onKey: credit.onKey === true, danger: credit.exhausted === true } : null,
 			balanceLeads: creditsNum(pb.credits, 'balance_remaining') != null,
 			credits,
-			note: failed ?? (credit && !credit.amount && pb.providerType !== 'chatgpt' ? credit.short : readsBalance ? 'Balance unavailable' : null),
-			pending: (readsBalance ? credits : null) ?? meta.text,
+			note: uncovered ? 'Not reported' : failed ?? (credit && !credit.amount && pb.providerType !== 'chatgpt' ? credit.short : readsBalance ? 'Balance unavailable' : null),
+			pending: uncovered ? `No limit reported for ${chatModel.label}` : (readsBalance ? credits : null) ?? meta.text,
 			needsSignIn: pb.lastErrorKind === 'missing_credentials',
 			meta,
-			link: pb.sourceInfo?.dashboard_url ? {
-				href: pb.sourceInfo.dashboard_url,
-				text: label ?? 'Dashboard',
-				label: label && label !== 'Dashboard' ? `Open the ${label}` : 'Compare on the provider dashboard',
-			} : null,
+			link: dashboardLink(pb),
 		};
 	}
 

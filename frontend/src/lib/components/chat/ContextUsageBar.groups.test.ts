@@ -78,7 +78,7 @@ vi.mock('$lib/stores/usage-target', () => {
 			return () => {};
 		},
 	});
-	return { usageTargetInstance: store(() => mocks.target), usageTargetDeviceName: store(() => null) };
+	return { UNLISTED_OWNER: '__unlisted_owner__', usageTargetInstance: store(() => mocks.target), usageTargetDeviceName: store(() => null) };
 });
 vi.mock('$lib/api/sessions', async (importOriginal) => {
 	const actual = await importOriginal<Record<string, unknown>>();

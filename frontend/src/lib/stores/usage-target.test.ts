@@ -4,17 +4,18 @@
  * Exercises the pure `resolveTargetInstance` resolver that decides which
  * install's usage bucket the widget should show:
  *   1. an active session → the row's `instance_id` (null = local/self);
- *   2. a new chat → self (null);
- *   3. row not found → self (null).
+ *   2. a new chat → the worker picked in "Runs on", else self (null);
+ *   3. row not found → self (null), unless the chat is known to run elsewhere.
  */
 import { describe, expect, it } from 'vitest';
-import { resolveTargetDeviceName, resolveTargetInstance } from './usage-target';
+import { UNLISTED_OWNER, resolveTargetDeviceName, resolveTargetInstance } from './usage-target';
 
 type Active = Parameters<typeof resolveTargetInstance>[0];
 type Rows = Parameters<typeof resolveTargetInstance>[1];
 
 const active = (over: Partial<Active> = {}): Active => ({
 	sessionId: null,
+	deviceIntent: null,
 	...over,
 });
 
@@ -26,6 +27,21 @@ describe('resolveTargetInstance', () => {
 
 	it('is self for a new local chat', () => {
 		expect(resolveTargetInstance(active(), [])).toBeNull();
+	});
+
+	it('is the worker picked in "Runs on" while a new chat is unsent, and only then', () => {
+		const deviceIntent = { id: 'studio', name: 'Studio' };
+		expect(resolveTargetInstance(active({ deviceIntent }), [])).toBe('studio');
+		expect(resolveTargetDeviceName(active({ deviceIntent }), [])).toBe('Studio');
+		const rows = [{ id: 's1', instance_id: null, device_name: null }];
+		expect(resolveTargetInstance(active({ sessionId: 's1', deviceIntent }), rows)).toBeNull();
+	});
+
+	it('never takes a chat known to run elsewhere for a local one while its row is missing', () => {
+		const sent = active({ sessionId: 'just-sent', isRemote: true, ownerDeviceName: 'Studio' });
+		expect(resolveTargetInstance(sent, [])).toBe(UNLISTED_OWNER);
+		expect(resolveTargetDeviceName(sent, [])).toBe('Studio');
+		expect(resolveTargetInstance(active({ sessionId: 'just-sent', isRemote: false }), [])).toBeNull();
 	});
 
 	it('names a network session by its owner device, whatever its instance_id says', () => {
