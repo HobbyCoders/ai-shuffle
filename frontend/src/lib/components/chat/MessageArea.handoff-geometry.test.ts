@@ -223,6 +223,23 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 				handleScroll();
 				await settle();
 			},
+			/** The same, with the observer running again on the refilled reserve before the place is restored. */
+			async shrinkSeenTwice(px) {
+				layout.proseEnd -= px;
+				clamp();
+				onMutation();
+				await Promise.resolve();
+				onMutation();
+				await settle();
+				commit();
+			},
+			/** A move with no input the chat knows (Tab, find in page), seen by the observer before its one scroll event. */
+			async jumpTo(top) {
+				layout.scrollTop = top;
+				onMutation();
+				handleScroll();
+				await settle();
+			},
 			savedTop: () => scrollPositionCache.get('chat'),
 			/** The banner's dismiss button. */
 			dismiss() { dismissTailError(); },
@@ -247,6 +264,8 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 		key(key: string): void;
 		stepUp(px: number): Promise<void>;
 		shrink(px: number): Promise<void>;
+		shrinkSeenTwice(px: number): Promise<void>;
+		jumpTo(top: number): Promise<void>;
 		savedTop(): number | undefined;
 		dismiss(): void;
 		start(id: string): void;
@@ -305,6 +324,32 @@ describe('a reader scrolling up while a reply streams', () => {
 		layout.proseEnd += 40;
 		await v.stepUp(8);
 		expect(v.read().following).toBe(true);
+	});
+
+	/** A short followed turn with its prompt at the top, and both scroll baselines taken there. */
+	async function shortAnchoredTurn() {
+		const v = view({ clientHeight: 600, scrollTop: 984, proseEnd: 1400, anchorTop: 1000, bubbles: [], banner: 0 }, true);
+		await v.update(turn(4, 0));
+		await v.place();
+		await v.drag(0);
+		await v.frame();
+		await v.frame();
+		expect(v.read()).toMatchObject({ scrollTop: 984, following: true });
+		return v;
+	}
+
+	it('does not take a clamp under an anchored prompt for the reader', async () => {
+		const v = await shortAnchoredTurn();
+		await v.shrinkSeenTwice(80);
+		expect(v.read()).toMatchObject({ scrollTop: 984, following: true });
+	});
+
+	it('keeps and saves a jump up that the observer sees before its scroll event', async () => {
+		const v = await shortAnchoredTurn();
+		await v.jumpTo(300);
+		await v.frame();
+		expect(v.read()).toMatchObject({ scrollTop: 300, following: false });
+		expect(v.savedTop()).toBe(300);
 	});
 
 	it('does not take a fold that clamps the view for the reader, even while a button is held', async () => {

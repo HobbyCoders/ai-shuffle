@@ -5,12 +5,15 @@
 //   over-page  scrolling up with the pointer or finger over an inline HTML page
 //              while the reply below it streams: the frame's document gets the
 //              input, so the chat used to keep following and pull the reader back
-//   reopen     a chat left mid-reply and opened again once it has finished: the
-//              hidden labels in its rows stretched the scroll area, and the chat
-//              opened thousands of pixels below its last message
+//   reopen     a chat left mid-reply and opened again once it has finished: a
+//              work log took the opening scroll for a fold and slid its rows down,
+//              and the chat opened thousands of pixels below its last message
+//   return     back and forth between a short chat and the long one: each return
+//              lands on the bottom at once, not short of the room its last prompt
+//              needs to sit at the top
 
 import { runJourney } from './runner.mjs';
-import { PROJECT, SEEDED, expect, openFromSidebar, openNewChat, pickAccess, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, SEEDED, expect, gotoApp, openFromSidebar, openNewChat, pickAccess, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const LOG = '[role="log"][aria-label="Conversation messages"]';
@@ -119,4 +122,29 @@ const reopen = {
 	}
 };
 
-await runJourney({ name: 'reader-scroll', cases: [overPage, reopen], allow: [...DEV_INSTANCE_NOISE] });
+const back = {
+	name: 'return', viewports: ['phone'], throttles: ['fast'],
+	async setup({ page, status }) {
+		await gotoApp(page, status);
+		await waitChat(page, { surface: 'new' });
+		await openFromSidebar(page, SEEDED.no_project);
+		await waitChatOpen(page, { messagesAtLeast: 2 });
+		await openFromSidebar(page, SEEDED.long);
+		await waitChatOpen(page, { messagesAtLeast: 50 });
+	},
+	async act({ page, mark, log }) {
+		for (let round = 1; round <= 3; round++) {
+			await mark(`away ${round}`);
+			await openFromSidebar(page, SEEDED.no_project);
+			await waitChatOpen(page, { messagesAtLeast: 2, hold: 600 });
+			await mark(`return ${round}`);
+			await openFromSidebar(page, SEEDED.long);
+			await waitChatOpen(page, { messagesAtLeast: 50 });
+			const short = await page.locator(LOG).evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+			log(`return ${round}: ${short}px short of the bottom`);
+			expect(short <= 2, `return ${round} lands on the bottom (${short}px short)`);
+		}
+	}
+};
+
+await runJourney({ name: 'reader-scroll', cases: [overPage, reopen, back], allow: [...DEV_INSTANCE_NOISE] });

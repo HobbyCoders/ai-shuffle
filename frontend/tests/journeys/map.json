@@ -885,6 +885,7 @@
 				"frontend/tests/journeys/reader-scroll*",
 				"scripts/devloop/scenarios/html-then-reply.json",
 				"frontend/src/lib/components/chat/MessageArea.svelte",
+				"frontend/src/lib/components/chat/WorkLogGroup.svelte",
 				"frontend/src/lib/components/chat/HtmlPreview.svelte",
 				"frontend/src/lib/components/chat/HtmlArtifactFrame.svelte",
 				"frontend/src/lib/utils/htmlPreview.ts"

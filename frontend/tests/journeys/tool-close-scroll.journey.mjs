@@ -10,6 +10,8 @@
 //   streaming a live turn: a fold opened and closed mid-reply goes back to
 //             following the reply; once settled, closing the log from below the
 //             long reply keeps the reader at the end of it
+//   docked    the same mid-reply with a queued message docked under the reply,
+//             over a phone's bottom safe area
 
 import { runJourney } from './runner.mjs';
 import { PROJECT, SEEDED, expect, openFromSidebar, openNewChat, pickAccess, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
@@ -189,4 +191,35 @@ const streaming = {
 	}
 };
 
-await runJourney({ name: 'tool-close-scroll', cases: [settled, earlier, streaming], allow: [...DEV_INSTANCE_NOISE] });
+const docked = {
+	name: 'docked', viewports: ['phone'], throttles: ['fast'],
+	async setup(ctx) {
+		const { page } = ctx;
+		const cdp = await page.context().newCDPSession(page);
+		await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34, bottomMax: 34 } });
+		await openNewChat(ctx, { project: PROJECT });
+		await pickAccess(page, 'Bypass');
+		await typeAndSend(page, `slow ${uniq()} [script:tool-tall-reply]`);
+		await page.getByText('Paragraph 1 of the reply', { exact: false }).last().waitFor({ timeout: 60_000 });
+		await typeAndSend(page, `queued ${uniq()}`);
+		await page.locator('.pending-messages').waitFor({ timeout: 20_000 });
+	},
+	async act({ page, mark, log }) {
+		const following = () => page.locator(LOG).evaluate((el) => el.style.overflowAnchor === 'none');
+		const region = workLog(page);
+		await mark('open and close the commands with a message queued');
+		await press(page, openLog(region).first());
+		expect(!(await following()), 'opening a row stops following');
+		await press(page, region.getByRole('button', { name: /^Hide work details/ }).first());
+		const padding = await page.locator('.transcript-tail-spacer').evaluate((el) => {
+			const style = getComputedStyle(el.parentElement);
+			return { bottom: parseFloat(style.paddingBottom), reserve: parseFloat(style.getPropertyValue('--transcript-tail-reserve').replace('calc(', '')) };
+		});
+		log(`closed: ${JSON.stringify({ ...(await read(page)), ...padding })}`);
+		expect(padding.bottom - padding.reserve >= 33, `the phone has a safe area under the chat (${JSON.stringify(padding)})`);
+		await waitChat(page, { streaming: 'true' });
+		expect(await following(), 'closing it follows the reply again');
+	}
+};
+
+await runJourney({ name: 'tool-close-scroll', cases: [settled, earlier, streaming, docked], allow: [...DEV_INSTANCE_NOISE] });

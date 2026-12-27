@@ -25,7 +25,8 @@ function followWrites(options: Record<string, unknown>) {
 		const resolveAnchoredRevealDelta = (top, height, end) => Math.max(0, end - top - height);
 		const windowShifting = false, pendingScrollToBottom = false, lastScrollMetrics = { clientHeight: 641, ...env.last };
 		const readScrollMetrics = () => ({ scrollTop: 3279, scrollHeight: 4180, clientHeight: 641 });
-		const disengageAutoScroll = () => { writes.push('released'); };
+		let readerMoved = false;
+		const disengageAutoScroll = () => { writes.push(readerMoved ? 'released' : 'released unseen'); };
 		const writes = [], setProgrammaticScrollTop = value => writes.push(value);
 		${followBody}
 		followGrowthNow();

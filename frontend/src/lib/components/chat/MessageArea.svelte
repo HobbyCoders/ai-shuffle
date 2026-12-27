@@ -351,7 +351,9 @@
 			scrollToBottom();
 			armSettleIdleTimer();
 		});
-		settleObserver.observe(content);
+		// border-box: the reserve is the column's padding, and the opening scroll
+		// owes its room as much as it does a late row.
+		settleObserver.observe(content, { box: 'border-box' });
 		armSettleIdleTimer();
 	}
 
@@ -1714,6 +1716,11 @@
 		const anchorTop = containerRef.scrollTop + anchor.getBoundingClientRect().top - containerBox.top;
 		const contentEnd = transcriptContentEnd();
 		const contentAfterAnchor = Math.max(0, contentEnd - anchorTop);
+		// As in refreshLatestTurnTailReserve: a clamp that the reserve is about to
+		// grow back under must not read as the reader moving up (followGrowthNow).
+		// lastKnownScrollTop stays: it is the place to restore (beforeShrink).
+		const clamped = followerClamp();
+		if (clamped) lastScrollMetrics = clamped;
 		tailReservePx = Math.max(readingFloorReserve(), resolveAnchoredTailReserve({
 			clientHeight: containerRef.clientHeight,
 			contentAfterAnchor
@@ -1766,7 +1773,10 @@
 		// to come. Following now would undo the move before anything saw it.
 		const metrics = readScrollMetrics();
 		if (metrics && lastScrollMetrics && !windowShifting && !pendingScrollToBottom &&
-			!nextStickToBottom(true, lastScrollMetrics, metrics)) return disengageAutoScroll();
+			!nextStickToBottom(true, lastScrollMetrics, metrics)) {
+			readerMoved = true; // handleScroll saves the place and pages for it.
+			return disengageAutoScroll();
+		}
 		const contentEnd = renderedFollowEnd();
 		const delta = resolveAnchoredRevealDelta(containerRef.scrollTop, containerRef.clientHeight, contentEnd);
 		if (delta > 0) setProgrammaticScrollTop(containerRef.scrollTop + delta);
@@ -1840,13 +1850,19 @@
 		// Content that shrank may have clamped a follower to the new bottom. Take
 		// that as the baseline before the reserve grows back under it, or the
 		// clamp's own scroll event would read as the reader moving up.
-		const metrics = shouldAutoScroll ? readScrollMetrics() : null;
-		if (metrics && metrics.scrollTop < lastKnownScrollTop && distanceFromBottom(metrics) <= 1) {
-			lastKnownScrollTop = metrics.scrollTop;
-			lastScrollMetrics = metrics;
+		const clamped = followerClamp();
+		if (clamped) {
+			lastKnownScrollTop = clamped.scrollTop;
+			lastScrollMetrics = clamped;
 		}
 		const tail = latestTurnTailNow();
 		if (tail !== null && tail !== latestTurnTailPx) latestTurnTailPx = tail;
+	}
+
+	/** Where shrinking content left a follower: at the new bottom, above their place. */
+	function followerClamp(): ScrollMetrics | null {
+		const metrics = shouldAutoScroll ? readScrollMetrics() : null;
+		return metrics && metrics.scrollTop < lastKnownScrollTop && distanceFromBottom(metrics) <= 1 ? metrics : null;
 	}
 
 	function scheduleLatestTurnTailRefresh() {
@@ -2441,6 +2457,20 @@
 		return true;
 	}
 
+	/**
+	 * Following again would show the reader nothing new. Docked bubbles and an
+	 * error end their own margin past the reveal, so with them in place the test
+	 * is that the reply and the controls fit in the view, wherever a safe area or
+	 * call room puts the scroll end.
+	 */
+	function nothingLeftToReveal(): boolean {
+		const metrics = readScrollMetrics();
+		if (!metrics) return false;
+		return distanceFromBottom(metrics) <= 1 ||
+			resolveAnchoredRevealDelta(metrics.scrollTop, metrics.clientHeight, renderedFollowEnd()) <= 1 ||
+			(tailControlsExtent() > 0 && transcriptContentEnd() <= metrics.scrollTop + metrics.clientHeight + 1);
+	}
+
 	async function placeAfterDisclosure(noted: NonNullable<typeof readerDisclosure>) {
 		if (!containerRef) return;
 		const top = resolveDisclosureScrollTop({
@@ -2460,12 +2490,7 @@
 		await tick();
 		if (!containerRef || noted.sessionId !== $activeSession.sessionId || noted.version !== windowShiftVersion || windowShifting) return;
 		setProgrammaticScrollTop(top);
-		// Resume only where following would not move them: nothing left to reveal,
-		// or already as far down as the chat goes (docked bubbles end past the reveal).
-		const metrics = readScrollMetrics();
-		if (noted.wasOpen && metrics && followedBeforeDisclosure?.sessionId === noted.sessionId &&
-			(distanceFromBottom(metrics) <= 1 ||
-				resolveAnchoredRevealDelta(metrics.scrollTop, metrics.clientHeight, renderedFollowEnd()) <= 1) &&
+		if (noted.wasOpen && followedBeforeDisclosure?.sessionId === noted.sessionId && nothingLeftToReveal() &&
 			mountedEnd >= displayItems.length && pinnedTranscriptRange() === null) {
 			followedBeforeDisclosure = null;
 			shouldAutoScroll = true;
@@ -2703,12 +2728,17 @@
 		// settling it is layout work against nothing, and pendingScrollToBottom
 		// already guarantees a settle once the transcript lands (S11). Sessions
 		// whose transcript is already in the store still settle immediately.
-		tick().then(() => {
+		tick().then(async () => {
 			if (!containerRef) return;
 			const state = $activeSession;
 			if (state.isLoadingSession || state.isRestoringSession || state.messages.length === 0) {
 				return;
 			}
+			// The reserve still fits the chat just left. Size it for this one first,
+			// or the chat opens above its bottom and hops down a frame later.
+			refreshLatestTurnTailReserve();
+			await tick();
+			if (!containerRef || $activeSession.sessionId !== currentId) return;
 			scrollToBottomUntilStable();
 			scheduleLatestTurnTailRefresh();
 		});
