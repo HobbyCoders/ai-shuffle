@@ -4,6 +4,7 @@
 	import { api, getErrorMessage } from '$lib/api/client';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { notify } from '$lib/stores/notifications';
+	import { resourceSync } from '$lib/services/resource-sync';
 	import NotificationSlot from '$lib/components/NotificationSlot.svelte';
 	import { DOCK_ORDER } from '$lib/stores/notification-dock.svelte';
 	import { DATA_KEPT, INSTALLER_ACTION, INSTALLER_RECOMMENDED, INSTALLER_URL } from '$lib/components/settings/pages/update-remedy';
@@ -77,6 +78,8 @@
 	let watched = '';
 	let active = false;
 	let reading = false;
+	// A change arrived during a read that may have been answered before it.
+	let reread = false;
 	let finishTimer: ReturnType<typeof setTimeout> | undefined;
 	let hideTimer: ReturnType<typeof setTimeout> | undefined;
 	let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -563,7 +566,15 @@
 				stillChecking();
 			}
 		}
-		finally { reading = false; schedule(); }
+		finally {
+			reading = false;
+			if (reread && active) { reread = false; void refresh(); } else schedule();
+		}
+	}
+	/** An update was requested in another window or on another worker: show it now, not at the next poll. */
+	function changedElsewhere() {
+		if (reading) { reread = true; return; }
+		return refresh();
 	}
 	function visibilityChanged() {
 		if (document.hidden) { clearTimeout(pollTimer); pollTimer = undefined; } else void refresh();
@@ -573,11 +584,12 @@
 		const takeBack = updateControl.lend(control);
 		try { acknowledged = localStorage.getItem(completionKey) || ''; } catch { /* Storage may be unavailable. */ }
 		void refresh();
+		const unsubscribe = resourceSync.subscribe(['updates'], changedElsewhere);
 		window.addEventListener('application-update-policy', refresh);
 		window.addEventListener('application-update-request', activateFromNotification);
 		document.addEventListener('visibilitychange', visibilityChanged);
 		return () => {
-			active = false; takeBack(); clearTimeout(pollTimer); clearTimeout(finishTimer); clearTimeout(hideTimer);
+			active = false; takeBack(); unsubscribe(); clearTimeout(pollTimer); clearTimeout(finishTimer); clearTimeout(hideTimer);
 			window.removeEventListener('application-update-policy', refresh);
 			window.removeEventListener('application-update-request', activateFromNotification);
 			document.removeEventListener('visibilitychange', visibilityChanged);

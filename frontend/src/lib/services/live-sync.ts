@@ -40,7 +40,8 @@ const FIRST_SYNC_READS: Record<string, string> = {
  settings: '/models',
  notifications: '/notifications',
  away_mode: '/away-mode',
- owner_agent: '/owner/agent'
+ owner_agent: '/owner/agent',
+ updates: '/settings/application-updates/workers'
 };
 
 /** A hide at least this long refreshes every resource on return, as the
