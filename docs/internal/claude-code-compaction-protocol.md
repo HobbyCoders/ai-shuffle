@@ -128,7 +128,8 @@ events, then the next call (`scenarios/compact-after-tool.json` plays it).
   included. `permissionDecisionReason` does not pass through this check, so a
   deny's message has no such budget. One peer message over
   the limit still goes out on an answer of its own, as holding it would lose it,
-  and the preview names the file.
+  and the preview names the file. "Send now" does not take that: such a message
+  goes out whole, in the user frame that continues the turn.
 - That an open Fluid answer was applied. `PreCompact` runs only for Claude Code's
   own summarizer, and a real `/compact` was watched running `compacting`,
   `PreCompact`, `SessionStart(compact)`, closing status, boundary, in that order. So

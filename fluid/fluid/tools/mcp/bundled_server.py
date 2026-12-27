@@ -82,11 +82,10 @@ logger = logging.getLogger(__name__)
 
 _BUNDLED_SERVER_NAME = "fluid_bundled"
 _TCP_PREFIX = "tcp:"
-# Longest line accepted on the bridge sockets and, in the parent, on the
-# CLI's stdout. The CLI echoes whole tool results inside ``user`` frames and
-# a bridge call carries whole arguments and results, so asyncio's 64 KiB
-# default is exceeded by ordinary turns; a line over this cap raises out of
-# ``readline`` and ends the turn.
+# Longest line accepted on the bridge sockets. A bridge call carries whole
+# arguments and results, so asyncio's 64 KiB default is exceeded by ordinary
+# turns; a line over this cap raises out of ``readline`` and ends the turn.
+# The parent takes longer ones from the CLI's stdout (``CLI_LINE_LIMIT``).
 STREAM_LINE_LIMIT = 16 * 1024 * 1024
 # A hook answered ``continue: false`` on a bridge-served call; the loop that
 # owns the CLI decides what ending the turn means.
@@ -302,7 +301,7 @@ async def serve_registry_socket(
     :class:`BridgeWork`).
 
     Lines on this socket carry whole tool arguments and whole results, so
-    both sides read with the same cap as the CLI's stdout.
+    both sides read with ``STREAM_LINE_LIMIT``.
 
     Returns the started ``asyncio`` server; the caller owns its lifetime
     (``server.close()`` + ``await server.wait_closed()``).
