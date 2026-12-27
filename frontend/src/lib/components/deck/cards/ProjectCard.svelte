@@ -1,6 +1,6 @@
 <script lang="ts">
 	/** Projects uses the shared master/detail view; project and worker actions stay local to this page. */
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { ViewShell, ViewPanel, ViewMain, PanelSearch, DetailPane, EmptyDetail, ListItem, Segmented, InlineBanner } from '$lib/components/layout/view';
 	import { groups as groupsStore } from '$lib/stores/groups.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
@@ -19,7 +19,8 @@
 	import { hasProject, heldByNoWorker, isOnThisWorker, isRunning, missingCount, repositorySlug, selfWorker, filterGeometry, workerFilterSlot, startFilterDeadline, type FilterGeometry } from './project-workers-view';
 	import { refreshWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 	import { workerDisplayName } from '$lib/components/ui/worker-name';
-	import { chatStanding, standingOf } from '$lib/components/layout/chat-standing.svelte';
+	import { chatStanding, RANK, standingOf } from '$lib/components/layout/chat-standing.svelte';
+	import { glideFrom, placesIn } from '$lib/components/layout/sidebar/list-glide';
 	import { formatAgo } from '$lib/components/layout/session-card-data';
 	import ProjectChatsTab from './ProjectChatsTab.svelte';
 	import './project-tabs.css';
@@ -168,6 +169,21 @@
 				(r.path ?? '').toLowerCase().includes(q) ||
 				(r.remote ?? '').toLowerCase().includes(q)
 		);
+	});
+	/** On the desktop what needs the user comes first; projects alike keep their order. */
+	const listedRows = $derived(filteredRows.map((row) => ({ row, stands: standing ? standingOf(chatsIn(row)) : null }))
+		.sort((a, b) => (a.stands && b.stands ? RANK[a.stands.mark] - RANK[b.stands.mark] : 0)));
+	// A project whose state changed glides to its new place.
+	let listEl = $state<HTMLElement>();
+	let lastOrder: string[] = [];
+	$effect.pre(() => {
+		const order = listedRows.map(({ row }) => row.key);
+		const before = lastOrder;
+		lastOrder = order;
+		const el = untrack(() => listEl);
+		if (!desk || !el || order.length !== before.length || order.every((key, i) => key === before[i])) return;
+		const places = placesIn(el);
+		if (places) void tick().then(() => { if (el.isConnected) glideFrom(el, places); });
 	});
 
 	/** Until the list's shape is decided it paints nothing that could move: no rows before the filter
@@ -328,11 +344,10 @@
 					</div>
 				{/if}
 			{/snippet}
-			<div class:list-group={!listPending && filteredRows.length > 0} data-ui-projects={overviewOn ? 'overview' : 'local'}>
+			<div bind:this={listEl} class:list-group={!listPending && filteredRows.length > 0} data-ui-projects={overviewOn ? 'overview' : 'local'}>
 				{#if !listPending}
-				{#each filteredRows as row (row.key)}
-					{@const stands = desk ? standingOf(chatsIn(row)) : null}
-					<div data-project-key={row.key}>
+				{#each listedRows as { row, stands } (row.key)}
+					<div data-project-key={row.key} data-glide={row.key}>
 						<ListItem id={row.key} name={row.name} summary={rowMeta(row)} icon={row.kind === 'git' ? FolderGit2 : FolderOpen}
 							mark={stands?.mark} note={stands ? stands.summary ?? 'Nothing running' : undefined} noteStrong={stands?.mark === 'needs' || stands?.mark === 'failed'}
 							meta={stands?.at ? formatAgo(now - stands.at) : undefined}

@@ -42,6 +42,7 @@ vi.mock('$lib/components/AddProjectModal.svelte', () => import('$lib/test-stubs/
 import ProjectCard from './ProjectCard.svelte';
 import ProjectWorkersTab from './ProjectWorkersTab.svelte';
 import { appData, projects, sessions } from '$lib/stores/app-data.svelte';
+import { backgroundPermissions } from '$lib/stores/active-session';
 import { groups as groupsStore } from '$lib/stores/groups.svelte';
 import { activeView } from '$lib/stores/layout.svelte';
 import { platform } from '$lib/stores/platform.svelte';
@@ -62,7 +63,7 @@ beforeEach(() => {
  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
  Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
- chats.set([]);
+ chats.set([]); backgroundPermissions.set(new Map());
  list.set([{ id: 'one', name: 'One', path: '/one', session_count: 2 }, { id: 'two', name: 'Two', path: '/two' }]);
  view.set({ type: 'project' }); overview.set([]); supported.set(false);
  groupState.set({ projects: { groups: [], assignments: {} } });
@@ -77,21 +78,32 @@ const open = async (name: string) => {
 describe('Projects master/detail', () => {
  it('lists the projects with what is going on in each, and opens nothing by itself', async () => {
   chats.set([
-   { id: 'a', title: 'Waits', project_id: 'one', is_active: true, status: 'idle', updated_at: '2026-01-01T00:00:00Z', pending_permissions: 1, attention: { permission: 1 } },
+   { id: 'a', title: 'Waits', project_id: 'one', is_active: true, status: 'idle', updated_at: '2026-01-01T00:00:00Z' },
    { id: 'b', title: 'Stopped', project_id: 'one', is_active: true, status: 'idle', last_turn_failed: true, updated_at: '2026-01-01T00:00:00Z' }
   ]);
+  backgroundPermissions.set(new Map([['a', { questions: 0, count: 1, kind: 'permission' as const }]]));
   const { container } = render(ProjectCard);
   await tick();
   expect(screen.getByRole('heading', { level: 1, name: 'Projects' })).toBeTruthy();
   expect(container.querySelector('.page-name p')?.textContent).toBe('2 projects');
   expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Open One' }).querySelector('.note')?.textContent).toMatch(/need/);
+  expect(screen.getByRole('button', { name: 'Open One' }).querySelector('.note')?.textContent).toBe('2 need you');
   expect(screen.getByRole('button', { name: 'Open Two' }).querySelector('.note')?.textContent).toBe('Nothing running');
   await open('One');
   expect(screen.getByRole('tab', { name: 'Chats' }).getAttribute('aria-selected')).toBe('true');
   expect(screen.getByRole('button', { name: /Stopped/ })).toBeTruthy();
   // The list stays beside it, and its name leads back (ViewShell.test.ts).
   expect(screen.getByRole('button', { name: 'Back to the Projects list' })).toBeTruthy();
+ });
+ it('puts the project that needs you first, and the rest keep their order', async () => {
+  render(ProjectCard);
+  await tick();
+  const names = () => screen.getAllByRole('button', { name: /^Open / }).map((b) => b.getAttribute('aria-label'));
+  expect(names()).toEqual(['Open One', 'Open Two']);
+  chats.set([{ id: 'a', title: 'Waits', project_id: 'two', is_active: true, status: 'idle', updated_at: '2026-01-01T00:00:00Z' }]);
+  backgroundPermissions.set(new Map([['a', { questions: 0, count: 1, kind: 'permission' as const }]]));
+  await tick();
+  expect(names()).toEqual(['Open Two', 'Open One']);
  });
  it('discards A’s dirty name when switching to B, but preserves same-project refreshes', async () => {
   render(ProjectCard);

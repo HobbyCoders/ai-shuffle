@@ -32,7 +32,8 @@ export interface StandingChat {
 /** A group of chats summed up: "2 need you, 1 working", or null when all rest. */
 export interface Standing { mark: LineState; summary: string | null; at: number }
 
-const RANK: Record<LineState, number> = { needs: 0, failed: 1, working: 2, done: 3 };
+/** What needs the user first, then what failed, works and rests. */
+export const RANK: Record<LineState, number> = { needs: 0, failed: 1, working: 2, done: 3 };
 const WANTS: Partial<Record<SessionCardStatus, string>> = {
 	needs_permission: 'Wants your approval', has_question: 'Asked a question', await: 'Waiting for your reply', failed: 'Stopped with an error'
 };
