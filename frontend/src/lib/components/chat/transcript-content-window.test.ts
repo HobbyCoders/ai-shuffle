@@ -1,62 +1,85 @@
 import { describe, expect, it } from 'vitest';
-import { createTranscriptWindow, dominantReadingIndex, jumpTargetMounted, type TranscriptRange } from './transcript-window';
+import { createTranscriptWindow, dominantReadingIndex, jumpTargetMounted, rowsAround, type TranscriptRange } from './transcript-window';
 
 describe('nested transcript mount budget', () => {
- it('does not evict the dominant growing reply when automatic older paging follows a reprice', () => {
-  const rows = [
+ it('pages older beside a growing reply that fills the budget, which stays while it is on screen', () => {
+  let rows = [
    { index: 2, getBoundingClientRect: () => ({ top: -24, bottom: 106 }) },
    { index: 3, getBoundingClientRect: () => ({ top: 106, bottom: 4000 }) }
   ];
+  const viewport = { top: 0, bottom: 622 };
   let costs = [1000, 8000, 1000, 2000];
   const window = createTranscriptWindow({ cost: i => costs[i], budget: 12000,
-   getReadingIndex: () => dominantReadingIndex(rows, { top: 0, bottom: 622 }, row => row.index) });
+   getReadingIndex: () => dominantReadingIndex(rows, viewport, row => row.index),
+   getVisibleRange: () => rowsAround(rows, viewport, row => row.index) });
   window.onStreamingChange(true);
   expect(window.setItemCount(4)).toEqual({ start: 0, end: 4 });
   window.setItemCount(4, { followTail: false });
   costs = [1000, 8000, 1000, 6000];
-  const repriced = window.setItemCount(4, { followTail: false });
-  expect(repriced).toEqual({ start: 2, end: 4 });
-  expect(window.loadOlder({ preserveReading: true })).toBe(repriced);
-  expect(window.selectionLimited).toBe(false);
-  // An explicit Show earlier is allowed to leave the visible reply.
+  expect(window.setItemCount(4, { followTail: false })).toEqual({ start: 2, end: 4 });
+  // One row more than the budget has room for: a step that added none left the
+  // reader at a dead end, and dropping the reply moved what they were reading.
+  const paged = window.loadOlder();
+  expect(paged).toEqual({ start: 1, end: 4 });
+  // The running chat then reprices: those rows are still on screen.
+  expect(window.setItemCount(4, { followTail: false })).toBe(paged);
+  // Once the reply is out of sight the next step lets it go.
+  rows = [{ index: 1, getBoundingClientRect: () => ({ top: -100, bottom: 5000 }) }];
   expect(window.loadOlder()).toEqual({ start: 0, end: 3 });
  });
- it('can page older automatically once the reader moves off the expensive reply', () => {
-  let reading = 3;
-  const costs = [1000, 8000, 1000, 6000];
-  const window = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getReadingIndex: () => reading });
-  window.setItemCount(4);
-  expect(window.loadOlder({ preserveReading: true })).toEqual({ start: 2, end: 4 });
-  reading = 2;
-  expect(window.loadOlder({ preserveReading: true })).toEqual({ start: 0, end: 3 });
+ it.each(['older', 'newer'] as const)('always takes in a row on the way %s and never drops one in sight', way => {
+  // Rows of every price, in every arrangement the reader can stand in.
+  const prices = [70, 300, 5000, 11_900, 20_000];
+  for (let seed = 1; seed <= 400; seed++) {
+   let state = seed * 7919;
+   const below = (n: number) => (state = (state * 48271) % 2147483647) % n;
+   const costs = Array.from({ length: 40 }, () => prices[below(prices.length)]);
+   let seen: TranscriptRange = { start: 0, end: 0 };
+   const window = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getVisibleRange: () => seen });
+   window.setItemCount(costs.length);
+   let range = way === 'older' ? window.visibleRange : window.restoreRange({ start: 0, end: 1 });
+   for (let steps = 0; way === 'older' ? range.start > 0 : range.end < costs.length; steps++) {
+    expect(steps).toBeLessThan(costs.length);
+    const from = way === 'older' ? range.start : Math.max(range.start, range.end - 1 - below(3));
+    seen = { start: from, end: Math.min(range.end, from + 1 + below(3)) };
+    const next = way === 'older' ? window.loadOlder() : window.extendNewer();
+    expect(way === 'older' ? next.start < range.start : next.end > range.end).toBe(true);
+    expect(next.start <= seen.start && next.end >= seen.end).toBe(true);
+    const used = costs.slice(next.start, next.end).reduce((sum, cost) => sum + cost, 0);
+    const forced = costs.slice(Math.min(seen.start, next.start), Math.max(seen.end, next.end))
+     .reduce((sum, cost) => sum + cost, 0);
+    // Over the budget only for the rows in sight and the one next to them.
+    if (used > 12000) {
+     expect(used).toBe(forced);
+     expect(next.end - next.start).toBeLessThanOrEqual(way === 'older' ? seen.end - range.start + 1 : range.end - seen.start + 1);
+    }
+    range = next;
+   }
+  }
  });
- it('leaves newer rows mounted when no older row fits beside the reading reply', () => {
-  // A small prompt and an expensive live reply sit at the top of the slice with
-  // affordable rows below them, and the row above is too costly to admit.
-  // Automatic paging used to drop those newer rows without adding any older
-  // one; the next streaming reprice re-added them, so the slice, its Show newer
-  // control and Jump to latest flickered on every frame at the top.
-  const costs = [8000, 100, 8000, 1000, 1000, 1000];
-  const window = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getReadingIndex: () => 2 });
-  window.setItemCount(6);
-  const mounted = window.restoreRange({ start: 1, end: 6 });
-  expect(mounted).toEqual({ start: 1, end: 6 });
-  expect(window.loadOlder({ preserveReading: true })).toBe(mounted);
-  expect(window.visibleRange).toBe(mounted);
-  // Explicit Show earlier still navigates past the reply.
-  expect(window.loadOlder().start).toBe(0);
+ it('comes back to the same rows after a visit to another chat, over the budget or not', () => {
+  const costs = [300, 300, 70, 20_000, 70, 300];
+  const window = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getReadingIndex: () => 3,
+   getVisibleRange: () => ({ start: 3, end: 4 }) });
+  window.setItemCount(costs.length);
+  window.windowAround(3);
+  const saved = window.loadOlder();
+  expect(saved).toEqual({ start: 2, end: 4 });
+  window.setItemCount(2, { newSession: true });
+  window.setItemCount(costs.length, { newSession: true });
+  const restored = window.restoreRange(saved);
+  expect(restored).toEqual(saved);
+  // And the chat's next words do not take them away.
+  expect(window.setItemCount(costs.length, { followTail: false })).toBe(restored);
  });
- it('protects the reading row under the outer cap even without weighted costs', () => {
-  const window = createTranscriptWindow({ cap: 4, step: 2, getReadingIndex: () => 9 });
+ it('keeps the rows in sight under the outer cap, and an explicit selection before them', () => {
+  const window = createTranscriptWindow({ cap: 4, step: 2, getVisibleRange: () => ({ start: 6, end: 9 }) });
   window.setItemCount(10);
-  expect(window.loadOlder({ preserveReading: true })).toEqual({ start: 6, end: 10 });
-  expect(window.loadOlder()).toEqual({ start: 4, end: 8 });
- });
- it('keeps explicit selection priority over automatic paging reading protection', () => {
-  const window = createTranscriptWindow({ cap: 4, step: 2, getReadingIndex: () => 9,
+  expect(window.loadOlder()).toEqual({ start: 5, end: 9 });
+  const selecting = createTranscriptWindow({ cap: 4, step: 2, getVisibleRange: () => ({ start: 6, end: 10 }),
    getPinnedRange: () => ({ start: 6, end: 8 }) });
-  window.setItemCount(10);
-  expect(window.loadOlder({ preserveReading: true })).toEqual({ start: 4, end: 8 });
+  selecting.setItemCount(10);
+  expect(selecting.loadOlder()).toEqual({ start: 4, end: 8 });
  });
  it('keeps the trailing mounted reply through same-count streaming growth when no viewport is available', () => {
   let costs = [6000, 2000, 2000];
@@ -216,10 +239,11 @@ describe('nested transcript mount budget', () => {
   expect(single.windowAround(0)).toEqual({ start: 0, end: 1 });
  });
 
- it('a jump to a later prompt keeps its oversize reply through a scroll-edge page that changes nothing', () => {
+ it('a jump to a later prompt keeps its oversize reply while the chat runs on, and through a page above it', () => {
   // Turn 2 has the long reply; the reader is looking at it (row 3).
+  let seen = { start: 3, end: 4 };
   const costs = [70, 300, 70, 20000, 70, 300];
-  const window = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getReadingIndex: () => 3 });
+  const window = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getReadingIndex: () => 3, getVisibleRange: () => seen });
   window.setItemCount(costs.length);
   // Jumping to turn 1 stops right before that reply: turn 2's prompt ends the slice.
   const first = window.windowAround(0);
@@ -230,15 +254,15 @@ describe('nested transcript mount budget', () => {
   const pair = window.windowAround(2);
   expect(pair).toEqual({ start: 2, end: 4 });
   expect(jumpTargetMounted(pair, 2, costs.length)).toBe(true);
-  // A slight upward scroll asks for older rows; none fits beside the reply.
-  expect(window.loadOlder({ preserveReading: true })).toBe(pair);
   // The running chat then reprices: the pair is still what the reader asked for.
   window.onStreamingChange(true);
   costs.push(70);
   expect(window.setItemCount(costs.length, { followTail: false })).toBe(pair);
-  // "Show earlier messages" leaves the pair, and repricing no longer holds it.
-  const earlier = window.loadOlder();
-  expect(earlier).not.toEqual(pair);
+  // A slight upward scroll brings the row above, and the reply stays in sight.
+  expect(window.loadOlder()).toEqual({ start: 1, end: 4 });
+  // Out of sight it goes, and repricing no longer holds it.
+  seen = { start: 1, end: 2 };
+  window.loadOlder();
   costs.push(300);
   const repriced = window.setItemCount(costs.length, { followTail: false });
   expect(repriced.end - repriced.start === 2 && repriced.start === 2).toBe(false);

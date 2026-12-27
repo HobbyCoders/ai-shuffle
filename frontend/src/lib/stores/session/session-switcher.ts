@@ -883,6 +883,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			isHydrationSlow: false,
 			historyStall: null,
 			olderHistory: null,
+			historyStart: null,
 			historyPartial: false,
 			earlierLaunches: [],
 			// LAST: on a cache hit this replaces messages / isStreaming / usage /
@@ -1303,6 +1304,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			isHydrationSlow: false,
 			historyStall: null,
 			olderHistory: null,
+			historyStart: null,
 			historyPartial: false,
 			earlierLaunches: [],
 			fastAppliesTurnId: null,
