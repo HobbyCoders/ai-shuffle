@@ -1,45 +1,23 @@
-/** Tokened page-panel slot. Only the desktop Sidebar opts in as a host. */
-import { untrack, type Snippet } from 'svelte';
-import { layout } from './layout.svelte';
+/**
+ * How much room a page has, and whether its list and its detail share it. Pages
+ * lie in the card beside the side panel, so the window's width does not say; the
+ * desktop shell (AppLayout) does. Without a shell the window is the measure.
+ */
 import { platform } from './platform.svelte';
 
-let panel = $state.raw<Snippet | null>(null);
-let owner: symbol | null = null;
-const hosts = $state<symbol[]>([]);
+/** Below this the list and the detail take turns. */
+const STACK_BELOW = 680;
+const STACK_WINDOW = 600;
 
-export const viewPanel = {
-	get panel(): Snippet | null { return panel; },
-	get hostMounted(): boolean { return hosts.length > 0; },
-	claim(token: symbol, snippet: Snippet): void {
-		owner = token;
-		panel = snippet;
-	},
-	release(token: symbol): void {
-		if (owner !== token) return;
-		owner = null;
-		panel = null;
-	},
-	mountHost(token: symbol): void {
-		untrack(() => { if (!hosts.includes(token)) hosts.push(token); });
-	},
-	unmountHost(token: symbol): void {
-		untrack(() => {
-			const index = hosts.indexOf(token);
-			if (index !== -1) hosts.splice(index, 1);
-		});
-	}
+let room = $state(0);
+export const pageRoom = {
+	/** The card's width; 0 while no shell has said. */
+	get width(): number { return room; },
+	set width(value: number) { room = value; }
 };
 
-/** At `width`, a page shell's panel docks in the desktop sidebar beside it. */
-export function panelDocks(width: number): boolean {
-	return viewPanel.hostMounted && !platform.isMobile && (!layout.current?.sidebarOverlay || width >= 768);
-}
-
-/**
- * At `width`, a page shell (ViewShell) shows one pane at a time: on a phone, or
- * in a window no wider than one, unless its panel docks. 0 is a width not
- * measured yet.
- */
-export function panesStack(width: number, docked = panelDocks(width)): boolean {
-	return !docked && (platform.isMobile || (width > 0 && width <= 600));
+/** Whether a page shell (ViewShell) shows one pane at a time: on a phone, or in a narrow card. */
+export function panesStack(windowWidth = typeof window === 'undefined' ? 0 : window.innerWidth): boolean {
+	if (platform.isMobile) return true;
+	return room > 0 ? room < STACK_BELOW : windowWidth > 0 && windowWidth <= STACK_WINDOW;
 }

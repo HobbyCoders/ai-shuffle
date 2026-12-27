@@ -6,7 +6,7 @@
 	import { activeSession } from '../../frontend/src/lib/stores/active-session';
 	import type { PermissionRequestData } from '../../frontend/src/lib/components/PermissionRequest.svelte';
 	import type { UserQuestionData } from '../../frontend/src/lib/components/UserQuestion.svelte';
-	import WorkerName from '../src/shell/WorkerName.svelte';
+	import WorkerName from '$lib/components/layout/places/WorkerName.svelte';
 	import WorkerSwitcher from '../src/shell/WorkerSwitcher.svelte';
 	import MobilePromptDock from '../src/shell/MobilePromptDock.svelte';
 

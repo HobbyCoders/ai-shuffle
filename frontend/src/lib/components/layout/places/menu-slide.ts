@@ -1,14 +1,17 @@
 /**
- * Press the menu button, slide up to a place, let go: one movement.
+ * Press the menu button, slide up to a place, let go: one movement, with a
+ * finger or with the mouse.
  *
  * Only a touch that heads up takes it. A tap stays the button's click, and the
  * swipe home never starts on the button (`data-no-drawer-swipe`). The sheet
  * opens under the finger; what can be let go on carries `data-slide-to`, and
  * `data-under` marks the one the finger is on. Letting go there is a tap on it.
  * Anywhere else closes the menu, unless it was a flick. A second finger, or
- * Android taking the touch for a gesture of its own, closes it too.
+ * Android taking the touch for a gesture of its own, closes it too. A mouse
+ * needs no axis: any drag off the button opens the menu.
  */
-import { AXIS_SLOP } from './home-swipe';
+/** Movement before a gesture picks an axis. Below it, a touch is a tap. */
+export const AXIS_SLOP = 8;
 
 /** A flick this short opens the menu and no more: nobody has read what it ended on. */
 export const FLICK_MS = 200;
@@ -38,7 +41,7 @@ export function slideToPlace(node: HTMLElement, options: MenuSlide) {
 		under = el;
 		under?.setAttribute('data-under', '');
 	}
-	const placeAt = (touch: Touch) =>
+	const placeAt = (touch: { clientX: number; clientY: number }) =>
 		document.elementFromPoint(touch.clientX, touch.clientY)?.closest<HTMLElement>('[data-slide-to]') ?? null;
 	function end(): boolean {
 		const sliding = openedAt !== null;
@@ -94,6 +97,59 @@ export function slideToPlace(node: HTMLElement, options: MenuSlide) {
 		else options.close();
 	}
 
+	let press: { x: number; y: number } | null = null;
+	function mouseDown(event: MouseEvent) {
+		if (event.button !== 0) return;
+		press = { x: event.clientX, y: event.clientY };
+		window.addEventListener('mousemove', mouseMove);
+		window.addEventListener('mouseup', mouseUp);
+		window.addEventListener('blur', mouseGone);
+	}
+	function mouseEnd() {
+		press = null;
+		openedAt = null;
+		window.removeEventListener('mousemove', mouseMove);
+		window.removeEventListener('mouseup', mouseUp);
+		window.removeEventListener('blur', mouseGone);
+	}
+	/** The window lost the pointer: nobody will say where it was let go. */
+	function mouseGone() {
+		const opened = openedAt !== null;
+		point(null);
+		mouseEnd();
+		if (opened) options.close();
+	}
+	function mouseMove(event: MouseEvent) {
+		if (!press) return;
+		if (!(event.buttons & 1)) return mouseGone();
+		if (openedAt === null) {
+			if (Math.max(Math.abs(event.clientX - press.x), Math.abs(event.clientY - press.y)) <= AXIS_SLOP) return;
+			openedAt = event.timeStamp;
+			quietFocus();
+			options.open();
+		}
+		event.preventDefault();
+		point(placeAt(event));
+	}
+	function mouseUp(event: MouseEvent) {
+		if (event.button !== 0) return;
+		const opened = openedAt;
+		mouseEnd();
+		point(null);
+		if (opened === null) return;
+		if (event.target instanceof Node && node.contains(event.target)) {
+			// Let go back on the button: the slide is not also a click on it.
+			window.addEventListener('click', swallow, { capture: true, once: true });
+			setTimeout(() => window.removeEventListener('click', swallow, true));
+		}
+		if (event.timeStamp - opened < FLICK_MS) return;
+		const target = placeAt(event);
+		if (target) target.click();
+		else options.close();
+	}
+	const swallow = (event: Event) => { event.stopPropagation(); event.preventDefault(); };
+
+	node.addEventListener('mousedown', mouseDown);
 	node.addEventListener('touchstart', start, { passive: true });
 	node.addEventListener('touchmove', move, { passive: false });
 	node.addEventListener('touchend', release);
@@ -103,6 +159,8 @@ export function slideToPlace(node: HTMLElement, options: MenuSlide) {
 		destroy() {
 			point(null);
 			end();
+			mouseEnd();
+			node.removeEventListener('mousedown', mouseDown);
 			node.removeEventListener('touchstart', start);
 			node.removeEventListener('touchmove', move);
 			node.removeEventListener('touchend', release);

@@ -6,8 +6,8 @@
  * touch events. MobileAppLayout owns the listeners and the rendering.
  */
 
-/** Movement before the gesture picks an axis. Below it, a touch is a tap. */
-export const AXIS_SLOP = 8;
+import { AXIS_SLOP } from '$lib/components/layout/places/menu-slide';
+
 /** Past this share of the screen width, letting go completes the move. */
 export const SETTLE_FRACTION = 0.3;
 /**

@@ -24,8 +24,8 @@ Usage (all kit components export from $lib/components/layout/view):
 </ViewShell>
 Pass main's `back` to DetailPane's onBack (or your detail's back control).
 Keep detailOpen true when an item is selected; Shell owns phone push/pop history.
-No host (tests), below the desktop rail (<768px), or the phone shell: inline.
-Panel contexts and tokens travel automatically. Off-screen feature pages never claim.
+The list is a column at the left of the page's own card, beside the detail. In a
+narrow card (stores/view-panel) and on the phone the two take turns.
 -->
 <script lang="ts" module>
 	// Retained destinations share the browser stack: retire the old step before
@@ -33,13 +33,11 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 	const detailHistory = $state({ retiring: null as string | null });
 </script>
 <script lang="ts">
-	import { getAllContexts, getContext, onMount, tick, untrack, type Snippet } from 'svelte';
+	import { getContext, onMount, tick, untrack, type Snippet } from 'svelte';
 	import { page } from '$app/state';
 	import { appHistory, holdEntry } from '$lib/navigation/app-history.svelte';
-	import { layout } from '$lib/stores/layout.svelte';
-	import { panelDocks, panesStack, viewPanel } from '$lib/stores/view-panel.svelte';
+	import { panesStack } from '$lib/stores/view-panel.svelte';
 	import { FEATURE_PANEL_CONTEXT, type FeaturePanelContext } from '../feature-panel-context';
-	import PanelContext from './PanelContext.svelte';
 	import '../../settings/shell/settings.css';
 
 	interface Props {
@@ -64,10 +62,8 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 	}
 	let { panel, main, label, detailOpen = false, onBack, manageHistory = true, inheritScope = false, nestedPanes = false, contentFirst = false,
 		stacked = $bindable(false), detailKey }: Props = $props();
-	const contexts = getAllContexts();
 	const feature = getContext<FeaturePanelContext | undefined>(FEATURE_PANEL_CONTEXT);
 	const active = $derived(feature?.active ?? true);
-	const token = Symbol('view-panel');
 	const historyKey = $props.id();
 	let width = $state(0);
 	let mainSlot: HTMLElement | undefined = $state();
@@ -79,20 +75,13 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 		lastKey = key;
 		keyed = true;
 	});
-	const docked = $derived(panelDocks(width));
 	onMount(() => {
 		const measure = () => { width = window.innerWidth; };
 		measure();
 		window.addEventListener('resize', measure);
 		return () => window.removeEventListener('resize', measure);
 	});
-	$effect(() => { stacked = panesStack(width, docked); });
-
-	$effect(() => {
-		if (!active || !docked) return;
-		viewPanel.claim(token, bridgedPanel);
-		return () => viewPanel.release(token);
-	});
+	$effect(() => { stacked = panesStack(width); });
 
 	let pushed = false;
 	/** Releases this detail's entry from the navigations that must leave it first. */
@@ -167,18 +156,12 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 	}
 </script>
 
-{#snippet bridgedPanel()}<PanelContext {contexts}>{@render panel()}</PanelContext>{/snippet}
-
-<div class="view-shell" class:settings-shell={!inheritScope} data-view-shell={label}
-	style:--view-panel-width={`${(layout.current?.sidebarWidth ?? 320) - 56}px`}
-	data-docked={docked || undefined} data-stacked={stacked ? '' : undefined}
+<div class="view-shell" class:settings-shell={!inheritScope} data-view-shell={label} data-stacked={stacked ? '' : undefined}
 	data-content-first={contentFirst || undefined}
 	data-pane={stacked ? (contentFirst || detailOpen ? 'detail' : 'panel') : undefined}>
-	{#if !docked}
-		<div class="inline-panel" hidden={stacked && (contentFirst || detailOpen)} inert={stacked && (contentFirst || detailOpen)}>
-			{@render bridgedPanel()}
-		</div>
-	{/if}
+	<div class="inline-panel" hidden={stacked && (contentFirst || detailOpen)} inert={stacked && (contentFirst || detailOpen)}>
+		{@render panel()}
+	</div>
 	<section class="view-main-slot st-scroll" class:settings-viewport={nestedPanes} class:st-dpane={!nestedPanes} aria-label="Details" bind:this={mainSlot} hidden={stacked && !contentFirst && !detailOpen} inert={stacked && !contentFirst && !detailOpen}>
 		<div class="view-titlebar" aria-hidden="true"></div>
 		{@render main(back)}
@@ -186,9 +169,10 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 </div>
 
 <style>
-	.view-shell { display: grid; grid-template-columns: var(--view-panel-width, 264px) minmax(0, 1fr); height: 100%; min-height: 0; min-width: 0; }
-	.view-shell[data-docked], .view-shell[data-stacked] { grid-template-columns: minmax(0, 1fr); }
-	.inline-panel { min-height: 0; min-width: 0; border-right: 1px solid var(--sidebar-border); }
+	.view-shell { display: grid; grid-template-columns: clamp(248px, 32%, 320px) minmax(0, 1fr); height: 100%; min-height: 0; min-width: 0; }
+	.view-shell[data-stacked] { grid-template-columns: minmax(0, 1fr); }
+	/* --shell-top: the hidden side panel's control floats over the page's top left. */
+	.inline-panel { box-sizing: border-box; min-height: 0; min-width: 0; padding-top: var(--shell-top, 0px); border-right: 1px solid var(--border); }
 	.view-main-slot { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; container: st-detail / inline-size; }
 	/* One stable, invisible window-drag band, including when no object is
 	   selected. Sticky so it stays at the top while the detail scrolls; the
@@ -198,6 +182,6 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 	.view-shell[data-stacked] .view-titlebar { display: none; }
 	.inline-panel[hidden], .view-main-slot[hidden] { display: none; }
 	.view-shell[data-stacked] .inline-panel { border-right: 0; }
-	.view-shell[data-stacked] .view-main-slot { scrollbar-gutter: auto; }
+	.view-shell[data-stacked] .view-main-slot { box-sizing: border-box; padding-top: var(--shell-top, 0px); scrollbar-gutter: auto; }
 	.view-shell[data-stacked][data-content-first] :global(.st-dtop .st-back) { display: none; }
 </style>

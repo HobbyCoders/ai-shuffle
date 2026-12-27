@@ -10,7 +10,7 @@ These are the basics once [First run](/docs/getting-started/first-run) is done.
 
 ## Start a chat
 
-1. Click **New session** at the top of the sidebar.
+1. Click **Ask anything** at the foot of the side panel.
 2. Pick an **agent** and a **model** in the composer.
 3. Type your message and press Enter.
 4. Watch the reply and the agent's tool use stream in.
@@ -21,7 +21,7 @@ You can change the reasoning effort and turn **Fast mode** on or off (where the 
 
 Agents decide how the AI behaves.
 
-1. Open **Agents** in the sidebar.
+1. Open **Agents** from the menu beside **Ask anything**.
 2. Click **New agent**.
 3. Give it a **name**, write its **prompt** (its instructions), and choose its **tools**.
 4. Changes save as you type. Click **Done** to close the editor.
@@ -30,7 +30,7 @@ You can also choose **Generate** to create an agent from a short description. Th
 
 ## Set up a project
 
-1. Open **Projects** in the sidebar.
+1. Open **Projects** from the menu beside **Ask anything**.
 2. Click **New project**.
 3. Choose the folder with your code.
 4. Use the project's tabs to add project-only MCP servers, agents, hooks and memory.

@@ -4,12 +4,18 @@
 	 *
 	 * Not a chat row: it has no swipe, no long press, no menu and no hover
 	 * actions, because the agent's conversation cannot be moved, settled,
-	 * snoozed, archived or deleted. A click opens the conversation, which
+	 * snoozed, archived or deleted. On the desktop it is a card of its own that
+	 * never scrolls away, with the call beside it. A click opens the conversation, which
 	 * lives on the agent's home worker and opens here as a mirrored chat does
 	 * on any other worker. On the phone's home it is a panel above the lanes, so
 	 * it does not read as one more chat to settle or snooze.
 	 */
 	import type { AgentRowState } from './agent-row';
+	import { onMount } from 'svelte';
+	import { AudioLines } from 'lucide-svelte';
+	import { isVoiceEnabled } from '$lib/api/voice';
+	import { isCallSurfaceActive, startCallForSession, voiceCallState } from '$lib/services/voiceCall';
+	import { reportCallStartFailure } from '$lib/services/voiceCallOutcome';
 	import StateLine, { type LineState } from '$lib/components/ui/StateLine.svelte';
 
 	interface Props {
@@ -18,132 +24,94 @@
 		/** The conversation is the chat on screen. */
 		active?: boolean;
 		phone?: boolean;
+		/** At rest: how long ago it last did anything. */
+		lastActive?: string | null;
+		/** Desktop: the conversation a call from here belongs to. */
+		callId?: string | null;
 		onOpen: () => void;
 	}
 
-	let { name, state, active = false, phone = false, onOpen }: Props = $props();
+	let { name, state: status, active = false, phone = false, lastActive = null, callId = null, onOpen }: Props = $props();
 
-	const initial = $derived(([...name.trim()][0] ?? 'A').toUpperCase());
-	const line = $derived<LineState>(state.kind === 'working' ? 'working' : state.kind === 'needs' ? 'needs' : 'done');
+	const line = $derived<LineState>(status.kind === 'working' ? 'working' : status.kind === 'needs' ? 'needs' : 'done');
 	const waitingLabel = $derived(
-		state.waiting === null ? '' : `, ${state.waiting} waiting for you`
+		status.waiting === null ? '' : `, ${status.waiting} waiting for you`
 	);
-	// The phone's panel has no count badge, so its status line says what waits,
-	// also while the agent's worker is offline.
-	const phoneLabel = $derived(
-		state.waiting === null ? state.label
-			: state.kind === 'needs' ? `${state.waiting} waiting for you`
-				: `${state.label}, ${state.waiting} waiting for you`
+	// The status line says what waits, also while the agent's worker is offline.
+	const said = $derived(
+		status.waiting === null ? (lastActive ? `Last active ${lastActive}` : status.label)
+			: status.kind === 'needs' ? `${status.waiting} waiting for you`
+				: `${status.label}, ${status.waiting} waiting for you`
 	);
+
+	let voice = $state(false);
+	let calling = $state(false);
+	onMount(() => { if (!phone) void isVoiceEnabled().then((on) => { voice = on; }, () => {}); });
+	const canCall = $derived(!phone && voice && !!callId && status.kind !== 'offline' && !isCallSurfaceActive($voiceCallState, callId));
+	/** The call runs in its conversation, so that opens first. */
+	async function call() {
+		if (!callId || calling) return;
+		calling = true;
+		onOpen();
+		try {
+			await startCallForSession(callId, { attach: true });
+		} catch (error) {
+			reportCallStartFailure(error, callId);
+		} finally {
+			calling = false;
+		}
+	}
 </script>
 
+{#snippet row()}
 <button
 	type="button"
 	class="agent-row"
 	class:active
 	class:phone
 	aria-current={active ? 'page' : undefined}
-	aria-label={`${name}, ${state.label}${waitingLabel}`}
+	aria-label={`${name}, ${status.label}${waitingLabel}`}
 	title={name}
 	data-agent-row
-	data-ui-agent-status={state.kind}
-	data-ui-agent-waiting={state.waiting ?? 0}
+	data-ui-agent-status={status.kind}
+	data-ui-agent-waiting={status.waiting ?? 0}
 	onclick={onOpen}
 >
-	{#if phone}
-		<span class="face"><StateLine state={line} width={24} height={14} /></span>
-	{:else}
-		<span class="mark" aria-hidden="true">{initial}</span>
-	{/if}
+	<span class="face"><StateLine state={line} width={phone ? 24 : 26} height={14} /></span>
 	<span class="body">
 		<span class="nm">{name}</span>
-		<span class="st {state.kind}">{#if !phone}<span class="dot {state.kind}" aria-hidden="true"></span>{/if}{phone ? phoneLabel : state.label}</span>
+		<span class="st {status.kind}">{said}</span>
 	</span>
-	{#if phone}
-		<span class="talk" aria-hidden="true">Talk</span>
-	{:else if state.waiting !== null}
-		<span class="count" aria-hidden="true" title="Waiting for you">{state.waiting}</span>
-	{/if}
+	{#if phone}<span class="talk" aria-hidden="true">Talk</span>{/if}
 </button>
+{/snippet}
+
+{#if phone}{@render row()}{:else}
+	<div class="agent-card" class:active data-agent-card>
+		{@render row()}
+		{#if canCall}
+			<button type="button" class="call" aria-label={`Talk to ${name}`} title={`Talk to ${name}`} disabled={calling} aria-busy={calling || undefined} onclick={call}>
+				<AudioLines size={18} strokeWidth={1.8} aria-hidden="true" />
+			</button>
+		{/if}
+	</div>
+{/if}
 
 <style>
-	.agent-row {
-		display: grid;
-		grid-template-columns: 28px minmax(0, 1fr) auto;
-		align-items: center;
-		column-gap: 9px;
-		width: 100%;
-		margin-top: 8px;
-		padding: 6px 8px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-control);
-		background: var(--sidebar);
-		color: var(--sidebar-foreground);
-		text-align: left;
-		cursor: pointer;
-		transition: background-color 120ms ease;
-	}
-	.agent-row:hover { background: var(--row-hover); }
-	.agent-row.active,
-	.agent-row.active:hover { background: var(--row-selected); }
-	.agent-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-
-	.mark {
-		display: grid;
-		place-items: center;
-		width: 28px;
-		height: 28px;
-		border-radius: 50%;
-		background: color-mix(in oklab, var(--primary) 16%, var(--sidebar));
-		color: var(--primary);
-		font-size: 13px;
-		font-weight: 600;
-	}
-
+	.agent-card { display: flex; align-items: center; min-height: 62px; border-radius: var(--float-radius); background: var(--background); box-shadow: var(--float-edge), 0 1px 3px color-mix(in oklch, black 5%, transparent); }
+	.agent-card.active { background: color-mix(in oklab, var(--row-selected) 60%, var(--background)); }
+	.agent-row { display: grid; flex: 1; grid-template-columns: 26px minmax(0, 1fr); align-items: center; column-gap: 12px; min-width: 0; min-height: 62px; padding: 8px 12px; border: 0; border-radius: var(--float-radius); background: none; color: var(--foreground); font: inherit; text-align: left; cursor: pointer; }
+	.agent-card .agent-row:hover { background: var(--row-hover); }
+	.agent-row:focus-visible, .call:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+	.call { display: grid; flex: none; place-items: center; width: 38px; height: 38px; margin: 0 12px 0 4px; padding: 0; border: 0; border-radius: 50%; background: var(--muted); color: var(--foreground); cursor: pointer; }
+	.call:hover { background: color-mix(in oklab, var(--foreground) 10%, var(--muted)); }
+	.call:disabled { opacity: 0.6; cursor: progress; }
 	.body { display: block; min-width: 0; }
-	.nm {
-		display: block;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: 13.5px;
-		font-weight: 500;
-		line-height: 19px;
-	}
-	.st {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		font-size: 12px;
-		line-height: 16px;
-		color: var(--muted-foreground);
-	}
-
-	.dot {
-		flex: none;
-		width: 7px;
-		height: 7px;
-		border-radius: 50%;
-		background: var(--subtle-foreground);
-		forced-color-adjust: none;
-	}
-	.dot.working { background: var(--primary); }
-	.dot.quiet { background: transparent; box-shadow: inset 0 0 0 1.5px var(--subtle-foreground); }
-	.dot.needs { border-radius: 1.5px; background: var(--warning); transform: rotate(45deg); }
-	.dot.offline { background: transparent; box-shadow: inset 0 0 0 1.5px var(--destructive); }
-
-	.count {
-		min-width: 20px;
-		height: 20px;
-		padding: 0 6px;
-		border-radius: 10px;
-		background: var(--primary);
-		color: var(--primary-foreground);
-		font-size: 11.5px;
-		font-weight: 600;
-		line-height: 20px;
-		text-align: center;
-	}
+	.nm, .st { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.nm { font-size: 15.5px; font-weight: 600; line-height: 21px; letter-spacing: -0.01em; }
+	.st { font-size: 14px; line-height: 21px; color: var(--muted-foreground); }
+	.agent-card .face { width: 26px; height: 14px; background: none; }
+	.agent-card .st.needs { color: var(--foreground); }
 
 	/* The panel: the thumb bar's surface, where a chat has none. Its left edge sits
 	   out from the chats' so their names still line up under the agent's. */
