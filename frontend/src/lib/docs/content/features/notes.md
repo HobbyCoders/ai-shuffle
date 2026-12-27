@@ -10,7 +10,7 @@ Notes are a simple place for ideas, bugs and plans. They are not tied to a proje
 
 ## Create a note
 
-1. Open **Notes** in the sidebar.
+1. Open **Notes** from the menu at the foot of the side panel.
 2. Choose **New note**.
 3. Type a title and the note. Notes save as you type.
 4. Add tags if you like.

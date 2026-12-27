@@ -163,7 +163,7 @@
 		--composer-shadow: var(--shadow-s);
 		--composer-shadow-phone: var(--shadow-m);
 
-		/* Sidebar plane. The rail shares it. Row fills derive from the plane so a
+		/* Sidebar plane. Row fills derive from the plane so a
 		   theme preset's sidebar keeps working. */
 		--row-hover: color-mix(in oklab, var(--sidebar-foreground) 5%, var(--sidebar));
 		--row-selected: color-mix(in oklab, var(--sidebar-foreground) 14%, var(--sidebar));
@@ -174,8 +174,6 @@
 		--sidebar-accent: oklch(1 0 0 / 0.05);
 		--sidebar-accent-active: oklch(1 0 0 / 0.085);
 		--sidebar-muted: oklch(0.715 0.008 265);
-		/* Rail, list panel and canvas read as three layers: a hairline between rail and panel. */
-		--rail-seam: color-mix(in oklab, var(--sidebar-foreground) 8%, transparent);
 
 		/* Surface effects */
 		--code-bg: oklch(0.195 0.004 265);
@@ -298,7 +296,7 @@
 		--switch-on: var(--primary);
 		--switch-thumb: oklch(1 0 0);
 		--switch-thumb-edge: oklch(0 0 0 / 0.18);
-		/* A selected segment rises above its track, like a selected rail item. */
+		/* A selected segment rises above its track, like a selected row. */
 		--segment-selected: color-mix(in oklch, var(--foreground) 30%, var(--card));
 	}
 
@@ -377,7 +375,7 @@
 		--composer-shadow: 0 1px 2px oklch(0 0 0 / 0.04), 0 6px 20px oklch(0 0 0 / 0.06);
 		--composer-shadow-phone: var(--composer-shadow);
 
-		/* Sidebar plane. The rail shares it. */
+		/* Sidebar plane. */
 		--row-hover: color-mix(in oklab, var(--sidebar-foreground) 2.5%, var(--sidebar));
 		--row-selected: color-mix(in oklab, var(--sidebar-foreground) 4.5%, var(--sidebar));
 		--rail-selected: color-mix(in oklab, var(--sidebar-foreground) 11%, var(--sidebar));
@@ -387,7 +385,6 @@
 		--sidebar-accent: oklch(0.21 0.01 250 / 0.045);
 		--sidebar-accent-active: oklch(0.21 0.01 250 / 0.085);
 		--sidebar-muted: oklch(0.488 0.008 90);
-		--rail-seam: transparent;
 
 		/* Surface effects */
 		--code-bg: oklch(0.975 0.002 250);
@@ -1228,7 +1225,7 @@ html.desktop:not(.desktop-fullscreen) {
 /* `.view-panel > .panel-header`, not every `.panel-header`: the Browser and
    Changed files panels use that class name below the title band, and a drag
    region there swallowed every click on their address bar and buttons. */
-html.desktop :is(.sb-head, .topbar, .rail-titlebar, .view-panel > .panel-header, .p-head, .view-titlebar, .st-dtop, .page-terminal > .bar) {
+html.desktop :is(.sb-head, .topbar, .view-panel > .panel-header, .p-head, .view-titlebar, .st-dtop, .page-terminal > .bar) {
 	-webkit-app-region: drag;
 	app-region: drag;
 	user-select: none;

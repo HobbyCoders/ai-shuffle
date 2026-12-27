@@ -2044,7 +2044,7 @@
 	}
 	/* Nothing in the list gives up height to fit: a long list scrolls. */
 	.list > * { flex: none; }
-	.headline { margin: 14px 12px 12px; font-size: 28px; font-weight: 600; line-height: 1.15; letter-spacing: -0.03em; color: var(--foreground); text-wrap: balance; }
+	.headline { margin: 20px 12px 12px; font-size: 28px; font-weight: 600; line-height: 1.15; letter-spacing: -0.03em; color: var(--foreground); text-wrap: balance; }
 	.desk .cards ~ .cards { margin-top: 18px; }
 	.quiet { margin-top: 12px; }
 	.cards, .proj-group { display: flex; flex-direction: column; }

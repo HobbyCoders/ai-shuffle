@@ -394,7 +394,7 @@ html:root[data-platform='mobile'] .chat-view.is-empty .input-slot.empty-input-la
 html:root[data-platform='mobile'] .chat-view.is-empty .input-slot.empty-input-layout[data-panel-flow] { position: static;
 }
 
-/* SessionCard, Sidebar, SidebarRail, SidebarSheet and WorkspaceCustomize size
+/* SessionCard, Sidebar and SidebarSheet size
    their own touch targets (class:phone and @media (hover: none)). */
 
 /* Shared buttons and switches own their drawn size and invisible touch target. */

@@ -12,7 +12,7 @@ Automations run while you are away, so use an API key for them rather than a sub
 
 ## Create an automation
 
-1. Open **Automations** in the sidebar and choose **New automation**.
+1. Open **Automations** from the menu at the foot of the side panel and choose **New automation**.
 2. Pick one or more **triggers** (see below).
 3. Write the **prompt**: what the agent should do each time.
 4. Choose the **agent**, and optionally the **model**. Without a model, runs use the same default as a new chat.

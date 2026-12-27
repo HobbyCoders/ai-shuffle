@@ -10,7 +10,7 @@ The **Files** page lets you browse your workspace and manage its files without l
 
 ## Use the file browser
 
-Open **Files** in the sidebar. From there you can:
+Open **Files** from the menu at the foot of the side panel. From there you can:
 
 - move between folders with the path at the top;
 - show or hide hidden files;

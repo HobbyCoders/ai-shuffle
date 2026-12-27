@@ -8,7 +8,7 @@ order: 6
 
 An agent is a saved setup for the AI: its instructions, the tools it may use, the other agents it can call, its plugins and its memory. Switch agents to get different behavior from the same install. A coding assistant, a code reviewer and a plain chatbot can each be their own agent.
 
-Manage agents on the **Agents** page in the sidebar. Click an agent to edit it.
+Manage agents on the **Agents** page. Open it from the menu at the foot of the side panel. Click an agent to edit it.
 
 An agent does not fix the model. You pick the model, reasoning effort and permission mode in the composer for each chat, and you can change them mid-conversation. The same agent can run on a cheap model in one chat and a powerful one in the next.
 
