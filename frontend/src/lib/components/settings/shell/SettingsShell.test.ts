@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tick } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 
@@ -36,7 +36,6 @@ import { registerSearchShortcut } from '$lib/services/search-shortcut';
 import { FEATURE_PANEL_CONTEXT } from '$lib/components/layout/feature-panel-context';
 import { settingsNav, encodeTarget } from '$lib/settings/navigation.svelte';
 import { aiContentPrefill, supportCaps, supportReportDialog } from '$lib/stores/support-report.svelte';
-import { loadCollection } from '../pages';
 import SettingsShell from './SettingsShell.svelte';
 import { resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
@@ -163,22 +162,17 @@ describe('SettingsShell Ctrl+K', () => {
 });
 
 describe('SettingsShell read-only', () => {
-	// The banner's link opens a lazily imported page. Import it first, so this
-	// test measures the link and not how busy the runner is.
-	beforeAll(async () => { await loadCollection('devices'); }, 60_000);
-
-	it('shows the approval banner and disables controls', async () => {
+	it('says the device is not the owner, promises no approval, and disables controls (#2264)', async () => {
 		admin.set(false);
 		render(SettingsShell);
-		const banner = screen.getByText('This device needs approval').closest('[role="status"]')!;
-		expect(banner.textContent).toContain('Approve from an approved device');
+		const banner = screen.getByText('This device is not the owner').closest('[role="status"]')!;
+		expect(banner.textContent).toContain('Settings are read-only here');
+		expect(banner.textContent).not.toMatch(/approv/i);
 		const theme = screen.getByRole('group', { name: 'Theme' });
 		for (const name of ['Light', 'Dark', 'System']) {
 			expect((within(theme).getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
 		}
 		expect((screen.getByRole('combobox', { name: 'Time zone' }) as HTMLSelectElement).disabled).toBe(true);
-		await fireEvent.click(screen.getByRole('button', { name: 'Open Devices' }));
-		await screen.findByRole('heading', { level: 1, name: 'Devices' });
 	});
 });
 
@@ -203,7 +197,7 @@ describe('SettingsShell read-only AI content report', () => {
 		const { container } = render(SettingsShell, {
 			initialItemId: encodeTarget({ category: 'system', anchor: 'system.reportProblem' })
 		});
-		expect(screen.getByText('This device needs approval')).toBeTruthy();
+		expect(screen.getByText('This device is not the owner')).toBeTruthy();
 		const excerpt = (await screen.findByLabelText('The AI output')) as HTMLTextAreaElement;
 		expect(excerpt.value).toBe('Reported reply');
 		expect(excerpt.matches(':disabled')).toBe(false);

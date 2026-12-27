@@ -1,9 +1,9 @@
 /**
- * Read-only mode. The only web viewer without owner rights is the owner's own
- * paired device that is not approved yet (`is_admin: false`). Settings then
- * shows everything read-only under one approval banner: primitives disable
+ * Read-only mode, for a signed-in viewer without owner rights (`is_admin: false`),
+ * such as a browser paired with a code. Nothing can approve it later. Settings then
+ * shows everything read-only under one banner: primitives disable
  * themselves, DetailPane disables its body, and 403s on load become a quiet
- * "Available after approval" state.
+ * "Only available to the owner" state.
  */
 import { getContext, setContext } from 'svelte';
 import { fromStore } from 'svelte/store';
@@ -57,8 +57,8 @@ function errorMessage(err: unknown): string {
 }
 
 /**
- * Run a settings load. A 403 (unapproved device) is `forbidden`, not an
- * error: render "Available after approval" and log nothing.
+ * Run a settings load. A 403 (not the owner) is `forbidden`, not an
+ * error: render "Only available to the owner" and log nothing.
  */
 export async function loadState<T>(load: () => Promise<T>): Promise<LoadState<T>> {
 	try {
@@ -69,4 +69,4 @@ export async function loadState<T>(load: () => Promise<T>): Promise<LoadState<T>
 	}
 }
 
-export const FORBIDDEN_TEXT = 'Available after approval';
+export const FORBIDDEN_TEXT = 'Only available to the owner';

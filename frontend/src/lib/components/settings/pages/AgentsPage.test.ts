@@ -55,7 +55,7 @@ describe('a failed load inserts nothing between the groups (#1403)', () => {
 
 		answer = 403;
 		resourceSync.invalidate(['settings']);
-		await screen.findByRole('button', { name: 'Chat instructions Available after approval' });
+		await screen.findByRole('button', { name: 'Chat instructions Only available to the owner' });
 		expect(screen.queryByText(loadError)).toBeNull();
 		expect(screen.queryByText('Database unavailable')).toBeNull();
 		expect(container.querySelector('p.st-msg')).toBeNull();
@@ -103,7 +103,7 @@ describe('chat instructions', () => {
 		await screen.findByText('Disk full');
 		transport.get.mockRejectedValue({ status: 403, detail: 'Forbidden' });
 		resourceSync.invalidate(['settings']);
-		await screen.findByRole('button', { name: /^Chat instructions Available after approval/ });
+		await screen.findByRole('button', { name: /^Chat instructions Only available to the owner/ });
 		expect(screen.queryByLabelText('Chat instructions', { selector: 'textarea' })).toBeNull();
 		expect(screen.getByRole('alert').textContent).toBe('Disk full');
 	});

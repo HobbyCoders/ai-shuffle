@@ -1,6 +1,6 @@
 <script lang="ts">
 	/**
-	 * EmptyDetail: what the detail pane shows with nothing selected, or a quiet state such as "Available after approval".
+	 * EmptyDetail: what the detail pane shows with nothing selected, or a quiet state such as "Only available to the owner".
 	 *
 	 * Inside a list (ListEmptyScope) it is a muted line, because the detail pane
 	 * beside it carries the explanation and the create action. On a phone the

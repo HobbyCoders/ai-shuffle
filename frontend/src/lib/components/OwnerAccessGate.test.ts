@@ -43,6 +43,22 @@ describe('OwnerAccessGate sign-in', () => {
 	});
 });
 
+describe('OwnerAccessGate notice', () => {
+	it('offers a pairing code, not an account sign-in browsers do not have (#2264)', () => {
+		// What a browser gets at the remote access address: a password exists, but not here.
+		const view = render(OwnerAccessGate, {
+			status: { ...base, login_available: false }, authenticated: false, onDone: vi.fn(), onRetry: vi.fn(),
+		});
+		expect(view.getByRole('status').textContent).toContain('cannot sign in to AI Shuffle at this address');
+		expect(view.queryByLabelText('Owner password')).toBeNull();
+		expect(view.getByRole('link', { name: 'Connect with a code' }).getAttribute('href')).toBe('/pair');
+		// "Add device" starts with a worker invite, which /pair refuses: name the kind that works.
+		expect(view.getByText(/Settings → Devices → Add device → Phone or browser\./)).toBeTruthy();
+		expect(view.getByText(/not open your other chats, the Vault or owner settings/)).toBeTruthy();
+		expect(view.queryByText(/remote browsers connect through your HobbyCoders account/)).toBeNull();
+	});
+});
+
 describe('OwnerAccessGate password creation', () => {
 	it('checks length and confirmation locally before saving, honouring the worker minimum', async () => {
 		const onDone = vi.fn();

@@ -230,7 +230,7 @@ function same(a: VaultForm, b: VaultForm): boolean {
 
 const PREVIEW_TEXT = 'A preview sign-in cannot open the Vault.';
 export const INSECURE_TEXT =
-	"The Vault is not available on this connection. Open Settings in the AI Shuffle desktop app window, or through this worker's HTTPS remote access address.";
+	"The Vault is not available on this connection. Open Settings in the desktop app window, or in the Android app signed in to the worker's HobbyCoders account. Docker without Android: use the desktop app on another computer in the worker network.";
 
 /** HTTPS or loopback, the only connections the worker accepts a secret on. */
 function secureConnection(): boolean {
@@ -240,7 +240,7 @@ function secureConnection(): boolean {
 export class VaultModel {
 	loading = $state(false);
 	loaded = $state(false);
-	/** Not the owner (an unapproved device). */
+	/** Not the owner (such as a browser paired with a code). */
 	forbidden = $state(false);
 	/** Why the Vault cannot be shown here at all (connection, preview). */
 	blocked = $state('');
@@ -291,7 +291,7 @@ export class VaultModel {
 			this.loaded = true;
 			this.reconcile();
 		} catch (e) {
-			// An unapproved device is read-only everywhere in Settings. For the owner,
+			// A device that is not the owner is read-only everywhere in Settings. For the owner,
 			// a refusal is about this connection: the worker says why.
 			if (isForbidden(e) && settingsAccess.readOnly) this.forbidden = true;
 			else if (isForbidden(e)) this.block(getErrorMessage(e, INSECURE_TEXT));

@@ -70,7 +70,7 @@ interface ProvidersState {
 	providers: ModelProvider[];
 	providersLoading: boolean;
 	providersError: string;
-	/** The worker refused the registry read (owner-only; an unapproved device). */
+	/** The worker refused the registry read (owner-only). */
 	providersForbidden: boolean;
 	/** Id whose enabled flag is being saved, or null. */
 	togglingProviderId: string | null;
@@ -96,7 +96,7 @@ interface ProvidersState {
 	// ----- Claude Code mode (from /settings/claude-auth) -----
 	claude: ClaudeAuthSummary | null;
 	claudeError: string | null;
-	/** The worker refused the read (an unapproved device). */
+	/** The worker refused the read (not the owner). */
 	claudeForbidden: boolean;
 
 	// ----- Usage snapshot (from /usage/limits) -----
