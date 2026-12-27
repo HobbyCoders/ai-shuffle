@@ -438,21 +438,15 @@ async def test_membership_change_during_the_pass_stops_early_deletes(pg_workers,
     assert len(ops_of(source, "sessions")) < len(before["sessions"])
 
 
-@pytest.mark.parametrize("catches_up", [False, True])
-async def test_restored_receiver_nobody_knows_about_recovers(pg_workers, monkeypatch, catches_up):
-    """S6, no signal yet: both pruners delete on the stale acknowledgement; the text comes back all the same.
-
-    A catch-up brings what the log lacks; from an older peer the full copy and the repair do.
-    """
+async def test_restored_receiver_nobody_knows_about_recovers_by_state_copy(pg_workers, monkeypatch):
+    """S6, no signal yet: both pruners delete on the stale acknowledgement; the copy and repair restore the text."""
     a, b, c, served_a, _served_c, acked = await restored_receiver(pg_workers)
-    served_a.catch_up = catches_up
     age_ops(a, 2)
     age_ops(c, 2)
     await prune_with_cached_ack(a, b, acked, monkeypatch)
     await prune_with_cached_ack(c, b, acked, monkeypatch)
-    assert bool((await sync(b, served_a)).get("snapshot_required")) is not catches_up
-    if not catches_up:
-        await fill_from(b, served_a, monkeypatch)
+    assert (await sync(b, served_a)).get("snapshot_required")
+    await fill_from(b, served_a, monkeypatch)
     assert frames(b) == frames(a) == WHOLE_REPLY
     # Later writes still flow by ops.
     publish(a, 1)

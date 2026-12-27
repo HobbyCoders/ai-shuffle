@@ -197,8 +197,7 @@ async def test_transcript_op_count_is_bounded_without_deleting_content(pg_worker
     assert op_count(source) == 1
 
 
-@pytest.mark.parametrize("current", [True, False], ids=["catch-up", "older-peer"])
-async def test_long_offline_peer_automatically_recovers_then_resumes_op_sync(pg_workers, monkeypatch, current):
+async def test_long_offline_peer_automatically_recovers_then_resumes_op_sync(pg_workers, monkeypatch):
     source, online, offline = (pg_workers(name) for name in ("source", "online", "offline"))
     with source.active():
         engine.create_network("Retention")
@@ -225,22 +224,21 @@ async def test_long_offline_peer_automatically_recovers_then_resumes_op_sync(pg_
     assert protected_rows(source) == before
     with source.active():
         assert store.requires_snapshot({source.device_id: {"1": 0}})
-    # No call of its own from the test: the ordinary exchange must select the recovery.
-    served.catch_up = current
+    # No receive_state call from the test: the ordinary exchange must select it.
     recovered = await sync(offline, served)
-    assert recovered["caught_up" if current else "snapshot_required"]
+    assert recovered["snapshot_required"]
     monkeypatch.setattr(transcripts, "_link", lambda device_id: transport.PeerLink(
         device_id, [served.base_url] if device_id == source.device_id else []))
     with offline.active():
-        assert transcripts.pending() is not current  # a catch-up brings them itself
+        assert transcripts.pending()
         async with httpx.AsyncClient(transport=served.transport()) as client:
             assert await transcripts.run_once(client)
         assert not transcripts.pending()
     assert transcript(offline) == transcript(source)
     assert [r["seq"] for r in transcript(offline)] == list(range(1, 16))
     assert len({r["id"] for r in transcript(offline)}) == 15
-    for route in ("/state", "/transcripts"):
-        assert any(path.endswith(route) for _, path in served.requests) is not current
+    assert any(path.endswith("/state") for _, path in served.requests)
+    assert any(path.endswith("/transcripts") for _, path in served.requests)
     # LWW apply is idempotent and subsequent writes take the normal op path.
     served.requests.clear()
     publish(source, 2)

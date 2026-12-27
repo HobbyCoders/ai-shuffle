@@ -40,13 +40,14 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import groupby
-from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 from uuid import uuid4
 
 from app.core import encryption, gemini_provider, native_providers
 from app.db import network as store
 from app.db.base import background_database_work, fetch_dicts, get_db
 from app.db.profiles import RETIRED_BUILTIN_IDS
+from app.db.session_events import one_wake
 from app.network import crypto, envelope as envelope_mod, identity as identity_mod, membership, policy, nested_secret_sync
 from app.network.envelope import Envelope, OP_DELETE, OP_UPSERT
 from app.network.membership import Member
@@ -2376,7 +2377,33 @@ def _apply_membership(cursor, ctx: NetworkContext, plaintext: Mapping[str, Any])
                             last_incarnation_accepted=int(last_incarnation), _conn=conn)
         # Nothing buffered from the removed device will ever apply.
         store.clear_pending_origin(cursor, member.device_id)
-        _withdraw_late_admissions(cursor, ctx, members, member, generation)
+        # Certificates the removed device issued past the point its revoker
+        # honours were applied here but rejected by the revoker: unwind them
+        # so every member agrees on who is in the network.
+        for op in store.membership_ops_after(cursor, member.device_id, int(last_incarnation),
+                                             int(member.last_seq_accepted or 0)):
+            parts = str(op.get("record_id") or "").split(":")
+            if len(parts) != 3 or parts[0] != "cert":
+                continue
+            late = members.get(parts[1])
+            if late is None or late.status != membership.STATUS_ACTIVE or late.device_id == ctx.device_id:
+                continue
+            row = store.get_member(late.device_id, _conn=conn)
+            if not row or row.get("added_by") != member.device_id:
+                continue
+            members[late.device_id] = membership.Member(
+                device_id=late.device_id, signing_public=late.signing_public,
+                encryption_public=late.encryption_public, name=late.name, kind=late.kind,
+                generation=generation, status=membership.STATUS_REVOKED, last_seq_accepted=0,
+                last_incarnation_accepted=0)
+            store.upsert_member(device_id=late.device_id, name=late.name, kind=late.kind,
+                                signing_public=crypto.b64u_encode(late.signing_public),
+                                encryption_public=crypto.b64u_encode(late.encryption_public),
+                                generation=generation, status=membership.STATUS_REVOKED,
+                                last_seq_accepted=0, last_incarnation_accepted=0, _conn=conn)
+            store.clear_pending_origin(cursor, late.device_id)
+            logger.warning("Device %s was admitted by %s after its revocation point; membership withdrawn",
+                           late.device_id, member.device_id)
         if member.device_id == ctx.device_id:
             logger.error("This device was removed from network %s", ctx.network_id)
         # A recovery certificate under a predecessor key is no longer an
@@ -2398,38 +2425,6 @@ def _apply_membership(cursor, ctx: NetworkContext, plaintext: Mapping[str, Any])
         store.update_state(_conn=conn, generation=generation)
     ctx.members = members
     # The membership record itself is materialized by the generic path.
-
-
-def _withdraw_late_admissions(cursor, ctx: NetworkContext, members: Dict[str, Member], removed: Member,
-                              generation: int) -> None:
-    """Certificates a removed device issued past the point its revoker honours
-    were applied here but rejected by the revoker: unwind them so every
-    member agrees on who is in the network."""
-    conn = _CursorConn(cursor)
-    for op in store.membership_ops_after(cursor, removed.device_id, int(removed.last_incarnation_accepted or 0),
-                                         int(removed.last_seq_accepted or 0)):
-        parts = str(op.get("record_id") or "").split(":")
-        if len(parts) != 3 or parts[0] != "cert":
-            continue
-        late = members.get(parts[1])
-        if late is None or late.status != membership.STATUS_ACTIVE or late.device_id == ctx.device_id:
-            continue
-        row = store.get_member(late.device_id, _conn=conn)
-        if not row or row.get("added_by") != removed.device_id:
-            continue
-        members[late.device_id] = membership.Member(
-            device_id=late.device_id, signing_public=late.signing_public,
-            encryption_public=late.encryption_public, name=late.name, kind=late.kind,
-            generation=generation, status=membership.STATUS_REVOKED, last_seq_accepted=0,
-            last_incarnation_accepted=0)
-        store.upsert_member(device_id=late.device_id, name=late.name, kind=late.kind,
-                            signing_public=crypto.b64u_encode(late.signing_public),
-                            encryption_public=crypto.b64u_encode(late.encryption_public),
-                            generation=generation, status=membership.STATUS_REVOKED,
-                            last_seq_accepted=0, last_incarnation_accepted=0, _conn=conn)
-        store.clear_pending_origin(cursor, late.device_id)
-        logger.warning("Device %s was admitted by %s after its revocation point; membership withdrawn",
-                       late.device_id, removed.device_id)
 
 
 def _ensure_safe_write_key(ctx: NetworkContext) -> NetworkContext:
@@ -3210,7 +3205,7 @@ def _apply_pending_chunk(origin: str, incarnation: int, ctx: NetworkContext,
     locked = False
     failure = None
     try:
-        with get_db() as conn:
+        with one_wake(), get_db() as conn:
             cursor = conn.cursor()
             if not store.pending_ready(cursor, origin, incarnation):
                 with _lock:
@@ -3219,8 +3214,6 @@ def _apply_pending_chunk(origin: str, incarnation: int, ctx: NetworkContext,
             store.lock_state(cursor)
             locked = True
             first_seq = next_seq = store.get_watermark(cursor, origin, incarnation) + 1
-            if _is_skipped(ctx, origin, incarnation, first_seq):
-                return True
             window = store.pending_prefix(cursor, origin, incarnation, next_seq, limit=APPLY_CHUNK)
             clears = _BatchClears(_ignored)
             _sign_unscanned(cursor, ctx, window, locked=True, clears=clears)
@@ -3468,7 +3461,9 @@ def _prepare_events(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext) -> 
     Only what cannot change is settled here: the signature under one key, the
     opened row and its hash. Whether that key, stream and sequence are still
     acceptable is decided under the lock. None (anything unusual) leaves the
-    whole chunk to the ordinary checks there.
+    whole chunk to the ordinary checks there. A chat's other records
+    (``_apply_chat_run``) are opened too, without a hash: only a superseded
+    one is taken from here.
     """
     from app.network.keyring import open_envelope
     coll = policy.collection("session_events")
@@ -3484,6 +3479,11 @@ def _prepare_events(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext) -> 
         prepared = []
         for env in envs:
             row, _key = open_envelope(ctx, env)
+            if env.collection != coll.name:
+                if not isinstance(row, dict):
+                    return None
+                prepared.append(_PreparedEvent(env, signer, row, ""))
+                continue
             if not isinstance(row, dict) or set(row) != set(coll.fields):
                 return None
             prepared.append(_PreparedEvent(env, signer, row, content_hash(coll, row)))
@@ -3495,7 +3495,9 @@ def _prepare_events(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext) -> 
 def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext,
                         result: ApplyResult, *, _from_pending: bool = False,
                         _stream: Optional[_WireStream] = None,
-                        _prepared: Optional[Sequence[_PreparedEvent]] = None) -> bool:
+                        _prepared: Optional[Sequence[_PreparedEvent]] = None,
+                        _superseded: Set[int] = frozenset(),
+                        _mirrored: Optional[Dict[str, Mapping[str, Any]]] = None) -> bool:
     """Batch only fresh, contiguous events from a known remote session owner.
 
     Rewrites, holes, revocations, conflicts and malformed input use the normal
@@ -3503,8 +3505,14 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
     The surrounding chunk transaction rolls back a failed bulk insert before
     retrying envelopes individually. Only the locked pending-drain path may
     bypass the wire path's pending guard, after selecting a contiguous prefix.
+    ``_superseded`` (positions in ``chunk``, only with ``_prepared``) are the
+    versions ``_apply_chat_run`` replaces later in this transaction: they are
+    kept for forwarding and take their place in the stream, nothing more.
+    ``_mirrored`` collects each chat's newest row for a caller that follows up
+    on it (``catalog.after_event_mirrored``) once for several of these.
     """
-    if any(data.get("collection") != "session_events" or data.get("op") != OP_UPSERT for data in chunk):
+    if any(data.get("collection") != "session_events" or data.get("op") != OP_UPSERT
+           for index, data in enumerate(chunk) if index not in _superseded):
         return False
     from app.network.keyring import open_envelope
     from app.network import catalog
@@ -3526,12 +3534,17 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
             highest, watermark, pending = _stream.highest, _stream.watermark, _stream.pending
         if incarnation < highest or (not _from_pending and pending):
             return False
-        rows, digests = [], []
+        rows, digests, skipped = [], [], []
         for index, env in enumerate(envs):
             if (env.network_id != ctx.network_id or env.origin_device_id != origin
                     or env.origin_incarnation != incarnation or env.origin_seq != watermark + index + 1
                     or env.key_version not in ctx.keyring):
                 return False
+            if index in _superseded:
+                if not _prepared or _prepared[index].signer != member.signing_public:
+                    return False
+                skipped.append(env)
+                continue
             if _prepared and _prepared[index].signer == member.signing_public:
                 row, digest = _prepared[index].row, _prepared[index].digest
             else:
@@ -3547,13 +3560,22 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
             digests.append(digest or content_hash(coll, row))
     except (ValueError, TypeError, KeyError, crypto.CryptoError):
         return False
+    last_seq = envs[-1].origin_seq
+    if skipped:
+        envs = [env for index, env in enumerate(envs) if index not in _superseded]
     ids = [env.record_id for env in envs]
     if len(set(ids)) != len(ids) or store.records_for_ids(cursor, coll.name, ids):
         return False
+    if not rows:  # nothing but superseded versions
+        store.insert_event_batch(cursor, coll, [], [], [], _forwarded(skipped))
+        store.set_watermark(cursor, origin, incarnation, last_seq)
+        if incarnation > highest and highest:
+            store.clear_pending_stream(cursor, origin, highest)
+        result.applied += len(skipped)
+        result.touched.extend((env.collection, env.record_id, env.op) for env in skipped)
+        return True
     sessions = sorted({row["session_id"] for row in rows})
-    placeholders = ", ".join(["%s"] * len(sessions))
-    cursor.execute(f"SELECT id, owner_device_id FROM sessions WHERE id IN ({placeholders})", tuple(sessions))
-    owners = {row["id"]: row["owner_device_id"] for row in cursor.fetchall()}
+    owners = _session_owners(cursor, sessions)
     if any(owners.get(sid) != origin for sid in sessions):
         return False
     # ``owners`` read these sessions in this transaction: one missing at
@@ -3574,24 +3596,197 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
     from app.db.session_events import delta_rows_need_fitting
     if delta_rows_need_fitting(cursor, rows):
         return False  # a merged run is involved: the per-op path applies its rule (#1278)
-    last_seq = envs[-1].origin_seq
     if deleted:
         # Chats deleted while we waited: consume their ops, store nothing.
         kept = [index for index, row in enumerate(rows) if row["session_id"] not in deleted]
         result.duplicate += len(envs) - len(kept)
         envs, rows, digests = ([values[index] for index in kept] for values in (envs, rows, digests))
         sessions = [sid for sid in sessions if sid not in deleted]
-    if rows:
-        store.insert_event_batch(cursor, coll, rows, [env.to_dict() for env in envs], digests)
+    if rows or skipped:
+        store.insert_event_batch(cursor, coll, rows, [env.to_dict() for env in envs], digests,
+                                 _forwarded(skipped))
     for sid in sessions:
-        catalog.after_event_mirrored(cursor, max((row for row in rows if row["session_id"] == sid),
-                                                key=lambda row: int(row["seq"])))
+        newest = max((row for row in rows if row["session_id"] == sid), key=lambda row: int(row["seq"]))
+        if _mirrored is None:
+            catalog.after_event_mirrored(cursor, newest)
+        else:
+            _mirrored[sid] = max(_mirrored.get(sid, newest), newest, key=lambda row: int(row["seq"]))
     store.set_watermark(cursor, origin, incarnation, last_seq)
     if incarnation > highest and highest:
         store.clear_pending_stream(cursor, origin, highest)
+    envs += skipped
     result.applied += len(envs)
-    result.touched.extend((coll.name, env.record_id, env.op) for env in envs)
+    result.touched.extend((env.collection, env.record_id, env.op) for env in envs)
     return True
+
+
+def _forwarded(envs: Iterable[Envelope]) -> List[Tuple[dict, str]]:
+    return [(env.to_dict(), _lane(policy.collection(env.collection))) for env in envs]
+
+
+def _session_owners(cursor, session_ids: Sequence[str]) -> Dict[str, Optional[str]]:
+    if not session_ids:
+        return {}
+    placeholders = ", ".join(["%s"] * len(session_ids))
+    cursor.execute(f"SELECT id, owner_device_id FROM sessions WHERE id IN ({placeholders})", tuple(session_ids))
+    return {row["id"]: row["owner_device_id"] for row in cursor.fetchall()}
+
+
+# A chat's own records. Only its owner publishes them, so none can hold a
+# local edit waiting to be signed, and none changes membership or keys. That
+# is what lets them share one transaction (``_apply_chat_run``); any other
+# record keeps to a transaction of its own kind (#2428).
+_CHAT_COLLECTIONS = frozenset(("session_events", "sessions", "session_runtime", "session_tags",
+                               "pending_interactions"))
+# Of these, the ones whose newer version replaces the whole older one.
+_REPLACED_COLLECTIONS = frozenset(("sessions", "session_runtime"))
+# ... except what an older chat row leaves behind when the newer one is silent
+# about it (``catalog.prepare_session_mirror``, ``_materialize_session_questions``).
+_KEPT_SESSION_FIELDS = ("api_user_id", "google_data_at")
+CHAT_RUN_CHUNK = 500
+
+
+def _chat_stream(data: Any) -> Optional[Tuple[Any, Any]]:
+    """The stream of a chat record's new version; None for everything else."""
+    if (isinstance(data, Mapping) and data.get("op") == OP_UPSERT
+            and isinstance(data.get("collection"), str) and data["collection"] in _CHAT_COLLECTIONS):
+        return data.get("origin_device_id"), data.get("origin_incarnation")
+    return None
+
+
+def _superseded_versions(prepared: Sequence[_PreparedEvent]) -> Set[int]:
+    """Positions whose record a later one in ``prepared`` replaces without a trace."""
+    found, newer = set(), {}
+    for index in range(len(prepared) - 1, -1, -1):
+        env, row = prepared[index].env, prepared[index].row
+        if env.collection not in _REPLACED_COLLECTIONS:
+            continue
+        after = newer.get((env.collection, env.record_id))
+        newer[(env.collection, env.record_id)] = row
+        # A column the newer version does not name keeps its value.
+        if after is None or not set(row) <= set(after):
+            continue
+        if env.collection == "sessions" and not (
+                row.get("id") == after.get("id") == env.record_id
+                and row.get("owner_device_id") == after.get("owner_device_id") == env.origin_device_id
+                and all(not row.get(name) or row[name] == after.get(name) for name in _KEPT_SESSION_FIELDS)):
+            continue
+        found.add(index)
+    return found
+
+
+def _apply_chat_run(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result: ApplyResult) -> bool:
+    """Apply consecutive chat records of one stream in one transaction.
+
+    A chat that worked while this worker was away left short runs of events
+    with a new version of its row after each. One transaction per run made a
+    backlog cost thousands of commits, each waiting for the disk, and wrote
+    the same row over and over. Here the events go in bulk, and only the last
+    version of a row is written: nothing can read the ones before it. Every
+    operation is still verified, kept for forwarding and counted in order.
+
+    All or nothing. False means nothing was committed, and the caller applies
+    the chunk the ordinary way, which knows every unusual case.
+    """
+    from app.network import catalog
+    prepared = _prepare_events(chunk, ctx)
+    if prepared is None:
+        return False
+    first = prepared[0].env
+    if any(item.env.origin_seq != first.origin_seq + index or item.env.network_id != ctx.network_id
+           for index, item in enumerate(prepared)):
+        return False
+    superseded = _superseded_versions(prepared)
+    if sum(index not in superseded and item.env.collection != "session_events"
+           for index, item in enumerate(prepared)) > APPLY_CHUNK:
+        return False  # too many rows to write under one state lock
+    part = ApplyResult()
+    _deferred_clock.box = [0]
+    try:
+        with one_wake(), get_db() as conn:
+            cursor = conn.cursor()
+            # Takes the state lock first, like every apply.
+            store.observe_clock(cursor, max(item.env.clock for item in prepared))
+            stream = _wire_stream(cursor, chunk, ctx)
+            if stream is None:
+                raise _ChunkAbandoned()
+            start = _duplicate_prefix(chunk, ctx, stream)
+            if start:
+                part.duplicate += start
+                part._pending_drains.add((stream.origin, stream.incarnation))
+            if start < len(chunk) and (stream.pending or stream.incarnation < stream.highest
+                                       or stream.first_seq + start != stream.watermark + 1):
+                raise _ChunkAbandoned()
+            # The counters of the whole run before any row (_lock_mirror_event_counters).
+            if _lock_mirror_event_counters(cursor, (item.env.record_id for item in prepared[start:]
+                                                    if item.env.collection == "session_events")):
+                raise _ChunkAbandoned()
+            _keep_first_versions(cursor, prepared, start, superseded, stream.origin)
+            highest, one_by_one = stream.highest, 0
+            mirrored: Dict[str, Mapping[str, Any]] = {}
+
+            def follow_up() -> None:
+                for row in mirrored.values():
+                    catalog.after_event_mirrored(cursor, dict(row))
+                mirrored.clear()
+
+            def bulk(index: int) -> bool:
+                return index in superseded or prepared[index].env.collection == "session_events"
+
+            while start < len(chunk):
+                end = start + 1
+                while bulk(start) and end < len(chunk) and bulk(end):
+                    end += 1
+                seq = prepared[start].env.origin_seq
+                appended = bulk(start) and _apply_event_append(
+                    cursor, chunk[start:end], ctx, part, _prepared=prepared[start:end],
+                    _stream=_WireStream(stream.origin, stream.incarnation, seq, highest, seq - 1, 0),
+                    _superseded={index - start for index in superseded if start <= index < end},
+                    _mirrored=mirrored)
+                if not appended:
+                    one_by_one += end - start
+                    if one_by_one > APPLY_CHUNK or any(start <= index < end for index in superseded):
+                        raise _ChunkAbandoned()
+                    if bulk(start):
+                        follow_up()  # an event on its own reads the chat's counter
+                    for data in chunk[start:end]:
+                        outcome = apply_envelope(cursor, data, ctx=ctx, result=part)
+                        if outcome != "applied":
+                            raise _ChunkAbandoned()
+                        _count_outcome(part, outcome)
+                start, highest = end, stream.incarnation
+            follow_up()
+    except _ChunkAbandoned:
+        return False
+    except Exception:  # noqa: BLE001 - nothing landed; the ordinary path classifies it
+        logger.warning("Applying a run of %d chat records failed; applying it in parts", len(chunk), exc_info=True)
+        return False
+    finally:
+        _deferred_clock.box = None
+    _merge_result(result, part)
+    return True
+
+
+def _keep_first_versions(cursor, prepared: Sequence[_PreparedEvent], start: int, superseded: Set[int],
+                         origin: str) -> None:
+    """Take from ``superseded`` the first version of a record not held here as ``origin``'s.
+
+    What follows may need it (a chat's events need the chat), and it settles
+    whose record this is. Once it applied, the ones after it only replace it.
+    """
+    first: Dict[Tuple[str, str], int] = {}
+    for index in sorted(superseded):
+        if index >= start:
+            first.setdefault((prepared[index].env.collection, prepared[index].env.record_id), index)
+    owners = _session_owners(cursor, [rid for name, rid in first if name == "sessions"])
+    for name in {name for name, _ in first}:
+        ids = [rid for collection, rid in first if collection == name]
+        held = store.records_for_ids(cursor, name, ids)
+        for rid in ids:
+            known = held.get(rid)
+            if (known is None or bool(known["deleted"]) or known["origin_device_id"] != origin
+                    or (name == "sessions" and owners.get(rid) != origin)):
+                superseded.discard(first[(name, rid)])
 
 
 def _apply_chunk(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result: ApplyResult, *, _ignored=()) -> bool:
@@ -3618,7 +3813,7 @@ def _apply_chunk(chunk: Sequence[Mapping[str, Any]], ctx: NetworkContext, result
         except (TypeError, ValueError):
             continue
     try:
-        with get_db() as conn:
+        with one_wake(), get_db() as conn:
             cursor = conn.cursor()
             savepoints = type(cursor).__module__.startswith("psycopg2")
             # Before the chunk's clock: see _sign_unscanned (#1605).
@@ -3784,30 +3979,6 @@ def _apply_run(run: Sequence[Mapping[str, Any]], ctx: NetworkContext, result: Ap
             _apply_one(data, ctx, result)
 
 
-# The streams a running catch-up skips, up to its target, by this device's id
-# (``catch_up.CatchUp``). Its records are newer than the operations in
-# between, which must not be applied over them meanwhile: an owner's older
-# version would replace its newer one, and the position then moves past both.
-_skipping: Dict[str, Mapping[str, Mapping[str, int]]] = {}
-CATCH_UP_RUNS = "A catch-up is bringing this"
-
-
-def skip_streams(device_id: str, target: Optional[Mapping[str, Mapping[str, int]]]) -> None:
-    """Leave operations up to ``target`` to the catch-up that is running; None when it stops."""
-    with _lock:
-        if target is None:
-            _skipping.pop(device_id, None)
-        else:
-            _skipping[device_id] = target
-
-
-def _is_skipped(ctx: NetworkContext, origin: Any, incarnation: Any, seq: Any) -> bool:
-    target = _skipping.get(ctx.device_id)
-    if target is None or not isinstance(origin, str) or type(seq) is not int:
-        return False
-    return seq <= int((target.get(origin) or {}).get(str(incarnation), 0))
-
-
 def _apply_batch(envelopes: Iterable[Mapping[str, Any]], *,
                  ctx: NetworkContext | None = None,
                  _pending_streams: Sequence[Tuple[str, int]] = (),
@@ -3820,23 +3991,33 @@ def _apply_batch(envelopes: Iterable[Mapping[str, Any]], *,
     """
     ctx = ctx or require_context()
     result = ApplyResult()
-    items = []
-    for data in envelopes:
-        if isinstance(data, Mapping) and _is_skipped(ctx, data.get("origin_device_id"),
-                                                     data.get("origin_incarnation"), data.get("origin_seq")):
-            result.retry_operation(data, CATCH_UP_RUNS)
-        else:
-            items.append(data)
+    items = list(envelopes)
     _batch_agent_deletions.ids = {
         data.get("record_id") for data in items
         if isinstance(data, Mapping) and data.get("collection") == "agents" and data.get("op") == OP_DELETE
     }
     _own_ahead_batch.found = _own_ahead_proof(items, ctx)
     try:
-        # Keep wire order, but do not let a session header force the event
-        # tail behind it onto the per-envelope path.
-        for events, run in groupby(items, key=_is_event_upsert):
-            _apply_run(list(run), ctx, result, size=EVENT_APPLY_CHUNK if events else APPLY_CHUNK)
+        ordinary: List[Any] = []
+
+        def apply_ordinary() -> None:
+            # Keep wire order, but do not let a session header force the event
+            # tail behind it onto the per-envelope path.
+            for events, run in groupby(ordinary, key=_is_event_upsert):
+                _apply_run(list(run), ctx, result, size=EVENT_APPLY_CHUNK if events else APPLY_CHUNK)
+            ordinary.clear()
+
+        for chat, group in groupby(items, key=_chat_stream):
+            records = list(group)
+            if chat is None or len(records) == 1 or all(map(_is_event_upsert, records)):
+                ordinary += records
+                continue
+            for start in range(0, len(records), CHAT_RUN_CHUNK):
+                part = records[start:start + CHAT_RUN_CHUNK]
+                apply_ordinary()  # what comes before it on the wire
+                if not _apply_chat_run(part, ctx, result):
+                    ordinary += part
+        apply_ordinary()
         chunks = 0
         # Budget only request-side continuation, not the incoming wire batch.
         # Finish any started transaction; never cancel it while holding the lock.
@@ -4384,44 +4565,6 @@ def adopt_watermarks(watermarks: Mapping[str, Mapping[str, int]], *, ctx: Networ
                     store.set_watermark(cursor, origin, int(incarnation), int(last_seq))
                 cursor.execute("DELETE FROM sync_pending WHERE origin_device_id=%s AND incarnation=%s AND seq<=%s",
                                (origin, int(incarnation), int(last_seq)))
-
-
-def pass_refused(theirs: Mapping[str, Mapping[str, int]]) -> bool:
-    """Move past what a peer holds of a removed device beyond the point its removal accepts.
-
-    Each of those operations would be refused (``_origin_allowed``) and move
-    the position by one. Only once all that is accepted is here: a position in
-    a later incarnation ends the earlier ones. Returns whether anything moved.
-    """
-    def tails(cursor, ctx: NetworkContext) -> Dict[str, Dict[str, int]]:
-        found: Dict[str, Dict[str, int]] = {}
-        for member in ctx.members.values():
-            limit, streams = member.last_incarnation_accepted, theirs.get(member.device_id)
-            if member.status != membership.STATUS_REVOKED or limit is None or not streams:
-                continue
-            if store.get_watermark(cursor, member.device_id, int(limit)) < int(member.last_seq_accepted or 0):
-                continue
-            past = {str(inc): int(head) for inc, head in streams.items() if int(inc) >= int(limit)
-                    and int(head) > store.get_watermark(cursor, member.device_id, int(inc))}
-            if past:
-                found[member.device_id] = past
-        return found
-
-    ctx = cached_context()
-    if ctx is None or not any(member.status == membership.STATUS_REVOKED and member.device_id in theirs
-                              for member in ctx.members.values()):
-        return False
-    with get_db() as conn:
-        cursor = conn.cursor()
-        if not tails(cursor, ctx):
-            return False
-        store.lock_state(cursor)
-        current = load_context(conn, publish=False)
-        if current is None or current.network_id != ctx.network_id:
-            return False
-        refused = tails(cursor, current)
-        adopt_watermarks(refused, ctx=current, _conn=conn)
-        return bool(refused)
 
 
 def finish_bootstrap(*, ctx: Optional[NetworkContext] = None) -> NetworkContext:

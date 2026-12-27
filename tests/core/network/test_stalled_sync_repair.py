@@ -2,7 +2,6 @@
 from unittest.mock import AsyncMock
 
 import httpx
-import pytest
 
 from app.db import database, network as store
 from app.network import engine, transport, transcripts
@@ -56,8 +55,7 @@ async def test_deleted_parent_drains_without_snapshot_or_backfill(workers):
     assert not any(path == "/api/v1/network/peer/state" for _, path in served.requests)
 
 
-@pytest.mark.parametrize("current", [True, False], ids=["catch-up", "older-peer"])
-async def test_missing_log_op_is_recovered(workers, current):
+async def test_missing_log_op_uses_existing_snapshot_path(workers):
     a, b = workers("a"), workers("b")
     with a.active():
         engine.create_network("Repair")
@@ -71,13 +69,12 @@ async def test_missing_log_op_is_recovered(workers, current):
         victim = next(op for op in reversed(ops) if op["collection"] == "session_active")
         a.sql("DELETE FROM sync_ops WHERE origin_device_id=? AND incarnation=? AND seq=?",
               (victim["origin_device_id"], victim["origin_incarnation"], victim["origin_seq"]))
-    served = ServedBy(a, "http://owner.local:8000", catch_up=current)
+    served = ServedBy(a, "http://owner.local:8000")
     with b.active():
         link = transport.PeerLink(a.device_id, [served.base_url])
         async with httpx.AsyncClient(transport=served.transport()) as client:
             result = await link.sync_once(client, engine.require_context())
-        assert result["caught_up" if current else "snapshot_required"]
-        assert any(path.endswith("/state") for _, path in served.requests) is not current
+        assert result["snapshot_required"]
         assert not database.get_session("missing")["is_active"]
         assert not store.pending_holes()
 

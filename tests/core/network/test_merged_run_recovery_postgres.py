@@ -154,20 +154,15 @@ def ops_for(source, seqs):
     return picked
 
 
-@pytest.mark.parametrize("current", [True, False], ids=["catch-up", "older-peer"])
 @pytest.mark.parametrize("held", [1, 3])
-async def test_expired_peer_holding_part_of_a_merged_run_recovers(pg_workers, monkeypatch, held, current):
+async def test_expired_peer_holding_part_of_a_merged_run_recovers(pg_workers, monkeypatch, held):
     source, peer, served = await merged_source(pg_workers, held)
     with peer.active():
         epoch = events_db.get_log_epoch("chat")
     expire(source, peer)
     await prune_once(source, monkeypatch)
-    served.catch_up = current
-    if current:
-        assert (await sync(peer, served))["caught_up"]
-    else:
-        assert (await sync(peer, served))["snapshot_required"]
-        await fill(peer, served, monkeypatch)
+    assert (await sync(peer, served))["snapshot_required"]
+    await fill(peer, served, monkeypatch)
     # The whole answer, once, as the owner shows it, stored as the owner stores it.
     assert frames(peer) == frames(source) == [
         ("message.user", "message 1"), ("assistant.text_delta", WHOLE), ("message.assistant", "done")]

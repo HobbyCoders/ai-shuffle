@@ -294,10 +294,9 @@ async def test_successful_exchange_without_signed_rollback_proof_keeps_the_hold(
 
 @pytest.mark.parametrize("direction", ["inbound", "outbound"])
 async def test_first_safe_contact_transfers_only_the_offline_delta_in_one_exchange(workers, monkeypatch, direction):
-    from app.network import catalog, catch_up
+    from app.network import catalog
     from tests.core.network.test_owner_sync_speed import _append, _session
     from tests.core.network.test_transport import ServedBy
-    monkeypatch.setattr(catch_up, "MIN_OPERATIONS", 1000)  # how a delta below it travels
     a, b = _network(workers, "delta-a", "delta-b")
     with b.active():
         _session("delta-chat")

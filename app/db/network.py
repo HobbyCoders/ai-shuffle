@@ -14,7 +14,6 @@ import json
 import logging
 import math
 import os
-from array import array
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -896,166 +895,6 @@ def ops_since(watermarks: Dict[str, Dict[str, int]], *, limit: int = 500, lane: 
         return _query(conn.cursor())
 
 
-def stream_clocks(watermarks: Dict[str, Dict[str, int]]) -> Dict[str, Dict[str, int]]:
-    """The clock of the newest op this worker's log holds at or below each watermark.
-
-    A stream's clock grows with its seq, so a peer whose own log has gaps can
-    still tell which records changed past it (``changed_since``). A stream
-    adopted from a copy may hold no op yet: it is left out.
-    """
-    clocks: Dict[str, Dict[str, int]] = {}
-    with get_db() as conn:
-        cursor = conn.cursor()
-        for origin, streams in (watermarks or {}).items():
-            for incarnation, last in (streams or {}).items():
-                clock = _clock_at(cursor, origin, int(incarnation), int(last))
-                if clock:
-                    clocks.setdefault(origin, {})[str(incarnation)] = clock
-    return clocks
-
-
-def _clock_at(cursor, origin: str, incarnation: int, last: int) -> int:
-    cursor.execute("SELECT clock FROM sync_ops WHERE origin_device_id = %s AND incarnation = %s AND seq <= %s "
-                   "ORDER BY seq DESC LIMIT 1", (origin, incarnation, last))
-    row = cursor.fetchone()
-    return int(row["clock"]) if row else 0
-
-
-def changed_since(cursor, watermarks: Dict[str, Dict[str, int]], *, heads: Dict[str, Dict[str, int]],
-                  clocks: Optional[Dict[str, Dict[str, int]]] = None,
-                  ) -> Tuple[Dict[str, set], Dict[str, array]]:
-    """What changed past ``watermarks`` up to ``heads``: ``(records, transcripts)``.
-
-    ``records`` is ``{collection: record ids}`` without transcript events;
-    ``transcripts`` is ``{session id: its changed event seqs, ascending}``,
-    deletions included. A stream whose ops are all still in the log is read
-    from it. One with a gap (pruned, compacted, or adopted from a copy) is
-    read from the current records instead: an op past the caller's position
-    left a version with a later clock of that origin, or lost to a version
-    that did. The caller names its position by clock (``stream_clocks``);
-    without one the answer is only wider than needed, never short.
-    """
-    records: Dict[str, set] = {}
-    events: Dict[str, set] = {}
-
-    def collect(table: str, where: str, params: tuple) -> None:
-        cursor.execute(f"SELECT DISTINCT collection, record_id FROM {table} WHERE {where} "
-                       "AND collection <> 'session_events'", params)
-        for row in cursor.fetchall():
-            records.setdefault(row["collection"], set()).add(row["record_id"])
-        for session_id, seqs in _event_seqs(cursor, table, where, params):
-            events.setdefault(session_id, set()).update(seqs)
-
-    gaps: Dict[str, int] = {}  # origin -> clock its changed records are above
-    for origin, streams in heads.items():
-        for incarnation, head in streams.items():
-            last = int((watermarks.get(origin) or {}).get(str(incarnation), 0))
-            if last >= int(head):
-                continue
-            where = "origin_device_id = %s AND incarnation = %s AND seq > %s AND seq <= %s"
-            params: tuple = (origin, int(incarnation), last, int(head))
-            cursor.execute(f"SELECT COUNT(*) AS n FROM sync_ops WHERE {where}", params)
-            if int(cursor.fetchone()["n"]) == int(head) - last:
-                collect("sync_ops", where, params)
-                continue
-            known = int(((clocks or {}).get(origin) or {}).get(str(incarnation), 0))
-            known = max(known, _clock_at(cursor, origin, int(incarnation), last))
-            gaps[origin] = min(known, gaps.get(origin, known))
-    if gaps:
-        # All in one scan: no index serves this, and the table can be large.
-        collect("sync_records", "(" + " OR ".join(["(origin_device_id = %s AND clock > %s)"] * len(gaps)) + ")",
-                tuple(value for gap in gaps.items() for value in gap))
-    return records, {session_id: array("q", sorted(seqs)) for session_id, seqs in events.items()}
-
-
-def _event_seqs(cursor, table: str, where: str, params: tuple) -> List[Tuple[str, List[int]]]:
-    if type(cursor).__module__.startswith("psycopg2"):
-        # Grouped in the database: a long absence is hundreds of thousands of events.
-        cursor.execute(
-            "SELECT split_part(record_id, '|', 1) AS session_id, "
-            "array_agg(DISTINCT split_part(record_id, '|', 2)::bigint) AS seqs "
-            f"FROM {table} WHERE {where} AND collection = 'session_events' "
-            "AND split_part(record_id, '|', 2) ~ '^[0-9]{1,18}$' GROUP BY 1", params)
-        return [(row["session_id"], row["seqs"]) for row in cursor.fetchall()]
-    cursor.execute(f"SELECT record_id FROM {table} WHERE {where} AND collection = 'session_events'", params)
-    found: Dict[str, List[int]] = {}
-    for row in cursor.fetchall():
-        session_id, _, seq = row["record_id"].partition("|")
-        if seq.isdigit():
-            found.setdefault(session_id, []).append(int(seq))
-    return list(found.items())
-
-
-def takable_streams(watermarks: Dict[str, Dict[str, int]], heads: Dict[str, Dict[str, int]],
-                    recipient: Optional[str]) -> Dict[str, Dict[str, int]]:
-    """The streams of ``heads`` that ``recipient``, at ``watermarks``, may still take.
-
-    Not its own, and none of an incarnation older than the newest it knows:
-    those are refused for good (``ops_since``). They are no gap to fill, and
-    it must not come to claim their operations either.
-    """
-    streams: Dict[str, Dict[str, int]] = {}
-    for origin, incarnations in heads.items():
-        if origin != recipient:
-            newest = max((n for n in map(_canonical_incarnation, watermarks.get(origin) or {}) if n is not None),
-                         default=0)
-            streams[origin] = {str(inc): int(head) for inc, head in incarnations.items() if int(inc) >= newest}
-    return streams
-
-
-def recreated_agents(cursor, watermarks: Dict[str, Dict[str, int]], *, heads: Dict[str, Dict[str, int]]) -> Dict[str, dict]:
-    """``{agent id: its deletion}`` for those created anew since, among the operations past ``watermarks``."""
-    deleted: Dict[str, dict] = {}
-    for origin, streams in heads.items():
-        for incarnation, head in streams.items():
-            last = int((watermarks.get(origin) or {}).get(str(incarnation), 0))
-            if last < int(head):
-                cursor.execute("SELECT record_id, clock FROM sync_ops WHERE origin_device_id = %s AND incarnation = %s "
-                               "AND seq > %s AND seq <= %s AND collection = 'agents' AND op = 'delete'",
-                               (origin, int(incarnation), last, int(head)))
-                for row in cursor.fetchall():
-                    if int(row["clock"]) > deleted.get(row["record_id"], {"clock": 0})["clock"]:
-                        deleted[row["record_id"]] = {"clock": int(row["clock"]), "origin_device_id": origin}
-    current = records_for_ids(cursor, "agents", sorted(deleted))
-    return {agent_id: deleted[agent_id] for agent_id, row in current.items()
-            if not row["deleted"] and int(row["clock"]) > deleted[agent_id]["clock"]}
-
-
-def operations_for_ids(cursor, collection: str, record_ids: List[str]) -> set:
-    """Which of ``record_ids`` have a signed operation here."""
-    if not record_ids:
-        return set()
-    cursor.execute("SELECT DISTINCT record_id FROM sync_ops WHERE collection = %s AND record_id IN "
-                   f"({', '.join(['%s'] * len(record_ids))})", (collection, *record_ids))
-    return {row["record_id"] for row in cursor.fetchall()}
-
-
-def stream_evidence(cursor, watermarks: Dict[str, Dict[str, int]], *,
-                    heads: Dict[str, Dict[str, int]]) -> List[dict]:
-    """Signed operations a worker that skips from ``watermarks`` to ``heads`` still needs.
-
-    The newest one held of each stream proves how far it went, should its
-    origin be restored from a backup (``transport._check_rollback``). The
-    membership ones say where in its stream a device admitted another, which
-    a later removal is reconciled against (``membership_ops_after``), and the
-    deleted agents are what it tells the next worker (``recreated_agents``).
-    """
-    envelopes: List[dict] = []
-    for origin, streams in heads.items():
-        for incarnation, head in streams.items():
-            last = int((watermarks.get(origin) or {}).get(str(incarnation), 0))
-            if last >= int(head):
-                continue
-            stream = (origin, int(incarnation), last, int(head))
-            where = "WHERE origin_device_id = %s AND incarnation = %s AND seq > %s AND seq <= %s"
-            cursor.execute(f"SELECT envelope FROM sync_ops {where} AND (collection = 'membership' OR "
-                           "(collection = 'agents' AND op = 'delete')) ORDER BY seq", stream)
-            rows = list(cursor.fetchall())
-            cursor.execute(f"SELECT envelope FROM sync_ops {where} ORDER BY seq DESC LIMIT 1", stream)
-            envelopes += [_load(row["envelope"], {}) for row in rows + list(cursor.fetchall())]
-    return envelopes
-
-
 def ops_after_ingest(ingest_id: int, *, limit: int = 200, _conn=None) -> List[Tuple[int, dict]]:
     def _query(cursor):
         cursor.execute("SELECT ingest_id, envelope FROM sync_ops WHERE ingest_id > %s ORDER BY ingest_id LIMIT %s",
@@ -1611,24 +1450,33 @@ def insert_snapshot_events(cursor, fields, rows: List[List[Any]], versions: List
     return inserted
 
 
-def insert_event_batch(cursor, coll, rows: List[dict], envelopes: List[dict], hashes: List[str]) -> None:
-    """The append-only transcript fast path; caller verified ordering and ownership."""
+def insert_event_batch(cursor, coll, rows: List[dict], envelopes: List[dict], hashes: List[str],
+                       superseded: List[Tuple[dict, str]] = ()) -> None:
+    """The append-only transcript fast path; caller verified ordering and ownership.
+
+    ``superseded``: other operations of the same stream, with their lane, which
+    are kept for forwarding only. The log takes all of them in stream order.
+    """
     now = _now()
+    logged = [(env, LANE_HISTORY) for env in envelopes]
+    if superseded:
+        logged = sorted([*logged, *superseded], key=lambda item: item[0]["origin_seq"])
 
     def insert(table, columns, values, conflict):
         _insert_rows(cursor, table, columns, values, conflict)
 
-    insert("session_events", coll.fields,
-           [[_json(row.get(name)) if name in coll.json_fields else row.get(name) for name in coll.fields]
-            for row in rows], "")
-    insert("sync_records", ("collection", "record_id", "clock", "origin_device_id", "content_hash",
-                            "deleted", "order_seq", "updated_at"),
-           [(env["collection"], env["record_id"], env["clock"], env["origin_device_id"], digest,
-             False, env.get("order_seq"), now) for env, digest in zip(envelopes, hashes)], "")
+    if rows:
+        insert("session_events", coll.fields,
+               [[_json(row.get(name)) if name in coll.json_fields else row.get(name) for name in coll.fields]
+                for row in rows], "")
+        insert("sync_records", ("collection", "record_id", "clock", "origin_device_id", "content_hash",
+                                "deleted", "order_seq", "updated_at"),
+               [(env["collection"], env["record_id"], env["clock"], env["origin_device_id"], digest,
+                 False, env.get("order_seq"), now) for env, digest in zip(envelopes, hashes)], "")
     insert("sync_ops", ("origin_device_id", "incarnation", "seq", "collection", "record_id", "op",
                         "clock", "lane", "envelope", "created_at"),
            [(env["origin_device_id"], env["origin_incarnation"], env["origin_seq"], env["collection"],
-             env["record_id"], env["op"], env["clock"], LANE_HISTORY, _json(env), now) for env in envelopes],
+             env["record_id"], env["op"], env["clock"], lane, _json(env), now) for env, lane in logged],
            "ON CONFLICT (origin_device_id, incarnation, seq) DO NOTHING")
 
 
@@ -2483,12 +2331,12 @@ def _has_retired_settings_tail(cursor, watermarks: dict, exclude_origin: str | N
     cursor.execute("SELECT origin_device_id, incarnation, MAX(seq) AS seq FROM sync_ops "
                    f"WHERE collection='system_settings' AND record_id IN ({placeholders}) "
                    "GROUP BY origin_device_id, incarnation", retired_keys)
-    retired: Dict[str, Dict[str, int]] = {}
     for row in cursor.fetchall():
-        retired.setdefault(row["origin_device_id"], {})[str(row["incarnation"])] = int(row["seq"])
-    return any(seq > int((watermarks.get(origin) or {}).get(incarnation, 0))
-               for origin, streams in takable_streams(watermarks, retired, exclude_origin).items()
-               for incarnation, seq in streams.items())
+        origin = row["origin_device_id"]
+        if origin != exclude_origin and int(row["seq"]) > int(
+                (watermarks.get(origin) or {}).get(str(row["incarnation"]), 0)):
+            return True
+    return False
 
 
 def requires_snapshot(watermarks: dict, *, exclude_origin: str | None = None,
@@ -2513,7 +2361,9 @@ def requires_snapshot(watermarks: dict, *, exclude_origin: str | None = None,
         from app.network import policy
         if _check_retired_tail and _has_retired_settings_tail(cursor, watermarks, exclude_origin):
             return True
-        for origin, streams in takable_streams(watermarks, heads, exclude_origin).items():
+        for origin, streams in heads.items():
+            if origin == exclude_origin:
+                continue
             for incarnation, head in streams.items():
                 last = int((watermarks.get(origin) or {}).get(str(incarnation), 0))
                 if last >= head:
