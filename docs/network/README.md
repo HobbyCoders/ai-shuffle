@@ -256,14 +256,28 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
   left out of the page, because nobody signed a deletion at that version. The
   legacy offset-addressed snapshot route still sends such a record as deleted:
   its readers advance by the item count.
+- **Catching up after an absence.** A worker far behind a peer (250 operations
+  or more, or a gap in the peer's log) does not replay the log. It sends its
+  position to `POST /api/v1/network/peer/catch-up` and gets the *current*
+  version of each record that changed past it, in signed, sealed pages under the
+  state-copy rules (last writer wins, unsigned local edits are signed first). A
+  chat that ran all day is one record, not thousands of versions. The peer's
+  watermarks are adopted with the last page and the app is told once. The
+  transcripts among the changes are only named; they follow in the background
+  from where this worker's copies end, an open chat first. A peer holding such
+  a backlog waits 20 seconds to be asked before it pushes operations, for a
+  worker that cannot dial it. If a catch-up fails, sync goes on with
+  operations; a log gap takes the full state copy only after three failures in
+  a row. The exchange answer offers this as `catch_up`; older peers sync as
+  before. See `app/network/catch_up.py`.
 - **Apply semantics.** An op that cannot be applied *yet* (a key or
   certificate from another stream still on its way, credential storage
   locked) stays in place for a retry; one that can never apply (a record the
   database refuses, a membership record that does not verify) moves the
   stream past it and keeps the record in the conflicts list. Buffered
   out-of-order ops are bounded per stream and dropped for revoked origins;
-  the op log is pruned after 30 days (peers behind the pruned prefix take a
-  state copy instead). Transcript event envelopes go after an hour once every
+  the op log is pruned after 30 days (peers behind the pruned prefix catch up
+  from the current records instead). Transcript event envelopes go after an hour once every
   recent peer holds them, and superseded `memory`, `sessions` and
   `session_runtime` envelopes (each one a whole record) are dropped at the
   daily maintenance pass once every recent peer holds them (for transcripts and

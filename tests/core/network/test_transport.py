@@ -386,9 +386,11 @@ async def test_session_freshness_ignores_other_chats_and_tracks_all_events(worke
 async def test_session_freshness_waits_for_multibatch_epoch_replacement(workers, monkeypatch, publish_budget):
     from app.db import session_events
     from app.db.sessions import clear_session_conversation
-    from app.network import catalog
+    from app.network import catalog, catch_up
     from tests.core.network.harness import join
 
+    # The replay of operations; a catch-up has no such half-replaced state.
+    monkeypatch.setattr(catch_up, "MIN_OPERATIONS", 10_000)
     if publish_budget == "expired":
         # What a slow runner does: publish_owned stops after its first
         # 400-event batch once EVENT_PASS_SECONDS has elapsed (#1510).

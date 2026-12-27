@@ -357,7 +357,13 @@ def verify_manifest(manifest: dict, publisher: str):
             or not crypto.verify(member.signing_public, crypto.canonical_json(unsigned),
                                  crypto.b64u_decode(manifest.get("signature", "")))):
         raise ValueError("Peer state manifest did not verify")
-    for label, wrapped in manifest["keyring"].items():
+    adopt_keys(ctx, manifest["keyring"])
+    return ctx
+
+
+def adopt_keys(ctx, wrapped_keys: dict) -> None:
+    """Open the network keys a verified sender wrapped for this worker, into a private ``ctx``."""
+    for label, wrapped in wrapped_keys.items():
         if label.startswith("@"):
             continue
         key = crypto.unwrap_key(ctx.identity.encryption_private, wrapped)
@@ -367,7 +373,6 @@ def verify_manifest(manifest: dict, publisher: str):
             raise ValueError("Peer state key did not verify")
         ctx.key_candidates.setdefault(version, {})[digest] = key
         ctx.keyring.setdefault(version, key)
-    return ctx
 
 
 # ---------------------------------------------------------------------------

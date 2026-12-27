@@ -37,7 +37,8 @@ from app.api.pairing import _ExchangeRateLimiter
 from app.core.config import settings
 from app.db import network as store
 from app.db.async_database import run_sync
-from app.network import catalog, engine, enrollment, identity as identity_mod, lan, policy, recovery, runners, tokens, transport
+from app.network import catalog, catch_up, engine, enrollment, identity as identity_mod, lan, policy, recovery, runners
+from app.network import tokens, transport
 from app.network import endpoints as endpoints_mod
 from app.network import request_metrics
 from app.api.network_usage import router as usage_budget_router
@@ -643,7 +644,7 @@ async def peer_exchange(body: ExchangeRequest, device_id: str = Depends(tokens.r
                     "key_version": ctx.key_version, "incarnation": ctx.identity.incarnation,
                     "endpoints": engine._own_endpoints(), "capabilities": transport._capabilities(),
                     "version": settings.version, "snapshot_required": snapshot,
-                    "peer_state": 1, "retention_ack": transport.RETENTION_ACK, "flushed": body.flush,
+                    "peer_state": 1, "catch_up": catch_up.VERSION, "retention_ack": transport.RETENTION_ACK, "flushed": body.flush,
                     **({"token_binding_proof": tokens.binding_support_proof(ctx)}
                        if settings.network_token_binding_enabled else {}),
                     "session_watermarks": catalog.transcript_watermarks(body.session_ids, ctx=ctx),
@@ -825,6 +826,28 @@ async def peer_state(prepare: bool = False, format: int = 1, device_id: str = De
             raise HTTPException(409, str(exc)) from exc
 
 
+@router.post("/peer/catch-up")
+async def peer_catch_up(request: Request, device_id: str = Depends(tokens.require_device)) -> dict:
+    """The current version of every record that changed while the caller was away."""
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    with request_metrics.metrics.measure("tunnel", "POST /peer/catch-up"):
+        return await _peer_catch_up(body, device_id)
+
+
+async def _peer_catch_up(body: Any, device_id: str) -> dict:
+    transport.note_contact(device_id)
+    try:
+        reply = await run_sync(catch_up.serve, device_id, body)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    # It holds all this once the reply applied: do not push the same backlog.
+    transport.note_catch_up(device_id, reply["watermarks"])
+    return reply
+
+
 @router.post("/peer/transcripts")
 async def peer_transcripts(request: Request, device_id: str = Depends(tokens.require_device)) -> dict:
     """Transcript events a worker still needs after a first copy that left them out."""
@@ -950,6 +973,7 @@ _LAN_ROUTES = (
                                 highest=_flag(q.get("highest", False)), device_id=d)),
     ("POST", re.compile(r"/state"), lambda m, q, b, d: peer_state(_flag(q.get("prepare", False)),
                                                                   _int(q.get("format", 1)), d)),
+    ("POST", re.compile(r"/catch-up"), lambda m, q, b, d: _peer_catch_up(b, d)),
     ("POST", re.compile(r"/transcripts"), lambda m, q, b, d: _peer_transcripts(b, d)),
     ("GET", re.compile(r"/state/([A-Za-z0-9_-]{1,128})/(\d{1,9})"),
      lambda m, q, b, d: peer_state_page(m[1], int(m[2]), d)),

@@ -257,6 +257,18 @@ def _frame(row: Dict[str, Any]) -> str:
     return f"id: {row['seq']}\nevent: {row['event_type']}\ndata: {data}\n\n"
 
 
+def _caught_up_frame(seq: int, epoch: str) -> str:
+    data = json.dumps({"seq": seq, "epoch": epoch})
+    return f"event: caught_up\ndata: {data}\n\n"
+
+
+#: So many rows at once are not live typing but a backlog (another worker's
+#: chat after an absence). An open chat then shows them in one step: they go
+#: out between this frame and the next ``caught_up``.
+_BULK_ROWS = 50
+_CATCHING_UP_FRAME = "event: catching_up\ndata: {}\n\n"
+
+
 def _reset_frame(reason: str, epoch: str) -> str:
     data = json.dumps({"reason": reason, "epoch": epoch})
     return f"event: reset\ndata: {data}\n\n"
@@ -290,6 +302,8 @@ class _TailBatch(NamedTuple):
     last_seq: int
     frames: Tuple[Tuple[int, str], ...]
     epoch: Optional[str] = None
+    # The reader goes on at once with another batch.
+    more: bool = False
 
 
 # Pushed into the reader's gateway queue to force a read pass (cursor seeding).
@@ -468,6 +482,7 @@ class _SessionTail:
 
     async def _read_and_publish(self) -> None:
         """ONE read + ONE serialization per batch, fanned out to every client."""
+        more = False
         while True:
             cursor = int(self._cursor or 0)
             # Before the rows: a rewrite between the reads then costs a reload,
@@ -475,6 +490,8 @@ class _SessionTail:
             token = await asyncio.to_thread(get_rewrite_token, self.session_id) if cursor == 0 else None
             rows = await asyncio.to_thread(get_events, self.session_id, cursor, _PAGE)
             if not rows:
+                if more:  # a full page was the last one after all
+                    self._publish(_TailBatch(cursor, cursor, (), self._epoch))
                 return
             if merged_row_crosses_cursor(rows, cursor):
                 # Same read as the rows below: a merge that landed after the
@@ -491,8 +508,9 @@ class _SessionTail:
                 # from before or after this read.
                 self._epoch = reader_epoch(str(rows[0]["id"]), token)
             self._cursor = frames[-1][0]
-            self._publish(_TailBatch(cursor, frames[-1][0], frames, self._epoch))
-            if len(rows) < _PAGE:
+            more = len(rows) >= _PAGE
+            self._publish(_TailBatch(cursor, frames[-1][0], frames, self._epoch, more))
+            if not more:
                 return
 
     def reset_clients(self, epoch: str) -> None:
@@ -782,14 +800,14 @@ async def event_stream(
                 session_id, frames_sent, bytes_sent, elided,
                 (time.monotonic() - start_time) * 1000,
             )
-        caught_up = json.dumps({"seq": cursor, "epoch": log_epoch})
-        yield f"event: caught_up\ndata: {caught_up}\n\n"
+        yield _caught_up_frame(cursor, log_epoch)
 
         # 2. Live tail. Steady state is a pushed batch from the session's shared
         #    reader — no DB work per client. Everything else (a discontinuity, a
         #    degraded reader, a dead gateway, the periodic re-sync) reconciles by
         #    reading from this client's own cursor.
         resync_at = time.monotonic() + LIVE_RESYNC_SECONDS
+        bulk = False  # between ``catching_up`` and its ``caught_up``
         while True:
             timed_out = False
             item: Any = None
@@ -831,9 +849,20 @@ async def event_stream(
                         return
                 if item.prev_seq == cursor:
                     # Continues exactly where we stopped: emit as-is.
-                    for seq, frame in item.frames:
-                        yield frame
-                        cursor = seq
+                    if not bulk and len(item.frames) >= _BULK_ROWS:
+                        bulk = True
+                        yield _CATCHING_UP_FRAME
+                    if bulk:
+                        if item.frames:
+                            yield "".join(frame for _, frame in item.frames)
+                            cursor = item.last_seq
+                        if not item.more:
+                            bulk = False
+                            yield _caught_up_frame(cursor, log_epoch)
+                    else:
+                        for seq, frame in item.frames:
+                            yield frame
+                            cursor = seq
                 elif item.last_seq > cursor:
                     # Discontinuity (dropped batch / late attach): never guess.
                     reconcile = True
@@ -844,7 +873,7 @@ async def event_stream(
 
             now = time.monotonic()
             if timed_out:
-                reconcile = now >= resync_at or not _push_delivery_healthy(tail)
+                reconcile = bulk or now >= resync_at or not _push_delivery_healthy(tail)
             elif now >= resync_at:
                 reconcile = True
 
@@ -878,12 +907,18 @@ async def event_stream(
             if log_epoch != EMPTY_LOG_EPOCH:
                 log_epoch = checked_epoch
             wrote = False
+            if not bulk and await asyncio.to_thread(get_max_seq, session_id) - cursor >= _BULK_ROWS:
+                bulk = True
+                yield _CATCHING_UP_FRAME
             async for seq, frame, row_id in _tail_from_db(session_id, cursor):
                 if log_epoch == EMPTY_LOG_EPOCH and cursor == 0:
                     log_epoch = row_id
                 yield frame
                 cursor = seq
                 wrote = True
+            if bulk:
+                bulk = False
+                yield _caught_up_frame(cursor, log_epoch)
             if rejoined:
                 tail.note_cursor(cursor, log_epoch)
             resync_at = time.monotonic() + LIVE_RESYNC_SECONDS

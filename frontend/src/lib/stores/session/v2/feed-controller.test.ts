@@ -436,6 +436,50 @@ describe('feedController history-batch hydration', () => {
 		expect(msgs[0].content).toBe('foobar');
 	});
 
+	it('shows a backlog that arrives in an open chat in one step', () => {
+		const deps = makeDeps();
+		feedController.attach(deps);
+		feedController.start('s1');
+		hoisted.onEvent!(textDelta('e1', 'here'));
+		hoisted.onEvent!(caughtUp(1));
+		// Still waiting for its paint when the backlog starts: shown first.
+		hoisted.onEvent!(textDelta('e2', ' before'));
+		hoisted.onEvent!({ type: 'catching_up' });
+		const shown = () => (deps.state.messages as Array<{ content: string }>).map(m => m.content).join('|');
+		expect(shown()).toBe('here before');
+		const folds = deps.update.mock.calls.length;
+
+		hoisted.onEvent!(textDelta('e3', ' while'));
+		flushRaf();
+		vi.advanceTimersByTime(500);
+		hoisted.onEvent!(textDelta('e4', ' away'));
+		flushRaf();
+		vi.advanceTimersByTime(500);
+		expect(deps.update.mock.calls.length).toBe(folds);
+		expect(deps.state.isLoadingSession).toBeFalsy(); // the chat stays readable
+
+		hoisted.onEvent!(caughtUp(4));
+		expect(deps.update.mock.calls.length).toBe(folds + 1);
+		expect(shown()).toBe('here before while away');
+		// Live again.
+		hoisted.onEvent!(textDelta('e5', '!'));
+		flushRaf();
+		vi.advanceTimersByTime(300);
+		expect(shown()).toBe('here before while away!');
+	});
+
+	it('a backlog that never ends is shown by the idle fallback', () => {
+		const deps = makeDeps();
+		feedController.attach(deps);
+		feedController.start('s1');
+		hoisted.onEvent!(textDelta('e1', 'here'));
+		hoisted.onEvent!(caughtUp(1));
+		hoisted.onEvent!({ type: 'catching_up' });
+		hoisted.onEvent!(textDelta('e2', ' cut'));
+		vi.advanceTimersByTime(CATCHUP_FALLBACK_MS + 10);
+		expect((deps.state.messages as Array<{ content: string }>)[0].content).toBe('here cut');
+	});
+
 	it('(a-fallback) an idle stall mid-backfill publishes what arrived and completes hydration', () => {
 		const deps = makeDeps({ isLoadingSession: true, isRestoringSession: true });
 		feedController.attach(deps);

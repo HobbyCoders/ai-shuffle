@@ -198,6 +198,11 @@ class EventGateway:
         if seq is not None:
             queue.put_nowait(seq)
 
+    def subscribed_sessions(self) -> list:
+        """The sessions someone is following right now (an open chat)."""
+        with self._lock:
+            return list(self._subscribers)
+
     def memory_stats(self) -> dict:
         """Content-free counts, under the same lock as listener mutations."""
         with self._lock:

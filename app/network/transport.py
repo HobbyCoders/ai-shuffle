@@ -28,13 +28,15 @@ import random
 import threading
 import time
 from contextlib import nullcontext
-from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence
+from typing import Any, Awaitable, Callable, ContextManager, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence
 
 import httpx
+import psycopg2
 
 from app.core.config import settings
 from app.db import network as store
-from app.network import catalog, engine, identity as identity_mod, lan, membership, policy, tokens, transcripts
+from app.network import catalog, catch_up as catch_up_mod, engine, identity as identity_mod, lan, membership, policy
+from app.network import tokens, transcripts
 from app.network.crypto import CryptoError
 from app.network.endpoints import dial_endpoints, known_endpoints, peer_endpoints, validate_endpoints
 from app.network.envelope import Envelope
@@ -88,6 +90,17 @@ SYNC_PASS_WAIT_SECONDS = 1.0
 # still draining a backlog: a returning peer otherwise got, and applied, all
 # of it twice. A peer that does not pull again in this time is pushed to.
 PEER_PULL_SECONDS = 5.0
+# A peer this far behind (``catch_up.wanted``) fetches what changed instead of
+# being sent every operation. A push waits this long for it to ask, then sends
+# anyway: a peer that we reach but that cannot reach us has no other way.
+CATCH_UP_PUSH_WAIT_SECONDS = 20.0
+# Ask again after a catch-up failed: this long, doubling up to the limit. After
+# this many failures in a row a gap in the log takes the full state copy.
+CATCH_UP_RETRY_SECONDS = 5.0
+CATCH_UP_RETRY_MAX_SECONDS = 60.0
+CATCH_UP_ATTEMPTS = 3
+# Catch-ups in one pass; whatever is still missing then goes by operations.
+CATCH_UP_PER_PASS = 3
 # A connection that ended before the answer, unlike a refused or slow one.
 DROPPED_ERRORS = (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError)
 # A link's last sync pass (``PeerLink.last_pass``) and how long each outcome
@@ -214,6 +227,8 @@ _applying: Dict[str, asyncio.Future] = {}
 # two copies must not be applied over each other, and the first usually
 # makes the second unnecessary.
 _receiving_state: Optional[str] = None
+# One catch-up at a time: the first usually brings what the others would.
+_catch_up_lock = asyncio.Lock()
 # The peers whose pass left a required state copy to another peer and that
 # have not asked since, longest wait first (``_yields_copy``).
 _copy_queue: list[str] = []
@@ -282,6 +297,12 @@ def note_served(device_id: str, ops: Sequence[Mapping[str, Any]], *, limit: int)
     _served[device_id] = _Served(time.monotonic(), len(ops) >= limit, frontier)
 
 
+def note_catch_up(device_id: str, frontier: Mapping[str, Mapping[str, int]]) -> None:
+    """A peer fetched everything up to ``frontier`` in one answer (``catch_up.serve``)."""
+    _served[device_id] = _Served(time.monotonic(), True,
+                                 {origin: dict(streams) for origin, streams in frontier.items()})
+
+
 def _recently_served(device_id: str) -> Optional[_Served]:
     served = _served.get(device_id)
     if served is None or time.monotonic() - served.at > PEER_PULL_SECONDS:
@@ -310,19 +331,24 @@ def _copy_begin(device_id: str, ctx: Any) -> None:
                    "updated_at": time.time()}
 
 
-def _apply_received(manifest: dict, publisher: str, held_view: Optional[dict] = None) -> tuple[dict, int]:
-    """Apply a downloaded copy. While the outbox is held, ``held_view`` (the
-    publisher's view of our stream, already checked for a rollback) lets this
-    apply sign the local changes it replaces if that view would open the hold
+def _copy_signing(publisher: str, held_view: Optional[dict]) -> ContextManager:
+    """While the outbox is held, ``held_view`` (the publisher's view of our
+    stream, already checked for a rollback) lets a copy's apply sign the local
+    changes it replaces if that view would open the hold
     (``peer_view_clears_hold``); the hold itself opens only after it applied."""
+    signs = (held_view is not None and engine.outbox_held()
+             and peer_view_clears_hold(publisher, held_view, own_exchange=True))
+    return engine.signing_while_held() if signs else nullcontext()
+
+
+def _apply_received(manifest: dict, publisher: str, held_view: Optional[dict] = None) -> tuple[dict, int]:
+    """Apply a downloaded copy (``held_view``: see ``_copy_signing``)."""
     from app.network import peer_snapshot
 
     def applied(done: int, total: int) -> None:
         _copy_progress(apply_done=done, apply_total=total)
 
-    signs = (held_view is not None and engine.outbox_held()
-             and peer_view_clears_hold(publisher, held_view, own_exchange=True))
-    with engine.signing_while_held() if signs else nullcontext():
+    with _copy_signing(publisher, held_view):
         return manifest, peer_snapshot.apply_received(manifest, publisher, on_progress=applied)
 
 
@@ -670,6 +696,11 @@ class PeerLink:
         # A required state copy from this peer is pending while our outbox is
         # held; its own exchange opens the hold once it applied.
         self.copying_held = False
+        # Catch-ups from this peer that failed in a row, and when to ask again.
+        self._catch_up_failures = 0
+        self._catch_up_retry_at = 0.0
+        # Since when a push has waited for this peer to fetch a large backlog itself.
+        self._push_waits_since: Optional[float] = None
         self._sync_lock = asyncio.Lock()
         # This link's pass while ``sync_pass`` runs it; whether that call
         # still waits for it; and whether a write or a peer's push woke the
@@ -1090,6 +1121,7 @@ class PeerLink:
         marks = await asyncio.to_thread(store.local_watermarks)
         pull_deadline = time.monotonic() + SYNC_PULL_SECONDS
         checked_stalls: set[tuple[str, str]] = set()
+        catch_ups = 0
         while True:
             session_ids = requested_session_watermarks(self.device_id)
             exchange = await self.call(client, ctx, "POST", "/api/v1/network/peer/exchange",
@@ -1114,8 +1146,22 @@ class PeerLink:
                 # Catch up to a fixed frontier, not a continuously moving writer.
                 target = {origin: dict(streams) for origin, streams in theirs.items() if origin != ctx.device_id}
             deferred = False
+            catches_up = exchange.get("catch_up") == catch_up_mod.VERSION
+            if catches_up and catch_ups < CATCH_UP_PER_PASS and (
+                    exchange.get("snapshot_required") or catch_up_mod.wanted(marks, theirs, ctx.device_id)):
+                catch_ups += 1
+                ctx, received = await self._catch_up(client, ctx, marks, theirs)
+                if received is not None:
+                    summary["received"] += received
+                    self.batches += 1
+                    # What arrived since, and what this peer named meanwhile.
+                    marks = await asyncio.to_thread(store.local_watermarks)
+                    continue
             if not exchange.get("snapshot_required"):
                 self._leave_copy_queue()
+            elif catches_up and self._catch_up_failures < CATCH_UP_ATTEMPTS:
+                # Not the full copy yet, which fetches every transcript again.
+                summary["snapshot_required"] = summary["snapshot_deferred"] = deferred = True
             elif not catch_up and self._yields_copy():
                 # Another peer's pass has the copy this time. Keep exchanging
                 # operations; ask again next pass.
@@ -1123,17 +1169,7 @@ class PeerLink:
             else:
                 summary["snapshot_required"] = True
                 self._leave_copy_queue()
-                held_view = None
-                if engine.outbox_held():
-                    # The copy may replace a row with an unsigned local change,
-                    # which waits while the outbox is held (``_check_local``).
-                    # Check for a rollback first. The hold stays until the copy
-                    # applied (a scan now could sign a row it deletes); on a
-                    # checked view its apply signs what it can preserve.
-                    if await self._check_rollback(client, ctx, theirs):
-                        ctx = engine.require_context()
-                    held_view = theirs.get(ctx.device_id) or {}
-                    self.copying_held = True
+                ctx, held_view = await self._before_copy(client, ctx, theirs)
                 _receiving_state = self.device_id
                 try:
                     summary["received"] += await self.receive_state(client, ctx, held_view=held_view)
@@ -1230,13 +1266,17 @@ class PeerLink:
                 if served.draining:
                     summary["unsettled"] = True
                     break
-            outbound, _, snapshot = await asyncio.to_thread(
+            outbound, held, snapshot = await asyncio.to_thread(
                 store.exchange_batch, theirs, limit=BATCH_LIMIT, exclude_origin=self.device_id)
             if snapshot:
                 # The other worker's next pull requests our state. Do not send
                 # an incomplete log prefix and pretend it was acknowledged.
                 break
             if not outbound:
+                self._push_waits_since = None  # nothing is waiting: the next absence waits anew
+                break
+            if not catch_up and self._leaves_push_to_peer(exchange, held, theirs):
+                summary["unsettled"] = True
                 break
             current = engine.context()
             member = current.member(self.device_id) if current is not None else None
@@ -1273,6 +1313,86 @@ class PeerLink:
         self.contact_kick_used = False
         self.last_error, self.last_error_code = self.sync_warning, None
         return summary
+
+    async def _before_copy(self, client: httpx.AsyncClient, ctx: engine.NetworkContext,
+                           theirs: Dict[str, Dict[str, int]]) -> tuple[engine.NetworkContext, Optional[dict]]:
+        """The context and ``held_view`` (``_copy_signing``) to apply a copy with."""
+        if not engine.outbox_held():
+            return ctx, None
+        # The copy may replace a row with an unsigned local change,
+        # which waits while the outbox is held (``_check_local``).
+        # Check for a rollback first. The hold stays until the copy
+        # applied (a scan now could sign a row it deletes); on a
+        # checked view its apply signs what it can preserve.
+        if await self._check_rollback(client, ctx, theirs):
+            ctx = engine.require_context()
+        self.copying_held = True
+        return ctx, theirs.get(ctx.device_id) or {}
+
+    async def _catch_up(self, client: httpx.AsyncClient, ctx: engine.NetworkContext, marks: dict,
+                        theirs: Dict[str, Dict[str, int]]) -> tuple[engine.NetworkContext, Optional[int]]:
+        """Fetch what changed past ``marks`` in one go (``app.network.catch_up``).
+
+        Returns the current context and the records applied, or None when the
+        peer could not answer or its answer did not apply: the caller goes on
+        with the operations, which lose nothing by it.
+        """
+        global _receiving_state
+        if time.monotonic() < self._catch_up_retry_at:
+            return ctx, None
+        async with _catch_up_lock:
+            asked, marks = marks, await asyncio.to_thread(store.local_watermarks)
+            if marks != asked and not catch_up_mod.wanted(marks, theirs, ctx.device_id):
+                return ctx, 0  # another peer's brought it: compare again
+            if _receiving_state is not None:
+                return ctx, None
+            started = time.monotonic()
+            run = None
+            _receiving_state = self.device_id
+            self.syncing = True
+            try:
+                ctx, held_view = await self._before_copy(client, ctx, theirs)
+                run = catch_up_mod.CatchUp(self.device_id, marks)
+                while not run.done:
+                    reply = await self.call(client, ctx, "POST", catch_up_mod.PATH,
+                                            json_body=await asyncio.to_thread(run.request),
+                                            timeout=catch_up_mod.REQUEST_TIMEOUT)
+
+                    def apply(reply=reply) -> None:
+                        run.apply(reply, signing=_copy_signing(self.device_id, held_view))
+
+                    await asyncio.to_thread(apply)
+            except (PeerStateUnavailable, httpx.HTTPError, PeerError, ValueError, KeyError, TypeError,
+                    psycopg2.Error, engine.ApplyError) as exc:
+                if not isinstance(exc, PeerStateUnavailable):
+                    self._catch_up_failures += 1  # else it is still filling its own copy: only wait
+                self._catch_up_retry_at = time.monotonic() + min(
+                    CATCH_UP_RETRY_MAX_SECONDS, CATCH_UP_RETRY_SECONDS * 2 ** min(self._catch_up_failures, 10))
+                logger.info("Catch-up from %s did not finish; replaying operations instead: %s", self.device_id,
+                            f"{exc}".strip()[:ERROR_DETAIL_LIMIT] or type(exc).__name__)
+                return engine.require_context(), None
+            finally:
+                self.copying_held = False
+                if _receiving_state == self.device_id:
+                    _receiving_state = None
+                if run is not None:
+                    await asyncio.to_thread(run.finish)
+            self._catch_up_failures, self._catch_up_retry_at = 0, 0.0
+            _snapshot_peers.discard(self.device_id)
+            logger.info("Caught up with %s in %.1fs: %d records for %d operations, %d transcripts to follow",
+                        self.device_id, time.monotonic() - started, run.applied,
+                        catch_up_mod.deficit(marks, run.floor, ctx.device_id), run.queued)
+            return engine.require_context(), run.applied
+
+    def _leaves_push_to_peer(self, exchange: dict, held: dict, theirs: dict) -> bool:
+        """Whether a peer far behind should fetch the backlog itself (``CATCH_UP_PUSH_WAIT_SECONDS``)."""
+        if exchange.get("catch_up") != catch_up_mod.VERSION or not catch_up_mod.wanted(theirs, held, self.device_id):
+            self._push_waits_since = None
+            return False
+        now = time.monotonic()
+        if self._push_waits_since is None:
+            self._push_waits_since = now
+        return now - self._push_waits_since < CATCH_UP_PUSH_WAIT_SECONDS
 
     async def _compare_streams(self, client: httpx.AsyncClient, ctx: engine.NetworkContext,
                                theirs: Dict[str, Dict[str, int]]) -> tuple[engine.NetworkContext, bool]:
