@@ -937,6 +937,7 @@ function transcriptPatch(
 		isStreaming: rs.isStreaming || optimistic,
 		optimisticStreaming: rs.isStreaming ? false : optimistic,
 		liveTurnId: rs.liveTurnId,
+		liveThoughtId: rs.openThinkingId,
 		turnParked: rs.parked,
 		cancelledPeerTurnIds: rs.cancelledPeerTurnIds,
 		liveModel: rs.liveModel,

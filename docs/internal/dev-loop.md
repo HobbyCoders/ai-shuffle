@@ -382,6 +382,9 @@ It is chosen by the request alone, so it behaves the same after restarts:
   reply are active. Stop the disposable test session afterwards to reap the shell, then settle it;
   otherwise it exits after two minutes. The usual tag options can stretch the
   stream further.
+* `[script:thinking-turn]` thinks, runs a command, thinks at length, runs
+  another, thinks for a moment and answers (about 30 seconds). For the pill's
+  "Thinking" and the live thought it opens. Same project and access needs.
 * `[script:ask-question]` asks one question in the question tray (`AskUser`,
   two options) and ends its turn; `[script:ask-questions]` asks two in one
   request. The app queues the answer as a user message (`Answer to your

@@ -22,21 +22,30 @@ export function disclosureOpen(toggle: HTMLElement): boolean {
 }
 
 /**
+ * Finds what stands where the pressed control was once the row has opened or
+ * closed: the control itself, or the button a work log swaps in for it or folds
+ * its row behind. Call it before the change, and what it returns after.
+ */
+export function disclosureControl(toggle: HTMLElement): () => HTMLElement | null {
+	const log = toggle.closest<HTMLElement>('.worklog');
+	const { runFold, runHeader, runEnd } = toggle.dataset;
+	const run = runFold ?? runHeader ?? runEnd ?? toggle.closest<HTMLElement>('[data-row-run]')?.dataset.rowRun;
+	return () => toggle.isConnected && !toggle.closest('[hidden]') ? toggle : log?.querySelector<HTMLElement>(run === undefined
+		? '.fold' : `[data-run-fold="${run}"], [data-run-header="${run}"]`) ?? null;
+}
+
+/**
  * What must stay still on screen while the row opens or closes: returns a
- * reader of its position. That is the pressed control, or the button a work log
- * swaps in for it. "Show fewer log entries" is the exception: it ends a finished
- * log, below the reply, so the end of the log stays and the reply with it.
+ * reader of its position. That is the control above. "Show fewer log entries"
+ * is the exception: it ends a finished log, below the reply, so the end of the
+ * log stays and the reply with it.
  */
 export function disclosureEdge(toggle: HTMLElement): () => number | null {
 	const log = toggle.closest<HTMLElement>('.worklog');
-	const { runFold, runHeader, runEnd, foldHeader } = toggle.dataset;
-	const run = runFold ?? runHeader ?? runEnd;
-	if (log && run === undefined && foldHeader === undefined && toggle.matches('.fold') && disclosureOpen(toggle)) {
+	const { runEnd, foldHeader } = toggle.dataset;
+	if (log && runEnd === undefined && foldHeader === undefined && toggle.matches('.fold:not([data-run-header])') && disclosureOpen(toggle)) {
 		return () => log.isConnected ? log.getBoundingClientRect().bottom : null;
 	}
-	return () => {
-		const control = toggle.isConnected ? toggle : log?.querySelector<HTMLElement>(run === undefined
-			? '.fold' : `[data-run-fold="${run}"], [data-run-header="${run}"]`);
-		return control?.getBoundingClientRect().top ?? null;
-	};
+	const control = disclosureControl(toggle);
+	return () => control()?.getBoundingClientRect().top ?? null;
 }

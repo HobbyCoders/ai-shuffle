@@ -164,6 +164,35 @@ describe('WorkLogGroup', () => {
 			};
 		};
 
+		it('gives the thought its pill speaks for no row until it is opened, and folds it only when released', async () => {
+			const thinking = (streaming: boolean) => ({ id: 'thought', role: 'assistant', type: 'thinking', content: 'Weighing it', streaming }) as ChatMessage;
+			const prompt = turn[0];
+			const props = (isStreaming: boolean, messages: ChatMessage[], { quiet = false, kept = false }) =>
+				({ ...logOf(isStreaming, messages), folds, quietRowId: quiet ? 'thought' : null, keepsThought: (id: string) => kept && id === 'thought' });
+			const folds = createFoldState(memoryStorage());
+			const view = render(WorkLogGroup, props(true, [prompt, thinking(true)], { quiet: true }));
+			expect(rowEl('thought')).toBeNull();
+			await view.rerender(props(true, [prompt, thinking(true)], { kept: true }));
+			const opened = rowEl('thought');
+			expect(shown('thought')).toBe(true);
+
+			// It ends: the same row stays, and no fold claims to hide it.
+			const running = { ...message, id: 'read-b', content: 'Read B', toolStatus: 'running', streaming: true } as ChatMessage;
+			await view.rerender(props(true, [prompt, thinking(false), running], { kept: true }));
+			expect(rowEl('thought')).toBe(opened);
+			expect(screen.queryByRole('button', { name: /Show work details/ })).toBeNull();
+
+			// The turn ends with it open, then the reader closes it.
+			const settled = [prompt, thinking(false), { ...message, id: 'read-b', content: 'Read B' }, turn.at(-1)!];
+			await view.rerender(props(false, settled, { kept: true }));
+			expect(rowEl('thought')).toBe(opened);
+			expect(shown('read-b')).toBe(false);
+			await view.rerender(props(false, settled, {}));
+			expect(shown('thought')).toBe(false);
+			await fireEvent.click(screen.getByRole('button', { name: /Show work details/ }));
+			expect(shown('thought')).toBe(true);
+		});
+
 		it('folds the earlier run behind the live label and keeps the boundary and current run open', () => {
 			render(WorkLogGroup, { ...logOf(true), folds: createFoldState(memoryStorage()) });
 			expect(screen.getByRole('button', { name: 'Show work details: Read 1 file' })).toBeTruthy();

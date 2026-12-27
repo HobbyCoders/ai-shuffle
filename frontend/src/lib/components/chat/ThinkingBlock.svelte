@@ -4,6 +4,11 @@
 	 *
 	 * Renders thinking content as italicized, muted text to distinguish
 	 * it from regular response content while keeping it readable.
+	 *
+	 * A thought the turn is having now has no row of its own: the pill under the
+	 * transcript says "Thinking" and opens it (TurnActivity). Opened, this draws
+	 * its text alone, and gains the ordinary row's header once the thought is over.
+	 * Whether it is open is the caller's (thoughts.svelte.ts).
 	 */
 	import { marked } from 'marked';
 	import { onDestroy } from 'svelte';
@@ -11,7 +16,6 @@
 	import { streamingSplit } from '$lib/utils/chat-markdown';
 	import { retryImages } from '$lib/utils/media';
 	import { Typewriter } from '$lib/utils/typewriter';
-	import LivePill from './LivePill.svelte';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 
 	// Configure marked for markdown rendering
@@ -23,8 +27,16 @@
 	interface Props {
 		content: string;
 		streaming?: boolean;
-		/** Override the default expand state (useful for restoring scroll position) */
-		initialExpanded?: boolean;
+		/** The pill heads this thought: its text is drawn with no header. */
+		live?: boolean;
+		expanded?: boolean;
+		/** A long thought scrolls inside its own box: one opened from the pill, which
+		 *  keeps the height it had when the thought ends. */
+		boxed?: boolean;
+		/** Names the text for the pill's button. */
+		textId?: string;
+		/** The reader pressed the header. */
+		onToggle?: (event: MouseEvent) => void;
 		/** Profile name to display in header (defaults to "Assistant") */
 		profileName?: string;
 		/** 'reasoning_summary' when this block is the provider's own summary of
@@ -37,7 +49,11 @@
 	let {
 		content,
 		streaming = false,
-		initialExpanded,
+		live = false,
+		expanded = false,
+		boxed = false,
+		textId,
+		onToggle,
 		profileName = 'Assistant',
 		subtype = null
 	}: Props = $props();
@@ -61,27 +77,6 @@
 
 	// Chat preferences (reactive via .current getter)
 	const prefs = $derived(chatPreferences.current);
-
-	// Track if user has manually toggled this block
-	// Once toggled, user's choice takes precedence over preference
-	let userToggled = $state(false);
-	let userExpandedChoice = $state(false);
-
-	// Compute expanded state: user toggle > prop override > preference. The
-	// user's click must always win — with the prop first, a supplied
-	// initialExpanded made the header a dead control.
-	const isExpanded = $derived(
-		userToggled
-			? userExpandedChoice
-			: initialExpanded !== undefined
-				? initialExpanded
-				: prefs.thinkingStartExpanded
-	);
-
-	function toggleExpanded() {
-		userToggled = true;
-		userExpandedChoice = !isExpanded;
-	}
 
 	// Collapsed preview: the actual thinking text, markdown-stripped. The CSS
 	// line clamp decides how much fits; this only bounds the string so a huge
@@ -177,32 +172,45 @@
 	const renderedHtml = $derived(sanitizeHtml(renderMarkdownMemoized(displayContent)));
 
 	// Derived: should show summary when collapsed
-	const showSummary = $derived(!isExpanded && prefs.showThinkingSummary && content);
+	const showSummary = $derived(!live && !expanded && prefs.showThinkingSummary && content);
+
+	// A boxed thought keeps its newest line in view until the reader scrolls up in it.
+	let box = $state<HTMLElement | null>(null);
+	let atTail = true;
+	$effect(() => {
+		// The box first: with none on screen the text is not even rendered.
+		if (!box || !boxed) return;
+		void renderedHtml;
+		if (atTail) box.scrollTop = box.scrollHeight;
+	});
+	function noteTail() {
+		if (box) atTail = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+	}
 </script>
 
-<div class="thinking-block" class:streaming>
+<div class="thinking-block">
+	{#if live}
+		<!-- The pill says "Thinking". Text that is not the reasoning itself still says so. -->
+		{#if expanded && isSummary}<p class="thinking-caption" title={labelTitle}>{label}</p>{/if}
+	{:else}
 	<!-- Collapsible Header -->
 	<button
 		type="button"
-		onclick={toggleExpanded}
+		onclick={onToggle}
 		class="thinking-header"
-		aria-expanded={isExpanded}
+		aria-expanded={expanded}
 	>
-		{#if streaming}
-			<LivePill {label} pattern="pulse" title={labelTitle} />
-		{:else}
-			<!-- The live pill's ring, at rest -->
-			<svg class="thinking-icon" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
-				{#each RING as [x, y] (`${x},${y}`)}<rect {x} {y} width="2" height="2" rx="0.6" />{/each}
-			</svg>
-			<span class="thinking-label" title={labelTitle}>{label}</span>
-		{/if}
+		<!-- The live pill's ring, at rest -->
+		<svg class="thinking-icon" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+			{#each RING as [x, y] (`${x},${y}`)}<rect {x} {y} width="2" height="2" rx="0.6" />{/each}
+		</svg>
+		<span class="thinking-label" title={labelTitle}>{label}</span>
 		<span class="thinking-who" title={profileName}>{profileName}</span>
 
 		<span class="thinking-right">
 			<!-- Chevron -->
 			<svg
-				class="thinking-chevron {isExpanded ? 'expanded' : ''}"
+				class="thinking-chevron {expanded ? 'expanded' : ''}"
 				fill="none"
 				stroke="currentColor"
 				stroke-width="2"
@@ -215,6 +223,7 @@
 			</svg>
 		</span>
 	</button>
+	{/if}
 
 	<!-- Preview when collapsed: real thinking text, clamped to three lines -->
 	{#if showSummary}
@@ -224,8 +233,20 @@
 	{/if}
 
 	<!-- Expandable Content -->
-	{#if isExpanded && content}
-		<div class="thinking-content prose prose-sm max-w-none" use:retryImages>
+	{#if expanded && content}
+		<!-- Focusable while boxed, so the arrow keys scroll it. -->
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+		<div
+			bind:this={box}
+			id={textId}
+			class="thinking-content prose prose-sm max-w-none"
+			class:boxed
+			onscroll={noteTail}
+			role={boxed ? 'group' : undefined}
+			aria-label={boxed ? label : undefined}
+			tabindex={boxed ? 0 : undefined}
+			use:retryImages
+		>
 			{@html renderedHtml}
 		</div>
 	{/if}
@@ -237,12 +258,6 @@
 		color: var(--muted-foreground);
 		margin: 0;
 		min-width: 0;
-	}
-
-	/* The pill stands where the settled row's icon and label will be, at the
-	   same row height, so finishing a thought moves nothing. */
-	.thinking-block.streaming .thinking-header {
-		padding-left: 0;
 	}
 
 	/* Same flat-row idiom as the work log: subtle icon, bold short name, muted
@@ -343,9 +358,30 @@
 	.thinking-content {
 		font-size: 13px;
 		line-height: 1.6;
+		/* .prose is 100% wide: with the margin it would run off a phone. */
+		width: auto;
 		margin: 4px 0 0 14px;
 		padding: 2px 0 2px 12px;
 		border-left: 1px solid var(--border);
+	}
+
+	.thinking-content.boxed {
+		max-height: min(40dvh, 320px);
+		overflow-y: auto;
+		overflow-wrap: anywhere;
+		scrollbar-width: thin;
+	}
+
+	.thinking-content.boxed:focus-visible {
+		outline: 2px solid var(--ring);
+		outline-offset: 2px;
+	}
+
+	.thinking-caption {
+		margin: 0 0 0 14px;
+		font-size: 12px;
+		font-style: normal;
+		color: var(--subtle-foreground);
 	}
 
 	/* Override prose styles to maintain italic + muted appearance */

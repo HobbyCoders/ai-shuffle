@@ -1,6 +1,6 @@
 /**
- * Which message owns the streaming cursor while a turn runs, and what the
- * working line under the transcript may leave to the rows above it.
+ * Which message owns the streaming cursor while a turn runs, and which thought
+ * the working line under the transcript speaks for.
  *
  * Pure and framework-free, so it can be unit-tested in isolation.
  *
@@ -86,17 +86,13 @@ export function workingLineShown(messages: ChatMessage[], isStreaming: boolean, 
 }
 
 /**
- * Whether a thinking block on screen is streaming now. Its header already says
- * "Thinking", so the working line under the transcript keeps to "Working".
+ * The thought the model is having now, or null. The working line under the
+ * transcript speaks for it ("Thinking for 12s") and opens it.
  *
- * The block need not be the tail: the SDK can start thinking without finalising
- * the text before it, and `append_thinking` then puts the block ahead of that
- * text. So the whole trailing streaming run is read.
+ * `id` is the reducer's: only it knows the thought goes on when another agent's
+ * message or a post lands behind it. The search is from the tail, where it is,
+ * and there is none while nothing is being thought.
  */
-export function thinkingBlockLive(messages: ChatMessage[], showThinkingBlocks: boolean): boolean {
-	if (!showThinkingBlocks) return false;
-	for (let i = messages.length - 1; i >= 0 && messages[i].streaming; i--) {
-		if (messages[i].type === 'thinking') return true;
-	}
-	return false;
+export function liveThought(messages: ChatMessage[], id: string | null | undefined): ChatMessage | null {
+	return (id && messages.findLast((message) => message.id === id)) || null;
 }

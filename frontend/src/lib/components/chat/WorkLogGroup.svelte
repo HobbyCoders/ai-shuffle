@@ -83,6 +83,10 @@
 		activityShown?: boolean;
 		/** This group ends the transcript: it never gets shorter while it does. */
 		holdHeight?: boolean;
+		/** The thought `activity` speaks for, while it is closed: no row of its own. */
+		quietRowId?: string | null;
+		/** A thought opened there and not closed since: no fold hides it. */
+		keepsThought?: (id: string, mode: 'live' | 'settled') => boolean;
 	}
 
 	let {
@@ -106,6 +110,8 @@
 		activity,
 		activityShown = false,
 		holdHeight = false,
+		quietRowId = null,
+		keepsThought,
 		observeTurnAnchor = () => {}
 	}: Props = $props();
 	const gallerySources = $derived(new Set(gallery.map(item => item.src)));
@@ -270,7 +276,7 @@
 	// A settled turn with nothing to hide keeps its group (so settling does not
 	// remount its rows) but draws no disclosure.
 	const foldable = $derived(
-		sequence.some((entry) => entry.hiddenWhenCollapsed) || gallery.length > 1
+		sequence.some((entry) => entry.hiddenWhenCollapsed && !isKept(entry)) || gallery.length > 1
 	);
 
 	let previousMode = $state<'live' | 'settled' | null>(null);
@@ -419,14 +425,16 @@
 		rowsFoldedBefore = count;
 		if (before === null || count <= before || reducedMotion()) return;
 		const rows = () => [...el.querySelectorAll('.sequence-row:not([hidden]), [data-run-fold], [data-run-end], .action-slot')];
-		const was = new Map(rows().map((row) => [row, row.getBoundingClientRect().top]));
+		// A thought opened from the pill gains its header as it ends: its text is what must not jump.
+		const topOf = (row: Element) => (row.querySelector('.thinking-content.boxed') ?? row).getBoundingClientRect().top;
+		const was = new Map(rows().map((row) => [row, topOf(row)]));
 		void tick().then(() => {
 			for (const glide of gliding) glide?.cancel();
 			const moves: [Element, number][] = [];
 			let by = 0;
 			for (const row of rows()) {
 				const top = was.get(row);
-				if (top !== undefined) by = top - row.getBoundingClientRect().top;
+				if (top !== undefined) by = top - topOf(row);
 				// Further than a screen is a scroll in the same commit, not the fold.
 				if (Math.abs(by) > 1 && Math.abs(by) < window.innerHeight) moves.push([row, by]);
 			}
@@ -480,6 +488,8 @@
 		if (mode !== 'live') return { first, last };
 		sequence.forEach((entry, position) => {
 			if (!entry.foldsInRun || entry.run === undefined || !runByIndex.has(entry.run)) return;
+			// A fold of nothing but kept thoughts would open onto nothing.
+			if (isKept(entry) && !runOpen(runByIndex.get(entry.run)!)) return;
 			if (!first.has(entry.run)) first.set(entry.run, position);
 			last.set(entry.run, position);
 		});
@@ -540,7 +550,12 @@
 	function rowKey(entry: WorkLogEntry): string {
 		return entry.message.id ?? String(entry.index);
 	}
+	function isKept(entry: WorkLogEntry): boolean {
+		return entry.message.type === 'thinking' && !!keepsThought?.(entry.message.id, mode);
+	}
 	function rowVisible(entry: WorkLogSequenceEntry): boolean {
+		if (quietRowId && entry.message.id === quietRowId) return false;
+		if (isKept(entry)) return true;
 		if (mode === 'settled') return open || !entry.hiddenWhenCollapsed;
 		const run = entry.run === undefined ? undefined : runByIndex.get(entry.run);
 		return !entry.foldsInRun || !run || runOpen(run);
@@ -708,6 +723,7 @@
 					<div
 						class="sequence-row"
 						class:is-prose={isAssistantProse(entry)}
+						data-row-run={run?.index}
 						hidden={!visible}
 						id={entry.message.id && isNavigableUserTurn(entry.message) ? turnAnchorId(entry.message.id) : undefined}
 						data-user-turn-id={entry.message.id && isNavigableUserTurn(entry.message) ? entry.message.id : undefined}

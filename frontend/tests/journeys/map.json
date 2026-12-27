@@ -936,6 +936,24 @@
 			]
 		},
 		{
+			"why": "the running turn's one pill, and the live thought it opens",
+			"journeys": ["thinking-pill"],
+			"globs": [
+				"frontend/tests/journeys/thinking-pill*",
+				"scripts/devloop/scenarios/thinking-turn.json",
+				"scripts/devloop/scenarios/short-thought.json",
+				"frontend/src/lib/components/chat/MessageArea.svelte",
+				"frontend/src/lib/components/chat/thoughts.svelte.ts",
+				"frontend/src/lib/stores/session/thought-choices*",
+				"frontend/src/lib/components/chat/transcript-window*",
+				"frontend/src/lib/stores/session/gap-indicator.ts",
+				"frontend/src/lib/components/chat/TurnActivity*",
+				"frontend/src/lib/components/chat/LivePill*",
+				"frontend/src/lib/components/chat/ThinkingBlock*",
+				"frontend/src/lib/components/chat/WorkLogGroup*"
+			]
+		},
+		{
 			"why": "per-frame transcript/composer stability regression cases",
 			"journeys": ["chat-position-stability"],
 			"globs": ["frontend/tests/journeys/chat-position-stability*", "scripts/devloop/scenarios/tool-run-fold.json"]

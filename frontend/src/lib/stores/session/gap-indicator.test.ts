@@ -1,6 +1,5 @@
 /**
- * Tests for the streaming anchor and what the working line leaves to the rows
- * above it.
+ * Tests for the streaming anchor and the thought the working line speaks for.
  *
  * The turn-start synthetic (an EMPTY streaming assistant-text) gets re-appended
  * to the tail by the WS-merge and, naively, looks like live streaming: it once
@@ -8,14 +7,14 @@
  */
 
 import { holdNotSentRows } from '$lib/utils/not-sent-hold';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ChatMessage } from '../types';
 import {
 	findStreamingAnchorIndex,
 	streamingAnchorId,
 	isEmptyStreamingAssistantText,
+	liveThought,
 	shouldRenderAssistantText,
-	thinkingBlockLive,
 	workingLineShown
 } from './gap-indicator';
 
@@ -44,9 +43,6 @@ const streamingThinking = (content = 'hmm') =>
 	msg({ role: 'assistant', type: 'thinking', content, streaming: true });
 const runningSubagent = () =>
 	msg({ role: 'assistant', type: 'subagent', agentStatus: 'running' });
-
-const SHOWN = true; // thinking blocks shown (default)
-const HIDDEN = false; // thinking blocks hidden by preference
 
 describe('isEmptyStreamingAssistantText', () => {
 	it('flags an empty streaming assistant text (the synthetic phantom)', () => {
@@ -117,16 +113,21 @@ describe('workingLineShown', () => {
 	});
 });
 
-describe('thinkingBlockLive', () => {
-	it('sees a shown thinking block, also one a streaming text or phantom follows', () => {
-		expect(thinkingBlockLive([userMsg(), streamingThinking()], SHOWN)).toBe(true);
-		expect(thinkingBlockLive([userMsg(), streamingThinking(), phantom()], SHOWN)).toBe(true);
-		expect(thinkingBlockLive([userMsg(), streamingThinking('reasoning'), streamingText('partial…')], SHOWN)).toBe(true);
+describe('liveThought', () => {
+	it('is the thought the reducer has open, whatever landed behind it', () => {
+		const thought = streamingThinking('reasoning');
+		const peer = msg({ role: 'system', type: 'system', systemSubtype: 'agent_message', content: 'One more thing' });
+		expect(liveThought([userMsg(), thought], thought.id)).toBe(thought);
+		expect(liveThought([userMsg(), thought, phantom()], thought.id)).toBe(thought);
+		expect(liveThought([userMsg(), thought, peer, completeTool()], thought.id)).toBe(thought);
 	});
 
-	it('is false when thinking is hidden, over, or not what the turn is doing', () => {
-		expect(thinkingBlockLive([userMsg(), streamingThinking()], HIDDEN)).toBe(false);
-		expect(thinkingBlockLive([userMsg(), streamingThinking(), completeTool()], SHOWN)).toBe(false);
-		expect(thinkingBlockLive([userMsg(), runningTool()], SHOWN)).toBe(false);
+	it('reads nothing while nothing is being thought, and only the tail while something is', () => {
+		const read = vi.fn();
+		const history = Array.from({ length: 500 }, () => new Proxy(finalText('old'), { get(row, key) { read(); return Reflect.get(row, key); } }));
+		const thought = streamingThinking();
+		expect(liveThought([...history, thought], null)).toBeNull();
+		expect(liveThought([...history, thought], thought.id)).toBe(thought);
+		expect(read).not.toHaveBeenCalled();
 	});
 });

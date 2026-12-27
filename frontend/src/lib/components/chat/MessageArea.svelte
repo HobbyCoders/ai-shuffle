@@ -46,7 +46,7 @@
 	import { TRANSCRIPT_PRESENTATION, TRANSCRIPT_ACTIONS, type TranscriptPresentation, type TranscriptActions } from './TranscriptHydrationBoundary.svelte';
 	import TranscriptLoadingSkeleton from './TranscriptLoadingSkeleton.svelte';
 	import { sessionEphemeralCache } from '$lib/stores/session-cache';
-	import { DISCLOSURE_CLOSED, disclosureEdge, disclosureOpen, disclosureToggle } from './reader-disclosure';
+	import { DISCLOSURE_CLOSED, disclosureControl, disclosureEdge, disclosureOpen, disclosureToggle } from './reader-disclosure';
 	import { createScrollTopPersist, readLeavingScrollTop } from './scroll-top-persist';
 	import { vaultPending } from '$lib/stores/vault';
 	import { proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
@@ -69,10 +69,11 @@
 	import AgentMessage from './AgentMessage.svelte';
 	import { clearOfActions } from './clear-of-actions';
 	import AssistantMessage from './AssistantMessage.svelte';
-	import TurnActivity from './TurnActivity.svelte';
+	import TurnActivity, { compactionVisible, THINKING_FRESH_MS } from './TurnActivity.svelte';
+	import { createThoughts } from './thoughts.svelte';
 	import { createTurnClock } from './turn-clock';
 	import TurnNavigator from './TurnNavigator.svelte';
-	import { streamingAnchorId, thinkingBlockLive, workingLineShown, shouldRenderAssistantText } from '$lib/stores/session/gap-indicator';
+	import { liveThought, streamingAnchorId, workingLineShown, shouldRenderAssistantText } from '$lib/stores/session/gap-indicator';
 	import { visibleTurnError } from '$lib/stores/session/turn-error-banner';
 	import {
 		JUMP_TO_LATEST_DELAY_MS,
@@ -110,6 +111,7 @@
 		createTranscriptModelBuilder,
 		createLatestTurnKeyTracker,
 		hasLinkedSubagent as hasLinkedSubagentIn,
+		latestTurnKey,
 		type DisplayItem,
 		type TranscriptModel
 	} from '$lib/utils/work-log';
@@ -490,7 +492,6 @@
 	const showWorkingLine = $derived(
 		workingLineShown(notSentHold.messages, $activeSession.isStreaming, !!assistantQuestion)
 	);
-	const thinkingRowLive = $derived(thinkingBlockLive(notSentHold.messages, chatPrefs?.showThinkingBlocks !== false));
 
 	// Launch tool_use ids of background tasks the registry reports as currently
 	// running (from the /live `activeTasks`). Passed to <SubagentMessage> so a
@@ -738,10 +739,63 @@
 	// the session's own queues and prose question.
 	const openSessionId = $derived($activeSession.sessionId);
 	const openRow = $derived(openSessionId ? $sessions.find((s) => s.id === openSessionId) ?? null : null);
-	/** The turn's status line has something to say: working, queued or compacting. */
-	const turnStatusShown = $derived(
-		!!$activeSession.liveCompaction || showWorkingLine || !!openRow?.start_queued
+	/** The moment the status line speaks for, once a second while it is up. It
+	 *  also ends what the line shows only for a while. */
+	let clock = $state(Date.now());
+	/** The compaction that has the line. One that failed gives it back after a few seconds. */
+	const shownCompaction = $derived(
+		$activeSession.liveCompaction && compactionVisible($activeSession.liveCompaction, clock) ? $activeSession.liveCompaction : null
 	);
+	const turnHeld = $derived(!!openRow?.start_queued);
+	/** The turn's status line has something to say: working, queued or compacting. */
+	const turnStatusShown = $derived(!!shownCompaction || showWorkingLine || turnHeld);
+	$effect.pre(() => {
+		if (!turnStatusShown) return;
+		clock = Date.now();
+		const timer = setInterval(() => { clock = Date.now(); }, 1000);
+		return () => clearInterval(timer);
+	});
+
+	// ── The thought the pill speaks for ───────────────────────────────────
+	// While the model thinks, the pill says so and the thought has no row. The
+	// reader opens it there: its row is then drawn just above the pill, and stays
+	// open in that place when the thought ends, so the text being read never goes
+	// away under them. It folds with the rest of the turn once they close it.
+	const streamingThought = $derived(liveThought(projectedMessages, $activeSession.liveThoughtId));
+	const shownThought = $derived(chatPrefs?.showThinkingBlocks !== false ? streamingThought : null);
+	const thoughtReadable = $derived(!!shownThought?.content?.trim());
+	/** Null when the pill says something else: the thought then has a row as usual. */
+	const pillThoughtId = $derived(showWorkingLine && !shownCompaction && !turnHeld ? shownThought?.id ?? null : null);
+	/** An estimate outlives its thought by seconds: not once the answer is being written. */
+	const thinkingEstimate = $derived.by(() => {
+		const live = $activeSession.liveThinking;
+		return live && live.sessionId === $activeSession.sessionId && clock - live.at < THINKING_FRESH_MS &&
+			(streamingThought || !streamingAnchor) ? live : null;
+	});
+	const thinkingNow = $derived(!!shownThought || !!thinkingEstimate);
+	const liveTurnId = $derived($activeSession.liveTurnId);
+	const thoughts = createThoughts({
+		get chat() { return activeSessionId; },
+		get loaded() { return transcriptRender === 'transcript'; },
+		get turn() { return liveTurnId; },
+		get thinking() { return thinkingNow; },
+		get readable() { return thoughtReadable; },
+		get pillThought() { return pillThoughtId; },
+		get expand() { return !!chatPrefs?.thinkingStartExpanded; }
+	});
+	const quietThoughtId = $derived(thoughts.liveOpen ? null : pillThoughtId);
+
+	function thoughtTextId(id: string): string {
+		return `thought-${id}`;
+	}
+	function toggleThoughtRow(id: string, event: MouseEvent) {
+		const open = !thoughts.isOpen(id);
+		const control = disclosureControl(event.currentTarget as HTMLElement);
+		const rows = projectedMessages.map((message) => message.id);
+		thoughts.toggleRow(id, open, rows.indexOf(id) >= rows.indexOf(latestTurnKey(projectedMessages) ?? ''));
+		// Its row can go behind a fold as it closes, and focus with it.
+		if (!open) void tick().then(() => control()?.focus({ preventScroll: true }));
+	}
 	// Each hand-off renders as one row on its first record (handoff-episodes.ts);
 	// later records patch the episode, so only the anchor rows re-read this.
 	// The source worker never sees `moved`: the session row CHANGING to the
@@ -2139,8 +2193,9 @@
 	}
 
 	// Scrollbar drags, scroll keys and middle-click autoscroll emit no wheel or
-	// touch event. Note that one is in progress, so handleScroll can tell the
-	// upward move it makes from our own scrolling and layout.
+	// touch event, and one over an open thought may only scroll its box. Note that
+	// one is in progress, so handleScroll can tell the upward move it makes from
+	// our own scrolling and layout.
 	let pointerScrolling = false;
 	let keyScrollingUntil = 0;
 	/** An upward move by the reader that the next scroll frame still has to handle. */
@@ -2149,6 +2204,16 @@
 	const KEY_SCROLL_MS = 1000;
 	function readerIsScrolling(): boolean {
 		return pointerScrolling || performance.now() < keyScrollingUntil;
+	}
+	/**
+	 * An open thought scrolls inside its own box, and scrolling up in there is not
+	 * leaving the end of the chat. Past its top the browser moves the chat instead,
+	 * at once or with the next gesture: handleScroll sees that move, as for a key.
+	 */
+	function overOpenThought(target: EventTarget | null): boolean {
+		if (!(target instanceof Element) || !target.closest('.thinking-content.boxed')) return false;
+		keyScrollingUntil = performance.now() + KEY_SCROLL_MS;
+		return true;
 	}
 	$effect(() => {
 		if (!isMounted) return;
@@ -2244,6 +2309,8 @@
 			// per frame: every write publishes a new active-session object to all
 			// of its subscribers (#1282). Restores read the cache above first.
 			scrollTopPersist.schedule(cacheKey, currentScrollTop);
+			// The reader has moved on from where the pill took them.
+			if (pillReveal?.sessionId === $activeSession.sessionId) pillReveal = null;
 
 			// Decide the next stick-to-bottom flag via the pure, unit-tested helper.
 			// It enables when the user is at/near the bottom, disables on a
@@ -2335,6 +2402,7 @@
 	// Wheel/trackpad: an upward wheel is an unambiguous intent to read earlier
 	// content. Passive — we never preventDefault, just observe direction.
 	function handleWheel(e: WheelEvent) {
+		if (overOpenThought(e.target)) return;
 		if (isUserScrollUpGesture(e.deltaY, 0)) disengageAutoScroll();
 		// At the boundary the browser cannot emit another scroll event. This
 		// also covers a gesture arriving during the last programmatic frame.
@@ -2352,6 +2420,7 @@
 		const y = e.touches[0]?.clientY ?? touchLastY;
 		const touchDeltaY = y - touchLastY; // finger moved down (>0) ⇒ scrolling up
 		touchLastY = Math.min(touchLastY, y);
+		if (overOpenThought(e.target)) return;
 		if (isUserScrollUpGesture(0, touchDeltaY)) {
 			disengageAutoScroll();
 			if (containerRef && olderEdgeDistance(containerRef.scrollTop) <= 1 && earlierShown && !windowShifting) loadOlderItemsAutomatically();
@@ -2435,7 +2504,11 @@
 		if (!containerRef || !toggle || sessionId !== $liveActiveSession.sessionId ||
 			(transcriptActions && !transcriptActions.isCurrent(sessionId))) return;
 		const promptTop = latestPromptTop();
-		const edge = disclosureEdge(toggle);
+		// A pill off the screen whose thought is below the view, too: nothing the
+		// reader sees moves as it closes, so there is no edge to hold.
+		const thought = toggle.matches('.open-thought') && document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+		const below = thought && thought.getBoundingClientRect().top >= containerRef.getBoundingClientRect().bottom;
+		const edge = below ? () => null : disclosureEdge(toggle);
 		const noted = readerDisclosure = {
 			toggle, log: toggle.closest<HTMLElement>('.worklog'), wasOpen: disclosureOpen(toggle),
 			edge, edgeAt: edge() ?? 0,
@@ -2443,8 +2516,9 @@
 			sessionId, version: windowShiftVersion
 		};
 		// The running-tasks row below the transcript is a control: opening it
-		// keeps the follower, whose view shows the list as it grows.
-		if (toggle.closest('[data-transcript-key]')) {
+		// keeps the follower, whose view shows the list as it grows. So is the
+		// pill, which opens a thought that is still growing.
+		if (toggle.closest('[data-transcript-key]') && !toggle.closest('.action-slot')) {
 			if (shouldAutoScroll) followedBeforeDisclosure = { sessionId };
 			disengageAutoScroll();
 		}
@@ -2507,15 +2581,129 @@
 			followedBeforeDisclosure = null;
 			shouldAutoScroll = true;
 		}
-		// Our own move: handleScroll does not save it, and the old place belongs
-		// to the taller transcript.
+		saveOwnMove();
+		updateJumpToLatestVisibility();
+		updateCurrentTurnIndex();
+	}
+
+	/** Our own move: handleScroll does not save it, and the old place belongs to another view. */
+	function saveOwnMove() {
+		if (!containerRef) return;
 		const cacheKey = $activeSession.sessionId ?? 'new';
 		scrollPositionCache.set(cacheKey, containerRef.scrollTop);
 		scrollTopPersist.schedule(cacheKey, containerRef.scrollTop);
 		scheduleReadingAnchorCapture();
-		updateJumpToLatestVisibility();
-		updateCurrentTurnIndex();
 	}
+
+	/** How much of an element the reader can see. */
+	function heightInView(element: Element | null | undefined): number {
+		if (!element || !containerRef) return 0;
+		const view = containerRef.getBoundingClientRect(), box = element.getBoundingClientRect();
+		return Math.max(0, Math.min(box.bottom, view.bottom) - Math.max(box.top, view.top));
+	}
+
+	/** Where the pill took the reader, until they scroll by hand; `followed`: away from the live edge. */
+	let pillReveal: { sessionId: string | null; id: string; followed: boolean } | null = null;
+
+	/**
+	 * The pill opens the thought where it ran. Rows that landed behind it since (a
+	 * long post of another agent) can have pushed that off the screen: opening it
+	 * then goes to the text, and closing it from there comes back to the pill, and
+	 * to following if that is what the reader did.
+	 */
+	async function toggleLiveThought(event: MouseEvent) {
+		const id = pillThoughtId;
+		if (!id) return;
+		const pill = event.currentTarget as HTMLElement;
+		const sessionId = $activeSession.sessionId;
+		thoughts.toggleLive();
+		const opened = thoughts.liveOpen;
+		await tick();
+		if (opened && !document.getElementById(thoughtTextId(id))) {
+			// Outside the slice of a long run the reader has paged: mount it there.
+			// Only once, or the run would open again when this thought folds.
+			revealedTurnId = id;
+			await tick();
+			revealedTurnId = null;
+		}
+		// Once the passes this set off have placed the rows, before the next paint.
+		requestAnimationFrame(() => {
+			if (!containerRef || sessionId !== $activeSession.sessionId) return;
+			if (!opened) {
+				const from = pillReveal;
+				pillReveal = null;
+				if (from?.sessionId === sessionId && from.id === id && (from.followed || !heightInView(pill))) jumpToLatest();
+				return;
+			}
+			const text = document.getElementById(thoughtTextId(id));
+			if (!text) return;
+			const view = containerRef.getBoundingClientRect(), box = text.getBoundingClientRect();
+			if (heightInView(text) >= Math.min(box.height, view.height) / 2) return;
+			pillReveal = { sessionId, id, followed: shouldAutoScroll };
+			if (shouldAutoScroll) followedBeforeDisclosure = { sessionId };
+			disengageAutoScroll();
+			setProgrammaticScrollTop(containerRef.scrollTop + box.top - view.top - 16);
+			saveOwnMove();
+		});
+	}
+
+	// A thought opened from the pill is being read. When it ends it becomes a row
+	// the reader opened, so it releases following as any other does. And while
+	// they do not follow, the text in view stays where it is as headers arrive and
+	// rows around it fold.
+	const streamingThoughtId = $derived(streamingThought?.id ?? null);
+	/** The thought of the last pass and its chat: ending is a change within one chat, whatever the pill says. */
+	let lastThought: { chat: string | null | undefined; id: string } | null = null;
+	let thoughtPlace: { text: HTMLElement; top: number } | null = null;
+	$effect.pre(() => {
+		void displayItems;
+		const chat = activeSessionId;
+		const id = streamingThoughtId;
+		untrack(() => {
+			const was = lastThought;
+			lastThought = id ? { chat, id } : null;
+			thoughtPlace = null;
+			// A dropped connection takes its thought back: that one did not end.
+			const ended = was && was.chat === chat && was.id !== id && thoughts.isRead(was.id) &&
+				!!liveThought(projectedMessages, was.id);
+			const container = containerRef;
+			if (!container || (shouldAutoScroll && !ended)) return;
+			const inView = (text: HTMLElement | null) => heightInView(text) > 0;
+			const endedText = ended ? document.getElementById(thoughtTextId(was.id)) : null;
+			const reading = inView(endedText) ? endedText : null;
+			if (reading) {
+				if (shouldAutoScroll) followedBeforeDisclosure = { sessionId: $activeSession.sessionId };
+				disengageAutoScroll();
+			}
+			if (shouldAutoScroll) return;
+			const text = reading ?? [...container.querySelectorAll<HTMLElement>('.thinking-content.boxed')].find(inView);
+			if (text) thoughtPlace = { text, top: text.getBoundingClientRect().top };
+		});
+	});
+	$effect(() => {
+		void displayItems;
+		void streamingThoughtId;
+		untrack(() => {
+			const place = thoughtPlace;
+			thoughtPlace = null;
+			if (!place) return;
+			// A dropped connection took back a thought that had ended: nothing is left to hold.
+			if (!place.text.isConnected && followedBeforeDisclosure?.sessionId === $activeSession.sessionId &&
+				!projectedMessages.some((message) => thoughtTextId(message.id) === place.text.id)) {
+				followedBeforeDisclosure = null;
+				shouldAutoScroll = true;
+				return;
+			}
+			const hold = () => {
+				if (!place.text.isConnected || !containerRef || shouldAutoScroll || currentTurnAnchorId) return;
+				const shift = place.text.getBoundingClientRect().top - place.top;
+				if (Math.abs(shift) >= 1) setProgrammaticScrollTop(containerRef.scrollTop + shift);
+			};
+			hold();
+			// Again once the height a work log holds has settled, before the next paint.
+			void tick().then(hold);
+		});
+	});
 
 	$effect(() => {
 		const el = containerRef;
@@ -3425,6 +3613,7 @@
 					data-transcript-index={mountedStart + i}
 					data-transcript-key={displayItemKey(item)}
 					data-ui-row={item.kind === 'message' ? item.message.id || undefined : displayItemKey(item)}
+					hidden={item.kind === 'message' && !!quietThoughtId && item.message.id === quietThoughtId}
 					use:observeTurnAnchor
 					use:arrive={item.kind === 'message' && item.message.role === 'user' ? item.message.content : null}
 					id={item.kind === 'message' && item.message.id && isNavigableUserTurn(item.message) ? turnAnchorId(item.message.id) : undefined}
@@ -3453,6 +3642,8 @@
 						holdHeight={displayItemKey(item) === tailWorkLogKey}
 						activity={turnStatus}
 						activityShown={displayItemKey(item) === tailWorkLogKey && turnStatusShown}
+						quietRowId={quietThoughtId}
+						keepsThought={thoughts.keeps}
 						{observeTurnAnchor}
 					/>
 				{:else if item.kind === 'system_group'}
@@ -3477,31 +3668,27 @@
 			     - with no such turn on screen, above the tasks list's rule, in room
 			       the list keeps whether or not the line shows;
 			     - with neither, in the trailing breathing room, out of flow. -->
-			{#snippet workingLine()}
-				{#if showWorkingLine || openRow?.start_queued}
-					<TurnActivity
-						elapsedAt={turnElapsedAt}
-						queued={!!openRow?.start_queued}
-						thinking={!thinkingRowLive && $activeSession.liveThinking?.sessionId === $activeSession.sessionId ? $activeSession.liveThinking : null}					/>
-				{/if}
-			{/snippet}
 			{#snippet turnStatus()}
-				{#if $activeSession.liveCompaction}
+				{#if turnStatusShown}
 					<TurnActivity
+						now={clock}
 						elapsedAt={turnElapsedAt}
-						compaction={$activeSession.liveCompaction ?? null}
-						working={showWorkingLine}					/>
-				{:else}
-					{@render workingLine()}
+						compaction={shownCompaction}
+						queued={turnHeld}
+						thinking={thoughts.thinking}
+						tokens={shownThought ? null : thinkingEstimate?.tokens}
+						opens={thoughts.opens}
+						thought={pillThoughtId && thoughtReadable ? {
+							open: thoughts.liveOpen,
+							summary: shownThought?.thinkingSubtype === 'reasoning_summary',
+							textId: thoughtTextId(pillThoughtId)
+						} : null}
+						onToggleThought={toggleLiveThought}
+					/>
 				{/if}
 			{/snippet}
 
-			{#if $activeSession.liveCompaction && !tailWorkLogKey}
-				<TurnActivity
-					elapsedAt={turnElapsedAt}
-					compaction={$activeSession.liveCompaction ?? null}
-					working={showWorkingLine}				/>
-			{/if}
+			{#if shownCompaction && !tailWorkLogKey}{@render turnStatus()}{/if}
 
 			<!-- In-flight background work pinned to the history tail: agents (swarms
 			     as one expandable row) and shell tasks, grouped, each with stop and,
@@ -3512,7 +3699,7 @@
 				sessionId={$activeSession.sessionId}
 				presentation={$activeSession}
 				variant="inline"
-				lead={!tailWorkLogKey && !$activeSession.liveCompaction ? workingLine : undefined}
+				lead={!tailWorkLogKey && !shownCompaction ? turnStatus : undefined}
 				bind:listed={tasksListShown}
 			/>
 
@@ -3521,10 +3708,10 @@
 				bind:this={tailSpacerRef}
 				class="transcript-tail-spacer"
 			>
-				{#if (showWorkingLine || openRow?.start_queued) && !$activeSession.liveCompaction && !tasksListShown && !tailWorkLogKey}
+				{#if turnStatusShown && !shownCompaction && !tasksListShown && !tailWorkLogKey}
 					<!-- Working occupies existing trailing breathing room, not a
 					     new 30px row + 18px gap that disappears at completion. -->
-					<div class="tail-activity">{@render workingLine()}</div>
+					<div class="tail-activity">{@render turnStatus()}</div>
 				{/if}
 				<div class="tail-controls" bind:this={tailControlsRef} style:min-height={`${tailQueueSlotPx}px`}>
 					{#if pendingMessages.length > 0}
@@ -3654,6 +3841,11 @@
 		<ThinkingBlock
 			content={message.content}
 			streaming={message.streaming}
+			live={message.id === pillThoughtId}
+			expanded={thoughts.isOpen(message.id)}
+			boxed={thoughts.isBoxed(message.id)}
+			textId={thoughtTextId(message.id)}
+			onToggle={(event) => toggleThoughtRow(message.id, event)}
 			profileName={getProfileName(message)}
 			subtype={message.thinkingSubtype}
 		/>

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { disclosureEdge, disclosureOpen, disclosureToggle } from './reader-disclosure';
+import { disclosureControl, disclosureEdge, disclosureOpen, disclosureToggle } from './reader-disclosure';
 
 function mount(html: string): HTMLElement {
 	document.body.innerHTML = `<main>${html}</main>`;
@@ -44,6 +44,27 @@ describe('disclosureEdge', () => {
 		at('.worklog').innerHTML = '<button class="fold" id="closed" aria-expanded="false"></button>';
 		place('#closed', 70);
 		expect(edge()).toBe(70);
+	});
+
+	it('is the fold a closed row goes behind', () => {
+		mount('<section class="worklog"><button class="fold" id="turn" aria-expanded="false"></button><div id="row"><button id="thought" aria-expanded="true"></button></div></section>');
+		place('#thought', 120);
+		place('#turn', 80);
+		const edge = disclosureEdge(at('#thought'));
+		expect(edge()).toBe(120);
+		at('#row').hidden = true;
+		expect(edge()).toBe(80);
+	});
+
+	it('is the fold of its own run for a row closed in a live turn, not the first one', () => {
+		mount('<section class="worklog"><button class="fold" data-run-fold="0"></button><button class="fold" id="own" data-run-fold="1"></button><div id="row" data-row-run="1"><button id="thought" aria-expanded="true"></button></div></section>');
+		place('#own', 60);
+		const edge = disclosureEdge(at('#thought'));
+		const control = disclosureControl(at('#thought'));
+		expect(control()).toBe(at('#thought'));
+		at('#row').remove();
+		expect(edge()).toBe(60);
+		expect(control()).toBe(at('#own'));
 	});
 
 	it('is the end of a finished log closed from its last line, so the reply above stays', () => {

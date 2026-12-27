@@ -71,6 +71,7 @@ import { rateLimit, resolveBucket } from '../rate-limit';
 import { sessionEphemeralCache } from '../session-cache';
 import { noteSentEffortPin } from './sent-effort-pin';
 import { __resetWatchChats, chatAnswer, watchChats } from '../watch-chats';
+import { thoughtChoices } from './thought-choices';
 import { _resetProseQuestions, proseQuestionSessions, observeSessionRows,
 	rememberLeavingProseQuestion } from './prose-questions';
 
@@ -2076,6 +2077,12 @@ describe('ws-message-handlers', () => {
 			} finally {
 				vi.useRealTimers();
 			}
+		});
+
+		it('drops which of its thoughts were open', () => {
+			thoughtChoices.of('other-session').views.set('thought', 'pill');
+			handlers.handleMessage({ type: 'user_session_deleted', session_id: 'other-session' });
+			expect(thoughtChoices.of('other-session').views.size).toBe(0);
 		});
 
 		it('records the chat as deleted, so its watches are listed in every chat at once', () => {
