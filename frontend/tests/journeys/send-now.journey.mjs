@@ -25,6 +25,7 @@ import {
 	typeAndSend,
 	uniq,
 	waitChat,
+	waitSeated,
 	waitTurnSettled,
 	watchUserText
 } from './lib/app.mjs';
@@ -213,6 +214,8 @@ await runJourney({
 				await startLongCommand(page, variant, { tps: 0.5 });
 				const text = `instead tok-${uniq()}`;
 				const seen = await sendMeanwhile(page, text);
+				// On the phone Stop is back where Send was a moment ago.
+				await waitSeated(page, 'Stop generating');
 				await mark('send now, then stop');
 				await pendingRow(page).getByRole('button', { name: 'Send now' }).click();
 				await page.waitForTimeout(100);

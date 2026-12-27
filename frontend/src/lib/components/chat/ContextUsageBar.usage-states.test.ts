@@ -5,12 +5,11 @@
  * The clock is faked (Date + the popover's one-second tick) so countdowns
  * and ageing are deterministic.
  */
-import { render, cleanup, fireEvent } from '@testing-library/svelte';
-import { tick } from 'svelte';
+import { render, cleanup } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ContextUsageBar from './ContextUsageBar.svelte';
 import { rateLimit, type ProviderUsageEntry } from '$lib/stores/rate-limit';
-import { usageSections } from '$lib/stores/expansion-preferences';
+import { hero, limits, openAccount, panel, pressRing, text } from '$lib/test-stubs/usage-panel';
 import type { PreferenceAdapter } from '$lib/services/preference-sync';
 import { api } from '$lib/api/client';
 import { hydrateModelRegistry } from '$lib/constants/models';
@@ -107,9 +106,6 @@ vi.mock('$lib/stores/auth.svelte', async (importOriginal) => {
 	};
 });
 
-/** Both usage groups open, so each test reads the sections inside them. */
-const GROUPS_OPEN = { 'group:subscriptions': true, 'group:api': true };
-
 const T0 = Date.UTC(2026, 8, 25, 12, 0, 0);
 
 function row(overrides: Partial<ProviderUsageEntry> & { provider_id: string }): ProviderUsageEntry {
@@ -128,23 +124,9 @@ function snapshot(providers: ProviderUsageEntry[] | null, extra: Record<string, 
 	rateLimit.applySnapshot({ available: false, windows: [], providers, ...extra });
 }
 
-/** The phone's page, which draws every account's rows. */
 async function open() {
-	const view = render(ContextUsageBar, { props: { inline: true } });
-	await tick();
-	return view.container;
-}
-
-function sectionText(container: HTMLElement, name: string): string {
-	// A provider's rows follow its header section until the next section.
-	const sections = Array.from(container.querySelectorAll('.popover-section'));
-	const index = sections.findIndex((s) => s.querySelector('.section-device')?.textContent === name);
-	if (index < 0) return '';
-	let text = sections[index].textContent ?? '';
-	for (let el = sections[index].nextElementSibling; el && !el.classList.contains('popover-section'); el = el.nextElementSibling) {
-		text += ' ' + (el.textContent ?? '');
-	}
-	return text;
+	render(ContextUsageBar);
+	await pressRing();
 }
 
 beforeEach(() => {
@@ -153,9 +135,7 @@ beforeEach(() => {
 	// Reduced motion: usage numbers render without the flip animation.
 	vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
 	localStorage.clear();
-	mocks.adapters.get('context_usage_sections')?.apply(GROUPS_OPEN);
 	mocks.adapters.get('context_usage_hidden_providers')?.apply(undefined);
-	usageSections.set(GROUPS_OPEN);
 	rateLimit.__resetForTests();
 	mocks.activeSession.set({ ...mocks.DEFAULT });
 	mocks.claudePlan = 'max';
@@ -175,29 +155,31 @@ describe('provider rows', () => {
 			row({ provider_id: 'Broken', provider_type: 'grok', status: 'unavailable', fetched_at: null, last_error_kind: 'billing_access_denied' }),
 			row({ provider_id: 'Router', credits: { limit_remaining: 2 } }),
 		]);
-		const container = await open();
+		await open();
 		// Grok rows carry the brand name.
-		expect(sectionText(container, 'Grok')).toContain('Billing access required');
-		expect(sectionText(container, 'Router')).toContain('$2.00 left on this key');
+		expect(await openAccount('Grok')).toContain('Billing access required');
+		expect(await openAccount('Router')).toContain('Left on this key $2.00');
 	});
 
 	it('providers: null keeps the rows already shown', async () => {
 		snapshot([row({ provider_id: 'Router', credits: { limit_remaining: 2 } })]);
 		snapshot(null);
-		expect(sectionText(await open(), 'Router')).toContain('$2.00 left on this key');
+		await open();
+		expect(await openAccount('Router')).toContain('Left on this key $2.00');
 	});
 
 	it('refreshing: progressive rows render while the pass is still running', async () => {
 		snapshot([row({ provider_id: 'Router', credits: { limit_remaining: 2 } })], { provider_refreshing: true });
-		const container = await open();
+		await open();
+		await openAccount('Router');
 		snapshot([row({ provider_id: 'Router', credits: { limit_remaining: 3 } })], { provider_refreshing: true });
 		await vi.advanceTimersByTimeAsync(0);
-		expect(sectionText(container, 'Router')).toContain('$3.00 left on this key');
+		expect(text(panel())).toContain('Left on this key $3.00');
 	});
 });
 
 describe('Claude rows', () => {
-	it('a nearly exhausted window reads 1% left, and a passed reset reads as awaiting the next report', async () => {
+	it('a nearly exhausted window reads 1% left, and a passed reset reads as waiting for a new report', async () => {
 		rateLimit.applySnapshot({
 			available: true,
 			fetched_at: T0 / 1000,
@@ -206,27 +188,22 @@ describe('Claude rows', () => {
 				{ type: 'seven_day', utilization: 30, resets_at: String(Math.floor(T0 / 1000) - 60) },
 			],
 		});
-		const container = await open();
-		const text = container.textContent ?? '';
-		expect(text).toContain('1% left');
-		// Zone-less reset is UTC: one hour from T0 in every browser zone.
-		expect(text).toContain('resets in 1h 0m');
-		expect(text).toContain('reset · awaiting next report');
-		// The weekly window reset: refilled, not its pre-reset 30%.
-		expect(text).toContain('100% left');
-		expect(text).not.toContain('30% left');
-		expect(text).not.toContain('resets in -');
+		await open();
+		await openAccount('Claude');
+		// Zone-less reset is UTC: one hour from T0 in every browser zone. The
+		// weekly window reset: refilled, not its pre-reset 30%.
+		expect(limits()).toEqual(['5-hour limit: 1% left, resets in 1h 0m', 'Weekly (all models): 100% left, reset, waiting for a new report']);
 	});
 
 	it('a live event from the session’s own turn updates the open panel', async () => {
 		rateLimit.applySnapshot({ available: true, fetched_at: T0 / 1000, windows: [
 			{ type: 'five_hour', utilization: 80, resets_at: String(Math.floor(T0 / 1000) + 3600) },
 		] });
-		const container = await open();
-		expect(container.textContent).toContain('80% left');
+		await open();
+		expect(hero()).toContain('80% left');
 		rateLimit.applyLiveEvent({ rate_limit_type: 'five_hour', utilization: 0.35, resets_at: String(Math.floor(T0 / 1000) + 3600) });
 		await vi.advanceTimersByTimeAsync(0);
-		expect(container.textContent).toContain('65% left');
+		expect(hero()).toContain('65% left');
 	});
 });
 
@@ -238,37 +215,25 @@ describe('plans without a 5-hour window', () => {
 		{ type: 'seven_day', utilization: 58, resets_at: ahead(5 * 86_400), observed_at: T0 },
 	];
 
-	async function collapse(container: HTMLElement, label: string) {
-		const button = container.querySelector(`button[aria-label="${label} — collapse"]`) as HTMLButtonElement;
-		await fireEvent.click(button);
-	}
-	const summaryOf = (container: HTMLElement, name: string) => {
-		const section = Array.from(container.querySelectorAll('.popover-section'))
-			.find((s) => s.querySelector('.section-device')?.textContent === name);
-		return section?.querySelector('.sec-summary')?.textContent ?? null;
-	};
-
-	it('Claude Ultra: a rolled-over 5-hour window is hidden and the summary is the weekly window', async () => {
+	it('Claude Ultra: a rolled-over 5-hour window is hidden and the weekly window leads', async () => {
 		mocks.claudePlan = 'ultra';
 		rateLimit.applySnapshot({ available: true, fetched_at: T0 / 1000, windows: claudeWindows(ago(2 * 86_400)) });
-		const container = await open();
-		expect(skeleton(container, 'Claude')).toEqual(['header:section-device+section-account', 'row:Weekly (all models)', 'meta:1']);
-		expect(sectionText(container, 'Claude')).not.toContain('awaiting next report');
-		await collapse(container, 'Plan usage limits');
-		expect(summaryOf(container, 'Claude')).toBe('58% left');
+		await open();
+		expect(hero()).toContain('58% left Weekly limit');
+		await openAccount('Claude');
+		expect(limits()).toEqual(['Weekly (all models): 58% left, resets in 5d 0h']);
 	});
 
-	it('Claude Ultra: a live 5-hour window is still shown, first, and drives the summary', async () => {
+	it('Claude Ultra: a live 5-hour window is still shown, first, and leads', async () => {
 		mocks.claudePlan = 'ultra';
 		rateLimit.applySnapshot({ available: true, fetched_at: T0 / 1000, windows: [
 			{ type: 'seven_day', utilization: 58, resets_at: ahead(5 * 86_400), observed_at: T0 },
 			{ type: 'five_hour', utilization: 72, resets_at: ahead(3600), observed_at: T0 },
 		] });
-		const container = await open();
-		expect(skeleton(container, 'Claude')).toEqual(['header:section-device+section-account', 'row:5-hour limit', 'row:Weekly (all models)', 'meta:1']);
-		expect(sectionText(container, 'Claude')).toContain('resets in 1h 0m');
-		await collapse(container, 'Plan usage limits');
-		expect(summaryOf(container, 'Claude')).toBe('72% left');
+		await open();
+		expect(hero()).toContain('72% left 5-hour limit, resets in 1h 0m');
+		await openAccount('Claude');
+		expect(limits().map((limit) => limit.split(':')[0])).toEqual(['5-hour limit', 'Weekly (all models)']);
 	});
 
 	it('the Ultra plan applies to this install only: another device keeps its 5-hour row', async () => {
@@ -281,32 +246,10 @@ describe('plans without a 5-hour window', () => {
 				{ instance_id: 'office-pc', device_name: 'Office PC', available: true, fetched_at: T0 / 1000, windows: claudeWindows(ago(2 * 86_400)) },
 			],
 		});
-		const container = await open();
-		const text = container.textContent ?? '';
-		expect(text).toContain('5-hour limit');
-		expect(text).toContain('reset · awaiting next report');
+		await open();
+		await openAccount('Claude');
+		expect(limits()[0]).toBe('5-hour limit: 100% left, reset, waiting for a new report');
 	});
-
-	// Two installs; the target ('worker-b') holds `targetKey`, this install
-	// holds 'acct'. A shared key merges the account's windows into the
-	// target's bucket, so it shows this install's own subscription.
-	function twoInstalls(targetKey: string | null, windows: ReturnType<typeof claudeWindows>) {
-		mocks.claudePlan = 'ultra';
-		mocks.usageTarget.set('worker-b');
-		const shared = targetKey === 'acct';
-		rateLimit.applySnapshot({
-			available: true, windows: [], self_instance_id: 'self',
-			snapshots: [
-				{ instance_id: 'self', device_name: 'Studio', available: true, fetched_at: T0, account_key: 'acct', windows },
-				{ instance_id: 'worker-b', device_name: 'Worker B', available: true, fetched_at: T0, account_key: targetKey,
-					windows: shared ? [] : windows },
-			],
-			accounts: shared
-				? [{ account_key: 'acct', instance_ids: ['self', 'worker-b'], available: true, fetched_at: T0,
-					windows: windows.map((w) => ({ ...w, instance_id: 'self', device_name: 'Studio' })) }]
-				: [],
-		});
-	}
 
 	const chatgpt = (plan_type: string, windows: ProviderUsageEntry['windows']) => row({
 		provider_id: `codex-${plan_type}`, provider_type: 'chatgpt', plan_type, windows,
@@ -329,11 +272,10 @@ describe('plans without a 5-hour window', () => {
 					{ type: 'seven_day', utilization: 12, resets_at: ahead(5 * 86_400) },
 				],
 			})]);
-			const container = await open();
-			expect(skeleton(container, 'Codex')).toEqual(['header:section-device+section-account', 'row:Weekly (all models)', 'meta:1']);
-			const text = sectionText(container, 'Codex');
+			await open();
+			await openAccount('Codex');
 			// Subscription windows read as quota left, like a `chatgpt` row.
-			expect(text).toContain('88% left');
+			expect(limits()).toEqual(['Weekly (all models): 88% left, resets in 5d 0h']);
 		} finally {
 			await registry([]);
 		}
@@ -341,32 +283,8 @@ describe('plans without a 5-hour window', () => {
 
 	it('ChatGPT Plus keeps the 5-hour placeholder', async () => {
 		snapshot([chatgpt('plus', [{ type: 'seven_day', utilization: 40, resets_at: ahead(5 * 86_400) }])]);
-		const container = await open();
-		expect(skeleton(container, 'OpenAI')).toEqual(['header:section-device+section-account', 'row:5-hour limit', 'row:Weekly (all models)', 'meta:1']);
-		expect(sectionText(container, 'OpenAI')).toContain('not reported yet');
+		await open();
+		await openAccount('OpenAI');
+		expect(limits()).toEqual(['5-hour limit: not reported yet', 'Weekly (all models): 60% left, resets in 5d 0h']);
 	});
 });
-
-/**
- * The layout must not shift between states: each section renders the same
- * lines (rows, credits line, one meta line) whether its usage is fresh,
- * stale, undated, refreshing, failed or not reported yet. A state change
- * swaps text inside those lines; it never adds or removes one.
- */
-function skeleton(container: HTMLElement, name: string): string[] {
-	const sections = Array.from(container.querySelectorAll('.popover-section'));
-	const header = sections.find((s) => s.querySelector('.section-device')?.textContent === name);
-	if (!header) return ['<missing section>'];
-	// The header holds the name, the account subtext and nothing else. The
-	// "in use" tag marks the session's own account whatever its usage state,
-	// so it is not part of the state skeleton (tested in session-groups).
-	const labels = header.querySelector('.sec-head-labels') as HTMLElement;
-	const parts = [`header:${Array.from(labels.children).map((c) => c.classList[0]).filter((c) => c !== 'section-in-use').join('+')}`];
-	for (let el = header.nextElementSibling; el && !el.classList.contains('popover-section'); el = el.nextElementSibling) {
-		if (el.classList.contains('popover-row')) parts.push(`row:${el.querySelector('.row-label')?.textContent}`);
-		else if (el.classList.contains('usage-credits')) parts.push('credits');
-		else if (el.classList.contains('usage-meta')) parts.push(`meta:${el.querySelectorAll('.usage-meta-text').length}`);
-		else parts.push(`other:${el.className}`);
-	}
-	return parts;
-}

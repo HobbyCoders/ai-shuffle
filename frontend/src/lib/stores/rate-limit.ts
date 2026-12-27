@@ -603,24 +603,6 @@ export function subscriptionBaselineWindows(noFiveHourLimit: boolean): readonly 
 	return noFiveHourLimit ? ['seven_day'] : ['five_hour', 'seven_day'];
 }
 
-/**
- * A Claude section's collapsed "% left" from its drawn rows (`planDisplayWindows`
- * already left out a retired 5-hour window): the 5-hour window, the one a
- * session works against right now; on a plan without one, the weekly (all
- * models) window; else the smallest remaining. Null without any row.
- */
-export function claudeSummaryRemaining(
-	rows: { type: string; pct: number }[],
-	noFiveHourLimit: boolean
-): number | null {
-	const pick = (type: string) => rows.find((r) => r.type === type)?.pct;
-	return (
-		pick('five_hour') ??
-		(noFiveHourLimit ? pick('seven_day') : undefined) ??
-		(rows.length ? Math.min(...rows.map((r) => r.pct)) : null)
-	);
-}
-
 /** The key of the self (local install's) bucket for the given state. */
 export function selfBucketKey(state: RateLimitState): string {
 	return state.selfInstanceId ?? SELF_BUCKET_KEY;

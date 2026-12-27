@@ -5,7 +5,7 @@
  * real sheet measures, and the resolver, the usage store and the model registry
  * are the real ones; only what the server and the chat itself say is staged.
  */
-import { cleanup, fireEvent, render } from '@testing-library/svelte';
+import { cleanup, render } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
 import ComposerLine from './ComposerLine.svelte';
@@ -14,6 +14,7 @@ import type { ComposerSheetProps, ComposerUsageState } from '../composer-shell';
 import { hydrateModelRegistry, setReadyProviders } from '$lib/constants/models';
 import { rateLimit, type ProviderUsageEntry, type SnapshotInstance } from '$lib/stores/rate-limit';
 import type { PreferenceAdapter } from '$lib/services/preference-sync';
+import { allAccounts, hero, openAccount, panel, text, toMain } from '$lib/test-stubs/usage-panel';
 import '$lib/test-stubs/composer-dom';
 
 const mocks = vi.hoisted(() => {
@@ -113,24 +114,16 @@ const refused = { status: 'stale' as const, fetched_at: T0 - 3 * 1440 * MIN, las
 const account = row({ provider_id: 'openrouter-account:router', provider_type: 'openrouter_account', provider_name: 'OpenRouter', credits: { balance_remaining: 99 } });
 
 // ── What the phone shows ─────────────────────────────────────────────────
-const text = (el: Element | null | undefined) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
-const usagePage = () => document.querySelector<HTMLElement>('[data-page="usage"]')!;
 const word = () => document.querySelector<HTMLElement>('[data-line="usage"]')!;
 /** What the line says about the plan, or null. */
 const warns = () => word().querySelector('.plan')?.textContent ?? null;
-const group = (id: 'subscriptions' | 'api') => usagePage().querySelector<HTMLElement>(`[data-group="group:${id}"]`);
-/** What the sheet leads with for this chat, in either closed group. */
-const leads = () => (['subscriptions', 'api'] as const).map((id) => text(group(id)?.querySelector('.group-summary'))).filter(Boolean);
-/** The account the open groups mark as this chat's, and its own row's figure when that is folded. */
-async function marked(fold = false) {
-	for (const id of ['subscriptions', 'api'] as const) {
-		const header = group(id)?.querySelector<HTMLElement>('.group-header');
-		if (header?.getAttribute('aria-expanded') === 'false') await fireEvent.click(header);
-	}
-	const own = [...usagePage().querySelectorAll('.provider-header')].filter((header) => header.querySelector('.section-in-use'));
-	if (fold) for (const header of own) await fireEvent.click(header.querySelector('.sec-header')!);
-	await tick();
-	return own.map((header) => text(header.querySelector('.sec-header')));
+/** What the sheet leads with for this chat: the account, its figure and the quota it is of. */
+const leads = () => hero().split(', ')[0];
+/** The accounts marked as this chat's, with the figure each shows in the list. */
+async function marked() {
+	const rows = (await allAccounts()).filter((row) => row.includes('In this chat'));
+	await toMain();
+	return rows;
 }
 
 /** The composer's line, fed by the sheet as ChatInput feeds it, with the sheet open on Usage. */
@@ -180,18 +173,18 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 		await phone();
 		expect(warns()).toBe('Plan 6% left');
 		expect(word().getAttribute('aria-label')).toBe('Usage, Plan 6% left');
-		expect(leads()).toEqual(['Claude · Weekly 6% left']);
+		expect(leads()).toBe('Claude Max 6% left Weekly limit');
 		await then(() => readings([], [self({ five_hour: 4, seven_day: 8 })]));
 		expect(warns()).toBe('Plan 4% left');
-		expect(leads()).toEqual(['Claude · 5-hour 4% left']);
+		expect(leads()).toBe('Claude Max 4% left 5-hour limit');
 		await then(() => readings([], [self({ five_hour: 11, seven_day: 60 })]));
 		expect(warns()).toBeNull();
 		// Above that the sheet leads as the desktop popover does, not with the lowest.
 		await then(() => readings([], [self({ five_hour: 60, seven_day: 40 })]));
-		expect(leads()).toEqual(['Claude · 5-hour 60% left']);
+		expect(leads()).toBe('Claude Max 60% left 5-hour limit');
 		await then(() => readings([], [self({ five_hour: 0, seven_day: 60 })]));
 		expect(warns()).toBe('Plan used up');
-		expect(await marked(true)).toEqual(['Claude MAX in use 0% left']);
+		expect(await marked()).toEqual(['Claude Max In this chat 0% left']);
 	});
 
 	it.each([[10.4, null], [10.01, null], [10, 'Plan 10% left'], [9.6, 'Plan 10% left'], [9.4, 'Plan 9% left'], [0.3, 'Plan 1% left']])(
@@ -208,7 +201,7 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 	it('leads with the lower of two quotas that round to the same number', async () => {
 		readings([], [self({ five_hour: 5.4, seven_day: 4.6 })]);
 		await phone();
-		expect([warns(), leads()]).toEqual(['Plan 5% left', ['Claude · Weekly 5% left']]);
+		expect([warns(), leads()]).toEqual(['Plan 5% left', 'Claude Max 5% left Weekly limit']);
 	});
 
 	it('counts a weekly limit of the chat’s own model, and never another model’s', async () => {
@@ -216,22 +209,22 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 		chat({ modelOverride: 'opus' });
 		await phone();
 		expect(warns()).toBe('Plan 5% left');
-		expect(leads()).toEqual(['Claude · Weekly Opus 5% left']);
+		expect(leads()).toBe('Claude Max 5% left Weekly Opus');
 		await then(() => chat({ modelOverride: 'haiku' }));
 		expect(warns()).toBeNull();
-		expect(leads()).toEqual(['Claude · 5-hour 80% left']);
+		expect(leads()).toBe('Claude Max 80% left 5-hour limit');
 	});
 
 	it('is the picked worker’s while a new chat is unsent', async () => {
 		readings([], [self({ five_hour: 6 }), studio({ five_hour: 80 })]);
 		chat({ sessionId: null, modelOverride: 'opus' });
 		await phone();
-		expect([warns(), leads()]).toEqual(['Plan 6% left', ['Claude · 5-hour 6% left']]);
+		expect([warns(), leads()]).toEqual(['Plan 6% left', 'Claude Max 6% left 5-hour limit']);
 		await then(() => chat({ ...toStudio, modelOverride: 'opus' }));
-		expect([warns(), leads()]).toEqual([null, ['Claude · 5-hour 80% left']]);
+		expect([warns(), leads()]).toEqual([null, 'Claude Studio 80% left 5-hour limit']);
 		await then(() => readings([], [self({ five_hour: 80 }), studio({ five_hour: 6 })]));
-		expect([warns(), leads()]).toEqual(['Plan 6% left', ['Claude · 5-hour 6% left']]);
-		expect(await marked()).toEqual(['Claude Studio in use']);
+		expect([warns(), leads()]).toEqual(['Plan 6% left', 'Claude Studio 6% left 5-hour limit']);
+		expect(await marked()).toEqual(['Claude Studio In this chat 6% left']);
 	});
 
 	it('is not known for an Antigravity sign-in another worker keeps itself', async () => {
@@ -241,10 +234,10 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 		chat({ modelOverride: 'prov:agy:gemini-3.8-flash' });
 		await phone();
 		expect(warns()).toBeNull();
-		expect(leads()).toEqual(['Antigravity Not reported']);
-		expect(await marked()).toEqual(['Antigravity Personal in use']);
-		expect(text(usagePage())).toContain('Not reported from Studio');
-		expect(text(usagePage())).not.toContain('5% left');
+		expect(leads()).toBe('Antigravity Personal Not reported Studio uses its own Google sign-in');
+		expect(await marked()).toEqual(['Antigravity Personal In this chat Not reported']);
+		expect(await openAccount('Antigravity')).toContain('Not reported from Studio');
+		expect(text(panel())).not.toContain('5% left');
 	});
 
 	it('is the reading of an Antigravity API key on every worker', async () => {
@@ -254,7 +247,7 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 		chat({ modelOverride: 'prov:agy:gemini-3.8-flash' });
 		await phone();
 		expect(warns()).toBe('Plan 5% left');
-		expect(leads()).toEqual(['Antigravity · Gemini Models, weekly 5% left']);
+		expect(leads()).toBe('Antigravity 5% left Gemini Models');
 	});
 
 	it('is the Antigravity quota group of the chat’s model', async () => {
@@ -263,14 +256,14 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 		chat({ modelOverride: 'prov:agy:claude-opus-5-5' });
 		await phone();
 		expect(warns()).toBe('Plan 6% left');
-		expect(leads()).toEqual(['Antigravity · Claude and GPT models, 5-hour 6% left']);
-		expect(await marked(true)).toEqual(['Antigravity Personal in use 6% left']);
+		expect(leads()).toBe('Antigravity Personal 6% left Claude and GPT models');
+		expect(await marked()).toEqual(['Antigravity Personal In this chat 6% left']);
 		await then(() => chat({ modelOverride: 'prov:agy:gemini-3.8-flash' }));
 		expect(warns()).toBeNull();
 		// No group names this model, so no figure is its own.
 		await then(() => { readings([agy(2, [2, 2])]); chat({ modelOverride: 'prov:agy:mystery-1' }); });
 		expect(warns()).toBeNull();
-		expect(await marked()).toEqual(['Antigravity Personal in use Not reported']);
+		expect(await marked()).toEqual(['Antigravity Personal In this chat Not reported']);
 	});
 
 	it('is the active account’s once the one the chat is pinned to is switched off', async () => {
@@ -279,10 +272,10 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 		readings([key('a', 0), key('b', 12)]);
 		await phone();
 		expect(warns()).toBeNull();
-		expect(leads()).toEqual(['Second key $12.00 left on this key']);
+		expect(leads()).toBe('Second key $12.00 left On this key');
 		await then(() => readings([key('a', 12), key('b', 0)]));
 		expect(warns()).toBe('Credits used up');
-		expect(leads()).toEqual(['Second key $0.00 left on this key']);
+		expect(leads()).toBe('Second key $0.00 left On this key');
 	});
 
 	it.each([['used up when last read', key('router', 0, refused)], ['never read', key('router', 0, { ...refused, fetched_at: null, credits: null })]])(
@@ -292,7 +285,7 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 			await phone();
 			expect(warns()).toBe('Key refused');
 			expect(word().getAttribute('aria-label')).toBe('Usage, Key refused');
-			expect(leads()).toEqual(['OpenRouter Key refused']);
+			expect(leads()).toMatch(/^OpenRouter Key refused/);
 		});
 
 	it('says nothing about a sign-in whose usage may not be read any more', async () => {
@@ -302,7 +295,7 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 			windows: [{ type: 'seven_day', utilization: 95, resets_at: at(48) }] })]);
 		await phone();
 		expect(warns()).toBeNull();
-		expect(leads()).toEqual(['OpenAI Access refused']);
+		expect(leads()).toMatch(/^OpenAI Plus Access refused/);
 	});
 
 	it('is the key’s, not the balance a management key reads beside it', async () => {
@@ -310,14 +303,12 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 		readings([key('router', 12, refused), account]);
 		await phone();
 		expect(warns()).toBe('Key refused');
-		expect(leads()).toEqual(['OpenRouter Key refused']);
+		expect(leads()).toMatch(/^OpenRouter API Key refused/);
 		// The key works again but has spent its own limit: the account's $99 cannot pay for it.
 		await then(() => readings([key('router', 0), account]));
 		expect(warns()).toBe('Credits used up');
-		expect(leads()).toEqual(['OpenRouter $0.00 left on this key']);
-		// One row for the two, whichever it is.
-		expect(await marked()).toEqual(['OpenRouter API in use']);
-		expect(usagePage().querySelectorAll('[data-group="group:api"] .provider-header')).toHaveLength(1);
+		expect(leads()).toBe('OpenRouter API $0.00 left On this key');
+		expect(await marked()).toEqual(['OpenRouter API In this chat $0.00 left']);
 	});
 
 	it('is a limited key’s dollars, from 10% of its limit down, until the limit starts over', async () => {
@@ -327,15 +318,15 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 		chat({ liveProvider: 'router' });
 		readings([limited(5, 9)]);
 		await phone();
-		expect([warns(), leads()]).toEqual([null, ['OpenRouter $5.00 left on this key']]);
+		expect([warns(), leads()]).toEqual([null, 'OpenRouter $5.00 left On this key']);
 		await then(() => readings([limited(0.4, 9)]));
-		expect([warns(), leads()]).toEqual(['Key $0.40 left', ['OpenRouter $0.40 left on this key']]);
-		expect(usagePage().querySelector('.group-summary .danger')).not.toBeNull();
+		expect([warns(), leads()]).toEqual(['Key $0.40 left', 'OpenRouter $0.40 left On this key']);
+		expect(panel().querySelector('.hero .danger')).not.toBeNull();
 		await then(() => readings([limited(0, 9)]));
 		expect(warns()).toBe('Credits used up');
 		// The dollars are the last period's now.
 		await then(() => readings([limited(0, -1)]));
-		expect([warns(), leads()]).toEqual([null, ['OpenRouter · Credit limit 100% left']]);
+		expect([warns(), leads()]).toEqual([null, 'OpenRouter 100% left Credit limit']);
 	});
 
 	it('is not known when the request names no model for another worker', async () => {
@@ -343,12 +334,11 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 		chat(toStudio);
 		await phone();
 		expect(warns()).toBeNull();
-		expect(leads()).toEqual([]);
-		expect(text(usagePage())).toContain('Studio Not reported Depends on Studio’s default model');
+		expect(hero()).toBe('Studio Not reported Depends on Studio’s default model');
 		expect(await marked()).toEqual([]);
 		await then(() => chat({ ...toStudio, modelOverride: 'opus' }));
 		expect(warns()).toBe('Plan 6% left');
-		expect(text(usagePage())).not.toContain('Depends on');
+		expect(text(panel())).not.toContain('Depends on');
 	});
 
 	it('never falls back to this worker between the send and the new chat’s id', async () => {
@@ -356,8 +346,8 @@ describe('the plan of the chat, on the line and in the sheet it opens', () => {
 		chat({ sessionId: null, isRemote: true, ownerDeviceName: 'Studio', modelOverride: 'opus', messages: [{ id: 'm', role: 'user' }] });
 		await phone();
 		expect(warns()).toBeNull();
-		expect(text(usagePage())).not.toContain('6% left');
-		expect(await marked()).toEqual(['Claude Studio in use']);
-		expect(text(usagePage())).toContain('Not reported from Studio yet');
+		expect(text(panel())).not.toContain('6% left');
+		expect(await marked()).toEqual(['Claude Studio In this chat —']);
+		expect(hero()).toContain('Not reported from Studio yet');
 	});
 });

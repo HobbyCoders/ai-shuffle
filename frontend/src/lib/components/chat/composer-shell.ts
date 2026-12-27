@@ -87,6 +87,21 @@ export interface ComposerTasksState {
 	label: string;
 }
 
+/** The chat's speed, for the phone's effort word and the bolt on its effort bar (SpeedBolt). */
+export interface ComposerSpeedState {
+	fastEnabled: boolean;
+	/** The chat's own Fast setting has not loaded yet (#418): show it loading and hold the bolt. */
+	fastPending: boolean;
+	/** The worker said the running turn keeps its speed until the next message. */
+	fastWaitsForNextMessage: boolean;
+	/** The route also carries OpenAI's Ultrafast: the bolt has three steps. */
+	ultrafastSupported: boolean;
+	/** The chat's Fast runs as Ultrafast. */
+	ultrafastEnabled: boolean;
+	/** How the model's Ultrafast is paid for (a ChatGPT plan or API pricing), for its cost line. */
+	ultrafastBilling: 'plan' | 'api';
+}
+
 /** What the phone composer's status line and tools say about the chat's run. */
 export interface ComposerSetupState {
 	/** The model that runs, as the desktop control names it. */
@@ -100,6 +115,8 @@ export interface ComposerSetupState {
 	effortValue?: string | null;
 	/** The level the model runs at while none is picked. */
 	effortDefault?: string | null;
+	/** Null for a model without the Fast tier. */
+	speed?: ComposerSpeedState | null;
 	/** The permission mode, or null while the chat's own setting loads. */
 	accessMode?: string | null;
 	/** Every tool runs unasked: the tool button carries the crossed shield. */
@@ -165,25 +182,9 @@ export interface ComposerSheetProps {
 	/** The model's levels are known: its bar is on the composer's status line. If not, Setup says so. */
 	effortKnown?: boolean;
 	effortValue: string | null;
-	fastSupported?: boolean;
-	fastEnabled?: boolean;
-	/** The chat's own Fast setting has not loaded yet (#418): show it loading and hold the toggle. */
-	fastPending?: boolean;
-	/** The worker said the running turn keeps its speed until the next message. */
-	fastWaitsForNextMessage?: boolean;
-	onToggleFast?: () => void;
-	/** The route also carries OpenAI's Ultrafast: Fast becomes a three-way speed pick. */
-	ultrafastSupported?: boolean;
-	/** The chat's Fast runs as Ultrafast. */
-	ultrafastEnabled?: boolean;
-	/** How the model's Ultrafast is paid for (a ChatGPT plan or API pricing), for its cost line. */
-	ultrafastBilling?: 'plan' | 'api';
-	onSelectSpeed?: (speed: 'standard' | 'fast' | 'ultrafast') => void;
 	showCodeControls?: boolean;
 	/** Agent, workspace, branch and runner selectors. */
 	showSetup?: boolean;
-	/** Effort and fast mode. */
-	showEffort?: boolean;
 	permissionOptions: ComposerControlOption[];
 	permissionValue: string | null;
 	/** The chat's own tool access has not loaded yet (#418): show it loading, never as Ask. */

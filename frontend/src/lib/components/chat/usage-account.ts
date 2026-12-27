@@ -1,6 +1,6 @@
 /**
  * One account as the usage displays draw it. ContextUsageBar builds these from
- * the usage stores; the phone's page and the desktop popover only lay them out.
+ * the usage stores; UsagePanel only lays them out.
  */
 import type { UsageSeverity } from './context-usage';
 import type { ComposerPlanLow } from './composer-shell';
@@ -63,6 +63,14 @@ export interface UsageAccount {
 	link: { href: string; text: string; label: string } | null;
 }
 
+/** The pane a phone sheet shows in its header. */
+export interface UsagePane {
+	title: string;
+	/** Quiet, after the title: the account's plan. */
+	subtitle: string | null;
+	back: () => void;
+}
+
 /** An account before it has a name of its own among the others. */
 export interface NamedAccount {
 	id: string;
@@ -81,7 +89,7 @@ export function accountPlan({ name, subtext, label }: { name: string; subtext: s
 }
 
 /** The brand, with the subtext when another account shares the brand with a different one. */
-export function brandLabel(account: Pick<NamedAccount, 'name' | 'subtext'>, all: Pick<NamedAccount, 'name' | 'subtext'>[]): string {
+function brandLabel(account: Pick<NamedAccount, 'name' | 'subtext'>, all: Pick<NamedAccount, 'name' | 'subtext'>[]): string {
 	const shared = account.subtext != null && all.some((o) => o.name === account.name && o.subtext !== account.subtext);
 	return shared ? `${account.name} · ${account.subtext}` : account.name;
 }
@@ -150,8 +158,9 @@ export function leadSlot(main: UsageSlot[]): UsageSlot | null {
 		.reduce<UsageSlot | null>((best, slot) => (!best || RANK[slot.severity] > RANK[best.severity] ? slot : best), null);
 }
 
-export function usageFigure(account: UsageAccount): UsageFigure {
-	const slot = leadSlot(account.main);
+/** `lowestFirst`: a quota that is nearly used up leads, whichever it is, as the phone's status line names it. */
+export function usageFigure(account: UsageAccount, lowestFirst = false): UsageFigure {
+	const slot = (lowestFirst ? lowQuota(account) : null) ?? leadSlot(account.main);
 	const { balance } = account;
 	if (balance && (account.balanceLeads || !slot)) {
 		// A key's limit runs low as its window does.

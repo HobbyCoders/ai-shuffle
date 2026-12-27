@@ -43,7 +43,6 @@ import {
 	claudeUsageSource,
 	planHasNoFiveHourLimit,
 	isRetiredFiveHourWindow,
-	claudeSummaryRemaining,
 	type ClaudeUsageSourceState,
 	type UsageWindow,
 } from './rate-limit';
@@ -1070,18 +1069,5 @@ describe('plans without a 5-hour window (Claude Ultra, ChatGPT Pro)', () => {
 		// Other windows and other plans are untouched.
 		expect(isRetiredFiveHourWindow(win('seven_day', at(-60)), true, NOW)).toBe(false);
 		expect(isRetiredFiveHourWindow(win('five_hour', at(-60)), false, NOW)).toBe(false);
-	});
-
-	it('the Claude summary falls back to the weekly window, then the smallest', () => {
-		const rows = [
-			{ type: 'seven_day', pct: 58 },
-			{ type: 'seven_day_opus', pct: 30 },
-		];
-		expect(claudeSummaryRemaining(rows, true)).toBe(58);
-		// Without the plan rule, a missing 5-hour row means the smallest.
-		expect(claudeSummaryRemaining(rows, false)).toBe(30);
-		expect(claudeSummaryRemaining([{ type: 'five_hour', pct: 72 }, ...rows], true)).toBe(72);
-		expect(claudeSummaryRemaining([{ type: 'seven_day_opus', pct: 30 }], true)).toBe(30);
-		expect(claudeSummaryRemaining([], true)).toBeNull();
 	});
 });

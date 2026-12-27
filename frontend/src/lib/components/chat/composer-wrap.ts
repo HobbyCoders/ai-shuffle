@@ -9,7 +9,8 @@
  * no draft, mic · Send · Stop with one. A worktree being created, or a send
  * waiting for the project catalog, shows a spinner in the slot instead.
  *
- * The phone has two seats, always (`phoneRow`): the mic, then one filled circle.
+ * The phone has the mic, then one filled circle, always (`phoneRow`). Stop
+ * stands left of them while a draft holds the circle.
  */
 
 export type ComposerCircle = 'talk' | 'send' | 'stop' | 'busy';
@@ -34,22 +35,54 @@ export function composerCircles(input: {
 }
 
 /**
- * The phone's two seats, left to right. The circle is Talk, Send once there is
- * something to send, and Stop while work runs. With a draft while work runs,
- * Stop takes the mic's seat so both Stop and Send show. Dictation keeps the mic:
- * it is what ends the recording, and Send waits for the words anyway.
+ * The phone's row, left to right. The circle at the end is Talk, Send once
+ * there is something to send, and Stop while work runs. The mic is always
+ * beside it: people type a part and speak the rest. With a draft while work
+ * runs, Stop steps to the left of the mic, so the mic and the circle never move.
  */
-export function phoneRow(input: Parameters<typeof composerCircles>[0] & { dictating: boolean }): RowButton[] {
+export function phoneRow(input: Parameters<typeof composerCircles>[0]): RowButton[] {
 	const [first] = composerCircles({ ...input, working: false });
 	if (!input.working || input.busy) return ['mic', first];
-	return input.hasContent && !input.dictating ? ['stop', 'send'] : ['mic', 'stop'];
+	return input.hasContent ? ['stop', 'mic', 'send'] : ['mic', 'stop'];
+}
+
+/** The phone's three seats as the arrival guard sees them: where no Stop stands left of the mic, the text is. */
+export const phoneSeats = (row: RowButton[]): Seat[] => (row.length < 3 ? ['text', ...row] : row);
+
+/** What the phone's row holds besides the text and the buttons at its end (phone-composer.css): two 44px buttons at the left, and the paddings of the row and of the text. */
+const PHONE_TAKEN = 88 + 10 + 10;
+/** Less room than this beside the buttons and the text goes above them. */
+const PHONE_TEXT_MIN = 100;
+
+/**
+ * Whether the phone's text shares the row with the buttons. A draft that went
+ * above them, for whatever reason, stays there until it is gone: a letter more
+ * or less at the edge, a line or file taken out again, or work that starts and
+ * ends, never moves it back and forth.
+ */
+export function phoneTextBeside({ area, buttons, words, plain, beside, draft }: {
+	/** The box's width, the width of the buttons at the row's end, and the words'. */
+	area: number;
+	buttons: number;
+	words: number;
+	/** One line of words only: a new line and a file need their own room. */
+	plain: boolean;
+	/** Where the text is now. */
+	beside: boolean;
+	/** Something is written or attached: a placeholder just takes the place it fits. */
+	draft: boolean;
+}): boolean {
+	const room = area - PHONE_TAKEN - buttons;
+	return plain && room >= PHONE_TEXT_MIN && words <= room && (beside || !draft);
 }
 
 /** The action row left to right: dictate, then the circles after it. */
 export type RowButton = 'mic' | ComposerCircle;
+/** What a place in the row can hold: on the phone the text reaches into the seat Stop leaves. */
+export type Seat = RowButton | 'text';
 
 /**
- * How long a mic, Talk or Stop circle ignores pointer presses after it moved
+ * How long a button of the row ignores pointer presses after it moved
  * into its seat (#1632). The row keeps no empty seats (owner decision,
  * 2026-11-14), so when Stop or a held Send leaves, the next button slides
  * into the place a tap was aimed at; a press made that soon after was aimed
@@ -60,19 +93,21 @@ export const ARRIVAL_GUARD_MS = 400;
 /** How long after a button moves in a double click's later press can still reach it. */
 export const DOUBLE_PRESS_MS = 500;
 
-/** Arrivals whose press would start or stop something: dictation, a call, the turn. */
-const GUARDED: ReadonlySet<RowButton> = new Set(['mic', 'talk', 'stop']);
+/** Arrivals whose press would start, stop or send something. */
+const GUARDED: ReadonlySet<Seat> = new Set<Seat>(['mic', 'talk', 'stop', 'send']);
 
 /**
  * When each seat of the action row last got another button in place of the one
  * it held (a seat that was empty arms nothing). Seats count from
  * the row's right end, where the circles sit, so a button that slides over
- * takes a new seat. A row that has just been placed (`settled`: the start
- * screen, the composer arriving in the chat, another chat's row) arms only the rest of a double
+ * takes a new seat. A row that has just been placed (`settled`: the
+ * desktop's start screen, the composer arriving in the chat, another chat's row) arms only the rest of a double
  * click: its later presses land where the first one was, so one that reaches
  * a button which moved in since (Send became Stop) is never meant for it. Send
- * is never guarded: a stray press on it sends the draft that was typed to be
- * sent.
+ * counts as there from the start when the person's own typing brought it;
+ * words that arrive by themselves, dictated or uploaded, must not be sent by a
+ * press aimed at the button before it. (Only the phone asks about Send: on the
+ * desktop a stray press on it sends the draft that was typed to be sent.)
  *
  * Stop coming back to its seat did not arrive, when the button that held the
  * seat in between had itself arrived less than ARRIVAL_GUARD_MS before: that
@@ -94,11 +129,11 @@ const GUARDED: ReadonlySet<RowButton> = new Set(['mic', 'talk', 'stop']);
  * Stop that is back in its seat and stop the queued turn.
  */
 export function createArrivalGuard(now: () => number = () => performance.now()) {
-	let row: RowButton[] | null = null;
+	let row: Seat[] | null = null;
 	let arrivedAt: number[] = [];
 	let movedAt: number[] = [];
 	// The button each seat held before its current one, and when that one had arrived.
-	let before: ({ button: RowButton; arrivedAt: number } | undefined)[] = [];
+	let before: ({ button: Seat; arrivedAt: number } | undefined)[] = [];
 	// The last press ignored in each seat: on which button, and when it was made.
 	let ignored: ({ button: RowButton; at: number } | undefined)[] = [];
 	const seatOf = (button: RowButton) => {
@@ -110,8 +145,8 @@ export function createArrivalGuard(now: () => number = () => performance.now()) 
 		return !!last && last.button !== button && pressedAt >= last.at && pressedAt < last.at + DOUBLE_PRESS_MS;
 	};
 	return {
-		/** The row as shown now. */
-		update(next: RowButton[], settled: boolean) {
+		/** The row as shown now. `typing`: the person's own typing changed it (the phone). */
+		update(next: Seat[], settled: boolean, typing = false) {
 			const at = now();
 			const arrived: number[] = [];
 			const moved: number[] = [];
@@ -130,7 +165,7 @@ export function createArrivalGuard(now: () => number = () => performance.now()) 
 					const leaving = arrivedAt[seat] ?? -Infinity;
 					const back = before[seat];
 					const returns = button === 'stop' && back?.button === button && at - leaving < ARRIVAL_GUARD_MS;
-					arrived[seat] = returns ? back.arrivedAt : at;
+					arrived[seat] = returns ? back.arrivedAt : typing && button === 'send' ? -Infinity : at;
 					moved[seat] = at;
 					earlier[seat] = { button: was, arrivedAt: leaving };
 				}

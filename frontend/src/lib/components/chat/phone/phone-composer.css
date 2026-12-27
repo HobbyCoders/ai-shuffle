@@ -2,7 +2,8 @@
  * The phone composer, in one place: the phone app and a web window at phone
  * width (ChatInput's `phone-composer`, from phone-layout.svelte.ts) are one
  * layout. The status line stands on the page (ComposerLine). Under it one slim
- * box: attach, the tool button, the text, the mic and one filled circle. Words
+ * box: attach, the tool button, the text, the mic and one filled circle (and a
+ * quiet Stop before the mic when a draft waits behind running work). Words
  * that no longer fit between the buttons get lines of their own above them, and
  * the buttons stay where they are. There is nothing under the box.
  */
@@ -129,8 +130,6 @@ html:root .phone-composer .composer-attach svg { width: 20px; height: 20px; }
 html:root .phone-composer .send-cluster .voice-btn { border: 2px solid transparent; background-clip: padding-box; }
 html:root .phone-composer .send-cluster .voice-btn-wrapper { margin: 0; border-radius: var(--composer-btn-radius); }
 html:root .phone-composer .send-cluster .voice-btn svg { width: 20px; height: 20px; }
-/* The mic comes back when the draft goes; it stays mounted, so nothing restarts. */
-html:root .phone-composer .send-cluster.mic-away .voice-btn-wrapper { display: none; }
 
 /* Drafts save and restore by themselves; the phone shows no stash control. */
 html:root .phone-composer .send-cluster .stash { display: none; }
@@ -164,10 +163,10 @@ html:root .phone-composer .send-btn.send-btn--setup { display: grid; width: 40px
 html:root .phone-composer .send-btn--setup .send-btn-label { display: none; }
 
 html:root .phone-composer .send-cluster.stop-leads .stop-btn { background: var(--action); color: var(--action-foreground); }
-/* In the mic's seat, beside Send. */
-html:root .phone-composer .send-cluster.mic-away .stop-btn {
+/* Left of the mic while Send has the circle. Opaque: the voice's dots pass behind it. */
+html:root .phone-composer .send-cluster:not(.stop-leads) .stop-btn {
 	order: -1;
-	background: color-mix(in oklab, var(--foreground) 10%, transparent);
+	background: color-mix(in oklab, var(--foreground) 10%, var(--composer-surface));
 	color: var(--foreground);
 }
 

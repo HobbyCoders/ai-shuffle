@@ -7,7 +7,7 @@
  * toast instead of silently swallowing the click (which read as a dead app).
  *
  * The order matters and is preserved exactly from the original inline guards:
- *   empty composer → upload in flight → worktree being created → no agent → no project.
+ *   empty composer → upload in flight → dictation → worktree being created → no agent → no project.
  */
 import type { NotificationSeverity } from '$lib/stores/notifications';
 import type { SessionMode } from '$lib/stores/sessionMode.svelte';
@@ -21,12 +21,17 @@ export interface SubmitBlock {
 	notice: { message: string; tone: NotificationSeverity } | null;
 }
 
+/** Only a part of the message is there while the phone composer hears or writes down words. */
+export const DICTATING_NOTICE = { message: 'Finish dictating, then send.', tone: 'info' } as const;
+
 /** The slice of ChatInput state the guards need. */
 export interface SubmitGuardInput {
 	/** Whether the composer has non-whitespace content to send. */
 	hasPrompt: boolean;
 	/** A file upload is in flight. */
 	isUploading: boolean;
+	/** The phone composer is still hearing or writing down words: only a part of the message is there. */
+	isDictating?: boolean;
 	/** A worktree is being auto-created from the pending message. */
 	isCreatingWorktree: boolean;
 	/** A profile is selected. */
@@ -66,6 +71,10 @@ export function evaluateSubmitGuards(s: SubmitGuardInput): SubmitBlock | null {
 
 	if (s.isUploading) {
 		return { notice: { message: 'Wait for the file upload to finish, then send.', tone: 'warning' } };
+	}
+
+	if (s.isDictating) {
+		return { notice: DICTATING_NOTICE };
 	}
 
 	// The send button is disabled while a worktree is being created, but the

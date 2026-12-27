@@ -45,12 +45,11 @@ describe('account expansion preferences', () => {
 		syncA.stop();
 		syncB.stop();
 	});
-	it('persists hidden providers separately from expansion and resets on account change', () => {
-		const { hiddenProviders, sections, adapters, save } = fixture();
+	it('persists hidden providers and resets on account change', () => {
+		const { hiddenProviders, adapters, save } = fixture();
 		hiddenProviders.set({ plan: true, 'provider:api': true });
 		expect(save).toHaveBeenLastCalledWith('context_usage_hidden_providers', { plan: true, 'provider:api': true });
 		expect(fixture().hiddenProviders.current).toEqual({ plan: true, 'provider:api': true });
-		expect(sections.current).toEqual({});
 		save.mockClear();
 		adapters.get('context_usage_hidden_providers')!.apply({ 'provider:other': true, invalid: 'true' });
 		expect(hiddenProviders.current).toEqual({ 'provider:other': true });
@@ -59,29 +58,16 @@ describe('account expansion preferences', () => {
 		expect(JSON.parse(localStorage.getItem('ai-shuffle:context_usage_hidden_providers')!)).toEqual({});
 		expect(save).not.toHaveBeenCalled();
 	});
-	it('migrates all legacy sections before any component or provider catalog mounts', () => {
-		localStorage.setItem('aihub.usageSectionOpen:plan', '0');
-		localStorage.setItem('aihub.usageSectionOpen:provider:not-loaded-yet', '0');
-		localStorage.setItem('sidebar-collapsed-groups', '{"active":true,"settled":false}');
-		const { sections, groups, adapters } = fixture();
-		expect(sections.current).toEqual({ plan: false, 'provider:not-loaded-yet': false });
-		expect(groups.current).toEqual({ active: true, settled: false });
-		expect([...adapters.keys()]).toEqual(['context_usage_sections', 'sidebar_collapsed_groups', 'context_usage_hidden_providers', 'ui:running_tasks_open']);
-	});
-	it('applies remote state without echo, removes stale cache and resets for another account', () => {
-		const { runningTasks, sections, groups, adapters, save } = fixture();
-		sections.set({ plan: false, 'provider:old': false });
+	it('applies remote state without echo, and resets for another account', () => {
+		const { runningTasks, groups, adapters, save } = fixture();
 		groups.set({ active: true });
 		runningTasks.set(false);
 		save.mockClear();
-		adapters.get('context_usage_sections')!.apply({ 'provider:new': false, futureSection: true, malformed: 'false' });
-		expect(sections.current).toEqual({ 'provider:new': false, futureSection: true });
-		expect(localStorage.getItem('aihub.usageSectionOpen:provider:old')).toBeNull();
+		adapters.get('sidebar_collapsed_groups')!.apply({ settled: false, malformed: 'false' });
+		expect(groups.current).toEqual({ settled: false });
 		for (const adapter of adapters.values()) adapter.apply(undefined);
 		expect(runningTasks.current).toBe(true);
-		expect(sections.current).toEqual({});
 		expect(groups.current).toEqual({});
-		expect(localStorage.getItem('aihub.usageSectionOpen:provider:new')).toBeNull();
 		expect(JSON.parse(localStorage.getItem('sidebar-collapsed-groups')!)).toEqual({});
 		expect(save).not.toHaveBeenCalled();
 	});
@@ -106,7 +92,7 @@ describe('account expansion preferences', () => {
 		sync.start(false, 'account:A');
 		const load = sync.reconnect();
 		runningTasks.set(false);
-		pending.resolve({ preferences: { 'ui:running_tasks_open': true, context_usage_sections: {}, sidebar_collapsed_groups: {} },
+		pending.resolve({ preferences: { 'ui:running_tasks_open': true, sidebar_collapsed_groups: {} },
 			versions: { 'ui:running_tasks_open': 'v1' } });
 		await load;
 		expect(runningTasks.current).toBe(false);
@@ -115,22 +101,21 @@ describe('account expansion preferences', () => {
 	it('ignores a previous account snapshot after resetting and hydrating the next account', async () => {
 		const old = deferred<Record<string, unknown>>();
 		const all = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValue({
-			context_usage_sections: { plan: true }, sidebar_collapsed_groups: { settled: false }, context_usage_hidden_providers: {},
+			sidebar_collapsed_groups: { settled: false }, context_usage_hidden_providers: {},
 			'ui:running_tasks_open': true
 		});
 		const put = vi.fn();
 		const sync = new PreferenceSync({ all, get: async () => null, put });
-		const { runningTasks, sections, groups } = createExpansionPreferences(sync, localStorage);
+		const { runningTasks, groups } = createExpansionPreferences(sync, localStorage);
 		sync.start(false, 'account:A');
 		const loadA = sync.reconnect();
 		groups.set({ active: true });
 		sync.start(true, 'account:B');
 		expect(groups.current).toEqual({});
 		await sync.reconnect();
-		old.resolve({ 'ui:running_tasks_open': false, context_usage_sections: { 'provider:A': false }, sidebar_collapsed_groups: { active: true } });
+		old.resolve({ 'ui:running_tasks_open': false, sidebar_collapsed_groups: { active: true } });
 		await loadA;
 		expect(runningTasks.current).toBe(true);
-		expect(sections.current).toEqual({ plan: true });
 		expect(groups.current).toEqual({ settled: false });
 		expect(put).not.toHaveBeenCalled();
 	});

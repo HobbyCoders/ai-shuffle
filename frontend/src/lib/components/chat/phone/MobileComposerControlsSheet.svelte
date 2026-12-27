@@ -5,8 +5,8 @@
 	 *
 	 * The composer's status line opens Model and Usage; its tools open Permission,
 	 * Tasks (RunningTasksList) and Setup, the plain list of everything else: agent,
-	 * worker, project, branch, worktree, context window, speed and Away. The
-	 * effort has its bar on the status line itself.
+	 * worker, project, branch, worktree, context window and Away. The effort
+	 * has its bar on the status line itself, with the speed's bolt on it.
 	 *
 	 * Agent, "Runs on" and Project are pages of Setup that host the shared
 	 * selector's own menu (menuHost). Asked for by name (`sheet`, `setupRow`), a
@@ -52,23 +52,19 @@
 	import { formatContextTokens, getModelContextControl } from '$lib/constants/model-context';
 	import type { PickerGroup } from '$lib/constants/model-picker';
 	import type { ComposerPlanLow, ComposerSetupRow, ComposerSheetProps as Props } from '$lib/components/chat/composer-shell';
-	import { fastAppliesNotice, speedAppliesNotice } from '$lib/utils/fast-outcome';
-	import { SPEED_OPTIONS, pickedSpeed, ultrafastCost } from '$lib/components/chat/speed-tier';
 	import { usageSeverity } from '../context-usage';
-	import { segmentThumb } from '$lib/components/ui/segment-thumb';
 	import { UNKNOWN_EFFORT } from '$lib/constants/model-effort';
 	import {
 		ACCESS_LABEL, ACCESS_LINE, BYPASS, VelocityTracker, dragAxis, settlesClosed, taskSummary
 	} from './quick-controls';
 	import type { ComposerSheetKind } from '$lib/components/chat/composer-shell';
+	import type { UsagePane } from '$lib/components/chat/usage-account';
 
 	let {
 		open, sheet = null, setupRow = null, onTasksChange, onUsageChange, newChat = false, onClose, onOpenChange, panelId = 'mobile-composer-panel',
 		modelOptions, modelGroups, modelValue, modelLabel, modelNotice, onModelSelect, modelLocked = false,
 		contextChoice, onContextChoiceSelect, contextStandardTokens, onContextStandardChange, effortValue, effortKnown = true,
-		fastSupported = false, fastEnabled = false, fastPending = false, fastWaitsForNextMessage = false, onToggleFast, showCodeControls = true,
-		ultrafastSupported = false, ultrafastEnabled = false, ultrafastBilling = 'api', onSelectSpeed,
-		showSetup = true, permissionOptions, permissionValue, permissionPending = false, permissionUpdating = false, onPermissionSelect,
+		showCodeControls = true, showSetup = true, permissionOptions, permissionValue, permissionPending = false, permissionUpdating = false, onPermissionSelect,
 		awayEnabled = false, awayAvailable = false, awayBusy = false, awayGlobal = false, onToggleAway,
 		onUsageOpenChange
 	}: Props = $props();
@@ -124,11 +120,6 @@
 	const accessValue = $derived(permissionPending ? '' : (permissionValue ?? 'default'));
 	const awayShown = $derived(accessShown && !!onToggleAway);
 	const awayChecked = $derived(awayGlobal || (awayEnabled && awayAvailable));
-	const fastShown = $derived(fastSupported && !modelLocked);
-	// Where the route carries Ultrafast, Fast becomes a Standard / Fast /
-	// Ultrafast pick; elsewhere the Fast switch stays as it is.
-	const speedPickerShown = $derived(fastShown && ultrafastSupported);
-	const sheetSpeed = $derived(pickedSpeed({ fastEnabled, ultrafastSupported, ultrafastEnabled }));
 
 	// Count the rows the running-tasks list shows: a swarm is one row, and
 	// chats this one started are rows of their own.
@@ -215,7 +206,6 @@
 	let modelBody = $state<HTMLElement | null>(null);
 	const layers = provideSheetLayers();
 	let backRef = $state<HTMLButtonElement | null>(null);
-	let closeRef = $state<HTMLButtonElement | null>(null);
 	/** The Agent and "Runs on" pages host the shared selectors' own menus. */
 	let agentHost = $state<HTMLElement | null>(null);
 	let runnerHost = $state<HTMLElement | null>(null);
@@ -225,7 +215,12 @@
 	let rendered = $state(false);
 	let renderTimer: ReturnType<typeof setTimeout> | undefined;
 	const onSubPage = $derived(pageName !== 'main');
-	const pageTitle = $derived(pageName === 'tasks' ? tasksTitle : PAGE_TITLE[pageName]);
+	/** The usage page has panes of its own: this header names the one that is open and goes back from it. */
+	let openPane = $state<UsagePane | null>(null);
+	/** Counts the openings: each starts on the usage page's main screen. */
+	let opening = $state(0);
+	const usagePane = $derived(pageName === 'usage' ? openPane : null);
+	const pageTitle = $derived(usagePane?.title ?? (pageName === 'tasks' ? tasksTitle : PAGE_TITLE[pageName]));
 	/** The model list is full height so it does not resize while searching; the others fit their content. */
 	const tall = $derived(pageName === 'model');
 	/** Opened with no list behind it. The agent, worker and project pages show menus Setup's own rows own, so those rows stay. */
@@ -251,6 +246,7 @@
 	/** Start on what was asked for: a page on its own, with no list behind it, or Setup. */
 	function startOn(next: ComposerSheetKind) {
 		kind = next;
+		opening++;
 		const own = KIND_PAGE[next];
 		setPage(own ?? 'main');
 		direct = !!own;
@@ -278,9 +274,9 @@
 
 	async function focusPanel() {
 		await tick();
-		if (pageName === 'main') panelRef?.focus({ preventScroll: true });
-		// A page opened straight from the composer has no way back, only out.
-		else (direct ? closeRef : backRef)?.focus({ preventScroll: true });
+		// The sheet itself, not its Close: the keyboard may just have been in the
+		// message, and the browser would ring Close under a finger.
+		(pageName === 'main' || direct ? panelRef : backRef)?.focus({ preventScroll: true });
 	}
 
 	function setPage(next: Page) {
@@ -466,6 +462,8 @@
 
 	/** Set by an Escape that closes the panel while focus is on the page, not a control. */
 	let escapeLostFocus = false;
+	/** Set by an Android Back that closes the panel: a finger's step, so the opener gets no ring. */
+	let closedByBack = false;
 
 	let historyEntry = false;
 	/** A page has its own history entry over the panel's, so Android Back returns to the list. */
@@ -569,8 +567,9 @@
 					const opener = (openedFromRow && document.querySelector<HTMLElement>(`.new-chat-start [data-row="${openedFromRow}"]`))
 						|| document.querySelector<HTMLElement>(KIND_OPENER[kind])
 						|| document.querySelector<HTMLElement>(KIND_OPENER.setup);
-					opener?.focus({ preventScroll: true });
+					opener?.focus({ preventScroll: true, ...(closedByBack ? { focusVisible: false } : {}) });
 				}
+				closedByBack = false;
 				if (historyEntry) {
 					historyEntry = false;
 					// Pop the page's entry too, so no dead Back press is left behind.
@@ -606,7 +605,10 @@
 				historyEntry = false;
 				// Back closed something inside: the sheet stands on a new entry.
 				if (closesInPlace()) pushPanelEntry();
-				else closePanel();
+				else {
+					closedByBack = true;
+					closePanel();
+				}
 			}
 		});
 	});
@@ -795,11 +797,11 @@
 		<header class="phone-sheet-head mcp-head" onpointerdown={startHeadDrag}>
 			<span class="phone-sheet-grab" aria-hidden="true"></span>
 			<div class="phone-sheet-bar">
-				{#if onSubPage && !direct}
-					<button bind:this={backRef} type="button" class="phone-sheet-btn back" aria-label="Back to Setup" onclick={() => backToMain()}><ChevronLeft size={20} strokeWidth={1.8} aria-hidden="true" /></button>
+				{#if usagePane || (onSubPage && !direct)}
+					<button bind:this={backRef} type="button" class="phone-sheet-btn back" aria-label={usagePane ? 'Back' : 'Back to Setup'} onclick={() => (usagePane ? usagePane.back() : backToMain())}><ChevronLeft size={20} strokeWidth={1.8} aria-hidden="true" /></button>
 				{/if}
-				<div class="phone-sheet-titles"><h2 class="phone-sheet-title" aria-live="polite">{pageTitle}</h2></div>
-				<button bind:this={closeRef} type="button" class="phone-sheet-btn close" aria-label="Close" onclick={closePanel}><X size={20} strokeWidth={1.8} aria-hidden="true" /></button>
+				<div class="phone-sheet-titles"><h2 class="phone-sheet-title" aria-live="polite">{pageTitle}{#if usagePane?.subtitle}{' '}<span class="phone-sheet-subtitle">{usagePane.subtitle}</span>{/if}</h2></div>
+				<button type="button" class="phone-sheet-btn close" aria-label="Close" onclick={closePanel}><X size={20} strokeWidth={1.8} aria-hidden="true" /></button>
 			</div>
 		</header>
 
@@ -814,24 +816,6 @@
 							{/if}
 							{#if contextControl}
 								<button type="button" class="phone-sheet-row" data-row="context-window" onclick={(e) => void openContextWindow(e.currentTarget)}>Context window<span class="value">{contextValue}</span></button>
-							{/if}
-							{#if speedPickerShown}
-								<div class="mcp-speed" data-row="speed">
-									<!-- While the chat's own value loads, no tier is checked. -->
-									<!-- svelte-ignore a11y_no_static_element_interactions, a11y_interactive_supports_focus -->
-									<div class="mcp-seg" role="radiogroup" aria-label="Speed" aria-busy={fastPending || undefined} style:--n={SPEED_OPTIONS.length} onkeydown={roveFocus} use:segmentThumb>
-										{#each SPEED_OPTIONS as option (option.value)}
-											<button type="button" role="radio" aria-checked={!fastPending && sheetSpeed === option.value}
-												disabled={fastPending} title={option.title} data-speed={option.value}
-												onclick={() => { if (!fastPending && option.value !== sheetSpeed) onSelectSpeed?.(option.value); }}>{option.label}</button>
-										{/each}
-									</div>
-									<p class="mcp-access-line" data-testid="ultrafast-cost">{ultrafastCost(ultrafastBilling, true)}</p>
-									{#if fastWaitsForNextMessage}<p class="mcp-access-line" data-testid="fast-applies-notice" role="status">{speedAppliesNotice(sheetSpeed)}</p>{/if}
-								</div>
-							{:else if fastShown}
-								{@render switchRow('Fast, costs more', fastPending ? 'Fast mode: loading' : 'Fast mode', !fastPending && fastEnabled, fastPending, () => onToggleFast?.())}
-								{#if fastWaitsForNextMessage}<p class="phone-menu-note" data-testid="fast-applies-notice" role="status">{fastAppliesNotice(fastEnabled)}</p>{/if}
 							{/if}
 							{#if awayListed}
 								{#if awayGlobal}
@@ -898,9 +882,9 @@
 				</div>
 			</section>
 
-			<section class="mcp-page" data-page="usage"class:active={pageName === 'usage'} inert={pageName !== 'usage'} aria-label="Usage">
+			<section class="mcp-page" data-page="usage" class:active={pageName === 'usage'} inert={pageName !== 'usage'} aria-label="Usage">
 				<div class="mcp-scroll phone-sheet-body">
-					{#if mounted('usage')}<ContextUsageBar inline />{/if}
+					{#if mounted('usage')}{#key opening}<ContextUsageBar inline bind:pane={openPane} />{/key}{/if}
 				</div>
 			</section>
 
@@ -972,6 +956,9 @@
 	/* Only a dragged sheet keeps its own layer: a settled one's text stays crisp. */
 	.mcp.dragging { transition: none; will-change: transform; }
 	.mcp-head { touch-action: none; user-select: none; -webkit-user-select: none; }
+	/* An account's name is read here in full. */
+	.mcp[data-sheet='usage'] .phone-sheet-title { padding: 6px 0; white-space: normal; overflow-wrap: anywhere; }
+	.mcp[data-sheet='usage'] .phone-sheet-subtitle { margin-left: 2px; }
 
 	/* The page in view gives the sheet its height; the others wait to the right,
 	   and Setup shifts left under a page. `clip`, not only `hidden`: a hidden box
@@ -995,37 +982,6 @@
 	.mcp-mode { min-height: 64px; }
 	.mcp-mode > :global(svg) { color: currentColor; }
 	.mcp-bypass { margin: 10px 0 6px; }
-	.mcp-speed { padding: 8px 0 12px; }
-	.mcp-seg {
-		display: grid;
-		grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr));
-		padding: 2px;
-		border-radius: 8px;
-		background: var(--ctl-track);
-		box-shadow: inset 0 0 0 1px var(--ctl-edge-soft);
-	}
-	.mcp-seg button {
-		position: relative;
-		min-width: 0;
-		min-height: 44px;
-		padding: 4px 2px;
-		overflow: hidden;
-		border: 0;
-		border-radius: 6px;
-		background: transparent;
-		color: var(--muted-foreground);
-		font: inherit;
-		font-size: 15px;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		cursor: pointer;
-		-webkit-tap-highlight-color: transparent;
-		transition: color 0.15s;
-	}
-	.mcp-seg button[aria-checked='true'] { background: var(--segment-selected); color: var(--foreground); font-weight: 600; }
-	.mcp-seg[aria-busy='true'] button { cursor: wait; opacity: 0.6; }
-	.mcp-seg button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-	.mcp-access-line { margin: 0; padding: 12px 0 4px; font-size: 15px; line-height: 21px; color: var(--muted-foreground); }
 
 	/* The shared ContextPillBar selectors (sheet mode), drawn as plain rows: a
 	   name and its value. The names are generated so the selectors stay the
@@ -1162,7 +1118,7 @@
 	@keyframes mcc-spin { to { transform: rotate(360deg); } }
 
 	@media (prefers-reduced-motion: reduce) {
-		.mcp, .mcp.shown, .mcp-scrim, .mcp-page, .mcp-page:not(.active):not(.under), .mcp-seg button { transition: none; }
+		.mcp, .mcp.shown, .mcp-scrim, .mcp-page, .mcp-page:not(.active):not(.under) { transition: none; }
 		:global(.mcc-spin) { animation-duration: 2.4s; }
 	}
 </style>

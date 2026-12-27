@@ -77,7 +77,7 @@
 	import { isAdmin } from '$lib/stores/auth.svelte';
 	import { acknowledge, acknowledgedTokens, coldSendText, shouldWarn } from './cold-send';
 	import { notify, type NotificationSeverity } from '$lib/stores/notifications';
-	import { agentRequirement, evaluateSubmitGuards, gateBlocksComposer, projectRulesLane, sendButtonState, NO_CREDENTIAL_REASON } from './submit-guards';
+	import { agentRequirement, DICTATING_NOTICE, evaluateSubmitGuards, gateBlocksComposer, projectRulesLane, sendButtonState, NO_CREDENTIAL_REASON } from './submit-guards';
 	import { attachmentBlockReason, composerUploadTarget, UPLOAD_CHAT_CHANGED, UPLOAD_OWNER_UNKNOWN } from './attach-disable';
 	// Collapse / sheet behaviour is the mobile app's; the web build
 	// gets the desktop no-op defaults (see composer-shell.ts).
@@ -110,7 +110,7 @@
 	import ContextPillBar from './ContextPillBar.svelte';
 	import NewSessionSentence from '$lib/components/layout/NewSessionSentence.svelte';
 	import { ArrowUp, Paperclip, Plus } from 'lucide-svelte';
-	import { composerCircles, createArrivalGuard, createPressTracker, phoneRow, type RowButton } from './composer-wrap';
+	import { ARRIVAL_GUARD_MS, composerCircles, createArrivalGuard, createPressTracker, phoneRow, phoneSeats, phoneTextBeside, type RowButton } from './composer-wrap';
 	import { hasAtMention, findLastAtMentionIndex, extractAtMentionQuery, extractFileChips, isUploadChip } from './tiptap/serialization';
 
 	interface Command {
@@ -836,7 +836,7 @@
 			working: stoppableWork,
 			busy: $activeSession.isCreatingWorktree || heldForCatalog || heldForSetup
 		};
-		return phoneLayout.active ? phoneRow({ ...now, dictating: isRecording || isTranscribing }) : ['mic', ...composerCircles(now)];
+		return phoneLayout.active ? phoneRow(now) : ['mic', ...composerCircles(now)];
 	});
 	const circles = $derived(actionRow.filter((button) => button !== 'mic'));
 	const showTalk = $derived(circles.includes('talk'));
@@ -846,17 +846,19 @@
 	// aimed at it must not start a call or dictation, or stop the turn on a
 	// Stop that just took a spinner's place. Only seats count, never what moved
 	// the row (composer-wrap.ts). Seats carry over only within one chat's
-	// docked composer: on the start screen nothing is guarded but a double
+	// composer: on the desktop's start screen nothing is guarded but a double
 	// click (the composer moves away as the chat opens), and another chat's
 	// row is a new row.
 	const arrivals = createArrivalGuard();
+	/** When the person last typed: a draft that shows up without it came from dictation or an upload (a large paste is one). */
+	let typedAt = -Infinity;
 	let placed: { inChat: boolean; chat: string | null } | null = null;
 	$effect(() => {
 		const row = actionRow;
 		const now = { inChat: compact, chat: $activeSession.sessionId };
 		const newRow = !placed || placed.inChat !== now.inChat || placed.chat !== now.chat;
 		placed = now;
-		arrivals.update(row, !compact || newRow);
+		arrivals.update(phoneLayout.active ? phoneSeats(row) : row, !(compact || phoneLayout.active) || newRow, phoneLayout.active && performance.now() - typedAt < ARRIVAL_GUARD_MS);
 	});
 	const presses = createPressTracker<HTMLButtonElement>();
 	const rowButtonAt = (target: EventTarget | null) =>
@@ -864,7 +866,8 @@
 	function rowButtonKind(button: HTMLButtonElement | null): RowButton | null {
 		return button?.classList.contains('voice-btn') ? 'mic'
 			: button?.classList.contains('call-circle') ? 'talk'
-			: button?.classList.contains('stop-btn') ? 'stop' : null;
+			: button?.classList.contains('stop-btn') ? 'stop'
+			: phoneLayout.active && button?.classList.contains('send-btn') ? 'send' : null;
 	}
 	// Event times, clamped to now: a busy main thread that handles a press
 	// late must not let it through.
@@ -941,14 +944,16 @@
 		// Another chat's row is a new row, and the desktop's keeps its own ways.
 		if (!phone || !was || (was.chat !== chat && was.chat !== null)) return;
 		if (was.row.at(-1) !== row.at(-1)) turnSign(seatButton(row.at(-1)!), was.sign);
-		if (was.row[0] !== row[0]) {
-			// Stop makes room for Send by stepping over to the mic's seat.
-			play(seatButton(row[0]), [{ transform: row[0] === 'stop' ? 'translateX(100%)' : 'scale(0.6)', opacity: 0 }, { transform: 'none', opacity: 1 }], { spring: springs.quick });
+		// Stop makes room for Send by stepping over to the mic's other side.
+		if (row[0] === 'stop' && was.row[0] !== 'stop') {
+			play(seatButton('stop'), [{ transform: 'scale(0.6)', opacity: 0 }, { transform: 'none', opacity: 1 }], { spring: springs.quick });
 		}
 	});
 
 	/** The phone composer: the phone app, or a web window at phone width. */
 	const phone = $derived(phoneLayout.active);
+	/** The phone composer is still hearing or writing down words. */
+	const dictating = $derived(phone && (isRecording || isTranscribing));
 	/** A new chat on the phone: the text is written on the page, not in the card. */
 	const newPage = $derived(phone && newSession);
 	let surfaceRef = $state<HTMLDivElement | null>(null);
@@ -979,19 +984,29 @@
 		const message = editorRef?.getMessage() ?? '';
 		written = { text, plain: uploadedFiles.length === 0 && !/[\r\n]/.test(text) && message.trim() === text.trim() };
 	});
-	/** The words and the buttons share one line while the words fit between them. */
-	let wordsFit = $state(true);
+	/** The words and the buttons share one line while the words fit between them (phoneTextBeside). */
+	let textBeside = $state(true);
+	/** The chat whose words that is about: another chat's draft takes the place it fits. */
+	let placedChat: string | null | undefined;
 	let areaRef = $state<HTMLDivElement | null>(null);
 	let fitRef = $state<HTMLSpanElement | null>(null);
-	const oneLine = $derived(phone && !newPage && written.plain && wordsFit);
+	const oneLine = $derived(phone && !newPage && textBeside);
+	const shownChat = $derived($activeSession.sessionId);
 	$effect(() => {
+		const chat = shownChat;
+		const { text, plain } = written;
 		const area = areaRef;
 		const words = fitRef;
 		const cluster = sendClusterRef;
 		if (!phone || !area || !words || !cluster || typeof ResizeObserver === 'undefined') return;
-		// The two buttons at the left, and the paddings of the row and the text (phone-composer.css).
-		const TAKEN = 88 + 10 + 10;
-		const observer = new ResizeObserver(() => { wordsFit = words.offsetWidth <= area.clientWidth - cluster.offsetWidth - TAKEN; });
+		// Reports once at the start too, so also when the words changed and no width did.
+		const observer = new ResizeObserver(() => {
+			textBeside = phoneTextBeside({
+				area: area.clientWidth, buttons: cluster.offsetWidth, words: words.offsetWidth, plain,
+				beside: textBeside || placedChat !== chat, draft: !!text || !plain
+			});
+			placedChat = chat;
+		});
 		for (const part of [area, words, cluster]) observer.observe(part);
 		return () => observer.disconnect();
 	});
@@ -1419,6 +1434,12 @@
 
 	/** `sendPressAt`: when the Send circle was pressed in a chat with no Stop beside it. */
 	async function handleSubmit(compactBeforeSend = false, sendPressAt: number | null = null) {
+		// Before anything waits or starts (a project's setup): a send held here
+		// would go out by itself once the dictation ends.
+		if (dictating) {
+			if ((editorRef?.getMessage() ?? '').trim() || uploadedFiles.length > 0) refuseSend(DICTATING_NOTICE.message, DICTATING_NOTICE.tone);
+			return;
+		}
 		strayStop = null;
 		if (pendingSubmit) {
 			if (!pendingSubmit.cleared) return;
@@ -1514,6 +1535,7 @@
 		const block = evaluateSubmitGuards({
 			hasPrompt: !!finalPrompt.trim() || uploadedFiles.length > 0,
 			isUploading,
+			isDictating: dictating,
 			isCreatingWorktree: $activeSession.isCreatingWorktree,
 			// An opened chat whose agent is still loading sends without one; the
 			// backend keeps the chat's own agent (#418).
@@ -2332,6 +2354,8 @@
 							setup={mobileSetup}
 							usage={mobileUsage}
 							onEffort={(value) => { void controlsDockRef?.setEffort(value); }}
+							onToggleFast={() => controlsDockRef?.toggleFast()}
+							onSelectSpeed={(speed) => controlsDockRef?.setSpeed(speed)}
 							tasks={mobileTasks}
 							{browserOpen}
 							{onBrowserToggle}
@@ -2403,7 +2427,7 @@
 								handleInputChange();
 								rippleFromCaret();
 							}}
-							onUserInput={() => { composerSuggestion.invalidate(); recall.reset(); }}
+							onUserInput={() => { if (!isUploading) typedAt = performance.now(); composerSuggestion.invalidate(); recall.reset(); }}
 							onKeyDown={handleKeyDown}
 							onLargePaste={handleLargePaste}
 							onChipsRemoved={offerChipUndo}
@@ -2432,7 +2456,7 @@
 					     independently. StopButton confirms first when background
 					     agents are live. A circle that is not shown takes no room:
 					     the others move over (owner decision, 2026-11-14). -->
-					<div class="send-cluster" class:stop-leads={circles.includes('stop') && !circles.includes('send')} class:mic-away={!actionRow.includes('mic')} bind:this={sendClusterRef} onpointerdowncapture={notePress} onclickcapture={ignoreArrivingPress}>
+					<div class="send-cluster" class:stop-leads={circles.includes('stop') && !circles.includes('send')} bind:this={sendClusterRef} onpointerdowncapture={notePress} onclickcapture={ignoreArrivingPress}>
 						{@render recorder()}
 						<PromptStashMenu
 							entries={$promptStash}
@@ -2531,7 +2555,7 @@
 			const editor = editorRef?.getEditor();
 			if (editor) startComposerDictation(editor, get(activeSession).sessionId);
 		}}
-		disabled={!$anyCredential || isUploading}
+		disabled={!$anyCredential || (isUploading && !(phone && isRecording))}
 		bind:isRecording
 		bind:isTranscribing
 		bind:error={dictationError}

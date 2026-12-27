@@ -9,7 +9,7 @@
 	 *
 	 * The tools take its place while the tool button (ComposerToolButton) is open:
 	 * one row that scrolls sideways. The effort bar takes it after a tap on the
-	 * effort. Neither moves the box, the keyboard or the send button. Choosing,
+	 * effort, with the speed's bolt at its end. Neither moves the box, the keyboard or the send button. Choosing,
 	 * the button, a tap elsewhere, Escape and Android Back put the line back.
 	 */
 	import { onDestroy, tick, untrack } from 'svelte';
@@ -22,7 +22,12 @@
 	import { vaultSummary } from '$lib/stores/vault';
 	import { refreshWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 	import { selfWorkerName, workerDisplayName } from '$lib/components/ui/worker-name';
+	import { fastAppliesNotice, speedAppliesNotice } from '$lib/utils/fast-outcome';
 	import EffortBar from '../EffortBar.svelte';
+	import SpeedBolt from '../SpeedBolt.svelte';
+	import SpeedLabel from '../SpeedLabel.svelte';
+	import { SPEED_NAMES, effortSpeedLabel, pickedSpeed, shownSpeed, ultrafastCost, type ComposerSpeed } from '../speed-tier';
+	import '../speed-energy.css';
 	import type { ComposerSetupState, ComposerSheetKind, ComposerTasksState, ComposerUsageState, TerminalToggle } from '../composer-shell';
 	import { popBack, popOut, vaultTool } from './composer-tools';
 	import { ACCESS_LABEL, ACCESS_SHORT } from './quick-controls';
@@ -43,6 +48,9 @@
 		setup?: ComposerSetupState | null;
 		usage?: ComposerUsageState | null;
 		onEffort?: (value: string) => void;
+		/** The bolt, for a model with Fast alone and for one with Ultrafast too. */
+		onToggleFast?: () => void;
+		onSelectSpeed?: (speed: ComposerSpeed) => void | Promise<unknown>;
 		/** Running tasks and watches; Tasks is in the row only while there are any. */
 		tasks?: ComposerTasksState | null;
 		/** The live browser view; absent where this chat has none (a new chat). */
@@ -59,7 +67,7 @@
 
 	let {
 		newChat, toolsOpen = $bindable(false), toolButton = () => null, trayId = 'composer-tools', sheetOpen, openSheet = null, onOpenSheet,
-		setup = null, usage = null, onEffort, tasks = null, browserOpen = false, onBrowserToggle, onBrowserPreload, terminal, panelId, agentNeeded = null
+		setup = null, usage = null, onEffort, onToggleFast, onSelectSpeed, tasks = null, browserOpen = false, onBrowserToggle, onBrowserPreload, terminal, panelId, agentNeeded = null
 	}: Props = $props();
 	const uid = $props.id();
 
@@ -229,11 +237,35 @@
 	let level = $state<{ text: string; down: boolean }>();
 	let effortTimer: ReturnType<typeof setTimeout> | undefined;
 	const effortAdjusts = $derived(!!onEffort && !setup?.modelLocked && (setup?.effortOptions?.length ?? 0) > 0);
+	const speed = $derived(setup?.speed ?? null);
+	const speedAdjusts = $derived(!!speed && !setup?.modelLocked);
+	/** There is something to change on the bar. */
+	const barAdjusts = $derived(effortAdjusts || speedAdjusts);
+	/** The speed the next turn asks for, drawn into the effort word. */
+	const lineSpeed = $derived(speed ? shownSpeed({ ...speed, fastSupported: true }) : 'standard');
+	/** A model with Fast and no levels: the word names the setting, not its value, so it keeps one width.
+	    Locked, there is nothing to set: it names the speed, when that is not Standard. */
+	const effortWord = $derived(setup?.effort || (speedAdjusts ? 'Speed' : lineSpeed === 'standard' ? '' : SPEED_NAMES[lineSpeed]));
+	/** The speed the bolt shows: the newest one asked for. */
+	let stepped = $state<ComposerSpeed>();
+	const speedNow = $derived(speed ? (stepped ?? pickedSpeed(speed)) : 'standard');
+	/** What a speed costs and when a change counts: over the bar while it is open, and only when there is something to say. */
+	const speedNotes = $derived.by(() => {
+		if (!speed || !speedAdjusts || speed.fastPending) return [];
+		const notes: { id: string; text: string }[] = [];
+		if (speedNow !== 'standard') {
+			notes.push(speed.ultrafastSupported ? { id: 'ultrafast-cost', text: ultrafastCost(speed.ultrafastBilling, true) } : { id: 'fast-cost', text: 'Fast costs more' });
+		}
+		if (speed.fastWaitsForNextMessage) {
+			notes.push({ id: 'fast-applies-notice', text: speed.ultrafastSupported ? speedAppliesNotice(pickedSpeed(speed)) : fastAppliesNotice(speed.fastEnabled) });
+		}
+		return notes;
+	});
 	/** The bar shows where the thumb landed before the line comes back. */
 	const EFFORT_REST_MS = 380;
 
 	async function openEffort(keys: boolean) {
-		if (!effortAdjusts) return onOpenSheet?.('setup');
+		if (!barAdjusts) return onOpenSheet?.('setup');
 		clearTimeout(effortTimer);
 		toolsOpen = false;
 		effortOpen = true;
@@ -241,6 +273,8 @@
 		await tick();
 		if (keys) root?.querySelector<HTMLElement>('.effort :is(input, button)')?.focus({ preventScroll: true });
 	}
+	/** The bolt was reached for: a level that is resting no longer closes the bar. */
+	const stay = () => clearTimeout(effortTimer);
 	function closeEffort() {
 		if (!effortOpen) return;
 		clearTimeout(effortTimer);
@@ -255,7 +289,7 @@
 		effortTimer = setTimeout(closeEffort, EFFORT_REST_MS);
 	}
 	// Another model or chat may have other levels, or none.
-	$effect(() => { if (!effortAdjusts) untrack(closeEffort); });
+	$effect(() => { if (!barAdjusts) untrack(closeEffort); });
 
 	// ── Putting the line back ─────────────────────────────────────────────
 	const busy = $derived(toolsOpen || effortOpen);
@@ -278,7 +312,10 @@
 	});
 	function pressElsewhere(event: PointerEvent) {
 		if (!busy || !(event.target instanceof Element)) return;
-		if (event.target.closest('.tool, .effort') && root?.contains(event.target)) return;
+		if (event.target.closest('.tool, .effort') && root?.contains(event.target)) {
+			if (event.target.closest('.effort .fast-toggle')) stay();
+			return;
+		}
 		if (toolButton()?.contains(event.target)) return;
 		putBack();
 	}
@@ -302,7 +339,7 @@
 
 <svelte:window onpointerdowncapture={pressElsewhere} onkeydowncapture={escape} />
 
-<div class="composer-line" class:out={trayShown} bind:this={root} data-no-drawer-swipe>
+<div class="composer-line" class:out={trayShown || effortOpen} bind:this={root} data-no-drawer-swipe>
 	<div class="status" class:aside={busy} role="group" aria-label="Model and usage" inert={busy}>
 		<div class="words">
 			{#if setup?.model}
@@ -310,9 +347,9 @@
 					aria-label={`Model: ${setup.model}${setup.modelLocked ? ', locked for this chat' : ''}`} onmousedown={keepFocus} onclick={() => onOpenSheet?.('model')}
 				>{#if setup.modelLocked}<Lock size={13} strokeWidth={2} aria-hidden="true" />{/if}<span class="cut">{setup.model}</span></button>
 			{/if}
-			{#if setup?.effort}
-				<button type="button" class="word" data-line="effort" aria-label={`Effort: ${setup.effort}`} aria-expanded={effortAdjusts ? effortOpen : undefined}
-					disabled={setup.modelLocked} onmousedown={keepFocus} onclick={(event) => void openEffort(event.detail === 0)}>{setup.effort}</button>
+			{#if effortWord}
+				<button type="button" class="word" data-line="effort" aria-label={setup?.effort ? effortSpeedLabel('Effort: ', setup.effort, lineSpeed) : `Speed: ${speed?.fastPending ? 'loading' : SPEED_NAMES[lineSpeed]}`} aria-expanded={barAdjusts ? effortOpen : undefined}
+					disabled={setup?.modelLocked} onmousedown={keepFocus} onclick={(event) => void openEffort(event.detail === 0)}><SpeedLabel text={effortWord} speed={lineSpeed} bolt={!!speed} /></button>
 			{/if}
 			<button type="button" class="word usage" data-line="usage" class:warning={reading?.severity === 'warning'} class:danger={reading?.severity === 'danger' || reading?.over}
 				aria-haspopup="dialog" aria-controls={panelId} aria-expanded={sheetOpen && openSheet === 'usage'} aria-label={usageName} onmousedown={keepFocus} onclick={() => onOpenSheet?.('usage')}
@@ -321,10 +358,22 @@
 		{#if !newChat}<div class="track" data-context-track aria-hidden="true"><i class={reading?.over ? 'danger' : reading?.severity} style:transform={`scaleX(${filled})`}></i></div>{/if}
 	</div>
 
-	{#if effortOpen && setup?.effortOptions}
-		<div class="effort" role="group" aria-label="Reasoning effort">
-			<span class="level" aria-hidden="true">{level?.text}</span>
-			<EffortBar options={setup.effortOptions} value={setup.effortValue} defaultValue={setup.effortDefault} deferred names={false} bind:level onSelect={pickEffort} />
+	{#if effortOpen && setup}
+		<div class="effort speed-energy" role="group" aria-label={effortAdjusts ? 'Reasoning effort' : 'Speed'}
+			class:fast-active={speedAdjusts && !!speed?.fastEnabled && !speed.fastPending} class:ultrafast-active={speedAdjusts && lineSpeed === 'ultrafast'}>
+			{#if effortAdjusts && setup.effortOptions}
+				<span class="level" aria-hidden="true">{level?.text}</span>
+				<EffortBar options={setup.effortOptions} value={setup.effortValue} defaultValue={setup.effortDefault} deferred names={false} bind:level onSelect={pickEffort} />
+			{:else}
+				<span class="level alone">{[setup.effort, speed?.fastPending ? 'Speed' : SPEED_NAMES[speedNow]].filter(Boolean).join(', ')}</span>
+			{/if}
+			{#if speed && speedAdjusts}
+				<SpeedBolt {...speed} size={18} onmousedown={keepFocus} bind:shown={stepped}
+					onToggleFast={() => { stay(); onToggleFast?.(); }} onSelectSpeed={(next) => { stay(); return onSelectSpeed?.(next); }} />
+			{/if}
+			<div class="notes" role="status">
+				{#each speedNotes as note (note.id)}<p data-testid={note.id}>{note.text}</p>{/each}
+			</div>
 		</div>
 	{/if}
 
@@ -366,7 +415,8 @@
 
 <style>
 	.composer-line { position: relative; container-type: inline-size; }
-	/* Over the box while the tools pass it on their way out of the button. */
+	/* Over the box while the tools pass it on their way out of the button, and over
+	   what stands above the line while the effort bar has a note to show there. */
 	.composer-line.out { z-index: 21; }
 
 	button {
@@ -420,17 +470,37 @@
 	/* ── Effort ─────────────────────────────────────────────────────────── */
 	.effort {
 		--slider-height: 34px;
+		/* The bar is 14px from the screen's edges; the glow (speed-energy.css) reaches past it. */
 		position: absolute;
-		inset: auto 14px 9px;
+		inset: auto 6px 4px;
 		display: flex;
 		align-items: center;
 		gap: 14px;
+		padding: 5px 8px;
+		border-radius: 14px;
+		isolation: isolate;
 		animation: line-in var(--dur-move) var(--spring-move);
 	}
 	.effort .level { flex: none; min-width: 4.4em; font-size: 15px; font-weight: 550; color: var(--foreground); }
 	.effort :global(.effort-bar) { flex: 1; min-width: 0; }
+	.effort .level.alone { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	/* A model with one level: the level is a button. */
-	.effort :global(button) { min-height: 44px; margin-block: -5px; border-radius: 12px; font-size: 15px; }
+	.effort :global(.single) { min-height: 44px; margin-block: -5px; border-radius: 12px; font-size: 15px; }
+	/* The desktop's bolt, as high as the bar, on a 44px target of one width in every speed. */
+	.effort :global(.fast-toggle) { position: relative; flex: none; width: 44px; height: 34px; border-radius: 8px; }
+	.effort :global(.fast-toggle)::after { content: ''; position: absolute; inset: -5px 0; }
+	.effort :global(.fast-toggle svg + svg) { margin-left: -7px; }
+	/* A touch screen keeps :hover on what was tapped last. */
+	@media (hover: none) { .effort :global(.fast-toggle:not(.on):hover) { color: var(--muted-foreground); } }
+	/* Floats: it takes no room and no taps. */
+	.notes {
+		position: absolute;
+		inset: auto 8px calc(100% + 6px);
+		pointer-events: none;
+	}
+	.notes:not(:empty) { padding: 8px 10px; border-radius: 12px; background: var(--popover); box-shadow: 0 0 0 1px var(--menu-border), var(--menu-shadow); }
+	.notes p { margin: 0; font-size: 13px; line-height: 18px; text-wrap: balance; color: var(--muted-foreground); }
+	.notes p + p { margin-top: 4px; }
 	@keyframes line-in { from { opacity: 0; transform: translateX(-10px) scaleX(0.96); } }
 
 	/* ── Tools ──────────────────────────────────────────────────────────── */

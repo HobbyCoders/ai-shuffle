@@ -1,9 +1,9 @@
 /**
  * The composer's circle rules: Talk turns into Send and Stop follows while work
- * runs; the phone does it in two seats.
+ * runs; the phone keeps the mic beside one circle.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { ARRIVAL_GUARD_MS, composerCircles, DOUBLE_PRESS_MS, createArrivalGuard, createPressTracker, phoneRow, RELEASE_TO_CLICK_MS } from './composer-wrap';
+import { ARRIVAL_GUARD_MS, composerCircles, DOUBLE_PRESS_MS, createArrivalGuard, createPressTracker, phoneRow, phoneSeats, phoneTextBeside, RELEASE_TO_CLICK_MS, type RowButton } from './composer-wrap';
 
 const idle = { callAvailable: true, hasContent: false, working: false, busy: false };
 
@@ -34,8 +34,8 @@ describe('composerCircles (Talk turns into Send)', () => {
 	});
 });
 
-describe('phoneRow: two seats, always', () => {
-	const row = (patch: Partial<Parameters<typeof phoneRow>[0]>) => phoneRow({ ...idle, dictating: false, ...patch });
+describe('phoneRow: the mic, then one circle', () => {
+	const row = (patch: Partial<Parameters<typeof phoneRow>[0]>) => phoneRow({ ...idle, ...patch });
 
 	it('turns the one circle from Talk to Send to Stop beside the mic', () => {
 		expect(row({})).toEqual(['mic', 'talk']);
@@ -44,12 +44,115 @@ describe('phoneRow: two seats, always', () => {
 		expect(row({ busy: true, hasContent: true })).toEqual(['mic', 'busy']);
 	});
 
-	it('gives Stop the mic\'s seat while a draft can be queued', () => {
-		expect(row({ working: true, hasContent: true })).toEqual(['stop', 'send']);
+	it('keeps the mic beside Send while a draft can be queued: Stop stands left of both', () => {
+		expect(row({ working: true, hasContent: true })).toEqual(['stop', 'mic', 'send']);
 	});
 
-	it('keeps the mic, which ends the recording, while dictating over running work', () => {
-		expect(row({ working: true, hasContent: true, dictating: true })).toEqual(['mic', 'stop']);
+	it('has the mic in one seat, second from the right, in every state', () => {
+		for (const callAvailable of [true, false]) for (const hasContent of [true, false]) for (const working of [true, false]) for (const busy of [true, false]) {
+			expect(row({ callAvailable, hasContent, working, busy }).at(-2)).toBe('mic');
+		}
+	});
+});
+
+describe('phoneTextBeside: where the phone writes a draft', () => {
+	const TWO = 88;
+	const THREE = 132;
+	// A box is the screen less 10 px at each side.
+	const at = (screen: number, buttons: number, words: number, was: { beside: boolean; draft: boolean; plain?: boolean } = { beside: true, draft: true }) =>
+		phoneTextBeside({ area: screen - 20, buttons, words, plain: true, ...was });
+
+	it('keeps at least 100 px for the text, or puts it above the buttons', () => {
+		expect(at(320, TWO, 30)).toBe(true);
+		expect(at(320, THREE, 30)).toBe(false);
+		expect(at(360, THREE, 30)).toBe(true);
+		expect(at(360, THREE, 101)).toBe(false);
+		expect(at(390, THREE, 130)).toBe(true);
+	});
+
+	it('does not flip back and forth at the edge: a draft that went up stays up', () => {
+		const up = { beside: false, draft: true };
+		// 174 px of room beside mic and Send at 390 px, 130 with Stop there too.
+		expect(at(390, TWO, 175)).toBe(false);
+		expect(at(390, TWO, 173, up)).toBe(false);
+		expect(at(390, THREE, 131)).toBe(false);
+		expect(at(390, THREE, 129, up)).toBe(false);
+		// Work that ends and starts again leaves it where it is.
+		expect(at(390, THREE, 150)).toBe(false);
+		expect(at(390, TWO, 150, up)).toBe(false);
+	});
+
+	it('gives a new line or a file its own room, however short the words', () => {
+		expect(at(390, TWO, 30, { beside: true, draft: true, plain: false })).toBe(false);
+	});
+
+	it('comes down when the draft is gone', () => {
+		expect(at(320, TWO, 96, { beside: false, draft: false })).toBe(true);
+	});
+});
+
+describe('createArrivalGuard on the phone', () => {
+	let clock = 0;
+	afterEach(() => { clock = 0; });
+	const at = (g: ReturnType<typeof createArrivalGuard>, time: number, row: RowButton[], typing = false) => {
+		clock = time;
+		g.update(phoneSeats(row), false, typing);
+	};
+	const working = () => {
+		const g = createArrivalGuard(() => clock);
+		at(g, 0, ['mic', 'stop']);
+		return g;
+	};
+
+	it('holds back Send where Stop was when words arrive by themselves (dictation, an upload)', () => {
+		const g = working();
+		at(g, 1000, ['stop', 'mic', 'send']);
+		expect(g.ignores('send', 1100)).toBe(true);
+		expect(g.ignores('send', 1000 + ARRIVAL_GUARD_MS)).toBe(false);
+		// The mic did not move, so it answers at once.
+		expect(g.ignores('mic', 1100)).toBe(false);
+	});
+
+	it('never holds back Send from someone who typed the words', () => {
+		const g = working();
+		at(g, 1000, ['stop', 'mic', 'send'], true);
+		expect(g.ignores('send', 1050)).toBe(false);
+	});
+
+	it('holds back Send where Talk was when words arrive by themselves', () => {
+		const g = createArrivalGuard(() => clock);
+		at(g, 0, ['mic', 'talk']);
+		at(g, 1000, ['mic', 'send']);
+		expect(g.ignores('send', 1100)).toBe(true);
+		expect(g.ignores('send', 1000 + ARRIVAL_GUARD_MS)).toBe(false);
+	});
+
+	it('holds back Stop under the second tap on a Send that was typed and sent at once', () => {
+		const g = working();
+		at(g, 5000, ['stop', 'mic', 'send'], true);
+		expect(g.ignores('send', 5150)).toBe(false);
+		at(g, 5160, ['mic', 'stop']);
+		expect(g.ignores('stop', 5300)).toBe(true);
+		expect(g.ignores('stop', 5160 + ARRIVAL_GUARD_MS)).toBe(false);
+	});
+
+	it('holds back Stop where the text was, and where Send was', () => {
+		const g = working();
+		at(g, 1000, ['stop', 'mic', 'send'], true);
+		expect(g.ignores('stop', 1100)).toBe(true);
+		expect(g.ignores('stop', 1000 + ARRIVAL_GUARD_MS)).toBe(false);
+		at(g, 5000, ['mic', 'stop']);
+		expect(g.ignores('stop', 5100)).toBe(true);
+		expect(g.ignores('mic', 5100)).toBe(false);
+	});
+
+	it('lets a press reach Stop that is back at a queue handoff with a draft waiting', () => {
+		const g = working();
+		at(g, 1000, ['stop', 'mic', 'send'], true);
+		at(g, 5000, ['mic', 'send']);
+		at(g, 5150, ['stop', 'mic', 'send']);
+		expect(g.ignores('stop', 5170)).toBe(false);
+		expect(g.ignores('send', 5170)).toBe(false);
 	});
 });
 
@@ -100,12 +203,12 @@ describe('createArrivalGuard (#1632)', () => {
 		expect(g.ignores('stop', 1100)).toBe(true);
 	});
 
-	it('never guards Send, the first row, or a change the user made', () => {
+	it('never guards a typed Send, the first row, or a change the user made', () => {
 		const g = guard();
 		g.update(['mic', 'talk'], false);
 		expect(g.ignores('talk', 1)).toBe(false);
 		clock = 100;
-		g.update(['mic', 'send', 'stop'], false);
+		g.update(['mic', 'send', 'stop'], false, true);
 		expect(g.ignores('send', 150)).toBe(false);
 		expect(g.ignores('stop', 150)).toBe(true);
 		// Typing settles the row: the user is looking at it.

@@ -5,7 +5,7 @@
 	 * carries at most one small mark for something the person must know; its name
 	 * says that in words.
 	 */
-	import { Moon, ShieldOff, Wrench, X } from 'lucide-svelte';
+	import { Moon, Wrench, X } from 'lucide-svelte';
 	import { vaultSummary } from '$lib/stores/vault';
 	import type { ComposerSetupState } from '../composer-shell';
 	import { toolButtonLabel, toolMarks, vaultTool } from './composer-tools';
@@ -43,8 +43,7 @@
 	</span>
 	{#if mark}
 		<span class="mark {mark}" data-mark={mark} aria-hidden="true">
-			{#if mark === 'bypass'}<ShieldOff size={11} strokeWidth={2.4} />
-			{:else if mark === 'away'}<Moon size={11} strokeWidth={2.4} />
+			{#if mark === 'away'}<Moon size={11} strokeWidth={2.4} />
 			{:else if mark === 'vault-error'}!
 			{:else}{($vaultSummary?.pending ?? 0) > 9 ? '9+' : $vaultSummary?.pending}{/if}
 		</span>
@@ -99,7 +98,7 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.mark.vault-waiting { background: var(--warning); color: var(--warning-foreground); }
-	.mark.vault-error, .mark.bypass { background: var(--destructive); color: var(--destructive-foreground); }
+	.mark.vault-error { background: var(--destructive); color: var(--destructive-foreground); }
 
 	@media (prefers-reduced-motion: reduce) {
 		.glyph > :global(svg) { transition: none; }

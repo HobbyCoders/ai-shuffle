@@ -1,8 +1,15 @@
 // Model tuning writes the same per-model speed preference that new chats read.
 // An OpenAI-shaped provider points only at the devloop's fake server. No chats
 // are sent, and neither settings nor capabilities are stubbed in the browser.
+//
+// Cases:
+//   new-chat-defaults  Model tuning's speed is what a new chat starts with; the
+//                      desktop's bolt saves what it steps to
+//   phone-bolt         the bolt on the phone's effort bar, tapped through every speed:
+//                      the bar stays open and nothing moves; a drag of the bar never
+//                      presses it; Setup has no speed of its own
 import { runJourney } from './runner.mjs';
-import { api, closeChatSetup, expect, gotoApp, openChatSetup, showSidebar, waitChat } from './lib/app.mjs';
+import { api, closeChatSetup, expect, gotoApp, openChatSetup, seededChatId, showSidebar, waitChat, waitChatOpen } from './lib/app.mjs';
 
 const model = 'gpt-6.1-sol';
 const otherModel = 'gpt-6-astra';
@@ -45,14 +52,10 @@ async function newChatSpeed(page, tier) {
   await page.getByRole('button', { name: /^Model: / }).filter({ visible: true }).click();
   const picker = page.getByRole('dialog', { name: 'Choose model' });
   await picker.getByRole('option', { name: /^GPT-6\.1 Sol/ }).click();
-  // Desktop: the effort card's corner bolt names the tier. Phone: the Setup sheet's Speed segments.
-  const sheet = await openChatSetup(page);
-  if (!sheet) await page.getByRole('button', { name: /^Effort: / }).filter({ visible: true }).click({ timeout: 8_000 });
-  const bolt = page.getByRole('button', { name: `Speed: ${tier}`, exact: true }).filter({ visible: true });
-  const segment = page.getByRole('radiogroup', { name: 'Speed', exact: true }).getByRole('radio', { name: tier, exact: true, checked: true });
-  await bolt.or(segment).first().waitFor();
-  if (sheet) await closeChatSetup(page, sheet);
-  else await page.keyboard.press('Escape');
+  // The effort card's corner bolt names the tier.
+  await page.getByRole('button', { name: /^Effort: / }).filter({ visible: true }).click({ timeout: 8_000 });
+  await page.getByRole('button', { name: `Speed: ${tier}`, exact: true }).filter({ visible: true }).waitFor();
+  await page.keyboard.press('Escape');
 }
 
 async function waitSaved(page, values) {
@@ -129,39 +132,45 @@ async function openTuning(page) {
   if (!(await tuning.count())) await category.click();
 }
 
+/** The app as its owner, with the provider whose models carry the tiers and no speed picked. */
+async function openWithProvider({ page, status, deferCleanup }) {
+  // Preview grants are read-only for account prefs. Use the isolated
+  // devloop's loopback owner listener and stamped desktop build.
+  const port = status.app.local_port;
+  expect(Number.isInteger(port) && port > 1024 && port !== 8000 && port !== 8001, 'requires a private devloop owner port');
+  const local = { ...status, urls: { ui: `http://localhost:${port}/` } };
+  await gotoApp(page, local);
+  const { providers: rows } = await api(page, 'GET', '/model-providers');
+  const models = [
+    { id: model, label: 'GPT-6.1 Sol' }, { id: otherModel, label: 'GPT-6 Astra' }, { id: fastOnly, label: 'GPT-5.4' }
+  ];
+  const row = rows.find((row) => row.name === providerName && row.base_url === status.fake_ai.url);
+  if (!row) {
+    await api(page, 'POST', '/model-providers', {
+      name: providerName, provider_type: 'openai', base_url: status.fake_ai.url,
+      api_dialect: 'openai', auth_token: 'dev-fake-key-not-secret',
+      models, default_model: model
+    });
+  } else if (!row.models.some((entry) => entry.id === fastOnly)) {
+    await api(page, 'PATCH', `/model-providers/${row.id}`, { models });
+  }
+  // A retry after a failed case starts with the same unset records.
+  const { preferences } = await api(page, 'GET', '/preferences/all');
+  // The speed records go back to unset, as this case leaves them.
+  const before = Object.fromEntries(Object.entries(preferences)
+    .filter(([key]) => key.startsWith('composer.') && !keys.includes(key)));
+  deferCleanup(() => restoreComposer(`http://127.0.0.1:${port}`, before));
+  for (const key of keys) if (preferences[key] != null) await api(page, 'PUT', `/preferences/${key}`, { key, value: null });
+  return local;
+}
+
 runJourney({ name: 'model-tuning-speed', cases: [{
   name: 'new-chat-defaults',
   viewports: ['desktop'],
   throttles: ['fast'],
-  async setup({ page, status, deferCleanup }) {
-    // Preview grants are read-only for account prefs. Use the isolated
-    // devloop's loopback owner listener and stamped desktop build.
-    const port = status.app.local_port;
-    expect(Number.isInteger(port) && port > 1024 && port !== 8000 && port !== 8001, 'requires a private devloop owner port');
-    const local = { ...status, urls: { ui: `http://localhost:${port}/` } };
-    await gotoApp(page, local);
-    const { providers: rows } = await api(page, 'GET', '/model-providers');
-    const models = [
-      { id: model, label: 'GPT-6.1 Sol' }, { id: otherModel, label: 'GPT-6 Astra' }, { id: fastOnly, label: 'GPT-5.4' }
-    ];
-    const row = rows.find((row) => row.name === providerName && row.base_url === status.fake_ai.url);
-    if (!row) {
-      await api(page, 'POST', '/model-providers', {
-        name: providerName, provider_type: 'openai', base_url: status.fake_ai.url,
-        api_dialect: 'openai', auth_token: 'dev-fake-key-not-secret',
-        models, default_model: model
-      });
-    } else if (!row.models.some((entry) => entry.id === fastOnly)) {
-      await api(page, 'PATCH', `/model-providers/${row.id}`, { models });
-    }
-    // A retry after a failed case starts with the same unset records.
-    const { preferences } = await api(page, 'GET', '/preferences/all');
-    // The speed records go back to unset, as this case leaves them.
-    const before = Object.fromEntries(Object.entries(preferences)
-      .filter(([key]) => key.startsWith('composer.') && !keys.includes(key)));
-    deferCleanup(() => restoreComposer(`http://127.0.0.1:${port}`, before));
-    for (const key of keys) if (preferences[key] != null) await api(page, 'PUT', `/preferences/${key}`, { key, value: null });
-    await gotoApp(page, local);
+  async setup(ctx) {
+    const { page } = ctx;
+    await gotoApp(page, await openWithProvider(ctx));
     await openTuning(page);
     await item(page, model).click();
   },
@@ -215,10 +224,7 @@ runJourney({ name: 'model-tuning-speed', cases: [{
       }
       await newChatSpeed(page, tier);
     }
-    // The phone composer opens its sheet instead of the effort card.
-    const cycled = await page.getByRole('button', { name: /^Effort: / }).filter({ visible: true }).count() > 0;
-    expect(cycled || page.viewportSize().width < 768, 'the desktop composer offers the effort card');
-    if (cycled) await boltCycle(page);
+    await boltCycle(page);
     await openTuning(page);
     await modelList(page);
     await item(page, model).click();
@@ -227,6 +233,78 @@ runJourney({ name: 'model-tuning-speed', cases: [{
     await speed(page).focus();
     await save(page, [0, 1], () => button(page, 'Reset Speed to default').click(), [null, null]);
     expect(await speed(page).inputValue() === '', 'reset restores Not picked');
-    log(`Worker prefs accepted and reloaded; new chats selected Ultrafast, Fast and Standard;${cycled ? ' the corner bolt saved Ultrafast, then Standard;' : ''} reset cleared both records.`);
+    log(`Worker prefs accepted and reloaded; new chats selected Ultrafast, Fast and Standard; the corner bolt saved Ultrafast, then Standard; reset cleared both records.`);
+  }
+}, {
+  name: 'phone-bolt',
+  viewports: ['phone'],
+  throttles: ['fast'],
+  async setup(ctx) {
+    const { page, status } = ctx;
+    const local = await openWithProvider(ctx);
+    await gotoApp(page, local, `/?session=${encodeURIComponent(seededChatId(status, 'no_project'))}`);
+    await waitChatOpen(page, { messagesAtLeast: 2, hold: 1000 });
+    await page.locator('[data-line="model"]').tap();
+    const sheet = page.getByRole('dialog', { name: 'Model', exact: true });
+    await sheet.getByRole('option', { name: /^GPT-6\.1 Sol/ }).first().tap();
+    await sheet.waitFor({ state: 'hidden' });
+    await page.waitForTimeout(500);
+  },
+  async act({ page, mark, log }) {
+    const word = page.locator('.composer-line [data-line="effort"]');
+    const bar = page.locator('.composer-line .effort');
+    const bolt = bar.getByTestId('speed-bolt');
+    const seat = async (locator) => JSON.stringify(await locator.boundingBox());
+    const line = async () => JSON.stringify(await page.locator('.composer-line .word').evaluateAll((all) => all.map((el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })));
+    const tier = (name) => bolt.and(page.getByRole('button', { name: `Speed: ${name}`, exact: true })).waitFor({ timeout: 5_000 });
+    const atRest = await line();
+    await mark('open the effort bar');
+    await word.tap();
+    await tier('Standard');
+    await page.waitForTimeout(500);
+    const box = await bolt.boundingBox();
+    const place = JSON.stringify(box);
+    const target = await bolt.evaluate((el) => el.getBoundingClientRect().height - 2 * parseFloat(getComputedStyle(el, '::after').top));
+    expect(box.width >= 44 && target >= 44, `the bolt is a 44px target (${box.width} by ${target})`);
+    const tap = () => page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    for (const [name, bolts, saved] of [['Fast', 1, [true, null]], ['Ultrafast', 2, [true, 'ultrafast']], ['Standard', 1, [false, null]]]) {
+      await mark(`tap to ${name}`);
+      await tap();
+      await tier(name);
+      expect(await bolt.locator('svg').count() === bolts, `${name} shows ${bolts} bolt(s)`);
+      await waitSaved(page, saved);
+      // Longer than a picked level rests before the bar closes.
+      await page.waitForTimeout(600);
+      expect(await seat(bolt) === place, `${name}: the bar is still open and the bolt did not move`);
+      await mark(`the line on ${name}`);
+      await page.keyboard.press('Escape');
+      await bar.waitFor({ state: 'detached' });
+      // The line glides back into its place first.
+      await page.locator('.composer-line .status').evaluate((el) => Promise.allSettled(el.getAnimations().map((motion) => motion.finished)));
+      expect(await line() === atRest, `${name}: nothing on the line moved`);
+      const said = await word.getAttribute('aria-label');
+      expect(name === 'Standard' ? !said.includes(',') : said.endsWith(`, ${name}`), `the word says it ("${said}")`);
+      await word.tap();
+      await tier(name);
+      await page.waitForTimeout(400);
+    }
+    await mark('drag the bar past the bolt');
+    const slider = await bar.getByRole('slider').boundingBox();
+    const touch = await page.context().newCDPSession(page);
+    const y = slider.y + slider.height / 2;
+    const from = slider.x + 12;
+    const to = box.x + box.width / 2;
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from, y }] });
+    for (let i = 1; i <= 10; i++) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from + ((to - from) * i) / 10, y }] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await bar.waitFor({ state: 'detached', timeout: 5_000 });
+    const after = await word.getAttribute('aria-label');
+    expect(!after.includes(','), `the drag picked a level and left the speed alone ("${after}")`);
+    await checkSaved(page, [false, null]);
+    await mark('Setup has no speed');
+    const sheet = await openChatSetup(page);
+    expect(await page.locator('.mcp.shown').getByText(/\b(Fast|Speed)\b/).count() === 0, 'no Fast or Speed in Setup');
+    await closeChatSetup(page, sheet);
+    log(`The bolt went through every speed on one spot; the drag set "${after}".`);
   }
 }] });

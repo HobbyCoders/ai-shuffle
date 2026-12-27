@@ -19,17 +19,16 @@ export function vaultTool(vault: VaultSummary | null, newChat: boolean): { state
 	return { state: 'idle', label: 'Vault' };
 }
 
-export type ToolMark = 'vault-waiting' | 'vault-error' | 'bypass' | 'away';
+export type ToolMark = 'vault-waiting' | 'vault-error' | 'away';
 
 /** What the person must know with the tools put away, the most pressing first. */
 export function toolMarks(
 	vault: { state: VaultState } | null,
-	setup: Pick<ComposerSetupState, 'bypass' | 'away'> | null
+	setup: Pick<ComposerSetupState, 'away'> | null
 ): ToolMark[] {
 	const marks: ToolMark[] = [];
 	if (vault?.state === 'waiting') marks.push('vault-waiting');
 	if (vault?.state === 'error') marks.push('vault-error');
-	if (setup?.bypass) marks.push('bypass');
 	if (setup?.away) marks.push('away');
 	return marks;
 }
@@ -37,7 +36,6 @@ export function toolMarks(
 const MARK_WORDS: Record<ToolMark, string> = {
 	'vault-waiting': 'the Vault is waiting for you',
 	'vault-error': 'the Vault is unavailable',
-	bypass: 'Bypass is on',
 	away: 'Away mode is on'
 };
 

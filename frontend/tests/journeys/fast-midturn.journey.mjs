@@ -24,7 +24,6 @@ import {
 	chatState,
 	expect,
 	gotoApp,
-	openChatSetup,
 	openPopup,
 	pick,
 	pickAccess,
@@ -44,15 +43,10 @@ const WILL_TURN = (state) => `Fast mode turns ${state} with your next message. T
 
 const speedNote = (page) => page.locator('[data-testid="fast-outcome-note"]');
 const notice = (page) => page.locator('[data-testid="fast-applies-notice"]');
-// Fast lives in the effort popover at desktop width and in the Setup sheet on a phone.
-const openFast = async (page) => {
-	if (await fastToggle(page).isVisible() || await openChatSetup(page)) return;
-	await openPopup(page.getByRole('button', { name: /^Effort:/ }).first(), fastToggle(page));
-};
-const fastToggle = (page) =>
-	page.getByRole('button', { name: 'Fast mode', exact: true }).or(page.getByRole('switch', { name: 'Fast mode', exact: true }));
-const fastState = (on) =>
-	`button[aria-label="Fast mode"][aria-pressed="${on}"], button[aria-label="Fast mode"][aria-checked="${on}"]`;
+// The bolt is behind the effort label at every width: in the desktop's card, on the phone's bar.
+const openFast = (page) => openPopup(page.getByRole('button', { name: /^Effort:/ }).filter({ visible: true }).first(), fastToggle(page));
+const fastToggle = (page) => page.getByRole('button', { name: 'Fast mode', exact: true });
+const fastState = (on) => `button[aria-label="Fast mode"][aria-pressed="${on}"]`;
 
 /** Fresh Claude Code chat on Opus, the model that offers Fast, Dev sandbox, Bypass. */
 async function openClaudeOpusChat({ page, status }) {

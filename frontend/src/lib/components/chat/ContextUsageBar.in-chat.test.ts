@@ -1,17 +1,13 @@
 /**
- * ContextUsageBar — which accounts the chat uses, read on the phone's page:
- * its Subscriptions / API keys groups. Each group starts
- * collapsed and remembers its open state. Collapsed, a group shows only what
- * the current chat uses: the plan it runs on, or the API
- * key it runs on, else the paid API its tools last billed. The account the
- * chat uses is tagged "in use" inside an open group.
+ * ContextUsageBar — the accounts marked "In this chat": the plan or key the
+ * chat runs on, and, on a plan, the paid API its tools last billed.
  */
-import { render, cleanup, fireEvent, screen } from '@testing-library/svelte';
-import { tick } from 'svelte';
+import { render, cleanup } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { tick } from 'svelte';
 import ContextUsageBar from './ContextUsageBar.svelte';
 import { rateLimit, type ProviderUsageEntry, type ProviderUsageLinkEntry, type UsageSourceInfo } from '$lib/stores/rate-limit';
-import { usageSections } from '$lib/stores/expansion-preferences';
+import { allAccounts, pressRing } from '$lib/test-stubs/usage-panel';
 import type { PreferenceAdapter } from '$lib/services/preference-sync';
 import type { ChatMessage } from '$lib/stores/types';
 
@@ -135,22 +131,14 @@ function falImage(): ChatMessage {
 	} as ChatMessage;
 }
 
-/** The phone's page, which draws the groups. */
 async function open() {
-	const view = render(ContextUsageBar, { props: { inline: true } });
-	await tick();
-	return view.container;
+	render(ContextUsageBar);
+	await pressRing();
 }
-
-function group(container: HTMLElement, id: string) {
-	const el = container.querySelector(`.usage-group[data-group="${id}"]`) as HTMLElement;
-	const header = el?.querySelector('.group-header') as HTMLButtonElement;
-	return {
-		el,
-		header,
-		summary: () => el.querySelector('.group-summary')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
-		sections: () => Array.from(el.querySelectorAll('.section-device')).map((s) => s.textContent),
-	};
+/** The accounts the open panel marks as this chat's. */
+async function marked() {
+	await open();
+	return (await allAccounts()).filter((row) => row.includes('In this chat')).map((row) => row.replace(' In this chat', ''));
 }
 
 beforeEach(() => {
@@ -158,9 +146,7 @@ beforeEach(() => {
 	vi.setSystemTime(T0);
 	vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
 	localStorage.clear();
-	mocks.adapters.get('context_usage_sections')?.apply(undefined);
 	mocks.adapters.get('context_usage_hidden_providers')?.apply(undefined);
-	usageSections.set({});
 	rateLimit.__resetForTests();
 	Object.assign(mocks.state, { modelOverride: null, liveProvider: null, messages: [], olderHistory: null, historyPartial: false });
 	mocks.activeSession.loadFullHistory.mockClear();
@@ -175,14 +161,11 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-describe('usage groups', () => {
-	it('a chat that generated an image on fal shows the fal balance in the collapsed API group', async () => {
+describe('accounts in this chat', () => {
+	it('are the plan it runs on and the fal balance an image was billed to', async () => {
 		snapshot();
 		mocks.state.messages = [falImage()];
-		const container = await open();
-		expect(group(container, 'group:api').summary()).toBe('fal.ai $8.40 left');
-		// The plan the chat runs on still heads the subscriptions group.
-		expect(group(container, 'group:subscriptions').summary()).toBe('Claude · 5-hour 70% left');
+		expect(await marked()).toEqual(['Claude 70% left', 'fal.ai $8.40 left']);
 	});
 
 	it.each([
@@ -191,10 +174,19 @@ describe('usage groups', () => {
 	])('looks for the last paid charge in the turns %s opened without, once per opening', async (_what, history) => {
 		snapshot();
 		Object.assign(mocks.state, history, { historyPartial: true });
-		const view = render(ContextUsageBar);
+		render(ContextUsageBar);
 		expect(mocks.activeSession.loadFullHistory).not.toHaveBeenCalled();
-		await fireEvent.click(view.container.querySelector('.usage-indicator') as HTMLButtonElement);
+		await pressRing();
 		expect(mocks.activeSession.loadFullHistory).toHaveBeenCalledTimes(1);
+		cleanup();
+		// The phone: the copy behind its status line reads nothing, the Usage sheet's own does.
+		const line = render(ContextUsageBar);
+		await tick();
+		expect(mocks.activeSession.loadFullHistory).toHaveBeenCalledTimes(1);
+		line.unmount();
+		render(ContextUsageBar, { inline: true });
+		await tick();
+		expect(mocks.activeSession.loadFullHistory).toHaveBeenCalledTimes(2);
 	});
 
 	it('loads nothing when the newest turns already name the charge', async () => {
@@ -204,7 +196,7 @@ describe('usage groups', () => {
 		expect(mocks.activeSession.loadFullHistory).not.toHaveBeenCalled();
 	});
 
-	it('a chat whose tools billed an unread xAI key names that key in the collapsed API group', async () => {
+	it('include an unread xAI key the tools billed', async () => {
 		rateLimit.applySnapshot({
 			available: true, fetched_at: T0 / 1000, windows: [], providers: [FAL],
 			usage_links: [{
@@ -216,20 +208,15 @@ describe('usage groups', () => {
 			...falImage(),
 			toolResult: JSON.stringify({ status: 'completed', choice: { source: 'xai', account: 'sample-xai' } }),
 		} as ChatMessage];
-		const container = await open();
-		const apis = group(container, 'group:api');
-		// xAI keys carry the Grok brand; with no meter the figure is "—".
-		expect(apis.summary()).toBe('Grok —');
-		await fireEvent.click(apis.header);
-		expect(apis.el.querySelector('.section-in-use')).not.toBeNull();
+		// xAI keys carry the Grok brand.
+		expect(await marked()).toEqual(['Claude —', 'Grok On dashboard']);
 	});
 
 	it('a fal charge on a chat another worker runs is not pinned to this worker\'s fal balance', async () => {
 		snapshot();
 		mocks.target = 'other-worker';
 		mocks.state.messages = [falImage()];
-		const container = await open();
-		expect(group(container, 'group:api').summary()).toBe('');
+		expect(await marked()).toEqual(['Claude 70% left']);
 	});
 
 	it('a fal model another worker ran is not pinned to this worker\'s fal balance, even on a local chat', async () => {
@@ -244,11 +231,11 @@ describe('usage groups', () => {
 			snapshots: [{ instance_id: 'install-here', available: false, windows: [] }],
 		});
 		mocks.state.messages = [falOn('device-other')];
-		expect(group(await open(), 'group:api').summary()).toBe('');
+		expect(await marked()).toEqual([]);
 		cleanup();
 		// The same charge run on this worker names its balance.
 		mocks.state.messages = [falOn('device-here')];
-		expect(group(await open(), 'group:api').summary()).toBe('fal.ai $8.40 left');
+		expect(await marked()).toEqual(['fal.ai $8.40 left']);
 		cleanup();
 		// A fal-only tool names no worker: on a networked install the chat may
 		// have moved here after it ran elsewhere, so it is not pinned.
@@ -256,7 +243,7 @@ describe('usage groups', () => {
 			...falImage(), toolName: 'mcp__ai-tools__editImage',
 			toolResult: JSON.stringify({ success: true, provider_used: 'fal-ai' }),
 		} as ChatMessage];
-		expect(group(await open(), 'group:api').summary()).toBe('');
+		expect(await marked()).toEqual([]);
 	});
 
 	it('a fal-only tool names this worker\'s fal balance only when the backend says it is on no network', async () => {
@@ -273,47 +260,25 @@ describe('usage groups', () => {
 			toolResult: JSON.stringify({ success: true, provider_used: 'fal-ai' }),
 		} as ChatMessage];
 		ids(false);
-		expect(group(await open(), 'group:api').summary()).toBe('fal.ai $8.40 left');
+		expect(await marked()).toEqual(['fal.ai $8.40 left']);
 		cleanup();
 		ids(true);
-		expect(group(await open(), 'group:api').summary()).toBe('');
+		expect(await marked()).toEqual([]);
 	});
 
-	it('Claude on a cloud provider (API auth, "Cloud") sits under API keys, not Subscriptions', async () => {
+	it('Claude on a cloud provider (API auth, "Cloud") is a key, not a plan', async () => {
 		mocks.claudeAuth = { auth_kind: 'api', plan_type: null };
 		snapshot();
-		const container = await open();
-		const apis = group(container, 'group:api');
-		await fireEvent.click(apis.header);
-		expect(apis.sections()).toContain('Claude');
-		// With Claude gone, nothing is a subscription, so that group is absent.
-		expect(group(container, 'group:subscriptions').el).toBeNull();
-		// The chat runs on Claude, so the collapsed API group shows it.
-		await fireEvent.click(apis.header);
-		expect(apis.summary()).toMatch(/^Claude/);
+		await open();
+		expect(await allAccounts()).toEqual(['Claude Cloud In this chat 70% left', 'fal.ai $8.40 left', 'OpenAI On dashboard', 'Sample Kimi API $12.50 left']);
+		// Nothing is a plan, so nothing parts plans from keys.
+		expect(document.querySelector('.pane hr')).toBeNull();
 	});
 
-	it('each group header announces its account count once, singular for one', async () => {
-		snapshot();
-		const container = await open();
-		const names: string[] = [];
-		screen.queryAllByRole('button', {
-			name: (name, el) => el.classList.contains('group-header') && names.push(name) > 0,
-		});
-		const subs = names.find((n) => n.startsWith('Subscriptions'));
-		const apis = names.find((n) => n.startsWith('API keys'));
-		expect(subs).toMatch(/^Subscriptions 1 account(?!s)/);
-		expect(apis).toMatch(/^API keys 3 accounts/);
-		expect(subs!.match(/1/g)).toHaveLength(1);
-		expect(apis!.match(/3/g)).toHaveLength(1);
-	});
-
-	it('a chat on an API key shows that key, not a tool account, and no plan', async () => {
+	it('are only the key of a chat that runs on one, not a tool account or a plan', async () => {
 		snapshot();
 		mocks.state.liveProvider = 'kimi-api';
 		mocks.state.messages = [falImage()];
-		const container = await open();
-		expect(group(container, 'group:api').summary()).toBe('Sample Kimi API $12.50 left');
-		expect(group(container, 'group:subscriptions').summary()).toBe('');
+		expect(await marked()).toEqual(['Sample Kimi API $12.50 left']);
 	});
 });

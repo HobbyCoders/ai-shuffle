@@ -23,7 +23,7 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 });
 beforeEach(() => composerPreferences.set('modelEfforts', {}));
 import { effortRegistryFixture as payload } from '$lib/test-stubs/effort-registry';
-type DockHandle = { setMobileSheetOpen(open: boolean, row?: null, kind?: 'setup' | null): void; setEffort(value: string): void };
+type DockHandle = { setMobileSheetOpen(open: boolean, row?: null, kind?: 'setup' | null): void; setEffort(value: string): void; toggleFast(): void };
 let dock: { component: DockHandle } | null = null;
 /** What the phone's status line draws its effort word and bar from. */
 let setup: ComposerSetupState | null = null;
@@ -62,8 +62,7 @@ describe('ControlsDock dynamic effort', () => {
   expect(setup!.model).not.toBe('Select model');
   expect(setup!.effort).toBe('Low');
  });
- // The desktop case passed only when an earlier test in this file had run first; it failed alone.
- it.each(['mobile'])('remembers fast mode per model on %s and restores it after an unsupported model', async (surface) => {
+ it('remembers fast mode per model on the phone and restores it after an unsupported model', async () => {
   mocks.get.mockResolvedValue(payload);
   await hydrateModelRegistry();
   for (const model of ['opus', 'prov:codex:gpt-6.1-sol']) composerPreferences.rememberFast(model, null);
@@ -72,11 +71,9 @@ describe('ControlsDock dynamic effort', () => {
   await activeSession.setFastMode(false);
   renderDock();
   await tick();
+  // The bolt on the line's effort bar.
   const toggle = async () => {
-   if (surface === 'desktop') await fireEvent.click(screen.getByRole('button', { name: /^Effort:/ }));
-   else await openPanel();
-   const control = screen.getByRole(surface === 'desktop' ? 'button' : 'switch', { name: 'Fast mode' });
-   await fireEvent.click(control);
+   dock!.component.toggleFast();
    await tick();
    cleanup(); document.querySelectorAll('.mcp-portal').forEach((n) => n.remove());
    renderDock();
@@ -89,9 +86,12 @@ describe('ControlsDock dynamic effort', () => {
   expect(get(activeSession).fastMode).toBe(true);
   await toggle();
   expect(get(activeSession).fastMode).toBe(false);
+  expect(setup!.speed).toMatchObject({ fastEnabled: false });
   activeSession.setModelOverride('prov:or:openai/gpt-6-astra');
   await tick();
   expect(get(activeSession).fastMode).toBe(false);
+  // No bolt for a model without the tier.
+  expect(setup!.speed).toBeNull();
   activeSession.setModelOverride('opus');
   await tick();
   expect(get(activeSession).fastMode).toBe(true);
