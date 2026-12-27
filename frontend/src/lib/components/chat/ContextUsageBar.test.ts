@@ -586,7 +586,7 @@ describe('ContextUsageBar — plan usage limits', () => {
 			windows: [{ type: 'five_hour', utilization: 42, resets_at: past(), observed_at: Date.now() }],
 		});
 		await openPopover();
-		expect(hero()).toBe('Claude 100% left 5-hour limit, reset, waiting for a new report');
+		expect(hero()).toBe('Claude 100% left 5-hour limit, reset since the last report');
 	});
 
 	it('says when a stale Claude reading was checked in the meta line only, without "not live"', async () => {

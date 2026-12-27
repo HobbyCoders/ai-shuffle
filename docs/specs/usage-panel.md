@@ -69,7 +69,7 @@ accounts** takes the lower surface, so the two still never share one.
 | --- | --- |
 | Context | One segmented bar, a row per category with tokens and %, the model. An unknown window has tokens only and says where to set it |
 | All accounts | Subscriptions, a rule, then API keys, this chat's own first in each, with each account's headline figure. "In this chat" marks the accounts this chat uses. Hidden accounts are at the end, as "Show <name>" |
-| One account | Every reported window with its reset, the balance or extra credits, "Checked <age>", the dashboard link and **Hide** |
+| One account | Every reported window: its name and figure on one line, the reset under them, then the bar, however long the texts are. The balance or extra credits. "Checked <age>" on its own line, then the dashboard link and **Hide** |
 
 The panel always opens on its main screen. On the desktop it is at most 308px
 wide and 330px tall, and scrolls inside when the window leaves less.
@@ -104,8 +104,10 @@ Which plan an install is on: Claude's comes from this install's own CLI
 sign-in (`claude auth status`, see the sources doc), so the plan rule applies
 to the self install's Claude section and to another device's section when that
 device reports the same Claude account key (the same subscription, whose
-windows the panel merges). A device on another account, or one with no account
-key, keeps every row. ChatGPT's comes from the provider's own `plan_type`. An
+windows the panel merges). That section goes by the plan too ("Claude Ultra"),
+and its "Checked" line names the device that reported. A device on another
+account, or one with no account key, keeps every row and goes by its device
+name. ChatGPT's comes from the provider's own `plan_type`. An
 unknown plan keeps every row.
 
 Settings > Usage draws the same Claude windows as the panel's row for this
@@ -133,7 +135,7 @@ every device shows the same set.
 | State | What the account shows |
 | --- | --- |
 | Any reading | Values + "Checked <age>" |
-| Reset time has passed without a new report | The window as full again (100% left), with "reset, waiting for a new report" in place of a countdown. A limited key's old dollars go with it, in the figure and the details |
+| Reset time has passed without a new report | The window as full again (100% left), with "Reset since the last report" in place of a countdown. A limited key's old dollars go with it, in the figure and the details |
 | Source refused the credential | "Key refused" for a saved key ("Access refused" for a sign-in) in place of the figure, even after good readings; retried only after the credential changes. An older figure stays in the details only, as "Last reading 3d ago: $14.20 left" |
 | OpenRouter refused the chat's key, but a management key still reads the account | The key leads with "Key refused", and the balance is listed as its own account ("OpenRouter Account"). The key also leads when its own limit is lower than the balance, in dollars; once that limit has started over, with its percentage |
 | The chat runs on another worker and no model is known for it | "Not reported. Depends on <worker>'s default model" |

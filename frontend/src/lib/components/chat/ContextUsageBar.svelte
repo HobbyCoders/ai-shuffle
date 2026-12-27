@@ -438,9 +438,7 @@
 		left: number;
 		type: string;
 		label: string;
-		countdown: string;
-		hasReset: boolean;
-		rolledOver: boolean;
+		resetText: string;
 	}
 
 	/**
@@ -507,9 +505,9 @@
 	function resetText(usageWindow: UsageWindow, nowMs: number): string {
 		const countdown = formatCountdown(usageWindow.resets_at, nowMs);
 		if (countdown) return `resets in ${countdown}`;
-		if (isRolledOver(usageWindow, nowMs)) return 'reset, waiting for a new report';
+		if (isRolledOver(usageWindow, nowMs)) return 'reset since the last report';
 		if (usageWindow.resets_at != null) return 'resets soon';
-		return 'no reset window';
+		return 'no reset time';
 	}
 
 	/** Mirror the used-quota thresholds against a remaining-quota value. */
@@ -544,9 +542,7 @@
 				severity: remainingSeverity(pct),
 				type: usageWindow.type,
 				label: windowLabel(usageWindow.type),
-				countdown: formatCountdown(usageWindow.resets_at, now),
-				hasReset: usageWindow.resets_at != null,
-				rolledOver: isRolledOver(usageWindow, now),
+				resetText: resetText(usageWindow, now),
 			};
 		});
 	}
@@ -713,9 +709,9 @@
 	// device signed in to the same Claude account (same subscription; its
 	// bucket shows the merged account windows). A device on another account,
 	// or one whose account is unknown, keeps every row.
+	const sameClaudeAccount = $derived(isSelf || sharesSelfClaudeAccount($rateLimit, resolvedKey));
 	const claudeNoFiveHour = $derived(
-		(isSelf || sharesSelfClaudeAccount($rateLimit, resolvedKey)) &&
-			planHasNoFiveHourLimit('claude', getClaudeAuth().plan_type)
+		sameClaudeAccount && planHasNoFiveHourLimit('claude', getClaudeAuth().plan_type)
 	);
 	const items = $derived.by<WindowItem[]>(() =>
 		resolvedBucket ? itemsFor(resolvedBucket, claudeNoFiveHour) : []
@@ -731,13 +727,7 @@
 			pct: item.pct,
 			left: item.left,
 			severity: item.severity,
-			resetText: item.countdown
-				? `resets in ${item.countdown}`
-				: item.rolledOver
-					? 'reset, waiting for a new report'
-					: item.hasReset
-						? 'resets soon'
-						: 'no reset window',
+			resetText: item.resetText,
 		}))
 	);
 
@@ -751,9 +741,9 @@
 	//
 	// Claude: "Claude" + its subscription plan ("max"/"pro"), or "API" on
 	// API-key auth, from the local registry's `claude` block (which reads what
-	// the Claude Code CLI reports about its own sign-in). It describes THIS
-	// install only, so it is consulted just for the self install; usage
-	// snapshots carry no account or plan.
+	// the Claude Code CLI reports about its own sign-in). It describes this
+	// install's account, so it names another device's usage only when that one
+	// is signed in to the same account; the line under it says who reported.
 	//
 	// Without it the subtext falls back to the resolved install's device
 	// name / "Other device" hint rather than dropping that disambiguation.
@@ -774,8 +764,8 @@
 	const remoteUnreported = $derived(!isSelf && !resolvedBucket?.available && items.length === 0);
 	const claudeDisplay = $derived<ProviderDisplay>(
 		getClaudeDisplay({
-			planType: isSelf ? getClaudeAuth().plan_type : null,
-			authKind: isSelf ? getClaudeAuth().auth_kind : null
+			planType: sameClaudeAccount ? getClaudeAuth().plan_type : null,
+			authKind: sameClaudeAccount ? getClaudeAuth().auth_kind : null
 		})
 	);
 	const claudeSubtext = $derived(

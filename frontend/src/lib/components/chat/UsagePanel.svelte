@@ -123,8 +123,10 @@
 	const RADIUS = 6;
 	const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
+	/** "OpenAI · API" as the list writes it: "OpenAI API". */
+	const plainLabel = (label: string) => label.replace(' · ', ' ');
 	/** An account on the short "All accounts" line: more than its brand only when that names this chat's provider or a second account too. */
-	const shortName = (a: UsageAccount) => a.twin || a.name === current?.name ? a.label.replace(' · ', ' ') : a.name;
+	const shortName = (a: UsageAccount) => a.twin || a.name === current?.name ? plainLabel(a.label) : a.name;
 	const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 	/** Every percent of the whole keeps to its column. */
 	const share = (pct: number) => pct >= 99.95 ? '100%' : `${pct.toFixed(1)}%`;
@@ -163,7 +165,8 @@
 {#snippet windowRow(slot: UsageSlot, suffix: string)}
 	<div class="limit">
 		<span class="limit-name">{slot.label}</span>
-		<span class="num"><span class="quiet">{slot.resetText}</span>{' '}{#if slot.pct == null}<span class="quiet">—</span>{:else}<b class={slot.severity}>{slot.pct}%{suffix}</b>{/if}</span>
+		{#if slot.pct == null}<span class="num quiet">—</span>{:else}<b class="num {slot.severity}">{slot.pct}%{suffix}</b>{/if}
+		<span class="reset quiet">{capital(slot.resetText)}</span>
 		<span
 			class="bar"
 			role="meter"
@@ -242,7 +245,7 @@
 			{#if accounts.length > 0}<hr />{/if}
 			{#each hidden as h (h.id)}
 				<button type="button" class="show" aria-label="Show {h.label} usage" onclick={() => show(h.id)}>
-					<Eye size={13} aria-hidden="true" /><span class="name">Show {h.label}</span>
+					<Eye size={13} aria-hidden="true" /><span class="name">Show {plainLabel(h.label)}</span>
 				</button>
 			{/each}
 		{/if}
@@ -429,29 +432,30 @@
 	.context-ring.danger .fill { stroke: var(--destructive); }
 
 	/* Panes */
-	.back { display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 8px; font-weight: 600; }
+	.back { display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 10px 6px 8px; font-weight: 600; }
 	.back :global(svg) { flex: none; color: var(--muted-foreground); }
 	.back .tag { margin-left: auto; font-size: 12px; }
 	.back .tag.num { font-size: 13px; }
-	.show { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 8px; color: var(--muted-foreground); font-size: 12px; }
+	.show { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 10px; color: var(--muted-foreground); font-size: 12px; }
 	.show :global(svg) { flex: none; }
 	.show:hover { color: var(--foreground); }
-	.details { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; padding: 5px 10px 8px; }
+	.details { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; padding: 5px 10px 8px; }
 	.context-details { gap: 6px; }
 	.context-details .bar { height: 4px; }
-	/* When a name and its reset do not fit one line, the reset and figure take
-	   the next one together. */
-	.limit { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; font-size: 12px; }
-	.limit-name { max-width: 100%; overflow-wrap: anywhere; }
-	.limit > .num { margin-left: auto; }
-	.limit .num > .quiet { margin-right: 4px; }
+	/* Every limit has one shape, however long its name or its reset: the name
+	   and its figure, the reset under them, the bar. */
+	.limit { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0 10px; font-size: 12px; }
+	.limit-name { overflow-wrap: anywhere; text-wrap: balance; }
 	.limit b { font-weight: 600; }
-	.limit .bar { flex-basis: 100%; margin-top: 4px; }
-	.meta { display: flex; align-items: center; gap: 12px; min-height: 20px; color: var(--muted-foreground); font-size: 12px; }
+	.limit .reset { grid-column: 1 / -1; line-height: 16px; }
+	.limit .bar { grid-column: 1 / -1; margin-top: 5px; }
+	/* When it was checked, then the link and Hide on a row of their own. */
+	.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--muted-foreground); font-size: 12px; }
 	/* Often the only explanation of a missing figure, so it wraps, never cuts. */
-	.meta .meta-text { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 16px; }
+	.meta .meta-text { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; line-height: 16px; }
 	.meta .guidance { color: var(--foreground); }
 	.meta :is(a, button) { display: inline-flex; align-items: center; gap: 4px; padding: 0; border-radius: 6px; color: inherit; white-space: nowrap; }
+	.meta button { margin-left: auto; }
 	.meta :is(a, button):hover { color: var(--foreground); }
 	.category { display: flex; align-items: center; gap: 8px; color: var(--muted-foreground); font-size: 12px; }
 	.category s { flex: none; width: 7px; height: 7px; border-radius: 2px; }
@@ -476,7 +480,7 @@
 	.sheet button:active { opacity: 0.45; transition: none; }
 	.sheet :is(button, a):focus-visible { outline-offset: 2px; border-radius: 10px; }
 	.sheet :global(.usage-chev) { width: 16px; height: 16px; }
-	.sheet :is(.hero > .quiet, .line .quiet, .tag, p, .show, .category, .limit .num, .meta, .context-name .quiet) { font-size: 15px; line-height: 1.4; }
+	.sheet :is(.hero > .quiet, .line .quiet, .tag, p, .show, .category, .limit .reset, .meta, .context-name .quiet) { font-size: 15px; line-height: 1.4; }
 	/* No tooltip under a finger: a name wraps instead of being cut. */
 	.sheet :is(.who, .category, .show, .limit) .name, .sheet .category .model { overflow: visible; overflow-wrap: anywhere; white-space: normal; }
 	.sheet .who { flex-wrap: wrap; gap: 0 8px; }
@@ -511,18 +515,11 @@
 	.sheet .details { gap: 16px; padding: 0; }
 	.sheet .context-details { gap: 10px; }
 	.sheet .context-details .bar { height: 6px; margin-bottom: 4px; }
-	/* The name and its figure on one line, the reset under them. */
-	.sheet .limit { align-items: baseline; font-size: 17px; }
-	.sheet .limit-name { flex: 1; min-width: 60%; text-wrap: balance; }
-	.sheet .limit span.num { display: contents; }
-	.sheet .limit .num > .quiet:first-child { order: 1; flex-basis: 100%; white-space: normal; }
-	.sheet .limit .num > .quiet:first-child::first-letter { text-transform: uppercase; }
-	.sheet .limit .bar { order: 2; height: 4px; margin-top: 8px; }
-	/* When it was checked, then the link and Hide on a row of their own. */
-	.sheet .meta { flex-wrap: wrap; }
-	.sheet .meta .meta-text { flex: 1 0 100%; line-height: 1.4; }
+	.sheet .limit { font-size: 17px; }
+	.sheet .limit .bar { height: 4px; margin-top: 8px; }
+	.sheet .meta .meta-text { line-height: 1.4; }
 	.sheet .meta :is(a, button) { min-height: 44px; }
-	.sheet .meta button { justify-content: flex-end; min-width: 44px; margin-left: auto; }
+	.sheet .meta button { justify-content: flex-end; min-width: 44px; }
 	.sheet .category { gap: 10px; }
 	.sheet .category s { width: 9px; height: 9px; }
 	.sheet .category .share { width: auto; min-width: 3.4em; }

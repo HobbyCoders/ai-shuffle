@@ -480,7 +480,7 @@ describe('a refused credential', () => {
 		expect(hero()).toContain('100% left');
 		// Its details say so too.
 		await press(line('provider:router'));
-		expect(text(popover())).toContain('Credit limit reset, waiting for a new report 100% left');
+		expect(text(popover())).toContain('Credit limit 100% left Reset since the last report');
 		expect(text(popover())).not.toMatch(/\$|key/);
 		expect(popover().querySelector('.danger')).toBeNull();
 	});

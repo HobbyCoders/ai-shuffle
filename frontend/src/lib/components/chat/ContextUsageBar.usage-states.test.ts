@@ -9,7 +9,7 @@ import { render, cleanup } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ContextUsageBar from './ContextUsageBar.svelte';
 import { rateLimit, type ProviderUsageEntry } from '$lib/stores/rate-limit';
-import { hero, limits, openAccount, panel, pressRing, text } from '$lib/test-stubs/usage-panel';
+import { hero, limits, metaLine, openAccount, panel, pressRing, text } from '$lib/test-stubs/usage-panel';
 import type { PreferenceAdapter } from '$lib/services/preference-sync';
 import { api } from '$lib/api/client';
 import { hydrateModelRegistry } from '$lib/constants/models';
@@ -179,7 +179,7 @@ describe('provider rows', () => {
 });
 
 describe('Claude rows', () => {
-	it('a nearly exhausted window reads 1% left, and a passed reset reads as waiting for a new report', async () => {
+	it('a nearly exhausted window reads 1% left, and a passed reset says so', async () => {
 		rateLimit.applySnapshot({
 			available: true,
 			fetched_at: T0 / 1000,
@@ -192,7 +192,7 @@ describe('Claude rows', () => {
 		await openAccount('Claude');
 		// Zone-less reset is UTC: one hour from T0 in every browser zone. The
 		// weekly window reset: refilled, not its pre-reset 30%.
-		expect(limits()).toEqual(['5-hour limit: 1% left, resets in 1h 0m', 'Weekly (all models): 100% left, reset, waiting for a new report']);
+		expect(limits()).toEqual(['5-hour limit: 1% left, resets in 1h 0m', 'Weekly (all models): 100% left, reset since the last report']);
 	});
 
 	it('a live event from the session’s own turn updates the open panel', async () => {
@@ -248,7 +248,26 @@ describe('plans without a 5-hour window', () => {
 		});
 		await open();
 		await openAccount('Claude');
-		expect(limits()[0]).toBe('5-hour limit: 100% left, reset, waiting for a new report');
+		expect(limits()[0]).toBe('5-hour limit: 100% left, reset since the last report');
+	});
+
+	it('another device on the same Claude account shows the plan, and the line below names the device', async () => {
+		mocks.claudePlan = 'ultra';
+		mocks.usageTarget.set('office-pc');
+		const weekly = { type: 'seven_day', utilization: 72, resets_at: ago(-5 * 86_400), observed_at: T0 };
+		rateLimit.applySnapshot({
+			available: true, windows: [], self_instance_id: 'self',
+			snapshots: [
+				{ instance_id: 'self', available: true, account_key: 'acct', windows: [] },
+				{ instance_id: 'office-pc', device_name: 'Office PC', available: true, account_key: 'acct', windows: [weekly] },
+			],
+			accounts: [{ account_key: 'acct', instance_ids: ['self', 'office-pc'], available: true, fetched_at: T0,
+				windows: [{ ...weekly, instance_id: 'office-pc', device_name: 'Office PC' }] }],
+		});
+		await open();
+		await openAccount('Claude Ultra');
+		expect(limits()).toEqual(['Weekly (all models): 72% left, resets in 5d 0h']);
+		expect(metaLine()).toBe('Checked just now, from Office PC');
 	});
 
 	const chatgpt = (plan_type: string, windows: ProviderUsageEntry['windows']) => row({
