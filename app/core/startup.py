@@ -937,7 +937,7 @@ async def shutdown_services() -> bool:
     from app.services.fal_catalog import catalog_service
     await catalog_service.stop()
     from app.services.model_prices import model_prices
-    await model_prices.stop()
+    model_prices.stop()
     from app.core import lifecycle_events
     await lifecycle_events.stop()
 

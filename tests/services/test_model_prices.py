@@ -170,5 +170,29 @@ async def test_the_background_refresh_runs_until_stopped_and_not_in_a_preview(mo
     monkeypatch.delenv("AI_SHUFFLE_PREVIEW")
     service.start()
     await asyncio.wait_for(done.wait(), 5)
-    await service.stop()
-    assert service._task is None and len(calls) == 2
+    task = service._task
+    service.stop()
+    await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled() and service._task is None and len(calls) == 2
+
+
+def test_stopping_never_fails_the_shutdown_of_another_event_loop(monkeypatch):
+    """Two app instances in one process share the service."""
+    monkeypatch.delenv("AI_SHUFFLE_PREVIEW", raising=False)
+    service = mod.ModelPrices()
+    other = asyncio.new_event_loop()
+
+    async def start():
+        service.start()
+
+    async def shutdown():
+        service.stop()
+
+    try:
+        other.run_until_complete(start())
+        task = service._task
+        asyncio.run(shutdown())
+        other.run_until_complete(asyncio.gather(task, return_exceptions=True))
+        assert task.cancelled()
+    finally:
+        other.close()

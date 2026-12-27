@@ -156,10 +156,11 @@ class ModelPrices:
         if os.environ.get("AI_SHUFFLE_PREVIEW") != "1":
             self._task = asyncio.ensure_future(self._run())
 
-    async def stop(self) -> None:
+    def stop(self) -> None:
+        """Cancel the refresh without waiting for it: nothing depends on its
+        end, and the task may belong to another event loop."""
         if self._task and not self._task.done():
             self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
         self._task = None
 
     async def _run(self) -> None:
