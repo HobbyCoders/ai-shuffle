@@ -297,7 +297,7 @@
 	.app-shell.with-rail {
 		--card-gap: 8px;
 		--card-radius: min(14px, calc(var(--radius) * 1.7));
-		--card-edge: 0 0 0 1px color-mix(in oklab, var(--foreground) 11%, transparent), 0 1px 3px color-mix(in oklch, black 5%, transparent);
+		--card-edge: var(--float-edge), 0 1px 3px color-mix(in oklch, black 5%, transparent);
 		background: var(--sidebar);
 	}
 	.with-rail > .app-body > :global(.main-panel) {

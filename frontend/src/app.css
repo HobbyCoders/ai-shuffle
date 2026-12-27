@@ -744,6 +744,20 @@ select {
 	--menu-shadow: var(--shadow-l);
 }
 
+/* One floating surface: the desktop panels, menus and popovers that sit over
+   the page. Paint them with --popover and
+   `box-shadow: var(--float-edge), var(--float-shadow)`. The edge is the main
+   card's hairline, drawn as a shadow so it never takes layout. Tiles inside
+   use --radius-card. */
+:root {
+	--float-radius: 20px;
+	--float-edge: 0 0 0 1px color-mix(in oklab, var(--foreground) 11%, transparent);
+	--float-shadow: 0 2px 4px oklch(0 0 0 / 0.05), 0 20px 56px oklch(0 0 0 / 0.18);
+}
+:root:not(.light) {
+	--float-shadow: 0 2px 4px oklch(0 0 0 / 0.16), 0 20px 56px oklch(0 0 0 / 0.44);
+}
+
 /* One phone action size: the buttons that are a phone screen's main actions
    (Files' Upload and New folder, a phone empty state's create button) draw at the full
    touch height instead of the compact 32px row button. Colours stay the
