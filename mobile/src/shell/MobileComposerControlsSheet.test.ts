@@ -1,8 +1,7 @@
 /**
  * The phone's chat controls (docs/specs/phone-chat-controls.md): the sheets the
  * composer opens. The behaviours the
- * one-panel layout guaranteed (fast mode only
- * where supported, Away before the first message, the shared searchable model
+ * one-panel layout guaranteed (Away before the first message, the shared searchable model
  * picker with its context limit, one Back entry per sheet) are pinned here
  * against the sheet that now owns each.
  */
@@ -135,11 +134,12 @@ describe('the sheets', () => {
 	});
 
 	it('Setup holds only what has no control of its own on the composer', async () => {
-		const { given } = await openSetup({ fastSupported: true, onToggleFast: vi.fn() });
-		expect(within(panel()).getByRole('switch', { name: 'Away mode' })).toBeTruthy();
-		expect(within(panel()).getByRole('switch', { name: 'Fast mode' })).toBeTruthy();
+		// The dock hands the sheet no speed, and one handed to it draws nothing.
+		const { given } = await openSetup({ fastSupported: true, ultrafastSupported: true, onToggleFast: vi.fn(), onSelectSpeed: vi.fn() });
+		expect(within(panel()).getAllByRole('switch').map((s) => s.getAttribute('aria-label'))).toEqual(['Away mode']);
+		expect(panel().querySelector('[data-row="speed"]')).toBeNull();
 		const main = panel().querySelector<HTMLElement>('[data-page="main"]')!;
-		// The model, its effort, usage and the permission are one tap away on the composer.
+		// The model, its effort and speed, usage and the permission are one tap away on the composer.
 		expect(main.querySelector('[data-model-in-use], [data-row="usage"], [role="radiogroup"], [role="slider"]')).toBeNull();
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
@@ -153,7 +153,7 @@ describe('the sheets', () => {
 	});
 
 	it('lists Away only once the chat has started', async () => {
-		const { view, given } = await openSetup({ awayAvailable: false, fastSupported: true, onToggleFast: vi.fn() });
+		const { view, given } = await openSetup({ awayAvailable: false });
 		expect(within(panel()).queryByRole('switch', { name: /^Away mode/ })).toBeNull();
 		await view.rerender({ ...given, awayAvailable: true });
 		expect(within(panel()).getByRole('switch', { name: 'Away mode' }).getAttribute('aria-checked')).toBe('false');
@@ -167,17 +167,6 @@ describe('the sheets', () => {
 		expect(given.onOpenChange).not.toHaveBeenCalled();
 	});
 
-
-	it('offers fast mode only where the model supports it', async () => {
-		const onToggleFast = vi.fn();
-		const { view, given } = await openSetup({ fastSupported: true, onToggleFast });
-		await fireEvent.click(within(panel()).getByRole('switch', { name: 'Fast mode' }));
-		expect(onToggleFast).toHaveBeenCalledOnce();
-		// The switch stays on screen: the sheet does not close.
-		expect(given.onOpenChange).not.toHaveBeenCalled();
-		await view.rerender({ ...given, open: true, fastSupported: false });
-		expect(within(panel()).queryByRole('switch', { name: 'Fast mode' })).toBeNull();
-	});
 
 	it('shows the app\'s model picker in Model, with its context limit, and closes on a pick', async () => {
 		vi.spyOn(api, 'get').mockResolvedValueOnce({
@@ -202,6 +191,45 @@ describe('the sheets', () => {
 		// Escape closes the sheet: there is no list to go back to.
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
+	});
+
+	// The composer keeps its text field focused through the tap that opens a
+	// sheet, and a browser rings the button focus goes to from a text field.
+	it('takes focus itself, not its Close button, from a message being written', async () => {
+		const message = document.body.appendChild(document.createElement('textarea'));
+		try {
+			for (const sheet of ['model', 'permissions'] as const) {
+				message.focus();
+				const { view } = await openSheet(sheet);
+				await waitFor(() => expect(document.activeElement).not.toBe(message));
+				expect(document.activeElement).toBe(panel());
+				// The first Tab is on the first control.
+				await fireEvent.keyDown(panel(), { key: 'Tab' });
+				expect(document.activeElement?.getAttribute('aria-label')).toBe('Close');
+				view.unmount();
+			}
+		} finally {
+			message.remove();
+		}
+	});
+
+	it('marks the model in use beside its name, and says a raised limit in plain words', async () => {
+		vi.spyOn(api, 'get').mockResolvedValueOnce({
+			models: [{ value: 'opus', label: 'Opus', family: 'opus', context_window: 1_000_000 }], default: 'opus', legacy_map: {}, providers: []
+		});
+		await hydrateModelRegistry();
+		const { view, given } = await openSheet('model', { contextStandardTokens: 400_000, onContextStandardChange: vi.fn() });
+		const rows = within(panel()).getAllByRole('option');
+		expect(rows.map((row) => [row.getAttribute('aria-label'), !!row.querySelector('.model-name .mpp-name-check')])).toEqual([['Sonnet', false], ['Opus', true]]);
+		// No column of its own for the check: the star is the last thing in every row.
+		expect(rows.every((row) => row.lastElementChild?.classList.contains('mpp-fav'))).toBe(true);
+		expect(within(panel()).getByRole('radio', { name: '400K · Standard · raised' }).getAttribute('aria-checked')).toBe('true');
+		const summary = () => panel().querySelector('[data-context-summary] p')?.textContent?.trim();
+		expect(summary()).toBe('Compacts near 400K · was 200K');
+		await view.rerender({ ...given, contextStandardTokens: null });
+		expect(summary()).toBe('Compacts near 200K');
+		await view.rerender({ ...given, contextChoice: '1m' });
+		expect(summary()).toBe('Compacts near the full 1M');
 	});
 
 	it('closes on a model pick', async () => {

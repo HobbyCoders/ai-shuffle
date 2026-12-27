@@ -5,7 +5,7 @@
  * Fast off. Drives the real store through the switch and the hydration.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, render, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import type { ComposerSetupState } from '$lib/components/chat/composer-shell';
@@ -66,7 +66,11 @@ afterEach(() => {
 afterAll(() => vi.unstubAllGlobals());
 
 type SheetKind = 'setup' | 'permissions' | 'model';
-let dock: { setMobileSheetOpen(open: boolean, row?: null, kind?: SheetKind | null): void };
+let dock: {
+	setMobileSheetOpen(open: boolean, row?: null, kind?: SheetKind | null): void;
+	toggleFast(): void;
+	setSpeed(speed: 'fast'): unknown;
+};
 /** Show one sheet, as its control on the composer does: one sheet is up at a time. */
 async function show(kind: SheetKind) {
 	dock.setMobileSheetOpen(false);
@@ -83,9 +87,8 @@ async function openControls() {
 
 const panel = () => document.querySelector<HTMLElement>('.mcp')!;
 const panelAccess = () => within(panel().querySelector<HTMLElement>('[role="radiogroup"][aria-label="Permission"]')!);
-const fastSwitch = () => within(panel()).queryByRole('switch', { name: /^Fast mode/ }) as HTMLButtonElement | null;
 const agentChip = () => within(panel()).getByRole('button', { name: /^Agent:/ });
-/** What the dock tells the composer. */
+/** What the dock tells the composer: its status line and the bolt on it draw from this. */
 let setup: ComposerSetupState | null = null;
 
 describe('phone controls on a hidden Task worker (#418)', () => {
@@ -114,17 +117,13 @@ describe('phone controls on a hidden Task worker (#418)', () => {
 		await show('permissions');
 		expect(panelAccess().getAllByRole('radio').filter(r => r.getAttribute('aria-checked') === 'true')).toHaveLength(0);
 		// Fast is neither On nor Off and cannot be flipped from a guess.
-		await show('setup');
-		// A switch has no "mixed": it reports busy, and On is not claimed.
-		expect(fastSwitch()!.getAttribute('aria-checked')).toBe('false');
-		expect(fastSwitch()!.getAttribute('aria-busy')).toBe('true');
-		expect(fastSwitch()!.disabled).toBe(true);
-		expect(fastSwitch()!.getAttribute('aria-label')).toBe('Fast mode: loading');
+		expect(setup!.speed).toMatchObject({ fastPending: true });
+		dock.toggleFast();
+		await dock.setSpeed('fast');
+		expect(get(activeSession).fastMode).toBe(false);
 
 		releaseLive!({ session_meta: WORKER_META });
-		await waitFor(() => expect(fastSwitch()!.getAttribute('aria-checked')).toBe('true'));
-		expect(fastSwitch()!.hasAttribute('aria-busy')).toBe(false);
-		expect(fastSwitch()!.disabled).toBe(false);
+		await waitFor(() => expect(setup!.speed).toMatchObject({ fastEnabled: true, fastPending: false }));
 		expect(setup).toMatchObject({ accessMode: 'bypassPermissions', bypass: true });
 		await show('permissions');
 		expect(panelAccess().getByRole('radio', { name: 'Bypass' }).getAttribute('aria-checked')).toBe('true');

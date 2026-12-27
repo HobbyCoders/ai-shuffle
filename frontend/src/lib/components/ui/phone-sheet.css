@@ -137,7 +137,9 @@
 :is(.phone-sheet-row, .phone-menu-lead) { transition: opacity var(--dur-quick) ease; }
 :is(.phone-sheet-row, .phone-menu-lead):active:not(:disabled, [aria-disabled='true']) { opacity: 0.45; transition: none; }
 .phone-sheet-row:is(:disabled, [aria-disabled='true']) { color: var(--muted-foreground); cursor: default; }
-:is(.phone-sheet-row, .phone-sheet-btn, .phone-menu-lead):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 10px; }
+:is(.phone-sheet-row, .phone-menu-lead):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 10px; }
+/* Inside its own circle: around it, the page under the title would cut it off. */
+.phone-sheet-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 .phone-menu-extra { animation: phone-sheet-fade var(--dur-move) ease; }
 /* More never leaves the bottom of the sheet, however long the rest is. */

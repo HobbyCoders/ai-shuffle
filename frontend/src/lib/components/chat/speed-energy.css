@@ -1,0 +1,47 @@
+/*
+ * The glow and sweep behind the speed bolt while a chat is on Fast or Ultrafast:
+ * the desktop's effort card and the phone's effort bar (ComposerLine). Put
+ * `speed-energy` on a positioned, isolated surface, with `fast-active` and
+ * `ultrafast-active` for the tier in force. It takes the surface's corners.
+ */
+
+/* Decorative energy stays behind the controls and never catches a click.
+   Three short passes celebrate activation, then settle to a quiet glow. */
+.speed-energy::before,
+.speed-energy::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	border-radius: inherit;
+	pointer-events: none;
+	opacity: 0;
+}
+
+.speed-energy.fast-active::before {
+	background: radial-gradient(ellipse at top right, color-mix(in oklch, var(--primary) 13%, transparent), transparent 75%);
+	box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--primary) 28%, transparent);
+	opacity: 1;
+}
+
+.speed-energy.fast-active::after {
+	background: linear-gradient(110deg, transparent 35%, color-mix(in oklch, var(--primary) 12%, transparent) 49%, color-mix(in oklch, var(--primary) 24%, transparent) 50%, transparent 65%);
+	background-size: 300% 100%;
+	animation: fast-energy-sweep 1.6s ease-out 3;
+}
+
+/* Ultrafast: the same sweep, quicker. */
+.speed-energy.ultrafast-active::after {
+	animation-duration: 1s;
+}
+
+@keyframes fast-energy-sweep {
+	0% { background-position: 100% 0; opacity: 0; }
+	15% { opacity: 1; }
+	70% { background-position: 0% 0; opacity: 0; }
+	100% { background-position: 0% 0; opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.speed-energy.fast-active::after { animation: none; }
+}

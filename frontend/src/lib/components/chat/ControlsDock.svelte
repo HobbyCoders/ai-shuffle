@@ -362,8 +362,12 @@
 	const labelSpeed = $derived(shownSpeed({
 		fastSupported, fastEnabled: fastMode, fastPending, ultrafastSupported, ultrafastEnabled: ultrafastMode
 	}));
+	/** The bolt, on the desktop's effort card and the phone's effort bar. */
+	export function toggleFast() {
+		if (!fastPending) activeSession.setFastMode(!fastMode);
+	}
 	/** Settles once the chat has answered, so the bolt can step from the newest pick. */
-	function selectSpeed(speed: ComposerSpeed) {
+	export function setSpeed(speed: ComposerSpeed) {
 		return fastPending ? undefined : activeSession.setSpeed(speed);
 	}
 
@@ -448,6 +452,13 @@
 		void poll(true);
 	}
 	onDestroy(stopUsagePolling);
+
+	// The popover and the phone's sheet replace each other as the window crosses
+	// phone width. One that goes while open cannot say that it closed.
+	$effect(() => {
+		void ControlsSheet;
+		return () => { if (usageOpen) onUsageOpenChange(false); };
+	});
 
 	// Provider quotas (Codex headers, for example) are captured from the
 	// session's own responses and persisted, not broadcast. Re-read the cached
@@ -583,6 +594,11 @@
 			effortOptions: effortCapability.known ? effortLevels : [],
 			effortValue,
 			effortDefault: effortCapability.defaultValue,
+			// Whatever the model is called here: a send carries the speed even when only another worker can run the model.
+			speed: fastSupported ? {
+				fastEnabled: fastMode, fastPending, fastWaitsForNextMessage,
+				ultrafastSupported, ultrafastEnabled: ultrafastMode, ultrafastBilling: speedBilling
+			} : null,
 			accessMode: permissionValue,
 			bypass: permissionValue === 'bypassPermissions',
 			away
@@ -810,11 +826,11 @@
 						fastEnabled={fastMode}
 						{fastPending}
 						{fastWaitsForNextMessage}
-						onToggleFast={() => { if (!fastPending) activeSession.setFastMode(!fastMode); }}
+						onToggleFast={toggleFast}
 						{ultrafastSupported}
 						ultrafastEnabled={ultrafastMode}
 						ultrafastBilling={speedBilling}
-						onSelectSpeed={selectSpeed}
+						onSelectSpeed={setSpeed}
 					/>
 				</div>
 			{/if}
@@ -848,15 +864,6 @@
 	onContextStandardChange={(tokens) => activeSession.setContextStandardCap(tokens)}
 	effortKnown={effortCapability.known}
 	{effortValue}
-	{fastSupported}
-	fastEnabled={fastMode}
-	{fastPending}
-	{fastWaitsForNextMessage}
-	onToggleFast={() => { if (!fastPending) activeSession.setFastMode(!fastMode); }}
-	{ultrafastSupported}
-	ultrafastEnabled={ultrafastMode}
-	ultrafastBilling={speedBilling}
-	onSelectSpeed={selectSpeed}
 	permissionOptions={permissionModes}
 	permissionValue={permissionValue}
 	{permissionPending}
@@ -869,7 +876,6 @@
 	onToggleAway={toggleAway}
 	showCodeControls
 	showSetup
-	showEffort
 	onUsageOpenChange={onUsageOpenChange}
 />
 {/if}

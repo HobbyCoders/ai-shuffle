@@ -1,6 +1,6 @@
 // Real picker DOM with a controlled registry; no provider credentials or calls.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openPopup, showSidebar, startPhoneChat } from './lib/app.mjs';
+import { composer, expect, gotoApp, openPopup, showSidebar, startPhoneChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const opusProviders = [['Antigravity', 'antigravity'], ['Claude', 'claude'], ['Private Gateway', 'custom']];
@@ -79,6 +79,118 @@ function composerCase(native = false) {
 			await typeSearch(page, 'opus');
 			await checkRows(page);
 			log('Grouped and searched Opus rows name the serving provider; Antigravity, Claude, and custom monochrome vector marks visible.');
+		}
+	};
+}
+
+/** What the phone's Model sheet looks like: who has focus, and where things stand. */
+const sheetLook = (page) => page.evaluate(() => {
+	const sheet = document.querySelector('.mcp.shown');
+	const box = (el) => el?.getBoundingClientRect();
+	const words = (el) => {
+		const range = document.createRange();
+		range.selectNodeContents(el);
+		return range.getBoundingClientRect();
+	};
+	const active = document.activeElement;
+	const ring = active.matches(':focus-visible') ? getComputedStyle(active) : null;
+	const body = box(sheet.querySelector('.mcp-page.active .mcp-scroll'));
+	const search = box(sheet.querySelector('.mpp-search'));
+	const chosen = box(sheet.querySelector('.mpp-row[aria-selected="true"]'));
+	const card = sheet.querySelector('[data-context-choice][aria-checked="true"]');
+	const check = box(card?.querySelector('.mpp-context-check'));
+	const summary = sheet.querySelector('[data-context-summary] p');
+	return {
+		focus: active === sheet ? 'sheet' : active.getAttribute('aria-label') ?? active.tagName,
+		ring: ring && ring.outlineStyle !== 'none' ? parseFloat(ring.outlineOffset) + parseFloat(ring.outlineWidth) : null,
+		chosenInView: !!chosen && chosen.top >= search.bottom - 1 && chosen.bottom <= body.bottom + 1,
+		edge: words(sheet.querySelector('.mpp-jump')).right,
+		rows: [...sheet.querySelectorAll('.mpp-row')].map((row) => {
+			const star = row.querySelector('.mpp-fav');
+			return { h: box(row).height, words: words(row.querySelector('.model-name')).right, star: box(star).left,
+				w: Math.min(box(star).width, box(star).height), glyph: box(star.querySelector('svg')).right };
+		}),
+		card: card && {
+			right: box(card).right, words: words(card.querySelector('.mpp-context-caption')).right,
+			checkIn: check.left > box(card).left && check.right < box(card).right && check.top > box(card).top,
+			clear: [...card.querySelectorAll('.mpp-context-value, .mpp-context-caption')].map(words)
+				.every((text) => text.right <= check.left || text.top >= check.bottom - 1)
+		},
+		summary: summary && { text: summary.textContent.trim(), lines: Math.round(box(summary).height / parseFloat(getComputedStyle(summary).lineHeight)) }
+	};
+});
+
+function phoneSheetCase(native = false) {
+	return {
+		name: native ? 'native-phone-model-sheet' : 'phone-model-sheet',
+		viewports: ['phone', 'fold-cover'],
+		throttles: ['fast'],
+		setup: (ctx) => load(ctx, native),
+		async act({ page, mark, log }) {
+			const line = page.locator('.composer-line [data-line="model"]');
+			const open = async () => {
+				await line.tap();
+				await page.locator('.mcp.shown').waitFor();
+				await page.waitForTimeout(500);
+			};
+			await mark('open the sheet with a finger while the message has the keyboard');
+			await composer(page).tap();
+			await page.keyboard.type('hello');
+			await open();
+			let look = await sheetLook(page);
+			expect(look.focus === 'sheet' && look.ring === null, `a finger gets no focus ring (${look.focus}, ${look.ring})`);
+			await page.keyboard.press('Tab');
+			look = await sheetLook(page);
+			expect(look.focus === 'Close' && look.ring !== null && look.ring <= 0, `Tab rings Close inside its own edge (${look.focus}, ${look.ring})`);
+			await mark('choose the last provider\'s model and open the sheet again');
+			await picker(page).locator('.mpp-row[data-value="opus"]').tap();
+			await page.locator('.mcp.shown').waitFor({ state: 'hidden' });
+			await open();
+			look = await sheetLook(page);
+			expect(look.chosenInView, 'the sheet opens with the model in use in view');
+			for (const row of look.rows) {
+				expect(row.h >= 44 && row.w >= 44, `a row and its star are 44px to tap (${row.h}, ${row.w})`);
+				expect(row.words <= row.star, `a model name never reaches its star (${row.words} > ${row.star})`);
+				expect(Math.abs(row.glyph - look.edge) <= 2, `the stars end where "Context limit" ends (${row.glyph}, ${look.edge})`);
+			}
+			await mark('search from the middle of the list');
+			await typeSearch(page, 'long');
+			await page.waitForTimeout(300);
+			const found = await page.evaluate(() => {
+				const box = (selector) => document.querySelector(`.mcp.shown ${selector}`).getBoundingClientRect();
+				const [row, search, body] = [box('.mpp-row.highlighted'), box('.mpp-search'), box('.mcp-page.active .mcp-scroll')];
+				return { top: row.top - search.bottom, bottom: body.bottom - row.bottom, tall: row.height > body.bottom - search.bottom };
+			});
+			expect(found.top >= -1 && (found.tall || found.bottom >= -1), `the row Enter will choose is in view, under the search row (${JSON.stringify(found)})`);
+			await picker(page).getByRole('textbox', { name: 'Search models' }).fill('');
+			await mark('raise the context limit');
+			await page.locator('[data-context-jump]').tap();
+			await picker(page).locator('[data-context-choice="standard"]').tap();
+			await picker(page).getByRole('button', { name: 'Adjust', exact: true }).tap();
+			await picker(page).getByRole('button', { name: '400K', exact: true }).tap();
+			await picker(page).getByRole('radio', { name: '400K · Standard · raised', exact: true }).waitFor();
+			await page.waitForTimeout(300);
+			look = await sheetLook(page);
+			const checkCard = (what) => expect(look.card.checkIn && look.card.clear && look.card.words <= look.card.right, `${what}: the check is inside its card, clear of the words (${JSON.stringify(look.card)})`);
+			checkCard('at this width');
+			expect(look.summary.text === 'Compacts near 400K · was 200K' && look.summary.lines === 1, `one short line says it (${JSON.stringify(look.summary)})`);
+			await mark('the same on a 320px phone');
+			await page.setViewportSize({ width: 320, height: 740 });
+			await page.waitForTimeout(300);
+			look = await sheetLook(page);
+			checkCard('at 320px');
+			await mark('the quick sizes with 200% text');
+			const sizes = await picker(page).locator('.mpp-cap-chip').evaluateAll((chips) => {
+				for (const chip of chips) chip.style.fontSize = `${parseFloat(getComputedStyle(chip).fontSize) * 2}px`;
+				return chips.map((chip) => {
+					const range = document.createRange();
+					range.selectNodeContents(chip);
+					const [words, box] = [range.getBoundingClientRect(), chip.getBoundingClientRect()];
+					return { text: chip.textContent.trim(), in: words.left >= box.left && words.right <= box.right && box.right <= innerWidth, height: box.height };
+				});
+			});
+			expect(sizes.length === 4 && sizes.every((size) => size.in && size.height >= 44), `each size is whole inside its own button (${JSON.stringify(sizes)})`);
+			log('Model sheet: no ring for a finger, a whole one for Tab, the model in use in view, one right edge, the check inside its card.');
 		}
 	};
 }
@@ -212,5 +324,5 @@ await runJourney({
 	// On CI's loopback origin the service worker can handle GETs before page.route.
 	browser: async () => ({ context: { serviceWorkers: 'block' } }),
 	allow: DEV_INSTANCE_NOISE,
-	cases: [automationForm, ...(process.argv.includes('--mobile-shell') ? [composerCase(true)] : [])]
+	cases: [automationForm, phoneSheetCase(), ...(process.argv.includes('--mobile-shell') ? [composerCase(true), phoneSheetCase(true)] : [])]
 });

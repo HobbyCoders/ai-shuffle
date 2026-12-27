@@ -17,7 +17,7 @@ export const SPEED_NAMES: Record<ComposerSpeed, string> = {
 export type UltrafastBilling = 'plan' | 'api';
 
 /**
- * Inline cost note for the speed picker. Only the phone sheet (`short`)
+ * Inline cost note for the speed picker. Only the phone's effort bar (`short`)
  * shows a note for ChatGPT plans.
  */
 export function ultrafastCost(billing: UltrafastBilling, short = false): string {

@@ -16,6 +16,9 @@
 //                        text's row under the status line: 44px targets, nothing
 //                        overlaps, down to 320 px, and typing swaps the circle
 //                        without moving anything
+//   mic-stays            while work runs, a draft puts Stop left of the mic: the mic and
+//                        the circle keep their places; tapped, the mic adds what it hears to
+//                        the draft; the text has 100 px beside them, or goes above them (320 px)
 //   tools-pop-out        the tools come out over the status line and go back: the
 //                        button, Escape, Back and a tap elsewhere; a sideways swipe
 //                        scrolls them and opens no drawer; nothing else moves; a
@@ -24,6 +27,9 @@
 //   menus-low-screen     with the keyboard's height gone, every row of the slash and @
 //                        menus can be reached: a new chat and one under way, a long draft
 //   status-line          the model, the effort and usage each open what they name
+//   usage-panes          the Usage sheet's panes: named by its header, left one at a time
+//   usage-narrow-window  the same sheet in a narrow desktop window, and with 200% text at 320 px
+//                        by the arrow and by Back, never out of the chat; 44px targets
 //   new-chat-needs-agent several agents, none picked: Send waits and a note under
 //                        the words says why before any tap; pick one, send, text kept
 import { fakeAiTag, runJourney } from './runner.mjs';
@@ -35,16 +41,21 @@ import {
 	gotoApp,
 	openNewChat,
 	PROJECT,
+	scriptTag,
 	seededChatId,
 	sendButton,
+	stopButton,
 	toolButton,
+	typeAndSend,
 	uniq,
 	waitChat,
 	waitChatOpen,
+	waitSeated,
 	waitTurnSettled,
 	withoutSavedAgentPick
 } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
+import { voiceBrowser } from './lib/voice.mjs';
 
 const PHONE_SIZES = ['phone', 'fold-cover'];
 const INPUT = 'Chat input with file drop';
@@ -85,6 +96,21 @@ function expectSameBottom(before, after, what) {
 	expect(Math.abs(before.bottom - after.bottom) <= 2, `${what}: the composer's bottom edge stayed put (${before.bottom} → ${after.bottom})`);
 }
 
+/** Every control in the box's row, in reading order, the status line's words and the text. */
+const rowOf = (page) => page.evaluate(() => {
+	const card = document.querySelector('.phone-composer .chat-island');
+	const targets = [...card.querySelectorAll('.composer-attach, .composer-tools, .voice-btn, .send-btn, .call-circle, .stop-btn')]
+		.filter((el) => el.getClientRects().length > 0)
+		.map((el) => {
+			const r = el.getBoundingClientRect();
+			return { what: el.className.split(' ')[0], left: Math.round(r.left), right: Math.round(r.right), mid: Math.round((r.top + r.bottom) / 2), w: Math.round(r.width), h: Math.round(r.height), off: el.disabled };
+		})
+		.sort((a, b) => a.left - b.left);
+	const text = card.querySelector('.ProseMirror').getBoundingClientRect();
+	const words = [...card.querySelectorAll('.composer-line .word')].map((el) => { const r = el.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), bottom: Math.round(r.bottom), w: Math.round(r.width), h: Math.round(r.height) }; });
+	return { targets, words, text: { left: Math.round(text.left), right: Math.round(text.right), bottom: Math.round(text.bottom) }, vw: innerWidth };
+});
+
 const openSeededChat = async (ctx, key = 'no_project') => {
 	const { page, status } = ctx;
 	// --mobile-shell runs this in the built /mobile/ app instead of the responsive one.
@@ -99,6 +125,7 @@ const mobileShell = process.argv.includes('--mobile-shell');
 
 await runJourney({
 	name: 'phone-composer',
+	browser: voiceBrowser,
 	viewports: PHONE_SIZES,
 	cases: [
 		{
@@ -167,20 +194,6 @@ await runJourney({
 			throttles: ['fast'],
 			setup: (ctx) => openSeededChat(ctx, 'worktree'),
 			async act({ page, mark }) {
-				// Every control in the row, in reading order.
-				const rowOf = () => page.evaluate(() => {
-					const card = document.querySelector('.phone-composer .chat-island');
-					const targets = [...card.querySelectorAll('.composer-attach, .composer-tools, .voice-btn, .send-btn, .call-circle, .stop-btn')]
-						.filter((el) => el.getClientRects().length > 0)
-						.map((el) => {
-							const r = el.getBoundingClientRect();
-							return { what: el.className.split(' ')[0], left: Math.round(r.left), right: Math.round(r.right), mid: Math.round((r.top + r.bottom) / 2), w: Math.round(r.width), h: Math.round(r.height) };
-						})
-						.sort((a, b) => a.left - b.left);
-					const text = card.querySelector('.ProseMirror').getBoundingClientRect();
-					const words = [...card.querySelectorAll('.composer-line .word')].map((el) => { const r = el.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), bottom: Math.round(r.bottom), w: Math.round(r.width), h: Math.round(r.height) }; });
-					return { targets, words, text: { left: Math.round(text.left), right: Math.round(text.right) }, vw: innerWidth };
-				});
 				const expectOneRow = ({ targets, words, text, vw }, where) => {
 					const seen = JSON.stringify(targets);
 					expect(targets[0]?.what === 'composer-attach' && targets[1]?.what === 'composer-tools', `${where}: attach, then the tool button, lead the row (${seen})`);
@@ -199,13 +212,13 @@ await runJourney({
 					}
 				};
 				await mark('the row at this size');
-				const rest = await rowOf();
+				const rest = await rowOf(page);
 				expectOneRow(rest, 'at this size');
 				await mark('type a word');
 				await composer(page).tap();
 				await page.keyboard.type('Hi');
 				await page.waitForTimeout(400);
-				const typed = await rowOf();
+				const typed = await rowOf(page);
 				expectOneRow(typed, 'with a draft');
 				expect(typed.targets.at(-1).what === 'send-btn', 'the circle is Send');
 				expect(JSON.stringify(typed.targets.map((t) => t.left)) === JSON.stringify(rest.targets.map((t) => t.left)), 'the circle changed in place: nothing moved sideways');
@@ -214,8 +227,96 @@ await runJourney({
 				const size = page.viewportSize();
 				await page.setViewportSize({ width: 320, height: size.height });
 				await page.waitForTimeout(400);
-				expectOneRow(await rowOf(), 'at 320 px');
+				expectOneRow(await rowOf(page), 'at 320 px');
 				await page.setViewportSize(size);
+			}
+		},
+		{
+			name: 'mic-stays',
+			viewports: PHONE_SIZES,
+			throttles: ['fast'],
+			// A chat of its own: a failure here leaves no turn running in a seeded one.
+			setup: async (ctx) => {
+				// The speech service is a fake: it hears "on it", then ends with "on it twice".
+				await ctx.page.route('**/settings/transcribe/stream/capability', (route) => route.fulfill({ json: { supported: true, model: 'fake', model_name: 'Fake', partials: true, sample_rate: 24000, reason: null, accepts_compressed: false } }));
+				await ctx.page.routeWebSocket(/settings\/transcribe\/stream/, (ws) => {
+					const say = (message) => ws.send(JSON.stringify({ item_id: 'one', ...message }));
+					say({ type: 'ready', model: 'fake', model_name: 'Fake', partials: true, server_vad: true });
+					say({ type: 'delta', text: 'on it' });
+					ws.onMessage((message) => {
+						if (typeof message !== 'string' || JSON.parse(message).type !== 'stop') return;
+						say({ type: 'final', text: 'on it twice' });
+						say({ type: 'closed' });
+					});
+				});
+				await openNewChat(ctx);
+				await typeAndSend(ctx.page, `keep working ${uniq()} ${scriptTag(ctx.variant, 'slow', { tps: 1 })}`);
+				await waitChat(ctx.page, { streaming: 'true' });
+				await waitSeated(ctx.page, 'Stop generating');
+			},
+			async act({ page, mark }) {
+				const kinds = ({ targets }) => targets.slice(2).map((t) => t.what).join(' ');
+				const seat = ({ targets }, fromRight) => targets.at(-fromRight).left + targets.at(-fromRight).right;
+				const empty = await rowOf(page);
+				expect(kinds(empty) === 'voice-btn stop-btn', `working, nothing typed: mic, Stop (${kinds(empty)})`);
+				const expectDraftRow = async (where, beside) => {
+					const row = await rowOf(page);
+					const seen = JSON.stringify(row);
+					expect(kinds(row) === 'stop-btn voice-btn send-btn', `${where}: Stop, mic, Send (${seen})`);
+					expect(row.targets.slice(2).every((t) => !t.off) && row.targets.every((t, i) => t.w >= 40 && t.h >= 40 && Math.abs(t.mid - row.targets[0].mid) <= 1 && (!i || t.left >= row.targets[i - 1].right - 1)), `${where}: every button is usable, big enough, on one line and clear of the next (${seen})`);
+					expect(row.text.right - row.text.left >= 100, `${where}: the text keeps a usable width (${seen})`);
+					if (beside) expect(row.text.left >= row.targets[1].right && row.text.right <= row.targets[2].left, `${where}: the text is between the buttons (${seen})`);
+					else expect(row.text.bottom <= row.targets[0].mid - 20, `${where}: the text is above the buttons (${seen})`);
+					return row;
+				};
+				await mark('type while work runs');
+				await composer(page).tap();
+				await page.keyboard.type('Also');
+				await page.waitForTimeout(400);
+				const typed = await expectDraftRow('a word', true);
+				expect(seat(typed, 2) === seat(empty, 2) && Math.abs(seat(typed, 1) - seat(empty, 1)) <= 1, 'the mic stayed and Send is where Stop was');
+				await mark('type more than fits');
+				await page.keyboard.type(' check the tests on the small screen');
+				await page.waitForTimeout(400);
+				expect(seat(await expectDraftRow('a longer draft', false), 2) === seat(empty, 2), 'the mic stayed');
+				await mark('speak the rest');
+				const long = 'Also check the tests on the small screen';
+				const draft = async () => (await composer(page).innerText()).trim();
+				const rows = await page.locator('.userrow').count();
+				await page.getByRole('button', { name: 'Start voice input' }).tap();
+				const check = page.getByRole('button', { name: 'Stop voice input' });
+				await check.waitFor({ timeout: 10_000 });
+				await page.waitForFunction((want) => document.querySelector('.phone-composer .ProseMirror').innerText.trim() === want, `${long} on it`, { timeout: 5000 });
+				const speaking = await rowOf(page);
+				expect(kinds(speaking) === 'stop-btn voice-btn send-btn' && seat(speaking, 2) === seat(empty, 2) && speaking.targets.at(-1).off, `dictating: Stop, the check, Send off (${JSON.stringify(speaking)})`);
+				await check.tap();
+				await page.getByRole('button', { name: 'Start voice input' }).waitFor({ timeout: 10_000 });
+				await page.waitForTimeout(400);
+				expect((await draft()).replace(/\s+/g, ' ') === `${long} on it twice` && (await page.locator('.userrow').count()) === rows, `the spoken words are in the draft and nothing was sent (${await draft()})`);
+				expect(seat(await expectDraftRow('after speaking', false), 2) === seat(empty, 2), 'the mic stayed');
+				await mark('clear it');
+				await composer(page).focus();
+				await page.keyboard.press('ControlOrMeta+A');
+				await page.keyboard.press('Backspace');
+				await page.waitForTimeout(400);
+				expect(kinds(await rowOf(page)) === 'voice-btn stop-btn', 'cleared: mic, Stop');
+				await mark('type at 320 px');
+				const size = page.viewportSize();
+				await page.setViewportSize({ width: 320, height: size.height });
+				await page.waitForTimeout(400);
+				await page.keyboard.type('Also');
+				await page.waitForTimeout(400);
+				await expectDraftRow('a word at 320 px', false);
+				await page.setViewportSize(size);
+				await mark('stop with the draft kept');
+				await waitSeated(page, 'Stop generating');
+				await stopButton(page).tap();
+				await waitChat(page, { streaming: 'false' }, { timeout: 15_000 });
+				await page.waitForTimeout(400);
+				const idle = await rowOf(page);
+				expect(kinds(idle) === 'voice-btn send-btn' && seat(idle, 2) === seat(empty, 2), 'idle with a draft: mic, Send, in the same places');
+				expect((await composer(page).innerText()).trim() === 'Also', 'the draft is kept');
+				await composer(page).fill('');
 			}
 		},
 		{
@@ -322,6 +423,89 @@ await runJourney({
 					await page.waitForTimeout(300);
 					expectSameBottom(start, await composerGeometry(page), `after ${title}`);
 				}
+			}
+		},
+		{
+			name: 'usage-panes',
+			throttles: ['fast'],
+			setup: openSeededChat,
+			async act({ page, mark, start }) {
+				const sheet = (title) => page.getByRole('dialog', { name: title, exact: true });
+				const enter = async (title, row, pane) => {
+					await sheet(title).locator(row).first().tap();
+					await sheet(pane).waitFor({ timeout: 5000 });
+					await page.waitForTimeout(500);
+					const seen = await page.locator('.mcp').evaluate((el) => {
+						const box = el.getBoundingClientRect();
+						const controls = [...el.querySelectorAll('.pane :is(button, a), .mcp-head button')].map((c) => c.getBoundingClientRect());
+						return { small: controls.filter((r) => Math.round(r.height) < 44 || Math.round(r.width) < 44).length, fits: box.top >= 0 && box.bottom <= innerHeight + 1 };
+					});
+					expect(seen.small === 0 && seen.fits, `${pane}: 44px targets, on the screen (${JSON.stringify(seen)})`);
+				};
+				await page.locator('[data-line="usage"]').tap();
+				await sheet('Usage').waitFor({ timeout: 10_000 });
+				await page.waitForTimeout(500);
+
+				await mark('into Context and back by the arrow');
+				await enter('Usage', '[data-pane="context"]', 'Context');
+				await sheet('Context').getByRole('button', { name: 'Back', exact: true }).tap();
+				await sheet('Usage').waitFor({ timeout: 5000 });
+				await page.waitForTimeout(500);
+
+				await mark('two panes in, and Back out of each');
+				await enter('Usage', '[data-pane="all"]', 'All accounts');
+				await enter('All accounts', '.account', /^Claude/);
+				for (const left of ['All accounts', 'Usage']) {
+					await page.goBack();
+					await sheet(left).waitFor({ timeout: 5000 });
+					await page.waitForTimeout(500);
+				}
+				await page.goBack();
+				await page.locator('.mcp.shown').waitFor({ state: 'hidden', timeout: 5000 });
+				await page.waitForTimeout(300);
+				expect(await page.locator('.composer-line [data-line="usage"]').isVisible(), 'still in the chat');
+				expectSameBottom(start, await composerGeometry(page), 'after Usage');
+			}
+		},
+		{
+			// A desktop browser's window at phone width: the same sheet, under a mouse.
+			name: 'usage-narrow-window',
+			viewports: ['desktop'],
+			throttles: ['fast'],
+			async setup(ctx) {
+				await ctx.page.setViewportSize({ width: 390, height: 844 });
+				await openSeededChat(ctx);
+			},
+			async act({ page, mark }) {
+				const sheet = (title) => page.getByRole('dialog', { name: title, exact: true });
+				await page.locator('[data-line="usage"]').click();
+				await sheet('Usage').waitFor({ timeout: 10_000 });
+				await page.waitForTimeout(500);
+
+				await mark('the answer with 200% text at 320 px');
+				await page.setViewportSize({ width: 320, height: 740 });
+				const answer = await sheet('Usage').locator('.hero .big').evaluate((el) => {
+					el.style.fontSize = `${parseFloat(getComputedStyle(el).fontSize) * 2}px`;
+					const said = {};
+					for (const words of [null, 'Not reported', 'Balance unavailable', '$123,456,789.00 left']) {
+						const span = el.querySelector('span') ?? el;
+						if (words) span.textContent = words;
+						const range = document.createRange();
+						range.selectNodeContents(span);
+						said[span.textContent.trim()] = Math.round(range.getBoundingClientRect().right - el.closest('.pane').getBoundingClientRect().right);
+					}
+					return said;
+				});
+				expect(Object.values(answer).every((past) => past <= 0), `no answer runs past the sheet's edge (${JSON.stringify(answer)})`);
+
+				await mark('an account\'s Hide and its link');
+				await page.setViewportSize({ width: 390, height: 844 });
+				await sheet('Usage').locator('[data-pane="all"]').click();
+				await sheet('All accounts').locator('.account').filter({ hasText: /^Claude/ }).click();
+				const meta = sheet(/^Claude/).locator('.meta :is(a, button)');
+				await meta.first().waitFor({ timeout: 5000 });
+				const heights = await meta.evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().height)));
+				expect(heights.length === 2 && heights.every((height) => height >= 44), `both are 44px high under a mouse (${heights})`);
 			}
 		},
 		{

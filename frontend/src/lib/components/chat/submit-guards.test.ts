@@ -62,6 +62,11 @@ describe('evaluateSubmitGuards', () => {
 		expect(block!.notice?.message).toMatch(/upload/i);
 	});
 
+	it('keeps a part-dictated message until the words are in', () => {
+		expect(evaluateSubmitGuards(ready({ isDictating: true }))!.notice?.message).toMatch(/dictating/i);
+		expect(evaluateSubmitGuards(ready({ isDictating: false }))).toBeNull();
+	});
+
 	it('prefers the agent notice over the project notice', () => {
 		const block = evaluateSubmitGuards(ready({ hasProfile: false, hasProject: false }));
 		expect(block!.notice?.message).toMatch(/agent/i);

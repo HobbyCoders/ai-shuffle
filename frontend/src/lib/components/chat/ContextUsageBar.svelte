@@ -1,14 +1,14 @@
 <script lang="ts">
 	/**
-	 * ContextUsageBar — the chat-toolbar usage ring, the readings behind it and
-	 * the two places that show them: the desktop popover (`UsagePopover.svelte`)
-	 * and, with `inline`, the phone's own page, which this file draws.
+	 * ContextUsageBar — the chat-toolbar usage ring and the readings behind it.
+	 * They show in one panel (`UsagePanel.svelte`): the desktop popover under the
+	 * ring, or, with `inline`, a page of the phone's sheet.
 	 *
 	 * The pill is a single circular progress ring (context-window fraction),
 	 * coloured by the current chat's context severity. No inline text — the
 	 * percentage rides on the button's aria-label. It is ALWAYS visible.
 	 *
-	 * Both show the same readings, built here once (`UsageAccount`):
+	 * The readings, built here once (`UsageAccount`):
 	 *   1. Context window — the total against the window, one bar segment per
 	 *      category (the bare track tail is the free space), a row per category
 	 *      and a trailing Model row. The breakdown is fetched from the SDK
@@ -21,15 +21,15 @@
 	 *      from the `rateLimit` store, via `usage-target.ts`) and each provider's
 	 *      usage, in one order (subscriptions first, then API accounts, each A–Z).
 	 *      Every section has a FIXED skeleton whatever its state (fresh, stale,
-	 *      refreshing, unavailable, error, nothing reported yet): its header, its
-	 *      baseline window rows (placeholders until reported), a credits line for
+	 *      refreshing, unavailable, error, nothing reported yet): its
+	 *      baseline window rows (placeholders until reported), a balance for
 	 *      credit-billed providers, and one meta line ("Checked 4m ago" or the
 	 *      action to take, plus the dashboard link). A state change swaps text in
 	 *      place; it never adds or removes a line. Figures stay those of the last
 	 *      report. Numbers render directly, without replaying old readings or
 	 *      animating digits, so opening and refreshing never hide the latest value.
-	 *      A key kind with no usage meter (the backend's `usage_links`) gets a
-	 *      header and that meta line only: why there are no figures, plus the
+	 *      A key kind with no usage meter (the backend's `usage_links`) gets
+	 *      that meta line only: why there are no figures, plus the
 	 *      vendor's usage page.
 	 *
 	 * Usage comes from $activeSession (contextUsed + per-type token fields), all
@@ -43,9 +43,8 @@
 	 * click and mobile tap (tap-away closes).
 	 */
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
-	import { usageSections, hiddenUsageProviders } from '$lib/stores/expansion-preferences';
+	import { hiddenUsageProviders } from '$lib/stores/expansion-preferences';
 	import { claimSnapshot, contextReading, joinContextReading } from '$lib/stores/context-reading';
-	import { EyeOff, Eye, ExternalLink } from 'lucide-svelte';
 	import { creditNumber as creditsNum, creditText } from './provider-credit';
 	import { FAL_USAGE_ACCOUNT, lastPaidApiCharge } from './session-api-usage';
 	import { providerStatusAt } from '$lib/stores/rate-limit';
@@ -68,8 +67,9 @@
 		type ProviderAuthKind,
 		type ProviderDisplay
 	} from '$lib/constants/models';
+	import UsagePanel from './UsagePanel.svelte';
 	import UsagePopover from './UsagePopover.svelte';
-	import { KEY_REFUSED, brandLabel, lowQuota, nameAccounts, planWarning, quotaGroupFor, usageFigure, type NamedAccount, type UsageAccount, type UsageMeta, type UsageSlot } from './usage-account';
+	import { KEY_REFUSED, nameAccounts, planWarning, quotaGroupFor, usageFigure, type NamedAccount, type UsageAccount, type UsageMeta, type UsagePane, type UsageSlot } from './usage-account';
 	import { classifyRow } from '$lib/components/settings/providers/providers-model';
 	import { getContextUsage } from '$lib/api/sessions';
 	import type { ComposerPlanLow } from './composer-shell';
@@ -91,7 +91,6 @@
 		planDisplayWindows,
 		planHasNoFiveHourLimit,
 		subscriptionBaselineWindows,
-		claudeSummaryRemaining,
 		windowLabel,
 		effectivePct,
 		reportedRemainingPct,
@@ -124,8 +123,6 @@
 
 	interface Props {
 		onOpenChange?: (open: boolean) => void;
-		/** Print the percentage under the ring (the phone's quick bar). */
-		showPercent?: boolean;
 		/** Context used, rounded, for a caller that shows it elsewhere. */
 		percent?: number;
 		/** More is in context than the window holds; `percent` stops at 100. */
@@ -139,46 +136,22 @@
 		hasReading?: boolean;
 		/** The account that pays for this chat, once it is nearly used up or its key was refused. */
 		planLow?: ComposerPlanLow | null;
-		/**
-		 * Render the details in place, always open and with no ring button:
-		 * the phone shows them as the Context and usage sheet.
-		 */
+		/** The panel alone, always open and with no ring: a page of the phone's sheet. */
 		inline?: boolean;
-		/**
-		 * The ring is a trigger only: a tap calls this and the details never open
-		 * here. The phone's quick bar opens them in its own sheet, which hosts a
-		 * second, `inline` copy.
-		 */
-		onTrigger?: () => void;
-		/** With `onTrigger`: whether the caller's own details are open. */
-		expanded?: boolean;
+		/** With `inline`: the pane that is open, for the sheet's header. */
+		pane?: UsagePane | null;
 	}
 
 	let {
 		onOpenChange,
-		showPercent = false,
 		percent = $bindable(0),
 		overLimit = $bindable(false),
 		unknownWindowUsed = $bindable(null),
 		hasReading = $bindable(false),
 		planLow = $bindable(null),
 		inline = false,
-		onTrigger,
-		expanded = false
+		pane = $bindable(null)
 	}: Props = $props();
-
-	// The phone's page and the desktop popover word two readings differently.
-	const WAITING = $derived(inline ? 'reset · awaiting next report' : 'reset, waiting for a new report');
-	const FROM = $derived(inline ? ' · from ' : ', from ');
-
-	const uid = $props.id();
-	function safeDomToken(value: string): string {
-		return value.replace(/[^A-Za-z0-9-]/g, (ch) => `_${ch.codePointAt(0)!.toString(16)}_`);
-	}
-
-	/** Where a model's context length is set, for the unknown-window hint. */
-	const UNKNOWN_WINDOW_HINT =
-		'This model has no advertised context length, so there is no percentage. Set one in Settings → Providers → the model entry.';
 
 	// ── Effective model → context window (null when unknown) ──────────────
 	// The session's model pick may be a `prov:<providerId>:<modelId>` composite
@@ -289,11 +262,6 @@
 		}
 	}
 
-	function toggle() {
-		if (onTrigger) { onTrigger(); return; }
-		setOpen(!open);
-	}
-
 	// ── SDK/persisted breakdown = the single display source for the context section ─
 	// One reading for every mounted copy (the phone's ring and its sheet): a
 	// read that fails in one never leaves it on the estimate beside the other.
@@ -352,22 +320,6 @@
 	const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 	const ringDashoffset = $derived(
 		RING_CIRCUMFERENCE - (Math.min(Math.max(contextPercent, 0), 100) / 100) * RING_CIRCUMFERENCE
-	);
-
-	// Segmented progress bar: one contiguous segment per row whose tokens are
-	// actually part of totalUsed (row.inBar — excludes the grayed Free space row,
-	// em-dash placeholders, and, on the estimate path, Output tokens, which is
-	// session-cumulative and NOT part of context used). Remaining track = free
-	// space (no segment).
-	interface BarSegment {
-		key: string;
-		widthPct: number;
-		color: string;
-	}
-	const barSegments = $derived.by<BarSegment[]>(() =>
-		displayBreakdown.rows
-			.filter((r) => r.inBar && r.tokens > 0)
-			.map((r) => ({ key: r.key, widthPct: r.barPercent, color: r.color }))
 	);
 
 	let currentController: AbortController | null = null;
@@ -456,14 +408,6 @@
 		if (!claimSnapshot(live)) return;
 		contextReading.set({ sessionId: sid, breakdown: mapSdkContextUsage(live), fromRunningTurn: true });
 	});
-
-	// The phone page: the parts of the window stay folded until asked for, and
-	// what is expanded is shared with the account's other devices.
-	let breakdownOpen = $state(false);
-	function isSectionOpen(id: string): boolean { return $usageSections[id] !== false; }
-	function toggleSection(id: string) {
-		usageSections.set({ ...$usageSections, [id]: !isSectionOpen(id) });
-	}
 
 	// ── Plan usage limits (resolved install's rate-limit windows) ─────────
 	// Claude subscription bars show the remaining quota reported by its usage feed.
@@ -560,7 +504,7 @@
 	function resetText(usageWindow: UsageWindow, nowMs: number): string {
 		const countdown = formatCountdown(usageWindow.resets_at, nowMs);
 		if (countdown) return `resets in ${countdown}`;
-		if (isRolledOver(usageWindow, nowMs)) return WAITING;
+		if (isRolledOver(usageWindow, nowMs)) return 'reset, waiting for a new report';
 		if (usageWindow.resets_at != null) return 'resets soon';
 		return 'no reset window';
 	}
@@ -637,7 +581,7 @@
 		// install(s) it came from, since it may not be the target itself.
 		const reporters = bucketReporters(bucket);
 		if (reporters.length === 0) return { text: checked, guidance: false, title: [checked, ...lagging].join('\n') };
-		const text = `${checked}${FROM}${reporters.join(' and ')}`;
+		const text = `${checked}, from ${reporters.join(' and ')}`;
 		const detail = Object.values(bucket.windows)
 			.filter((w) => w.reportedBy)
 			.map((w) => {
@@ -749,20 +693,12 @@
 	 */
 	function creditsLine(pb: ProviderUsageBucket, nowMs: number): string | null {
 		if (limitStartedOver(pb, nowMs)) return null;
-		const text = creditsSummary(providerCredits(pb, nowMs), pb.providerType);
+		const text = creditText(providerCredits(pb, nowMs), pb.providerType)?.detail;
 		if (!text && reportedBalanceSource(pb)) return 'Balance unavailable';
 		if (text) return text;
 		if (keyReadBalance(pb)) return transientFailure(pb) ? 'Balance unavailable right now' : 'Balance unavailable for this key';
 		return null;
 	}
-
-	function creditsSummary(credits: Record<string, unknown> | null, type: string | null): string | null {
-		return creditText(credits, type)?.detail ?? null;
-	}
-	function creditsShort(credits: Record<string, unknown> | null, type: string | null): string | null {
-		return creditText(credits, type)?.short ?? null;
-	}
-
 	const target = $derived($usageTargetInstance);
 	const resolvedBucket = $derived(resolveBucket($rateLimit, target));
 	const resolvedKey = $derived(resolveBucketKey($rateLimit, target));
@@ -795,7 +731,7 @@
 			resetText: item.countdown
 				? `resets in ${item.countdown}`
 				: item.rolledOver
-					? WAITING
+					? 'reset, waiting for a new report'
 					: item.hasReset
 						? 'resets soon'
 						: 'no reset window',
@@ -884,17 +820,6 @@
 		});
 	}
 
-	/**
-	 * A section's accessible name. Antigravity rows share one brand (one
-	 * section per key or sign-in), so each is named by its row as well.
-	 */
-	function providerAriaName(pb: ProviderUsageBucket, display: ProviderDisplay): string {
-		if (providerUsageType(pb) !== 'antigravity') return `${display.name} usage`;
-		const rowName = getProviders().find((p) => p.id === pb.providerId)?.name ?? pb.providerName;
-		const label = display.subtext ? `${display.name} · ${display.subtext}` : display.name;
-		return rowName && rowName !== display.name ? `${label} usage, ${rowName}` : `${label} usage`;
-	}
-
 	/** A no-meter row's header: the usage entry says whether the key is a
 	 *  plan, so the label holds while the registry is missing or stale. */
 	function linkDisplay(link: UsageLink): ProviderDisplay {
@@ -914,7 +839,6 @@
 	}
 
 	interface SectionDraft extends NamedAccount {
-		section: 'claude' | 'provider' | 'link';
 		pb: ProviderUsageBucket | null;
 		link?: UsageLink;
 	}
@@ -957,9 +881,7 @@
 			}
 			if (pb.providerType === 'openrouter_account') {
 				const key = buckets.find(key => key.providerId === pb.providerId.replace(/^openrouter-account:/, ''));
-				const balance = balanceOf(pb);
-				// The phone keeps one row for the two: the key's, when that is what counts.
-				return !key || (balance != null && !(inline && (isRefused(key) || spendsLess(key, balance))));
+				return !key || balanceOf(pb) != null;
 			}
 			return true;
 		});
@@ -1024,108 +946,9 @@
 		return best;
 	}
 
-	function providerWindowSummary(
-		windows: UsageWindow[],
-		nowMs: number,
-		showsRemaining: boolean
-	): PercentDisplay | null {
-		// A subscription's 5-hour window is the one a session works against
-		// right now (ChatGPT/Codex reports one, like Claude): summarize by it.
-		const fiveHour = showsRemaining ? windows.find((w) => w.type === 'five_hour') : undefined;
-		if (fiveHour) return providerWindowPercent(fiveHour, nowMs, showsRemaining);
-		const values = windows.map((usageWindow) =>
-			providerWindowPercent(usageWindow, nowMs, showsRemaining)
-		);
-		if (values.length === 0) return null;
-		// The constrained subscription window is the one with the LEAST quota
-		// remaining. Used-quota providers retain the previous highest-usage summary.
-		return values.reduce((summary, value) => {
-			const isMoreConstrained = showsRemaining
-				? value.pct < summary.pct
-				: value.pct > summary.pct;
-			return isMoreConstrained ? value : summary;
-		});
-	}
-
-	/**
-	 * A section's collapsed headline: a window percentage, a credit figure, a
-	 * status note or "—". The section header and the group header (which names
-	 * the session's own account) draw the same headline.
-	 */
-	interface Headline {
-		kind: 'pct' | 'credits' | 'note' | 'empty';
-		text: string;
-		severity?: UsageSeverity;
-		title?: string;
-		/** The window the percentage reads, for the group header ("Weekly"). */
-		window?: string | null;
-	}
-
-	const EMPTY_HEADLINE: Headline = { kind: 'empty', text: '—' };
-
-	/** Claude's headline: the 5-hour summary. */
-	function claudeHeadline(): Headline {
-		const pct = planSummaryRemaining;
-		if (pct == null) return EMPTY_HEADLINE;
-		return { kind: 'pct', text: `${pct}% left`, severity: remainingSeverity(pct) };
-	}
-
-	/** A provider bucket's headline. Dollars outrank the window percentage where they lead (`balanceLeads`). */
-	function providerHeadline(pb: ProviderUsageBucket, nowMs: number, account: UsageAccount): Headline {
-		const refused = refusedReading(pb);
-		if (refused) return { kind: 'note', text: refused };
-		const isAntigravity = providerUsageType(pb) === 'antigravity';
-		const windows = isAntigravity ? Object.values(pb.windows) : planDisplayWindows(pb.windows, providerNoFiveHour(pb), nowMs);
-		const showsRemaining = providerShowsRemaining(pb);
-		const agSummary = isAntigravity ? antigravitySummary(windows, nowMs, showsRemaining) : null;
-		const summary = isAntigravity ? agSummary : providerWindowSummary(windows, nowMs, showsRemaining);
-		const short = creditsShort(providerCredits(pb, nowMs), pb.providerType);
-		const credits: Headline | null = short
-			? { kind: 'credits', text: short, severity: usageFigure(account).severity, title: creditsSummary(pb.credits, pb.providerType) ?? undefined }
-			: null;
-		if (credits && account.balanceLeads) return credits;
-		if (summary) {
-			return {
-				kind: 'pct',
-				text: `${summary.pct}%${showsRemaining ? ' left' : ''}`,
-				severity: summary.severity,
-				window: agSummary?.label ?? null,
-			};
-		}
-		// ChatGPT extra credits live in the expanded rows only.
-		if (credits && pb.providerType !== 'chatgpt') return credits;
-		if (reportedBalanceSource(pb) || keyReadBalance(pb)) {
-			return { kind: 'note', text: keyReadBalance(pb) && transientFailure(pb) ? 'Check failed' : 'Balance unavailable' };
-		}
-		return EMPTY_HEADLINE;
-	}
-
-	/**
-	 * This chat's own account leads with the quota the status line warns about,
-	 * else with the popover's figure, or with why there is none. Null leaves the
-	 * usual headline: a balance, or a share that counts what is used.
-	 */
-	function chatHeadline(account: UsageAccount): Headline | null {
-		const quota = account.balanceLeads || account.suffix !== ' left' ? null : lowQuota(account) ?? usageFigure(account).slot;
-		if (quota) {
-			const window = quota.type === 'five_hour' ? '5-hour' : quota.type === 'seven_day' ? 'Weekly' : quota.label;
-			return { kind: 'pct', text: `${quota.pct}% left`, severity: quota.severity, window };
-		}
-		return account.note && !account.balance ? { kind: 'note', text: account.note, title: account.pending } : null;
-	}
-
-	function sectionHeadline(section: SectionEntry, nowMs: number): Headline {
-		const account = accountOf(section);
-		const own = section.id === sessionSection?.id && !section.link ? chatHeadline(account) : null;
-		if (own) return own;
-		if (section.section === 'claude') return claudeHeadline();
-		if (section.pb) return providerHeadline(section.pb, nowMs, account);
-		return { ...EMPTY_HEADLINE, title: section.link?.note };
-	}
-
 	/** The shared naming rules capitalize a plan ("MAX"); the popover writes "Max". */
 	function planCase({ subtext }: ProviderDisplay): string | null {
-		return inline || !subtext || subtext === 'API' || subtext !== subtext.toUpperCase()
+		return !subtext || subtext === 'API' || subtext !== subtext.toUpperCase()
 			? subtext : subtext.charAt(0) + subtext.slice(1).toLowerCase();
 	}
 
@@ -1134,7 +957,6 @@
 			const display = providerDisplayFor(pb);
 			return {
 				id: `provider:${pb.providerId}`,
-				section: 'provider',
 				kind: pb.providerType === 'openrouter_account' ? 'Account' : 'API key',
 				pb,
 				name: display.name,
@@ -1152,7 +974,6 @@
 			const display = linkDisplay(link);
 			entries.push({
 				id: `provider:${link.providerId}`,
-				section: 'link',
 				kind: 'API key',
 				pb: null,
 				link,
@@ -1165,7 +986,6 @@
 		if (hasClaude) {
 			entries.push({
 				id: 'plan',
-				section: 'claude',
 				kind: 'Claude Code',
 				rowName: null,
 				pb: null,
@@ -1176,35 +996,9 @@
 				subscription: !claudeIsApiLogin,
 			});
 		}
-		// The phone's rows keep their brand and kind as they are.
-		const named = inline ? entries.map((s) => ({ ...s, twin: false, label: brandLabel(s, entries) })) : nameAccounts(entries);
-		return named.sort(compareSections);
+		return nameAccounts(entries).sort(compareSections);
 	});
 	const hiddenRows = $derived(sections.filter((s) => $hiddenUsageProviders[s.id]));
-	// The hide and restore buttons name a section by brand (`label`), plus its subtext
-	// when another section shares the brand with a different one (a Claude
-	// plan and the saved key, "Claude · API"), so the two stay apart.
-	const sectionLabels = $derived(new Map(sections.map((s) => [s.id, s.label])));
-
-	// ── Subscriptions / API keys groups ───────────────────────────────────
-	// The sections split into two collapsible groups, subscriptions first
-	// (the order `compareSections` already gives). A group starts collapsed and
-	// its open state is remembered with the sections'. Collapsed, a group shows
-	// only what THIS session uses: the plan it runs on, or
-	// for API keys the key it runs on, else the paid API its tools last billed
-	// (fal after generating images). Nothing when the session uses none.
-	interface UsageGroup {
-		id: string;
-		title: string;
-		sections: SectionEntry[];
-		live: SectionEntry | null;
-	}
-
-	function isGroupOpen(id: string): boolean { return $usageSections[id] === true; }
-	function toggleGroup(id: string) {
-		usageSections.set({ ...$usageSections, [id]: !isGroupOpen(id) });
-	}
-
 	const visibleSections = $derived(sections.filter((s) => !$hiddenUsageProviders[s.id]));
 	/**
 	 * The account the next message runs on and bills. A chat keeps the account it
@@ -1257,10 +1051,10 @@
 	// instance id). Until a snapshot says, any device id counts as networked.
 	const lastCharge = $derived(lastPaidApiCharge($activeSession.messages ?? []));
 	// A long chat opens without its older turns, and the charge may be in one of
-	// them: read them when this popover, the only place that shows it, opens.
+	// them: read them when the details, the only place that shows it, open.
 	let chargeSoughtIn: string | null = null;
 	$effect(() => {
-		if (!open) chargeSoughtIn = null;
+		if (!shown) chargeSoughtIn = null;
 		else if (!lastCharge && sessionId && chargeSoughtIn !== sessionId && $activeSession.historyPartial
 			&& visibleSections.some((s) => !s.subscription)) {
 			chargeSoughtIn = sessionId;
@@ -1277,22 +1071,12 @@
 			: !networked && isSelfTarget($rateLimit, target);
 		return ranHere ? charge.account : null;
 	});
-	const usageGroups = $derived.by<UsageGroup[]>(() => {
-		const subscriptions = visibleSections.filter((s) => s.subscription);
-		const apis = visibleSections.filter((s) => !s.subscription);
-		const toolApi = toolApiAccount ? apis.find((s) => s.id === `provider:${toolApiAccount}`) ?? null : null;
-		const liveSub = sessionSection?.subscription ? sessionSection : null;
-		const liveApi = sessionSection && !sessionSection.subscription ? sessionSection : toolApi;
-		return [
-			{ id: 'group:subscriptions', title: 'Subscriptions', sections: subscriptions, live: liveSub },
-			{ id: 'group:api', title: 'API keys', sections: apis, live: liveApi },
-		].filter((group) => group.sections.length > 0);
-	});
-	/** Sections tagged "in use" inside an open group. */
-	const inUseIds = $derived(new Set(usageGroups.flatMap((g) => (g.live ? [g.live.id] : []))));
+	/** Accounts marked "In this chat": the one it runs on, and the paid API its tools last billed unless it runs on a key itself. */
+	const inUseIds = $derived(new Set([sessionSection?.id,
+		sessionSection?.subscription === false ? null : visibleSections.find((s) => !s.subscription && s.id === `provider:${toolApiAccount}`)?.id]));
 
 	// ── One account, ready to draw ────────────────────────────────────────
-	/** The windows the popover's main screen may lead with: 5-hour, then weekly. */
+	/** The windows the main screen may lead with: 5-hour, then weekly. */
 	function mainSlots(slots: UsageSlot[], antigravity: string | null = null): UsageSlot[] {
 		if (antigravity) {
 			// The Gemini weekly quota (see `antigravitySummary`), then its 5-hour one.
@@ -1428,7 +1212,7 @@
 			slots,
 			main,
 			// Not every provider reports what is left; say so where the figure stands alone.
-			suffix: showsRemaining ? ' left' : inline ? '' : ' used',
+			suffix: showsRemaining ? ' left' : ' used',
 			balance: credit?.amount ? { amount: credit.amount, onKey: credit.onKey === true, danger: credit.exhausted === true } : null,
 			// A key's own dollar limit says more than its percentage.
 			balanceLeads: creditsNum(pb.credits, 'balance_remaining') != null || credit?.onKey === true,
@@ -1441,10 +1225,10 @@
 		};
 	}
 
-	// The popover's list: plans, then keys, this chat's own account first in each.
+	// The panel's list: plans, then keys, this chat's own account first in each.
 	const accounts = $derived(visibleSections.map(accountOf).sort((a, b) =>
 		Number(!a.subscription) - Number(!b.subscription) || Number(b.inChat) - Number(a.inChat)));
-	const hiddenAccounts = $derived(hiddenRows.map((row) => ({ id: row.id, label: sectionLabels.get(row.id) ?? row.name })));
+	const hiddenAccounts = $derived(hiddenRows.map((row) => ({ id: row.id, label: row.label })));
 
 	function setProviderHidden(id: string, hidden: boolean) {
 		hiddenUsageProviders.update(current => {
@@ -1454,13 +1238,6 @@
 			return next;
 		});
 	}
-
-	// The collapsed Claude summary is the 5-hour window, the one a session is
-	// working against right now; the expanded rows keep every limit. On a plan
-	// without a 5-hour window it is the weekly one; otherwise, without a 5-hour
-	// reading, the smallest remaining percentage (null → omit for an empty
-	// bucket). `items` already leaves out a retired 5-hour window.
-	const planSummaryRemaining = $derived<number | null>(claudeSummaryRemaining(items, claudeNoFiveHour));
 
 	// ── Document-level click/tap-away + Escape ────────────────────────────
 	function handleClickOutside(e: MouseEvent) {
@@ -1493,124 +1270,6 @@
 	});
 </script>
 
-{#snippet hideProvider(id: string, name: string)}
-	<button
-		type="button"
-		class="provider-hide"
-		title="Hide {sectionLabels.get(id) ?? name} usage"
-		aria-label="Hide {sectionLabels.get(id) ?? name} usage"
-		onclick={() => setProviderHidden(id, true)}
-	>
-		<EyeOff size={13} aria-hidden="true" />
-	</button>
-{/snippet}
-
-<!-- A window row: label, reset text and percent on one line over a thin bar.
-     A placeholder (pct null) keeps the same shape with "—" and an empty bar. -->
-{#snippet windowRow(slot: UsageSlot, suffix: string)}
-	<div class="popover-row" class:placeholder={slot.pct == null}>
-		<div class="row-line">
-			<span class="row-label">{slot.label}</span>
-			<span class="row-value">
-				<span class="row-reset-inline">{slot.resetText}</span>
-				{#if slot.pct == null}
-					<span class="row-pct row-pct-empty">—</span>
-				{:else}
-					<span class="row-pct {slot.severity}">{slot.pct}%{suffix}</span>
-				{/if}
-			</span>
-		</div>
-		<div class="row-bar">
-			<div class="row-fill {slot.severity}" style="width: {slot.pct ?? 0}%"></div>
-		</div>
-	</div>
-{/snippet}
-
-<!-- The one fixed meta line closing an expanded section: when the figures were
-     last checked (or what the user must do) on the left, the dashboard link on
-     the right. One line whatever the state; the tooltip holds the full text. -->
-{#snippet metaLine({ meta, link }: UsageAccount)}
-	<div class="usage-meta">
-		<span class="usage-meta-text" class:usage-checked={!meta.guidance} class:provider-status={meta.guidance} title={meta.title}>{meta.text}</span>
-		{#if link}
-			<a class="provider-dashboard-link" href={link.href} target="_blank" rel="noopener noreferrer" aria-label={link.label} title={link.label}
-				>{link.text}<ExternalLink size={10} aria-hidden="true" /></a
-			>
-		{/if}
-	</div>
-{/snippet}
-
-<!-- One account: its header, and when open its windows, its credits line and the
-     meta line. Collapsed, the header carries the account's headline: a plan's
-     5-hour window when it has one, a credit balance before any window. -->
-{#snippet accountSection(section: SectionEntry)}
-	{@const account = accountOf(section)}
-	{@const { id, name, subtext } = account}
-	{@const isOpen = isSectionOpen(id)}
-	{@const summary = sectionHeadline(section, now)}
-	{@const ariaName = section.section === 'claude' ? 'Plan usage limits' : section.pb ? providerAriaName(section.pb, account) : `${name} usage`}
-	{@const summaryDescription = !isOpen && summary.kind === 'pct' && summary.window
-		? { id: `${uid}-summary-${safeDomToken(id)}`, text: `${summary.window}: ${summary.text}` }
-		: null}
-	<div class="popover-section">
-		<div class="provider-header">
-			<button
-				type="button"
-				class="sec-header"
-				aria-expanded={isOpen}
-				aria-label="{ariaName} — {isOpen ? 'collapse' : 'expand'}"
-				aria-describedby={summaryDescription?.id}
-				onclick={() => toggleSection(id)}
-			>
-				<span class="sec-head-labels">
-					<span class="section-device">{name}</span>
-					{#if subtext}
-						<span class="section-account">{subtext}</span>
-					{/if}
-					{#if inUseIds.has(id)}
-						<span class="section-in-use" title="This chat uses this account">in use</span>
-					{/if}
-				</span>
-				{#if !isOpen}{@render headline(summary)}{/if}
-				<svg
-					class="ctx-chevron {isOpen ? '' : 'collapsed'}"
-					viewBox="0 0 24 24"
-					fill="none"
-					stroke="currentColor"
-					aria-hidden="true"
-				>
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
-				</svg>
-			</button>
-			{@render hideProvider(id, name)}
-		</div>
-		{#if summaryDescription}
-			<span id={summaryDescription.id} class="sr-only">{summaryDescription.text}</span>
-		{/if}
-	</div>
-	{#if isOpen}
-		{#each account.slots as slot (slot.type)}
-			{@render windowRow(slot, account.suffix)}
-		{/each}
-		{#if account.credits}
-			<div class="row-reset usage-credits" class:danger={account.balance?.danger}>{account.credits}</div>
-		{/if}
-		{@render metaLine(account)}
-	{/if}
-{/snippet}
-
-{#snippet headline(h: Headline)}
-	{#if h.kind === 'pct'}
-		<span class="row-pct {h.severity} sec-summary">{h.text}</span>
-	{:else if h.kind === 'credits'}
-		<span class="sec-summary sec-credits {h.severity}" title={h.title}>{h.text}</span>
-	{:else if h.kind === 'note'}
-		<span class="sec-summary sec-credits">{h.text}</span>
-	{:else}
-		<span class="sec-summary sec-credits sec-empty" title={h.title}>—</span>
-	{/if}
-{/snippet}
-
 <div class="usage-context-wrapper" class:inline bind:this={wrapperRef}>
 	{#if !inline}
 	<button
@@ -1626,8 +1285,8 @@
 				? `over the limit, ${usedOfMax} tokens`
 				: `${Math.round(contextPercent)}% of context window used`}"
 		aria-haspopup="dialog"
-		aria-expanded={onTrigger ? expanded : open}
-		onclick={toggle}
+		aria-expanded={open}
+		onclick={() => setOpen(!open)}
 	>
 		<svg class="usage-ring {ringSeverity}" class:unknown={!windowKnown} viewBox="0 0 16 16" aria-hidden="true">
 			<circle class="ring-track" cx="8" cy="8" r={RING_RADIUS} fill="none" stroke-width="2.4" />
@@ -1643,177 +1302,28 @@
 				stroke-dashoffset={ringDashoffset}
 			/>{/if}
 		</svg>
-		{#if showPercent && !(onTrigger && !displayBreakdown.overLimit && (windowKnown ? Math.round(contextPercent) <= 0 : displayBreakdown.totalUsed <= 0))}<span class="usage-percent" aria-hidden="true">{!windowKnown ? usedText : displayBreakdown.overLimit ? 'Over' : `${Math.round(contextPercent)}%`}</span>{/if}
 	</button>
 	{/if}
 
-	{#if open && !inline}
-		<UsagePopover
-			{accounts}
-			current={accounts.find((account) => account.id === sessionSection?.id) ?? null}
-			unknown={unknownPayer}
-			hidden={hiddenAccounts}
-			context={displayBreakdown}
-			nextWindow={contextWindow.nextWindow}
-			modelLabel={effectiveModelLabel}
-			shift={popShift}
-			bind:element={popoverEl}
-			onHide={(id) => setProviderHidden(id, true)}
-			onShow={(id) => setProviderHidden(id, false)}
-		/>
-	{:else if inline}
-		<!-- ═══ The phone's page ═══ -->
-		<div class="usage-popover inline" role="region" aria-label="Context and usage">
-			<!-- ═══ Context window ═══ -->
-			<div class="ctx-section">
-				<button
-					type="button"
-					class="ctx-header"
-					aria-expanded={breakdownOpen}
-					aria-label="Context window breakdown — {breakdownOpen ? 'collapse' : 'expand'}"
-					onclick={() => { breakdownOpen = !breakdownOpen; }}
-				>
-					<span class="ctx-lead {displayBreakdown.severity}">{!windowKnown ? `${usedText} used` : displayBreakdown.overLimit ? 'Over the limit' : `${Math.round(displayBreakdown.totalPercent)}% full`}</span>
-					{#if windowKnown}<span class="ctx-of">{usedText} of {formatTokenCount(displayBreakdown.contextMax)}</span>{/if}
-					<svg
-						class="ctx-chevron {breakdownOpen ? '' : 'collapsed'}"
-						viewBox="0 0 24 24"
-						fill="none"
-						stroke="currentColor"
-						aria-hidden="true"
-					>
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
-					</svg>
-				</button>
-
-				<!-- Segmented bar (always shown). Expanded: one segment per category;
-				     the bare track tail is the free space. Collapsed: a single
-				     severity-coloured fill, same total width as the header %. -->
-				{#if !windowKnown}
-					<!-- No bar: a fill would claim a share of a window nobody declared. -->
-					<p class="ctx-unknown">{UNKNOWN_WINDOW_HINT}</p>
-				{:else}
-				<div class="ctx-segbar" aria-hidden="true">
-					{#if breakdownOpen}
-						{#each barSegments as seg (seg.key)}
-							<span
-								class="ctx-seg"
-								style="width: {seg.widthPct}%; background: {seg.color}"
-							></span>
-						{/each}
-					{:else}
-						<span
-							class="ctx-seg solid {displayBreakdown.severity}"
-							style="width: {displayBreakdown.totalPercent}%"
-						></span>
-					{/if}
-				</div>
-				{/if}
-
-				{#if nextWindowText}
-					<!-- A pick applies from the next turn; the running one keeps its window. -->
-					<p class="ctx-next">This turn uses {formatTokenCount(displayBreakdown.contextMax)} · {nextWindowText}</p>
-				{/if}
-
-				{#if breakdownOpen}
-					{#each displayBreakdown.rows as row (row.key)}
-						<div class="breakdown-row {row.muted ? 'muted' : ''}">
-							<span
-								class="cat-swatch {row.empty ? 'neutral' : ''}"
-								style="background: {row.color}"
-							></span>
-							<span class="breakdown-label">
-								{row.label}{#if row.subline}<span class="row-sub"> · {row.subline}</span>{/if}
-							</span>
-							<span class="breakdown-value">
-								{#if row.empty}
-									—
-								{:else}
-									{formatTokenCount(row.tokens)}
-									{#if !windowKnown}
-										<!-- No window, no share of it. -->
-									{:else if row.showPercent}
-										<span class="cat-pct">{row.barPercent.toFixed(1)}%</span>
-									{:else}
-										<span class="cat-pct">—</span>
-									{/if}
-								{/if}
-							</span>
-						</div>
-					{/each}
-					<div class="breakdown-row muted model-row">
-						<span class="breakdown-label">Model</span>
-						<span class="breakdown-value">{effectiveModelLabel}</span>
-					</div>
-				{/if}
-			</div>
-
-			{#if unknownPayer}
-				<!-- The account that pays is that worker's choice: no figure here is this chat's. -->
-				<div class="popover-row">
-					<div class="row-line">
-						<span class="row-label">{unknownPayer.name}</span>
-						<span class="row-value"><span class="row-pct row-pct-empty">Not reported</span> <span class="row-reset-inline">{unknownPayer.why}</span></span>
-					</div>
-				</div>
-			{/if}
-
-			<!-- ═══ Usage sections, one order for all (#1845), in two groups ═══ -->
-			{#each usageGroups as group (group.id)}
-				{@const groupOpen = isGroupOpen(group.id)}
-				{@const liveHeadline = group.live ? sectionHeadline(group.live, now) : null}
-				<div class="usage-group" data-group={group.id}>
-					<button
-						type="button"
-						class="group-header"
-						aria-expanded={groupOpen}
-						onclick={() => toggleGroup(group.id)}
-					>
-						<span class="group-title">{group.title}</span>
-						<span class="sr-only">{group.sections.length} {group.sections.length === 1 ? 'account' : 'accounts'}</span>
-						{#if !groupOpen && group.live && liveHeadline}
-							<span class="group-summary">
-								<span class="group-who">{group.live.name}{liveHeadline.window ? ` · ${liveHeadline.window}` : ''}</span>
-								{@render headline(liveHeadline)}
-							</span>
-						{/if}
-						<svg
-							class="ctx-chevron {groupOpen ? '' : 'collapsed'}"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="currentColor"
-							aria-hidden="true"
-						>
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
-						</svg>
-					</button>
-					{#if groupOpen}
-						{#each group.sections as section (section.id)}
-							{@render accountSection(section)}
-						{/each}
-					{/if}
-				</div>
-			{/each}
-			{#if hiddenRows.length > 0}
-				<details class="hidden-providers">
-					<summary>Hidden providers ({hiddenRows.length})</summary>
-					{#each hiddenRows as row (row.id)}
-						<button type="button" class="provider-restore" onclick={() => setProviderHidden(row.id, false)}
-							aria-label="Show {sectionLabels.get(row.id) ?? row.name} usage"
-							title="Show {sectionLabels.get(row.id) ?? row.name} usage">
-							<Eye size={13} aria-hidden="true" />
-							<span>{sectionLabels.get(row.id) ?? row.name}</span>
-						</button>
-					{/each}
-				</details>
-			{/if}
-		</div>
+	{#if shown}
+		{@const panel = {
+			accounts,
+			current: accounts.find((account) => account.id === sessionSection?.id) ?? null,
+			unknown: unknownPayer,
+			hidden: hiddenAccounts,
+			context: displayBreakdown,
+			nextWindow: contextWindow.nextWindow,
+			modelLabel: effectiveModelLabel,
+			onHide: (id: string) => setProviderHidden(id, true),
+			onShow: (id: string) => setProviderHidden(id, false)
+		}}
+		{#if inline}<UsagePanel {...panel} sheet bind:pane />
+		{:else}<UsagePopover {...panel} shift={popShift} bind:element={popoverEl} />{/if}
 	{/if}
 </div>
 
 <style>
 	.usage-context-wrapper {
-		--usage-hover: color-mix(in oklch, var(--foreground) 8%, transparent);
 		position: relative;
 		display: inline-flex;
 	}
@@ -1890,557 +1400,5 @@
 		stroke-dasharray: 2.4 2.31;
 	}
 
-	/* ===== The phone's Context and usage page =====
-	   In place: the host owns the surface, the scrolling and the width. The
-	   desktop popover has its own styles in UsagePopover.svelte. */
 	.usage-context-wrapper.inline { display: block; }
-	.usage-popover.inline {
-		box-sizing: border-box;
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-		transition: none;
-	}
-
-	/* The phone's type sizes, one large figure and no lines between sections. */
-	.ctx-lead { font-size: 28px; font-weight: 600; line-height: 34px; letter-spacing: -0.022em; }
-	.ctx-lead.warning { color: var(--warning); }
-	.ctx-lead.danger { color: var(--destructive); }
-	.ctx-of { margin: 0 auto 0 12px; font-size: 17px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
-	.inline .ctx-section { gap: 10px; padding-bottom: 8px; }
-	.inline .ctx-header { min-height: 52px; }
-	.inline .breakdown-row { min-height: 28px; }
-	.inline .model-row { margin: 0; padding: 0; border: 0; }
-	.inline .usage-group + .usage-group { padding: 0; border: 0; }
-	.inline :is(.sec-header, .group-header) { min-height: 48px; }
-	.inline :is(.row-label, .section-device, .group-title) { font-size: 17px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--foreground); }
-	.inline :is(.group-title, .section-in-use) { color: var(--muted-foreground); }
-	.inline .section-in-use { padding: 0; border: 0; font-size: 15px; font-weight: 400; letter-spacing: 0; text-transform: none; }
-	.inline :is(.breakdown-label, .breakdown-value, .ctx-unknown, .ctx-next, .row-sub, .row-reset, .row-reset-inline, .section-account, .group-who, .usage-meta, .provider-dashboard-link, .hidden-providers) { font-size: 15px; }
-	.inline :is(.row-pct, .sec-credits, .breakdown-value) { font-family: inherit; font-size: 15px; font-weight: 400; }
-	.inline .cat-pct { margin-left: 6px; font-weight: 400; }
-	.inline :is(.row-bar, .ctx-segbar) { height: 4px; }
-	.inline .popover-row { gap: 8px; padding-bottom: 10px; }
-	/* At this size name, reset and percent do not fit one line: the reset time
-	   takes its own, so a name wraps only when it is longer than the sheet. */
-	.inline .popover-row .row-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 16px; }
-	.inline .popover-row .row-value { display: contents; }
-	.inline .row-reset-inline { grid-area: 2 / 1 / auto / -1; white-space: normal; }
-	.inline .row-reset-inline::first-letter { text-transform: uppercase; }
-	/* The account's name leads its limits, and its hide icon ends on their edge. */
-	.inline .section-device { font-weight: 600; }
-	.inline .provider-hide { margin-right: -15px; }
-	/* No tooltip on a phone: the whole text shows, on a second line if it must. */
-	.inline .usage-meta { height: auto; min-height: 44px; line-height: 20px; }
-	.inline .usage-meta-text { white-space: normal; }
-	.inline .provider-dashboard-link { min-height: 44px; }
-	.inline .ctx-chevron { width: 16px; height: 16px; }
-
-	/* ===== Context section ===== */
-	.ctx-section {
-		display: flex;
-		flex-direction: column;
-		gap: 7px;
-	}
-
-	/* Collapsible header — full-width button: label left, value + chevron right. */
-	.ctx-header {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		gap: 10px;
-		width: 100%;
-		padding: 0;
-		background: none;
-		border: none;
-		font: inherit;
-		text-align: left;
-		color: inherit;
-		cursor: pointer;
-	}
-	.ctx-header:focus-visible {
-		outline: 2px solid var(--ring, var(--primary));
-		outline-offset: 2px;
-		border-radius: 3px;
-	}
-	.ctx-chevron {
-		width: 13px;
-		height: 13px;
-		flex-shrink: 0;
-		align-self: center;
-		color: var(--muted-foreground);
-		transition: transform 200ms ease;
-	}
-	.ctx-chevron.collapsed {
-		transform: rotate(-90deg);
-	}
-
-	/* One-line row: label left, value right — shared by the plan-usage data rows. */
-	.row-line {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		gap: 12px;
-	}
-
-	.ctx-unknown {
-		margin: 0;
-		font-size: 10.5px;
-		line-height: 1.4;
-		color: var(--muted-foreground);
-	}
-
-	/* Single segmented progress bar — contiguous category segments; the
-	   remaining track is the free space. Same track colour as the pill ring. */
-	.ctx-segbar {
-		display: flex;
-		width: 100%;
-		height: 6px;
-		border-radius: 999px;
-		overflow: hidden;
-		background: color-mix(in oklch, var(--foreground) 12%, var(--background));
-	}
-	.ctx-seg {
-		height: 100%;
-		flex-shrink: 0;
-		min-width: 0;
-		transition: width 0.3s ease;
-	}
-	/* Collapsed state: one plain severity-coloured fill (same vars as the ring/pct). */
-	.ctx-seg.solid {
-		background: color-mix(in oklch, var(--foreground) 80%, transparent);
-	}
-	@supports (color: oklch(from red l 0 h / 0.8)) {
-		.ctx-seg.solid { background: oklch(from var(--foreground) l 0 h / 0.8); }
-	}
-	.ctx-seg.solid.warning {
-		background: var(--warning);
-	}
-	.ctx-seg.solid.danger {
-		background: var(--destructive);
-	}
-
-	.ctx-next {
-		margin: 0;
-		font-size: 10.5px;
-		color: var(--muted-foreground);
-	}
-
-	/* Per-category breakdown rows — one line: swatch + label (left) + value (right). */
-	.breakdown-row {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-	.cat-swatch {
-		width: 8px;
-		height: 8px;
-		flex-shrink: 0;
-		border-radius: 2px;
-	}
-	.cat-swatch.neutral {
-		border: 1px solid color-mix(in oklch, var(--foreground) 20%, var(--background));
-	}
-	.breakdown-label {
-		flex: 1 1 auto;
-		min-width: 0;
-		font-size: 11px;
-		color: var(--muted-foreground);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	.row-sub {
-		font-size: 10px;
-		opacity: 0.65;
-	}
-	.breakdown-value {
-		flex-shrink: 0;
-		font-family: var(--font-mono);
-		font-size: 10.5px;
-		color: var(--muted-foreground);
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-	}
-	.cat-pct {
-		color: var(--foreground);
-		font-weight: 600;
-	}
-	/* Grayed "Free space" row — de-emphasised label, value, and percent. */
-	.breakdown-row.muted .breakdown-label,
-	.breakdown-row.muted .breakdown-value,
-	.breakdown-row.muted .cat-pct {
-		color: var(--muted-foreground);
-		font-weight: 400;
-		opacity: 0.75;
-	}
-	/* Model row — trailing info line in the expanded breakdown, set off from the
-	   category/Free-space rows above it with a hairline separator. */
-	.model-row {
-		margin-top: 2px;
-		padding-top: 6px;
-		border-top: 1px dashed var(--glass-border, var(--border));
-	}
-
-	.popover-row {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-
-	/* Grouped quota labels may wrap; keep each reset and percentage together. */
-	.popover-row .row-label {
-		white-space: normal;
-		overflow-wrap: anywhere;
-	}
-
-	.row-label {
-		font-size: 12px;
-		color: var(--foreground);
-		white-space: nowrap;
-	}
-
-	/* Usage-row value: reset text (muted) + percentage (emphasized), inline right. */
-	.row-value {
-		display: inline-flex;
-		align-items: baseline;
-		gap: 8px;
-		white-space: nowrap;
-	}
-	.row-reset-inline {
-		font-size: 10.5px;
-		color: var(--muted-foreground);
-	}
-
-	.row-pct {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		color: var(--foreground);
-		font-variant-numeric: tabular-nums;
-	}
-	.row-pct.warning {
-		color: var(--warning);
-	}
-	.row-pct.danger {
-		color: var(--destructive);
-	}
-	/* A baseline window with no reading yet: same row, muted dash. */
-	.row-pct-empty {
-		font-weight: 400;
-		color: var(--muted-foreground);
-	}
-
-	/* Thin full-width track — same foreground-mix as the pill ring so unfilled
-	   bars stay visible in both themes. */
-	.row-bar {
-		width: 100%;
-		height: 3px;
-		background: color-mix(in oklch, var(--foreground) 12%, var(--background));
-		border-radius: 999px;
-		overflow: hidden;
-	}
-	.row-fill {
-		height: 100%;
-		background: color-mix(in oklch, var(--foreground) 80%, transparent);
-		border-radius: 999px;
-		transition: width 0.3s ease;
-	}
-	@supports (color: oklch(from red l 0 h / 0.8)) {
-		.row-fill { background: oklch(from var(--foreground) l 0 h / 0.8); }
-	}
-	.row-fill.warning {
-		background: var(--warning);
-	}
-	.row-fill.danger {
-		background: var(--destructive);
-	}
-
-	.row-reset {
-		font-size: 10.5px;
-		color: var(--muted-foreground);
-	}
-
-	/* Resolved-install header — device/account label (shown when named or remote). */
-	.popover-section {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-	.provider-header {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		border-radius: 6px;
-		transition: background-color 160ms ease, box-shadow 160ms ease;
-	}
-	/* Keyboard focus only, and neutral: a tap also focuses the row, and some
-	   themes' accent is a solid colour that reads as a usage level. */
-	.provider-header:has(:focus-visible) {
-		background: var(--usage-hover);
-		box-shadow: 0 0 0 4px var(--usage-hover);
-	}
-	.provider-header .sec-header {
-		flex: 1;
-		min-width: 0;
-	}
-	.provider-hide, .provider-restore {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		gap: 6px;
-		padding: 4px;
-		border: none;
-		border-radius: 4px;
-		background: none;
-		color: var(--muted-foreground);
-		font: inherit;
-		cursor: pointer;
-	}
-	.provider-hide {
-		flex-shrink: 0;
-		transition: opacity 160ms ease, background-color 160ms ease, color 160ms ease;
-	}
-	.provider-header .section-device { transition: transform 160ms ease; }
-	/* Opacity keeps the button's hit area, tab stop and layout slot intact. */
-	@media (min-width: 769px) and (hover: hover) and (pointer: fine) {
-		.provider-hide { opacity: 0; }
-		.provider-header:hover .provider-hide,
-		.provider-header:focus-within .provider-hide { opacity: 1; }
-		.provider-header:hover {
-			background: var(--usage-hover);
-			box-shadow: 0 0 0 4px var(--usage-hover);
-		}
-		.provider-header:hover .section-device { transform: translateX(2px); }
-	}
-	/* Wherever the button is not hover-revealed, a finger reaches it: the icon
-	   stays 13px and the button around it is 44px (#1528). */
-	@media (max-width: 768px), (hover: none), (pointer: coarse) {
-		.provider-hide { min-width: 44px; min-height: 44px; }
-		.provider-restore { min-height: 44px; }
-		/* The closed row that leads to Show is a finger's target too (#1580).
-		   Line-height, not flex, so the summary keeps its disclosure marker. */
-		.hidden-providers summary { min-height: 44px; line-height: 44px; }
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.provider-header, .provider-hide, .provider-header .section-device, .row-fill {
-			transition: none;
-		}
-		.provider-header:hover .section-device { transform: none; }
-	}
-	.usage-credits { font-variant-numeric: tabular-nums; }
-	/* A balance at or below zero: the colour a quota window at 0% left uses. */
-	.sec-credits.warning { color: var(--warning); }
-	.sec-credits.danger,
-	.usage-credits.danger { color: var(--destructive); }
-	.provider-hide:hover, .provider-restore:hover {
-		background: var(--usage-hover);
-		color: var(--foreground);
-	}
-	.provider-hide:focus-visible, .provider-restore:focus-visible, .hidden-providers summary:focus-visible {
-		outline: 2px solid var(--ring, var(--primary));
-		outline-offset: 2px;
-	}
-	.hidden-providers {
-		font-size: 10.5px;
-		color: var(--muted-foreground);
-	}
-	.hidden-providers summary { cursor: pointer; }
-	.provider-restore { display: flex; margin-top: 4px; }
-
-	/* Collapsible account/provider section header — a full-width button mirroring
-	   .ctx-header: label group left, optional max-pct summary + chevron right. */
-	.sec-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 10px;
-		width: 100%;
-		padding: 0;
-		background: none;
-		border: none;
-		font: inherit;
-		text-align: left;
-		color: inherit;
-		cursor: pointer;
-	}
-	/* The section's one meta line: check time (or guidance) left, dashboard
-	   link right. Never wraps, so no state adds a line; the full text is in
-	   the tooltip. A fixed height keeps it identical with or without a link. */
-	.usage-meta {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 10px;
-		min-width: 0;
-		height: 16px;
-		font-size: 10.5px;
-		line-height: 16px;
-		color: var(--muted-foreground);
-	}
-	.usage-meta-text {
-		flex: 1 1 auto;
-		min-width: 0;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		font-variant-numeric: tabular-nums;
-	}
-	/* Guidance the user can act on reads a step brighter than the check time. */
-	.usage-meta-text.provider-status {
-		color: var(--foreground);
-		opacity: 0.85;
-	}
-	.provider-dashboard-link {
-		display: inline-flex;
-		align-items: center;
-		gap: 3px;
-		flex-shrink: 0;
-		font-size: 10.5px;
-		color: var(--muted-foreground);
-		text-decoration: underline;
-		text-underline-offset: 2px;
-		border-radius: 3px;
-		transition: color 160ms ease;
-	}
-	.provider-dashboard-link:hover {
-		color: var(--foreground);
-	}
-	.provider-dashboard-link:focus-visible {
-		outline: 2px solid var(--ring, var(--primary));
-		outline-offset: 2px;
-	}
-	.sec-header:focus-visible {
-		outline: 2px solid var(--ring, var(--primary));
-		outline-offset: 2px;
-		border-radius: 3px;
-	}
-	/* Device/account (or provider name/planType) labels — wrap as the original
-	   .section-head did; the stale line rides along and wraps to a new line. */
-	.sec-head-labels {
-		display: flex;
-		align-items: baseline;
-		gap: 6px;
-		flex-wrap: wrap;
-		flex: 1 1 auto;
-		min-width: 0;
-	}
-	/* Collapsed-header summary — same look as a plan-usage row percent. */
-	.sec-summary {
-		flex-shrink: 0;
-	}
-	/* Credits fallback summary — a balance above zero stays neutral (see .danger). */
-	.sec-credits.sec-empty {
-		font-weight: 400;
-	}
-	.sec-credits {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		color: var(--muted-foreground);
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-	}
-	.section-device {
-		font-size: 11px;
-		font-weight: 600;
-		color: var(--foreground);
-	}
-	.section-account {
-		font-size: 10.5px;
-		color: var(--muted-foreground);
-	}
-	/* Subscriptions / API keys groups: a quiet caption header with a count, the
-	   session's own headline on the right while collapsed, and the group's
-	   sections below it at the popover's own spacing. */
-	.usage-group {
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-	}
-	.usage-group + .usage-group {
-		padding-top: 10px;
-		border-top: 1px dashed var(--border);
-	}
-	.group-header {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		width: 100%;
-		min-height: 20px;
-		padding: 0;
-		background: none;
-		border: none;
-		border-radius: 6px;
-		font: inherit;
-		text-align: left;
-		color: inherit;
-		cursor: pointer;
-		transition: background-color 160ms ease, box-shadow 160ms ease;
-	}
-	.group-header:focus-visible {
-		outline: 2px solid var(--ring, var(--primary));
-		outline-offset: 2px;
-	}
-	@media (min-width: 769px) and (hover: hover) and (pointer: fine) {
-		.group-header:hover {
-			background: var(--usage-hover);
-			box-shadow: 0 0 0 4px var(--usage-hover);
-		}
-	}
-	@media (max-width: 768px), (hover: none), (pointer: coarse) {
-		.group-header { min-height: 44px; }
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.group-header { transition: none; }
-	}
-	.group-title {
-		font-size: 10.5px;
-		font-weight: 600;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
-		color: var(--muted-foreground);
-	}
-	.group-summary {
-		display: inline-flex;
-		align-items: baseline;
-		gap: 6px;
-		min-width: 0;
-		margin-left: auto;
-	}
-	.group-who {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: 10.5px;
-		color: var(--muted-foreground);
-	}
-	.group-header .ctx-chevron { margin-left: auto; }
-	.group-summary + .ctx-chevron { margin-left: 0; }
-	/* Neutral, so it never reads as a usage level. */
-	.section-in-use {
-		align-self: center;
-		padding: 0 5px;
-		border: 1px solid var(--border);
-		border-radius: 999px;
-		font-size: 9.5px;
-		font-weight: 600;
-		letter-spacing: 0.04em;
-		line-height: 14px;
-		text-transform: uppercase;
-		color: var(--muted-foreground);
-	}
-	.sr-only {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		padding: 0;
-		margin: -1px;
-		overflow: hidden;
-		clip: rect(0, 0, 0, 0);
-		clip-path: inset(50%);
-		white-space: nowrap;
-		border: 0;
-	}
 </style>

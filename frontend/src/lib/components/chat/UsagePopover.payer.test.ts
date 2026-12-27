@@ -1,5 +1,5 @@
 /**
- * Which account the desktop popover leads with: the one that pays for this
+ * Which account the panel leads with: the one that pays for this
  * chat's next message, or a plain "not known", never another account's number.
  * The resolver, the usage store and the model registry are the real ones; only
  * what the server and the chat itself say is staged.
@@ -94,7 +94,6 @@ async function open() {
 	render(ContextUsageBar);
 	await press(screen.getByRole('button', { name: /^Context and usage/ }));
 }
-const phone = () => render(ContextUsageBar, { inline: true }).container;
 
 beforeEach(async () => {
 	vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
@@ -445,17 +444,6 @@ describe('a refused credential', () => {
 		expect(hero()).toMatch(/Context window/);
 	});
 
-	it('is what the phone says too, in the one row it keeps for the two', async () => {
-		chat({ liveProvider: 'router' });
-		readings([KEY, ACCOUNT]);
-		const page = phone();
-		const group = within(page).getByRole('button', { name: /^API keys/ });
-		expect(text(group)).toContain('1 account OpenRouter Key refused');
-		await press(group);
-		expect(page.querySelectorAll('.provider-header')).toHaveLength(1);
-		expect(text(page)).not.toContain('$99');
-	});
-
 	it('is not needed for the key’s own limit to lead when that runs out first', async () => {
 		chat({ liveProvider: 'router' });
 		const key = (left: number) => ({ ...KEY, status: 'fresh' as const, fetched_at: T0, last_error_kind: null, credits: { limit_remaining: left } });
@@ -490,17 +478,11 @@ describe('a refused credential', () => {
 		readings([key(0, at(-1))]);
 		await open();
 		expect(hero()).toContain('100% left');
-		// Its details say so too, here and on the phone's page.
+		// Its details say so too.
 		await press(line('provider:router'));
 		expect(text(popover())).toContain('Credit limit reset, waiting for a new report 100% left');
 		expect(text(popover())).not.toMatch(/\$|key/);
 		expect(popover().querySelector('.danger')).toBeNull();
-		cleanup();
-		const page = phone();
-		await press(within(page).getByRole('button', { name: /^API keys/ }));
-		expect(text(page)).toContain('Credit limit reset · awaiting next report 100% left');
-		expect(text(page)).not.toMatch(/\$|this key/);
-		expect(page.querySelector('.danger')).toBeNull();
 	});
 
 	it('gives way to the balance by what a limit allows once it starts over, not by what the last period left', async () => {
@@ -514,66 +496,6 @@ describe('a refused credential', () => {
 		readings([ACCOUNT, spent(10)]);
 		await open();
 		expect(hero()).toContain('100% left');
-	});
-
-	it('gives way to the dollars a limited key may still spend, until that limit starts over', async () => {
-		chat({ liveProvider: 'router' });
-		// As `_openrouter_windows_and_credits` reports a $5 or $0.40 rest of a $10 limit.
-		const key = (left: number, resets_at: string | null) => ({ ...KEY, status: 'fresh' as const, fetched_at: T0, last_error_kind: null,
-			credits: { limit: 10, limit_remaining: left }, windows: [{ type: 'credit_limit', utilization: 100 - left * 10, resets_at }] });
-		for (const providers of [[ACCOUNT, key(5, null)], [key(5, at(9))]]) {
-			readings(providers);
-			await open();
-			expect(hero()).toMatch(/\$5\.00 left On this key$/);
-			await press(line('provider:router'));
-			expect(text(popover())).toContain('50% left');
-			cleanup();
-		}
-		readings([key(0.4, at(9))]);
-		await open();
-		expect(hero()).toContain('$0.40 left');
-		expect(popover().querySelector('.danger')).not.toBeNull();
-		cleanup();
-		// A limit that started over since: the dollars are the last period's.
-		readings([key(0, at(-1))]);
-		await open();
-		expect(hero()).toContain('100% left');
-		// Its details say so too, here and on the phone's page.
-		await press(line('provider:router'));
-		expect(text(popover())).toContain('Credit limit reset, waiting for a new report 100% left');
-		expect(text(popover())).not.toMatch(/\$|key/);
-		expect(popover().querySelector('.danger')).toBeNull();
-		cleanup();
-		const page = phone();
-		await press(within(page).getByRole('button', { name: /^API keys/ }));
-		expect(text(page)).toContain('Credit limit reset · awaiting next report 100% left');
-		expect(text(page)).not.toMatch(/\$|this key/);
-		expect(page.querySelector('.danger')).toBeNull();
-	});
-
-	it('gives way to the balance by what a limit allows once it starts over, not by what the last period left', async () => {
-		chat({ liveProvider: 'router' });
-		const spent = (limit: number) => ({ ...KEY, status: 'fresh' as const, fetched_at: T0, last_error_kind: null,
-			credits: { limit, limit_remaining: 0 }, windows: [{ type: 'credit_limit', utilization: 100, resets_at: at(-1) }] });
-		readings([ACCOUNT, spent(500)]);
-		await open();
-		expect(hero()).toBe('OpenRouter $99.00 left Account balance');
-		cleanup();
-		readings([ACCOUNT, spent(10)]);
-		await open();
-		expect(hero()).toContain('100% left');
-	});
-
-	it('is what the phone’s row says as well', async () => {
-		readings([KEY]);
-		const page = phone();
-		await press(within(page).getByRole('button', { name: /^API keys/ }));
-		const header = () => page.querySelector('.provider-header')!;
-		await press(header().querySelector('.sec-header')!);
-		expect(text(header())).toContain('Key refused');
-		expect(text(page)).not.toContain('$14.20 left Key');
-		await press(header().querySelector('.sec-header')!);
-		expect(text(page)).toContain('Last reading 3d ago: $14.20 left');
 	});
 });
 

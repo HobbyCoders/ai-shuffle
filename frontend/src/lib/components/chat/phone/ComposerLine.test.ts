@@ -121,6 +121,154 @@ describe('the status line', () => {
 	});
 });
 
+describe('the bolt on the effort bar', () => {
+	const fast = { fastEnabled: false, fastPending: false, fastWaitsForNextMessage: false, ultrafastSupported: false, ultrafastEnabled: false, ultrafastBilling: 'api' as const };
+	const tiers = { ...fast, ultrafastSupported: true };
+	const withSpeed = (speed: Record<string, unknown> | null, over: Record<string, unknown> = {}) => ({ setup: { ...setup, ...over, speed } });
+	const bolt = () => screen.getByTestId('speed-bolt') as HTMLButtonElement;
+	const bar = () => document.querySelector('.effort');
+	const notes = () => [...document.querySelectorAll('.effort [role="status"] p')].map((p) => p.textContent);
+	const rest = () => new Promise((done) => setTimeout(done, 500));
+
+	it('turns Fast on and off, and the bar stays open for the next tap', async () => {
+		const onToggleFast = vi.fn();
+		const onSelectSpeed = vi.fn();
+		const handlers = { onToggleFast, onSelectSpeed, onEffort: vi.fn() };
+		const view = line({ ...handlers, ...withSpeed(fast) });
+		await fireEvent.click(word('effort')!);
+		expect(bolt().getAttribute('aria-label')).toBe('Fast mode');
+		expect(bolt().getAttribute('aria-pressed')).toBe('false');
+		await fireEvent.pointerDown(bolt());
+		await fireEvent.click(bolt());
+		await view.rerender(withSpeed({ ...fast, fastEnabled: true }) as any);
+		expect(bolt().getAttribute('aria-pressed')).toBe('true');
+		expect(bolt().querySelectorAll('svg')).toHaveLength(1);
+		await rest();
+		await fireEvent.click(bolt());
+		expect(onToggleFast).toHaveBeenCalledTimes(2);
+		expect(onSelectSpeed).not.toHaveBeenCalled();
+		expect(handlers.onEffort).not.toHaveBeenCalled();
+	});
+	it('steps Standard, Fast, Ultrafast, Standard where the route carries Ultrafast', async () => {
+		const onSelectSpeed = vi.fn();
+		const view = line({ onEffort: vi.fn(), onSelectSpeed, ...withSpeed(tiers) });
+		await fireEvent.click(word('effort')!);
+		expect(bolt().getAttribute('aria-label')).toBe('Speed: Standard');
+		expect(notes()).toEqual([]);
+		await fireEvent.click(bolt());
+		await view.rerender(withSpeed({ ...tiers, fastEnabled: true }) as any);
+		expect(bolt().getAttribute('aria-label')).toBe('Speed: Fast');
+		// Read before the tap that picks it.
+		expect(notes()).toEqual(['Ultrafast costs several times the Standard price']);
+		await fireEvent.click(bolt());
+		await view.rerender(withSpeed({ ...tiers, fastEnabled: true, ultrafastEnabled: true, ultrafastBilling: 'plan' }) as any);
+		expect(bolt().getAttribute('aria-label')).toBe('Speed: Ultrafast');
+		expect(bolt().querySelectorAll('svg')).toHaveLength(2);
+		expect(notes()).toEqual(['Ultrafast uses about 8x the plan allowance']);
+		await fireEvent.click(bolt());
+		expect(onSelectSpeed.mock.calls).toEqual([['fast'], ['ultrafast'], ['standard']]);
+		expect(bar()).toBeTruthy();
+	});
+	it('a second quick tap moves on from the first while the chat still saves it', async () => {
+		const onSelectSpeed = vi.fn(() => new Promise<void>(() => {}));
+		line({ onEffort: vi.fn(), onSelectSpeed, ...withSpeed(tiers) });
+		await fireEvent.click(word('effort')!);
+		await fireEvent.click(bolt());
+		await fireEvent.click(bolt());
+		expect(onSelectSpeed.mock.calls).toEqual([['fast'], ['ultrafast']]);
+		expect(bolt().getAttribute('aria-label')).toBe('Speed: Ultrafast');
+	});
+	it('takes no tap, and claims no speed, while the chat\'s own setting loads', async () => {
+		const onToggleFast = vi.fn();
+		line({ onEffort: vi.fn(), onToggleFast, ...withSpeed({ ...fast, fastEnabled: true, fastPending: true }) });
+		expect(word('effort')!.getAttribute('aria-label')).toBe('Effort: High');
+		await fireEvent.click(word('effort')!);
+		expect(bolt().disabled).toBe(true);
+		expect(bolt().getAttribute('aria-busy')).toBe('true');
+		expect(bolt().getAttribute('aria-label')).toBe('Fast mode: loading');
+		await fireEvent.click(bolt());
+		expect(onToggleFast).not.toHaveBeenCalled();
+		expect(notes()).toEqual([]);
+	});
+	it('a tap on the bolt while a picked level rests keeps the bar open; the pick alone closes it', async () => {
+		const onEffort = vi.fn();
+		line({ onEffort, onToggleFast: vi.fn(), ...withSpeed(fast) });
+		await fireEvent.click(word('effort')!);
+		const slider = screen.getByRole('slider', { name: 'Reasoning effort' });
+		await fireEvent.input(slider, { target: { value: '0' } });
+		await fireEvent.keyDown(slider, { key: 'Enter' });
+		await fireEvent.pointerDown(bolt());
+		await rest();
+		expect(bar()).toBeTruthy();
+		await fireEvent.click(bolt());
+		await rest();
+		expect(bar()).toBeTruthy();
+		await fireEvent.keyDown(slider, { key: 'Enter' });
+		await waitFor(() => expect(bar()).toBeNull());
+	});
+	it('says when a change counts from the next message, only while the bar is open', async () => {
+		line({ onEffort: vi.fn(), ...withSpeed({ ...fast, fastEnabled: true, fastWaitsForNextMessage: true }) });
+		expect(document.body.textContent).not.toContain('next message');
+		await fireEvent.click(word('effort')!);
+		expect(notes()).toEqual(['Fast costs more', 'Fast mode turns on with your next message. This turn finishes at its current speed.']);
+		await fireEvent.keyDown(document.body, { key: 'Escape' });
+		await waitFor(() => expect(bar()).toBeNull());
+		expect(document.body.textContent).not.toContain('next message');
+	});
+	it('says the speed in the word and in its name', async () => {
+		const view = line({ onEffort: vi.fn(), ...withSpeed(tiers) });
+		const said = () => [word('effort')!.textContent!.trim(), word('effort')!.getAttribute('aria-label'), word('effort')!.querySelector<HTMLElement>('.speed-label')!.dataset.speed];
+		expect(said()).toEqual(['High', 'Effort: High', 'standard']);
+		await view.rerender(withSpeed({ ...tiers, fastEnabled: true }) as any);
+		expect(said()).toEqual(['High', 'Effort: High, Fast', 'fast']);
+		await view.rerender(withSpeed({ ...tiers, fastEnabled: true, ultrafastEnabled: true }) as any);
+		expect(said()).toEqual(['High', 'Effort: High, Ultrafast', 'ultrafast']);
+	});
+	it('keeps Fast in reach of a model without levels: one word, the same in every speed', async () => {
+		const onOpenSheet = vi.fn();
+		const onToggleFast = vi.fn();
+		const none = { effort: '', effortOptions: [] };
+		const view = line({ onEffort: vi.fn(), onOpenSheet, onToggleFast, ...withSpeed(fast, none) });
+		expect(word('effort')!.textContent!.trim()).toBe('Speed');
+		expect(word('effort')!.getAttribute('aria-label')).toBe('Speed: Standard');
+		await fireEvent.click(word('effort')!);
+		expect(onOpenSheet).not.toHaveBeenCalled();
+		expect(screen.queryByRole('slider')).toBeNull();
+		expect(document.activeElement).toBe(bolt());
+		await fireEvent.click(bolt());
+		expect(onToggleFast).toHaveBeenCalledOnce();
+		await view.rerender(withSpeed({ ...fast, fastEnabled: true }, none) as any);
+		expect(document.querySelector('.effort .level')!.textContent).toBe('Fast');
+		expect(word('effort')!.textContent!.trim()).toBe('Speed');
+		expect(word('effort')!.getAttribute('aria-label')).toBe('Speed: Fast');
+	});
+	it('a level whose choices are not known still opens Setup, unless there is a bolt to show', async () => {
+		const onOpenSheet = vi.fn();
+		const pinned = { effort: 'minimal', effortOptions: [] };
+		const view = line({ onEffort: vi.fn(), onOpenSheet, ...withSpeed(null, pinned) });
+		await fireEvent.click(word('effort')!);
+		expect(onOpenSheet.mock.calls).toEqual([['setup']]);
+		await view.rerender(withSpeed(fast, pinned) as any);
+		await fireEvent.click(word('effort')!);
+		expect(onOpenSheet).toHaveBeenCalledOnce();
+		expect(document.querySelector('.effort .level')!.textContent).toBe('minimal, Standard');
+		expect(bolt()).toBeTruthy();
+	});
+	it('a locked model shows its speed and offers no change; without Fast there is no bolt', async () => {
+		const view = line({ onEffort: vi.fn(), ...withSpeed({ ...fast, fastEnabled: true }, { modelLocked: true }) });
+		expect(word('effort')!.disabled).toBe(true);
+		expect(word('effort')!.getAttribute('aria-label')).toBe('Effort: High, Fast');
+		await view.rerender(withSpeed(fast, { modelLocked: true, effort: '', effortOptions: [] }) as any);
+		expect(word('effort')).toBeNull();
+		await view.rerender(withSpeed({ ...fast, fastEnabled: true }, { modelLocked: true, effort: '', effortOptions: [] }) as any);
+		expect([word('effort')!.textContent!.trim(), word('effort')!.getAttribute('aria-label'), word('effort')!.disabled]).toEqual(['Fast', 'Speed: Fast', true]);
+		await view.rerender(withSpeed(null) as any);
+		await fireEvent.click(word('effort')!);
+		expect(screen.getByRole('slider')).toBeTruthy();
+		expect(screen.queryByTestId('speed-bolt')).toBeNull();
+	});
+});
+
 describe('which tools there are', () => {
 	const shown = (props: Record<string, unknown>) => {
 		line({ toolsOpen: true, ...props });
@@ -242,14 +390,16 @@ describe("the tool button's mark", () => {
 		expect(button()).toEqual({ name: 'Tools', marks: [], open: 'false' });
 		expect(button({ setup: { ...setup, away: true } })).toMatchObject({ name: 'Tools: Away mode is on', marks: ['away'] });
 		const both = { ...setup, bypass: true, away: true };
-		expect(button({ setup: both })).toMatchObject({ name: 'Tools: Bypass is on, Away mode is on', marks: ['bypass'] });
 		vaultSummary.set(vault({ error: true }));
 		expect(button({ setup: both }).marks).toEqual(['vault-error']);
 		vaultSummary.set(vault({ pending: 1 }));
-		expect(button({ setup: both })).toMatchObject({ name: 'Tools: the Vault is waiting for you, Bypass is on, Away mode is on', marks: ['vault-waiting'] });
+		expect(button({ setup: both })).toMatchObject({ name: 'Tools: the Vault is waiting for you, Away mode is on', marks: ['vault-waiting'] });
 		// Open, the tools say it themselves. A new chat has no Vault.
 		expect(button({ setup: both, open: true })).toMatchObject({ marks: [], open: 'true' });
-		expect(button({ setup: both, newChat: true }).marks).toEqual(['bypass']);
+		expect(button({ setup: both, newChat: true }).marks).toEqual(['away']);
+	});
+	it('says nothing about Bypass, which the permission tool in the row shows', () => {
+		expect(button({ setup: { ...setup, bypass: true } })).toMatchObject({ name: 'Tools', marks: [] });
 	});
 	it('says nothing about work that runs or access that is only active', () => {
 		expect(toolMarks(vaultTool(vault({ active: 2 }), false), setup)).toEqual([]);
