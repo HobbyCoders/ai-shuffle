@@ -22,16 +22,21 @@ export function disclosureOpen(toggle: HTMLElement): boolean {
 }
 
 /**
- * A work log swaps its fold row for another button as it opens and closes.
- * Returns how to find the one that stands for the same rows afterwards.
+ * What must stay still on screen while the row opens or closes: returns a
+ * reader of its position. That is the pressed control, or the button a work log
+ * swaps in for it. "Show fewer log entries" is the exception: it ends a finished
+ * log, below the reply, so the end of the log stays and the reply with it.
  */
-export function disclosureSuccessor(toggle: HTMLElement): () => HTMLElement | null {
+export function disclosureEdge(toggle: HTMLElement): () => number | null {
 	const log = toggle.closest<HTMLElement>('.worklog');
-	const { runFold, runHeader, runEnd } = toggle.dataset;
+	const { runFold, runHeader, runEnd, foldHeader } = toggle.dataset;
 	const run = runFold ?? runHeader ?? runEnd;
+	if (log && run === undefined && foldHeader === undefined && toggle.matches('.fold') && disclosureOpen(toggle)) {
+		return () => log.isConnected ? log.getBoundingClientRect().bottom : null;
+	}
 	return () => {
-		if (toggle.isConnected) return toggle;
-		return log?.querySelector<HTMLElement>(run === undefined
-			? '.fold' : `[data-run-fold="${run}"], [data-run-header="${run}"]`) ?? null;
+		const control = toggle.isConnected ? toggle : log?.querySelector<HTMLElement>(run === undefined
+			? '.fold' : `[data-run-fold="${run}"], [data-run-header="${run}"]`);
+		return control?.getBoundingClientRect().top ?? null;
 	};
 }

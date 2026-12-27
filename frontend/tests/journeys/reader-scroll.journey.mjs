@@ -1,0 +1,122 @@
+// Journey: the transcript goes where the reader puts it, and a chat opens on
+// its messages, never on blank space.
+//
+// Cases:
+//   over-page  scrolling up with the pointer or finger over an inline HTML page
+//              while the reply below it streams: the frame's document gets the
+//              input, so the chat used to keep following and pull the reader back
+//   reopen     a chat left mid-reply and opened again once it has finished: the
+//              hidden labels in its rows stretched the scroll area, and the chat
+//              opened thousands of pixels below its last message
+
+import { runJourney } from './runner.mjs';
+import { PROJECT, SEEDED, expect, openFromSidebar, openNewChat, pickAccess, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
+import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
+
+const LOG = '[role="log"][aria-label="Conversation messages"]';
+const PAGE = '<!doctype html><body style="margin:0"><div style="height:420px;padding:20px">Status page</div></body>';
+
+/** Record, per frame, how far the rows moved (+ is the reader going up) and what is blank. */
+const watch = (page) => page.evaluate((selector) => {
+	const frames = (window.__readerFrames = []);
+	let previous = null;
+	const frame = () => {
+		if (window.__readerFrames !== frames) return;
+		const log = document.querySelector(selector), tail = log?.querySelector('.transcript-tail-spacer');
+		if (tail) {
+			const top = log.getBoundingClientRect().top;
+			const rows = new Map([...log.querySelectorAll('[data-transcript-key]')].map((row) => [row.dataset.transcriptKey, row.getBoundingClientRect().top - top]));
+			const same = previous && [...rows.keys()].find((key) => previous.has(key));
+			frames.push({
+				moved: same ? Math.round(rows.get(same) - previous.get(same)) : 0,
+				view: log.clientHeight,
+				blank: Math.round(top + log.clientHeight - tail.getBoundingClientRect().top),
+				spill: Math.round(log.scrollHeight - log.scrollTop + top - tail.parentElement.getBoundingClientRect().bottom),
+				prompt: Math.round([...log.querySelectorAll('[data-user-turn-id]')].at(-1).getBoundingClientRect().top - top)
+			});
+			previous = rows;
+		}
+		requestAnimationFrame(frame);
+	};
+	requestAnimationFrame(frame);
+}, LOG);
+const watched = (page) => page.evaluate(() => { const frames = window.__readerFrames; window.__readerFrames = null; return frames; });
+
+/** Scroll up by `distance` px: wheel notches, or a finger where the case has touch. */
+async function scrollUp(page, { x, y }, distance, touch) {
+	if (!touch) {
+		await page.mouse.move(x, y);
+		for (let left = distance; left > 0; left -= 40) { await page.mouse.wheel(0, -40); await page.waitForTimeout(60); }
+		return;
+	}
+	const cdp = await page.context().newCDPSession(page);
+	const send = (type, at) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: at === undefined ? [] : [{ x, y: at, id: 1 }] });
+	await send('touchStart', y);
+	for (let moved = 12; moved <= distance; moved += 12) { await send('touchMove', y + moved); await page.waitForTimeout(16); }
+	await send('touchEnd');
+}
+
+const overPage = {
+	name: 'over-page', throttles: ['fast'],
+	async setup(ctx) {
+		const { page } = ctx;
+		await page.route(/by-path\?path=.*status\.html/, (route) => route.fulfill({ contentType: 'text/html', body: PAGE }));
+		await openNewChat(ctx, { project: PROJECT });
+		await pickAccess(page, 'Bypass');
+		await typeAndSend(page, `page ${uniq()} [script:html-then-reply]`);
+		await page.locator('figure.html-artifact.revealed iframe').waitFor({ timeout: 60_000 });
+		await page.getByText('Paragraph 2 of the reply', { exact: false }).last().waitFor({ timeout: 60_000 });
+	},
+	async act({ page, mark, log }) {
+		const frame = await page.locator('figure.html-artifact iframe').boundingBox();
+		const view = await page.locator(LOG).boundingBox();
+		const top = Math.max(view.y, frame.y), bottom = Math.min(view.y + view.height, frame.y + frame.height);
+		expect(bottom - top > 60, `the page is still on screen (${JSON.stringify({ frame, view })})`);
+		await mark('scroll up over the page while the reply streams below');
+		await watch(page);
+		await scrollUp(page, { x: frame.x + frame.width / 2, y: top + 30 }, 240, page.viewportSize().width < 600);
+		await page.waitForTimeout(2000);
+		const frames = await watched(page);
+		await waitChat(page, { streaming: 'true' });
+		const up = frames.reduce((sum, f) => sum + Math.max(0, f.moved), 0);
+		// The reply may still take a line before the finger has moved far enough to count.
+		const back = frames.slice(frames.findIndex((f) => f.moved > 0)).reduce((sum, f) => sum - Math.min(0, f.moved), 0);
+		log(`went up ${up}px, pulled back ${back}px over ${frames.length} frames`);
+		expect(up >= 120, `the chat scrolls with the reader (${up}px)`);
+		expect(back <= 2, `the reply does not pull the reader back down (${back}px)`);
+	}
+};
+
+const reopen = {
+	name: 'reopen', throttles: ['fast'],
+	async setup(ctx) {
+		const { page } = ctx;
+		ctx.token = uniq();
+		await openNewChat(ctx, { project: PROJECT });
+		await pickAccess(page, 'Bypass');
+		await typeAndSend(page, `earlier ${ctx.token} [script:long tps=2000]`);
+		await waitTurnSettled(page, { messagesAtLeast: 2 });
+		await typeAndSend(page, `leave ${uniq()} [script:tool-tall-reply]`);
+		await page.getByText('Paragraph 1 of the reply', { exact: false }).last().waitFor({ timeout: 60_000 });
+		await openFromSidebar(page, SEEDED.no_project);
+		await waitChatOpen(page, { messagesAtLeast: 2 });
+		// Longer than the slow reply takes: the chat finishes while nobody looks.
+		await page.waitForTimeout(25_000);
+	},
+	async act({ page, mark, log, token }) {
+		await mark('open the finished chat again');
+		await (await showSidebar(page)).getByRole('group', { name: new RegExp(token) }).getByRole('button').first().click();
+		await waitChatOpen(page, { messagesAtLeast: 4 });
+		await watch(page);
+		await page.waitForTimeout(1500);
+		const frames = await watched(page), rest = frames.at(-1);
+		log(`at rest ${JSON.stringify(rest)}`);
+		const lost = frames.filter((f) => f.blank >= f.view);
+		expect(lost.length === 0, `no frame is past the last message (${lost.length} of ${frames.length}, first ${JSON.stringify(lost[0])})`);
+		expect(rest.blank >= 0 && (rest.blank <= 48 || (rest.prompt >= 0 && rest.prompt <= 34)),
+			`the chat rests at the end of the reply, or on a short turn's prompt (${JSON.stringify(rest)})`);
+		expect(Math.abs(rest.spill) <= 1, `nothing hangs below the transcript (${rest.spill}px)`);
+	}
+};
+
+await runJourney({ name: 'reader-scroll', cases: [overPage, reopen], allow: [...DEV_INSTANCE_NOISE] });

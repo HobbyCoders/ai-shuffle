@@ -11,7 +11,7 @@
 //             following the reply
 
 import { runJourney } from './runner.mjs';
-import { PROJECT, expect, openNewChat, pickAccess, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, SEEDED, expect, openFromSidebar, openNewChat, pickAccess, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const LOG = '[role="log"][aria-label="Conversation messages"]';
@@ -49,11 +49,17 @@ async function press(page, control) {
 	await settle(page);
 }
 
+/** Open a chat again by the token in its first prompt, which names its sidebar row. */
+async function reopen(page, token) {
+	await (await showSidebar(page)).getByRole('group', { name: new RegExp(token) }).getByRole('button').first().click();
+}
+
 async function chatWithTallTools(ctx, { then = null } = {}) {
 	const { page } = ctx;
 	await openNewChat(ctx, { project: PROJECT });
 	await pickAccess(page, 'Bypass');
-	await typeAndSend(page, `earlier ${uniq()} [script:long tps=2000]`);
+	ctx.token = uniq();
+	await typeAndSend(page, `earlier ${ctx.token} [script:long tps=2000]`);
 	await waitTurnSettled(page, { messagesAtLeast: 2 });
 	await typeAndSend(page, `lists ${uniq()} [script:tool-tall]`);
 	await waitTurnSettled(page, { text: 'I printed three lists', messagesAtLeast: 4 });
@@ -99,7 +105,7 @@ const settled = {
 const earlier = {
 	name: 'earlier', viewports: ['desktop'], throttles: ['fast'],
 	setup: (ctx) => chatWithTallTools(ctx, { then: 'after' }),
-	async act({ page, mark, log }) {
+	async act({ page, mark, log, token }) {
 		// The last turn ran no tools, so the last work log belongs to the turn before it.
 		const region = page.getByRole('region', { name: 'Work log' }).filter({ hasText: 'I printed three lists' });
 		await mark('open an earlier work log and its cards');
@@ -111,13 +117,36 @@ const earlier = {
 		const end = closeLogAtEnd(region);
 		await end.scrollIntoViewIfNeeded();
 		await settle(page);
-		const pressedAt = await topOf(page, end);
+		const nextTurn = page.locator('[data-user-turn-id]').last();
+		const nextAt = await topOf(page, nextTurn);
 		await mark('close it from its last line');
 		await press(page, end);
-		const after = await read(page), foldAt = await topOf(page, openLog(region));
-		log(`pressed at ${pressedAt}, fold now at ${foldAt}: ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
-		expect(Math.abs(foldAt - pressedAt) <= 1, `the closed log is where it was pressed (${pressedAt} -> ${foldAt})`);
+		const after = await read(page), nextNow = await topOf(page, nextTurn);
+		log(`next turn at ${nextAt} -> ${nextNow}: ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
+		expect(Math.abs(nextNow - nextAt) <= 1, `what follows the log stays where it was (${nextAt} -> ${nextNow})`);
 		expect(Math.abs(after.height - before.height) <= 1, `all the room is given back (${before.height} -> ${after.height})`);
+
+		await mark('open and close it from its header without scrolling');
+		await openLog(region).scrollIntoViewIfNeeded();
+		await wheel(page, -150);
+		const foldAt = await topOf(page, openLog(region));
+		for (let i = 0; i < 2; i++) {
+			await press(page, openLog(region));
+			await press(page, region.getByRole('button', { name: /^Hide work details/ }).first());
+		}
+		const foldNow = await topOf(page, openLog(region));
+		expect(Math.abs(foldNow - foldAt) <= 1, `the fold row does not creep (${foldAt} -> ${foldNow})`);
+	},
+	// Not recorded: the recorder flags a chat switched away from and back to.
+	async verify({ page, token }) {
+		await page.waitForTimeout(400);
+		const left = await read(page);
+		await openFromSidebar(page, SEEDED.no_project);
+		await waitChatOpen(page, { messagesAtLeast: 2 });
+		await reopen(page, token);
+		await waitChatOpen(page, { messagesAtLeast: 6 });
+		const back = await read(page);
+		expect(Math.abs(back.scroll - left.scroll) <= 2, `the place after closing is the one kept (${left.scroll} -> ${back.scroll})`);
 	}
 };
 

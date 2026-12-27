@@ -281,8 +281,8 @@ export function resolveAnchoredRevealDelta(
 export interface DisclosureGeometry {
 	/** scrollTop once the rows opened or closed. */
 	scrollTop: number;
-	/** How far the reader's toggle has moved down the screen since the click. */
-	toggleShift: number;
+	/** How far what must stay still (disclosureEdge) has moved down the screen since the click. */
+	edgeShift: number;
 	closed: boolean;
 	clientHeight: number;
 	/** End of the real content, tail controls included. */
@@ -294,14 +294,14 @@ export interface DisclosureGeometry {
 }
 
 /**
- * Where a row the reader opened or closed leaves them. The toggle they pressed
- * stays under their pointer. Closing also gives back all the room the open row
+ * Where a row the reader opened or closed leaves them. What they pressed
+ * stays where it was on screen. Closing also gives back all the room the open row
  * took: the view goes no further down than a transcript at rest does (latest
  * prompt at the top, or the end of a longer reply), and a reader who was inside
  * the latest turn does not end up looking at the turn before it.
  */
 export function resolveDisclosureScrollTop(g: DisclosureGeometry): number {
-	const held = g.scrollTop + g.toggleShift;
+	const held = g.scrollTop + g.edgeShift;
 	if (!g.closed) return Math.max(0, held);
 	const promptRest = g.promptTop === null ? 0 : resolveCurrentTurnAnchorScrollTop(g.promptTop);
 	const rest = Math.max(promptRest, g.contentEnd + MIN_TRANSCRIPT_TAIL_RESERVE - g.clientHeight);

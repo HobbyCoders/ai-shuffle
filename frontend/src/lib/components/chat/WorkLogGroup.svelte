@@ -402,14 +402,22 @@
 	// is suddenly higher. It glides there from where it was, and a row that comes
 	// in under it rides along. An open run's header sticks and places itself, so it
 	// stays out. Started right after the commit: from a resize observer the rows
-	// would be painted at their new place for one frame first.
+	// would be painted at their new place for one frame first. Only a fold made
+	// here glides: a log that mounts with folded rows has moved nothing, and the
+	// scroll that opens its chat would read as one huge move, which drew the rows
+	// thousands of pixels low and took the chat's scroll end with them.
 	const foldedRows = $derived(mode === 'live' ? sequence.filter((entry) => entry.foldsInRun).length : 0);
+	let rowsFoldedBefore: number | null = null;
 	let gliding: (Animation | null)[] = [];
 	/** Places each open run's header again; it reads where the run's last row is drawn. */
 	const headerPlacers = new Set<() => void>();
 	$effect.pre(() => {
 		const el = contentEl;
-		if (!foldedRows || !el || reducedMotion()) return;
+		const count = foldedRows;
+		if (!el) return;
+		const before = rowsFoldedBefore;
+		rowsFoldedBefore = count;
+		if (before === null || count <= before || reducedMotion()) return;
 		const rows = () => [...el.querySelectorAll('.sequence-row:not([hidden]), [data-run-fold], [data-run-end], .action-slot')];
 		const was = new Map(rows().map((row) => [row, row.getBoundingClientRect().top]));
 		void tick().then(() => {
@@ -417,9 +425,10 @@
 			const moves: [Element, number][] = [];
 			let by = 0;
 			for (const row of rows()) {
-				const before = was.get(row);
-				if (before !== undefined) by = before - row.getBoundingClientRect().top;
-				if (Math.abs(by) > 1) moves.push([row, by]);
+				const top = was.get(row);
+				if (top !== undefined) by = top - row.getBoundingClientRect().top;
+				// Further than a screen is a scroll in the same commit, not the fold.
+				if (Math.abs(by) > 1 && Math.abs(by) < window.innerHeight) moves.push([row, by]);
 			}
 			gliding = moves.map(([row, from]) => play(row, [{ transform: `translateY(${from}px)` }, { transform: 'none' }]));
 			if (headerPlacers.size) void Promise.all(gliding.map(settled)).then(() => { for (const place of headerPlacers) place(); });
@@ -445,6 +454,7 @@
 	);
 
 	// Explicit input only: automatic reveal/promotion must not release following.
+	// MessageArea keeps the reader's place across the change (reader-disclosure.ts).
 	function toggleFromReader(event: MouseEvent, change: () => void) {
 		if (onBeforeToggle?.(event) !== false) change();
 	}
@@ -453,55 +463,6 @@
 	const headerLabel = $derived(
 		`Hide work details: ${collapsedLabel}${summary && mode === 'settled' ? `, ${summary}` : ''}`
 	);
-	/**
-	 * Collapse from the header. When the header was stuck (the group's top had
-	 * scrolled away), bring the collapsed group back to the top of the view so
-	 * the reader stays where they were rather than wherever the rows below
-	 * happen to land.
-	 *
-	 * Only the nearest scrolling ancestor moves, and only by the distance the
-	 * group's top sits above the line the header was stuck to. `scrollIntoView`
-	 * would also scroll overflow-hidden layout boxes around the transcript
-	 * (the chat column), shifting the whole conversation under the top bar.
-	 */
-	function collapseFromHeader(event: MouseEvent, close: () => void) {
-		if (onBeforeToggle?.(event) === false) return;
-		const header = event.currentTarget as HTMLElement;
-		const section = sectionEl;
-		const stuckAt = header.getBoundingClientRect().top;
-		const stuck = !!section && stuckAt - section.getBoundingClientRect().top > 1;
-		close();
-		if (stuck && section) landAt(section, () => section, stuckAt);
-	}
-
-	/**
-	 * Collapse an open live run from its header. When the header was stuck
-	 * (or being pushed off by the run's end), the collapsed run's fold row is
-	 * brought back to where the header was, so a long earlier run does not
-	 * collapse to a row far above the view. The origin is the run's own fold
-	 * row, not the section top.
-	 */
-	function collapseRunFromHeader(event: MouseEvent, run: WorkLogRun) {
-		if (onBeforeToggle?.(event) === false) return;
-		const header = event.currentTarget as HTMLElement;
-		const drawn = header.dataset.runRange;
-		const stuckAt = header.getBoundingClientRect().top;
-		const line = scrollParent(header)?.getBoundingClientRect().top;
-		const stuck = line !== undefined && stuckAt - line < 1;
-		setRunOpen(run, false, drawn);
-		if (stuck) landAt(header, () => sectionEl?.querySelector<HTMLElement>(`[data-run-fold="${run.index}"]`), stuckAt);
-	}
-
-	/** Scroll only the nearest scroller so `target()` lands at viewport y `at`. */
-	function landAt(from: HTMLElement, target: () => HTMLElement | null | undefined, at: number) {
-		const scroller = scrollParent(from);
-		if (!scroller) return;
-		requestAnimationFrame(() => {
-			const el = target();
-			if (el) scroller.scrollTop += el.getBoundingClientRect().top - at;
-		});
-	}
-
 	function scrollParent(el: HTMLElement): HTMLElement | null {
 		for (let node = el.parentElement; node; node = node.parentElement) {
 			const overflow = getComputedStyle(node).overflowY;
@@ -655,7 +616,7 @@
 					type="button"
 					class="wlrow fold"
 					data-fold-header
-					onclick={(event) => collapseFromHeader(event, () => setOpen(false))}
+					onclick={(event) => toggleFromReader(event, () => setOpen(false))}
 					aria-expanded="true"
 					aria-label={headerLabel}
 				>
@@ -703,7 +664,7 @@
 							data-run-header={run.index}
 							data-run-range={drawnRange(run)}
 							use:stickWithinRun={run.index}
-							onclick={(event) => collapseRunFromHeader(event, run)}
+							onclick={(event) => toggleFromReader(event, () => setRunOpen(run, false, drawnOf(event)))}
 							aria-expanded="true"
 							aria-label={`Hide work details: ${runLabel(run)}`}
 						>
@@ -786,7 +747,7 @@
 			type="button"
 			class="wlrow fold"
 			data-fold-header
-			onclick={(event) => collapseFromHeader(event, () => setOpen(false))}
+			onclick={(event) => toggleFromReader(event, () => setOpen(false))}
 			aria-expanded="true"
 			aria-label={headerLabel}
 		>

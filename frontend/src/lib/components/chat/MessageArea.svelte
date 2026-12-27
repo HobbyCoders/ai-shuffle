@@ -46,7 +46,7 @@
 	import { TRANSCRIPT_PRESENTATION, TRANSCRIPT_ACTIONS, type TranscriptPresentation, type TranscriptActions } from './TranscriptHydrationBoundary.svelte';
 	import TranscriptLoadingSkeleton from './TranscriptLoadingSkeleton.svelte';
 	import { sessionEphemeralCache } from '$lib/stores/session-cache';
-	import { DISCLOSURE_CLOSED, disclosureOpen, disclosureSuccessor, disclosureToggle } from './reader-disclosure';
+	import { DISCLOSURE_CLOSED, disclosureEdge, disclosureOpen, disclosureToggle } from './reader-disclosure';
 	import { createScrollTopPersist, readLeavingScrollTop } from './scroll-top-persist';
 	import { vaultPending } from '$lib/stores/vault';
 	import { proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
@@ -1923,6 +1923,16 @@
 		}));
 	}
 
+	/** The end of the transcript as laid out. A row drawn below its place (a
+	 *  glide's transform) stretches scrollHeight for as long as it plays; going
+	 *  to the bottom then left the reader on blank space, which the floors kept. */
+	function transcriptEnd(): number {
+		if (!containerRef) return 0;
+		if (!chatColumnRef) return containerRef.scrollHeight;
+		const end = containerRef.scrollTop + chatColumnRef.getBoundingClientRect().bottom - containerRef.getBoundingClientRect().top;
+		return Math.min(containerRef.scrollHeight, Math.ceil(end));
+	}
+
 	function scrollToBottom() {
 		// Deferred mount/resize/settle callbacks may outlive the user's release.
 		if (selectionBlocksNavigation || (!shouldAutoScroll && !pendingScrollToBottom)) return;
@@ -1940,7 +1950,7 @@
 			const staleTail = tailNow === null
 				? 0
 				: Math.max(0, Math.max(tailReservePx, latestTurnTailPx) - Math.max(tailReservePx, tailNow));
-			containerRef.scrollTop = containerRef.scrollHeight - containerRef.clientHeight - staleTail;
+			containerRef.scrollTop = transcriptEnd() - containerRef.clientHeight - staleTail;
 			lastKnownScrollTop = containerRef.scrollTop;
 			// Refresh the scroll-direction baseline so a later genuine user scroll
 			// is measured against where WE left the viewport (the bottom), not a
@@ -2372,7 +2382,7 @@
 	// closed row's height to a reader who had scrolled into it, and left the
 	// chat resting on blank space with the latest prompt out of place.
 	let readerDisclosure: {
-		toggle: HTMLElement; successor: () => HTMLElement | null; wasOpen: boolean; top: number;
+		toggle: HTMLElement; log: HTMLElement | null; edge: () => number | null; edgeAt: number; wasOpen: boolean;
 		pastPrompt: boolean; sessionId: string | null; version: number;
 	} | null = null;
 	/** The chat was following when a disclosure released it; closing back at the end resumes. */
@@ -2392,9 +2402,10 @@
 		if (!containerRef || !toggle || sessionId !== $liveActiveSession.sessionId ||
 			(transcriptActions && !transcriptActions.isCurrent(sessionId))) return;
 		const promptTop = latestPromptTop();
+		const edge = disclosureEdge(toggle);
 		const noted = readerDisclosure = {
-			toggle, successor: disclosureSuccessor(toggle), wasOpen: disclosureOpen(toggle),
-			top: toggle.getBoundingClientRect().top - containerRef.getBoundingClientRect().top,
+			toggle, log: toggle.closest<HTMLElement>('.worklog'), wasOpen: disclosureOpen(toggle),
+			edge, edgeAt: edge() ?? 0,
 			pastPrompt: promptTop !== null && containerRef.scrollTop >= resolveCurrentTurnAnchorScrollTop(promptTop) - 1,
 			sessionId, version: windowShiftVersion
 		};
@@ -2416,7 +2427,7 @@
 		if (noted.sessionId !== $activeSession.sessionId || noted.version !== windowShiftVersion) return false;
 		if (noted.wasOpen) {
 			followedViewportEnd = followedProseEnd = 0;
-			noted.successor()?.closest('.worklog')?.dispatchEvent(new CustomEvent(DISCLOSURE_CLOSED));
+			noted.log?.dispatchEvent(new CustomEvent(DISCLOSURE_CLOSED));
 		}
 		// A follower (the running-tasks row) is placed by the ordinary pass.
 		if (shouldAutoScroll || currentTurnAnchorId) return false;
@@ -2426,10 +2437,9 @@
 
 	async function placeAfterDisclosure(noted: NonNullable<typeof readerDisclosure>) {
 		if (!containerRef) return;
-		const toggle = noted.successor();
 		const top = resolveDisclosureScrollTop({
 			scrollTop: containerRef.scrollTop,
-			toggleShift: toggle ? toggle.getBoundingClientRect().top - containerRef.getBoundingClientRect().top - noted.top : 0,
+			edgeShift: (noted.edge() ?? noted.edgeAt) - noted.edgeAt,
 			closed: noted.wasOpen,
 			clientHeight: containerRef.clientHeight,
 			contentEnd: transcriptContentEnd(),
@@ -2444,13 +2454,21 @@
 		await tick();
 		if (!containerRef || noted.sessionId !== $activeSession.sessionId || noted.version !== windowShiftVersion || windowShifting) return;
 		setProgrammaticScrollTop(top);
-		// Resume only where following has nothing left to reveal: it must not move them.
-		if (noted.wasOpen && followedBeforeDisclosure?.sessionId === noted.sessionId &&
-			resolveAnchoredRevealDelta(containerRef.scrollTop, containerRef.clientHeight, renderedFollowEnd()) <= 1 &&
+		// Resume only where following would not move them: nothing left to reveal,
+		// or already as far down as the chat goes (docked bubbles end past the reveal).
+		const metrics = readScrollMetrics();
+		if (noted.wasOpen && metrics && followedBeforeDisclosure?.sessionId === noted.sessionId &&
+			(distanceFromBottom(metrics) <= 1 ||
+				resolveAnchoredRevealDelta(metrics.scrollTop, metrics.clientHeight, renderedFollowEnd()) <= 1) &&
 			mountedEnd >= displayItems.length && pinnedTranscriptRange() === null) {
 			followedBeforeDisclosure = null;
 			shouldAutoScroll = true;
 		}
+		// Our own move: handleScroll does not save it, and the old place belongs
+		// to the taller transcript.
+		const cacheKey = $activeSession.sessionId ?? 'new';
+		scrollPositionCache.set(cacheKey, containerRef.scrollTop);
+		scrollTopPersist.schedule(cacheKey, containerRef.scrollTop);
 		scheduleReadingAnchorCapture();
 		updateJumpToLatestVisibility();
 		updateCurrentTurnIndex();
@@ -2829,6 +2847,8 @@
 	// its blank back itself, after its paint.
 	$effect(() => {
 		if (!shouldAutoScroll) return;
+		// Following again on its own ends what an open row had put on hold.
+		followedBeforeDisclosure = null;
 		untrack(() => {
 			if (handoffSlotPx) return;
 			if (currentTurnAnchorId) scheduleCurrentTurnAnchorMaintenance();

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
-import { createRawSnippet } from 'svelte';
+import { createRawSnippet, tick } from 'svelte';
 import type { ChatMessage } from '$lib/stores/types';
 import WorkLogGroup from './WorkLogGroup.svelte';
 import { DISCLOSURE_CLOSED } from './reader-disclosure';
@@ -172,10 +172,10 @@ describe('WorkLogGroup', () => {
 		});
 
 		/** Each row on screen is 100px tall (jsdom has no layout), and animations are recorded. */
-		const withGlides = async (check: (animate: ReturnType<typeof vi.fn>, drawn: { bottom: number }) => Promise<void>) => {
-			const drawn = { bottom: 0 };
+		const withGlides = async (check: (animate: ReturnType<typeof vi.fn>, drawn: { bottom: number; scrolled: number }) => Promise<void>) => {
+			const drawn = { bottom: 0, scrolled: 0 };
 			const top = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-				return { top: 100 * [...document.querySelectorAll('.wlrow, .sequence-row:not([hidden])')].indexOf(this), height: 0, bottom: drawn.bottom } as DOMRect;
+				return { top: 100 * [...document.querySelectorAll('.wlrow, .sequence-row:not([hidden])')].indexOf(this) - drawn.scrolled, height: 0, bottom: drawn.bottom } as DOMRect;
 			});
 			const animate = vi.fn(function (this: Element, _frames: Keyframe[]) { return { cancel() {}, finished: Promise.resolve() }; });
 			Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate });
@@ -201,6 +201,18 @@ describe('WorkLogGroup', () => {
 				expect(moved).toBe(100);
 				expect(animate.mock.contexts).toContain(before);
 				expect(animate.mock.calls[animate.mock.contexts.indexOf(before)][0]).toEqual([{ transform: `translateY(${moved}px)` }, { transform: 'none' }]);
+			});
+		});
+
+		it('does not take the scroll that opens a chat for a fold', async () => {
+			await withGlides(async (animate, drawn) => {
+				const view = render(WorkLogGroup, { ...logOf(true), folds: createFoldState(memoryStorage()) });
+				// The chat goes to its end in the commit that mounted the log.
+				drawn.scrolled = 2237;
+				await tick();
+				await tick();
+				expect(animate).not.toHaveBeenCalled();
+				view.unmount();
 			});
 		});
 
