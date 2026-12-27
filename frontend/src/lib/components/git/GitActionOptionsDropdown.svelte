@@ -43,6 +43,8 @@
 		prPendingNote?: string | null;
 		/** The surface around the editor (the phone's sheet) already shows its title and Back. */
 		titled?: boolean;
+		/** The commit message. The desktop panel shares it with its own field. */
+		message?: string;
 		onClose: () => void;
 		onCommit?: (o: CommitOptions) => void;
 		onPush?: (o: PushOptions) => void;
@@ -66,6 +68,7 @@
 		submitBlocked = null,
 		prPendingNote = null,
 		titled = false,
+		message: commitMessage = $bindable(''),
 		onClose,
 		onCommit,
 		onPush,
@@ -77,7 +80,6 @@
 	const prefs = $derived($gitActionPreferences);
 
 	// ── Per-invocation local state (reset on every open) ────────────────────────
-	let commitMessage = $state('');
 	let generationModel = $state('');
 	// On the default branch (#1659): commit on a new branch by default, or push
 	// to the default branch only as an explicit, labelled choice. The default-
@@ -450,10 +452,10 @@
 	{/if}
 {/snippet}
 
-<section class="options-dropdown" class:phone={titled} {id} bind:this={panelRef} aria-label="{action} options">
+<section class="options-dropdown" class:phone={titled} class:desk={!titled} {id} bind:this={panelRef} aria-label="{action} options">
 	{#if !titled}
 		<div class="opt-heading">
-			<button type="button" class="opt-back" onclick={onClose} aria-label="Back to Git actions"><ChevronLeft size={16} /> Back</button>
+			<button type="button" class="opt-back" onclick={onClose} aria-label="Back to Git actions"><ChevronLeft size={18} /><span>Back</span></button>
 			<div><h3>{editorTitles[action]}</h3><p>{descriptions[action]}</p></div>
 		</div>
 	{/if}
@@ -719,6 +721,28 @@
 		outline: 2px solid var(--primary);
 		outline-offset: 1px;
 	}
+
+	/* The desktop Git panel and its sheet at phone width: the panel's own padding,
+	   fields and buttons. */
+	.desk { padding: 0; }
+	.desk .opt-heading { align-items: center; margin: -3px 36px 16px -8px; gap: 4px; }
+	.desk .opt-heading h3 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 640; letter-spacing: -0.02em; }
+	.desk .opt-heading p { display: none; }
+	.desk .opt-back { width: 34px; min-height: 34px; padding: 0; justify-content: center; border: 0; border-radius: 50%; }
+	.desk .opt-back span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+	.desk :is(.opt-label, .opt-hint, .opt-readonly, .opt-step, .opt-blocked, .opt-warning) { font-size: 13px; line-height: 19px; }
+	.desk :is(.opt-input, .opt-textarea) { padding: 10px 14px; border: 0; border-radius: 12px; background-color: var(--muted); font-size: 14px; }
+	.desk .opt-select { padding-right: 32px; background-position: right 18px center, right 14px center; }
+	.desk .opt-textarea { min-height: 72px; resize: none; field-sizing: content; }
+	.desk :is(.opt-input, .opt-textarea):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+	.desk .opt-radio-group { gap: 0; }
+	.desk :is(.opt-toggle, .opt-radio) { width: calc(100% + 20px); min-height: 36px; margin: 0 -10px; padding: 6px 10px; border: 0; border-radius: 9px; font-size: 14px; }
+	.desk .opt-toggle-label { font-size: 14px; }
+	.desk .opt-radio.selected { background: none; }
+	.desk .opt-radio.selected:hover { background: var(--hover-overlay); }
+	.desk .opt-submit { min-height: 40px; border: 0; border-radius: 20px; font-size: 14px; }
+	.desk .opt-submit:not(.warn, .danger) { background: var(--action); color: var(--action-foreground); }
+	.desk :is(.opt-blocked, .opt-warning) { border-radius: 12px; }
 
 	/* The phone's sheet: its type sizes, and no boxes around the choices. */
 	.phone { padding: 0 0 16px; }

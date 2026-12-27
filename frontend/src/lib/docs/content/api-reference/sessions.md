@@ -415,9 +415,24 @@ In the replay, each run of consecutive `assistant.text_delta` (or `assistant.thi
 
 When `from_seq` is `0` and the conversation has been compacted, the replay skips the compacted part, except for its durable `system.compaction_boundary` audit records. Those arrive first with their original `id`, sequence and timestamp. Then one synthetic `event: system.compaction_boundary` frame (no `id`; `data.elidedEvents` counts the skipped prefix) precedes the events from the first turn kept after compaction. A reconnect with `from_seq` above `0` replays from that point and never skips. Add `full=1` to a load from `0` to get every event, whether or not the conversation was compacted.
 
-With `from_seq=0&tail=1`, a long chat opens at its newest turns: about 30, or fewer when they are large. The newest turn always arrives whole, and so does every turn that still has a running task or an unanswered question or permission request. The stream then starts with one `event: window_start` frame (`{"seq": S, "launches": [...]}`, no `id`): the replay starts at event `S`, and older events exist before it. `launches` holds the older events that started other chats and agents, which can still be working. To show the older turns, request `from_seq=0&full=1` and build the transcript from that replay. Do not join separately built parts, because a later event can change an older turn. Without a `window_start` frame, the replay is the whole transcript, also when the conversation was compacted. This happens for shorter chats and for chats whose open turns reach too far back. A reconnect with `from_seq` above `0` ignores `tail`.
+With `from_seq=0&tail=1`, a long chat opens at its newest turns: about 30, or fewer when they are large. The newest turn always arrives whole, and so does every turn that still has a running task or an unanswered question or permission request. The stream then starts with one `event: window_start` frame (`{"seq": S, "launches": [...]}`, no `id`): the replay starts at event `S`, and older events exist before it. `launches` holds the older events that started other chats and agents, which can still be working. To show older turns, read them page by page from `/events/earlier` (below), or request `from_seq=0&full=1` for all of them. Build the transcript again from the page's events followed by the ones you already have. Do not join separately built parts, because a later event can change an older turn. Without a `window_start` frame, the replay is the whole transcript, also when the conversation was compacted. This happens for shorter chats and for chats whose open turns reach too far back. A reconnect with `from_seq` above `0` ignores `tail`.
 
 After the replay, the stream sends one `event: caught_up` frame (`{"seq": N}`, no `id`). When many events arrive at once later, for example after another worker was away, they come between an `event: catching_up` frame and another `caught_up`, so that a client can show them in one step. Idle streams send `: keepalive` comment lines.
+
+### GET /api/v1/sessions/{session_id}/events/earlier
+
+Read the turns before the ones you hold, one page at a time. Use it after a load with `tail=1`.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `before` | integer | The first event you hold: `seq` from `window_start`, or `start` from the page before. Required |
+| `turns` | integer | Turns per page, `1` to `120` (default: about 30, or fewer when they are large) |
+
+```json
+{"start": 1204, "epoch": "...", "launches": [], "events": [{"type": "turn.started", "seq": 1204, "...": "..."}]}
+```
+
+`events` are the same events, in the same order, as a `full=1` replay sends for that range. `start` is the `before` of the next page, or `null` when nothing older is left. `launches` holds the older events that started other chats and agents before `start`. `epoch` names the log, like the `X-Log-Epoch` header of the event stream: when it differs from the one your stream gave you, load the chat again. The answer is `409` when the log is replaced during the read.
 
 ### GET /api/v1/sessions/{session_id}/live
 

@@ -17,6 +17,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - With Claude, a message sent just as the agent starts several steps at once reaches it unaltered. The agent could take such a message for a fake one and doubt it.
 - A message sent from your phone or another worker to a chat that is already working shows at once on every screen that has the chat open. It used to appear only when the agent read it.
 - Scrolling up with the scrollbar, the keyboard or a middle click while a reply streams keeps your place. The chat no longer pulls you back to the bottom.
+- A long chat opens on its newest messages and brings in the earlier ones a page at a time, before you reach them. Scrolling up no longer stops or jumps at the top of what is loaded. A page that cannot be read is tried again by itself, then **Try again** appears.
 - While an agent thinks or works, the chat shows a small pill with an animated dot grid in your theme's colours. Thinking pulses outwards; working draws sparks inwards. It is one pill with one timer: while the agent thinks it says **Thinking for**, and pressing it opens the thought as it is written. A finished thought joins the turn's other steps.
 - The running tasks list names each swarm agent as it finishes, without opening the swarm. An agent or swarm that has run for ten minutes shows its last activity, and a warning after 30 quiet minutes.
 - Tool calls, agents, plans, swarms, git steps and chats share one set of state icons, and each draws itself in when its state changes.

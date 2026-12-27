@@ -5,7 +5,7 @@ import { createMessageSender, type MessageSenderDeps } from '$lib/stores/session
 import type { ActiveSessionState } from '$lib/stores/active-session';
 import { pendingQueue } from '$lib/stores/session/pending-queue';
 import { isUserScrollUpGesture } from '$lib/stores/session/auto-scroll';
-import { createTranscriptWindow } from './transcript-window';
+import { createTranscriptWindow, pagingLead } from './transcript-window';
 import { landedFromQueue } from '$lib/utils/queue-handoff';
 import { visibleTurnError } from '$lib/stores/session/turn-error-banner';
 import { readFileSync } from 'node:fs';
@@ -458,7 +458,7 @@ describe('MessageArea followed-floor coordinate ownership', () => {
 const anchorMaintenance = between('async function maintainCurrentTurnAnchor(', 'function followGrowthNow()')
 	.replace('beforeShrink?: number', 'beforeShrink');
 
-const rangeShift = between('function applyMountedRange(', 'function loadOlderItems()')
+const rangeShift = between('function applyMountedRange(', 'function loadOlderItems(')
 	.replace('next: TranscriptRange', 'next').replaceAll('<HTMLElement>', '')
 	.replace('let delta: number | undefined;', 'let delta;');
 
@@ -535,23 +535,23 @@ const olderEdgeRule = (source.match(/function olderEdgeDistance\(scrollTop: numb
 const readerScrollEdge = between('// Shift only in the reader\'s direction', '// Save scroll position');
 const readerWheel = between('function handleWheel(', '// Touch: accumulate').replace('e: WheelEvent', 'e');
 const readerTouch = between('let touchLastY = 0;', '/**\n\t * Put a reader').replaceAll('e: TouchEvent', 'e');
-const readerLoadOlder = between('function loadOlderItems()', 'function loadNewerItems()');
+const readerLoadOlder = between('function loadOlderItems(', 'function loadNewerItems()');
+const readerPrefetch = between('const OLDER_TURNS_LEAD', '/** The saved range, where');
 function readerEdgeProbe(kind: 'scroll' | 'wheel' | 'touch' | 'explicit', top: number, gap: number, overrides = {}) {
-	const env = { top, gap, up: true, shifting: false, held: false, older: 0, follows: true, preserveReading: false, start: 10, leftOut: false, loads: 0, ...overrides };
-	new Function('env', 'kind', 'isUserScrollUpGesture', 'overOpenThought', `
+	const env = { top, gap, up: true, shifting: false, held: false, older: 0, follows: true, start: 10, leftOut: false, loads: 0, ...overrides };
+	new Function('env', 'kind', 'isUserScrollUpGesture', 'overOpenThought', 'pagingLead', `
+		const headHeight = () => 0;
 		let leadingGap = env.gap, windowShifting = env.shifting, mountedStart = env.start, mountedEnd = 100;
 		const $activeSession = { olderHistory: env.failed ? 'failed' : env.leftOut ? 'available' : null };
-		const earlierShown = mountedStart > 0 || env.leftOut, pageOlderOnceLoaded = () => { env.loads++; };
+		const earlierShown = mountedStart > 0 || env.leftOut, pageOlderOnceLoaded = (automatic) => { env.loads++; env.automatic = automatic; };
 		const containerRef = { scrollTop: env.top, scrollHeight: 10000, clientHeight: 634 };
 		const currentScrollTop = env.top, lastScrollMetrics = { scrollTop: env.top + (env.up ? 120 : -120) };
 		const manualNavigationReleaseUntil = env.held ? Date.now() + 10000 : 0, displayItems = Array(100);
 		const disengageAutoScroll = () => { env.follows = false; };
-		const transcriptWindow = { loadOlder: options => {
-				env.preserveReading = options?.preserveReading === true;
-				return { start: 6, end: 30 };
-			} };
+		const transcriptWindow = { loadOlder: () => ({ start: 6, end: 30 }) };
 		const applyMountedRange = () => { env.older++; }, loadNewerItems = () => {};
 		${olderEdgeRule}
+		${readerPrefetch}
 		${readerLoadOlder}
 		${readerWheel}
 		${readerTouch}
@@ -562,7 +562,7 @@ function readerEdgeProbe(kind: 'scroll' | 'wheel' | 'touch' | 'explicit', top: n
 			handleTouchStart({ touches: [{ clientY: 100 }] });
 			handleTouchMove({ touches: [{ clientY: env.up ? 120 : 80 }] });
 		}
-	`)(env, kind, isUserScrollUpGesture, () => false);
+	`)(env, kind, isUserScrollUpGesture, () => false, pagingLead);
 	return env;
 }
 
@@ -572,10 +572,10 @@ describe('older paging uses the retained mounted origin', () => {
 			expect(readerEdgeProbe(kind, top, 3285.7)).toMatchObject({ older: 1, follows: false });
 		});
 		it(`${kind} does not page before approaching the mounted content`, () => {
-			expect(readerEdgeProbe(kind, 4285.7, 3285.7).older).toBe(0);
+			expect(readerEdgeProbe(kind, 3285.7 + pagingLead(634) + 1, 3285.7).older).toBe(0);
 		});
 		it(`${kind} retains the zero-gap boundary behavior`, () => {
-			expect(readerEdgeProbe(kind, kind === 'scroll' ? 899 : 0, 0)).toMatchObject({ older: 1, follows: false, preserveReading: true });
+			expect(readerEdgeProbe(kind, kind === 'scroll' ? pagingLead(634) - 1 : 0, 0)).toMatchObject({ older: 1, follows: false });
 		});
 		it(`${kind} does not load older history while moving newer`, () => {
 			expect(readerEdgeProbe(kind, 1500, 3285.7, { up: false }).older).toBe(0);
@@ -584,18 +584,23 @@ describe('older paging uses the retained mounted origin', () => {
 			expect(readerEdgeProbe(kind, 1500, 3285.7, { shifting: true }).older).toBe(0);
 		});
 	}
-	it.each(['scroll', 'wheel', 'touch', 'explicit'] as const)('%s at the top of a chat opened on its newest turns loads the rest', kind => {
+	it.each(['scroll', 'wheel', 'touch', 'explicit'] as const)('%s at the top of a chat opened on its newest turns loads the turns before them', kind => {
 		expect(readerEdgeProbe(kind, 0, 0, { start: 0, leftOut: true })).toMatchObject({ loads: 1, older: 0, follows: false });
 		if (kind !== 'explicit') expect(readerEdgeProbe(kind, 0, 0, { start: 0 }).loads).toBe(0);
-		// After a load that failed only the button asks again, not every scroll.
-		expect(readerEdgeProbe(kind, 0, 0, { start: 0, leftOut: true, failed: true }).loads).toBe(kind === 'explicit' ? 1 : 0);
+		// The loader holds scrolling back for a while after a failure; the button asks at once.
+		expect(readerEdgeProbe(kind, 0, 0, { start: 0, leftOut: true, failed: true }))
+			.toMatchObject({ loads: 1, automatic: kind !== 'explicit' });
+	});
+	it.each(['scroll', 'wheel', 'touch', 'explicit'] as const)('%s reads the next page before the reader is out of rows', kind => {
+		expect(readerEdgeProbe(kind, 0, 0, { start: 24, leftOut: true })).toMatchObject({ older: 1, loads: 1, automatic: true });
+		expect(readerEdgeProbe(kind, 0, 0, { start: 25, leftOut: true })).toMatchObject({ older: 1, loads: 0 });
 	});
 	it('ordinary scroll still respects an explicit navigation hold', () => {
 		expect(readerEdgeProbe('scroll', 1500, 3285.7, { held: true }).older).toBe(0);
 	});
-	it('Show earlier is explicit navigation, not speculative older paging', () => {
-		expect(readerEdgeProbe('explicit', 0, 0)).toMatchObject({ older: 1, follows: false, preserveReading: false });
-		expect(source).toContain('class="earlier-button" onclick={loadOlderItems}');
+	it('Show earlier is the same step a scroll takes', () => {
+		expect(readerEdgeProbe('explicit', 0, 0)).toMatchObject({ older: 1, follows: false });
+		expect(source).toContain('class="earlier-button" onclick={() => loadOlderItems()}');
 	});
 });
 
@@ -607,7 +612,8 @@ function olderPagingAnchorProbe(expensive: boolean) {
 	const env = { top: 24, ticks: [] as (() => void)[] };
 	const state = new Function('env', 'expensive', 'createTranscriptWindow', `
 		let costs = [1000, expensive ? 8000 : 1000, 1000, 2000];
-		const transcriptWindow = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getReadingIndex: () => 3 });
+		const transcriptWindow = createTranscriptWindow({ cost: i => costs[i], budget: 12000, getReadingIndex: () => 3,
+			getVisibleRange: () => ({ start: 2, end: 4 }) });
 		transcriptWindow.setItemCount(4);
 		transcriptWindow.setItemCount(4, { followTail: false });
 		costs = [1000, expensive ? 8000 : 1000, 1000, 6000];
@@ -629,10 +635,11 @@ function olderPagingAnchorProbe(expensive: boolean) {
 		const readScrollMetrics = () => ({ scrollTop: env.top });
 		const tick = () => new Promise(resolve => env.ticks.push(resolve));
 		const refreshLatestTurnTailReserve = () => {}, disengageAutoScroll = () => {};
+		const bringOlderTurnsAhead = () => {};
 		${rangeShift}
 		${readerLoadOlder}
 		const before = rows[3].getBoundingClientRect().top;
-		loadOlderItemsAutomatically();
+		loadOlderItems(true);
 		return () => ({ range: mountedRange, before, top: rows[3].getBoundingClientRect().top,
 			connected: rows[3].isConnected, shifting: windowShifting });
 	`)(env, expensive, createTranscriptWindow) as () => { range: { start: number; end: number }; before: number; top: number; connected: boolean; shifting: boolean };
@@ -646,7 +653,7 @@ describe('automatic older paging preserves the reading reply anchor', () => {
 		const probe = olderPagingAnchorProbe(expensive);
 		await probe.flush();
 		const state = probe.state();
-		expect(state).toMatchObject({ connected: true, shifting: false, range: { start: expensive ? 2 : 0, end: 4 } });
+		expect(state).toMatchObject({ connected: true, shifting: false, range: { start: 1, end: 4 } });
 		expect(state.top).toBe(state.before);
 	});
 });

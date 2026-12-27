@@ -692,14 +692,14 @@
 			// Further presses would only show this prompt again: go on once, when
 			// the older ones are in, unless another key came in between.
 			const stillWanted = recall.wait();
-			if (stillWanted) void activeSession.loadFullHistory().then((loaded) => {
+			if (stillWanted) void activeSession.loadOlderPage().then((loaded) => {
 				if (!stillWanted()) return;
 				recall.stopWaiting();
 				if (loaded && sessionId === get(activeSession).sessionId) recallPrompt('up');
 			});
 			return true;
 		}
-		if (olderHistory && composerIsEmpty()) void activeSession.loadFullHistory();
+		if (olderHistory && composerIsEmpty()) void activeSession.loadOlderPage({ automatic: true });
 		const step = recall.step(direction, history, composerIsEmpty());
 		if (!step) return false;
 		if (step.text) editorRef?.setPlainText(step.text);

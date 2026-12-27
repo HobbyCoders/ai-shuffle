@@ -1,0 +1,57 @@
+/**
+ * The desktop chat's frame. It has no bar across the top: the chat's title
+ * starts the transcript (ChatHead, drawn by MessageArea), and once that is out
+ * of sight a small one lies on the transcript's top edge (ChatEdge, drawn by
+ * MainPanel, which owns this object). The phone keeps its bar and has no frame.
+ */
+export const CHAT_FRAME = Symbol('chat-frame');
+
+/** What the chat says about itself: its title and the quiet line under it. */
+export interface ChatPlace {
+	sessionId: string | null;
+	title: string;
+	project: string | null;
+	branch: string | null;
+	/** The worker, when the chat runs on another device than this one. */
+	worker: string | null;
+}
+
+export interface ChatFrame {
+	readonly active: boolean;
+	readonly place: ChatPlace;
+	/** Room (px) the top edge takes over the transcript: what a prompt stops under. */
+	readonly topRoom: number;
+	/** Room (px) the Git pill needs beside a title in its way, else 0. */
+	readonly cornerRoom: number;
+	/** Too narrow for the pill beside the large title, which sits under it then. */
+	readonly tight: boolean;
+	/** The large title is on screen. MessageArea's title reports it. */
+	titleInView: boolean;
+	/** The transcript has left its start, so its rows pass under the top edge. */
+	scrolled: boolean;
+}
+
+/** The small title's line at the top edge, in px. */
+export const EDGE_ROOM = 56;
+/** The reading column (--column-width) and the air between it and the pill. */
+const COLUMN = 740;
+const PILL_EDGE = 16;
+const PILL_HEIGHT = 40;
+
+/**
+ * Where the pill meets the text. Wide windows have it beside the column and
+ * nothing gives way; in a narrower one the top edge covers the pill's height
+ * and a title keeps clear of it.
+ */
+export function cornerGeometry(input: { width: number; pillWidth: number; pillTop: number }): { topRoom: number; cornerRoom: number; tight: boolean } {
+	const { width, pillWidth, pillTop } = input;
+	const beside = Math.max(0, (width - COLUMN) / 2);
+	const reach = pillWidth > 0 ? pillWidth + PILL_EDGE + 12 : 0;
+	if (!width || beside >= reach) return { topRoom: EDGE_ROOM, cornerRoom: 0, tight: false };
+	return { topRoom: Math.max(EDGE_ROOM, pillTop + PILL_HEIGHT + 4), cornerRoom: Math.ceil(reach - beside), tight: width - reach < 360 };
+}
+
+/** The line's words: "Storefront, feat/search, on worker-b". */
+export function placeWords(place: ChatPlace): string {
+	return [place.project, place.branch, place.worker && `on ${place.worker}`].filter(Boolean).join(', ');
+}

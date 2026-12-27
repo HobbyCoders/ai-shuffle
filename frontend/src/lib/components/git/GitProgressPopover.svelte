@@ -326,6 +326,18 @@
 		color: var(--foreground);
 	}
 
+	/* In the desktop's Git panel: its text sizes, and no box in a box. */
+	:global(.pills) .git-progress { margin: 16px 0 0; padding: 14px 16px; border: 0; border-radius: 14px; background: var(--muted); }
+	:global(.pills) .git-progress.error { background: color-mix(in oklab, var(--destructive) 8%, var(--popover)); }
+	:global(.pills) .gp-title { font-size: 14px; }
+	:global(.pills) :is(.gp-step, .gp-empty, .gp-error-msg) { font-size: 13.5px; line-height: 19px; }
+	:global(.pills) .gp-icon { height: 19px; }
+	:global(.pills) :is(.gp-detail, .gp-step-error, .gp-why, .gp-note, .gp-files-label, .gp-path) { font-size: 12.5px; line-height: 17px; }
+	:global(.pills) :is(.gp-action, .gp-dismiss) { min-height: 34px; padding: 0 14px; border: 0; border-radius: 17px; background: color-mix(in oklab, var(--foreground) 7%, transparent); color: var(--foreground); font-size: 13px; font-weight: 600; }
+	:global(.pills) :is(.gp-action, .gp-dismiss):hover:not(:disabled) { background: color-mix(in oklab, var(--foreground) 12%, transparent); }
+	:global(.pills) .gp-action.primary { background: var(--action); color: var(--action-foreground); }
+	:global(.pills) .gp-action.primary:hover:not(:disabled) { background: var(--action-hover); }
+
 	/* Icon colors */
 	:global(.sheet-layout) .gp-dismiss,
 	:global(.sheet-layout) .gp-action { min-height: 44px; }

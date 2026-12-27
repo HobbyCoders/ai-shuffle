@@ -5,6 +5,7 @@ import pytest
 
 @pytest.mark.parametrize("path", [
     "/api/v1/auth/github/status",
+    "/api/v1/sessions/some-chat/events/earlier?before=10",
     "/api/v1/documentation",
     "/api/v1/documentation/search?q=setup",
     "/api/v1/documentation/reload",
