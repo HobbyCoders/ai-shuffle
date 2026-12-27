@@ -2965,7 +2965,7 @@ IS_WORKER_BACKFILL_MARKER = "migration:sessions_is_worker_backfilled"
 MIGRATIONS_FINGERPRINT_KEY = "schema_migrations_fingerprint"
 
 #: Set once a worker (instance id appended) has kept the phones it already had.
-PHONES_IN_USE_MARKER = "mobile_phones_in_use_approved:"
+PHONES_IN_USE_MARKER = "migration:mobile_phones_in_use_approved:"
 
 
 def _get_marker(cursor, key: str) -> Optional[str]:
