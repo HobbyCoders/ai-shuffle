@@ -45,7 +45,7 @@ export interface UsageAccount {
 	main: UsageSlot[];
 	/** A dollar balance; `onKey` when it is one key's limit. */
 	balance: { amount: string; onKey: boolean; danger: boolean } | null;
-	/** The balance leads even when the account also reports windows. */
+	/** The dollars lead even when the account also reports windows. */
 	balanceLeads: boolean;
 	/** The credits line as a sentence, or null. */
 	credits: string | null;
@@ -149,7 +149,9 @@ export function usageFigure(account: UsageAccount): UsageFigure {
 	const slot = leadSlot(account.main);
 	const { balance } = account;
 	if (balance && (account.balanceLeads || !slot)) {
-		return { kind: 'balance', text: balance.amount, suffix: ' left', severity: balance.danger ? 'danger' : 'neutral', slot: null };
+		// A key's limit runs low as its window does.
+		const low = balance.onKey && slot ? slot.severity : 'neutral';
+		return { kind: 'balance', text: balance.amount, suffix: ' left', severity: balance.danger ? 'danger' : low, slot: null };
 	}
 	if (slot) return { kind: 'window', text: `${slot.pct}%`, suffix: account.suffix, severity: slot.severity, slot };
 	return { kind: 'none', text: account.note ?? '—', suffix: '', severity: 'neutral', slot: null };

@@ -1401,7 +1401,10 @@
 			// Not every provider reports what is left; say so where the figure stands alone.
 			suffix: showsRemaining ? ' left' : inline ? '' : ' used',
 			balance: credit?.amount ? { amount: credit.amount, onKey: credit.onKey === true, danger: credit.exhausted === true } : null,
-			balanceLeads: creditsNum(pb.credits, 'balance_remaining') != null,
+			// A key's own dollar limit says more than its percentage, until the limit
+			// starts over: the dollars are the last period's then.
+			balanceLeads: creditsNum(pb.credits, 'balance_remaining') != null ||
+				(!inline && credit?.onKey === true && !Object.values(pb.windows).some((w) => windowRolledOver(w, nowMs))),
 			credits,
 			note: uncovered ? 'Not reported' : failed ?? (credit && !credit.amount && pb.providerType !== 'chatgpt' ? credit.short : readsBalance ? 'Balance unavailable' : null),
 			pending: uncovered ? `No limit reported for ${chatModel.label}` : (readsBalance ? credits : null) ?? meta.text,

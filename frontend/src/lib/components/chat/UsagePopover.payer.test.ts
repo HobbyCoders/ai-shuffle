@@ -489,6 +489,30 @@ describe('a refused credential', () => {
 		expect(text(within(phone()).getByRole('button', { name: /^API keys/ }))).toContain('$99.00 left');
 	});
 
+	it('gives way to the dollars a limited key may still spend, until that limit starts over', async () => {
+		chat({ liveProvider: 'router' });
+		// As `_openrouter_windows_and_credits` reports a $5 or $0.40 rest of a $10 limit.
+		const key = (left: number, resets_at: string | null) => ({ ...KEY, status: 'fresh' as const, fetched_at: T0, last_error_kind: null,
+			credits: { limit: 10, limit_remaining: left }, windows: [{ type: 'credit_limit', utilization: 100 - left * 10, resets_at }] });
+		for (const providers of [[ACCOUNT, key(5, null)], [key(5, at(9))]]) {
+			readings(providers);
+			await open();
+			expect(hero()).toMatch(/\$5\.00 left On this key$/);
+			await press(line('provider:router'));
+			expect(text(popover())).toContain('50% left');
+			cleanup();
+		}
+		readings([key(0.4, at(9))]);
+		await open();
+		expect(hero()).toContain('$0.40 left');
+		expect(popover().querySelector('.danger')).not.toBeNull();
+		cleanup();
+		// A limit that started over since: the dollars are the last period's.
+		readings([key(0, at(-1))]);
+		await open();
+		expect(hero()).toContain('100% left');
+	});
+
 	it('is what the phone’s row says as well', async () => {
 		readings([KEY]);
 		const page = phone();
