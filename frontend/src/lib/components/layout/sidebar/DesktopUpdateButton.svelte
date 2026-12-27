@@ -264,8 +264,10 @@
 	const panelLabel = $derived(blocked ? 'Work is still running' : stopping ? 'Stopping running work' : restartQueued ? 'Restart requested' : 'Restart scheduled');
 	// The controls that fit any waiting worker; stop and restart stay visible but disabled while one is in flight.
 	// A worker that must check first holds the restart: stop and restart would not be sent (#361).
-	const offerStop = $derived(!checkHeld && !preparing && (restartWaits.some(w => w.view.controls.stop) || restartLocked));
-	const offerWhenIdle = $derived(!checkHeld && !preparing && (restartWaits.some(w => w.view.controls.whenIdle) || (restartLocked && !deferred)));
+	// So does one whose state is unknown (a failed check, a refusal, no answer): a new check is the way on.
+	const restartHeld = $derived(checkHeld || (staged > 0 && !preparing && unknown.length > 0));
+	const offerStop = $derived(!restartHeld && !preparing && (restartWaits.some(w => w.view.controls.stop) || restartLocked));
+	const offerWhenIdle = $derived(!restartHeld && !preparing && (restartWaits.some(w => w.view.controls.whenIdle) || (restartLocked && !deferred)));
 	const offerCancel = $derived(restartWaits.some(w => w.view.controls.cancel));
 	// Only the partial outcome keeps the button up: clicking shows who was left behind.
 	const outcomeOnly = $derived(!!partialNote && !busy && !ready && !available && !error && !restartWaits.length);
@@ -873,10 +875,10 @@
 					{/each}
 					{#if restartLocked}<p class="wait-note">Another stop or restart can be requested once this one finishes.</p>{/if}
 					{#if providerNote && !restartLocked}<p class="wait-text check-first"><i class="tone-dot busy" aria-hidden="true"></i><span>{providerNote}</span></p>{/if}
-					{#if checkHeld && !restartLocked}<p class="wait-text check-first"><i class="tone-dot warn" aria-hidden="true"></i><span>{checkWhy} Restart controls return once every worker is staged.</span></p>{/if}
+					{#if restartHeld && !restartLocked}<p class="wait-text check-first"><i class="tone-dot warn" aria-hidden="true"></i><span>{checkHeld ? `${checkWhy} Restart controls return once every worker is staged.` : `${held || 'Checking worker status…'} Restart controls return once every worker has answered.`}</span></p>{/if}
 					<div class="panel-actions">
-						{#if checkHeld && !restartLocked}<button type="button" class="panel-primary" disabled={pending} onclick={() => { closePanel(); void checkForUpdates(); }}>Check for updates</button>{/if}
-						{#if canPrepare && !checkHeld && !restartLocked}<button type="button" class="panel-primary" disabled={busy} onclick={() => { closePanel(); void activate(); }}>{action}</button>{/if}
+						{#if restartHeld && !restartLocked}<button type="button" class="panel-primary" disabled={pending} onclick={() => { closePanel(); void checkForUpdates(); }}>Check for updates</button>{/if}
+						{#if canPrepare && !restartHeld && !restartLocked}<button type="button" class="panel-primary" disabled={busy} onclick={() => { closePanel(); void activate(); }}>{action}</button>{/if}
 						{#if offerWhenIdle}<button type="button" class="panel-primary" disabled={pending || restartLocked} onclick={() => restartLater('when_idle')}>Restart when work finishes</button>{/if}
 						{#if offerStop}<button type="button" class="panel-danger" disabled={pending || restartLocked} onclick={() => restartLater('stop')}>Stop running work and restart</button>{/if}
 						{#if offerCancel}<button type="button" class="panel-outline" disabled={pending} onclick={cancelRestart}>Cancel schedule</button>{/if}

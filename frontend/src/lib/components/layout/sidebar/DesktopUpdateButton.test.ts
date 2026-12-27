@@ -767,6 +767,21 @@ describe('only the workers that need it', () => {
   expect(announcedStatus()).toContain('Build failed');
  });
 
+ it.each([
+  ['a failed check', { phase: 'error', role: 'unknown', label: 'Feed unreachable', error: 'Feed unreachable', version: 'bbbb', running_version: 'bbbb' }, 'Feed unreachable'],
+  ['no answer', { phase: 'unknown', supported: false, role: 'unknown', label: 'Status unavailable' }, 'Status unavailable']
+ ])('offers a check, not a restart the server refuses, while %s holds it', async (_name, other, why) => {
+  const staged = { ...behind, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart', install_state: 'blocked', wait_reason: 'running_work', blocked_by: work };
+  api.get.mockResolvedValue({ ...all({ ...current, ...other }, staged), plan: { action: 'check', ready: false, held: `Restart waits for Studio (${why}).` } });
+  render(DesktopUpdateButton);
+  await fireEvent.click((await screen.findAllByRole('button'))[0]);
+  const panel = await screen.findByRole('dialog');
+  expect(panel.textContent).toContain(`Restart waits for Studio (${why}).`);
+  expect(screen.queryByRole('button', { name: /^Stop|^Restart when/ })).toBeNull();
+  await fireEvent.click([...panel.querySelectorAll('button')].find(b => b.textContent === 'Check for updates')!);
+  await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action: 'check' }));
+ });
+
  it('counts a container as current only once it read the feed', async () => {
   // An older server sends no roles; the container names its running version while idle.
   const container = { ...current, role: undefined, label: undefined, version: 'aaaa', running_version: 'aaaa', channel: 'nightly', checked_at: 5 };
