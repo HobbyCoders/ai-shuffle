@@ -179,6 +179,19 @@ describe('check for updates', () => {
 		});
 	});
 
+	it('waits for the vendors before it calls a worker up to date', async () => {
+		await ready();
+		const claude = { provider: 'claude', name: 'Claude Code', installed_version: '2.1.3', latest_version: '2.1.9', state: 'available', message: null };
+		snapshots = [[self('checking')], [self('idle', { checked_at: 5, providers: [], providers_checking: true })],
+			[self('idle', { checked_at: 5, providers: [claude], providers_checking: false })]];
+		await state.check();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(state.checking).toBe(true);
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(state.checking).toBe(false);
+		expect(state.rows?.[0].text).toContain('Claude Code');
+	});
+
 	it('reports a refused request and does not poll', async () => {
 		await ready();
 		transport.post.mockRejectedValueOnce({ detail: 'Application updates are disabled in Account settings' });

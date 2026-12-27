@@ -735,6 +735,35 @@ describe('only the workers that need it', () => {
   expect(screen.queryByRole('button', { name: /Stop/ })).toBeNull();
  });
 
+ it('downloads for another worker first when a staged one is busy', async () => {
+  const staged = { ...behind, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart', install_state: 'blocked', wait_reason: 'running_work', blocked_by: work };
+  api.get.mockResolvedValue(all({ ...current, phase: 'available', role: 'available', version: 'bbbb', label: 'Update available; not downloaded' }, staged));
+  render(DesktopUpdateButton);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Download update' }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action: 'download' }));
+  expect(screen.queryByRole('button', { name: /Stop|Restart when/ })).toBeNull();
+ });
+
+ it('retries only the provider from the installer panel, also with an update staged', async () => {
+  api.get.mockResolvedValue(all({ ...current, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart', remedy: 'installer', installer_recommended: true, error: 'No restore point',
+   providers: [{ ...claude, state: 'failed', message: 'Network down' }] }));
+  render(DesktopUpdateButton);
+  await waitFor(() => expect(screen.queryAllByRole('button').length).toBeGreaterThan(0));
+  await fireEvent.click(screen.getAllByRole('button')[0]);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Update Claude Code' }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action: 'update-providers' }));
+ });
+
+ it('counts a container as current only once it read the feed', async () => {
+  // An older server sends no roles; the container names its running version while idle.
+  const container = { ...current, role: undefined, label: undefined, version: 'aaaa', running_version: 'aaaa', channel: 'nightly', checked_at: 5 };
+  const found = { ...behind, role: undefined, label: undefined, phase: 'ready', version: 'bbbb', running_version: 'aaaa', channel: 'nightly', checked_at: 9 };
+  api.get.mockResolvedValue(all(container, found));
+  render(DesktopUpdateButton);
+  await fireEvent.focus(await screen.findByRole('button', { name: 'Download update' }));
+  expect((await screen.findByRole('tooltip')).textContent).toContain('Not checked yet; will check and download');
+ });
+
  it('does not report a worker whose first status read is still on its way', async () => {
   api.get.mockResolvedValue(all({ ...current, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart' },
    { ...behind, phase: 'unknown', role: 'unknown', label: 'Checking worker status…', reading: true }));

@@ -59,6 +59,8 @@ export interface UpdateWorker extends WaitingFields, UpdateRuntimeStatus {
 	data_kept?: boolean;
 	/** Claude Code and Antigravity updates there; older workers omit them. */
 	providers?: ProviderUpdate[] | null;
+	/** The vendors have not answered that worker yet. */
+	providers_checking?: boolean | null;
 }
 
 /** One worker's answer to POST /settings/application-updates {action: 'check'}. */
@@ -388,7 +390,7 @@ export class UpdatesState {
 						continue;
 					}
 					// Queued counts as started: once it is neither queued nor checking, the check ran.
-					const busy = worker.online && (worker.phase === 'checking' || !!worker.request_pending);
+					const busy = worker.online && (worker.phase === 'checking' || !!worker.request_pending || !!worker.providers_checking);
 					if (busy) seenChecking.add(worker.device_id);
 					// A refusal from a worker seen checking is not its answer; its own check is.
 					const own = receipt?.accepted === false && seenChecking.has(worker.device_id) ? undefined : receipt;

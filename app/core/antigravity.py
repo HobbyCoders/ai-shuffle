@@ -658,7 +658,9 @@ def check_on_startup() -> bool:
     key = manifest_key()
     if not binary or source == "override" or key is None:
         return False
+    cli_update_check.begin(cli_update_check.ANTIGRAVITY)
     _check_task = asyncio.get_running_loop().create_task(_check_for_update(binary, source, key))
+    _check_task.add_done_callback(lambda _: cli_update_check.end(cli_update_check.ANTIGRAVITY))
     return True
 
 

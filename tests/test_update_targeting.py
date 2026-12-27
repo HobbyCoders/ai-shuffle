@@ -259,3 +259,120 @@ def test_check_for_updates_also_asks_the_vendors(setup, monkeypatch):
         await provider_updates._checking
     asyncio.run(scenario())
     assert asked == ["claude", "antigravity"]
+
+
+# ---- what a container reports ---------------------------------------------
+
+def container(phase="idle", **extra):
+    """docker/application_updates.py names the running revision in ``version`` until a check finds another."""
+    return {"supported": True, "allow_updates": True, "phase": phase, "version": A[:12], "running_version": A,
+            "channel": "nightly", "checked_at": 100.0, **extra}
+
+
+@pytest.mark.parametrize("state", [container(), container("error", error="Update check failed")])
+def test_a_container_that_has_not_seen_the_update_is_not_left_out(all_workers, state):
+    _, remote = all_workers
+    sent = peer_sends(remote, state)
+    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A, "channel": "nightly",
+                              "checkedAt": "2026-01-01T00:00:00Z"})
+    peer = asyncio.run(fleet.snapshot(fresh=True))["workers"][1]
+    assert peer["role"] == "available"
+    asyncio.run(fleet.dispatch("download"))
+    assert sent[-1] == "download"  # an idle one was also asked to check by itself
+
+
+def test_a_container_that_read_the_feed_since_is_current(all_workers):
+    _, remote = all_workers
+    peer_sends(remote, container(checked_at=4_000_000_000.0))
+    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A, "channel": "nightly",
+                              "checkedAt": "2026-01-01T00:00:00Z"})
+    assert asyncio.run(fleet.snapshot(fresh=True))["workers"][1]["role"] == "excluded"
+
+
+def test_a_restart_with_nothing_staged_here_is_refused_and_never_verified(setup, monkeypatch):
+    monkeypatch.setattr(updates, "status", lambda: container())
+    result = asyncio.run(fleet.dispatch("install", scope="current"))
+    assert result["results"][0]["accepted"] is False
+    assert fleet.progress.load() is None
+
+
+# ---- a restart against a running provider job -------------------------------
+
+@pytest.mark.parametrize("mode", [None, "stop"])
+def test_the_restarting_worker_itself_refuses_while_a_provider_installs(claude, monkeypatch, mode):
+    """Whoever asks, also an older worker whose plan knows nothing of providers."""
+    stopped = []
+    monkeypatch.setattr(fleet, "_stop_then_restart", lambda *a: stopped.append(a))
+    monkeypatch.setattr(desktop_lifecycle, "active_session_ids", lambda: ["s1"])
+    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
+    claude_cli_install.start("update")
+    result = asyncio.run(fleet._local_action("install", "r1", mode))
+    assert result["accepted"] is False and "Claude Code is still updating" in result["reason"]
+    assert stopped == [] and updates._desktop_request is None
+
+
+def test_a_scheduled_restart_waits_for_the_provider_job_too(claude, monkeypatch):
+    monkeypatch.setattr(fleet, "DEFER_POLL_SECONDS", 0.01)
+
+    async def idle():
+        return []
+    monkeypatch.setattr(desktop_lifecycle, "reconciled_active_session_ids", idle)
+    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
+    claude_cli_install.start("update")
+
+    async def scenario():
+        assert (await fleet._local_action("install", "r2", "when_idle"))["deferred"]
+        task = fleet._deferred["task"]
+        await asyncio.sleep(0.1)
+        assert updates._desktop_request is None and not task.done()
+        finish("failed", "Network down")  # a failed one holds nothing back
+        await asyncio.wait_for(task, 2)
+        assert updates._desktop_request["action"] == "install"
+    asyncio.run(scenario())
+
+
+# ---- provider answers that arrive late ---------------------------------------
+
+def test_a_slow_reading_reaches_the_next_status(claude, monkeypatch):
+    monkeypatch.setattr(provider_updates, "STATUS_WAIT_SECONDS", 0.02)
+    real = provider_updates.found
+
+    async def scenario():
+        async def slow():
+            await asyncio.sleep(0.1)
+            return await real()
+        monkeypatch.setattr(provider_updates, "found", slow)
+        assert await provider_updates.status() == []
+        await asyncio.sleep(0.3)
+        assert [row["state"] for row in await provider_updates.status()] == ["available"]
+    asyncio.run(scenario())
+
+
+def test_a_vendor_that_has_not_answered_is_still_checking(setup, monkeypatch):
+    monkeypatch.setattr(cli_update_check, "_asking", {})
+    seen = []
+
+    def latest():
+        seen.append(provider_updates.checking())
+        raise OSError("offline")
+    monkeypatch.setattr(claude_cli_install, "latest_release", latest)
+    cli_update_check.begin("claude")
+    assert asyncio.run(fleet.snapshot())["workers"][0]["providers_checking"] is True
+    claude_cli_install._check("2.1.3")
+    assert seen == [True] and provider_updates.checking() is False
+    cli_update_check.begin("claude")
+    monkeypatch.setitem(cli_update_check._asking, "claude", 0.0)  # a lost check never holds the answer
+    assert provider_updates.checking() is False
+
+
+def test_the_provider_only_action_never_touches_the_app_update(claude):
+    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
+    claude_cli_install._job = {"kind": "update", "state": "running"}
+    finish("failed", "Network down")
+    result = asyncio.run(fleet.dispatch("update-providers"))
+    assert result["sent"] == "update-providers" and claude.started == ["update"]
+    assert updates._desktop_request is None
+    claude_cli_install._job = None
+    cli_update_check.forget("claude")
+    with pytest.raises(fleet.UpdateNotSent, match="No provider update"):
+        asyncio.run(fleet.dispatch("update-providers"))

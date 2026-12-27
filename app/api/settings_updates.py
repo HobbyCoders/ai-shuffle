@@ -23,7 +23,7 @@ class UpdatePolicy(BaseModel):
 
 
 class UpdateAction(BaseModel):
-    action: Literal["check", "download", "install", "cancel", "refresh-updater"]
+    action: Literal["check", "download", "install", "cancel", "update-providers", "refresh-updater"]
     # Install only, when sessions are running: restart once they finish, or
     # stop them first. "cancel" drops a waiting "when_idle" restart.
     mode: Literal["when_idle", "stop"] | None = None

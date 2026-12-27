@@ -1228,7 +1228,7 @@ Ask the updater to check for, download or install an update.
 
 **Auth:** Owner only. Refused with `403` when the request comes from an agent's in-app browser preview.
 
-**Body (JSON):** `action` (required): `check`, `download`, `install` or `cancel`. `mode` (optional, `install` only): `when_idle` or `stop`. `scope` (optional): `current` acts on this worker only, even when "Update all workers" is on; omitted follows that setting.
+**Body (JSON):** `action` (required): `check`, `download`, `install`, `cancel` or `update-providers` (only the Claude Code and Antigravity updates). `mode` (optional, `install` only): `when_idle` or `stop`. `scope` (optional): `current` acts on this worker only, even when "Update all workers" is on; omitted follows that setting.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/settings/application-updates \
@@ -1267,7 +1267,7 @@ Update status of this worker and, when `update_all_workers` is on or an install 
 }
 ```
 
-`providers` lists the Claude Code and Antigravity updates on that worker, and is empty when there are none. `state` is `available`, `updating`, `updated` (for ten minutes) or `failed`. A worker on an older version omits the field.
+`providers` lists the Claude Code and Antigravity updates on that worker, and is empty when there are none. `state` is `available`, `updating`, `updated` (for ten minutes) or `failed`. `providers_checking` is `true` while a worker still waits for Anthropic or Google to answer. A worker on an older version omits both fields.
 
 `operation` tracks the most recent install across workers (`null` when there is none). Its `phase` is `waiting`, `complete` or `error`, and each entry in its `workers` has a `status` and `message`.
 

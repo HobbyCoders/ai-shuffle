@@ -31,7 +31,7 @@ MAX_ROWS = 8
 VERSION_SECONDS = 60
 
 _last: list[dict[str, Any]] = []
-_reading: asyncio.Task[list[dict[str, Any]]] | None = None
+_reading: asyncio.Task[None] | None = None
 _checking: asyncio.Task[None] | None = None
 # A start that was refused before any job began: {provider: (when, why)}.
 _refused: dict[str, tuple[float, str]] = {}
@@ -142,6 +142,28 @@ async def _read() -> list[dict[str, Any]]:
     return rows
 
 
+async def _publish() -> None:
+    """Keep the reading whenever it lands, also after its caller stopped waiting."""
+    global _last
+    try:
+        _last = await _read()
+    except Exception as exc:  # noqa: BLE001 — an unreadable CLI must not hide the app's own update.
+        logger.warning("Provider updates: status unavailable (%s)", type(exc).__name__)
+        _last = []
+
+
+def running() -> list[str]:
+    """Providers whose install, update or removal runs here now: a restart would cut it off."""
+    from app.core import antigravity, claude_cli_install
+    jobs = {cli_update_check.CLAUDE: claude_cli_install.last_job(), cli_update_check.ANTIGRAVITY: antigravity.last_job()}
+    return [cli_update_check.NAMES[provider] for provider, job in jobs.items() if job and job["state"] == "running"]
+
+
+def checking() -> bool:
+    """Whether a vendor check is under way, so an empty list is not an answer yet."""
+    return (_checking is not None and not _checking.done()) or cli_update_check.checking()
+
+
 def _idle() -> bool:
     return not cli_update_check.pending() and not any(map(_job, cli_update_check.NAMES))
 
@@ -154,14 +176,8 @@ async def status(*, for_peer: bool = False) -> list[dict[str, Any]]:
         _last = []
         return []
     if _reading is None or _reading.done():
-        _reading = asyncio.ensure_future(_read())
-    try:
-        done, _ = await asyncio.wait({_reading}, timeout=STATUS_WAIT_SECONDS)
-        if done:
-            _last = _reading.result()
-    except Exception as exc:  # noqa: BLE001 — an unreadable CLI must not hide the app's own update.
-        logger.warning("Provider updates: status unavailable (%s)", type(exc).__name__)
-        _last = []
+        _reading = asyncio.ensure_future(_publish())
+    await asyncio.wait({_reading}, timeout=STATUS_WAIT_SECONDS)
     return await _peer_view(_last) if for_peer else list(_last)
 
 

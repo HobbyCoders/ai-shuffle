@@ -15,7 +15,7 @@
 	import { CHECK_IDLE_SETTLE_MS, CHECK_TIMEOUT_MS, OUTCOME_PHASES } from '$lib/components/settings/pages/update-check';
 
 	// Waiting fields (install_state, blocked_by...) come from update-waiting.ts; older peers omit them.
-	type Worker = WaitingFields & { device_id: string; device_name: string; is_self?: boolean; phase: string; supported: boolean; online: boolean; allow_updates: boolean; version?: string | null; running_version?: string | null; percent?: number | null; message?: string | null; error?: string | null; reason?: string | null; release?: string | null; notes?: string | null; request_pending?: boolean; channel?: string | null; checked_at?: number | null; role?: Role; label?: string; deferred?: boolean; notice?: string | null; remedy?: 'installer' | null; data_kept?: boolean; installer_recommended?: boolean; providers?: ProviderUpdate[] | null; reading?: boolean | null };
+	type Worker = WaitingFields & { device_id: string; device_name: string; is_self?: boolean; phase: string; supported: boolean; online: boolean; allow_updates: boolean; version?: string | null; running_version?: string | null; percent?: number | null; message?: string | null; error?: string | null; reason?: string | null; release?: string | null; notes?: string | null; request_pending?: boolean; channel?: string | null; checked_at?: number | null; role?: Role; label?: string; deferred?: boolean; notice?: string | null; remedy?: 'installer' | null; data_kept?: boolean; installer_recommended?: boolean; providers?: ProviderUpdate[] | null; providers_checking?: boolean | null; reading?: boolean | null };
 	/** The server's next step (app/core/update_workers.py plan()). Older servers omit it. */
 	type Plan = { action?: 'install' | 'download' | 'check'; ready?: boolean; held?: string | null };
 	type Snapshot = { allow_updates: boolean; update_all_workers: boolean; server_time?: number; workers: Worker[]; operation?: UpdateOperation | null; plan?: Plan | null };
@@ -162,8 +162,6 @@
 	const deferred = $derived(restartWaits.some(w => w.view.state === 'waiting_for_idle') || !!snapshot?.workers.some(w => w.deferred));
 	// A stop or restart request is in flight: never send a second one.
 	const restartLocked = $derived(stopping || restartQueued || !!optimistic);
-	// A restart held by running work and by a provider update not started yet: the click starts the update.
-	const providersFirst = $derived(blocked && !deferred && !restartLocked && !pending && ownProviders.some(row => row.item.state === 'available'));
 	const named = $derived(restartWaits.length > 1 || !!snapshot?.update_all_workers);
 	// A retained download on an idle updater: not installable until a check reads the feed again.
 	// The server includes it (role available, "Check for updates before restarting"); an older
@@ -174,6 +172,11 @@
 	const downloading = $derived(targets.some(row => row.role === 'preparing'));
 	// There is nothing to download for a retained download on an idle updater: its action is a check.
 	const available = $derived(targets.some(row => row.role === 'available' && row.wait?.reason !== 'updater_idle'));
+	// Something must still be prepared before any restart, on this worker or another: the
+	// server refuses a restart until then, so the click prepares it rather than ask about running work.
+	const canPrepare = $derived(available || ownProviders.some(row => row.item.state === 'available'));
+	const prepareFirst = $derived(blocked && !deferred && !restartLocked && !pending && canPrepare);
+	const preparing = $derived(available || downloading || ownProviders.length > 0);
 	const staged = $derived(targets.filter(row => row.role === 'staged').length);
 	const unknown = $derived(targets.filter(row => row.role === 'unknown'));
 	// Included workers whose update only the latest installer can finish
@@ -241,7 +244,7 @@
 	const startingUp = $derived(snapshot?.update_all_workers && restarting.length < rows.filter(row => row.worker.online).length ? restarting.join(', ') : '');
 	const headline = $derived(celebrating ? 'Update complete' : waiting ? `Waiting ${startingUp ? `for ${startingUp}` : 'on all workers'} to finish startup`
 		: stopping ? 'Stopping running work…' : restartQueued ? 'Restart requested' : deferred ? 'Restarts when work finishes'
-		: operationError ? outcomeInfo!.headline : error ? 'Update needs attention' : providersFirst ? action : blocked ? 'Ready; waiting for running work'
+		: operationError ? outcomeInfo!.headline : error ? 'Update needs attention' : prepareFirst ? action : blocked ? 'Ready; waiting for running work'
 		: partialNote ? outcomeInfo!.headline : updatingProviders && !pending ? `Updating ${providerNames(providersUpdating.map(row => row.item))}…` : busy ? 'Preparing updates…' : action);
 	// Name who must check first once another worker already waits staged for it.
 	const checkWhy = $derived(staged > 0
@@ -252,7 +255,7 @@
 	const waitText = $derived(restartWaits.map(w => `${named ? `${w.worker.device_name}: ` : ''}${waitingSummary(w.view)}`).join(' '));
 	const providerSummary = $derived(providersFound.map(({ item }) => item).filter((item, i, all) => all.findIndex(other => other.provider === item.provider) === i)
 		.map(item => `${item.name} ${item.latest_version}`).join(' and '));
-	const summary = $derived(error || (providersFirst ? `${providerNote} Click to update it.` : waitText) || (updatingProviders && !pending ? headline : busy ? `Preparing updates…${progressNote}`
+	const summary = $derived(error || (prepareFirst ? (available ? '' : `${providerNote} Click to update it.`) : waitText) || (updatingProviders && !pending ? headline : busy ? `Preparing updates…${progressNote}`
 		: ready ? 'Update ready. Click to install and restart.' : partialNote || (checkFirst ? checkText
 		: available ? `Update available. Click to download.${providerSummary ? ` Also updates to ${providerSummary}.` : ''}` : providerSummary ? `${providerSummary} available. Click to update.` : 'Update available. Click to download.')));
 	// Workers a still-running install will not restart, named while the rest finish.
@@ -261,13 +264,13 @@
 	const panelLabel = $derived(blocked ? 'Work is still running' : stopping ? 'Stopping running work' : restartQueued ? 'Restart requested' : 'Restart scheduled');
 	// The controls that fit any waiting worker; stop and restart stay visible but disabled while one is in flight.
 	// A worker that must check first holds the restart: stop and restart would not be sent (#361).
-	const offerStop = $derived(!checkHeld && !ownProviders.length && (restartWaits.some(w => w.view.controls.stop) || restartLocked));
-	const offerWhenIdle = $derived(!checkHeld && !ownProviders.length && (restartWaits.some(w => w.view.controls.whenIdle) || (restartLocked && !deferred)));
+	const offerStop = $derived(!checkHeld && !preparing && (restartWaits.some(w => w.view.controls.stop) || restartLocked));
+	const offerWhenIdle = $derived(!checkHeld && !preparing && (restartWaits.some(w => w.view.controls.whenIdle) || (restartLocked && !deferred)));
 	const offerCancel = $derived(restartWaits.some(w => w.view.controls.cancel));
 	// Only the partial outcome keeps the button up: clicking shows who was left behind.
 	const outcomeOnly = $derived(!!partialNote && !busy && !ready && !available && !error && !restartWaits.length);
 	// The click shows what the restart waits for, so the button stays operable while it is busy.
-	const opensPanel = $derived(restartWaits.length > 0 && !waiting && !celebrating && !providersFirst);
+	const opensPanel = $derived(restartWaits.length > 0 && !waiting && !celebrating && !prepareFirst);
 	const leftBehind = $derived(operation && partialNote ? refusedWorkers(operation) : []);
 	// A panel showing live restart state closes once nothing waits any more.
 	$effect(() => { if (panel?.kind === 'waiting' && !restartWaits.length) panel = null; });
@@ -307,7 +310,9 @@
 		if (!w.allow_updates) return { role: 'excluded', label: 'Updates disabled on this worker; not included' };
 		// Before the same-version test: the container updater reports the running revision here (#1901).
 		if (w.phase === 'image-required') return { role: 'excluded', label: w.message || 'Needs a new Docker image; not included' };
-		if (w.version && w.running_version && (w.running_version.startsWith(w.version) || w.version.startsWith(w.running_version))) {
+		// Containers name the running version while idle or checking: current only once their feed was read.
+		const unseen = ['idle', 'checking', 'error'].includes(w.phase) && notChecked(w, found);
+		if (same(w.version, w.running_version) && w.phase !== 'downloading' && !unseen) {
 			return { role: 'excluded', label: 'Already up to date' };
 		}
 		// Queued but not yet taken (a desktop takes requests on its 30 s report).
@@ -322,7 +327,7 @@
 			case 'ready': return { role: 'staged', label: w.error ? `Staged, awaiting restart. ${w.error}` : 'Staged, awaiting restart' };
 			case 'available': return w.version ? { role: 'available', label: 'Update available; not downloaded' } : { role: 'excluded', label: 'No update offered' };
 			case 'error': return w.version ? { role: 'available', label: w.error || 'Download failed; retry' } : { role: 'unknown', label: w.error || 'Update check failed' };
-			case 'idle': if (notChecked(w, found)) return { role: 'available', label: 'Not checked yet; will check and download' };
+			case 'idle': if (unseen) return { role: 'available', label: 'Not checked yet; will check and download' };
 			// fall through
 			default: return { role: 'excluded', label: (w.message && !IN_PROGRESS.test(w.message) ? w.message : '')
 				|| (w.phase === 'idle' && typeof w.checked_at === 'number' && !w.error ? 'Already up to date' : 'No update offered') };
@@ -578,7 +583,7 @@
 	function schedule() {
 		clearTimeout(pollTimer); pollTimer = undefined;
 		if (!active || document.hidden) return;
-		const moving = pending || waiting || downloading || providersUpdating.length > 0 || unconfirmed || rows.some(row => row.worker.reading) || (manualCheckAt > 0 && Date.now() - manualCheckAt < CHECK_TIMEOUT_MS) || Date.now() < watchUntil;
+		const moving = pending || waiting || downloading || providersUpdating.length > 0 || unconfirmed || rows.some(row => row.worker.providers_checking) || rows.some(row => row.worker.reading) || (manualCheckAt > 0 && Date.now() - manualCheckAt < CHECK_TIMEOUT_MS) || Date.now() < watchUntil;
 		pollTimer = setTimeout(refresh, moving ? FAST_POLL_MS : IDLE_POLL_MS);
 	}
 	async function refresh() {
@@ -671,7 +676,7 @@
 			if (!w.online || (!next.update_all_workers && w.is_self === false)) continue;
 			// A worker already checking refuses a second check ("already in progress"),
 			// but its check can still find an update: wait for it either way.
-			if (w.phase === 'checking' || w.request_pending) { checkSeen.add(w.device_id); settled = false; continue; }
+			if (w.phase === 'checking' || w.request_pending || w.providers_checking) { checkSeen.add(w.device_id); settled = false; continue; }
 			if (checkAsked && !checkAsked.has(w.device_id)) continue;
 			if (!checkSeen.has(w.device_id) && !OUTCOME_PHASES.has(w.phase) && elapsed < CHECK_IDLE_SETTLE_MS) settled = false;
 		}
@@ -723,7 +728,7 @@
 			notify.warning(receipt || 'No worker accepted the check.', { title: 'Update check needs attention', persist: false });
 		}
 	}
-	async function activate(announce = false, forced?: 'check'): Promise<Receipt | null> {
+	async function activate(announce = false, forced?: 'check' | 'update-providers'): Promise<Receipt | null> {
 		const providersWaiting = providersFound.length > 0 || providersFailed.length > 0;
 		if ((forced === 'check' ? checkBlocked : busy) || !(snapshot?.allow_updates || providersWaiting)) return null;
 		// "download" prepares everything a worker is behind on, its providers included.
@@ -818,7 +823,7 @@
 					{/each}
 					<div class="panel-actions">
 						<a class="panel-primary" href={INSTALLER_URL} target="_blank" rel="noopener noreferrer" onclick={closePanel}>{INSTALLER_ACTION}</a>
-						{#if providersFound.length || providersFailed.length}<button type="button" class="panel-outline" disabled={busy} onclick={() => { closePanel(); void activate(); }}>Update {providerNamesFound}</button>{/if}
+						{#if providersFound.length || providersFailed.length}<button type="button" class="panel-outline" disabled={busy} onclick={() => { closePanel(); void activate(false, 'update-providers'); }}>Update {providerNamesFound}</button>{/if}
 						<button type="button" class="panel-quiet" onclick={closePanel}>Not now</button>
 					</div>
 				{:else if panel.kind === 'busy'}
@@ -867,6 +872,7 @@
 					{#if checkHeld && !restartLocked}<p class="wait-text check-first"><i class="tone-dot warn" aria-hidden="true"></i><span>{checkWhy} Restart controls return once every worker is staged.</span></p>{/if}
 					<div class="panel-actions">
 						{#if checkHeld && !restartLocked}<button type="button" class="panel-primary" disabled={pending} onclick={() => { closePanel(); void checkForUpdates(); }}>Check for updates</button>{/if}
+						{#if canPrepare && !checkHeld && !restartLocked}<button type="button" class="panel-primary" disabled={busy} onclick={() => { closePanel(); void activate(); }}>{action}</button>{/if}
 						{#if offerWhenIdle}<button type="button" class="panel-primary" disabled={pending || restartLocked} onclick={() => restartLater('when_idle')}>Restart when work finishes</button>{/if}
 						{#if offerStop}<button type="button" class="panel-danger" disabled={pending || restartLocked} onclick={() => restartLater('stop')}>Stop running work and restart</button>{/if}
 						{#if offerCancel}<button type="button" class="panel-outline" disabled={pending} onclick={cancelRestart}>Cancel schedule</button>{/if}

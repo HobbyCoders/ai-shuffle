@@ -131,7 +131,7 @@ def test_workers_lists_this_worker_without_peer_endpoints(c):
         "running_version", "percent", "message", "error", "reason", "request_pending", "checked_at",
         "channel", "release", "notes", "role", "label", "deferred", "notice", "remedy", "data_kept", "installer_recommended", "updater", "diagnostics",
         "staged_version", "install_state", "blocked_by", "wait_reason", "restart_expires_at", "monitor_serving_idle_seconds", "stop_result",
-        "providers", "reading"}
+        "providers", "providers_checking", "reading"}
     # No resident report exists yet: absence is unknown, not an outdated updater.
     assert body["workers"][0]["updater"] == {"revision": None, "capabilities": [], "refresh": "unknown"}
     assert body["workers"][0]["diagnostics"] is None

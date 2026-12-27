@@ -20,6 +20,9 @@ NAMES = {CLAUDE: "Claude Code", ANTIGRAVITY: "Antigravity"}
 _SETTINGS = {CLAUDE: "claude_cli_update_check", ANTIGRAVITY: "antigravity_cli_update_check"}
 _lock = threading.Lock()
 _found: Dict[str, Dict[str, Any]] = {}
+# Vendors being asked now: {provider: when to stop believing it}.
+_asking: Dict[str, float] = {}
+ASKING_SECONDS = 60
 
 
 def _key(provider: str) -> str:
@@ -108,6 +111,23 @@ def latest_version(provider: str, installed: Optional[str] = None) -> Optional[s
             del _found[provider]
             return None
         return found["latest_version"]
+
+
+def begin(provider: str) -> None:
+    """A check of ``provider`` started; ``end`` follows whatever it answers."""
+    with _lock:
+        _asking[provider] = time.monotonic() + ASKING_SECONDS
+
+
+def end(provider: str) -> None:
+    with _lock:
+        _asking.pop(provider, None)
+
+
+def checking() -> bool:
+    """Whether a vendor is still being asked, so "no update" is not known yet."""
+    with _lock:
+        return any(until > time.monotonic() for until in _asking.values())
 
 
 def pending() -> bool:

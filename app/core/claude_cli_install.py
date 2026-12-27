@@ -342,6 +342,13 @@ def latest_release():
 
 def _check(installed):
     try:
+        _ask(installed)
+    finally:
+        cli_update_check.end(cli_update_check.CLAUDE)
+
+
+def _ask(installed):
+    try:
         latest = latest_release()
     except Exception as exc:  # noqa: BLE001 — offline is normal; the worker runs on
         logger.info("Claude Code CLI: could not check for an update (%s)", exc)
@@ -364,6 +371,7 @@ def check_on_startup(cli):
         return False
     if not cli_update_check.enabled(cli_update_check.CLAUDE):
         return False
+    cli_update_check.begin(cli_update_check.CLAUDE)
     threading.Thread(target=_check, args=(cli.cli_version,), daemon=True,
                      name="claude-cli-update-check").start()
     return True
