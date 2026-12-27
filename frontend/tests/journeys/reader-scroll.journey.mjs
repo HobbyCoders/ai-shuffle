@@ -11,8 +11,6 @@
 //   home-bar   a reply streaming on a phone with a home bar, then a message queued
 //              under it: every update used to scroll the chat 34px further into
 //              blank space, until the reply was under the header
-//   dock       a call dock over the chat shrinks while someone reads above the
-//              bottom: they stay where they are (the dock's height is set by hand)
 //   return     back and forth between a short chat and the long one: each return
 //              lands on the bottom at once, not short of the room its last prompt
 //              needs to sit at the top
@@ -167,42 +165,6 @@ const homeBarReply = {
 	}
 };
 
-const dock = {
-	name: 'dock', viewports: ['phone'], throttles: ['fast'],
-	async setup(ctx) {
-		const { page } = ctx;
-		await openNewChat(ctx, { project: PROJECT });
-		await pickAccess(page, 'Bypass');
-		await typeAndSend(page, `earlier ${uniq()} [script:long tps=2000]`);
-		await waitTurnSettled(page, { messagesAtLeast: 2 });
-		await typeAndSend(page, `short ${uniq()}`);
-		await waitTurnSettled(page, { messagesAtLeast: 4 });
-	},
-	async act({ page, mark, log }) {
-		const dockIs = (px) => page.locator(LOG).evaluate((el, height) => {
-			el.style.setProperty('--call-dock-reserve', `${height}px`);
-		}, px);
-		const at = () => page.locator(LOG).evaluate((el) => ({
-			prompt: Math.round([...el.querySelectorAll('[data-user-turn-id]')].at(-1).getBoundingClientRect().top - el.getBoundingClientRect().top),
-			below: Math.round(el.scrollHeight - el.clientHeight - el.scrollTop)
-		}));
-		await dockIs(300);
-		await page.waitForTimeout(500);
-		await mark('read just above the bottom');
-		await page.locator(LOG).hover();
-		await page.mouse.wheel(0, -80);
-		await page.waitForTimeout(700);
-		const before = await at();
-		await mark('the dock shrinks');
-		await dockIs(170);
-		await page.waitForTimeout(700);
-		const after = await at();
-		log(`${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
-		expect(before.below > 0 && before.below < 130, `the reader is within the lost room of the bottom (${before.below}px)`);
-		expect(Math.abs(after.prompt - before.prompt) <= 1, `the reader stays where they were (${before.prompt} -> ${after.prompt})`);
-	}
-};
-
 const back = {
 	name: 'return', viewports: ['phone'], throttles: ['fast'],
 	async setup({ page, status }) {
@@ -228,4 +190,4 @@ const back = {
 	}
 };
 
-await runJourney({ name: 'reader-scroll', cases: [overPage, reopen, homeBarReply, dock, back], allow: [...DEV_INSTANCE_NOISE] });
+await runJourney({ name: 'reader-scroll', cases: [overPage, reopen, homeBarReply, back], allow: [...DEV_INSTANCE_NOISE] });

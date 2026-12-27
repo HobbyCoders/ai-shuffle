@@ -1618,7 +1618,7 @@
 		if (!containerRef) return 0;
 		// Call room stays held after hangup so the transcript does not move.
 		// Use that same room for both control placement and the followed edge.
-		const callRoom = chatColumnRef ? parseFloat(getComputedStyle(chatColumnRef).getPropertyValue('--call-dock-reserve')) || 0 : 0;
+		const callRoom = callRoomPx();
 		// An error-owned slot with no bubble left is not a visible control.
 		const emptySlot = !!tailQueueSlotPx && !handoffSlotPx && !tailControlsRef?.querySelector('.pending-messages')?.firstElementChild;
 		const controls = [tailControlsRef, tailErrorRef].filter((el): el is HTMLDivElement =>
@@ -1631,9 +1631,18 @@
 				+ (el === tailErrorRef ? tailErrorOffsetPx : 0))) + MIN_TRANSCRIPT_TAIL_RESERVE + callRoom;
 			return containerRef.scrollTop + end - containerRef.getBoundingClientRect().top;
 		}
-		// Keep prose (and the working line in its existing 24px tail) above
-		// the held call room, without changing the zero-room follow coordinates.
+		return proseFollowEnd();
+	}
+
+	/** Keep prose (and the working line in its existing 24px tail) above the
+	 * held call room, without changing the zero-room follow coordinates. */
+	function proseFollowEnd(): number {
+		const callRoom = callRoomPx();
 		return transcriptContentEnd() + (callRoom > 0 ? callRoom + MIN_TRANSCRIPT_TAIL_RESERVE : 0);
+	}
+
+	function callRoomPx(): number {
+		return chatColumnRef ? parseFloat(getComputedStyle(chatColumnRef).getPropertyValue('--call-dock-reserve')) || 0 : 0;
 	}
 
 	/**
@@ -2176,39 +2185,9 @@
 		};
 	});
 
-	/**
-	 * The call dock can shrink (its camera goes off) while someone reads. The
-	 * column loses that room before any reserve pass knows, and the browser clamps
-	 * the reader. Whichever sees it first, the clamp's scroll event or the column
-	 * observer, runs this while the place before it is still recorded: the reserve
-	 * takes over the lost room and the reader is put back before the paint.
-	 */
-	let roomSeen: { sessionId: string | null; room: number } = { sessionId: null, room: 0 };
-	function keepPlaceAcrossRoom(): boolean {
-		const sessionId = $activeSession.sessionId, room = roomUnderReserve(), seen = roomSeen;
-		roomSeen = { sessionId, room };
-		if (room >= seen.room || sessionId !== seen.sessionId || windowShifting) return false;
-		const before = lastScrollMetrics, now = readScrollMetrics(), container = containerRef;
-		if (!container || !before || !now || before.clientHeight !== now.clientHeight ||
-			before.scrollTop <= now.scrollTop || distanceFromBottom(now) > 1) return false;
-		const top = before.scrollTop, version = windowShiftVersion;
-		if (currentTurnAnchorId) {
-			void maintainCurrentTurnAnchor(false, top);
-			return true;
-		}
-		const pending = pendingReadingRestore = { container, version, top };
-		refreshLatestTurnTailReserve();
-		void tick().then(() => {
-			if (pendingReadingRestore === pending) pendingReadingRestore = null;
-			if (container === containerRef && version === windowShiftVersion && sessionId === $activeSession.sessionId) setProgrammaticScrollTop(top);
-		});
-		return true;
-	}
-
 	function handleScroll() {
 		if (!containerRef) return;
 		if (anchorRounding && containerRef.scrollTop !== anchorRounding.scrollTop) anchorRounding = null;
-		if (keepPlaceAcrossRoom()) return;
 		notePlaceBeforeTaller();
 		scheduleReadingAnchorCapture();
 		if (followPaneHeight()) return;
@@ -2515,7 +2494,7 @@
 			edgeShift: (noted.edge() ?? noted.edgeAt) - noted.edgeAt,
 			closed: noted.wasOpen,
 			clientHeight: containerRef.clientHeight,
-			contentEnd: transcriptContentEnd(),
+			contentEnd: proseFollowEnd(),
 			promptTop: latestPromptTop(),
 			pastPrompt: noted.pastPrompt
 		});
@@ -2896,14 +2875,6 @@
 			observer.disconnect();
 			if (raf !== null) cancelAnimationFrame(raf);
 		};
-	});
-
-	// Sees the room under the reserve change when nothing scrolls.
-	$effect(() => {
-		if (!chatColumnRef || !isMounted) return;
-		const observer = new ResizeObserver(() => { keepPlaceAcrossRoom(); });
-		observer.observe(chatColumnRef, { box: 'border-box' });
-		return () => observer.disconnect();
 	});
 
 	// A docked bubble that grows under a shown banner (a narrower column wraps

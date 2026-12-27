@@ -12,7 +12,9 @@
 //             long reply keeps the reader at the end of it
 //   docked    the same mid-reply with a queued message docked under the reply,
 //             over a phone's bottom safe area
-//   docked-above  the same after scrolling up into the turn before: closing the
+//   docked-call   over a floating call dock instead (its height
+//             is set by hand)
+//   docked-above  docked, after scrolling up into the turn before: closing the
 //             row leaves the reader there
 
 import { runJourney } from './runner.mjs';
@@ -193,17 +195,20 @@ const streaming = {
 	}
 };
 
-const docked = {
-	name: 'docked', viewports: ['phone'], throttles: ['fast'],
+/** The queued message docked under a live reply, over a home bar or `call` px of call dock. */
+const dockedCase = (name, call) => ({
+	name, viewports: ['phone'], throttles: ['fast'],
 	async setup(ctx) {
 		const { page } = ctx;
-		await homeBar(page);
+		if (!call) await homeBar(page);
 		await openNewChat(ctx, { project: PROJECT });
 		await pickAccess(page, 'Bypass');
 		await typeAndSend(page, `slow ${uniq()} [script:tool-tall-reply]`);
 		await page.getByText('Paragraph 1 of the reply', { exact: false }).last().waitFor({ timeout: 60_000 });
 		await typeAndSend(page, `queued ${uniq()}`);
 		await page.locator('.pending-messages').waitFor({ timeout: 20_000 });
+		if (call) await page.locator(LOG).evaluate((el, px) => el.style.setProperty('--call-dock-reserve', `${px}px`), call);
+		await page.waitForTimeout(500);
 	},
 	async act({ page, mark, log }) {
 		const following = () => page.locator(LOG).evaluate((el) => el.style.overflowAnchor === 'none');
@@ -221,11 +226,12 @@ const docked = {
 			return { bottom: parseFloat(style.paddingBottom), reserve: parseFloat(style.getPropertyValue('--transcript-tail-reserve').replace('calc(', '')) };
 		});
 		log(`closed: ${JSON.stringify({ ...(await read(page)), ...padding })}`);
-		expect(padding.bottom - padding.reserve >= 33, `the phone has a safe area under the chat (${JSON.stringify(padding)})`);
+		expect(padding.bottom - padding.reserve >= 33, `there is room under the reserve (${JSON.stringify(padding)})`);
 		await waitChat(page, { streaming: 'true' });
 		expect(await following(), 'closing it follows the reply again');
 	}
-};
+});
+const docked = dockedCase('docked', 0), dockedCall = dockedCase('docked-call', 205);
 
 const dockedAbove = {
 	name: 'docked-above', viewports: ['phone'], throttles: ['fast'],
@@ -257,4 +263,4 @@ const dockedAbove = {
 	}
 };
 
-await runJourney({ name: 'tool-close-scroll', cases: [settled, earlier, streaming, docked, dockedAbove], allow: [...DEV_INSTANCE_NOISE] });
+await runJourney({ name: 'tool-close-scroll', cases: [settled, earlier, streaming, docked, dockedCall, dockedAbove], allow: [...DEV_INSTANCE_NOISE] });
