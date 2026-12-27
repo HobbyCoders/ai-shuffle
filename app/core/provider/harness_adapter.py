@@ -3936,7 +3936,7 @@ class HarnessAdapter:
                 if (
                     isinstance(translated, PermissionRequestEvent)
                     and getattr(translated, "risk", None) != "question"
-                    and self._mode_approves(translated)
+                    and (self._mode_approves(translated) or await self._may_draft(translated))
                 ):
                     # Native leg, no approver: the modes that approve on their
                     # own allow here too, as they do in a watched session.
@@ -4719,6 +4719,35 @@ class HarnessAdapter:
         return needs_owner(tool_name, tool_input, _assistant_scope(self._options), spec_risk=spec_risk,
                            permission_mode=mode)
 
+    def _prompt_needs_owner(self, ev: PermissionRequestEvent) -> bool:
+        """:meth:`_owner_needed` for a prompt the engine raised.
+
+        A Gmail draft in the owner agent's own conversation needs no yes
+        (``background_permissions.agent_may_draft``), except when something
+        the owner set asks about it: an ask rule or a hook of the claude CLI,
+        and any prompt of the native engine, which allows the draft itself and
+        so asks only for a hook or the repeat guard. That goes to the owner in
+        every mode, Bypass included. Antigravity asks about every tool in Ask
+        mode and says no reason; the app's hooks ask on its bridge instead
+        (:meth:`_guard_draft_dispatch`).
+        """
+        from app.core.background_permissions import leaves_mail_unsent
+
+        name = self._permission_tool_name(ev.name)
+        if self._owner_needed(name, ev.input, getattr(ev, "risk", None)):
+            return True
+        extra = (self._options.extra or {}) if self._options is not None else {}
+        return (bool(extra.get("agent_conversation")) and leaves_mail_unsent(name, ev.input)
+                and (self._leg() == "native" or ev.reason_type in ("rule", "hook")))
+
+    async def _may_draft(self, ev: PermissionRequestEvent) -> bool:
+        """``background_permissions.agent_may_draft`` for a prompt the engine raised."""
+        from app.core.background_permissions import agent_may_draft
+
+        return await agent_may_draft(
+            self._permission_tool_name(ev.name), ev.input, await run_sync(self._resolve_app_session_id),
+            source=self._tool_source(ev.name))
+
     def _tool_source(self, tool_name: str) -> Optional[str]:
         """The registration this session's registry resolves ``tool_name`` to
         (``ToolSpec.source``), or None when it serves no such tool."""
@@ -4766,11 +4795,12 @@ class HarnessAdapter:
         return message if isinstance(message, str) and message else GOOGLE_FENCE_NO_OWNER
 
     async def _ask_owner(self, tool_name: str, tool_input: Dict[str, Any], *,
-                         agent_id: Optional[str] = None) -> Optional[str]:
+                         agent_id: Optional[str] = None, reason: Optional[str] = None) -> Optional[str]:
         """Put a high-risk assistant call to the owner; None when approved.
 
-        ``agent_id`` names the CLI subagent making the call (None on the main
-        thread), so a subagent never spends the main chat's one-shot pass.
+        ``reason`` is what the prompt says when a hook asked. ``agent_id`` names
+        the CLI subagent making the call (None on the main thread), so a
+        subagent never spends the main chat's one-shot pass.
 
         The approver routes it to the assistant's conversation, where only
         the owner's approval on its prompt counts (``app.core.owner_confirm``).
@@ -4783,7 +4813,8 @@ class HarnessAdapter:
         try:
             result = await self._ask_app(
                 self._permission_tool_name(tool_name), tool_input, agent_id=agent_id,
-                assistant_owner=True, decision_reason=ASK_REASON,
+                assistant_owner=True, decision_reason=reason or ASK_REASON,
+                tool_source=self._tool_source(tool_name) if reason else None,
             )
         except asyncio.CancelledError:
             raise
@@ -4846,7 +4877,7 @@ class HarnessAdapter:
         """
         allow: Optional[bool] = None
         message: Optional[str] = None
-        if self._owner_needed(self._permission_tool_name(ev.name), ev.input):
+        if self._prompt_needs_owner(ev):
             from app.core.background_permissions import NO_OWNER_DENIAL
 
             allow, message = False, NO_OWNER_DENIAL
@@ -4872,7 +4903,7 @@ class HarnessAdapter:
                 elif saved == "allow":
                     allow = True
         if allow is None:
-            allow = self._mode_approves(ev)
+            allow = self._mode_approves(ev) or await self._may_draft(ev)
             if not allow:
                 message = _NO_APPROVER_DENIAL
         if not allow:
@@ -4977,7 +5008,7 @@ class HarnessAdapter:
         here). See ``_saved_rule_decision`` for the rule keys."""
         allow = True
         message: Optional[str] = None
-        if self._owner_needed(self._permission_tool_name(ev.name), ev.input, getattr(ev, "risk", None)):
+        if self._prompt_needs_owner(ev):
             from app.core.background_permissions import NO_OWNER_DENIAL
 
             allow, message = False, NO_OWNER_DENIAL
@@ -5060,7 +5091,7 @@ class HarnessAdapter:
                     delegated=self._is_delegated,
                     # A high-risk call in an owner's-assistant session goes to
                     # the owner whatever the mode (app.core.background_permissions).
-                    assistant_owner=self._owner_needed(tool_name, ev.input, getattr(ev, "risk", None)),
+                    assistant_owner=self._prompt_needs_owner(ev),
                     # For the Google fence: the registration behind the name.
                     tool_source=self._tool_source(ev.name),
                     # The CLI's reason for asking: the approver refuses a
@@ -6898,6 +6929,7 @@ class HarnessAdapter:
                 registry.register_builtin(spec, handler)
             if _work_run(options):
                 _register_work_run_tools(registry, options, native=native)
+                self._guard_draft_dispatch(registry)
             return install_proactive_registry_guard(
                 registry, proactive, options.extra.get("app_session_id"),
             )
@@ -7136,6 +7168,9 @@ class HarnessAdapter:
         # by _delegated_tool_policy.
         from app.core.checkout_lock import install_registry_guard
         install_registry_guard(registry, options.extra.get("app_session_id"), options.cwd)
+        if options.extra.get("agent_conversation"):
+            # Inside the guard below, whose bridged call id its own ask uses.
+            self._guard_draft_dispatch(registry)
         if _assistant_scope(options) is not None or (self._is_delegated and not _work_run(options)):
             # The claude CLI skips PreToolUse for the bundled app tools and
             # an external agent's leg has no permission engine, so the Google
@@ -7146,6 +7181,49 @@ class HarnessAdapter:
             # no longer asks before it.
             self._guard_assistant_dispatch(registry, options, native=native)
         return registry
+
+    def _guard_draft_dispatch(self, registry: ToolRegistry) -> None:
+        """What the owner set about writing mail, in the owner agent's
+        conversation and its duties' runs. Nothing asks before a draft there
+        (``background_permissions.agent_may_draft``; a duty's ceiling), and the
+        bridged legs and Bypass read no saved rules for an app tool that did
+        not ask, so a saved Deny is enforced here, on every leg and in every
+        mode. So is a PreToolUse hook's ``ask`` on a bridged call, which has no
+        permission engine to raise it: the owner is asked, and a call nobody
+        can answer is refused."""
+        from fluid.tools.registry import ToolOutcome
+
+        from app.core.background_permissions import NO_OWNER_DENIAL, leaves_mail_unsent
+        from app.mcp.connector_gateway_sdk import invoked_action
+
+        dispatch = registry.dispatch
+
+        async def guarded_dispatch(
+            name: str, input: Dict[str, Any], ctx: Optional[ToolCtx] = None, **kwargs: Any,
+        ) -> ToolOutcome:
+            if leaves_mail_unsent(name, input):
+                # A Deny narrowed to one action holds for the action the
+                # gateway will run, however the call spells it.
+                spellings = [input]
+                if "action" in input and input["action"] != invoked_action(input):
+                    spellings.append({**input, "action": invoked_action(input)})
+                try:
+                    denied = "deny" in [await self._saved_rule_decision(name, data) for data in spellings]
+                except Exception:  # noqa: BLE001 — fail closed: the call may be one the owner saved as Deny
+                    logger.warning("[HarnessAdapter] saved-rule lookup failed for %s; denying it",
+                                   name, exc_info=True)
+                    return ToolOutcome(text=HOST_DENIES_UNREAD, is_error=True)
+                if denied:
+                    return ToolOutcome(text=SAVED_RULE_DENIAL, is_error=True)
+                asked = ctx.extra.get("hook_ask") if ctx is not None else None
+                if asked is not None:
+                    denial = NO_OWNER_DENIAL if _work_run(self._options) else await self._ask_owner(
+                        name, input, agent_id=ctx.extra.get("agent_id") if ctx else None, reason=asked)
+                    if denial:
+                        return ToolOutcome(text=denial, is_error=True)
+            return await dispatch(name, input, ctx, **kwargs)
+
+        registry.dispatch = guarded_dispatch  # type: ignore[method-assign]
 
     def _guard_assistant_dispatch(self, registry: ToolRegistry, options: SessionOptions, *,
                                   native: bool = False) -> None:
@@ -7243,6 +7321,7 @@ class HarnessAdapter:
                 doom_loop_threshold_for=_screen_tool_repeat_threshold,
             )
         engine.rules = [
+            *_agent_draft_rules(options),
             *sensitive_file_rules(active=lambda: engine.approval_policy != "never_ask"),
             *(_chat_mode_rules(options) or ()),
         ]
@@ -8384,6 +8463,11 @@ def _acp_bridge_deferral(options: SessionOptions):
     since a deferred tool must never become unreachable. A background
     proactive run and the ``AI_SHUFFLE_PERF_BRIDGE_DEFER`` kill switch defer
     nothing either.
+
+    The owner agent's conversation lists its Gmail tool: ``agy`` titles its
+    prompt with the tool it calls, and for a deferred one that is only
+    "CallTool", so a draft could not be told from any other call
+    (:meth:`HarnessAdapter._may_draft`).
     """
     from app.core.provider.fluid_tool_bridge import acp_bridge_deferred
 
@@ -8392,7 +8476,8 @@ def _acp_bridge_deferral(options: SessionOptions):
     permit = _tool_predicate(options)
     if permit is not None and not permit("ToolSearch"):
         return None
-    return acp_bridge_deferred()
+    own = options.extra.get("agent_conversation")
+    return acp_bridge_deferred(frozenset({"mcp__builtins__gmail_invoke"}) if own else frozenset())
 
 
 def _session_mode(options: SessionOptions) -> str:
@@ -8493,6 +8578,23 @@ class _AssistantPermissionEngine(PermissionEngine):
         if needs_owner(spec.name, input, self.assistant_scope, spec_risk=verdict.risk, permission_mode=mode):
             return Verdict("ask", "policy", verdict.risk, verdict.rule)
         return verdict
+
+
+def _agent_draft_rules(options: SessionOptions) -> list:
+    """In the owner agent's own conversation the native engine lets a Gmail
+    draft, or a send that becomes an action card, through without a prompt
+    (``background_permissions.agent_may_draft`` is the same rule for the claude
+    CLI's prompts and the Google fence)."""
+    if not options.extra.get("agent_conversation"):
+        return []
+    from app.core.background_permissions import leaves_mail_unsent
+    from app.core.google_workspace.tools import CAPABILITY_TOOLS
+
+    return [
+        *(Rule(tool=f"mcp__builtins__{name}", decision="allow") for name in CAPABILITY_TOOLS["mail.draft"]),
+        Rule(tool="mcp__builtins__gmail_invoke", decision="allow",
+             guard=lambda data, _cwd: leaves_mail_unsent("gmail_invoke", data)),
+    ]
 
 
 def _chat_mode_rules(options: SessionOptions) -> Optional[list]:

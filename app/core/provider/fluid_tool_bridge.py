@@ -431,16 +431,17 @@ def delegated_bridge_deferred() -> Callable[[str], bool] | None:
     return lambda name: name not in DELEGATED_LOADED_TOOLS
 
 
-def acp_bridge_deferred() -> Callable[[str], bool] | None:
+def acp_bridge_deferred(also_loaded: frozenset[str] = frozenset()) -> Callable[[str], bool] | None:
     """The ACP bridge's call-through predicate, or None when switched off.
 
-    True for every registry name outside :data:`ACP_LOADED_TOOLS`. Shares the
+    True for every registry name outside :data:`ACP_LOADED_TOOLS` and
+    ``also_loaded`` (this session's own additions). Shares the
     :data:`BRIDGE_DEFER_ENV` kill switch, which restores the eager list (and
     hands the external MCP servers to the agent again).
     """
     if delegated_bridge_deferred() is None:
         return None
-    return lambda name: name not in ACP_LOADED_TOOLS
+    return lambda name: name not in ACP_LOADED_TOOLS and name not in also_loaded
 
 
 def defer_native_tools(

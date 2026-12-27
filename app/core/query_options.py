@@ -1626,7 +1626,8 @@ def build_options_from_profile(
     # An owner coordination chat (no project): the app asks the owner on the permission prompt for the
     # high-risk calls itself (``app.core.background_permissions``).
     assistant_scope = ({"session_id": session_id, "home_session_id": session_id,
-                        "roots": [], "cwd": working_dir} if owner_coordinator else None)
+                        "roots": [], "cwd": working_dir,
+                        "agent_conversation": agent_conversation} if owner_coordinator else None)
     if owner_coordinator:
         from app.core.coordinator_files import roots
         try:
