@@ -115,6 +115,8 @@ Turn on **Requires approval** and each run waits for you. You see the finished p
 
 Each automation keeps a history of its runs: what started it, its status, cost, tokens, how long it took, the reply, and whether the result was delivered. Open a run to read its whole chat. The statistics show totals, successes and failures, cost and today's usage.
 
+The **Automations** page puts what needs your approval or failed first, then what runs next. The times are worked out from each schedule and shown in the time zone set in **Settings > General**.
+
 ## Examples
 
 - **Morning stand-up:** a weekday 9 AM cron trigger with "Review the chats from the past 24 hours. Summarize what was done, what is in progress, and any errors."

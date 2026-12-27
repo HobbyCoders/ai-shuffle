@@ -27,7 +27,7 @@ Creation follows the same approval rules as other app configuration writes: Ask 
 
 ## Projects across workers
 
-A new project appears in connected workers' project catalogs as soon as it is added; you do not need to start a chat first. Each worker still needs its own copy of the folder before a chat can run there. Open a project on the Projects page to see its workers: its **Workers** tab counts the ones that still lack it.
+A new project appears in connected workers' project catalogs as soon as it is added; you do not need to start a chat first. Each worker still needs its own copy of the folder before a chat can run there. The Projects page lists every project with what is going on in it: how many of its chats need you and how many are working. Open a project to see its chats; its **Workers** tab counts the workers that still lack it.
 
 A project's **Workers** tab lists one row per worker: its status (ready, not set up, setting up, failed or offline), folder, branch and when it was last seen. Select a row to open that worker's details under it; select it again to close them. From there you can:
 
