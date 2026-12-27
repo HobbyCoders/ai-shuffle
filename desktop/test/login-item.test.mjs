@@ -109,7 +109,7 @@ test('only supported installed apps get the native capability; none writes at st
 
 test('a failed fixture command says whether it exited or ran out of time, and how far a killed installer got', async t => {
 	const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'shuffle-fixture-report-'));
-	t.after(() => fs.rm(temp, { recursive: true, force: true }));
+	t.after(() => fs.rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 	const plugins = path.join(temp, 'nsx1.tmp');
 	const missing = path.join(temp, 'missing');
 	await fs.mkdir(plugins);
@@ -136,7 +136,7 @@ test('a failed fixture command says whether it exited or ran out of time, and ho
 
 test('the PowerShell warm-up reports a failure and leaves the verdict to the installer', async t => {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shuffle-fixture-warm-'));
-	t.after(() => fs.rm(root, { recursive: true, force: true }));
+	t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 	const said = [];
 	await warmInstallerPowerShell({ diagnostic: line => said.push(line) }, process.env, root);
 	assert.equal(said.length, 1);
