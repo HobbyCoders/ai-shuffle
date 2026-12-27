@@ -1,5 +1,7 @@
 /** One active right-side tool per session (or project before a session opens). */
-export type SidePanelView = 'changes' | 'browser' | 'terminal' | 'artifact' | 'computer';
+export type SidePanelView = 'changes' | 'browser' | 'terminal' | 'artifact' | 'computer' | 'tasks';
+/** What the panel's frame calls each view. */
+export const sidePanelNames: Record<SidePanelView, string> = { changes: 'Changes', browser: 'Browser', terminal: 'Terminal', artifact: 'Page', computer: 'Computer', tasks: 'Tasks' };
 type PanelState = { active: SidePanelView | null; expanded: boolean; dismissed: boolean };
 const empty: PanelState = { active: null, expanded: false, dismissed: false };
 let panels = $state<Record<string, PanelState>>({});

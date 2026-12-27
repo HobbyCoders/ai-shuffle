@@ -53,11 +53,14 @@
 </script>
 
 <section aria-label="Computer use">
-	<header>
-		<Monitor size={17} aria-hidden="true" />
-		<strong>{status?.app || status?.display_label || 'Computer use'}</strong>
-		{@render panelActions?.()}
-	</header>
+	<!-- On the desktop the panel's frame has the name, so this says only which app. -->
+	{#if panelActions || status?.app || status?.display_label}
+		<header>
+			<Monitor size={17} aria-hidden="true" />
+			<strong>{status?.app || status?.display_label || 'Computer use'}</strong>
+			{@render panelActions?.()}
+		</header>
+	{/if}
 	<h3 class="worker-heading" aria-label={name} use:workerHeading={[name, desktop.hostName]}></h3>
 	<div class="controls">
 		{#if status?.active}
