@@ -435,6 +435,7 @@ async def test_a_voice_follow_up_to_a_finished_worker_keeps_its_stored_folders(m
     monkeypatch.setattr(session_runtime, "try_steer_pending", AsyncMock(return_value=0))
     bridge = object.__new__(voice_bridge.VoiceBridge)
     bridge.session_id = "parent"
+    bridge._api_user_id = None
     bridge._start_watcher = lambda *a, **k: None
     bridge._ensure_approval_poller = lambda: None
     if caller is not None:

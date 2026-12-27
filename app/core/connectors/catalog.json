@@ -114,7 +114,7 @@
       "class": "GmailConnector",
       "files": {
         "gmail.py": "bce2ed7517325ca72c485ff8e82b519b7ed7bcecd449944a88c0027bf738bb81",
-        "gmail_actions.py": "8849db77fafeb28d0d519723ec1aa2d4e52debdae31b2b540d042643fca4a4ac",
+        "gmail_actions.py": "7e40017805072ebc5d4626133eeea2373f17cfa16a99db6c6078c427f63a3484",
         "gmail_history.py": "75c7e35dedc2b0324aeb767963a3a5c259c64102c2bcc53281f19d8e01a9132e"
       }
     },
@@ -145,5 +145,5 @@
     ]
   },
   "sdk": 1,
-  "release": "3526b94b30be30cc"
+  "release": "738d366b6dc1546b"
 }

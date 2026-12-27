@@ -10,7 +10,7 @@ from fastapi.websockets import WebSocketState
 import app.api.chat_ws_handler as cwh
 from app.core import message_admission, turn_manager
 from app.db import turns
-from app.network import control
+from app.network import control, queue_sync
 from tests.api.test_chat_ws_v2_turns import _make_session, _Patches
 
 CMD = "client-" + "e" * 32
@@ -177,6 +177,8 @@ async def test_mirror_removal_routes_to_owner_and_does_not_fence_locally(mock_db
     snapshot = {"queue_status": "available", "queued_messages": [{"id": "other", "content": "keep me"}], "pending_peer_messages": []}
     with _Patches(), patch.object(control, "owner_of", return_value="executor"),             patch.object(control, "call", new=AsyncMock(side_effect=[{"removal": removal}, snapshot])) as call:
         await h.handle_remove_queued_message({"session_id": sid, "message_id": "row", "client_message_id": CMD})
+        # The owner's queue is read in the background, off the socket's loop.
+        await queue_sync._readers[sid]
     assert call.call_args_list[0].args[:2] == ("executor", "queue-remove")
     assert removal.items() <= next(f for f in frames if f.get("type") == "queued_message_removal").items()
     assert any(f.get("data", {}).get("queued_messages") == snapshot["queued_messages"] for f in frames)

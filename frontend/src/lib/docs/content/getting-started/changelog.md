@@ -14,6 +14,8 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 - A message you send while an agent works is read as soon as the running step finishes, before the agent starts anything else.
 - **Send now** on a waiting message replaces **Interrupt**. It stops the current step and the agent carries on with your message in the same turn. Background work keeps running.
+- With Claude, a message sent just as the agent starts several steps at once reaches it unaltered. The agent could take such a message for a fake one and doubt it.
+- A message sent from your phone or another worker to a chat that is already working shows at once on every screen that has the chat open. It used to appear only when the agent read it.
 - Scrolling up with the scrollbar, the keyboard or a middle click while a reply streams keeps your place. The chat no longer pulls you back to the bottom.
 - While an agent thinks or works, the chat shows a small pill with an animated dot grid in your theme's colours. Thinking pulses outwards; working draws sparks inwards.
 - The running tasks list names each swarm agent as it finishes, without opening the swarm. An agent or swarm that has run for ten minutes shows its last activity, and a warning after 30 quiet minutes.
@@ -29,18 +31,22 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - The Android app opens straight on your chats, on the worker you used last. If that worker does not answer, it opens another one that does and says so. The old worker list and app settings screens are gone: signing in, linking a worker and **This phone** now look like the rest of the app.
 - The Android app no longer shows a worker as **Status unavailable** while it is online.
 - In the Android app, phone Settings has a **This phone** group for your account and devices, the workers on this phone and the phone tools.
-- On the phone, every other menu opens with one large choice and at most three more. **More** shows the rest in place, and Back closes it. Model, effort, permission, agent, project and usage are all in **Setup**.
+- On the phone, every other menu opens with one large choice and at most three more. **More**, or a swipe up, shows the rest in place, and Back or a swipe down closes it. Model, effort, permission, agent, project and usage are all in **Setup**.
 - On the phone, **Bypass** asks once more before it turns on.
+- Voice has one look away from its chat: a small pill at the top with the voice's dots, one word and the time, for dictation and calls alike. Tap it for the buttons, or drag it anywhere. **Stop** for a shared camera or screen is always on it.
+- Words you dictate with the hotkey in one chat no longer land in another chat you open meanwhile. Words that can't be placed or copied stay on screen with **Copy**.
 - Approvals wait while a chat is disconnected: the buttons are off and say **Reconnect to answer**, so an answer that never arrived is not shown as approved.
 - A renamed chat keeps its new name. Renaming a chat that another worker runs now renames it on that worker, or says why it could not (both workers need this update), and an open or reopened chat no longer shows the old name at the top.
 
 ### Agents and providers
 
 - Your always-on agent says **Needs you**, and alerts your phone, only when it cannot go on without you: a question or permission card, an action to decide, or a duty that is stuck until you answer. Reports, the morning brief, finished tasks and questions it merely types no longer do. Deciding the last action clears it without a reply.
+- You can rename your always-on agent: open its chat's menu and pick **Rename**. On the phone it has its own panel above your chats.
 - A chat that waits over an hour on a swarm or a long command no longer marks it as stopped while it still works. A running command stays listed, its result still arrives, and the chat gets one reminder to check that it is not stuck.
 - An agent or command that failed or was stopped between turns no longer shows as completed.
 - Plugin hooks that call `jq` work again after an in-app update on Docker and in the Linux desktop app.
 - An agent can have one model of its own as a subagent, whichever provider calls it: open its **Models** tab and pick **Use one model for this agent**. Other agents keep the subagent default.
+- Voice calls that hand work to agents use the model you already set for each agent, so there is no second model to choose. **Voice calls** on an agent's **Models** tab can pick another model or keep the agent out of calls.
 - Editing, animating, extending and transforming media now asks before a run above USD 0.10 and counts toward the daily spending limit, like generating it.
 - A media run refused at the daily spending limit, or because its price is not known, now says why and which setting changes it.
 - fal.ai models open at once: the whole catalog is kept on the worker with inputs and prices, and only new or changed models are read again.
@@ -51,8 +57,19 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 ### Sign-in and security
 
-- A browser that cannot sign in at the remote access address now offers **Connect with a code**, and no longer points to a HobbyCoders account sign-in that browsers do not have. The Vault message and the [Remote access](/docs/getting-started/remote-access) page now say where the Vault works, including for a Docker worker.
+- Any browser can sign in as the owner at your worker's remote access address, Safari on an iPhone included. Choose **Sign in with HobbyCoders**, then allow that browser once under **Settings → Devices** where you are already signed in; both screens show the same code. The Vault works there, so a Docker worker no longer needs the desktop app or an Android phone for it. See [Remote access](/docs/getting-started/remote-access#use-a-browser-away-from-home).
+- Signing out of such a browser, or revoking it, ends its access at once, open chats and terminals included. Removing a paired phone now closes its open chats and terminals at once too.
+- A browser that cannot sign in where it is now offers **Connect with a code** and says where it can sign in.
 - Settings on a browser or phone paired with a code say that the device is not the owner, instead of asking for an approval that nothing can give.
+
+### Files
+
+- You can select several folders in the folder list and delete them together, and the arrow beside an open folder closes it again.
+- While a large file or folder is being deleted, **Files** says so and greys it out until it is gone.
+
+### Git
+
+- Discarding a new folder in **Review changes** no longer deletes other checkouts inside it, such as the working copies of your chats, or files Git ignores. A folder that is itself another checkout is kept and the panel says so. To delete one on purpose, use **Files**.
 
 ### Search
 

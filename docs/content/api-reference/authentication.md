@@ -10,7 +10,7 @@ Endpoints for owner sign-in, local installation setup and development-tool authe
 
 ## Local setup and owner access
 
-On the desktop app and a native install, requests from the same machine (loopback) on the local listener get owner access without signing in. A worker started by the desktop app also requires its per-launch listener token, which only its own window sends. Other devices on the LAN sign in with the owner password, unless the owner turns on **Trusted LAN**. The authenticated remote listener accepts only existing paired devices. API users keep their scoped integration roles on every network.
+On the desktop app and a native install, requests from the same machine (loopback) on the local listener get owner access without signing in. A worker started by the desktop app also requires its per-launch listener token, which only its own window sends. Other devices on the LAN sign in with the owner password, unless the owner turns on **Trusted LAN**. The authenticated remote listener accepts only paired devices and devices signed in with the owner's account (for browsers, see [Browser sign-in](#browser-sign-in-at-the-remote-access-address)). API users keep their scoped integration roles on every network.
 
 The Docker image never gives passwordless owner access to its own machine. Inside the container, every process is AI Shuffle itself or something it started for an agent (shell commands, background commands, hooks, MCP servers), so requests from loopback (`127.0.0.1`, `::1`) or from the container's own address get no owner access, whatever `Host`, `Origin` or `X-Forwarded-For` they send. Sign in with the owner password, or send an owner token (see [Calling a Docker worker from scripts](#calling-a-docker-worker-from-scripts)). **Trusted LAN** never covers the worker's own addresses either, on any install. On a desktop or native install with Trusted LAN on, that means two cases now need a sign-in: opening AI Shuffle on the same machine by its LAN address or host name (on Debian and Ubuntu the host name often resolves to `127.0.1.1`) instead of `localhost`, and a container run with rootless Podman's default `pasta` networking, where requests can arrive with the container's own address. Use `http://localhost:8000` on the machine itself, or sign in.
 
@@ -50,10 +50,14 @@ What the web UI needs to choose between sign-in, first-run setup and the app. No
   "required": false,
   "trusted_lan": false,
   "login_available": true,
+  "account_sign_in": false,
+  "account_sign_in_needs_password": false,
   "desktop_handoff": false,
   "min_length": 12
 }
 ```
+
+`account_sign_in` is `true` at the remote access address of a worker linked to a HobbyCoders account. On a Docker worker without an owner password it is `false` there and `account_sign_in_needs_password` is `true`.
 
 ### POST /api/v1/owner/password
 
@@ -121,7 +125,7 @@ curl -X POST http://localhost:8000/api/v1/auth/setup \
 
 ### POST /api/v1/auth/logout
 
-Sign out: clear the browser's `session` cookie and end the current paired-browser session. Browser requests must be same-origin. Signing out does not end passwordless owner access from loopback (desktop and native installs) or a Trusted LAN.
+Sign out: clear the browser's `session` cookie and end the current paired-browser session. Browser requests must be same-origin. A browser that signed in with the HobbyCoders account is revoked: it needs a new approval to sign in again. Signing out does not end passwordless owner access from loopback (desktop and native installs) or a Trusted LAN.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/auth/logout \
@@ -150,9 +154,19 @@ curl http://localhost:8000/api/v1/auth/status
 }
 ```
 
+### Browser sign-in at the remote access address
+
+The web UI's own flow for a browser at the worker's remote access address (see [Remote access](/docs/getting-started/remote-access#use-a-browser-away-from-home)). No session is needed. The routes answer only at that address over HTTPS and only to a request whose `Origin` is that address; anything else gets `403`. They are rate limited, at most three browsers can wait at once, and one address (an IPv6 /64) can have at most three unfinished sign-ins (`429`).
+
+- `POST /api/v1/auth/browser/start` opens a sign-in and sets an HttpOnly cookie that ties it to this browser. Response: `{"status": "signing_in", "request_id", "authorization_url", "account_origin", "expires_at"}`. `409` when a Docker worker has no owner password yet.
+- `POST /api/v1/auth/browser/poll` reports the state. Send `{"completion_secret": "..."}` once, with the one-time code from the account page, and `{}` after that. `status` is `none`, `signing_in`, `waiting` (with `match_code`, `browser_name` and `expires_at`), `signed_in` (sets the `session` cookie, once), `denied`, `expired`, or `failed` (with the reason in `detail`; start again). `409` means the code was not accepted and the sign-in is still open.
+- `POST /api/v1/auth/browser/cancel` ends this browser's sign-in.
+
+An owner approves or denies the browser through [Account device approval](/docs/api-reference/devices#account-device-approval). `503` means the account service did not answer; nothing is granted, and you can send the same request again. If the service stops answering after it has accepted the one-time code, the sign-in ends as `failed`.
+
 ### Removed login endpoints
 
-`POST /api/v1/auth/login`, `/change-password`, `/account/start`, `/account/poll`, and `/recovery` no longer exist and return 404. Owner sign-in lives under `/api/v1/owner` (see [Owner password](#owner-password)). Browser account sign-in and console recovery codes are gone. Stored credentials use persistent server-managed keys; restoring unavailable keys is a separate operator procedure.
+`POST /api/v1/auth/login`, `/change-password`, `/account/start`, `/account/poll`, and `/recovery` no longer exist and return 404. Owner sign-in lives under `/api/v1/owner` (see [Owner password](#owner-password)). Console recovery codes are gone. Browser account sign-in has [its own routes](#browser-sign-in-at-the-remote-access-address) and needs an approval. Stored credentials use persistent server-managed keys; restoring unavailable keys is a separate operator procedure.
 
 ## Claude Code CLI
 

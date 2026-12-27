@@ -18,7 +18,7 @@ These shared services use the owner-only `/api/v1/owner` prefix:
 - `PATCH` or `PUT /api/v1/owner/limits` changes only supplied limit fields. Disabling
   the daily cap requires `confirm_spend_limit_off: true`; it is not a model-facing tool.
 - `GET /api/v1/owner/agents` lists the names of ordinary agents.
-- `PATCH /api/v1/owner/agents/{id}/identity` changes only the name, preserving
+- `PATCH /api/v1/owner/agents/{id}/identity` changes only an ordinary agent's name, preserving
   the agent's prompts, tools, model and other configuration.
 - `GET /api/v1/owner/agent` returns the owner's always-on agent (name, conversation
   session, quiet hours, models, `status`, `waiting_count` and `needs_reply`), or `null`
@@ -72,6 +72,16 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   refused. A task has no budget of its own. Ending a task (cancelled or done) does not
   stop its chat: it can finish what it is doing and be used afterwards.
   The chat cannot be moved to another worker.
+- `PATCH /api/v1/owner/agent` with `{"name": "..."}` renames that agent, from any worker
+  (others pass it to the agent's own worker). The name is trimmed and is one line of 1 to
+  80 characters; anything else is `422`. The sidebar row on every worker, the
+  conversation's title, notifications and the name the agent knows itself by all follow,
+  and clearing the conversation or restarting keeps it. Answers the agent as `GET` does.
+  `409`, with nothing renamed, when there is no agent or when its worker is offline or
+  needs an update. If its worker received the request but its answer was lost, the `409`
+  says to check the name before trying again. In the app, the agent conversation's title
+  menu offers **Rename…**; asking the agent works too, for names of up to 40 letters,
+  digits and spaces.
 - `DELETE /api/v1/owner/agent` retires the agent, from any worker (others pass it to the
   agent's own worker). The agent is set aside for good: its duties stop with the reason
   "The agent was retired" (alert watches made in the chat keep running), posts not yet
@@ -457,13 +467,13 @@ Delete a branch. Add `?force=true` to delete a branch that is not fully merged. 
 
 | Method | Path | Body or query | Notes |
 |--------|------|---------------|-------|
-| `POST` | `/git/checkout` | Body: `{"ref": "main", "auto_stash": false}` | Switch branch or commit in the project folder. Returns `409` for uncommitted changes unless `auto_stash` is `true`. Not allowed with `worktree_id` |
+| `POST` | `/git/checkout` | Body: `{"ref": "main", "auto_stash": false}` | Switch branch or commit in the project folder. Returns `409` for uncommitted changes unless `auto_stash` is `true`, and also with it if stashing could delete files in another checkout. Not allowed with `worktree_id` |
 | `POST` | `/git/fetch` | Query: `remote` (default `origin`) | `409` for a missing checkout or active worktree/branch; `503` for a failed checkout probe, unknown activity, or unreachable worker (the detail identifies the cause); `502` if the Git remote cannot be reached. Background fetch skips checkouts whose status reports `mutations_blocked` |
-| `POST` | `/git/pull` | Body: `{"remote": null, "strategy": "merge", "auto_stash": false}` | Omit `remote` (or pass `null`) to fetch and integrate the tracked upstream; without an upstream, falls back to `origin/<branch>`. An explicit remote uses `<remote>/<branch>` and must not start with `-` (otherwise `422`). An unresolvable configured upstream is refused, not replaced with `origin`. `strategy` is `merge` or `rebase`. Returns the actual `target` ref. If shallow history hides the merge base, the error asks for `git fetch --unshallow` or `--deepen`. Unrelated histories return `success: false` and a `share no history` message without changing HEAD or the working tree. Conflicts are auto-aborted: `success: false`, `has_conflicts: true`, `conflicts` lists the affected files, and `message` names the target and says nothing changed. If abort or stash restoration fails, the message reports that failure instead. An abort failure after auto-stashing identifies the stash as the location of saved changes. If integration succeeds but restoring the stash fails, `success: true` and `warning: true` tell clients to show a warning rather than a success notification |
+| `POST` | `/git/pull` | Body: `{"remote": null, "strategy": "merge", "auto_stash": false}` | Omit `remote` (or pass `null`) to fetch and integrate the tracked upstream; without an upstream, falls back to `origin/<branch>`. An explicit remote uses `<remote>/<branch>` and must not start with `-` (otherwise `422`). An unresolvable configured upstream is refused, not replaced with `origin`. `strategy` is `merge` or `rebase`. Returns the actual `target` ref. If shallow history hides the merge base, the error asks for `git fetch --unshallow` or `--deepen`. Unrelated histories return `success: false` and a `share no history` message without changing HEAD or the working tree. Conflicts are auto-aborted: `success: false`, `has_conflicts: true`, `conflicts` lists the affected files, and `message` names the target and says nothing changed. If abort or stash restoration fails, the message reports that failure instead. `auto_stash` is refused after the fetch, with your branch and files unchanged, if stashing could delete files in another checkout. An abort failure after auto-stashing identifies the stash as the location of saved changes. If integration succeeds but restoring the stash fails, `success: true` and `warning: true` tell clients to show a warning rather than a success notification |
 | `POST` | `/git/push` | Body: `{"remote": "origin", "branch": null, "set_upstream": false, "force": false}` | `branch` defaults to the current branch and must be a plain branch name: a refspec (`:main`, `+main`, `a:b`) or a name starting with `-` returns `400`. `remote` is letters, digits, `.`, `_` and `-`, and must not start with `-` |
 | `POST` | `/git/stage` | Body: `{"files": ["src/app.py"]}` | |
 | `POST` | `/git/unstage` | Body: `{"files": ["src/app.py"]}` | Keeps the changes in the working tree |
-| `POST` | `/git/discard` | Body: `{"files": ["src/app.py"]}` | Reverts the files; untracked files are deleted. Optional `file_statuses` maps a file to `modified`, `staged` or `untracked`; otherwise it is read from git status |
+| `POST` | `/git/discard` | Body: `{"files": ["src/app.py"]}` | Reverts the files; untracked files are deleted. Of an untracked folder, only the files Git lists as new are deleted: ignored files stay. Another Git checkout (a chat's worktree, a clone) is never touched, whether it is the entry itself or inside it; `success` is then `false` and `message` names it, and the other files are still discarded. Optional `file_statuses` maps a file to `modified`, `staged` or `untracked`; otherwise it is read from git status |
 | `GET` | `/git/diff-stats` | Query: `include_unstaged` (default `true`) | Returns `additions`, `deletions`, `files_changed` |
 | `GET` | `/git/changed-files` | Query: `scope=working` (default) or `scope=base` | Returns `files` (each with `file`, `status`, `category`, `additions`, `deletions`, `is_binary`), `total_additions`, `total_deletions` |
 | `POST` | `/git/file-diff` | Body: `{"file_path": "src/app.py", "staged": false, "scope": "working"}` | Returns `file`, `diff` (unified diff), `is_binary`, `truncated` |
@@ -579,7 +589,7 @@ curl -X POST http://localhost:8000/api/v1/projects/proj_abc123/git/ship \
 | `merge_method` | string | `squash` | `merge`, `squash` or `rebase` |
 | `base_branch` | string | repository default | Base of the pull request |
 | `draft` | boolean | `false` | Open the pull request as a draft |
-| `cleanup` | boolean | `false` | Remove the worktree, or delete the local branch, after the merge. Sessions still running in a worktree are stopped first; in the project folder, cleanup is skipped while another session is busy |
+| `cleanup` | boolean | `false` | Remove the worktree, or delete the local branch, after the merge. Sessions still running in a worktree are stopped first. A worktree with another checkout inside it is kept. In the project folder, cleanup is skipped while another session is busy |
 | `worktree_id` | string | | Act on this worktree instead of the project folder |
 | `session_id` | string | | Act on this session's checkout |
 
@@ -953,7 +963,15 @@ A subagent's model is chosen in this order:
 3. `model`. When it names another provider than the calling session's, the subagent runs on that provider, the same way a pin that names another provider does.
 4. Ask the owner. The owner's chat shows a question card, "Which model should subagents use?", with a picker of every model this install can run. The model they pick is saved here and the start goes ahead on it; several starts at once share one card. If they choose "Not now", do not answer within 15 minutes, or the chat has no owner present to answer (an automation run, an API key's chat, a hidden chat, voice, or Away mode), the start is refused and the lead agent is told to ask the owner to set a default; with no owner present the owner also gets one notification. After "Not now" the card comes back at a later start. A subagent never falls back to the session's model.
 
-Voice calls are unchanged: they dispatch only agents with a `__voice__` entry in `config.provider_models`. Agents defined in files or plugins have no pin; they run on `model` when it is on the calling session's provider, and on the session's model otherwise.
+A voice call that hands work to agents uses the same choice. It has no calling provider, so an agent's own models are tried in this order and the first that can run is used (its provider is on, still lists the model and has a working sign-in or key):
+
+1. The pin for Claude callers (`__native__`), else the one model for every provider (`__any__`).
+2. The pins for other providers, in the order the agent's **Models** tab lists them.
+3. `model`, only when the agent has no model of its own.
+
+An agent with no usable model is not offered in the call, and neither is one the call's own agent may not call. When the call's own agent may not use the Task tool, or its settings cannot be read, the call offers no agents. A call started with an API key offers only that key's assigned agents, and passes over an agent's models that run on the owner's subscriptions. It offers none once the key is deleted, deactivated or no longer has access to the conversation. A `__voice__` entry in `config.provider_models` replaces all of this: a model there is used in calls only, and `prov:off` keeps the agent out of calls.
+
+Agents defined in files or plugins have no pin; they run on `model` when it is on the calling session's provider, and on the session's model otherwise.
 
 ### PUT /api/v1/settings/subagent-default
 

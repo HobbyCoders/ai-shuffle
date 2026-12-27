@@ -1,8 +1,8 @@
 <script lang="ts">
 	/**
 	 * SessionTitleMenu — the bound chat's actions (Rename / Fork / Copy session
-	 * ID / Export / Delete; on the always-on agent's conversation, Retire agent
-	 * instead of Rename and Delete).
+	 * ID / Export / Delete; on the always-on agent's conversation, Rename names
+	 * the agent and Retire agent takes Delete's place).
 	 *
 	 * Export (private backup and sharing copy) shows once the chat has messages.
 	 * On a desktop the same rows also open from a right-click on a sidebar row
@@ -16,12 +16,13 @@
 	 * `sheet` (the phone's one-bar AppTopBar): one button fills the bar's middle,
 	 * the title and its chevron on line one; the bar lays the worker's name over
 	 * the button's second line. It opens a PhoneSheet named after the chat with a
-	 * PhoneMenu: Settle large (Move to Active on a settled chat), then Snooze,
-	 * Rename and Fork; More has the other workers, the exports, the chat ID, the
-	 * worker and Delete. Renders nothing for an unbound chat.
+	 * PhoneMenu of rows one size, each with an icon: Rename, Fork and the chat ID
+	 * (Move to Active first on a settled chat); More has the other workers, the
+	 * exports, the worker and Delete. Settle and Snooze are swipes on the chat's
+	 * row in the list. Renders nothing for an unbound chat.
 	 */
 	import { onDestroy, tick, untrack } from 'svelte';
-	import { ChevronDown } from 'lucide-svelte';
+	import { Check, ChevronDown, Copy, GitFork, Inbox, Monitor, MonitorUp, Pencil, Power, Trash2 } from 'lucide-svelte';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
 	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
@@ -31,8 +32,7 @@
 	import { activeSession } from '$lib/stores/active-session';
 	import ChatExportActions from './ChatExportActions.svelte';
 	import SessionActionsMenu from './SessionActionsMenu.svelte';
-	import SnoozePicker from './sidebar/SnoozePicker.svelte';
-	import { cardActions, snoozeLabel, snoozeUntilMs, type CardAction } from './session-card-data';
+	import { cardActions } from './session-card-data';
 	import {
 		copySessionId,
 		deleteSessionById,
@@ -60,10 +60,6 @@
 		worker?: { label: string; onOpen: () => void } | null;
 		/** Sheet only: id of the text that describes the title button (the worker line). */
 		describedBy?: string;
-		/** Sheet only: the open chat was settled or snoozed, so the shell moves on. */
-		onLeave?: () => void;
-		/** Sheet only: that was undone or refused. */
-		onReturn?: (sessionId: string) => void;
 	}
 
 	let {
@@ -72,9 +68,7 @@
 		variant = 'crumb',
 		projectLabel = null,
 		worker = null,
-		describedBy,
-		onLeave,
-		onReturn
+		describedBy
 	}: Props = $props();
 
 	const bound = $derived(!!sessionId);
@@ -97,11 +91,12 @@
 	/** The menu shows the workers to fork to instead of the actions. */
 	let pickingWorker = $state(false);
 	/** Sheet: the page opened from its list. */
-	let sheetPage = $state<'fork' | 'snooze' | null>(null);
+	let sheetPage = $state<'fork' | null>(null);
 	let sheetOpenedAt = $state(Date.now());
 	let copiedId = $state(false);
-	/** The always-on agent's conversation: no Rename, no Delete (see pinnedAgentChat). */
+	/** The always-on agent's conversation: Rename names the agent, no Delete (see pinnedAgentChat). */
 	const pinned = $derived(pinnedAgentChat(sessionId));
+	const renameLabel = $derived(pinned ? 'Rename agent' : 'Rename chat');
 
 	// The owner decides, as on the runner badge; instance_id only counts on a
 	// row with no owner.
@@ -128,20 +123,14 @@
 		void refreshWorkerPresence().catch(() => {});
 	});
 
-	// Settle, Snooze and Move to Active: what this chat's sidebar row offers. The
-	// agent's conversation and a subagent's transcript have no such row.
-	const moves = $derived<CardAction[]>(
-		sheet && sessionRow && !sessionRow.hidden && !pinned ? cardActions(sessionRow, sheetOpenedAt, true) : []
+	// A settled or snoozed chat can come back. The agent's conversation and a
+	// subagent's transcript have no row in the list, so nothing to move.
+	const returns = $derived(
+		sheet && !!sessionRow && !sessionRow.hidden && !pinned && cardActions(sessionRow, sheetOpenedAt)[0] !== 'settle'
 	);
-	const snoozedUntil = $derived.by(() => {
-		const until = sessionRow ? snoozeUntilMs(sessionRow) : null;
-		return until !== null && until > sheetOpenedAt ? snoozeLabel(until, sheetOpenedAt) : null;
-	});
-	const SHEET_TITLE = { fork: 'Fork to another worker', snooze: 'Snooze chat' } as const;
+	const SHEET_TITLE = { fork: 'Fork to another worker' } as const;
+	const ICON = { size: 20, strokeWidth: 1.8, 'aria-hidden': 'true' } as const;
 
-	/** Sheet: the everyday actions in order. The first is the large one, three more show, the rest is under More. */
-	type SheetRow = CardAction | 'rename' | 'fork';
-	const sheetRows = $derived<SheetRow[]>([...moves, ...(pinned ? [] : ['rename' as const]), 'fork']);
 	/** Stays as it was while one of the sheet's pages is up, so Back lands on the row that opened it. */
 	let moreOpen = $state(false);
 
@@ -169,24 +158,11 @@
 		(opener ?? sheetBody?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus({ preventScroll: true });
 	}
 
-	/** Settle, snooze or bring back; leaving Active moves on to a new chat, with an Undo. */
-	async function runMove(action: CardAction, until: Date | null = null) {
+	/** Back to Active; the chat stays open. */
+	function bringBack() {
 		const chat = sessionRow;
-		if (!chat) return;
-		if (action === 'snooze' && !until) {
-			void showPage('snooze');
-			return;
-		}
 		closeSheet();
-		const comeBack = onReturn;
-		const leaving = action === 'settle' || action === 'snooze';
-		const back = () => { if (leaving) comeBack?.(chat.id); };
-		// The write can take a second on a slow link, so the screen does not wait
-		// for it: a refusal says why and comes back.
-		const saving = moveChat(chat, !leaving, until, back);
-		await tick();
-		if (leaving) onLeave?.();
-		if (!(await saving)) back();
+		if (chat) void moveChat(chat, true);
 	}
 
 	/** The worker sheet opens once this one has given up its Back step. */
@@ -386,28 +362,11 @@
 
 	async function confirmRetire() {
 		pendingRetire = false;
-		await retireAgent();
+		await retireAgent(sessionId);
 	}
 
 	onDestroy(() => closeDropdown('session-title'));
 </script>
-
-{#snippet row(id: SheetRow, lead: boolean)}
-	{@const look = lead ? 'phone-menu-lead' : 'phone-sheet-row'}
-	{#if id === 'settle'}
-		<button type="button" class={look} aria-label="Settle chat" onclick={() => runMove(id)}>Settle</button>
-	{:else if id === 'snooze'}
-		<button type="button" class={look} data-opens="snooze" aria-label={snoozedUntil ? `Snooze chat, snoozed ${snoozedUntil}` : 'Snooze chat'} onclick={() => runMove(id)}>
-			Snooze{#if snoozedUntil}<span class="value">{snoozedUntil}</span>{/if}
-		</button>
-	{:else if id === 'rename'}
-		<button type="button" class={look} data-opens="rename" aria-label="Rename chat" onclick={startRename}>Rename</button>
-	{:else if id === 'fork'}
-		<button type="button" class={look} aria-label="Fork chat" onclick={() => handleFork()}>Fork</button>
-	{:else}
-		<button type="button" class={look} aria-label="Move chat to Active" onclick={() => runMove(id)}>Move to Active</button>
-	{/if}
-{/snippet}
 
 {#if sheet}
 	{#if bound}
@@ -430,17 +389,17 @@
 		<PhoneSheet
 			{open}
 			title={renaming ? 'Rename' : sheetPage ? SHEET_TITLE[sheetPage] : title}
-			label={renaming ? 'Rename chat' : sheetPage ? SHEET_TITLE[sheetPage] : 'Chat actions'}
+			label={renaming ? renameLabel : sheetPage ? SHEET_TITLE[sheetPage] : 'Chat actions'}
 			subtitle={renaming || sheetPage ? undefined : (projectLabel ?? undefined)}
 			marker="chatActionsSheet"
-			initialFocus=".phone-menu-lead"
+			initialFocus=".phone-sheet-row"
 			onBack={renaming ? leaveRename : sheetPage ? () => void showPage(null) : undefined}
 			onClose={closeSheet}
 		>
 			<div bind:this={sheetBody}>
 				{#if renaming}
 					<form class="phone-sheet-form" onsubmit={(e) => { e.preventDefault(); void commitRename(); }}>
-						<input type="text" enterkeyhint="done" bind:value={renameValue} use:focusSelect onkeydown={handleRenameKeydown} aria-label="Rename chat" />
+						<input type="text" enterkeyhint="done" bind:value={renameValue} use:focusSelect onkeydown={handleRenameKeydown} aria-label={renameLabel} />
 						<button type="submit" class="phone-sheet-action" disabled={!renameValue.trim()}>Save</button>
 					</form>
 				{:else if sheetPage === 'fork'}
@@ -451,28 +410,28 @@
 							</button>
 						{/each}
 					</PhoneMenu>
-				{:else if sheetPage === 'snooze'}
-					<SnoozePicker now={sheetOpenedAt} phone onPick={(at) => runMove('snooze', at)} />
 				{:else}
-					<PhoneMenu label="Chat actions" bind:moreOpen>
-						{#snippet lead()}{@render row(sheetRows[0], true)}{/snippet}
-						{#each sheetRows.slice(1, 4) as id (id)}{@render row(id, false)}{/each}
+					<PhoneMenu label="Chat actions" icons bind:moreOpen>
+						{#if returns}
+							<button type="button" class="phone-sheet-row" aria-label="Move chat to Active" onclick={bringBack}><Inbox {...ICON} />Move to Active</button>
+						{/if}
+						<button type="button" class="phone-sheet-row" data-opens="rename" aria-label={renameLabel} onclick={startRename}><Pencil {...ICON} />Rename</button>
+						<button type="button" class="phone-sheet-row" aria-label="Fork chat" onclick={() => handleFork()}><GitFork {...ICON} />Fork</button>
+						<button type="button" class="phone-sheet-row" onclick={copyChatId}>{#if copiedId}<Check {...ICON} />{:else}<Copy {...ICON} />{/if}<span aria-live="polite">{copiedId ? 'Chat ID copied' : 'Copy chat ID'}</span></button>
 						{#snippet more()}
-							{#each sheetRows.slice(4) as id (id)}{@render row(id, false)}{/each}
 							{#if targets.length}
-								<button type="button" class="phone-sheet-row" data-opens="fork" onclick={() => showPage('fork')}>Fork to another worker</button>
+								<button type="button" class="phone-sheet-row" data-opens="fork" onclick={() => showPage('fork')}><MonitorUp {...ICON} />Fork to another worker</button>
 							{/if}
 							{#if canExport && sessionId}
 								<ChatExportActions {sessionId} sheet onStart={closeSheet} />
 							{/if}
-							<button type="button" class="phone-sheet-row" onclick={copyChatId}><span aria-live="polite">{copiedId ? 'Chat ID copied' : 'Copy chat ID'}</span></button>
 							{#if worker}
-								<button type="button" class="phone-sheet-row" onclick={openWorker}><span class="grow">{worker.label}</span></button>
+								<button type="button" class="phone-sheet-row" onclick={openWorker}><Monitor {...ICON} /><span class="grow">{worker.label}</span></button>
 							{/if}
 							{#if pinned}
-								<button type="button" class="phone-sheet-row danger" onclick={startRetire}>Retire agent</button>
+								<button type="button" class="phone-sheet-row danger" onclick={startRetire}><Power {...ICON} />Retire agent</button>
 							{:else}
-								<button type="button" class="phone-sheet-row danger" onclick={startDelete}>Delete</button>
+								<button type="button" class="phone-sheet-row danger" onclick={startDelete}><Trash2 {...ICON} />Delete</button>
 							{/if}
 						{/snippet}
 					</PhoneMenu>
@@ -495,7 +454,7 @@
 				use:focusSelect
 				onkeydown={handleRenameKeydown}
 				onblur={commitRename}
-				aria-label="Rename chat"
+				aria-label={renameLabel}
 			/>
 		{:else if bound}
 			<button

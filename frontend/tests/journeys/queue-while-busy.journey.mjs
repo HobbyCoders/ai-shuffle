@@ -5,15 +5,23 @@
 // delivered row together, or two rows), and nothing may remount.
 import { fakeAiTag, runJourney } from './runner.mjs';
 import {
+	SEEDED,
 	SLOW_REPLY,
+	api,
+	chatIdByToken,
+	composer,
 	countUserRows,
 	expect,
+	holdBootLoad,
+	openFromSidebar,
 	openNewChat,
 	scriptTag,
 	stopButton,
 	typeAndSend,
 	uniq,
+	waitApp,
 	waitChat,
+	waitChatOpen,
 	waitTurnSettled,
 	watchUserText
 } from './lib/app.mjs';
@@ -64,6 +72,62 @@ await runJourney({
 			},
 			verify({ recording }) {
 				expectStopFollowsStreaming(recording, { from: markTime(recording, 'send the first') });
+			}
+		},
+		{
+			// A chat opened while the app was still starting never got its socket,
+			// so a message another device queued in it stayed off this screen until
+			// the running turn ended. The rest of the page looked live: the reply
+			// itself streams over a different connection.
+			name: 'from-another-device',
+			async setup(ctx) {
+				const { page, status, variant } = ctx;
+				await openNewChat(ctx);
+				const token = `tok-${uniq()}`;
+				await typeAndSend(page, `${token} ${fakeAiTag(variant)}`.trim());
+				await waitTurnSettled(page, { messagesAtLeast: 2 });
+				const id = await chatIdByToken(page, token);
+				ctx.title = (await api(page, 'GET', `/sessions/${id}`)).title;
+				ctx.other = await page.context().browser().newContext();
+				await ctx.other.addCookies(await page.context().cookies());
+				ctx.otherPage = await ctx.other.newPage();
+				await ctx.otherPage.goto(status.urls.ui);
+				await waitApp(ctx.otherPage);
+				await openFromSidebar(ctx.otherPage, ctx.title);
+				await waitChatOpen(ctx.otherPage);
+				// Leave the chat, so the reload lands elsewhere and a click opens it.
+				await openFromSidebar(page, SEEDED.no_project);
+				await page.locator('[data-user-turn-id]').filter({ hasText: token }).waitFor({ state: 'detached' });
+				await waitChatOpen(page);
+				await holdBootLoad(page, '/api/v1/preferences/all', 12_000, { releaseOnSignal: true });
+				await page.reload({ waitUntil: 'domcontentloaded' });
+				await composer(page).waitFor({ timeout: 60_000 });
+				await page.waitForFunction(() => window.__journeyBootHold.startedAt !== null);
+				await openFromSidebar(page, ctx.title);
+				await page.locator('[data-user-turn-id]').filter({ hasText: token }).waitFor({ timeout: 10_000 });
+				expect(await page.evaluate(() => window.__journeyBootHold.releasedAt === null), 'the chat opened before startup finished');
+				await page.evaluate(() => window.__journeyBootHold.release());
+				await waitChatOpen(page);
+			},
+			async act({ page, other, otherPage, mark, variant, log }) {
+				try {
+					await mark('another device sends');
+					await typeAndSend(otherPage, `first tok-${uniq()} ${scriptTag(variant, 'slow', { tps: 5 })}`);
+					await waitChat(page, { streaming: 'true' });
+
+					await mark('another device sends while busy');
+					const queued = `tok-${uniq()}`;
+					const t0 = Date.now();
+					await typeAndSend(otherPage, `queued ${queued} ${fakeAiTag(variant)}`.trim());
+					await page.locator('.pending-messages [role="article"]').filter({ hasText: queued }).waitFor({ timeout: 3000 });
+					log(`the other device's message on screen ${Date.now() - t0}ms after send`);
+
+					await waitTurnSettled(page, { text: `You said: “queued ${queued}`, messagesAtLeast: 6, timeout: 90_000 });
+					expect((await countUserRows(page, queued)) === 1, 'the queued message is delivered once');
+					expect((await page.locator('.pending-messages [role="article"]').count()) === 0, 'no pending bubble left behind');
+				} finally {
+					await other.close();
+				}
 			}
 		},
 		{

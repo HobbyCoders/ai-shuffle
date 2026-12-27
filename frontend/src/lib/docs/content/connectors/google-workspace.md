@@ -55,6 +55,8 @@ The ask-first protection needs every paired worker to be on a build that has it.
 
 Reading files on the worker, Google's own read tools and the sign-in check never ask.
 
+Writing a Gmail draft does not ask either, in the agent's own conversation and in a duty that has `mail.draft`: the draft only waits in your Gmail. Sending it always asks, with a card that shows the recipients (Cc and Bcc included), the subject and the whole text, and only what you approved is sent. If the draft changed after the card was made, nothing is sent and you get a new card. In any other chat, including a fork of the agent's conversation, a draft asks as that chat's permission mode and these rules say. A Deny you saved for writing drafts still stops them, and a rule or hook of yours that asks or blocks still does.
+
 Preparing an action and deciding one you typed are not asked about a second time, because the action's card already shows you what will be sent.
 
 ## Withheld mail

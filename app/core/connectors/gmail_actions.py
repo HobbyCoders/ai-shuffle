@@ -194,9 +194,9 @@ def _ok(**payload: Any) -> Dict[str, Any]:
     return {"success": True, **payload}
 
 
-async def _call(request: Any) -> Any:
+async def _call(request: Any, **kwargs: Any) -> Any:
     """Run a googleapiclient request's blocking .execute() on a worker thread."""
-    return await asyncio.to_thread(request.execute)
+    return await asyncio.to_thread(request.execute, **kwargs)
 
 
 def _build_mime(conn: Any, to: str, subject: str, body: str,
@@ -413,6 +413,25 @@ def _handler(action_id: str) -> Callable[[Handler], Handler]:
 
 # -- compose ----------------------------------------------------------------
 
+async def _send(conn: Any, body: Dict[str, Any], **facts: Any) -> Dict[str, Any]:
+    """Post one email, once. When the answer is lost the mail may have gone, and
+    whoever asked is told so; a refusal, or a post that never began, is raised."""
+    transport = _no_replay_transport(conn)
+    try:
+        result = await _call(conn._service.users().messages().send(userId="me", body=body), http=transport)
+    except Exception as exc:  # noqa: BLE001 - classified for the caller
+        failure = _write_failure(exc, "email", wait_on_429=False)
+        # Without a status from Gmail, only the transport knows whether the post began.
+        never_began = (_http_status(exc) is None and transport is not None
+                       and not transport.http.mail_may_have_gone)
+        if failure["outcome"] != "unknown" or never_began:
+            raise
+        logger.warning("Gmail gave no clear answer to a send: %s", type(exc).__name__)
+        return {**failure, "error": f"{failure['error']} It may have been sent. Tell the user to check the Sent "
+                                    "folder, and do not send it again unless they ask."}
+    return _ok(message_id=result.get("id"), thread_id=result.get("threadId"), **facts)
+
+
 @_handler("send_email")
 async def _send_email(conn, params, ctx):
     to = str(params.get("to") or "").strip()
@@ -422,10 +441,7 @@ async def _send_email(conn, params, ctx):
         return _err("to, subject, and body are required.")
     raw = _build_mime(conn, to, subject, str(body),
                       cc=params.get("cc"), bcc=params.get("bcc"))
-    result = await _call(conn._service.users().messages().send(
-        userId="me", body={"raw": raw},
-    ))
-    return _ok(message_id=result.get("id"), thread_id=result.get("threadId"))
+    return await _send(conn, {"raw": raw})
 
 
 @_handler("reply_email")
@@ -450,8 +466,7 @@ async def _reply_email(conn, params, ctx):
         subject=orig_subject,
         body=body,
     )
-    result = await _call(conn._service.users().messages().send(userId="me", body=send_body))
-    return _ok(message_id=result.get("id"), thread_id=result.get("threadId"), to=to_email)
+    return await _send(conn, send_body, to=to_email)
 
 
 @_handler("create_draft")
@@ -711,7 +726,7 @@ async def _original(conn: Any, message_id: str) -> Dict[str, Any]:
     """The facts a reply is built from (raises what Gmail raised)."""
     original = await _call(conn._service.users().messages().get(
         userId="me", id=message_id, format="metadata",
-        metadataHeaders=["From", "Subject", "Message-ID", "References"],
+        metadataHeaders=["From", "Subject", "Date", "Message-ID", "References"],
     ))
     headers = original.get("payload", {}).get("headers", [])
     sender = conn._get_header(headers, "From")
@@ -722,6 +737,7 @@ async def _original(conn: Any, message_id: str) -> Dict[str, Any]:
         "from": sender,
         "recipient": reply_recipient(sender),
         "subject": conn._get_header(headers, "Subject"),
+        "date": conn._get_header(headers, "Date"),
         "rfc822_message_id": rfc822_id,
         "references": _references(conn._get_header(headers, "References"), rfc822_id),
     }
@@ -783,15 +799,18 @@ def _no_replay_http_class() -> type:
 
     import httplib2
 
-    def once(base: type) -> type:
+    def once(base: type, http: Any) -> type:
         class _Once(base):  # type: ignore[misc, valid-type]
             _unanswered = False
 
-            def request(self, *args: Any, **kwargs: Any) -> Any:
+            def request(self, method: str, url: str, *args: Any, **kwargs: Any) -> Any:
                 if self._unanswered:
                     raise UnansweredSend("The connection to Gmail closed before it answered.")
                 self._unanswered = True
-                return super().request(*args, **kwargs)
+                # Told by the request, not the connection: a token refresh may share it.
+                if url.split("?")[0].endswith("/messages/send"):
+                    http.mail_may_have_gone = True
+                return super().request(method, url, *args, **kwargs)
 
             def getresponse(self, *args: Any, **kwargs: Any) -> Any:
                 response = super().getresponse(*args, **kwargs)
@@ -800,20 +819,27 @@ def _no_replay_http_class() -> type:
         return _Once
 
     class _NoReplayHttp(httplib2.Http):
+        #: A send's POST began, and Gmail has not refused it with a complete 401
+        #: (the one answer google-auth goes on from, to refresh and post again).
+        mail_may_have_gone = False
+
         def request(self, uri: str, method: str = "GET", body: Any = None, headers: Any = None,
                     redirections: int = httplib2.DEFAULT_MAX_REDIRECTS, connection_type: Any = None) -> Any:
             if connection_type is None:
-                connection_type = once(httplib2.SCHEME_TO_CONNECTION[urllib.parse.urlsplit(uri).scheme.lower()])
-            return super().request(uri, method, body, headers, redirections, connection_type)
+                connection_type = once(httplib2.SCHEME_TO_CONNECTION[urllib.parse.urlsplit(uri).scheme.lower()], self)
+            response, content = super().request(uri, method, body, headers, redirections, connection_type)
+            if response.status == 401:
+                self.mail_may_have_gone = False
+            return response, content
 
     _NO_REPLAY_HTTP = _NoReplayHttp
     return _NoReplayHttp
 
 
 def _no_replay_transport(conn: Any) -> Any:
-    """A fresh authorized transport for one approved send, or None without credentials.
+    """A fresh authorized transport for one send, or None without credentials.
 
-    Only the approved send uses it; every other call keeps the service's own
+    Only sending mail uses it; every other call keeps the service's own
     transport. It shares the connected credentials (as ``build_thread_client``
     does), follows no redirects and never resends an unanswered request.
     """

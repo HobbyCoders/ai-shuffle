@@ -11,8 +11,10 @@ import {
 	modelMode,
 	pinnedModel,
 	profileModels,
+	runnableModel,
 	sectionAgents,
 	uniqueAgentId,
+	voiceModel,
 	type ListQuery
 } from './agentList';
 
@@ -102,6 +104,55 @@ describe('models', () => {
 		expect(profileModels(agent('a', { config: { model: 'haiku', provider_models: { __native__: 'opus' } } }))).toEqual({
 			__native__: 'opus'
 		});
+	});
+});
+
+describe('voiceModel', () => {
+	// Listed newest first; the same cases as test_voice_follows_the_agents_own_model.
+	const row = (id: string) => ({ id, models: [{ id: 'm', label: 'M' }] });
+	const listed = [row('newer'), row('older')];
+	it.each([
+		[{ __any__: 'prov:older:m' }, 'prov:older:m'],
+		[{ __any__: 'prov:older:m', __native__: 'opus' }, 'opus'],
+		[{ older: 'm', newer: 'prov:newer:m', __native__: 'opus' }, 'opus'],
+		[{ older: 'm', newer: 'haiku', __any__: 'opus' }, 'opus'],
+		[{ older: 'm', newer: 'm' }, 'prov:newer:m'],
+		[{ older: 'm', newer: 'gone' }, 'prov:older:m'],
+		[{}, 'sonnet'],
+		[{ __voice__: 'prov:off' }, 'sonnet']
+	])('%o runs on %s', (models, expected) => {
+		expect(voiceModel(models as Record<string, string>, 'sonnet', listed)).toBe(expected);
+	});
+
+	it('has none without a pin or a default', () => {
+		expect(voiceModel({}, null, listed)).toBeNull();
+	});
+
+	// The same cases as test_voice_skips_a_model_whose_account_cannot_run.
+	it('passes over a model whose account cannot run', () => {
+		const rows = [{ ...row('lapsed'), usable: false }, { ...row('keyless'), usable: true, task_ready: false }, row('older')];
+		expect(voiceModel({ lapsed: 'm', older: 'm' }, null, rows)).toBe('prov:older:m');
+		expect(voiceModel({ __native__: 'prov:keyless:m', older: 'm' }, null, rows)).toBe('prov:older:m');
+		// Nothing can run: the row still names the agent's model, and says calls skip it.
+		expect(voiceModel({ lapsed: 'm' }, 'sonnet', rows)).toBe('prov:lapsed:m');
+		expect(runnableModel('prov:lapsed:m', rows)).toBeNull();
+	});
+
+	it('passes over Claude while it is off', () => {
+		expect(voiceModel({ __native__: 'opus', older: 'm' }, null, listed, { task_ready: false })).toBe('prov:older:m');
+		expect(voiceModel({ __native__: 'opus', older: 'm' }, null, listed, {})).toBe('opus');
+		expect(runnableModel('opus', listed, { task_ready: false })).toBeNull();
+	});
+
+	// As resolve_model_provider: a pin on the old account runs on the active one.
+	it('follows a pin to the account the owner switched to', () => {
+		const switched = [
+			{ id: 'new', models: [{ id: 'model-a', label: 'A' }], account_ids: ['old'] },
+			{ id: 'gateway', models: [{ id: 'model-b', label: 'B' }] }
+		];
+		expect(voiceModel({ __native__: 'prov:old:model-a', gateway: 'model-b' }, null, switched)).toBe('prov:new:model-a');
+		// The new account does not list it: the agent's next model.
+		expect(voiceModel({ __native__: 'prov:old:model-z', gateway: 'model-b' }, null, switched)).toBe('prov:gateway:model-b');
 	});
 });
 

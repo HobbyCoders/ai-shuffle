@@ -136,6 +136,8 @@ await runJourney({
 				expect(await page.locator('[data-mode="single"]').getAttribute('aria-checked') === 'true', 'the reopened agent uses one model');
 				const shown = (await singleModelRow(page).locator('.mpk-trigger').innerText()).trim();
 				expect(shown === PINNED_LABEL, `the reopened agent shows the saved model: ${shown}`);
+				const voice = (await page.locator('.st-row').filter({ hasText: 'Voice calls' }).locator('.mpk-trigger').innerText()).trim();
+				expect(voice === `Same as this agent (${PINNED_LABEL})`, `voice calls follow the agent's model: ${voice}`);
 				log(`One model saved and read back: ${models.__any__}`);
 			} finally {
 				await restoreAgent(page, seeded);

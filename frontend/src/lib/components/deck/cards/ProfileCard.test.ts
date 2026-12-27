@@ -213,6 +213,21 @@ describe('autosave and identity', () => {
 		expect(mocks.put.mock.calls.at(-1)![1].description || '').toBe(before);
 	});
 
+	// The server compares this with what is stored: tests/api/test_agents_api.py
+	// test_a_rename_keeps_an_odd_voice_value_saved_with_spaces sends the same body.
+	it('trims an old voice value when only the name changes', async () => {
+		agents = agents.map((a) => (a.id === 'agent' ? { ...a, config: { provider_models: { __voice__: ' gpt-old ' } } } : a));
+		await appData.loadProfiles();
+		render(ProfileCard, { initialSelectedId: 'agent' });
+		await heading('Researcher');
+		await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'Renamed' } });
+		await waitFor(() => expect(mocks.put).toHaveBeenCalledTimes(1), { timeout: 2000 });
+		expect(mocks.put.mock.calls[0][1]).toMatchObject({
+			name: 'Renamed',
+			config: { provider_models: { __voice__: 'gpt-old' } }
+		});
+	});
+
 	it('keeps settings the page does not edit when another field is saved (#1546)', async () => {
 		agents = agents.map((a) =>
 			a.id === 'agent'

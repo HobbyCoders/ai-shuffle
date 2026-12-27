@@ -1912,6 +1912,50 @@ async def test_move_refuses_receiving_checkout_used_by_another_session(pair, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("side, case", [
+    ("receiving", "unrelated"), ("owning", "unrelated"),
+    ("receiving", "same branch"), ("receiving", "same folder"),
+    ("receiving", "folder gone"), ("owning", "folder gone"),
+])
+async def test_move_past_another_session_with_a_detached_checkout(pair, monkeypatch, tmp_path, side, case):
+    """#2409: a detached checkout blocks moves of its own branch, not every move."""
+    import shutil
+
+    a, b, source, target = pair
+    worker, repository = (b, target) if side == "receiving" else (a, source)
+    bound = BRANCH if case == "same branch" else "task/review"
+    folder = tmp_path / "review"
+    git(repository, "worktree", "add", "--detach", str(folder))
+    detached = git(folder, "rev-parse", "HEAD")
+    with worker.active():
+        project_id = database.get_session("handoff-test")["project_v2_id"]
+        checkouts.upsert_checkout(project_id, settings.effective_instance_id, str(folder), branch=bound)
+        _bind_session("reviewer", bound)
+        run, turn = _start_work("reviewer", True)
+    if case == "folder gone":
+        shutil.rmtree(folder)
+    elif case == "same folder":
+        # Switched to the moving chat's branch, so the move would land here.
+        git(folder, "switch", "-c", BRANCH)
+    monkeypatch.setattr(control, "call", _route_between(a, b, []))
+    with a.active():
+        if case == "unrelated":
+            assert await handoff.move(database.get_session("handoff-test"), b.device_id) is True
+        else:
+            message = (r"Unknown cwd of an active session \(session reviewer\)" if case == "folder gone"
+                       else "Another session is working in this checkout")
+            with pytest.raises(ValueError, match=message):
+                await handoff.move(database.get_session("handoff-test"), b.device_id)
+        owner = b if case == "unrelated" else a
+        assert database.get_session("handoff-test")["owner_device_id"] == owner.device_id
+        assert _active_holds() == []
+    with worker.active():
+        _assert_still_working("reviewer", run, turn, True)
+    if case != "folder gone":
+        assert git(folder, "rev-parse", "HEAD") == detached
+
+
+@pytest.mark.asyncio
 async def test_receiving_checkout_work_started_during_publication_blocks_import(pair, monkeypatch, tmp_path):
     """Work that starts on the receiving checkout after the first check still blocks the import."""
     a, b, source, target = pair

@@ -346,7 +346,6 @@
 			<MainPanel {onOpenSession} navigationOverlayOpen={home}>
 				{#snippet header(ctx)}
 					<AppTopBar
-						onNewChat={newChat}
 						onHome={goHome}
 						{ruled}
 						{worker}
@@ -393,5 +392,9 @@
 	.page-layer.dragging { box-shadow: 0 0 40px color-mix(in oklab, black 18%, transparent); }
 	.page-dock { flex: none; padding-top: 8px; background: var(--background); }
 	.home-alerts { position: absolute; inset: env(safe-area-inset-top, 0px) 0 0; z-index: 9; pointer-events: none; }
+	/* The voice island has its own line over home's first row, never on it. */
+	.home-layer :global(.home-head) { transition: padding-top var(--dur-move) var(--spring-move); }
+	.home-layer:has(.home-alerts :global(.island)) :global(.home-head) { padding-top: 60px; }
+	@media (prefers-reduced-motion: reduce) { .home-layer :global(.home-head) { transition: none; } }
 	.worker-line { margin: 4px 0 -14px; }
 </style>

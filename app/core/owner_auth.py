@@ -15,6 +15,8 @@ Who is the owner of an install:
 - Any direct private-network request from another machine, but only when the
   owner turned on "trusted LAN, no login" (off by default). The worker's own
   addresses never count as the LAN.
+- A browser that signed in with the worker's HobbyCoders account at the remote
+  access address and that the owner approved (``app.core.browser_signin``).
 - Paired devices and hub-enrolled phones keep their own device keys and roles;
   explicit integration credentials keep their restricted roles.
 
@@ -94,8 +96,8 @@ def create_schema(cursor):
     cursor.execute('''CREATE TABLE IF NOT EXISTS owner_local_sessions (
         token_hash TEXT PRIMARY KEY, instance_id TEXT NOT NULL,
         purpose TEXT NOT NULL, expires_at TEXT NOT NULL)''')
-    # The browser sign-in and console recovery login flows are gone; their
-    # short-lived request stores hold nothing an upgraded install still needs.
+    # Request stores of retired login flows; an upgraded install needs nothing
+    # from them. Today's browser sign-in keeps its own (app.db.browser_signins).
     cursor.execute('DROP TABLE IF EXISTS owner_console_grants')
     cursor.execute('DROP TABLE IF EXISTS owner_browser_requests')
 
@@ -518,6 +520,9 @@ def status(request):
     has_password = password_set()
     local = getattr(request, 'scope', {}).get('shuffle.ingress') == 'local'
     lan = trusted_lan()
+    from app.core import browser_signin
+    account_address = browser_signin.available(request)
+    needs_password = account_address and browser_signin.needs_password()
     return {
         'password_set': has_password,
         # A browser here may create the first password.
@@ -527,6 +532,10 @@ def status(request):
         'required': (not has_password) and not lan and not settings.is_local_mode(),
         'trusted_lan': lan,
         'login_available': has_password and local,
+        # This browser is at the remote access address of a linked worker.
+        'account_sign_in': account_address and not needs_password,
+        # It could, once this worker has an owner password.
+        'account_sign_in_needs_password': needs_password,
         'desktop_handoff': desktop_listener.configured(),
         'min_length': PASSWORD_MIN_LENGTH,
     }

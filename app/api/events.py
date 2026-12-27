@@ -47,6 +47,7 @@ from app.api.sessions_helpers import require_transcript_session
 from app.api.sse_utils import PassiveEventResponse, is_client_disconnect
 from app.core.event_gateway import LOG_RECHECK, get_gateway
 from app.core.history_backfill import ensure_backfilled
+from app.core.mobile_tool_identity import request_principal
 from app.core.transcript_replay import (
     _BACKFILL_CHUNK_BYTES as _BACKFILL_CHUNK_BYTES,
 )
@@ -1017,4 +1018,5 @@ async def stream_session_events(
         _batch_backfill(event_stream(session_id, from_seq, epoch, tail, full)),
         media_type="text/event-stream",
         headers=headers,
+        principal=await asyncio.to_thread(request_principal, request),
     )

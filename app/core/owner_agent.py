@@ -22,6 +22,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time as clock
+import unicodedata
 import uuid
 import weakref
 from datetime import datetime, time, timezone
@@ -250,10 +252,11 @@ def member_entries() -> list[dict[str, Any]]:
     """Agents published by workers that are still members of the account.
 
     An agent this worker had retired on its home worker (``retire``) is left
-    out until that worker's withdrawn copy syncs here.
+    out until that worker's withdrawn copy syncs here, and one renamed from
+    here has its new name (``_renamed``).
     """
     members = _member_ids()
-    return [entry for entry in cached_entries()
+    return [_renamed(entry) for entry in cached_entries()
             if entry["placement_device_id"] in members and entry.get("id") not in _RETIRED_HERE]
 
 
@@ -869,6 +872,122 @@ async def retire() -> dict[str, Any]:
     return {"retired": retired}
 
 
+# ---------------------------------------------------------------------------
+# Renaming the agent
+# ---------------------------------------------------------------------------
+
+NAME_MAX = 80  # As the ordinary agents' names (``AgentIdentity``).
+#: What a worker that predates an operation of ``handle`` refuses it with.
+UNKNOWN_OPERATION = "Unknown owner agent control operation"
+
+
+def clean_name(value: Any) -> str:
+    """The name the owner typed, trimmed; ``ValueError`` when it can't be one."""
+    name = value.strip() if isinstance(value, str) else ""
+    if not 1 <= len(name) <= NAME_MAX:
+        raise ValueError(f"The agent's name must be 1 to {NAME_MAX} characters")
+    kinds = {unicodedata.category(char) for char in name}
+    if kinds & {"Cc", "Cs", "Zl", "Zp"} or kinds <= {"Cf"}:
+        raise ValueError("The agent's name must be one line of ordinary characters")
+    return name
+
+
+#: Agents this worker renamed on their home worker: ``id -> (new name, names its
+#: copy here may still show, when to stop)``. The old name must not come back
+#: on the row while the home worker's new copy is on its way.
+_RENAMED_HERE: dict[str, tuple[str, frozenset[str], float]] = {}
+RENAME_SYNC_SECONDS = 30
+
+
+def _renamed(entry: dict[str, Any]) -> dict[str, Any]:
+    """``entry`` under the name given to it here, until its new copy arrives."""
+    agent_id = str(entry.get("id"))
+    held = _RENAMED_HERE.get(agent_id)
+    if held is None:
+        return entry
+    name, stale, until = held
+    if entry.get("name") in stale and clock.monotonic() < until:
+        return dict(entry, name=name)
+    _RENAMED_HERE.pop(agent_id, None)
+    return entry
+
+
+def _rename_local(agent_id: str | None, name: str) -> dict[str, Any] | None:
+    """Rename this worker's active agent (blocking); its new row, or None.
+
+    With ``agent_id``, only that agent, as ``_retire_local``.
+    """
+    agent = local_active()
+    if agent is None or (agent_id is not None and agent["id"] != agent_id):
+        return None
+    row = store.update_settings(agent["id"], {"name": name})
+    if row is not None:
+        publish()
+    return row
+
+
+async def rename_here(agent_id: str | None, name: str) -> dict[str, Any] | None:
+    """Rename the agent this worker holds; its view, or None when it isn't here."""
+    from app.core.agent_settings import retitle_conversation
+
+    async with _creation_lock():  # Never beside a repair, which titles a new chat.
+        row = await run_sync(_rename_local, agent_id, name)
+    if row is None:
+        return None
+    await retitle_conversation(row["conversation_session_id"], row["name"])
+    announce_change()
+    return await run_sync(view, row)
+
+
+async def rename(name: str) -> dict[str, Any]:
+    """The owner renames the agent, wherever it lives (``PATCH /owner/agent``).
+
+    Goes to the home worker as ``retire`` does, and raises ``ValueError`` (a
+    sentence for the owner) when there is no agent, or its worker is offline
+    or too old; nothing is renamed then.
+    """
+    from app.core import watch_placement
+    from app.core.agent_settings import retitle_conversation
+    from app.network import control
+
+    name = clean_name(name)
+    gone = "There is no agent to rename. It may have been retired."
+    known = None if await run_sync(local_active) is not None else await run_sync(remote_active)
+    if known is None:
+        renamed = await rename_here(None, name)
+        if renamed is None:
+            raise ValueError(gone)
+        return renamed
+    target = known["placement_device_id"]
+    try:
+        answer = await control.call(
+            target, CONTROL_ACTION, {"operation": "rename", "agent_id": known["id"], "name": name})
+    except control.ControlRefused as exc:
+        # A worker without this route still has the action, just not the operation.
+        if exc.unknown_action or UNKNOWN_OPERATION in str(exc):
+            label = await run_sync(watch_placement.label, target)
+            raise ValueError(f"{label} needs an AI Shuffle update before its agent can be renamed. "
+                             "Update it, then try again.") from exc
+        raise ValueError(str(exc)) from exc
+    except control.RunnerUnreachable as exc:
+        label = await run_sync(watch_placement.label, target)
+        if control.may_have_applied(exc):
+            raise ValueError(f"The agent's worker {label} did not confirm the new name. Check the "
+                             "name in a moment, and rename the agent again if it is the old one.") from exc
+        raise ValueError(f"The agent's worker {label} is offline. Bring it online, "
+                         "then rename the agent again.") from exc
+    agent = answer.get("agent") if isinstance(answer, dict) else None
+    if not isinstance(agent, dict):
+        raise ValueError(gone)
+    _name, stale, _until = _RENAMED_HERE.get(known["id"], ("", frozenset(), 0.0))
+    _RENAMED_HERE[known["id"]] = (name, (stale | {str(known.get("name"))}) - {name},
+                                  clock.monotonic() + RENAME_SYNC_SECONDS)
+    # This worker's copy of the chat follows now, as after any rename.
+    if agent.get("conversation_session_id"):
+        await retitle_conversation(agent["conversation_session_id"], name)
+    return dict(agent, remote=True)
+
+
 async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
     """Authenticated owner-worker control for the agent.
 
@@ -876,7 +995,8 @@ async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
     ``ensure`` creates the agent here (after checking every other worker), or
     with ``agent_id`` only repairs that agent and answers ``None`` when it is
     not held here; ``retire`` with ``agent_id`` retires that agent if this
-    worker holds it; ``actions`` lists its pending actions and ``decide``
+    worker holds it; ``rename`` with ``agent_id`` and ``name`` renames that
+    agent and answers ``None`` when it is not held here; ``actions`` lists its pending actions and ``decide``
     decides one (``agent_actions.handle_control``).
     """
     operation = body.get("operation")
@@ -895,4 +1015,9 @@ async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
         if not isinstance(agent_id, str) or not agent_id:
             raise ValueError("agent_id is required to retire the agent")
         return await retire_here(agent_id)
-    raise ValueError("Unknown owner agent control operation")
+    if operation == "rename":
+        agent_id = body.get("agent_id")
+        if not isinstance(agent_id, str) or not agent_id:
+            raise ValueError("agent_id is required to rename the agent")
+        return {"agent": await rename_here(agent_id, clean_name(body.get("name")))}
+    raise ValueError(UNKNOWN_OPERATION)

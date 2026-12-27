@@ -331,11 +331,13 @@ def exchange_grant_for_mobile(
             cursor.execute('''SELECT server_id, active FROM mobile_worker_bindings
                 WHERE instance_id = %s FOR SHARE''', (target_install_id,))
             binding = cursor.fetchone()
-            cursor.execute('SELECT device_id, revoked_at FROM paired_clients WHERE id = %s FOR UPDATE',
+            cursor.execute('SELECT device_id, revoked_at, platform FROM paired_clients WHERE id = %s FOR UPDATE',
                            (owner['paired_client_id'],))
             client = cursor.fetchone()
             if (not binding or not binding['active'] or binding['server_id'] != owner['server_id']
-                    or not client or not client['revoked_at'] or client['device_id'] != device_id):
+                    or not client or not client['revoked_at'] or client['device_id'] != device_id
+                    # A browser's record belongs to the one sign-in that created it.
+                    or client['platform'] == 'browser'):
                 return {'repair_invalid': True}
 
         grant = _consume_grant(cursor, token_hash, "controller", target_install_id=target_install_id)

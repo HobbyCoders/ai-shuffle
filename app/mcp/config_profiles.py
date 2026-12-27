@@ -8,6 +8,7 @@ permission mode, system prompt, etc.).
 import logging
 from typing import Any, Dict, Optional, cast
 
+from app.core.agent_provider_models import provider_models_error
 from app.core.models import profile_name_error
 from app.mcp.config_agent_edits import (
     PROMPT_EDITS_SCHEMA,
@@ -47,8 +48,9 @@ _AGENT_SETTINGS_SCHEMA: Dict[str, Any] = {
         "additionalProperties": {"type": "string"},
         "description": (
             "Its model when run as a subagent, by caller provider "
-            "(__any__ every provider, __native__ Claude, __voice__ voice, "
-            "else a provider id)."
+            "(__any__ every provider, __native__ Claude, else a provider id). "
+            "Voice calls use the same model unless __voice__ names one, or "
+            "prov:off for none."
         ),
     },
     "enabled_plugins": {**_STRINGS, "description": "Plugins to load."},
@@ -253,7 +255,8 @@ def _create_profile_tools(is_admin: bool) -> list:
                     if args.get(key) is not None}
         if "provider_models" in settings:
             settings["provider_models"] = pruned_provider_models(settings["provider_models"])
-            api_error = claude_api_choice_error(settings["provider_models"], where="an agent")
+            api_error = (claude_api_choice_error(settings["provider_models"], where="an agent")
+                         or provider_models_error(settings["provider_models"]))
             if api_error:
                 return _error(api_error)
         settings_error, normalized = validate_profile_fields(settings, settings)
@@ -486,8 +489,10 @@ def _create_profile_tools(is_admin: bool) -> list:
             if unmatched:
                 details["not_found_for_remove"] = unmatched
             if "provider_models" in updated_fields:
-                api_error = claude_api_choice_error(
-                    config.get("provider_models") or {}, models_before, where="an agent")
+                models_after = config.get("provider_models") or {}
+                api_error = (
+                    claude_api_choice_error(models_after, models_before, where="an agent")
+                    or provider_models_error(models_after, models_before))
                 if api_error:
                     return api_error, None, None, None
 

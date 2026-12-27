@@ -10,22 +10,20 @@ by turn rides the user message (``app.core.agent_state``).
 
 from __future__ import annotations
 
-import json
-
 HEADER = "# Your role: the owner's always-on agent"
 
 
 def standing_instruction(session_id: str | None) -> str | None:
     """The instruction for the active agent's conversation, else None. Blocking."""
     from app.core.agent_settings import is_agent_conversation
+    from app.core.agent_state import NAME_BYTES, quoted
     from app.core.owner_agent import local_active
     from app.core.watches import WORK_ACTION_ENABLED
 
     if not is_agent_conversation(session_id):
         return None
     agent = local_active() or {}
-    # The name passed AgentSettings' plain-text check; quoted all the same.
-    name = json.dumps(str(agent.get("name") or "Agent"), ensure_ascii=False)
+    name = quoted(agent.get("name") or "Agent", NAME_BYTES)  # Free text the owner typed.
     if WORK_ACTION_ENABLED:
         duties = (
             "Duties are created, changed, paused and stopped by talking: CreateWatch with action"

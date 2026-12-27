@@ -82,11 +82,10 @@ logger = logging.getLogger(__name__)
 
 _BUNDLED_SERVER_NAME = "fluid_bundled"
 _TCP_PREFIX = "tcp:"
-# Longest line accepted on the bridge sockets and, in the parent, on the
-# CLI's stdout. The CLI echoes whole tool results inside ``user`` frames and
-# a bridge call carries whole arguments and results, so asyncio's 64 KiB
-# default is exceeded by ordinary turns; a line over this cap raises out of
-# ``readline`` and ends the turn.
+# Longest line accepted on the bridge sockets. A bridge call carries whole
+# arguments and results, so asyncio's 64 KiB default is exceeded by ordinary
+# turns; a line over this cap raises out of ``readline`` and ends the turn.
+# The parent takes longer ones from the CLI's stdout (``CLI_LINE_LIMIT``).
 STREAM_LINE_LIMIT = 16 * 1024 * 1024
 # A hook answered ``continue: false`` on a bridge-served call; the loop that
 # owns the CLI decides what ending the turn means.
@@ -302,7 +301,7 @@ async def serve_registry_socket(
     :class:`BridgeWork`).
 
     Lines on this socket carry whole tool arguments and whole results, so
-    both sides read with the same cap as the CLI's stdout.
+    both sides read with ``STREAM_LINE_LIMIT``.
 
     Returns the started ``asyncio`` server; the caller owns its lifetime
     (``server.close()`` + ``await server.wait_closed()``).
@@ -621,16 +620,19 @@ class _CallExtra(MutableMapping[str, Any]):
         return len(self._own) + sum(1 for k in self._base if k not in self._own)
 
 
-def _call_ctx(ctx: ToolCtx, tool_use_id: str | None) -> ToolCtx:
-    """A shallow copy of ``ctx`` whose ``extra`` carries this call's id.
+def _call_ctx(ctx: ToolCtx, tool_use_id: str | None, hook_ask: str | None = None) -> ToolCtx:
+    """A shallow copy of ``ctx`` whose ``extra`` carries this call's id, and
+    ``hook_ask`` when a hook asked for a confirmation this bridge can't get.
 
     The copy shares every per-session registry (read_files, read_seen, ...)
     with ``ctx``. ``ToolRegistry.dispatch`` publishes the id as
     ``current_tool_use_id`` for handlers that take no ctx.
     """
-    if not tool_use_id:
+    own = {key: value for key, value in (("tool_use_id", tool_use_id or None), ("hook_ask", hook_ask))
+           if value is not None}
+    if not own:
         return ctx
-    extra = _CallExtra(ctx.extra, {"tool_use_id": tool_use_id})
+    extra = _CallExtra(ctx.extra, own)
     return replace(ctx, extra=extra)  # type: ignore[arg-type]
 
 
@@ -729,7 +731,11 @@ async def _gate_call(
             "session_id": ctx.session_id, "name": name, "input": args,
             "tool_use_id": tool_use_id, **identity,
         })
-    call_ctx = _call_ctx(ctx, tool_use_id)
+    # With no permission engine here, a hook's ``ask`` is the host's to put to
+    # its user: its dispatch reads the reason from ``ctx.extra["hook_ask"]``.
+    asked = (hook_reason or "a PreToolUse hook asked for confirmation"
+             if permissions is None and hook_permission == "ask" else None)
+    call_ctx = _call_ctx(ctx, tool_use_id, asked)
     outcome = await registry.dispatch(name, args, call_ctx)
     if on_input_required is not None:
         outcome = await resolve_input_required(

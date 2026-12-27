@@ -2935,6 +2935,19 @@ async def _stream_to_websocket_turn(
                             return PermissionResultDeny(message="Denied by saved rule")
                     return PermissionResultAllow(updated_input=tool_input)
 
+                # A Gmail draft in the owner agent's own conversation needs no
+                # card; sending it does (the action card). A prompt that an ask
+                # rule or a hook raised never gets here: the adapter flags it
+                # for the owner (``_prompt_needs_owner``), handled above.
+                if await _bp.agent_may_draft(
+                        tool_name, tool_input, _sid, source=getattr(context, "tool_source", None)):
+                    rule = await async_database.run_sync(
+                        permission_handler.saved_rule, _sid, _profile_id, tool_name, tool_input,
+                    )
+                    if rule is not None and rule.decision == PermissionDecision.DENY:
+                        return PermissionResultDeny(message="Denied by saved rule")
+                    return PermissionResultAllow(updated_input=tool_input)
+
                 # Every other tool: Ask routes it through the permission
                 # handler; the modes that approve on their own allow it (the
                 # same rule a native run with no approver applies) — unless a

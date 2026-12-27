@@ -78,8 +78,7 @@
 		onBeforeToggle?: (event: MouseEvent) => boolean | void;
 		/** The live turn's status line ("Working for 12s"), drawn in the turn's action slot. */
 		activity?: Snippet;
-		/** `activity` has something to say now. Between tool calls it does; while
-		 *  a call runs, the call's own row stands on the same line instead. */
+		/** `activity` has something to say now: it does while the turn runs. */
 		activityShown?: boolean;
 		/** This group ends the transcript: it never gets shorter while it does. */
 		holdHeight?: boolean;
@@ -142,13 +141,14 @@
 	});
 	// A long chat can open at a background task's wake, whose turn is then keyed
 	// by the wake. Loading the earlier messages brings the prompt that turn began
-	// with, and what the reader opened under the wake moves onto it. One string,
-	// so a streaming reply does not run this again.
+	// with, and what the reader opened under the wake moves onto it. Both inputs
+	// are derived strings, so a streaming reply does not run this again.
 	const wakeKeys = $derived(sequence.filter((entry) => isTaskWake(entry.message))
 		.map((entry) => entry.message.serverId ?? entry.message.id).join('\0'));
+	const turnKey = $derived(foldKey);
 	$effect.pre(() => {
-		if (!foldKey || !wakeKeys) return;
-		for (const wake of wakeKeys.split('\0')) folds.remap(wake, foldKey);
+		if (!turnKey || !wakeKeys) return;
+		for (const wake of wakeKeys.split('\0')) folds.remap(wake, turnKey);
 	});
 
 	let localOpen = $state(false);
@@ -761,8 +761,7 @@
 			</button>
 		{/if}
 		{#if activity && activityShown}
-			<!-- The turn's action slot: the running call's row, or this line
-			     between calls, on the same line. -->
+			<!-- The turn's action slot, under its newest row. -->
 			<div class="action-slot">{@render activity()}</div>
 		{/if}
 	{:else if open}

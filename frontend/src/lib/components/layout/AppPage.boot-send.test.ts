@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('$lib/stores/auth.svelte', async () => {
 	const { writable } = await import('svelte/store');
 	// session-switcher reads auth.current.status to skip a preview's device-key write.
-	return { isAuthenticated: writable(true), isAdmin: writable(true), auth: { current: { status: null } } };
+	return { isAuthenticated: writable(true), isAdmin: writable(true), auth: { ...writable({ status: null }), current: { status: null } } };
 });
 vi.mock('$lib/stores/active-session', async () => {
 	const { writable } = await import('svelte/store');
@@ -35,7 +35,6 @@ vi.mock('$lib/stores/layout.svelte', async () => {
 vi.mock('$lib/stores/sessionMode.svelte', () => ({ appMode: { current: 'chat', set: vi.fn() }, normalizeSessionMode: (mode: string) => mode || 'code' }));
 vi.mock('$lib/services/session-navigation', () => ({ openSession: vi.fn(), openSessionFromList: vi.fn(), visitSession: vi.fn(), followChatHistory: vi.fn() }));
 vi.mock('$lib/navigation/overlay-history.svelte', () => ({ installOverlayHistory: () => () => {}, openSettingsAddress: vi.fn() }));
-vi.mock('$lib/services/keyboard', () => ({ registerShortcut: vi.fn(() => ({ unregister: vi.fn() })) }));
 vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
 vi.mock('$lib/services/resource-sync', () => ({ resourceSync: { invalidate: vi.fn(), subscribe: vi.fn(() => () => {}) } }));
 vi.mock('$lib/services/globalStt', () => ({ initGlobalStt: mocks.ready }));
@@ -46,8 +45,7 @@ vi.mock('$lib/stores/session/v2/feed-controller', () => ({
 	feedController: { start: vi.fn(), stop: vi.fn(), invalidate: vi.fn(), isFeeding: () => false, isReducerStreaming: () => false, retractOptimisticSend: vi.fn(), clearOptimisticSend: vi.fn(), cachedPatch: () => null, reconcileRunningTasks: () => false, hasAppliedUsage: () => false },
 	OPTIMISTIC_STREAMING_ON: { isStreaming: true, optimisticStreaming: true }
 }));
-vi.mock('$lib/components/voice/ActiveVoiceCallBar.svelte', () => ({ default: () => ({}) }));
-vi.mock('$lib/components/voice/GlobalVoiceInput.svelte', () => ({ default: () => ({}) }));
+vi.mock('$lib/components/voice/VoiceIsland.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/KeyboardShortcutsModal.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/ImportSessionModal.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/TagManager.svelte', () => ({ default: () => ({}) }));
@@ -457,6 +455,32 @@ it('does not dispatch into a different session adopted during the connection wai
 	ctx.preferences.resolve(null);
 	await initializing;
 	expect(get(state).sessionId).toBe('different');
+});
+
+// #1859: the keys work while the startup loads run. Not before: a new chat while the
+// preferences are pending advances the generation, and init then neither restores
+// this tab's compose nor connects the socket.
+const ctrlN = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, cancelable: true }));
+it('leaves Ctrl+N alone until init has restored and connected, then takes it during the loads', async () => {
+	mocks.get.mockResolvedValue(null);
+	const data = deferred<void>();
+	mocks.load.mockImplementation(() => data.promise);
+	const ctx = setup();
+	render(AppPage, { shell });
+	await waitFor(() => expect(mocks.init).toHaveBeenCalledOnce());
+	const generation = getInitGeneration();
+	ctrlN(); await tick();
+	expect(getInitGeneration()).toBe(generation);
+	expect(mocks.newChat).not.toHaveBeenCalled();
+	ctx.preferences.resolve(null);
+	await waitFor(() => expect(ctx.wsConn.connect).toHaveBeenCalledOnce());
+	await tick(); ctrlN();
+	expect(mocks.newChat).toHaveBeenCalledOnce();
+	expect(getInitGeneration()).toBeGreaterThan(generation);
+	expect(mocks.ready).not.toHaveBeenCalled(); // the loads are still held
+	data.resolve();
+	await waitFor(() => expect(mocks.ready).toHaveBeenCalledOnce());
+	expect(persistedView()).toEqual({ type: 'session', sessionId: null });
 });
 
 // #930: a fresh browser (no saved layout view) shows the new-session screen

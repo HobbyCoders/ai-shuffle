@@ -26,6 +26,7 @@ def main(argv=None) -> int:
         return 0
     if args.lock_timeout_ms <= 0:
         parser.error("--lock-timeout-ms must be positive")
+    from app.core.config import UnnamedDataFolderError
     from app.db import base, session_recall
 
     try:
@@ -33,6 +34,9 @@ def main(argv=None) -> int:
         session_recall.uninstall(lock_timeout_ms=args.lock_timeout_ms)
         print("SessionSearch projection removed.")
         return 0
+    except UnnamedDataFolderError as exc:
+        print(exc)
+        return 1
     except Exception as exc:  # noqa: BLE001 — do not print connection details
         print(f"Removal failed ({type(exc).__name__}); retry when the transcript tables are less busy.")
         return 1

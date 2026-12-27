@@ -814,7 +814,7 @@ Cancel a swarm and its unfinished tasks. Returns `{"swarm": {...}}`, `404` for a
 
 When an agent asks for access to a folder on this worker, a machine over SSH, or an HTTPS API service, the owner answers here. Access is temporary, lasts until it expires or the worker restarts, and each write, command or state-changing API request the agent attempts needs a separate approval (unless the session is in Bypass).
 
-**Auth:** Owner only, and only from the desktop app window, the Android app signed in to the worker's HobbyCoders account, or a browser on the same machine using `localhost`, for a native worker that runs without Docker and without the desktop app. Other connections get `403`, including plain `http://` LAN addresses and `X-Forwarded-Proto` headers sent to port 8000 (see [Remote access](/docs/getting-started/remote-access#vault-details)). Refused (`403`) for agent previews.
+**Auth:** Owner only, and only from the desktop app window, the Android app signed in to the worker's HobbyCoders account, a browser at the worker's remote access address that signed in with that account and was approved, or a browser on the same machine using `localhost`, for a native worker that runs without Docker and without the desktop app. Other connections get `403`, including plain `http://` LAN addresses and `X-Forwarded-Proto` headers sent to port 8000 (see [Remote access](/docs/getting-started/remote-access#vault-details)). Refused (`403`) for agent previews.
 
 ### GET /api/v1/vault/sessions/{session_id}
 

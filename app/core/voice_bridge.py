@@ -871,8 +871,8 @@ class VoiceBridge:
         self._conversation_surface = conversation_surface
         self._conversation_progress = None
         self._conversation_progress_task = None
-        # The API key that attached the call (None for the owner); spoken
-        # approvals re-check its access the way a tap on the card does.
+        # The API key that attached the call (None for the owner). Its access is
+        # re-checked before a spoken approval, a dispatch or a follow-up.
         self._api_user_id = api_user_id
         # Who attached the call, as the route authenticated them
         # (``session_modes.caller_of``); never a value the voice model or the
@@ -1928,17 +1928,23 @@ class VoiceBridge:
             )
 
     async def _caller_profile_id(self) -> Optional[str]:
-        """The voice session's ``profile_id`` — the dispatch grant identity."""
+        """The voice session's ``profile_id`` — the dispatch grant identity.
+
+        ``None`` when it cannot be read, and the call then offers no agent. Only
+        a row that was read is remembered, so the next read can recover.
+        """
         if self._profile_loaded:
             return self._profile_id
         try:
             row = await run_sync(database.get_session, self.session_id)
-            self._profile_id = (row or {}).get("profile_id")
-        except Exception:  # noqa: BLE001 — dispatch falls back to the row read
-            logger.debug(
+        except Exception:  # noqa: BLE001 — an unknown caller, not an open one
+            logger.warning(
                 "Voice: could not read profile for %s", self.session_id, exc_info=True,
             )
-            self._profile_id = None
+            return None
+        if not row:
+            return None
+        self._profile_id = row.get("profile_id")
         self._profile_loaded = True
         return self._profile_id
 
@@ -2053,9 +2059,11 @@ class VoiceBridge:
             return {
                 "ok": False,
                 "error": (
-                    "No agent is set up for voice mode. Ask the user to open "
-                    "an agent in Settings and assign a model under Provider "
-                    "models → Voice."
+                    "No agent can take work from this call. Ask the user to "
+                    "choose a subagent default or a model for an agent on the "
+                    "Agents page, to check that its Voice calls choice there "
+                    "is not off, and that this call's own agent may use Task "
+                    "and call it."
                 ),
             }
 
@@ -2101,8 +2109,10 @@ class VoiceBridge:
         return result
 
     async def _voice_roster(self) -> tuple:
-        """The agents this call may dispatch — the voice-assigned ones."""
-        return await run_sync(_voice_roster_targets)
+        """The agents this call may dispatch."""
+        return await run_sync(
+            _voice_roster_targets, self.session_id, await self._caller_profile_id(), self._api_user_id
+        )
 
     async def _agent_roster(self) -> str:
         """The "Agents you can dispatch:" block appended to the instructions.
@@ -2153,13 +2163,19 @@ class VoiceBridge:
         def _latest_binding():
             from app.core import api_user_scope
 
-            live = turns_db.get_live_turn(task_id)
-            # The follow-up runs as the key the worker belongs to (its own row,
-            # else the session that spawned it), never as the owner.
-            principal = api_user_scope.session_api_user_id(database.get_session(task_id))
-            return live or turns_db.get_latest_turn(task_id), principal
+            turn = turns_db.get_live_turn(task_id) or turns_db.get_latest_turn(task_id)
+            # The follow-up runs as the key that attached the call, else the
+            # one the worker belongs to (its own row, else the session that
+            # spawned it), and only while that key may still use the agent.
+            principal = self._api_user_id or api_user_scope.session_api_user_id(database.get_session(task_id))
+            refusal = api_user_scope.attached_refusal(
+                self._api_user_id, database.get_session(self.session_id)
+            ) or api_user_scope.worker_refusal(principal, (turn or {}).get("profile_id"))
+            return turn, principal, refusal
 
-        latest, api_user_id = await run_sync(_latest_binding)
+        latest, api_user_id, refusal = await run_sync(_latest_binding)
+        if refusal:
+            return {"ok": False, "error": refusal, "task_id": task_id}
         if not latest:
             return {
                 "ok": False,
@@ -2293,7 +2309,9 @@ class VoiceBridge:
 
     async def _tool_list_agents(self) -> Dict[str, Any]:
         """Available agent definitions + this session's active tasks."""
-        return await run_sync(_list_agents_payload, self.session_id)
+        return await run_sync(
+            _list_agents_payload, self.session_id, await self._caller_profile_id(), self._api_user_id
+        )
 
     async def _tool_respond_approval(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """Answer a worker's permission prompt on the user's spoken decision.
@@ -2674,19 +2692,34 @@ def _parse_arguments(arguments: Any) -> Dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _voice_roster_targets() -> tuple:
+def _voice_roster_targets(
+    session_id: str, caller_profile_id: Optional[str], api_user_id: Optional[str]
+) -> tuple:
     """The voice-dispatchable agent targets (sync — call via ``run_sync``).
 
-    Every agent with a voice assignment (Agents → Provider models → Voice),
-    each pinning the leg its worker runs on. Never raises: a listing failure
-    reads as "no agents", and the dispatch tool then explains what to set up.
+    Every agent a call run by ``caller_profile_id`` may hand work to, each
+    pinning the leg its worker runs on. ``api_user_id`` is the key that attached
+    the call: once it loses this conversation there are no agents. A call by a
+    key, or on a key's session, is held to the key's assigned agents, by the
+    check the worker's start repeats. Never raises: a listing failure, or a
+    caller that could not be read, reads as "no agents", and the dispatch tool
+    then explains what to set up.
     """
     try:
+        from app.core import api_user_scope
         from app.core.agent_provider_models import available_voice_subagents
 
-        return available_voice_subagents()
+        row = database.get_session(session_id) if caller_profile_id else None
+        if not row or api_user_scope.attached_refusal(api_user_id, row):
+            return ()
+        principal = api_user_id or api_user_scope.session_api_user_id(row)
+        return tuple(
+            target for target in available_voice_subagents(
+                caller_profile_id=caller_profile_id, api_user_id=principal)
+            if api_user_scope.worker_refusal(principal, target.id) is None
+        )
     except Exception:  # noqa: BLE001
-        logger.debug("Voice: agent listing failed", exc_info=True)
+        logger.warning("Voice: agent listing failed", exc_info=True)
         return ()
 
 
@@ -3002,13 +3035,15 @@ def _worker_summary(worker_session_id: str) -> tuple:
     return status, report
 
 
-def _list_agents_payload(session_id: str) -> Dict[str, Any]:
+def _list_agents_payload(
+    session_id: str, caller_profile_id: Optional[str], api_user_id: Optional[str]
+) -> Dict[str, Any]:
     """Dispatchable agent definitions + the session's live tasks."""
     from app.core.task_registry import task_registry
 
     agents: List[Dict[str, Any]] = []
     try:
-        rows = _roster_rows(_voice_roster_targets())
+        rows = _roster_rows(_voice_roster_targets(session_id, caller_profile_id, api_user_id))
         for row in rows[:MAX_LISTED_AGENTS]:
             entry = {"id": row.get("id"), "name": row.get("name") or row.get("id")}
             description = (row.get("description") or "").strip()

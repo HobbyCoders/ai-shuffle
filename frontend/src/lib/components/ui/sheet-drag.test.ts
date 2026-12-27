@@ -2,10 +2,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
 	DISMISS_DISTANCE,
 	DRAG_SLOP,
+	MORE_DISTANCE,
 	canStartSheetDrag,
+	canSwipeUp,
+	moveMoreSwipe,
 	moveSheetDrag,
 	sheetDragDismisses,
-	startSheetDrag
+	startSheetDrag,
+	type MoreSwipe
 } from './sheet-drag';
 
 const p = (y: number, time: number, x = 0) => ({ x, y, time });
@@ -72,6 +76,33 @@ describe('sheet drag gesture', () => {
 	});
 });
 
+describe('the swipe that opens and closes More', () => {
+	const swipe = (up: boolean, down: boolean): MoreSwipe => ({ start: p(100, 0), up, down, mode: 'pending', done: false });
+
+	it('opens on the way up, once, and closes on the way down', () => {
+		const up = swipe(true, false);
+		expect(moveMoreSwipe(up, p(100 - DRAG_SLOP, 10))).toBe(false);
+		expect(up.mode).toBe('pending');
+		expect(moveMoreSwipe(up, p(100 - DRAG_SLOP - 2, 20))).toBe(false);
+		expect(up.mode).toBe('more');
+		expect(moveMoreSwipe(up, p(100 - MORE_DISTANCE, 30))).toBe(true);
+		expect(moveMoreSwipe(up, p(20, 40))).toBe(false);
+
+		const down = swipe(false, true);
+		expect(moveMoreSwipe(down, p(100 + MORE_DISTANCE, 20))).toBe(true);
+		expect(down.mode).toBe('less');
+	});
+
+	it('leaves a direction with nothing to do, and a sideways move, to the page', () => {
+		for (const to of [p(40, 20), p(110, 20, 60)]) {
+			const none = swipe(false, true);
+			expect(moveMoreSwipe(none, to)).toBe(false);
+			expect(none.mode).toBe('none');
+			expect(moveMoreSwipe(none, p(300, 40))).toBe(false);
+		}
+	});
+});
+
 describe('canStartSheetDrag', () => {
 	afterEach(() => {
 		document.body.innerHTML = '';
@@ -102,5 +133,19 @@ describe('canStartSheetDrag', () => {
 		expect(canStartSheetDrag(document.getElementById('outside'), s)).toBe(false);
 		scrolled('sheet', 12);
 		expect(canStartSheetDrag(document.getElementById('title'), s)).toBe(false);
+	});
+
+	it('an upward swipe waits for a list under the finger to reach its end', () => {
+		const s = sheet();
+		const list = document.getElementById('list')!;
+		const row = document.getElementById('row');
+		expect(canSwipeUp(row, s)).toBe(true);
+		expect(canSwipeUp(document.getElementById('field'), s)).toBe(false);
+		list.style.overflowY = 'auto';
+		Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 500 });
+		Object.defineProperty(list, 'clientHeight', { configurable: true, value: 200 });
+		expect(canSwipeUp(row, s)).toBe(false);
+		scrolled('list', 300);
+		expect(canSwipeUp(row, s)).toBe(true);
 	});
 });

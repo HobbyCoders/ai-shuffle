@@ -160,6 +160,11 @@
 			"globs": ["frontend/tests/journeys/settings-learned-behaviour.journey.mjs", "frontend/src/lib/components/settings/learning/**", "frontend/src/lib/settings/entries/learning.ts", "app/api/learner.py", "app/core/owner_settings.py", "fluid/fluid/codemode/behavior.py", "fluid/fluid/codemode/skills.py"]
 		},
 		{
+			"why": "The page is one card beside the sidebar, top bar included, in the desktop app's window and in a browser",
+			"journeys": ["app-window-card"],
+			"globs": ["frontend/tests/journeys/app-window-card.journey.mjs", "frontend/src/app.css", "frontend/src/lib/components/layout/AppLayout.svelte", "frontend/src/lib/components/layout/StudioTopBar.svelte", "frontend/src/lib/components/layout/shell-motion.ts", "frontend/src/lib/services/desktop.ts"]
+		},
+		{
 			"why": "Desktop startup is discoverable in Settings only with a capable native shell",
 			"journeys": ["desktop-startup"],
 			"globs": ["frontend/tests/journeys/desktop-startup.journey.mjs", "frontend/src/lib/components/settings/pages/DesktopStartup.svelte", "frontend/src/lib/components/settings/pages/GeneralPage.svelte", "frontend/src/lib/settings/entries/general.ts", "frontend/src/lib/settings/search.ts", "frontend/src/lib/services/desktop.ts"]
@@ -173,6 +178,11 @@
 			"why": "Settings > Vault on a phone: an added sign-in leaves Back on the list, then on Settings",
 			"journeys": ["settings-vault"],
 			"globs": ["frontend/tests/journeys/settings-vault.journey.mjs", "frontend/src/lib/components/settings/vault/**", "frontend/src/lib/settings/entries/vault.ts", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/settings/shell/DetailPane.svelte", "app/api/vault.py"]
+		},
+		{
+			"why": "A browser signs in with the account at the remote access address, waits for approval, and an owner allows it in Settings > Devices",
+			"journeys": ["browser-sign-in"],
+			"globs": ["frontend/tests/journeys/browser-sign-in.journey.mjs", "frontend/src/lib/components/AccountSignIn.svelte", "frontend/src/lib/components/OwnerAccessGate.svelte", "frontend/src/lib/stores/browser-sign-in.svelte.ts", "frontend/src/lib/api/browser-sign-in.ts", "frontend/src/lib/api/worker-device-confirmations.ts", "frontend/src/lib/components/settings/devices/RequestDetail.svelte", "frontend/src/lib/components/settings/devices/DevicesCollection.svelte", "frontend/src/lib/components/settings/devices/device-requests.svelte.ts", "app/api/browser_signin.py", "app/api/mobile_hub.py", "app/core/browser_signin.py"]
 		},
 		{
 			"why": "Settings deep links show the requested phone detail and preserve both Back steps",
@@ -446,7 +456,7 @@
 			]
 		},
 		{
-			"why": "the always-on agent (#2261): its pinned sidebar row, the greeting and starters of its empty conversation, its conversation offering no move, rename or delete, its post card with Show the work, a task's progress card updated in place with its file chips, and the approval cards in its posts with the waiting strip above its composer",
+			"why": "the always-on agent (#2261): its pinned sidebar row, the greeting and starters of its empty conversation, its conversation offering no move or delete, renaming it from the title menu, its post card with Show the work, a task's progress card updated in place with its file chips, and the approval cards in its posts with the waiting strip above its composer",
 			"journeys": ["agent-row", "agent-post", "agent-progress", "agent-actions"],
 			"globs": [
 				"frontend/tests/journeys/lib/owner-agent.mjs",
@@ -912,6 +922,16 @@
 				"frontend/src/lib/components/git/GitProgressPopover*",
 				"frontend/src/lib/components/layout/git-pull-notification*",
 				"frontend/src/lib/stores/git*",
+				"app/api/git.py",
+				"app/core/git_commit_ops.py"
+			]
+		},
+		{
+			"why": "Discarding a new entry in Review changes keeps other checkouts and says so",
+			"journeys": ["git-discard"],
+			"globs": [
+				"frontend/src/lib/components/git/ChangedFilesPanel*",
+				"frontend/src/lib/components/git/ReviewDiffPanel*",
 				"app/api/git.py",
 				"app/core/git_commit_ops.py"
 			]

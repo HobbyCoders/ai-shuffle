@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const get = vi.hoisted(() => vi.fn());
 const post = vi.hoisted(() => vi.fn());
 const del = vi.hoisted(() => vi.fn());
-vi.mock('$lib/api/client', () => ({ api: { get, post, delete: del } }));
+const patch = vi.hoisted(() => vi.fn());
+vi.mock('$lib/api/client', () => ({ api: { get, post, patch, delete: del } }));
 
 import { resourceSync } from '$lib/services/resource-sync';
 import { ownerAgent } from './agent.svelte';
@@ -16,6 +17,7 @@ beforeEach(() => {
 	get.mockReset();
 	post.mockReset();
 	del.mockReset();
+	patch.mockReset();
 	ownerAgent.reset();
 });
 
@@ -36,6 +38,52 @@ describe('ownerAgent store (#2261)', () => {
 		expect(ownerAgent.isConversation('conv-1')).toBe(true);
 		expect(ownerAgent.isConversation('other')).toBe(false);
 		expect(ownerAgent.isConversation(null)).toBe(false);
+	});
+
+	it('knows the agent it saw last before the first answer, and drops one that is gone', async () => {
+		localStorage.setItem('aishuffle:owner-agent', JSON.stringify({ account: 'admin:sam', id: 'a1', name: 'Juno', conversation_session_id: 'conv-1' }));
+		let answer!: (value: unknown) => void;
+		get.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+		const stop = ownerAgent.watch('admin:sam');
+		expect(ownerAgent).toMatchObject({ loaded: false, conversationId: 'conv-1' });
+		expect(ownerAgent.current?.name).toBe('Juno');
+		answer(null);
+		await vi.waitFor(() => expect(ownerAgent.loaded).toBe(true));
+		expect(ownerAgent.current).toBeNull();
+		expect(localStorage.getItem('aishuffle:owner-agent')).toBeNull();
+		stop();
+	});
+
+	it('remembers an answer for its account alone, and forgets it on sign-out', async () => {
+		get.mockResolvedValueOnce(agent);
+		const stop = ownerAgent.watch('admin:sam');
+		await vi.waitFor(() => expect(ownerAgent.loaded).toBe(true));
+		stop();
+		const saved = localStorage.getItem('aishuffle:owner-agent')!;
+		expect(JSON.parse(saved)).toEqual({ account: 'admin:sam', id: 'a1', name: 'Juno', conversation_session_id: 'conv-1' });
+		ownerAgent.reset();
+		expect(localStorage.getItem('aishuffle:owner-agent')).toBeNull();
+
+		localStorage.setItem('aishuffle:owner-agent', saved);
+		get.mockRejectedValueOnce(new Error('offline'));
+		const stopOther = ownerAgent.watch('admin:alex');
+		expect(ownerAgent.current).toBeNull();
+		stopOther();
+	});
+
+	it('confirms a remembered agent with the server before anything is done to it', async () => {
+		localStorage.setItem('aishuffle:owner-agent', JSON.stringify({ account: 'admin:sam', id: 'a1', name: 'Juno', conversation_session_id: 'conv-1' }));
+		get.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+			.mockResolvedValueOnce({ ...agent, id: 'a2', conversation_session_id: 'conv-2' });
+		const stop = ownerAgent.watch('admin:sam');
+		await ownerAgent.refresh();
+		await expect(ownerAgent.confirm()).resolves.toBe(false);
+		expect(ownerAgent.isConversation('conv-1')).toBe(true);
+		await expect(ownerAgent.confirm()).resolves.toBe(true);
+		expect(ownerAgent.isConversation('conv-1')).toBe(false);
+		await ownerAgent.confirm();
+		expect(get).toHaveBeenCalledTimes(3);
+		stop();
 	});
 
 	it('keeps the last answer when a refresh fails', async () => {
@@ -95,6 +143,29 @@ describe('ownerAgent store (#2261)', () => {
 		const refusal = Object.assign(new Error('x'), { detail: "The agent's worker Server is offline." });
 		del.mockRejectedValueOnce(refusal);
 		await expect(ownerAgent.retire()).rejects.toBe(refusal);
+		expect(ownerAgent.current).toEqual(agent);
+	});
+
+	it('renames the agent at once, and a refresh on its way cannot bring the old name back', async () => {
+		get.mockResolvedValueOnce(agent);
+		await ownerAgent.refresh();
+		let late!: (body: unknown) => void;
+		get.mockReturnValueOnce(new Promise((done) => (late = done)));
+		const stale = ownerAgent.refresh();
+		patch.mockResolvedValueOnce({ ...agent, name: 'Scout' });
+		await ownerAgent.rename('Scout');
+		expect(patch).toHaveBeenCalledWith('/owner/agent', { name: 'Scout' });
+		late(agent);
+		await stale;
+		expect(ownerAgent.current).toEqual({ ...agent, name: 'Scout' });
+	});
+
+	it('keeps the name shown when renaming is refused', async () => {
+		get.mockResolvedValueOnce(agent);
+		await ownerAgent.refresh();
+		const refusal = Object.assign(new Error('x'), { detail: "The agent's worker Server is offline." });
+		patch.mockRejectedValueOnce(refusal);
+		await expect(ownerAgent.rename('Scout')).rejects.toBe(refusal);
 		expect(ownerAgent.current).toEqual(agent);
 	});
 
