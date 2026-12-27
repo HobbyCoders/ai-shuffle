@@ -84,6 +84,90 @@ def test_scrub_is_case_insensitive_and_honours_passthrough() -> None:
     assert env["NPM_TOKEN"] == "n"
 
 
+# Where the running app keeps its own data (#2439).
+LIVE_DATA = {
+    "DATA_DIR": "/live/data", "SHUFFLE_CONTAINER_UPDATES": "/live/data/application-updates",
+    "SHUFFLE_UPDATE_POLICY_FILE": "/live/update-policy.json",
+}
+
+
+@pytest.mark.parametrize("name", [*LIVE_DATA, "Data_Dir"])
+def test_host_data_folders_are_not_inherited_but_named_ones_survive(name) -> None:
+    source = {name: "/live/data", "PATH": "/bin"}
+    assert scrub_child_env(source) == {"PATH": "/bin"}
+    # A command's own settings, or the owner's passthrough list, name it on purpose.
+    assert child_env_with_overlay({name: "/project/data"}, source)[name] == "/project/data"
+    assert scrub_child_env({**source, PASSTHROUGH_ENV: name})[name] == "/live/data"
+    # A process the app starts for itself keeps its own data folder.
+    assert scrub_child_env(source, preserve_python_env=True)[name] == "/live/data"
+
+
+# Shell routes print only these names, so a failure never shows the rest.
+CONTROL = {"LIVE_DATA_CONTROL": "seen"}
+PROBE_NAMES = [*LIVE_DATA, *CONTROL]
+PROBE = "; ".join(f'echo "{name}=${name}"' for name in PROBE_NAMES)
+
+
+def _parsed(text: str) -> dict[str, str]:
+    pairs = (line.strip().partition("=") for line in text.splitlines())
+    return {name: value for name, _, value in pairs if name in PROBE_NAMES and value}
+
+
+async def _bash(tmp_path):
+    return _parsed((await bash_handler({"command": PROBE}, ToolCtx(cwd=str(tmp_path)))).text)
+
+
+async def _command_hook(tmp_path):
+    from fluid.hooks.command import CommandHook
+
+    return _parsed((await CommandHook(event="Notification", command=PROBE, cwd=str(tmp_path))._run(b"{}"))[1])
+
+
+async def _delegated_cli(tmp_path):
+    loop = DelegatedLoop.__new__(DelegatedLoop)
+    loop.env = {}
+    return loop._child_env()
+
+
+async def _code_mode_kernel(tmp_path):
+    import os
+
+    from fluid.codemode.subprocess_kernel import scrub_env
+
+    return scrub_env(os.environ)
+
+
+async def _mcp_server(tmp_path):
+    from unittest.mock import patch
+
+    from fluid.tools.mcp.client import McpClient
+
+    client = McpClient.__new__(McpClient)
+    client.config = {"command": sys.executable, "args": []}
+    with patch("mcp.client.stdio.stdio_client") as start:
+        client._open_transport()
+    return start.call_args.args[0].env
+
+
+@pytest.mark.parametrize("route", [_bash, _command_hook, _delegated_cli, _code_mode_kernel, _mcp_server],
+                         ids=lambda route: route.__name__.strip("_"))
+async def test_no_agent_route_sees_the_running_apps_data(route, monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv(PASSTHROUGH_ENV, raising=False)
+    for name, value in {**LIVE_DATA, **CONTROL}.items():
+        monkeypatch.setenv(name, value)
+    env = await route(tmp_path)
+    assert {name: env[name] for name in PROBE_NAMES if name in env} == CONTROL
+
+
+def test_antigravity_does_not_see_the_running_apps_data(monkeypatch, tmp_path) -> None:
+    from fluid.engine.acp.antigravity import agent_env
+
+    for name, value in LIVE_DATA.items():
+        monkeypatch.setenv(name, value)
+    env = agent_env(str(tmp_path))  # an allowlist, so the control name is not there either
+    assert "PATH" in env and not LIVE_DATA.keys() & env.keys()
+
+
 def test_delegated_child_env_scrubs_inherited_but_keeps_handover(monkeypatch) -> None:
     monkeypatch.setenv("ADMIN_PASSWORD", "pw")
     monkeypatch.setenv("SHUFFLE_DESKTOP_LIFECYCLE_TOKEN", "life")
