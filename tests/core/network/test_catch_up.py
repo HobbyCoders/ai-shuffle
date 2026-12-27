@@ -14,6 +14,7 @@ from app.db import session_events as events_db
 from app.db.sessions import clear_session_conversation
 from app.network import catalog, catch_up, engine, hub, peer_snapshot, transcripts, transport
 from tests.core.network.harness import converge, exchange, join, owner_pref, set_owner_pref
+from tests.core.network.test_stale_incarnation_tail import _three_with_stale_tail
 from tests.core.network.test_transport import ServedBy, workers as workers
 
 
@@ -75,6 +76,13 @@ async def sync(b, served, **kwargs):
         async with httpx.AsyncClient(transport=served.transport()) as client:
             link = transport.PeerLink(served.server.device_id, [served.base_url])
             return link, await link.sync_once(client, engine.context(), **kwargs)
+
+
+async def again(link, worker, served, **kwargs):
+    """One more pass of a link that ``sync`` returned."""
+    with worker.active():
+        async with httpx.AsyncClient(transport=served.transport()) as client:
+            return await link.sync_once(client, engine.context(), **kwargs)
 
 
 def away(a, chat="kept"):
@@ -227,12 +235,25 @@ async def test_a_push_leaves_a_large_backlog_to_the_peer_for_a_while(pair, monke
     link, summary = await sync(a, to_b)
     assert summary["sent"] == 0 and summary["unsettled"]
     assert owner_pref(b, "colour") == "old"
-    # B never asked (it cannot reach A): send it after all.
+    # B never asked (it cannot reach A): bring it the same answers.
     link._push_waits_since -= transport.CATCH_UP_PUSH_WAIT_SECONDS + 1
+    summary = await again(link, a, to_b)
+    assert summary["delivered"] and summary["sent"] == 0
+    assert records(b) == records(a) and transcript(b, "kept") == transcript(a, "kept")
     with a.active():
-        async with httpx.AsyncClient(transport=to_b.transport()) as client:
-            assert (await link.sync_once(client, engine.context()))["sent"] > 20
-    assert owner_pref(b, "colour") == "v14"
+        heads = store.local_watermarks()[a.device_id]
+    with b.active():
+        assert store.local_watermarks()[a.device_id] == heads
+
+
+async def test_a_backlog_the_peer_does_not_take_in_one_go_is_sent(pair, monkeypatch):
+    a, b, _ = pair
+    away(a)
+    monkeypatch.setattr(transport, "CATCH_UP_PUSH_WAIT_SECONDS", 0)
+    monkeypatch.setattr(catch_up, "receive", lambda *_: (_ for _ in ()).throw(ValueError("not now")))
+    link, summary = await sync(a, ServedBy(b, "https://b.example.com"))
+    assert summary["sent"] > 20 and link._deliver_retry_at > 0
+    assert records(b) == records(a) and transcript(b, "kept") == transcript(a, "kept")
 
 
 async def test_each_absence_waits_for_the_peer_anew(pair):
@@ -428,11 +449,11 @@ async def test_a_fork_keeps_its_parent_whatever_their_ids(pair):
 
 def test_a_position_never_claims_an_incarnation_that_was_skipped():
     marks, theirs = {"x": {"2": 5}}, {"x": {"1": 90, "2": 40}, "me": {"1": 500}}
-    assert catch_up._missing(marks, theirs, "me") == {"x": {"2": 40}}
+    assert store.takable_streams(marks, theirs, "me") == {"x": {"2": 40}}
     assert catch_up.deficit(marks, theirs, "me") == 35
 
 
-async def test_a_gap_in_one_stream_does_not_stop_the_others(pair, workers):
+async def test_a_backlog_is_relayed_to_a_worker_that_cannot_ask(pair, workers):
     a, b, _ = pair
     c = workers("c")
     join(a, c)
@@ -445,10 +466,30 @@ async def test_a_gap_in_one_stream_does_not_stop_the_others(pair, workers):
     link, summary = await sync(a, to_b)
     assert summary["sent"] == 0 and summary["unsettled"]
     link._push_waits_since -= transport.CATCH_UP_PUSH_WAIT_SECONDS + 1
-    with a.active():
-        async with httpx.AsyncClient(transport=to_b.transport()) as client:
-            assert (await link.sync_once(client, engine.context()))["sent"] >= 1
+    await again(link, a, to_b)
     assert owner_pref(b, "colour") == "from a"
+    assert transcript(b, "of-c") == transcript(c, "of-c") != []
+    with a.active():
+        held = store.local_watermarks()
+    with b.active():
+        assert store.local_watermarks()[c.device_id] == held[c.device_id]
+
+
+async def test_a_small_gap_does_not_stop_the_other_streams(pair, workers, monkeypatch):
+    a, b, _ = pair
+    c = workers("c")
+    join(a, c)
+    converge([a, b, c])
+    away(c, "of-c")
+    await sync(a, ServedBy(c, "https://c.example.com"))
+    set_owner_pref(a, "colour", "from a")
+    monkeypatch.setattr(catch_up, "MIN_OPERATIONS", 100_000)
+    to_b = ServedBy(b, "https://b.example.com")
+    link, summary = await sync(a, to_b)
+    assert owner_pref(b, "colour") == "from a" and summary["unsettled"]  # at once
+    link._push_waits_since -= transport.CATCH_UP_PUSH_WAIT_SECONDS + 1
+    await again(link, a, to_b)
+    assert transcript(b, "of-c") == transcript(c, "of-c") != []  # what the log lacks, when B does not ask
 
 
 async def test_replies_of_deletions_are_bounded(pair, monkeypatch):
@@ -524,3 +565,146 @@ async def test_a_cancelled_pass_notes_what_its_last_step_committed(pair, monkeyp
             await link.sync_once(client, engine.context())
         unsubscribe()
     assert records(b) == records(a) and transcript(b, "kept") == transcript(a, "kept")
+
+
+def first_replies(client, server):
+    """A catch-up of ``client`` that has applied all records, and none of the transcripts yet."""
+    run, reply = catch_up_run(client, server)
+    with client.active():
+        run.apply(reply)
+        while run.position is not None:
+            run.apply(answer(server, client, run.request()))
+        assert run.events and not run.done
+    return run
+
+
+async def test_an_interrupted_catch_up_admits_nobody_yet(pair, workers):
+    a, b, _ = pair
+    c, x = workers("c"), workers("x")
+    join(a, c)
+    converge([a, b, c])
+    with c.active():
+        engine.admit_device(device_id=x.device_id, signing_public=x.identity.signing_public,
+                            encryption_public=x.identity.encryption_public, name="X")
+    away(c, "of-c")
+    run = first_replies(b, c)
+    with b.active():
+        run.pause()  # the connection is gone, and C with it
+    with a.active():
+        engine.revoke_device(c.device_id)
+    exchange(a, b)
+    with b.active():
+        member = engine.require_context().member(x.device_id)
+        assert member is None or member.status == "revoked"
+
+
+async def test_operations_do_not_replace_what_a_catch_up_brought(pair, workers):
+    a, b, _ = pair
+    c = workers("c")
+    join(a, c)
+    converge([a, b, c])
+    say(a, "kept", "early words", title="early")
+    set_owner_pref(a, "colour", "early")
+    converge([a, c])
+    away(a)
+    run = first_replies(b, a)
+    exchange(c, b)  # C still holds the early versions only
+    assert owner_pref(b, "colour") == "v14"  # they were left to the running catch-up
+    # The same after an interruption: they apply, so the catch-up starts over from there.
+    with b.active():
+        run.pause()
+    exchange(c, b)
+    with b.active():
+        with pytest.raises(catch_up.Restart):
+            while not run.done:
+                run.apply(answer(a, b, run.request()))
+        run.pause()
+    await sync(b, ServedBy(a, "https://a.example.com"))
+    assert owner_pref(b, "colour") == "v14"
+    with b.active():
+        assert database.get_session("kept")["title"] == "Title 14"
+    assert transcript(b, "kept") == transcript(a, "kept")
+
+
+async def test_a_removed_workers_late_changes_do_not_come_through_another(pair, workers):
+    a, b, served = pair
+    c = workers("c")
+    join(a, c)
+    converge([a, b, c])
+    set_owner_pref(c, "of-c", "accepted")
+    converge([a, b, c])
+    with b.active():
+        engine.revoke_device(c.device_id)
+    # A has not heard of that and takes what C did since.
+    set_owner_pref(c, "of-c", "too late")
+    set_owner_pref(c, "new-of-c", "too late")
+    exchange(c, a)
+    away(a)
+    assert owner_pref(a, "of-c") == "too late"
+    await sync(b, served)
+    assert owner_pref(b, "colour") == "v14"  # A's own changes arrive all the same
+    assert owner_pref(b, "of-c") == "accepted" and owner_pref(b, "new-of-c") is None
+
+
+async def test_an_agent_created_anew_does_not_inherit_the_old_ones_keys(pair):
+    a, b, served = pair
+    with a.active():
+        database.create_profile("helper", "Helper", None, {})
+        engine.scan_all()
+    converge([a, b])
+    with b.active():  # offline
+        database.create_api_user("only-helper", "Only", "only-helper-hash", profile_ids=["helper"])
+        engine.scan_all()
+    with a.active():
+        database.delete_profile("helper")
+        engine.scan_all()
+        database.create_profile("helper", "A different helper", None, {})
+        engine.scan_all()
+    away(a)
+    await sync(b, served)
+    assert catch_up.PATH in [path for _, path in served.requests]
+    with b.active():
+        assert database.get_profile("helper")["name"] == "A different helper"
+        assert not database.get_api_user("only-helper")["is_active"]
+
+
+async def test_a_catch_up_that_always_fails_later_gives_way_to_the_full_copy(pair, monkeypatch):
+    a, b, served = pair
+    away(a)
+    with a.active(), store.get_db() as conn:
+        conn.cursor().execute("DELETE FROM sync_ops WHERE seq > 3 AND seq < "
+                              "(SELECT MAX(seq) FROM sync_ops WHERE origin_device_id = %s)", (a.device_id,))
+    monkeypatch.setattr(catch_up, "_event_parts", lambda *_: (_ for _ in ()).throw(ValueError("cannot read")))
+    monkeypatch.setattr(transport, "CATCH_UP_RETRY_SECONDS", 0)
+    link, _ = await sync(b, served)
+    for _ in range(transport.CATCH_UP_ATTEMPTS):
+        await again(link, b, served)
+    assert "/api/v1/network/peer/state" in [path for _, path in served.requests]
+    assert owner_pref(b, "colour") == "v14"
+    with b.active():
+        assert transcripts.pending()  # a full copy brings the messages afterwards
+
+
+async def test_a_gap_in_an_incarnation_that_ended_is_none(workers):
+    a, b, c = _three_with_stale_tail(workers)
+    with c.active(), store.get_db() as conn:
+        conn.cursor().execute("DELETE FROM sync_ops WHERE origin_device_id = %s AND incarnation = 1 AND seq = "
+                              "(SELECT MAX(seq) - 1 FROM sync_ops WHERE origin_device_id = %s AND incarnation = 1)",
+                              (a.device_id, a.device_id))
+    served = ServedBy(c, "https://c.example.com")
+    _, summary = await sync(b, served)
+    assert "snapshot_required" not in summary
+    assert catch_up.PATH not in [path for _, path in served.requests]
+
+
+async def test_catch_ups_that_do_not_close_a_gap_give_way_to_the_full_copy(pair, monkeypatch):
+    a, b, served = pair
+    batch = store.exchange_batch
+    monkeypatch.setattr(store, "exchange_batch", lambda *args, **kw: (*batch(*args, **kw)[:2], True))
+    monkeypatch.setattr(transport, "CATCH_UP_RETRY_SECONDS", 0)
+    link, _ = await sync(b, served)
+    for _ in range(transport.CATCH_UP_ATTEMPTS - 1):
+        await again(link, b, served)
+    paths = [path for _, path in served.requests]
+    assert "/api/v1/network/peer/state" in paths
+    assert paths.count(catch_up.PATH) == transport.CATCH_UP_ATTEMPTS

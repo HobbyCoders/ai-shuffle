@@ -3219,6 +3219,8 @@ def _apply_pending_chunk(origin: str, incarnation: int, ctx: NetworkContext,
             store.lock_state(cursor)
             locked = True
             first_seq = next_seq = store.get_watermark(cursor, origin, incarnation) + 1
+            if _is_skipped(ctx, origin, incarnation, first_seq):
+                return True
             window = store.pending_prefix(cursor, origin, incarnation, next_seq, limit=APPLY_CHUNK)
             clears = _BatchClears(_ignored)
             _sign_unscanned(cursor, ctx, window, locked=True, clears=clears)
@@ -3782,6 +3784,30 @@ def _apply_run(run: Sequence[Mapping[str, Any]], ctx: NetworkContext, result: Ap
             _apply_one(data, ctx, result)
 
 
+# The streams a running catch-up skips, up to its target, by this device's id
+# (``catch_up.CatchUp``). Its records are newer than the operations in
+# between, which must not be applied over them meanwhile: an owner's older
+# version would replace its newer one, and the position then moves past both.
+_skipping: Dict[str, Mapping[str, Mapping[str, int]]] = {}
+CATCH_UP_RUNS = "A catch-up is bringing this"
+
+
+def skip_streams(device_id: str, target: Optional[Mapping[str, Mapping[str, int]]]) -> None:
+    """Leave operations up to ``target`` to the catch-up that is running; None when it stops."""
+    with _lock:
+        if target is None:
+            _skipping.pop(device_id, None)
+        else:
+            _skipping[device_id] = target
+
+
+def _is_skipped(ctx: NetworkContext, origin: Any, incarnation: Any, seq: Any) -> bool:
+    target = _skipping.get(ctx.device_id)
+    if target is None or not isinstance(origin, str) or type(seq) is not int:
+        return False
+    return seq <= int((target.get(origin) or {}).get(str(incarnation), 0))
+
+
 def _apply_batch(envelopes: Iterable[Mapping[str, Any]], *,
                  ctx: NetworkContext | None = None,
                  _pending_streams: Sequence[Tuple[str, int]] = (),
@@ -3794,7 +3820,13 @@ def _apply_batch(envelopes: Iterable[Mapping[str, Any]], *,
     """
     ctx = ctx or require_context()
     result = ApplyResult()
-    items = list(envelopes)
+    items = []
+    for data in envelopes:
+        if isinstance(data, Mapping) and _is_skipped(ctx, data.get("origin_device_id"),
+                                                     data.get("origin_incarnation"), data.get("origin_seq")):
+            result.retry_operation(data, CATCH_UP_RUNS)
+        else:
+            items.append(data)
     _batch_agent_deletions.ids = {
         data.get("record_id") for data in items
         if isinstance(data, Mapping) and data.get("collection") == "agents" and data.get("op") == OP_DELETE

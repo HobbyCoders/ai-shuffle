@@ -351,7 +351,8 @@ async def _refused_while_others_waited(workers, monkeypatch, peers="bc", refusin
     the peers asked for the copy so far, and the client to sync with."""
     a, *others = _network(workers, "a", *peers)
     net = Network(monkeypatch, **dict(zip(peers, others)))
-    for name in peers:  # each tells A it needs a full state copy
+    for name in peers:  # each tells A it needs a full state copy, and is too old to offer a catch-up
+        net.served[name].catch_up = False
         _on_request(net, name, "/peer/exchange",
                     lambda response: httpx.Response(200, json={**response.json(), "snapshot_required": True}))
     cannot_serve = {worker.device_id for name, worker in zip(peers, others) if name in refusing}

@@ -848,6 +848,30 @@ async def _peer_catch_up(body: Any, device_id: str) -> dict:
     return reply
 
 
+@router.post("/peer/catch-up/deliver")
+async def peer_catch_up_deliver(request: Request, device_id: str = Depends(tokens.require_device)) -> dict:
+    """The caller brings this worker, which cannot reach it, what changed."""
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    with request_metrics.metrics.measure("tunnel", "POST /peer/catch-up/deliver"):
+        return await _peer_catch_up_deliver(body, device_id)
+
+
+async def _peer_catch_up_deliver(body: Any, device_id: str) -> dict:
+    transport.note_contact(device_id)
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Body must be an object")
+    try:
+        result = await transport.receive_catch_up(device_id, body.get("reply"))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if result.get("request") is None:
+        transport.forward_pushed(device_id)
+    return result
+
+
 @router.post("/peer/transcripts")
 async def peer_transcripts(request: Request, device_id: str = Depends(tokens.require_device)) -> dict:
     """Transcript events a worker still needs after a first copy that left them out."""
@@ -974,6 +998,7 @@ _LAN_ROUTES = (
     ("POST", re.compile(r"/state"), lambda m, q, b, d: peer_state(_flag(q.get("prepare", False)),
                                                                   _int(q.get("format", 1)), d)),
     ("POST", re.compile(r"/catch-up"), lambda m, q, b, d: _peer_catch_up(b, d)),
+    ("POST", re.compile(r"/catch-up/deliver"), lambda m, q, b, d: _peer_catch_up_deliver(b, d)),
     ("POST", re.compile(r"/transcripts"), lambda m, q, b, d: _peer_transcripts(b, d)),
     ("GET", re.compile(r"/state/([A-Za-z0-9_-]{1,128})/(\d{1,9})"),
      lambda m, q, b, d: peer_state_page(m[1], int(m[2]), d)),

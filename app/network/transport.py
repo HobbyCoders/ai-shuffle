@@ -91,8 +91,9 @@ SYNC_PASS_WAIT_SECONDS = 1.0
 # of it twice. A peer that does not pull again in this time is pushed to.
 PEER_PULL_SECONDS = 5.0
 # A peer this far behind (``catch_up.wanted``) fetches what changed instead of
-# being sent every operation. A push waits this long for it to ask, then sends
-# anyway: a peer that we reach but that cannot reach us has no other way.
+# being sent every operation. A push waits this long for it to ask, then
+# delivers the same answers itself (``PeerLink._deliver_catch_up``): a peer that
+# we reach but that cannot reach us has no other way.
 CATCH_UP_PUSH_WAIT_SECONDS = 20.0
 # Ask again after a catch-up failed: this long, doubling up to the limit. After
 # this many failures in a row a gap in the log takes the full state copy.
@@ -330,6 +331,16 @@ def note_catch_up(device_id: str, frontier: Mapping[str, Mapping[str, int]]) -> 
     """A peer fetched everything up to ``frontier`` in one answer (``catch_up.serve``)."""
     _served[device_id] = _Served(time.monotonic(), True,
                                  {origin: dict(streams) for origin, streams in frontier.items()})
+
+
+async def receive_catch_up(device_id: str, reply: Any) -> dict:
+    """One step of a catch-up that a peer delivers here (``catch_up.receive``)."""
+    if _catch_up_lock.locked() or _receiving_state is not None:
+        raise ValueError("This worker is already receiving a copy")
+    result: dict = {}
+    async with _catch_up_lock:
+        await _finish_in_thread(lambda: result.update(catch_up_mod.receive(device_id, reply)))
+    return result
 
 
 def _recently_served(device_id: str) -> Optional[_Served]:
@@ -728,8 +739,10 @@ class PeerLink:
         # The catch-up from this peer that a lost connection cut off, the ones
         # that failed in a row, and when to ask again.
         self._catch_up_run: Optional[catch_up_mod.CatchUp] = None
-        self._catch_up_failures = 0
+        self._catch_up_failures = 0  # given up in a row, however far each came
+        self._catch_up_drops = 0  # connections lost in a row without one more reply
         self._catch_up_retry_at = 0.0
+        self._deliver_retry_at = 0.0
         # Since when a push has waited for this peer to fetch a large backlog itself.
         self._push_waits_since: Optional[float] = None
         self._sync_lock = asyncio.Lock()
@@ -1190,7 +1203,7 @@ class PeerLink:
                     continue
             if not exchange.get("snapshot_required"):
                 self._leave_copy_queue()
-            elif catches_up and self._catch_up_failures < CATCH_UP_ATTEMPTS:
+            elif catches_up and max(self._catch_up_failures, self._catch_up_drops) < CATCH_UP_ATTEMPTS:
                 # Not the full copy yet, which fetches every transcript again.
                 summary["snapshot_required"] = summary["snapshot_deferred"] = deferred = True
             elif not catch_up and self._yields_copy():
@@ -1302,9 +1315,23 @@ class PeerLink:
             if not outbound:
                 self._push_waits_since = None  # nothing is waiting: the next absence waits anew
                 break
-            if not catch_up and self._leaves_push_to_peer(exchange, held, theirs):
-                summary["unsettled"] = True
-                break
+            if exchange.get("catch_up") == catch_up_mod.VERSION:
+                far = catch_up_mod.wanted(theirs, held, self.device_id)
+                if far or snapshot:
+                    # It lacks what our log no longer has, or a lot.
+                    if not catch_up and self._leaves_push_to_peer():
+                        summary["unsettled"] = True
+                        if far:
+                            break
+                    elif time.monotonic() >= self._deliver_retry_at:
+                        delivered = await self._deliver_catch_up(client, ctx)
+                        if delivered is not None:
+                            summary["delivered"] = True
+                            if _advance(theirs, delivered):
+                                continue
+                            self._deliver_retry_at = time.monotonic() + CATCH_UP_RETRY_MAX_SECONDS
+                else:
+                    self._push_waits_since = None
             full = len(outbound) >= BATCH_LIMIT
             if snapshot:
                 # The other worker's next pull requests what our log lacks. Send
@@ -1323,6 +1350,9 @@ class PeerLink:
             pushed = await self.call(client, ctx, "POST", "/api/v1/network/peer/ops", json_body={"ops": outbound})
             summary["sent"] += len(outbound)
             self.batches += 1
+            if engine.CATCH_UP_RUNS in (pushed.get("reasons") or ()):
+                summary["unsettled"] = True  # it is fetching this backlog right now
+                break
             if pushed.get("retry") or pushed.get("pending"):
                 # The peer kept some ops out of its stream for now; resend soon.
                 summary["unsettled"] = True
@@ -1386,7 +1416,7 @@ class PeerLink:
             if run is None or not run.usable(ctx):
                 run = catch_up_mod.CatchUp(self.device_id, marks)
             _receiving_state = self.device_id
-            self.syncing = True
+            self.syncing, progressed = True, False
             try:
                 ctx, held_view = await self._before_copy(client, ctx, theirs)
                 while not run.done:
@@ -1399,7 +1429,10 @@ class PeerLink:
 
                     await _finish_in_thread(apply)
                     self.batches += 1
-                    self._catch_up_failures = 0
+                    progressed = True
+            except catch_up_mod.Restart as exc:
+                logger.info("Catch-up from %s: %s", self.device_id, exc)
+                return engine.require_context(), run.applied
             except asyncio.CancelledError:
                 self._catch_up_run = run  # the launch's time limit, say: the next pass goes on with it
                 raise
@@ -1407,13 +1440,13 @@ class PeerLink:
                     psycopg2.Error, engine.ApplyError) as exc:
                 if isinstance(exc, httpx.HTTPError):
                     self._catch_up_run = run
-                    if self._catch_up_failures + 1 < CATCH_UP_ATTEMPTS:
-                        self._catch_up_failures += 1
+                    self._catch_up_drops = 1 if progressed else self._catch_up_drops + 1
+                    if self._catch_up_drops < CATCH_UP_ATTEMPTS:
                         raise  # as for any request of the pass; it is tried again soon
-                if not isinstance(exc, PeerStateUnavailable):
+                elif not isinstance(exc, PeerStateUnavailable):
                     self._catch_up_failures += 1  # else it is still filling its own copy: only wait
-                self._catch_up_retry_at = time.monotonic() + min(
-                    CATCH_UP_RETRY_MAX_SECONDS, CATCH_UP_RETRY_SECONDS * 2 ** min(self._catch_up_failures, 10))
+                self._catch_up_retry_at = time.monotonic() + min(CATCH_UP_RETRY_MAX_SECONDS, CATCH_UP_RETRY_SECONDS
+                                                                 * 2 ** min(self._catch_up_failures, 10))
                 logger.info("Catch-up from %s did not finish; replaying operations instead: %s", self.device_id,
                             f"{exc}".strip()[:ERROR_DETAIL_LIMIT] or type(exc).__name__)
                 return engine.require_context(), None
@@ -1421,19 +1454,49 @@ class PeerLink:
                 self.copying_held = False
                 if _receiving_state == self.device_id:
                     _receiving_state = None
-                await _finish_in_thread(run.announce)
-            self._catch_up_failures, self._catch_up_retry_at = 0, 0.0
+                await _finish_in_thread(run.pause)
+            if await asyncio.to_thread(store.local_watermarks) == marks:
+                # It had nothing for us, so the next one would not either.
+                self._catch_up_failures += 1
+                self._catch_up_retry_at = time.monotonic() + CATCH_UP_RETRY_SECONDS
+                return engine.require_context(), None
+            self._catch_up_failures, self._catch_up_drops, self._catch_up_retry_at = 0, 0, 0.0
             _snapshot_peers.discard(self.device_id)
             logger.info("Caught up with %s in %.1fs: %d records for %d operations", self.device_id,
                         time.monotonic() - started, run.applied,
                         catch_up_mod.deficit(marks, run.floor, ctx.device_id))
             return engine.require_context(), run.applied
 
-    def _leaves_push_to_peer(self, exchange: dict, held: dict, theirs: dict) -> bool:
-        """Whether a peer far behind should fetch the backlog itself (``CATCH_UP_PUSH_WAIT_SECONDS``)."""
-        if exchange.get("catch_up") != catch_up_mod.VERSION or not catch_up_mod.wanted(theirs, held, self.device_id):
-            self._push_waits_since = None
-            return False
+    async def _deliver_catch_up(self, client: httpx.AsyncClient,
+                                ctx: engine.NetworkContext) -> Optional[Dict[str, Dict[str, int]]]:
+        """Hand the peer the answers it would have fetched (``catch_up.receive``).
+
+        Returns the position it reached, or None when it did not take them:
+        the caller sends operations then, and this is not tried for a while.
+        """
+        reached: Dict[str, Dict[str, int]] = {}
+        reply = None
+        try:
+            while True:
+                answer = await self.call(client, ctx, "POST", catch_up_mod.DELIVER_PATH, json_body={"reply": reply},
+                                         timeout=catch_up_mod.REQUEST_TIMEOUT)
+                request = answer.get("request") if isinstance(answer, dict) else None
+                if request is None:
+                    if reply is None:
+                        raise PeerError("The peer did not start a catch-up")
+                    logger.info("Delivered a catch-up to %s", self.device_id)
+                    return reached
+                reply = await asyncio.to_thread(catch_up_mod.serve, self.device_id, request)
+                reached = reply["watermarks"]
+                self.batches += 1
+        except (httpx.HTTPError, PeerStateUnavailable, PeerError, ValueError, psycopg2.Error, engine.ApplyError) as exc:
+            self._deliver_retry_at = time.monotonic() + CATCH_UP_RETRY_MAX_SECONDS
+            logger.info("Could not deliver a catch-up to %s; sending operations instead: %s", self.device_id,
+                        f"{exc}".strip()[:ERROR_DETAIL_LIMIT] or type(exc).__name__)
+            return None
+
+    def _leaves_push_to_peer(self) -> bool:
+        """Whether a peer far behind may still fetch the backlog itself (``CATCH_UP_PUSH_WAIT_SECONDS``)."""
         now = time.monotonic()
         if self._push_waits_since is None:
             self._push_waits_since = now

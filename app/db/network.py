@@ -986,6 +986,47 @@ def _event_seqs(cursor, table: str, where: str, params: tuple) -> List[Tuple[str
     return list(found.items())
 
 
+def takable_streams(watermarks: Dict[str, Dict[str, int]], heads: Dict[str, Dict[str, int]],
+                    recipient: Optional[str]) -> Dict[str, Dict[str, int]]:
+    """The streams of ``heads`` that ``recipient``, at ``watermarks``, may still take.
+
+    Not its own, and none of an incarnation older than the newest it knows:
+    those are refused for good (``ops_since``). They are no gap to fill, and
+    it must not come to claim their operations either.
+    """
+    streams: Dict[str, Dict[str, int]] = {}
+    for origin, incarnations in heads.items():
+        if origin != recipient:
+            newest = max((n for n in map(_canonical_incarnation, watermarks.get(origin) or {}) if n is not None),
+                         default=0)
+            streams[origin] = {str(inc): int(head) for inc, head in incarnations.items() if int(inc) >= newest}
+    return streams
+
+
+def recreated_agents(cursor, watermarks: Dict[str, Dict[str, int]], *,
+                     heads: Dict[str, Dict[str, int]]) -> Dict[str, dict]:
+    """``{agent id: its last deletion}`` among the operations past ``watermarks``.
+
+    An agent's id can be used again. The current record alone does not say
+    that the agent a worker knows by that id is gone, and with it the grants
+    that named it (``engine.materialize``).
+    """
+    found: Dict[str, dict] = {}
+    for origin, streams in heads.items():
+        for incarnation, head in streams.items():
+            last = int((watermarks.get(origin) or {}).get(str(incarnation), 0))
+            if last >= int(head):
+                continue
+            cursor.execute("SELECT record_id, clock FROM sync_ops WHERE origin_device_id = %s AND incarnation = %s "
+                           "AND seq > %s AND seq <= %s AND collection = 'agents' AND op = 'delete'",
+                           (origin, int(incarnation), last, int(head)))
+            for row in cursor.fetchall():
+                clock = int(row["clock"])
+                if clock > found.get(row["record_id"], {"clock": 0})["clock"]:
+                    found[row["record_id"]] = {"clock": clock, "origin_device_id": origin}
+    return found
+
+
 def stream_evidence(cursor, watermarks: Dict[str, Dict[str, int]], *,
                     heads: Dict[str, Dict[str, int]]) -> List[dict]:
     """Signed operations a worker that skips from ``watermarks`` to ``heads`` still needs.
@@ -993,7 +1034,8 @@ def stream_evidence(cursor, watermarks: Dict[str, Dict[str, int]], *,
     The newest one held of each stream proves how far it went, should its
     origin be restored from a backup (``transport._check_rollback``). The
     membership ones say where in its stream a device admitted another, which
-    a later removal is reconciled against (``membership_ops_after``).
+    a later removal is reconciled against (``membership_ops_after``), and the
+    deleted agents are what it tells the next worker (``recreated_agents``).
     """
     envelopes: List[dict] = []
     for origin, streams in heads.items():
@@ -1003,7 +1045,8 @@ def stream_evidence(cursor, watermarks: Dict[str, Dict[str, int]], *,
                 continue
             stream = (origin, int(incarnation), last, int(head))
             where = "WHERE origin_device_id = %s AND incarnation = %s AND seq > %s AND seq <= %s"
-            cursor.execute(f"SELECT envelope FROM sync_ops {where} AND collection = 'membership' ORDER BY seq", stream)
+            cursor.execute(f"SELECT envelope FROM sync_ops {where} AND (collection = 'membership' OR "
+                           "(collection = 'agents' AND op = 'delete')) ORDER BY seq", stream)
             rows = list(cursor.fetchall())
             cursor.execute(f"SELECT envelope FROM sync_ops {where} ORDER BY seq DESC LIMIT 1", stream)
             envelopes += [_load(row["envelope"], {}) for row in rows + list(cursor.fetchall())]
@@ -2437,12 +2480,12 @@ def _has_retired_settings_tail(cursor, watermarks: dict, exclude_origin: str | N
     cursor.execute("SELECT origin_device_id, incarnation, MAX(seq) AS seq FROM sync_ops "
                    f"WHERE collection='system_settings' AND record_id IN ({placeholders}) "
                    "GROUP BY origin_device_id, incarnation", retired_keys)
+    retired: Dict[str, Dict[str, int]] = {}
     for row in cursor.fetchall():
-        origin = row["origin_device_id"]
-        if origin != exclude_origin and int(row["seq"]) > int(
-                (watermarks.get(origin) or {}).get(str(row["incarnation"]), 0)):
-            return True
-    return False
+        retired.setdefault(row["origin_device_id"], {})[str(row["incarnation"])] = int(row["seq"])
+    return any(seq > int((watermarks.get(origin) or {}).get(incarnation, 0))
+               for origin, streams in takable_streams(watermarks, retired, exclude_origin).items()
+               for incarnation, seq in streams.items())
 
 
 def requires_snapshot(watermarks: dict, *, exclude_origin: str | None = None,
@@ -2467,9 +2510,7 @@ def requires_snapshot(watermarks: dict, *, exclude_origin: str | None = None,
         from app.network import policy
         if _check_retired_tail and _has_retired_settings_tail(cursor, watermarks, exclude_origin):
             return True
-        for origin, streams in heads.items():
-            if origin == exclude_origin:
-                continue
+        for origin, streams in takable_streams(watermarks, heads, exclude_origin).items():
             for incarnation, head in streams.items():
                 last = int((watermarks.get(origin) or {}).get(str(incarnation), 0))
                 if last >= head:

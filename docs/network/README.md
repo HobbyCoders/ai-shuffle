@@ -266,13 +266,19 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
   deletions included, follow chat by chat, an open chat first. Only then does
   the worker adopt the peer's watermarks, so it never claims (or relays) what
   it does not hold, and it keeps the signed operations others may ask it for:
-  each skipped stream's newest one and the membership ones. A lost connection
-  continues where it stopped. A peer holding such a backlog waits 20 seconds
-  to be asked before it pushes operations, for a
-  worker that cannot dial it. If a catch-up fails, sync goes on with
-  operations; a log gap takes the full state copy only after three failures in
-  a row. The exchange answer offers this as `catch_up`; older peers sync as
-  before. See `app/network/catch_up.py`.
+  each skipped stream's newest one, the membership ones and agent deletions.
+  Memberships are applied in that last transaction, next to the operations that
+  date them. While it runs, operations up to the target are left to it
+  (`engine.skip_streams`); if some were applied during an interruption, it
+  starts over from there. Otherwise a lost connection continues where it
+  stopped. Changes by a removed worker that may lie past the point its removal
+  accepts end the catch-up; the operations decide. A peer holding such a
+  backlog waits 20 seconds to be asked, then delivers the same answers itself
+  (`POST /api/v1/network/peer/catch-up/deliver`), for a worker that cannot dial
+  it. If a catch-up fails, sync goes on with operations; a log gap takes the
+  full state copy only after three failures in a row. The exchange answer
+  offers this as `catch_up`; older peers sync as before. See
+  `app/network/catch_up.py`.
 - **Apply semantics.** An op that cannot be applied *yet* (a key or
   certificate from another stream still on its way, credential storage
   locked) stays in place for a retry; one that can never apply (a record the

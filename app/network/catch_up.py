@@ -9,7 +9,8 @@ all day is one row, not thousands.
 
 The steps
     1. Every changed record except transcript events, in a few replies. The
-       app is told once and shows the current state.
+       app is told once and shows the current state. Memberships wait for
+       step 3: they need the operations that say when they were issued.
     2. The transcript events that changed, deletions included, chat by chat:
        the ones on someone's screen first, then the newest.
     3. This worker's position moves to the peer's watermarks ``W``, and the
@@ -23,13 +24,25 @@ Why nothing is lost or applied twice
     here, so this worker never claims, or passes on, what it does not hold. A
     catch-up cut off before that leaves records that are merely newer than the
     position; the next one, or the log, continues from there. Operations past
-    ``W`` that arrive meanwhile wait in ``sync_pending``.
+    ``W`` that arrive meanwhile wait in ``sync_pending``; those up to ``W``
+    are left to the catch-up (``engine.skip_streams``). Had some been applied
+    all the same, while it was interrupted, it starts over from there.
+
+What a current version does not say
+    Operations are refused past the point where their origin was removed from
+    the network. A record alone does not name its place in the stream, so one
+    of a removed device's that may lie past that point ends the catch-up, and
+    the operations decide. An agent deleted and created again under one id
+    travels with its deletion, or the grants of the old one would pass on.
 
 Gaps in the log
     A worker that caught up this way holds no operations for what it skipped,
     and pruning removes old ones anywhere. Such a stream is answered from the
     current records by clock (``store.changed_since``), so a worker away for
     longer than the log reaches does not need the full copy either.
+
+A worker that cannot reach the other one
+    Then the one ahead delivers the same replies itself (``receive``).
 
 An older peer does not offer this (``catch_up`` in its exchange answer) and is
 synced as before.
@@ -56,6 +69,7 @@ logger = logging.getLogger(__name__)
 #: What an exchange answer offers (``catch_up``) and a reply's ``format``.
 VERSION = 1
 PATH = "/api/v1/network/peer/catch-up"
+DELIVER_PATH = PATH + "/deliver"
 #: Behind by this many operations, a worker catches up instead of replaying them.
 #: Below one sync batch: replaying even one of mixed records can take seconds.
 MIN_OPERATIONS = 250
@@ -76,28 +90,17 @@ LISTINGS_MAX = 8
 Marks = Dict[str, Dict[str, int]]
 
 
+class Restart(ValueError):
+    """This worker's position moved during the catch-up; start over from there."""
+
+
 def deficit(marks: Marks, theirs: Marks, own_device: str) -> int:
     """Operations the holder of ``marks`` lacks of ``theirs``, its own streams aside."""
     missing = 0
-    for origin, streams in _missing(marks, theirs, own_device).items():
+    for origin, streams in store.takable_streams(marks, theirs, own_device).items():
         held = marks.get(origin) or {}
         missing += sum(max(0, int(head) - int(held.get(str(inc), 0))) for inc, head in streams.items())
     return missing
-
-
-def _missing(marks: Marks, theirs: Marks, own_device: str) -> Marks:
-    """The streams of ``theirs`` that the holder of ``marks`` may still take.
-
-    Not its own, and none of an incarnation older than the newest it knows:
-    those are refused for good (``store.ops_since``), so it must not come to
-    claim their operations either.
-    """
-    streams = {}
-    for origin, heads in theirs.items():
-        if origin != own_device:
-            newest = max((int(inc) for inc in marks.get(origin) or {}), default=0)
-            streams[origin] = {str(inc): int(head) for inc, head in heads.items() if int(inc) >= newest}
-    return streams
 
 
 def wanted(marks: Marks, theirs: Marks, own_device: str) -> bool:
@@ -118,6 +121,7 @@ class _Listing:
     watermarks: Marks
     records: List[Tuple[str, str]]  # (collection, record id), what others refer to first
     events: Dict[str, array]  # session id -> changed seqs, newest session first
+    recreated: Dict[str, dict]  # agent id -> the deletion before its current version
     used: float
 
 
@@ -128,6 +132,7 @@ _listings: Dict[str, _Listing] = {}
 def reset_for_tests() -> None:
     with _lock:
         _listings.clear()
+    _delivered.clear()
 
 
 def _positions(value: Any, what: str) -> Marks:
@@ -187,7 +192,7 @@ def _newest_first(cursor, events: Dict[str, array]) -> Dict[str, array]:
 
 
 def _list_changes(cursor, conn, recipient: str, marks: Marks, clocks: Marks, ctx: engine.NetworkContext) -> _Listing:
-    heads = _missing(marks, store.local_watermarks(conn), recipient)
+    heads = store.takable_streams(marks, store.local_watermarks(conn), recipient)
     changed, events = store.changed_since(cursor, marks, heads=heads, clocks=clocks)
     preserved = store.preserved_builtin_ids(_conn=conn)
     if preserved and changed.get("permission_rules"):
@@ -199,7 +204,7 @@ def _list_changes(cursor, conn, recipient: str, marks: Marks, clocks: Marks, ctx
     records = [(coll.name, record_id) for coll in policy.ordered_collections()
                for record_id in _in_order(cursor, coll.name, sorted(changed.get(coll.name, ())))]
     return _Listing(recipient, ctx.network_id, ctx.generation, heads, records, _newest_first(cursor, events),
-                    time.monotonic())
+                    store.recreated_agents(cursor, marks, heads=heads), time.monotonic())
 
 
 def _cost(item: dict, base: int) -> int:
@@ -236,6 +241,9 @@ def _record_pages(cursor, listing: _Listing, position: int, ctx: engine.NetworkC
             if item["deleted"] and not bool(version["deleted"]):
                 continue  # no readable row here is not a deletion (``engine._snapshot_page``)
             budget -= _cost(item, 0)
+            deleted = listing.recreated.get(record_id) if name == "agents" else None
+            if deleted is not None and not item["deleted"] and deleted["clock"] < item["clock"]:
+                items.append({"record_id": record_id, **deleted, "deleted": True, "order_seq": None, "record": None})
             items.append(item)
         if items:
             chunks.append(engine.seal_snapshot_chunk(name, 0, items, False, ctx=ctx, encoding="zlib"))
@@ -372,6 +380,7 @@ class CatchUp:
     events: Dict[str, int] = field(default_factory=dict)  # chats still to fetch -> copied up to
     asked: Dict[str, int] = field(default_factory=dict)
     touched: List[Tuple[str, str, str]] = field(default_factory=list)  # not announced yet
+    members: List[Tuple[dict, dict]] = field(default_factory=list)  # membership pages, applied last
     applied: int = 0
     done: bool = False
     used: float = field(default_factory=time.monotonic)
@@ -435,13 +444,14 @@ class CatchUp:
         if (state is None or state["network_id"] != self.trusted.network_id
                 or member is None or member.status != membership.STATUS_ACTIVE):
             raise ValueError("Membership changed during the catch-up")
-        # Members this worker learned meanwhile, from this catch-up or another peer.
+        # Members this worker learned meanwhile.
         self.trusted.members = copy_module.deepcopy(current.members)
         self.trusted.generation = current.generation
 
     def apply(self, reply: Any, *, signing: Optional[ContextManager] = None) -> None:
         """Apply one reply; the last one also moves this worker's position."""
         self._verify(reply)
+        engine.skip_streams(self.trusted.device_id, self.floor)
         with signing or nullcontext():
             if self.position is not None:
                 self._apply_records(reply)
@@ -457,17 +467,21 @@ class CatchUp:
                 or not (after is None or (type(after) is int and after > self.position))):
             raise ValueError("Catch-up reply does not answer the request")
         bodies = [self._open(chunk, events=False) for chunk in chunks]
+        members = [(chunk, body) for chunk, body in zip(chunks, bodies) if body["collection"] == "membership"]
         touched: List[Tuple[str, str, str]] = []
         with get_db() as conn:
             self._lock(conn)
+            for body in bodies:
+                self._refuse_removed(conn.cursor(), body)
             # Before any page (#1399), as for a state copy.
             engine._lock_deleted_connectors(conn.cursor(), [
                 {**item, "collection": body["collection"]} for body in bodies
                 if body["collection"] == "connectors" for item in body["items"] if item.get("deleted")])
             applied = sum(engine.apply_snapshot_chunk(chunk, ctx=self.trusted, _conn=conn, body=body, _touched=touched)
-                          for chunk, body in zip(chunks, bodies))
+                          for chunk, body in zip(chunks, bodies) if body["collection"] != "membership")
         # Committed from here on.
         self.touched.extend(touched)
+        self.members.extend(members)
         self.applied += applied
         self.position = after
         if after is None:
@@ -493,6 +507,7 @@ class CatchUp:
             with get_db() as conn:
                 self._lock(conn)
                 cursor = conn.cursor()
+                self._refuse_removed(cursor, body)
                 cursor.execute("SELECT 1 FROM sessions WHERE id = %s", (session_id,))
                 existed = [session_id] if cursor.fetchone() is not None else []
                 cursor.execute("SELECT MAX(seq) AS s FROM session_events WHERE session_id = %s", (session_id,))
@@ -512,9 +527,25 @@ class CatchUp:
 
     def _adopt(self) -> None:
         """Everything up to the publisher's watermarks is here: say so."""
+        touched: List[Tuple[str, str, str]] = []
         with get_db() as conn:
             self._lock(conn)
             cursor = conn.cursor()
+            for origin, streams in self.floor.items():
+                for incarnation in streams:
+                    held = int((self.marks.get(origin) or {}).get(incarnation, 0))
+                    if store.get_watermark(cursor, origin, int(incarnation)) > held:
+                        # While this was interrupted: an older version may have
+                        # replaced one of ours (``engine.skip_streams``).
+                        raise Restart("Operations arrived during the catch-up; starting over from there")
+            for chunk, body in self.members:
+                self._refuse_removed(cursor, body)
+                self.applied += engine.apply_snapshot_chunk(chunk, ctx=self.trusted, _conn=conn, body=body,
+                                                            _touched=touched)
+            if self.members:  # whose operations are kept below, and who is judged
+                current = engine.load_context(conn, publish=False)
+                self.trusted.members = copy_module.deepcopy(current.members)
+                self.trusted.generation = current.generation
             admitting = {self._keep_operation(cursor, data) for data in self.operations} - {None}
             engine.adopt_watermarks(self.floor, ctx=self.trusted, _conn=conn)
             # The records came without their place in the stream, so an
@@ -526,8 +557,35 @@ class CatchUp:
                     engine._withdraw_late_admissions(cursor, self.trusted, self.trusted.members, member,
                                                      self.trusted.generation)
         self.done = True
+        self.touched.extend(touched)
         engine.load_context()
         engine._wake_pending()  # what arrived past the new position
+
+    def _refuse_removed(self, cursor, body: dict) -> None:
+        """Stop at a version by a removed device that its operations may not have brought here.
+
+        ``engine._origin_allowed`` refuses those past the point its removal
+        names. The publisher may not know of the removal yet.
+        """
+        past = set()
+        for origin, streams in self.floor.items():
+            member = self.trusted.member(origin)
+            if member is None or member.status != membership.STATUS_REVOKED:
+                continue
+            limit = member.last_incarnation_accepted
+            if limit is None:
+                limit = store.highest_incarnation(cursor, origin)
+            if any(member.last_seq_accepted is None or int(inc) > int(limit)
+                   or (int(inc) == int(limit) and head > int(member.last_seq_accepted))
+                   for inc, head in streams.items()):
+                past.add(origin)
+        items = [item for item in body["items"] if item["origin_device_id"] in past]
+        held = store.records_for_ids(cursor, body["collection"], [item["record_id"] for item in items])
+        for item in items:
+            known = held.get(item["record_id"])
+            if known is None or (int(known["clock"]), known["origin_device_id"]) != (
+                    int(item["clock"]), item["origin_device_id"]):
+                raise ValueError("A removed worker's changes need their operations")
 
     def _keep_operation(self, cursor, data: Any) -> Optional[str]:
         """Store one signed operation; its origin if it is a membership one new to this worker."""
@@ -546,6 +604,12 @@ class CatchUp:
         added = store.insert_op(cursor, env.to_dict(), lane)
         return env.origin_device_id if added and env.collection == "membership" else None
 
+    def pause(self) -> None:
+        """The catch-up ends here or was interrupted: operations flow again."""
+        if self.trusted is not None:
+            engine.skip_streams(self.trusted.device_id, None)
+        self.announce()
+
     def announce(self) -> None:
         """Tell the app once about the records applied so far, also when a later reply failed."""
         touched, self.touched = self.touched, []
@@ -554,3 +618,33 @@ class CatchUp:
             if any(collection in ("membership", "member_names") for collection, _, _ in touched):
                 engine._ensure_safe_write_key(ctx)
             engine._notify(touched)
+
+
+# Catch-ups another worker is delivering, by its device id.
+_delivered: Dict[str, CatchUp] = {}
+
+
+def receive(publisher: str, reply: Any) -> dict:
+    """One step of a catch-up that ``publisher`` delivers, because this worker cannot dial it.
+
+    Without a ``reply`` it starts one. Returns ``{"request": ...}``, what the
+    publisher passes to its own ``serve`` next, or None there once this
+    worker holds everything. The caller runs one step at a time.
+    """
+    ctx = engine.require_context()
+    if ctx.bootstrap_state != engine.BOOTSTRAP_READY or engine.outbox_held():
+        raise ValueError("This worker cannot take a catch-up now")
+    if reply is None:
+        run = _delivered[publisher] = CatchUp(publisher, store.local_watermarks())
+        return {"request": run.request()}
+    run = _delivered.pop(publisher, None)
+    if run is None:
+        raise ValueError("This catch-up expired; start again")
+    try:
+        run.apply(reply)
+    finally:
+        run.pause()
+    if run.done:
+        return {"request": None}
+    _delivered[publisher] = run
+    return {"request": run.request()}
