@@ -1,18 +1,17 @@
 <script lang="ts">
 	/**
-	 * The phone's chat controls (docs/specs/phone-chat-controls.md): one sheet,
-	 * Setup, in the shape of every phone submenu (ui/PhoneMenu.svelte).
+	 * The phone's chat controls (docs/specs/phone-chat-controls.md): one sheet
+	 * with a page for each question, in the shape of every phone submenu.
 	 *
-	 * On opening it shows the model's name, large (a tap opens the picker), its
-	 * effort bar and one row of permission words. More has the rest: agent,
-	 * worker, project, branch, context window, speed, Away and usage. Usage
-	 * comes out of More once the context is 80% full.
+	 * The composer's status line opens Model and Usage; its tools open Permission,
+	 * Tasks (RunningTasksList) and Setup, the plain list of everything else: agent,
+	 * worker, project, branch, worktree, context window, speed and Away. The
+	 * effort has its bar on the status line itself.
 	 *
-	 * Model, Usage, Agent, "Runs on" and Project are pages of the sheet; the last
-	 * three host the shared selector's own menu (menuHost). Asked for by name
-	 * (`sheet`, `setupRow`), a page opens on its own and closes to the composer.
-	 * Tasks (RunningTasksList) is such a page only. A pick on a page goes back one
-	 * step; one on the first page stays. Bypass asks once more before it is on.
+	 * Agent, "Runs on" and Project are pages of Setup that host the shared
+	 * selector's own menu (menuHost). Asked for by name (`sheet`, `setupRow`), a
+	 * page opens on its own and closes to the composer. A pick on a page goes back
+	 * one step; one on Setup stays. Bypass asks once more before it is on.
 	 * Prompts never render here: they dock above the composer (MobilePromptDock).
 	 *
 	 * ControlsDock (shared $lib) computes every value and owns the open state;
@@ -22,7 +21,7 @@
 	import { obscuresTranscript } from '$lib/components/chat/transcript-reading-area';
 	import { appHistory, holdEntry, registerOverlayKeys } from '$lib/navigation/app-history.svelte';
 	import { page } from '$app/state';
-	import { ChevronLeft, X } from 'lucide-svelte';
+	import { Check, ChevronLeft, X } from 'lucide-svelte';
 	import { activeSession, streamingSessions } from '$lib/stores/active-session';
 	import { sessions } from '$lib/stores/app-data.svelte';
 	import { launchRows, startedChats } from '$lib/utils/background-work';
@@ -48,26 +47,25 @@
 	import { shieldTaps } from '$lib/components/ui/tap-shield';
 	import { portal } from '$lib/components/ui/portal';
 	import PhoneMenu from '$lib/components/ui/PhoneMenu.svelte';
-	import { growsWithContent, provideSheetLayers, swipesForMore } from '$lib/components/ui/sheet-layers';
+	import { growsWithContent, provideSheetLayers } from '$lib/components/ui/sheet-layers';
 	import '$lib/components/ui/phone-sheet.css';
 	import { formatContextTokens, getModelContextControl } from '$lib/constants/model-context';
 	import type { PickerGroup } from '$lib/constants/model-picker';
-	import type { ComposerSetupRow, ComposerSheetProps as Props } from '$lib/components/chat/composer-shell';
+	import type { ComposerPlanLow, ComposerSetupRow, ComposerSheetProps as Props } from '$lib/components/chat/composer-shell';
 	import { fastAppliesNotice, speedAppliesNotice } from '$lib/utils/fast-outcome';
 	import { SPEED_OPTIONS, pickedSpeed, ultrafastCost } from '$lib/components/chat/speed-tier';
-	import EffortBar from '../EffortBar.svelte';
+	import { usageSeverity } from '../context-usage';
 	import { segmentThumb } from '$lib/components/ui/segment-thumb';
 	import { UNKNOWN_EFFORT } from '$lib/constants/model-effort';
 	import {
-		ACCESS_LABEL, ACCESS_LINE, ACCESS_SHORT, BYPASS, VelocityTracker, dragAxis, settlesClosed, taskSummary
+		ACCESS_LABEL, ACCESS_LINE, BYPASS, VelocityTracker, dragAxis, settlesClosed, taskSummary
 	} from './quick-controls';
 	import type { ComposerSheetKind } from '$lib/components/chat/composer-shell';
 
 	let {
-		open, sheet = null, setupRow = null, onTasksChange, newChat = false, onClose, onOpenChange, panelId = 'mobile-composer-panel',
+		open, sheet = null, setupRow = null, onTasksChange, onUsageChange, newChat = false, onClose, onOpenChange, panelId = 'mobile-composer-panel',
 		modelOptions, modelGroups, modelValue, modelLabel, modelNotice, onModelSelect, modelLocked = false,
-		contextChoice, onContextChoiceSelect, contextStandardTokens, onContextStandardChange, effortOptions, effortValue, onEffortSelect,
-		effortKnown = true, effortDefaultValue = null,
+		contextChoice, onContextChoiceSelect, contextStandardTokens, onContextStandardChange, effortValue, effortKnown = true,
 		fastSupported = false, fastEnabled = false, fastPending = false, fastWaitsForNextMessage = false, onToggleFast, showCodeControls = true,
 		ultrafastSupported = false, ultrafastEnabled = false, ultrafastBilling = 'api', onSelectSpeed,
 		showSetup = true, permissionOptions, permissionValue, permissionPending = false, permissionUpdating = false, onPermissionSelect,
@@ -76,19 +74,20 @@
 	}: Props = $props();
 	const uid = $props.id();
 
-	type Page = 'main' | 'model' | 'usage' | 'agent' | 'runner' | 'project' | 'tasks';
+	type Page = 'main' | 'model' | 'permissions' | 'usage' | 'agent' | 'runner' | 'project' | 'tasks';
 	/** What the sheet was asked for: a page of its own, or Setup. */
 	let kind = $state<ComposerSheetKind>('setup');
-	/** The context-line name that opened the sheet, so closing returns focus to it. */
+	/** The control that opened the sheet, so closing returns focus to it. */
 	let openedFromRow: ComposerSetupRow | null = null;
-	const KIND_PAGE: Partial<Record<ComposerSheetKind, Page>> = { model: 'model', usage: 'usage', tasks: 'tasks' };
-	/** The control on the composer that opens each sheet: focus returns there. */
+	const KIND_PAGE: Partial<Record<ComposerSheetKind, Page>> = { model: 'model', permissions: 'permissions', usage: 'usage', tasks: 'tasks' };
+	/** The control on the composer that opens each sheet: focus returns there. The tools close as they run, so theirs is the button that holds them. */
+	const TOOLS = '.phone-composer [data-tools-toggle]';
 	const KIND_OPENER: Record<ComposerSheetKind, string> = {
-		model: '.composer-context-line [data-controls-trigger]',
-		permissions: '.composer-context-line [data-controls-trigger]',
-		usage: '.composer-context-line [data-controls-trigger]',
-		setup: '.composer-context-line [data-controls-trigger]',
-		tasks: '.composer-context-line [data-tasks-trigger]'
+		model: '.composer-line [data-line="model"]',
+		usage: '.composer-line [data-line="usage"]',
+		permissions: TOOLS,
+		setup: TOOLS,
+		tasks: TOOLS
 	};
 	/**
 	 * A saved chat's "Runs on" row opens the shared Move menu (#645): its page
@@ -97,6 +96,7 @@
 	const PAGE_TITLE = $derived<Record<Exclude<Page, 'tasks'>, string>>({
 		main: 'Setup',
 		model: 'Model',
+		permissions: 'Permission',
 		usage: 'Usage',
 		agent: 'Agent',
 		runner: $activeSession.sessionId ? 'Move to another worker' : 'Runs on',
@@ -117,7 +117,6 @@
 		}
 		return [...groups.values()];
 	});
-	const effortLocked = $derived(modelLocked || !effortKnown || effortOptions.length === 0);
 	// Tool access exists in code chats; chat and voice run a fixed tool surface.
 	const accessShown = $derived(showCodeControls);
 	// While the chat's own access is still loading (#418) no mode is selected:
@@ -179,10 +178,6 @@
 	const showRunChip = $derived(runningCount > 0 || liveWatches > 0 || preferenceOnly);
 	/** The task list's title says what its button promised: tasks, or watches only. */
 	const tasksTitle = $derived(runningCount ? 'Running tasks' : 'Watches');
-	/** The chosen model's own name: Setup's large line. */
-	const chosenModelLabel = $derived(modelOptions.find((o) => o.value === modelValue)?.label ?? modelLabel);
-	/** Rerouted, with effort levels from the model that answered: the row names it. */
-	const effortFor = $derived(modelNotice && modelLabel !== chosenModelLabel ? modelLabel : null);
 	/** The model's adjustable context window, as its row reads it out. */
 	const contextControl = $derived(!modelLocked && contextChoice ? getModelContextControl(modelValue) : null);
 	const contextValue = $derived(
@@ -192,13 +187,16 @@
 	let contextFull = $state(0);
 	let contextOver = $state(false);
 	let contextUsed = $state<string | null>(null);
-	const usageValue = $derived(contextUsed ?? (contextOver ? 'Over the limit' : `${contextFull}% full`));
-	/** Nearly full is worth a line of its own before More. */
-	const usageUrgent = $derived(contextUsed === null && (contextOver || contextFull >= 80));
+	let contextRead = $state(false);
+	let planLow = $state<ComposerPlanLow | null>(null);
+	/** The composer's status line shows the reading taken here. */
+	$effect(() => {
+		onUsageChange?.({ read: contextRead, percent: contextFull, over: contextOver, used: contextUsed, severity: usageSeverity(contextFull), plan: planLow });
+	});
 	/** Away can be changed here, or is on for every chat. A new chat has nothing to set yet. */
 	const awayListed = $derived(awayShown && (awayGlobal || awayAvailable));
 
-	/** Tell the composer's control row whether its Tasks button shows, and what it says. */
+	/** Tell the composer whether Tasks is among its tools, and what it says. */
 	$effect(() => {
 		onTasksChange?.({ shown: showRunChip, running: runningCount, label: `${runChipLabel}: ${runSummary}` });
 	});
@@ -208,18 +206,14 @@
 	/** The page sliding out after Back: kept mounted until it is off screen. */
 	let leaving = $state<Page | null>(null);
 	let leaveTimer: ReturnType<typeof setTimeout> | undefined;
-	/** Opened straight to a page from a name on the context line: Escape and Android Back close the sheet. */
+	/** Opened straight to a page, by the status line, a tool or a new chat's note: Escape and Android Back close the sheet. */
 	let direct = $state(false);
 	/** The row that opened the current page, focused again on the way back. */
 	let opener: HTMLElement | null = null;
 	let panelRef = $state<HTMLElement | null>(null);
 	let bodyRef = $state<HTMLElement | null>(null);
 	let modelBody = $state<HTMLElement | null>(null);
-	/** "More" is open on the first page. */
-	let moreOpen = $state(false);
 	const layers = provideSheetLayers();
-	/** Setup stays mounted under its pages: a swipe over one must not reach its More. */
-	const swipeLayers = { more: () => (pageName === 'main' ? layers.more() : null) };
 	let backRef = $state<HTMLButtonElement | null>(null);
 	let closeRef = $state<HTMLButtonElement | null>(null);
 	/** The Agent and "Runs on" pages host the shared selectors' own menus. */
@@ -235,7 +229,7 @@
 	/** The model list is full height so it does not resize while searching; the others fit their content. */
 	const tall = $derived(pageName === 'model');
 	/** Opened with no list behind it. The agent, worker and project pages show menus Setup's own rows own, so those rows stay. */
-	const standsAlone = $derived(direct && (pageName === 'model' || pageName === 'usage' || pageName === 'tasks'));
+	const standsAlone = $derived(direct && (pageName === 'model' || pageName === 'permissions' || pageName === 'usage' || pageName === 'tasks'));
 	const mounted = (p: Page) => pageName === p || leaving === p;
 
 	function requestOpen(next: boolean) {
@@ -251,15 +245,13 @@
 		leaving = null;
 		direct = false;
 		opener = null;
-		moreOpen = false;
 		bypassAsked = false;
-		accessPicked = false;
 	}
 
 	/** Start on what was asked for: a page on its own, with no list behind it, or Setup. */
 	function startOn(next: ComposerSheetKind) {
 		kind = next;
-		const own = next === 'model' && modelLocked ? undefined : KIND_PAGE[next];
+		const own = KIND_PAGE[next];
 		setPage(own ?? 'main');
 		direct = !!own;
 		opener = null;
@@ -287,7 +279,7 @@
 	async function focusPanel() {
 		await tick();
 		if (pageName === 'main') panelRef?.focus({ preventScroll: true });
-		// A page opened straight from the context line has no way back, only out.
+		// A page opened straight from the composer has no way back, only out.
 		else (direct ? closeRef : backRef)?.focus({ preventScroll: true });
 	}
 
@@ -332,8 +324,8 @@
 		void tick().then(() => (row?.isConnected ? row : panelRef)?.focus({ preventScroll: true }));
 	}
 
-	/** What is open in place on the first page (More, the Bypass question) closes before the sheet. */
-	const closesInPlace = () => pageName === 'main' && layers.closeTop();
+	/** What is open in place (the Bypass question) closes before the sheet. */
+	const closesInPlace = () => layers.closeTop();
 
 	/** Escape: a page opened on its own closes the sheet. */
 	function back() {
@@ -389,7 +381,7 @@
 		const hosted: Page | null = hostedMenuCount(runnerHost) ? 'runner' : hostedMenuCount(agentHost) ? 'agent' : hostedMenuCount(projectHost) ? 'project' : null;
 		if (hosted && pageName !== hosted) {
 			if (setupDirect) {
-				// Opened from the composer's context line: show the page at once,
+				// Opened from a new chat's note: show the page at once,
 				// with no Back to the list (Escape and Android Back close the panel).
 				setupDirect = false;
 				setPage(hosted);
@@ -405,7 +397,7 @@
 			);
 			goTo(hosted, row ?? null);
 		} else if (!hosted && (pageName === 'agent' || pageName === 'runner' || pageName === 'project')) {
-			// A pick on a page opened from the context line is done: back to the composer.
+			// A pick on a page opened from a new chat's note is done: back to the composer.
 			if (direct) {
 				if (open && !closingPanel) closePanel();
 			} else {
@@ -414,18 +406,18 @@
 		}
 	}
 
-	/** Each context-line name's row in Setup: the shared selectors' triggers. */
+	/** Each note's row in Setup: the shared selectors' triggers. */
 	const SETUP_TRIGGERS: Record<ComposerSetupRow, string> = {
 		agent: '.context-selector-btn',
 		project: '.repo-chip',
 		branch: '.branch-btn, .branch-trigger, .ctx-chip.readonly:has(.branch-name)',
 		worker: '.ctx-chip.runner, .mode-trigger, .ctx-chip.readonly:has(.lucide-monitor), .ctx-chip.readonly:has(.lucide-monitor-off)'
 	};
-	/** Set while a context-line tap opens its row: the hosted page it opens shows directly. */
+	/** Set while a tap on a note opens its row: the hosted page it opens shows directly. */
 	let setupDirect = false;
 
 	/**
-	 * Open the Setup row a context-line name stands for, as a tap on that row
+	 * Open the Setup row a new chat's note stands for, as a tap on that row
 	 * would: a selector whose menu has a page opens it straight away; one whose
 	 * menu opens in place (workspace folders, branch) or a fixed row is brought
 	 * into view on the list.
@@ -435,8 +427,6 @@
 		// and the menus close on any document click outside them.
 		await new Promise((resolve) => setTimeout(resolve));
 		if (!open || closingPanel || pageName !== 'main') return;
-		moreOpen = true;
-		await tick();
 		const trigger = panelRef?.querySelector<HTMLElement>(`.mcp-setup :is(${SETUP_TRIGGERS[row]})`);
 		if (!trigger) return;
 		const actionable = trigger instanceof HTMLButtonElement && !trigger.disabled && trigger.getAttribute('aria-disabled') !== 'true';
@@ -538,10 +528,10 @@
 				closingPanel = false;
 				escapeLostFocus = false;
 				// Reopened inside the closing slide by a trigger outside the sheet
-				// (Setup on the context line): start from the list, not the page
+				// (Setup among the tools): start from the list, not the page
 				// it closed on, which would close it again (a direct page with no menu).
 				if (resetPending) resetPages();
-				// The context line asked for a sheet; the bar's cells set their own.
+				// The status line or a tool asked for a sheet.
 				if (setupRow) startOn('setup');
 				else if (sheet) startOn(sheet);
 				openedFromRow = setupRow;
@@ -556,7 +546,7 @@
 				void tick().then(() => {
 					if (bodyRef && pageName === 'main') bodyRef.scrollTop = 0;
 				});
-				// A name on the composer's context line: go straight to its selector.
+				// A new chat's note: go straight to its selector.
 				if (setupRow && kind === 'setup' && pageName === 'main') void openSetupRow(setupRow);
 			} else {
 				releaseHold?.();
@@ -710,7 +700,7 @@
 
 	// ── Panel actions ─────────────────────────────────────────────────────
 	// Watch counts for as long as the composer is up: the Tasks button on the
-	// context line reads them with every sheet closed, and a new chat has no
+	// tool row reads them with every sheet closed, and a new chat has no
 	// transcript list to load them (the store counts its users).
 	$effect(() => watches.track());
 
@@ -718,23 +708,12 @@
 		if (!awayGlobal && awayAvailable && !awayBusy) onToggleAway?.();
 	}
 
-	/** An effort pick stays on the sheet: the bar itself shows the level. */
-	function pickEffort(value: string) {
-		if (value !== (effortOptions.find((o) => o.value === effortValue)?.value ?? effortDefaultValue)) onEffortSelect(value);
-	}
-
-	/** Bypass runs everything unasked, so its word only asks: the button under it turns it on. A double tap on the word must not. */
+	/** Bypass runs everything unasked, so its row only asks: the button under it turns it on. A double tap on the row must not. */
 	let bypassAsked = $state(false);
-	/** A mode was picked while the sheet is open: its one line says what it does. */
-	let accessPicked = $state(false);
 	$effect(() => {
 		if (!bypassAsked) return;
 		return untrack(() => layers.add(() => (bypassAsked = false)));
 	});
-	const accessLine = $derived(
-		bypassAsked || accessValue === BYPASS || accessPicked ? (ACCESS_LINE[bypassAsked ? BYPASS : accessValue] ?? '') : ''
-	);
-
 	function pickAccess(value: string, confirmed = false) {
 		if (permissionUpdating) return;
 		if (value === BYPASS && accessValue !== BYPASS && !confirmed) {
@@ -744,8 +723,8 @@
 			return;
 		}
 		bypassAsked = false;
-		accessPicked = true;
 		if (value !== accessValue) onPermissionSelect(value);
+		closePanel();
 	}
 
 	/** Arrow keys move focus between a list's options without choosing one. */
@@ -759,7 +738,7 @@
 		items[(at + step + items.length) % items.length]?.focus({ preventScroll: true });
 	}
 
-	/** A picked model is one step done: back to Setup, or out when the list was all there was. */
+	/** A picked model is one step done: out, or back to Setup when its context window row led here. */
 	function pickModel(value: string) {
 		onModelSelect(value);
 		if (direct) closePanel();
@@ -782,14 +761,11 @@
 		<span class="grow">{name}</span><span class="ctl-switch" aria-hidden="true"></span>
 	</button>
 {/snippet}
-{#snippet usageRow()}
-	<button type="button" class="phone-sheet-row" class:mcp-urgent={usageUrgent} data-row="usage" onclick={(e) => goTo('usage', e.currentTarget)}>Usage<span class="value">{usageValue}</span></button>
-{/snippet}
 
 <!-- The sheet, portaled to <body>. -->
 <div class="mcp-portal" use:portal data-composer-owned-overlay="true" data-no-drawer-swipe>
 	<!-- Measures this chat's context in every chat, sheet open or not. -->
-	<div hidden><ContextUsageBar bind:percent={contextFull} bind:overLimit={contextOver} bind:unknownWindowUsed={contextUsed} /></div>
+	<div hidden><ContextUsageBar bind:percent={contextFull} bind:overLimit={contextOver} bind:unknownWindowUsed={contextUsed} bind:hasReading={contextRead} bind:planLow /></div>
 	{#if panelVisible || rendered}
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -800,7 +776,6 @@
 		bind:this={panelRef}
 		use:obscuresTranscript={panelVisible || rendered}
 		use:growsWithContent
-		use:swipesForMore={swipeLayers}
 		class="mcp"
 		class:dragging={dragOffset !== null}
 		class:shown={panelVisible}
@@ -833,79 +808,43 @@
 			<section class="mcp-page" data-page="main" class:active={!onSubPage} class:under={onSubPage} inert={onSubPage} aria-label={PAGE_TITLE.main}>
 				<div class="mcp-scroll phone-sheet-body" bind:this={bodyRef}>
 					{#if (rendered || panelVisible) && !standsAlone}
-						<PhoneMenu label="Setup" bind:moreOpen>
-							{#snippet lead()}
-								{#if modelLocked}
-									<p class="phone-menu-lead" data-row="model-locked">{modelLabel}</p>
-									<p class="phone-menu-note" data-testid="model-locked-note">The model is locked for this chat.</p>
-								{:else}
-									<button type="button" class="phone-menu-lead" data-model-in-use aria-label={`Model: ${chosenModelLabel}`} onclick={(e) => goTo('model', e.currentTarget)}>{chosenModelLabel}</button>
-								{/if}
-							{/snippet}
-							{#if !effortLocked}
-								<div class="mcp-effort" data-row="effort">
-									{#if effortFor}<p class="phone-menu-note">Effort for {effortFor}</p>{/if}
-									<!-- Moving only shows a level: letting go picks it. -->
-									<EffortBar options={effortOptions} value={effortValue} defaultValue={effortDefaultValue} deferred onSelect={pickEffort} />
-								</div>
-							{:else if !effortKnown && !modelLocked && effortValue}
-								<!-- A level pinned before the model's levels are known still runs: say it. -->
-								<p class="phone-menu-note" data-row="effort" data-effort-pinned={effortValue}>Effort: {effortValue}</p>
+						<PhoneMenu label="Setup">
+							{#if showSetup && rendered}
+								<section class="mcp-setup" aria-label={newChat ? 'New chat' : 'Where it runs'}><ContextPillBar sheetMode {menuHosts} /></section>
 							{/if}
-							{#if accessShown}
-								<div class="mcp-access">
+							{#if contextControl}
+								<button type="button" class="phone-sheet-row" data-row="context-window" onclick={(e) => void openContextWindow(e.currentTarget)}>Context window<span class="value">{contextValue}</span></button>
+							{/if}
+							{#if speedPickerShown}
+								<div class="mcp-speed" data-row="speed">
+									<!-- While the chat's own value loads, no tier is checked. -->
 									<!-- svelte-ignore a11y_no_static_element_interactions, a11y_interactive_supports_focus -->
-									<div class="mcp-seg" class:danger={accessValue === BYPASS} role="radiogroup" aria-label="Permission" aria-busy={permissionUpdating || permissionPending || undefined}
-										style:--n={permissionOptions.length} onkeydown={roveFocus} use:segmentThumb>
-										{#each permissionOptions as option (option.value)}
-											<button type="button" role="radio" class:asked={bypassAsked && option.value === BYPASS}
-												aria-checked={option.value === accessValue} aria-label={ACCESS_LABEL[option.value] ?? option.label}
-												title={ACCESS_LINE[option.value] ?? option.description} aria-describedby={`${uid}-access-${option.value}`}
-												disabled={permissionUpdating || permissionPending} onclick={() => pickAccess(option.value)}>{ACCESS_SHORT[option.value] ?? option.label}</button>
+									<div class="mcp-seg" role="radiogroup" aria-label="Speed" aria-busy={fastPending || undefined} style:--n={SPEED_OPTIONS.length} onkeydown={roveFocus} use:segmentThumb>
+										{#each SPEED_OPTIONS as option (option.value)}
+											<button type="button" role="radio" aria-checked={!fastPending && sheetSpeed === option.value}
+												disabled={fastPending} title={option.title} data-speed={option.value}
+												onclick={() => { if (!fastPending && option.value !== sheetSpeed) onSelectSpeed?.(option.value); }}>{option.label}</button>
 										{/each}
 									</div>
-									{#each permissionOptions as option (option.value)}<span id={`${uid}-access-${option.value}`} hidden>{ACCESS_LINE[option.value] ?? option.description ?? ''}</span>{/each}
-									{#if accessLine}<p class="mcp-access-line" class:danger={bypassAsked || accessValue === BYPASS} role="status">{accessLine}</p>{/if}
-									{#if bypassAsked}<button type="button" class="phone-sheet-action danger" onclick={(e) => { if (e.detail < 2) pickAccess(BYPASS, true); }}>Turn on Bypass</button>{/if}
+									<p class="mcp-access-line" data-testid="ultrafast-cost">{ultrafastCost(ultrafastBilling, true)}</p>
+									{#if fastWaitsForNextMessage}<p class="mcp-access-line" data-testid="fast-applies-notice" role="status">{speedAppliesNotice(sheetSpeed)}</p>{/if}
 								</div>
+							{:else if fastShown}
+								{@render switchRow('Fast, costs more', fastPending ? 'Fast mode: loading' : 'Fast mode', !fastPending && fastEnabled, fastPending, () => onToggleFast?.())}
+								{#if fastWaitsForNextMessage}<p class="phone-menu-note" data-testid="fast-applies-notice" role="status">{fastAppliesNotice(fastEnabled)}</p>{/if}
 							{/if}
-							{#if usageUrgent}{@render usageRow()}{/if}
-							{#snippet more()}
-								{#if showSetup && rendered}
-									<section class="mcp-setup" aria-label={newChat ? 'New chat' : 'Where it runs'}><ContextPillBar sheetMode {menuHosts} /></section>
+							{#if awayListed}
+								{#if awayGlobal}
+									<button type="button" class="phone-sheet-row" role="switch" aria-label="Away mode, on for all chats" aria-checked="true" aria-disabled="true">Away<span class="value">On for all chats</span></button>
+								{:else}
+									{@render switchRow('Away', 'Away mode', awayChecked, awayBusy, toggleAway)}
+									{#if awayChecked}<p class="phone-menu-note">Answers questions for you. Approval requests are declined.</p>{/if}
 								{/if}
-								{#if contextControl}
-									<button type="button" class="phone-sheet-row" data-row="context-window" onclick={(e) => void openContextWindow(e.currentTarget)}>Context window<span class="value">{contextValue}</span></button>
-								{/if}
-								{#if speedPickerShown}
-									<div class="mcp-speed" data-row="speed">
-										<!-- While the chat's own value loads, no tier is checked. -->
-										<!-- svelte-ignore a11y_no_static_element_interactions, a11y_interactive_supports_focus -->
-										<div class="mcp-seg" role="radiogroup" aria-label="Speed" aria-busy={fastPending || undefined} style:--n={SPEED_OPTIONS.length} onkeydown={roveFocus} use:segmentThumb>
-											{#each SPEED_OPTIONS as option (option.value)}
-												<button type="button" role="radio" aria-checked={!fastPending && sheetSpeed === option.value}
-													disabled={fastPending} title={option.title} data-speed={option.value}
-													onclick={() => { if (!fastPending && option.value !== sheetSpeed) onSelectSpeed?.(option.value); }}>{option.label}</button>
-											{/each}
-										</div>
-										<p class="mcp-access-line" data-testid="ultrafast-cost">{ultrafastCost(ultrafastBilling, true)}</p>
-										{#if fastWaitsForNextMessage}<p class="mcp-access-line" data-testid="fast-applies-notice" role="status">{speedAppliesNotice(sheetSpeed)}</p>{/if}
-									</div>
-								{:else if fastShown}
-									{@render switchRow('Fast, costs more', fastPending ? 'Fast mode: loading' : 'Fast mode', !fastPending && fastEnabled, fastPending, () => onToggleFast?.())}
-									{#if fastWaitsForNextMessage}<p class="phone-menu-note" data-testid="fast-applies-notice" role="status">{fastAppliesNotice(fastEnabled)}</p>{/if}
-								{/if}
-								{#if awayListed}
-									{#if awayGlobal}
-										<button type="button" class="phone-sheet-row" role="switch" aria-label="Away mode, on for all chats" aria-checked="true" aria-disabled="true">Away<span class="value">On for all chats</span></button>
-									{:else}
-										{@render switchRow('Away', 'Away mode', awayChecked, awayBusy, toggleAway)}
-										{#if awayChecked}<p class="phone-menu-note">Answers questions for you. Approval requests are declined.</p>{/if}
-									{/if}
-								{/if}
-								{#if !usageUrgent}{@render usageRow()}{/if}
-								{#if effortLocked && !effortKnown && !modelLocked && !effortValue}<p class="phone-menu-note" data-row="effort">{UNKNOWN_EFFORT}</p>{/if}
-							{/snippet}
+							{/if}
+							{#if !effortKnown && !modelLocked}
+								<!-- A level pinned before the model's levels are known still runs: say it. -->
+								<p class="phone-menu-note" data-row="effort" data-effort-pinned={effortValue}>{effortValue ? `Effort: ${effortValue}` : UNKNOWN_EFFORT}</p>
+							{/if}
 						</PhoneMenu>
 					{/if}
 				</div>
@@ -914,7 +853,10 @@
 			<!-- ═══ Pages: slide in from the right ═══ -->
 			<section class="mcp-page" data-page="model" class:active={pageName === 'model'} inert={pageName !== 'model'} aria-label="Model">
 				<div class="mcp-scroll phone-sheet-body" bind:this={modelBody}>
-					{#if mounted('model') && !modelLocked}
+					{#if mounted('model') && modelLocked}
+						<p class="phone-menu-lead" data-row="model-locked">{modelLabel}</p>
+						<p class="phone-menu-note" data-testid="model-locked-note">The model is locked for this chat.</p>
+					{:else if mounted('model')}
 						<div class="mcp-model">
 							<ModelPickerPanel
 								sheet
@@ -935,7 +877,28 @@
 				</div>
 			</section>
 
-			<section class="mcp-page" data-page="usage" class:active={pageName === 'usage'} inert={pageName !== 'usage'} aria-label="Usage">
+			<section class="mcp-page" data-page="permissions" class:active={pageName === 'permissions'} inert={pageName !== 'permissions'} aria-label="Permission">
+				<div class="mcp-scroll phone-sheet-body">
+					{#if mounted('permissions') && accessShown}
+						<!-- What each mode does is read before the tap, not after it. -->
+						<!-- svelte-ignore a11y_no_static_element_interactions, a11y_interactive_supports_focus -->
+						<div role="radiogroup" aria-label="Permission" aria-busy={permissionUpdating || permissionPending || undefined} onkeydown={roveFocus}>
+							{#each permissionOptions as option (option.value)}
+								{@const on = option.value === accessValue}
+								<button type="button" role="radio" class="phone-sheet-row mcp-mode" class:danger={option.value === BYPASS && (on || bypassAsked)} aria-checked={on}
+									aria-label={ACCESS_LABEL[option.value] ?? option.label} aria-describedby={`${uid}-access-${option.value}`}
+									disabled={permissionUpdating || permissionPending} onclick={() => pickAccess(option.value)}>
+									<span class="grow">{ACCESS_LABEL[option.value] ?? option.label}<small id={`${uid}-access-${option.value}`}>{ACCESS_LINE[option.value] ?? option.description ?? ''}</small></span>
+									{#if on}<Check size={20} strokeWidth={1.8} aria-hidden="true" />{/if}
+								</button>
+							{/each}
+						</div>
+						{#if bypassAsked}<button type="button" class="phone-sheet-action danger mcp-bypass" onclick={(e) => { if (e.detail < 2) pickAccess(BYPASS, true); }}>Turn on Bypass</button>{/if}
+					{/if}
+				</div>
+			</section>
+
+			<section class="mcp-page" data-page="usage"class:active={pageName === 'usage'} inert={pageName !== 'usage'} aria-label="Usage">
 				<div class="mcp-scroll phone-sheet-body">
 					{#if mounted('usage')}<ContextUsageBar inline />{/if}
 				</div>
@@ -1029,8 +992,9 @@
 	.mcp-page:not(.active):not(.under) { visibility: hidden; transition: transform var(--dur-move) var(--spring-move), visibility 0s linear 0.32s; }
 
 	/* ── Setup ─────────────────────────────────────────────────────────── */
-	.mcp-effort { --slider-height: 32px; padding: 2px 0 22px; }
-	.mcp-access { padding-bottom: 12px; }
+	.mcp-mode { min-height: 64px; }
+	.mcp-mode > :global(svg) { color: currentColor; }
+	.mcp-bypass { margin: 10px 0 6px; }
 	.mcp-speed { padding: 8px 0 12px; }
 	.mcp-seg {
 		display: grid;
@@ -1059,13 +1023,9 @@
 		transition: color 0.15s;
 	}
 	.mcp-seg button[aria-checked='true'] { background: var(--segment-selected); color: var(--foreground); font-weight: 600; }
-	.mcp-seg button.asked, .mcp-seg.danger button[aria-checked='true'] { color: var(--destructive); }
 	.mcp-seg[aria-busy='true'] button { cursor: wait; opacity: 0.6; }
 	.mcp-seg button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 	.mcp-access-line { margin: 0; padding: 12px 0 4px; font-size: 15px; line-height: 21px; color: var(--muted-foreground); }
-	.mcp-access-line.danger { color: var(--destructive); }
-	.mcp-access .phone-sheet-action { margin-top: 10px; }
-	.mcp-urgent .value { color: var(--warning); }
 
 	/* The shared ContextPillBar selectors (sheet mode), drawn as plain rows: a
 	   name and its value. The names are generated so the selectors stay the

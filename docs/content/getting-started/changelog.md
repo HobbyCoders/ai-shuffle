@@ -25,14 +25,19 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Switches, checkboxes, choices, sliders and number fields have one new look and snap into place.
 - The phone app opens on your chats: how many need you and how many work in large type, then every chat with what it is doing. A bar at your thumb holds the menu, **Ask anything** and search. Swipe right in a chat, or go back, to return.
 - One line beside each chat says how it stands: it weaves while the agent works, opens when it needs you, breaks when it failed and lies flat when done. A chat that moves in the list glides to its new place.
-- On the phone, the worker you are connected to is named under the headline. Tap the name, then a worker, to switch. The list says which worker needs you, how many chats each one works on, and which are offline. In the Android app its last row adds a worker.
+- The time on a running chat in the side panel is the total it has worked. The timer inside the chat (**Working for**) is the time it has worked since your last message. Neither starts over when a background agent reports back, and time spent waiting for your answer does not count.
+- On the phone, the worker you are connected to is named at the top of the menu. Tap the name, then a worker, to switch. The list says which worker needs you, how many chats each one works on, and which are offline. In the Android app its last row adds a worker.
+- You can check for updates from the phone again: open the menu, tap the worker's name, then **Check for updates**. The same row downloads the update and restarts into it, and asks first when work is still running.
 - What you typed in a new chat on the phone is still there after you switch workers and come back.
 - The phone menu shows every place at once, and says when a pull request waits for you or an automation failed. Hold the menu button, slide up to a place and let go to open it in one movement.
-- The phone composer names the effort beside the model, for example **Sonnet 5.5 · Medium**.
+- The phone composer has a line above it with the model, its effort and how full the chat's context is. Tap one to change it or read more. It names your plan only when that is nearly used up, and always the plan or key this chat runs on, also when the chat runs on another worker. It says so when the provider refused the key.
+- On the phone, a tool button holds the browser, terminal, Vault, tasks, permission and setup. Tap it and they come out in a row you can swipe; tap it again to put them away. Attach stays beside it.
+- The phone's running tasks list no longer shows a red strip under an agent's last activity.
+- A new chat on the phone keeps what you write, its projects and its controls together near your thumb, with no second box that looks like a place to type.
 - The Android app opens straight on your chats, on the worker you used last. If that worker does not answer, it opens another one that does and says so. The old worker list and app settings screens are gone: signing in, linking a worker and **This phone** now look like the rest of the app.
 - The Android app no longer shows a worker as **Status unavailable** while it is online.
 - In the Android app, phone Settings has a **This phone** group for your account and devices, the workers on this phone and the phone tools.
-- On the phone, every other menu opens with one large choice and at most three more. **More**, or a swipe up, shows the rest in place, and Back or a swipe down closes it. Model, effort, permission, agent, project and usage are all in **Setup**.
+- On the phone, every other menu opens with one large choice and at most three more. **More**, or a swipe up, shows the rest in place, and Back or a swipe down closes it. **Setup** lists the agent, worker, project, branch and speed.
 - On the phone, **Bypass** asks once more before it turns on.
 - Voice has one look away from its chat: a small pill at the top with the voice's dots, one word and the time, for dictation and calls alike. Tap it for the buttons, or drag it anywhere. **Stop** for a shared camera or screen is always on it.
 - Words you dictate with the hotkey in one chat no longer land in another chat you open meanwhile. Words that can't be placed or copied stay on screen with **Copy**.

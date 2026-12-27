@@ -80,6 +80,14 @@ def _row_value(row: Any, key: str, idx: int) -> Any:
     return row[key] if isinstance(row, dict) else row[idx]
 
 
+# A Task child on another worker, which this install's restart did not stop.
+# Used in a query on ``sessions``.
+_REMOTE_WORK_SQL = (
+    "EXISTS (SELECT 1 FROM background_tasks b WHERE b.session_id = sessions.id "
+    "AND b.status = 'running' AND b.remote_device_id IS NOT NULL)"
+)
+
+
 def _clear_stale_parked_markers(*, stop=None) -> int:
     """Clear ``parked_task_kind`` on this install's sessions (all are stale).
 
@@ -90,13 +98,9 @@ def _clear_stale_parked_markers(*, stop=None) -> int:
     and its report wakes the session as before. Returns the number cleared.
     """
     instance_id = settings.effective_instance_id
-    remote_work = (
-        "EXISTS (SELECT 1 FROM background_tasks b WHERE b.session_id = sessions.id "
-        "AND b.status = 'running' AND b.remote_device_id IS NOT NULL)"
-    )
     from app.db.retention import mutate_batches
     rows = []
-    mutate_batches("sessions", f"instance_id = %s AND parked_task_kind IS NOT NULL AND NOT {remote_work}",
+    mutate_batches("sessions", f"instance_id = %s AND parked_task_kind IS NOT NULL AND NOT {_REMOTE_WORK_SQL}",
                    (instance_id,), update="parked_task_kind = NULL", stop=stop,
                    columns=("parked_task_kind",), consume=rows.extend)
 
@@ -118,6 +122,27 @@ def _clear_stale_parked_markers(*, stop=None) -> int:
             context={"reconcile": "parked_task_kind", "kind": kind},
         )
     return len(rows)
+
+
+def _drop_unmarked_park_segments() -> int:
+    """Drop the open working-time segment of parks that have no marker.
+
+    A park on a sub-agent only the durable record knew never had one, so
+    ``_clear_stale_parked_markers`` does not see it, and the restart wake would
+    count the downtime as work. Runs after it. Returns the number dropped.
+    """
+    from app.db import turns as turns_db
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id FROM sessions WHERE instance_id = %s AND work_started_at IS NOT NULL "
+            "AND parked_task_kind IS NULL AND EXISTS (SELECT 1 FROM turns t "
+            f"WHERE t.session_id = sessions.id AND t.state = 'parked') AND NOT {_REMOTE_WORK_SQL}",
+            (settings.effective_instance_id,),
+        )
+        session_ids = [_row_value(row, "id", 0) for row in cursor.fetchall()]
+    return sum(turns_db.close_park_segment(session_id, bank=False) for session_id in session_ids)
 
 
 #: What the durable row (and so TaskList/TaskGet) says about a task the
@@ -1438,6 +1463,12 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
             detail=traceback.format_exc(),
             context={"reconcile": "parked_task_kind"},
         )
+
+    # Before the interrupted tasks below queue their wakes.
+    try:
+        await run_sync(_drop_unmarked_park_segments)
+    except Exception:  # noqa: BLE001 — display bookkeeping only
+        logger.warning("Boot reconcile: dropping unmarked park segments failed", exc_info=True)
 
     try:
         counts["background_task_rows_killed"] = await _mark_stale_background_task_rows()

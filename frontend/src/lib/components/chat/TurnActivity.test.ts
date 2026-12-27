@@ -34,7 +34,7 @@ describe('TurnActivity', () => {
 	});
 
 	it('says a held turn is queued, with no working timer (#583)', () => {
-		render(TurnActivity, { props: { startedAt: new Date(Date.now() - 8000).toISOString(), queued: true } });
+		render(TurnActivity, { props: { elapsedAt: () => 8000, queued: true } });
 		const status = screen.getByRole('status');
 		expect(status.textContent).toContain('Queued (database busy)');
 		expect(status.textContent).not.toContain('Working');
@@ -42,10 +42,9 @@ describe('TurnActivity', () => {
 	});
 
 	it('shows a live thinking estimate instead of Working (#1271)', () => {
-		const startedAt = new Date(Date.now() - 65000).toISOString();
-		render(TurnActivity, { props: { startedAt, thinking: { tokens: 12400, at: Date.now() } } });
+		render(TurnActivity, { props: { elapsedAt: () => 65000, thinking: { tokens: 12400, at: Date.now() } } });
 		const text = screen.getByRole('status').textContent ?? '';
-		expect(text).toContain('Thinking for');
+		expect(text).toContain('Thinking for 1m 5s');
 		expect(text).toContain('12.4k tokens');
 		expect(text).not.toContain('Working');
 	});

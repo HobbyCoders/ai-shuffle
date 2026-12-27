@@ -70,6 +70,7 @@
 	import { clearOfActions } from './clear-of-actions';
 	import AssistantMessage from './AssistantMessage.svelte';
 	import TurnActivity from './TurnActivity.svelte';
+	import { createTurnClock } from './turn-clock';
 	import TurnNavigator from './TurnNavigator.svelte';
 	import { streamingAnchorId, thinkingBlockLive, workingLineShown, shouldRenderAssistantText } from '$lib/stores/session/gap-indicator';
 	import { visibleTurnError } from '$lib/stores/session/turn-error-banner';
@@ -136,7 +137,6 @@
 		deriveUserTurnNavigationItems,
 		isNavigableUserTurn,
 		resolveCurrentTurnIndex,
-		resolveLiveTurnStartedAt,
 		turnAnchorId,
 		needsYouTurnIds
 	} from '$lib/utils/transcript-navigation';
@@ -1179,11 +1179,12 @@
 	let settleSessionId: string | null | undefined = undefined;
 	let wasLatestTurnUnsettled = false;
 
-	// Anchored to the prompt that OPENED the live turn: a message steered into a
-	// turn already running must not restart its clock.
-	const liveTurnStartedAt = $derived.by(() => {
+	// Working time since the owner's last message: neither a wake nor a message
+	// steered into the running turn restarts it (turn-clock.ts).
+	const turnClock = createTurnClock();
+	const turnElapsedAt = $derived.by(() => {
 		if (!$activeSession.isStreaming) return null;
-		return resolveLiveTurnStartedAt($activeSession.messages, $activeSession.liveTurnId);
+		return turnClock($activeSession.messages, openRow, $activeSession.liveTurnId);
 	});
 
 	// ── Turn tracking (PERFORMANCE_REVIEW §3.2 R12) ────────────────────────
@@ -3479,7 +3480,7 @@
 			{#snippet workingLine()}
 				{#if showWorkingLine || openRow?.start_queued}
 					<TurnActivity
-						startedAt={liveTurnStartedAt}
+						elapsedAt={turnElapsedAt}
 						queued={!!openRow?.start_queued}
 						thinking={!thinkingRowLive && $activeSession.liveThinking?.sessionId === $activeSession.sessionId ? $activeSession.liveThinking : null}					/>
 				{/if}
@@ -3487,7 +3488,7 @@
 			{#snippet turnStatus()}
 				{#if $activeSession.liveCompaction}
 					<TurnActivity
-						startedAt={liveTurnStartedAt}
+						elapsedAt={turnElapsedAt}
 						compaction={$activeSession.liveCompaction ?? null}
 						working={showWorkingLine}					/>
 				{:else}
@@ -3497,7 +3498,7 @@
 
 			{#if $activeSession.liveCompaction && !tailWorkLogKey}
 				<TurnActivity
-					startedAt={liveTurnStartedAt}
+					elapsedAt={turnElapsedAt}
 					compaction={$activeSession.liveCompaction ?? null}
 					working={showWorkingLine}				/>
 			{/if}

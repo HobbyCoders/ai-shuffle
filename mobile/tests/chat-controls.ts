@@ -6,8 +6,8 @@ import { installMobileShell } from '../src/shell/register';
 
 /**
  * Browser review fixture for the phone's chat controls (#1816): the
- * worker chip, the docked prompts, the composer and
- * context line, and the sheets they open, on the mockup's data. Every request is answered
+ * worker chip, the docked prompts, the composer, its
+ * status line and tools, and the sheets they open, on the mockup's data. Every request is answered
  * here; nothing reaches a backend.
  *
  *   ?theme=vercel   the Vercel preset instead of the default dark theme

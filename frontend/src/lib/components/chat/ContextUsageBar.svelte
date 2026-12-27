@@ -69,9 +69,10 @@
 		type ProviderDisplay
 	} from '$lib/constants/models';
 	import UsagePopover from './UsagePopover.svelte';
-	import { brandLabel, nameAccounts, quotaGroupFor, usageFigure, type NamedAccount, type UsageAccount, type UsageMeta, type UsageSlot } from './usage-account';
+	import { KEY_REFUSED, brandLabel, lowQuota, nameAccounts, planWarning, quotaGroupFor, usageFigure, type NamedAccount, type UsageAccount, type UsageMeta, type UsageSlot } from './usage-account';
 	import { classifyRow } from '$lib/components/settings/providers/providers-model';
 	import { getContextUsage } from '$lib/api/sessions';
+	import type { ComposerPlanLow } from './composer-shell';
 	import {
 		computeContextBreakdown,
 		mapSdkContextUsage,
@@ -94,6 +95,7 @@
 		windowLabel,
 		effectivePct,
 		reportedRemainingPct,
+		exactRemainingPct,
 		remainingFromUsedPct,
 		formatCountdown,
 		formatAsOf,
@@ -114,7 +116,7 @@
 		type UsageLink,
 		type UsageWindow,
 	} from '$lib/stores/rate-limit';
-	import { UNLISTED_OWNER, usageTargetInstance, usageTargetDeviceName } from '$lib/stores/usage-target';
+	import { usageTargetInstance, usageTargetDeviceName } from '$lib/stores/usage-target';
 	import { claudeAuthenticated } from '$lib/stores/auth.svelte';
 
 	/** The user's own usage page; AI Shuffle never fetches it. */
@@ -133,6 +135,10 @@
 		 * unknown and so no percentage exists; null when the window is known.
 		 */
 		unknownWindowUsed?: string | null;
+		/** Something was measured: without it `percent` is only a starting 0. */
+		hasReading?: boolean;
+		/** The account that pays for this chat, once it is nearly used up or its key was refused. */
+		planLow?: ComposerPlanLow | null;
 		/**
 		 * Render the details in place, always open and with no ring button:
 		 * the phone shows them as the Context and usage sheet.
@@ -154,6 +160,8 @@
 		percent = $bindable(0),
 		overLimit = $bindable(false),
 		unknownWindowUsed = $bindable(null),
+		hasReading = $bindable(false),
+		planLow = $bindable(null),
 		inline = false,
 		onTrigger,
 		expanded = false
@@ -337,6 +345,7 @@
 	const contextPercent = $derived(displayBreakdown.totalPercent);
 	$effect(() => { percent = Math.round(contextPercent); });
 	$effect(() => { overLimit = displayBreakdown.overLimit; });
+	$effect(() => { hasReading = displayBreakdown.totalUsed > 0; });
 
 	// ── Ring geometry (mirrors TodoList's progress ring) ──────────────────
 	const RING_RADIUS = 6;
@@ -459,14 +468,16 @@
 	// ── Plan usage limits (resolved install's rate-limit windows) ─────────
 	// Claude subscription bars show the remaining quota reported by its usage feed.
 	// Per-second tick keeps countdowns and rolled-over windows fresh.
-	// Runs only while the popover is open; refreshed once otherwise.
+	// Runs only while the popover is open; refreshed once otherwise, and each
+	// minute while a caller names a plan that is nearly used up: it may reset.
 	let now: number = $state(Date.now());
+	const planNamed = $derived(planLow !== null);
 	$effect(() => {
 		now = Date.now();
-		if (!shown) return;
+		if (!shown && !planNamed) return;
 		const interval = setInterval(() => {
 			now = Date.now();
-		}, 1000);
+		}, shown ? 1000 : 60_000);
 		return () => clearInterval(interval);
 	});
 
@@ -476,6 +487,8 @@
 	}
 
 	interface WindowItem extends PercentDisplay {
+		/** `pct` before rounding. */
+		left: number;
 		type: string;
 		label: string;
 		countdown: string;
@@ -512,6 +525,7 @@
 				type,
 				label: windowLabel(type),
 				pct: null,
+				left: null,
 				severity: 'neutral' as UsageSeverity,
 				resetText: 'not reported yet',
 			}));
@@ -539,7 +553,7 @@
 	): UsageSlot[] {
 		return withBaseline(windows, providerBaselineWindows(pb, showsRemaining, noFiveHourLimit), (w) => {
 			const display = providerWindowPercent(w, nowMs, showsRemaining);
-			return { type: w.type, label: windowLabel(w.type, w.label), pct: display.pct, severity: display.severity, resetText: resetText(w, nowMs) };
+			return { type: w.type, label: windowLabel(w.type, w.label), pct: display.pct, left: showsRemaining ? exactRemainingPct(w, nowMs, true) : null, severity: display.severity, resetText: resetText(w, nowMs) };
 		});
 	}
 
@@ -579,6 +593,7 @@
 			const pct = reportedRemainingPct(usageWindow, now);
 			return {
 				pct,
+				left: exactRemainingPct(usageWindow, now, false),
 				severity: remainingSeverity(pct),
 				type: usageWindow.type,
 				label: windowLabel(usageWindow.type),
@@ -652,16 +667,14 @@
 	/**
 	 * Why an older good reading no longer counts, or null while it does. The
 	 * worker does not ask again after these answers until the credential changes
-	 * (`_capability_denied`), so the figure it keeps is history. The phone's page
-	 * says it for a refused key; its other rows already carry their guidance.
+	 * (`_capability_denied`), so the figure it keeps is history.
 	 */
 	function refusedReading(pb: ProviderUsageBucket): string | null {
 		if (pb.fetchedAt == null) return null;
 		if (pb.lastErrorKind === 'billing_access_denied') {
-			if (keyReadSource(pb)) return 'Key refused';
-			return inline ? null : reportedBalanceSource(pb) ? 'Balance unavailable' : 'Access refused';
+			if (keyReadSource(pb)) return KEY_REFUSED;
+			return reportedBalanceSource(pb) ? 'Balance unavailable' : 'Access refused';
 		}
-		if (inline) return null;
 		if (pb.lastErrorKind === 'missing_credentials') return 'Sign-in needed';
 		return pb.lastErrorKind === 'unsupported' ? 'Not supported' : null;
 	}
@@ -674,7 +687,7 @@
 	function failedCheckText(pb: ProviderUsageBucket, nowMs: number): string | null {
 		if ((pb.fetchedAt != null && !refusedReading(pb)) || !pb.lastErrorKind) return null;
 		const when = pb.lastAttemptAt != null ? ` ${formatAsOf(pb.lastAttemptAt, nowMs)}` : '';
-		if (pb.lastErrorKind === 'billing_access_denied' && keyReadSource(pb)) return `Key refused${when}`;
+		if (pb.lastErrorKind === 'billing_access_denied' && keyReadSource(pb)) return `${KEY_REFUSED}${when}`;
 		return `Check failed${when}`;
 	}
 	/** One key's own limit has started over since it was read: the dollars left are the last period's. */
@@ -749,17 +762,8 @@
 	function creditsShort(credits: Record<string, unknown> | null, type: string | null): string | null {
 		return creditText(credits, type)?.short ?? null;
 	}
-	/** A shown balance at or below zero: the same red as a quota window at 0% left. */
-	function creditsExhausted(pb: ProviderUsageBucket, nowMs: number): boolean {
-		return creditText(providerCredits(pb, nowMs), pb.providerType)?.exhausted === true;
-	}
 
-	// The phone's page reads an unsent chat, or one whose worker is not known yet,
-	// as this worker's.
-	const target = $derived(
-		inline && ($usageTargetInstance === UNLISTED_OWNER || (!$activeSession.sessionId && $activeSession.deviceIntent))
-			? null : $usageTargetInstance
-	);
+	const target = $derived($usageTargetInstance);
 	const resolvedBucket = $derived(resolveBucket($rateLimit, target));
 	const resolvedKey = $derived(resolveBucketKey($rateLimit, target));
 	/** The resolved bucket is this install's own (see the header notes below). */
@@ -786,6 +790,7 @@
 			type: item.type,
 			label: item.label,
 			pct: item.pct,
+			left: item.left,
 			severity: item.severity,
 			resetText: item.countdown
 				? `resets in ${item.countdown}`
@@ -942,7 +947,7 @@
 		// that runs the chat was refused, or has spent its own limit.
 		const isRefused = (key?: ProviderUsageBucket) => key?.lastErrorKind === 'billing_access_denied';
 		const spendsLess = (key: ProviderUsageBucket, balance: number) =>
-			!inline && (creditsNum(key.credits, limitStartedOver(key, now) ? 'limit' : 'limit_remaining') ?? Infinity) < balance;
+			(creditsNum(key.credits, limitStartedOver(key, now) ? 'limit' : 'limit_remaining') ?? Infinity) < balance;
 		return buckets.filter(pb => {
 			// Also hide retired readings cached locally or sent by an older worker.
 			if (pb.providerType === 'openai' || pb.providerType === 'openai_balance') return false;
@@ -952,8 +957,9 @@
 			}
 			if (pb.providerType === 'openrouter_account') {
 				const key = buckets.find(key => key.providerId === pb.providerId.replace(/^openrouter-account:/, ''));
-				// The phone keeps one row for the two.
-				return !key || (balanceOf(pb) != null && !(inline && isRefused(key)));
+				const balance = balanceOf(pb);
+				// The phone keeps one row for the two: the key's, when that is what counts.
+				return !key || (balance != null && !(inline && (isRefused(key) || spendsLess(key, balance))));
 			}
 			return true;
 		});
@@ -1050,7 +1056,6 @@
 		kind: 'pct' | 'credits' | 'note' | 'empty';
 		text: string;
 		severity?: UsageSeverity;
-		danger?: boolean;
 		title?: string;
 		/** The window the percentage reads, for the group header ("Weekly"). */
 		window?: string | null;
@@ -1058,40 +1063,33 @@
 
 	const EMPTY_HEADLINE: Headline = { kind: 'empty', text: '—' };
 
-	/** Claude's headline: the 5-hour summary, or the weekly window for the group header. */
-	function claudeHeadline(weekly: boolean): Headline {
-		const week = weekly ? items.find((item) => item.type === 'seven_day') : undefined;
-		const pct = week ? week.pct : planSummaryRemaining;
+	/** Claude's headline: the 5-hour summary. */
+	function claudeHeadline(): Headline {
+		const pct = planSummaryRemaining;
 		if (pct == null) return EMPTY_HEADLINE;
-		return { kind: 'pct', text: `${pct}% left`, severity: remainingSeverity(pct), window: week ? 'Weekly' : null };
+		return { kind: 'pct', text: `${pct}% left`, severity: remainingSeverity(pct) };
 	}
 
-	/**
-	 * A provider bucket's headline. A credit balance outranks the window
-	 * percentage; `weekly` reads a plan's weekly window when it reports one.
-	 */
-	function providerHeadline(pb: ProviderUsageBucket, nowMs: number, weekly: boolean): Headline {
+	/** A provider bucket's headline. Dollars outrank the window percentage where they lead (`balanceLeads`). */
+	function providerHeadline(pb: ProviderUsageBucket, nowMs: number, account: UsageAccount): Headline {
 		const refused = refusedReading(pb);
 		if (refused) return { kind: 'note', text: refused };
 		const isAntigravity = providerUsageType(pb) === 'antigravity';
 		const windows = isAntigravity ? Object.values(pb.windows) : planDisplayWindows(pb.windows, providerNoFiveHour(pb), nowMs);
 		const showsRemaining = providerShowsRemaining(pb);
-		const week = weekly && showsRemaining && !isAntigravity ? windows.find((w) => w.type === 'seven_day') : undefined;
 		const agSummary = isAntigravity ? antigravitySummary(windows, nowMs, showsRemaining) : null;
-		const summary = week
-			? providerWindowPercent(week, nowMs, showsRemaining)
-			: isAntigravity ? agSummary : providerWindowSummary(windows, nowMs, showsRemaining);
+		const summary = isAntigravity ? agSummary : providerWindowSummary(windows, nowMs, showsRemaining);
 		const short = creditsShort(providerCredits(pb, nowMs), pb.providerType);
 		const credits: Headline | null = short
-			? { kind: 'credits', text: short, danger: creditsExhausted(pb, nowMs), title: creditsSummary(pb.credits, pb.providerType) ?? undefined }
+			? { kind: 'credits', text: short, severity: usageFigure(account).severity, title: creditsSummary(pb.credits, pb.providerType) ?? undefined }
 			: null;
-		if (credits && creditsNum(pb.credits, 'balance_remaining') != null) return credits;
+		if (credits && account.balanceLeads) return credits;
 		if (summary) {
 			return {
 				kind: 'pct',
 				text: `${summary.pct}%${showsRemaining ? ' left' : ''}`,
 				severity: summary.severity,
-				window: week ? 'Weekly' : agSummary?.label ?? null,
+				window: agSummary?.label ?? null,
 			};
 		}
 		// ChatGPT extra credits live in the expanded rows only.
@@ -1102,9 +1100,26 @@
 		return EMPTY_HEADLINE;
 	}
 
-	function sectionHeadline(section: SectionEntry, nowMs: number, weekly: boolean): Headline {
-		if (section.section === 'claude') return claudeHeadline(weekly);
-		if (section.pb) return providerHeadline(section.pb, nowMs, weekly);
+	/**
+	 * This chat's own account leads with the quota the status line warns about,
+	 * else with the popover's figure, or with why there is none. Null leaves the
+	 * usual headline: a balance, or a share that counts what is used.
+	 */
+	function chatHeadline(account: UsageAccount): Headline | null {
+		const quota = account.balanceLeads || account.suffix !== ' left' ? null : lowQuota(account) ?? usageFigure(account).slot;
+		if (quota) {
+			const window = quota.type === 'five_hour' ? '5-hour' : quota.type === 'seven_day' ? 'Weekly' : quota.label;
+			return { kind: 'pct', text: `${quota.pct}% left`, severity: quota.severity, window };
+		}
+		return account.note && !account.balance ? { kind: 'note', text: account.note, title: account.pending } : null;
+	}
+
+	function sectionHeadline(section: SectionEntry, nowMs: number): Headline {
+		const account = accountOf(section);
+		const own = section.id === sessionSection?.id && !section.link ? chatHeadline(account) : null;
+		if (own) return own;
+		if (section.section === 'claude') return claudeHeadline();
+		if (section.pb) return providerHeadline(section.pb, nowMs, account);
 		return { ...EMPTY_HEADLINE, title: section.link?.note };
 	}
 
@@ -1175,7 +1190,7 @@
 	// The sections split into two collapsible groups, subscriptions first
 	// (the order `compareSections` already gives). A group starts collapsed and
 	// its open state is remembered with the sections'. Collapsed, a group shows
-	// only what THIS session uses: the plan it runs on (its weekly window), or
+	// only what THIS session uses: the plan it runs on, or
 	// for API keys the key it runs on, else the paid API its tools last billed
 	// (fal after generating images). Nothing when the session uses none.
 	interface UsageGroup {
@@ -1196,12 +1211,11 @@
 	 * was pinned to; once that one is switched off, the worker runs the active
 	 * account of the same slot (`resolve_model_provider`), and names the accounts
 	 * each active row stands in for in `account_ids`. Anything else keeps its pin:
-	 * an independent gateway has no slot. The phone's page follows the pin.
+	 * an independent gateway has no slot.
 	 */
 	const activeAccount = (id: string | null) => !id || registryRow(id)
 		? id : getProviders().find((p) => p.account_ids?.includes(id))?.id ?? id;
 	const payerId = $derived.by(() => {
-		if (inline) return effectiveProviderId;
 		const { modelOverride: pick, liveProvider, liveModel } = $activeSession;
 		// Another worker ran it with no provider, so on Claude; this worker's default says nothing about it.
 		if (!isSelf && !pick && !liveProvider && liveModel) return null;
@@ -1217,7 +1231,7 @@
 	 * or no model is sent to another worker, which then runs its own default.
 	 */
 	const payerUnknown = $derived(
-		!inline && !$activeSession.liveProvider && !$activeSession.liveModel &&
+		!$activeSession.liveProvider && !$activeSession.liveModel &&
 			modelToSend($activeSession) == null && (!isSelf || !getDefaultModel())
 	);
 	const unknownPayer = $derived(payerUnknown && !isSelf
@@ -1230,6 +1244,8 @@
 		const own = ids.map((id) => sections.find((s) => s.id === id)).find(Boolean);
 		return own && visibleSections.includes(own) ? own : null;
 	});
+	const sessionPlanLow = $derived(sessionSection ? planWarning(accountOf(sessionSection)) : null);
+	$effect(() => { planLow = sessionPlanLow; });
 	// The fal row is this install's own FAL_KEY (every worker uses the id
 	// `fal-ai`), so a fal charge another worker ran may be another account. A
 	// result naming its worker counts only when that is this device. One that
@@ -1299,9 +1315,10 @@
 	/** The model this chat's next message runs, on the account that runs it. */
 	const chatModel = $derived.by(() => {
 		const row = registryRow(payerId);
-		const ran = $activeSession.liveProvider ? $activeSession.liveRequestedModel || $activeSession.liveModel : null;
+		const ran = $activeSession.liveProvider || !payerId ? $activeSession.liveRequestedModel || $activeSession.liveModel : null;
 		const id = overrideComposite?.modelId ?? ($activeSession.modelOverride || ran ||
-			(defaultComposite?.providerId === effectiveProviderId ? defaultComposite?.modelId : row?.default_model) || null);
+			(defaultComposite?.providerId === effectiveProviderId ? defaultComposite?.modelId
+				: payerId ? row?.default_model : isSelf ? getDefaultModel() : null) || null);
 		return { id, label: row?.models.find((m) => m.id === id)?.label ?? id ?? 'this model' };
 	});
 
@@ -1312,6 +1329,9 @@
 		const isShort = (slot: UsageSlot) => Number(/5-hour$/i.test(slot.label));
 		return slots.filter((slot) => groupOf(slot) === group).sort((a, b) => isShort(a) - isShort(b));
 	}
+
+	/** Claude's weekly limits for one model each, by the model's name. */
+	const MODEL_WINDOWS: Record<string, RegExp> = { seven_day_opus: /opus/i, seven_day_sonnet: /sonnet/i, seven_day_overage_included: /fable/i };
 
 	function accountOf(section: SectionEntry): UsageAccount {
 		const { id, name, subtext, subscription, pb, link } = section;
@@ -1340,13 +1360,14 @@
 				...base,
 				slots: claudeSlots,
 				main: mainSlots(claudeSlots),
+				modelQuota: claudeSlots.find((slot) => MODEL_WINDOWS[slot.type]?.test(`${chatModel.id} ${chatModel.label}`)),
 				pending: remoteUnreported || claudeIsApiLogin ? meta.text : 'Appears after the next Claude turn',
 				meta,
 				link: { href: CLAUDE_USAGE_URL, text: 'claude.ai', label: 'See all usage on claude.ai' },
 			};
 		}
-		// The popover leads with this account: its figure must be this chat's own.
-		const leads = !inline && id === sessionSection?.id;
+		// This account leads: its figure must be this chat's own.
+		const leads = id === sessionSection?.id;
 		if (leads && signedInElsewhere(pb)) {
 			const device = deviceLabel ?? 'That device';
 			const why = `${device} uses its own Google sign-in`;
@@ -1400,7 +1421,7 @@
 		const meta = providerMeta(pb, nowMs);
 		const readsBalance = !limitStartedOver(pb, nowMs) && (keyReadBalance(pb) || reportedBalanceSource(pb));
 		const failed = !keyReadSource(pb) || pb.fetchedAt != null ? null
-			: pb.lastErrorKind === 'billing_access_denied' ? 'Key refused'
+			: pb.lastErrorKind === 'billing_access_denied' ? KEY_REFUSED
 				: transientFailure(pb) ? 'Check failed' : null;
 		return {
 			...base,
@@ -1410,7 +1431,7 @@
 			suffix: showsRemaining ? ' left' : inline ? '' : ' used',
 			balance: credit?.amount ? { amount: credit.amount, onKey: credit.onKey === true, danger: credit.exhausted === true } : null,
 			// A key's own dollar limit says more than its percentage.
-			balanceLeads: creditsNum(pb.credits, 'balance_remaining') != null || (!inline && credit?.onKey === true),
+			balanceLeads: creditsNum(pb.credits, 'balance_remaining') != null || credit?.onKey === true,
 			credits,
 			note: uncovered ? 'Not reported' : failed ?? (credit && !credit.amount && pb.providerType !== 'chatgpt' ? credit.short : readsBalance ? 'Balance unavailable' : null),
 			pending: uncovered ? `No limit reported for ${chatModel.label}` : (readsBalance ? credits : null) ?? meta.text,
@@ -1526,11 +1547,10 @@
 	{@const account = accountOf(section)}
 	{@const { id, name, subtext } = account}
 	{@const isOpen = isSectionOpen(id)}
-	{@const summary = sectionHeadline(section, now, false)}
+	{@const summary = sectionHeadline(section, now)}
 	{@const ariaName = section.section === 'claude' ? 'Plan usage limits' : section.pb ? providerAriaName(section.pb, account) : `${name} usage`}
-	<!-- Only Antigravity's headline needs its window named. -->
-	{@const summaryDescription = !isOpen && section.pb && summary.kind === 'pct' && summary.window
-		? { id: `${uid}-ag-summary-${safeDomToken(section.pb.providerId)}`, text: `${summary.window}: ${summary.text}` }
+	{@const summaryDescription = !isOpen && summary.kind === 'pct' && summary.window
+		? { id: `${uid}-summary-${safeDomToken(id)}`, text: `${summary.window}: ${summary.text}` }
 		: null}
 	<div class="popover-section">
 		<div class="provider-header">
@@ -1583,7 +1603,7 @@
 	{#if h.kind === 'pct'}
 		<span class="row-pct {h.severity} sec-summary">{h.text}</span>
 	{:else if h.kind === 'credits'}
-		<span class="sec-summary sec-credits" class:danger={h.danger} title={h.title}>{h.text}</span>
+		<span class="sec-summary sec-credits {h.severity}" title={h.title}>{h.text}</span>
 	{:else if h.kind === 'note'}
 		<span class="sec-summary sec-credits">{h.text}</span>
 	{:else}
@@ -1728,10 +1748,20 @@
 				{/if}
 			</div>
 
+			{#if unknownPayer}
+				<!-- The account that pays is that worker's choice: no figure here is this chat's. -->
+				<div class="popover-row">
+					<div class="row-line">
+						<span class="row-label">{unknownPayer.name}</span>
+						<span class="row-value"><span class="row-pct row-pct-empty">Not reported</span> <span class="row-reset-inline">{unknownPayer.why}</span></span>
+					</div>
+				</div>
+			{/if}
+
 			<!-- ═══ Usage sections, one order for all (#1845), in two groups ═══ -->
 			{#each usageGroups as group (group.id)}
 				{@const groupOpen = isGroupOpen(group.id)}
-				{@const liveHeadline = group.live ? sectionHeadline(group.live, now, group.id === 'group:subscriptions') : null}
+				{@const liveHeadline = group.live ? sectionHeadline(group.live, now) : null}
 				<div class="usage-group" data-group={group.id}>
 					<button
 						type="button"
@@ -2200,6 +2230,7 @@
 	}
 	.usage-credits { font-variant-numeric: tabular-nums; }
 	/* A balance at or below zero: the colour a quota window at 0% left uses. */
+	.sec-credits.warning { color: var(--warning); }
 	.sec-credits.danger,
 	.usage-credits.danger { color: var(--destructive); }
 	.provider-hide:hover, .provider-restore:hover {

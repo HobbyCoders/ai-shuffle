@@ -340,6 +340,13 @@ def _session_bound_overrides(
 # the park ends: the next turn taking the live slot banks it up to its own
 # start (``_record_session_work``), and ``close_park_segment`` banks it when
 # the parked rows settle or the parked marker clears with no turn following.
+#
+# The chat's own timer counts working time since the owner's last message.
+# ``work_baseline_ms`` is the total at the moment that message's turn started:
+# the timer shows the total minus it. Only ``start_turn`` moves it, and only
+# for a message that opens a turn (``_message_opens_work``), so a wake or a
+# message folded into a running turn leaves the timer going. NULL = unknown
+# (no message since the column existed, or an older worker wrote the row).
 
 def _to_utc(value: Any) -> Optional[datetime]:
     """A DB timestamp (aware/naive datetime or text) as an aware UTC datetime."""
@@ -381,6 +388,7 @@ _STILL_PARKED_SQL = (
 
 def _record_session_work(
     session_id: Optional[str], banked_ms: int = 0, *, keep_park: bool = False,
+    set_baseline: bool = False, resumed_park: bool = False,
 ) -> None:
     """Bank ``banked_ms`` onto the session and re-derive its live-turn start.
 
@@ -391,6 +399,10 @@ def _record_session_work(
     row), so a start left behind by a failed write never counts idle time.
     ``keep_park`` (a turn recorded beside the park, never in the live slot)
     leaves an open park segment open when no turn holds the live slot.
+    ``set_baseline`` (the owner's message just opened the live turn) records
+    the new total as the point the chat's timer counts from.
+    ``resumed_park`` (the parked row itself just went live) says the session
+    was parked when neither a marker nor a ``parked`` row is left to.
     Never raises: the working-time display must never break a turn transition.
     """
     if not session_id:
@@ -410,16 +422,19 @@ def _record_session_work(
                 return
             park_ms = 0
             kept = None
-            if row["still_parked"]:
+            if row["still_parked"] or resumed_park:
                 if row["live_started"] is not None:
                     park_ms = interval_ms(row["work_started_at"], row["live_started"])
                 elif keep_park:
                     kept = _to_utc(row["work_started_at"])
+            added_ms = max(0, int(banked_ms)) + park_ms
             cursor.execute(
                 "UPDATE sessions SET work_ms = COALESCE(work_ms, 0) + %s, "
+                "work_baseline_ms = CASE WHEN %s THEN COALESCE(work_ms, 0) + %s "
+                "ELSE work_baseline_ms END, "
                 f"work_started_at = COALESCE({_LIVE_TURN_START_SQL}, %s) "
                 "WHERE id = %s",
-                (max(0, int(banked_ms)) + park_ms, session_id, kept, session_id),
+                (added_ms, set_baseline, added_ms, session_id, kept, session_id),
             )
     except Exception:  # noqa: BLE001 — display bookkeeping only
         logger.warning("Session work-time update failed for %s", session_id, exc_info=True)
@@ -1411,6 +1426,25 @@ def _execution_defaults(cursor: Any, turn: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _message_opens_work(cursor: Any, turn: Dict[str, Any]) -> bool:
+    """Whether starting this queued row starts work on a new owner message.
+
+    Read before the claim stamps ``accepted_input_order``: a row that already
+    carries it ran before and is being retried after a crash, not sent again.
+    A compact-and-send message was already opened by its own compaction.
+    """
+    payload = turn["payload"]
+    if not (_is_human_input(turn["source"], payload) or turn["source"] in ("worktree", "connector")):
+        return False
+    if "accepted_input_order" in payload:
+        return False
+    if payload.get("compact_before_turn_id"):
+        cursor.execute("SELECT started_at FROM turns WHERE id=%s", (payload["compact_before_turn_id"],))
+        compact = cursor.fetchone()
+        return compact is None or compact["started_at"] is None
+    return True
+
+
 def _record_attempt(cursor: Any, turn_id: str, session_id: str, run_id: str | None, source: Any,
                     origin: dict[str, Any] | None) -> None:
     """Record who started attempt ``run_id`` of ``turn_id``, once, in the
@@ -1471,6 +1505,7 @@ def start_turn(
                 return None
             if turn_id in stopped_turns(cursor, candidate["session_id"]):
                 return None  # its Stop is still settling it, and takes it off the queue
+            opens_work = _message_opens_work(cursor, queued)
             # A reaped logical turn can already contain a later absorbed input.
             # Its immutable row order is NOT that input's Stop boundary.
             queued["payload"].setdefault("accepted_input_order", queued["insert_order"])
@@ -1609,7 +1644,8 @@ def start_turn(
             return None
     result = _row(row)
     if result is not None:
-        _record_session_work(result.get("session_id"))
+        _record_session_work(
+            result.get("session_id"), set_baseline=opens_work, resumed_park=resumed is not None)
     return result
 
 

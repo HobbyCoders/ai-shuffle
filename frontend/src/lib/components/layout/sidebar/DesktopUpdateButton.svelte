@@ -9,29 +9,13 @@
 	import { DATA_KEPT, INSTALLER_ACTION, INSTALLER_RECOMMENDED, INSTALLER_URL } from '$lib/components/settings/pages/update-remedy';
 	import {
 		STOP_STOPS_IT, blockerView, notSent, offerDescribesStaged, operationOutcome, outcomeView, receiptRows, receiptText, refusedWorkers, waitingSummary, waitingView,
-		type ActionResult, type Blocker, type BlockerView, type UpdateOperation, type WaitingFields
+		type BlockerView
 	} from '$lib/components/settings/pages/update-waiting';
 	import { CHECK_IDLE_SETTLE_MS, CHECK_TIMEOUT_MS, OUTCOME_PHASES } from '$lib/components/settings/pages/update-check';
+	import { checkEnded, checkResult, resultText, resultTrouble, checkedAt, refusedCheck, type SentCheck } from './update-check-result';
+	import { reached } from './update-reach';
+	import { updateControl, type BusyGroup, type Panel, type Receipt, type Role, type Snapshot, type UpdateControl, type Worker } from './update-control.svelte';
 
-	// Waiting fields (install_state, blocked_by...) come from update-waiting.ts; older peers omit them.
-	type Worker = WaitingFields & { device_id: string; device_name: string; is_self?: boolean; phase: string; supported: boolean; online: boolean; allow_updates: boolean; version?: string | null; running_version?: string | null; percent?: number | null; message?: string | null; error?: string | null; reason?: string | null; release?: string | null; notes?: string | null; request_pending?: boolean; channel?: string | null; checked_at?: number | null; role?: Role; label?: string; deferred?: boolean; notice?: string | null; remedy?: 'installer' | null; data_kept?: boolean; installer_recommended?: boolean };
-	/** The server's next step (app/core/update_workers.py plan()). Older servers omit it. */
-	type Plan = { action?: 'install' | 'download' | 'check'; ready?: boolean; held?: string | null };
-	type Snapshot = { allow_updates: boolean; update_all_workers: boolean; server_time?: number; workers: Worker[]; operation?: UpdateOperation | null; plan?: Plan | null };
-	// excluded: not part of this update (offline, no updater, disabled, current, nothing offered).
-	// unknown: an included worker whose state cannot be trusted; restart waits for it.
-	type Role = 'excluded' | 'preparing' | 'available' | 'staged' | 'unknown';
-	/** A chat still running on a worker that refused to restart (#1818). */
-	type Busy = { session_id: string; title: string; tasks: string[] };
-	type ReceiptRow = ActionResult & { busy?: Busy[]; deferred?: boolean; blocked_by?: Blocker[] | null; monitor_serving_idle_seconds?: number | null };
-	/** `request_state: 'not_sent'`: a preflight refusal; nothing reached any worker. */
-	/** `sent` is what the server actually sent; `held` says why it sent less than asked (a check instead of an install). */
-	type Receipt = { request_state?: string | null; sent?: string | null; held?: string | null; results: ReceiptRow[] };
-	type BusyGroup = { device_name: string; busy: Busy[]; blockers: BlockerView[] | null };
-	/** The restart panel: work that kept a restart from running, what each worker's restart
-	 *  waits for now (live from the snapshot), the workers a finished update left behind,
-	 *  or workers only the latest installer can update. */
-	type Panel = { kind: 'busy'; workers: BusyGroup[] } | { kind: 'waiting' } | { kind: 'outcome' } | { kind: 'installer' };
 	/** States in which the restart is held or already requested. */
 	const RESTART_WAITS = new Set(['blocked', 'waiting_for_idle', 'stopping', 'queued']);
 	// Older container supervisors leave "Application update is running." on an
@@ -39,9 +23,12 @@
 	const IN_PROGRESS = /\b(?:update is running|checking|downloading|building|preparing|installing)\b/i;
 	/** `canCheck` tells the host whether a manual "Check for updates" entry
 	 *  makes sense right now: updates are allowed and this is not an agent
-	 *  preview. The button itself only appears once there is something to show. */
-	let { canCheck = $bindable(false), rail = false, panelBounds = null }: {
-		canCheck?: boolean; rail?: boolean; panelBounds?: HTMLElement | null
+	 *  preview. The button itself only appears once there is something to show.
+	 *  `onOpen`: the phone, where a finger has no hover to read first. The button
+	 *  is a signal there and opens the Workers sheet, which shows the state and
+	 *  its choices (update-control). */
+	let { canCheck = $bindable(false), rail = false, panelBounds = null, onOpen }: {
+		canCheck?: boolean; rail?: boolean; panelBounds?: HTMLElement | null; onOpen?: () => void
 	} = $props();
 	const iconSize = $derived(rail ? 18 : 16);
 	const iconStroke = $derived(rail ? 1.75 : 1.85);
@@ -97,7 +84,7 @@
 	// A manual check reports its outcome once, after every worker it asked has
 	// answered (the same rule as Settings > Updates): an offered update shows the
 	// button, and nothing found says so instead of leaving the user guessing.
-	let manualCheckAt = 0;
+	let manualCheckAt = $state(0);
 	// Workers seen queued or checking since the request, and the workers that
 	// accepted it (null: a receipt without device ids, so every worker in scope).
 	let checkSeen = new Set<string>();
@@ -105,6 +92,12 @@
 	// A worker picks a check up within seconds; never call a check finished sooner.
 	const MANUAL_CHECK_SETTLE_MS = 5000;
 	const STILL_CHECKING = 'Still checking. The update button appears here if an update is found.';
+	// The phone's Workers sheet, while open, shows the answer itself.
+	let sheetOpen = false;
+	let checkedBefore = new Map<string, number | null>();
+	let sentCheck: SentCheck = { before: checkedBefore, refused: new Map(), seen: checkSeen };
+	let answered = $state(false);
+	let restartNotSent = $state('');
 	const operation = $derived(snapshot?.operation);
 	// The aggregate outcome first, the legacy phase only for an older server (#344).
 	const outcomeInfo = $derived(operation ? outcomeView(operation) : null);
@@ -132,6 +125,7 @@
 		return { worker, role: row.role, wait, label: worker.notice && worker.phase !== 'image-required' ? `${label}; a coming update needs a newer Docker image` : label };
 	}
 	const targets = $derived(rows.filter(row => row.role !== 'excluded'));
+	const answer = $derived(answered ? checkResult(rows.filter(row => snapshot!.update_all_workers || row.worker.is_self !== false), sentCheck) : null);
 	// Restarts held by running work, scheduled for when it ends, being stopped, or requested.
 	// Staged workers only: a newer offer elsewhere is never hidden behind the waiting panel.
 	const restartWaits = $derived(targets.flatMap(row => row.role === 'staged' && row.wait && RESTART_WAITS.has(row.wait.state) ? [{ worker: row.worker, view: row.wait }] : []));
@@ -158,6 +152,9 @@
 	// (app/core/update_workers.py remedy()). Clicking opens the download panel.
 	const installer = $derived(targets.filter(row => row.worker.remedy === 'installer'));
 	const dataKept = $derived(installer.length > 0 && installer.every(row => row.worker.data_kept));
+	// The Workers sheet lists every worker, so it also helps a desktop the update leaves out because it cannot update itself.
+	const needInstaller = $derived(rows.filter(row => row.worker.remedy === 'installer' && row.worker.online && row.worker.allow_updates !== false
+		&& (!!snapshot?.update_all_workers || row.worker.is_self !== false)));
 	// Included desktops whose in-app updates work but whose launcher only the latest installer
 	// updates (installer_recommended). Said in the tooltip; never makes the button appear by itself.
 	const recommended = $derived(targets.filter(row => row.worker.installer_recommended === true && row.worker.remedy !== 'installer'));
@@ -182,7 +179,9 @@
 	const operationError = $derived(outcomeInfo?.outcome === 'refused' || outcomeInfo?.outcome === 'failed' ? outcomeInfo.detail : '');
 	const partialNote = $derived(outcomeInfo?.outcome === 'partial' && operation && partialShown === operation.id ? outcomeInfo.detail : '');
 	const error = $derived(requestError || operationError || installerMessage || targets.find(row => row.worker.error)?.worker.error || held);
-	const visible = $derived(!!snapshot?.allow_updates && (waiting || celebrating || ready || available || downloading || restartWaits.length > 0 || checkFirst || !!partialNote || !!receipt || !!error));
+	const visible = $derived(!!snapshot?.allow_updates && (waiting || celebrating || ready || available || downloading || restartWaits.length > 0 || checkFirst || !!partialNote || !!error
+		// The sheet says how the last request ended; on home that alone is no signal.
+		|| (!!receipt && !onOpen)));
 	const busy = $derived(pending || downloading || waiting || celebrating || restartLocked);
 	// A manual check is held only by a restart in flight. A worker that is downloading
 	// declines the check itself; every other worker still reads its feed.
@@ -221,6 +220,8 @@
 	const outcomeOnly = $derived(!!partialNote && !busy && !ready && !available && !error && !restartWaits.length);
 	// The click shows what the restart waits for, so the button stays operable while it is busy.
 	const opensPanel = $derived(restartWaits.length > 0 && !waiting && !celebrating);
+	const signal = $derived(waiting || celebrating || deferred || restartLocked || outcomeOnly || blocked || error ? headline
+		: busy ? 'Downloading update' : ready ? 'Update ready' : available ? 'Update available' : action);
 	const leftBehind = $derived(operation && partialNote ? refusedWorkers(operation) : []);
 	// A panel showing live restart state closes once nothing waits any more.
 	$effect(() => { if (panel?.kind === 'waiting' && !restartWaits.length) panel = null; });
@@ -326,7 +327,7 @@
 	});
 	function showTip() {
 		tipTransit = null;
-		if (!panel) tipOpen = true;
+		if (!panel && !onOpen) tipOpen = true;
 	}
 	function closeTip() {
 		tipTransit = null;
@@ -387,9 +388,19 @@
 	/** The restart notice draws in the shared notification dock (#1823), not under this button. */
 	function openPanel(next: Panel) {
 		closeTip();
+		// The phone's choices are in the sheet. Closed, its next step opens them.
+		if (onOpen && !sheetOpen) return;
 		panel = next;
 	}
 	function closePanel() { panel = null; }
+	/** News for the bell, unless the open Workers sheet is showing it. On the phone a notice never
+	 *  restarts or stops anything: the sheet shows what that covers now, and asks there. */
+	function tell(kind: 'info' | 'warning', message: string, options: Parameters<typeof notify.info>[1]) {
+		if (sheetOpen) return;
+		notify[kind](message, onOpen
+			? { ...options, action: kind === 'warning' ? { label: 'Open Workers', onClick: onOpen } : undefined, secondaryAction: undefined }
+			: options);
+	}
 	function openInstallerPage() { window.open(INSTALLER_URL, '_blank', 'noopener,noreferrer'); }
 	function panelKey(event: KeyboardEvent) {
 		if (event.key !== 'Escape' || event.defaultPrevented || (!panel && !tipOpen)) return;
@@ -406,11 +417,11 @@
 	/** A restart refused because work is running: say so at once, here and in the bell (#1818). */
 	function refusedForWork(result: Receipt): boolean {
 		const workers = result.results.filter(w => w.accepted === false && !notSent(w) && (w.busy?.length || w.blocked_by?.length))
-			.map(w => ({ device_name: w.device_name, busy: w.busy ?? [],
+			.map(w => ({ device_id: w.device_id, device_name: w.device_name, busy: w.busy ?? [],
 				blockers: w.blocked_by?.length ? w.blocked_by.map((b, i) => blockerView(b, i, w.monitor_serving_idle_seconds)) : null }));
 		if (!workers.length) return false;
 		openPanel({ kind: 'busy', workers });
-		notify.warning(`Restart would stop running work: ${busyText(workers)}.`, {
+		tell('warning', `Restart would stop running work: ${busyText(workers)}.`, {
 			title: 'Restart is waiting', persist: false,
 			action: { label: 'Restart when work finishes', onClick: () => void restartLater('when_idle') },
 			secondaryAction: { label: 'Stop running work and restart', onClick: () => void restartLater('stop') }
@@ -425,11 +436,32 @@
 		// checking refuses it, and its own result must still show.
 		refusals = check ? {} : Object.fromEntries(result.results.filter(w => !w.accepted && !notSent(w) && w.device_id).map(w => [w.device_id!, w.reason]));
 	}
+	/** Phone: a restart only goes to workers it named when it was tapped, by a new reading of them. */
+	async function reachesOnlyNamed(): Promise<boolean> {
+		if (pending || !snapshot) return false;
+		const reach = (now: Snapshot) => Object.values(reached(now.workers, now.update_all_workers, 'install')).flat().map(w => w.is_self ? 'self' : w.device_id);
+		const named = new Set(reach(snapshot));
+		pending = true; restartNotSent = '';
+		try {
+			const next = await api.get<Snapshot>('/settings/application-updates/workers');
+			if (!active) return false;
+			applySnapshot(next);
+			if (reach(next).every(id => named.has(id))) return true;
+			restartNotSent = 'The workers changed. Nothing was sent.';
+			// The work a refusal listed was the earlier workers' own.
+			if (panel && restartWaits.length) panel = { kind: 'waiting' };
+		} catch {
+			restartNotSent = 'Could not check the workers. Nothing was sent.';
+		} finally { pending = false; }
+		tell('warning', restartNotSent, { title: 'Restart was not sent', persist: false });
+		return false;
+	}
 	/** "Restart when work finishes" or "Stop running work and restart". */
 	async function restartLater(mode: 'when_idle' | 'stop') {
+		if (onOpen && !(await reachesOnlyNamed())) return;
 		closePanel();
 		if (pending || restartLocked) return;
-		pending = true; requestError = '';
+		pending = true; requestError = ''; answered = false;
 		try {
 			const result = await api.post<Receipt>('/settings/application-updates', { action: 'install', mode });
 			if (!active) return;
@@ -441,8 +473,8 @@
 				optimistic = (said as typeof optimistic) ?? (mode === 'stop' ? 'stopping' : 'waiting_for_idle');
 				lockSeq = ++actionSeq;
 			}
-			if (refused.length) notify.warning(receipt, { title: refused.every(notSent) ? 'Restart was not sent' : 'Update needs attention', persist: false });
-			else notify.info(mode === 'stop' ? 'Stop requested. Stopping running work, then requesting restart…' : 'Restarts when running work finishes.',
+			if (refused.length) tell('warning', receipt, { title: refused.every(notSent) ? 'Restart was not sent' : 'Update needs attention', persist: false });
+			else tell('info', mode === 'stop' ? 'Stop requested. Stopping running work, then requesting restart…' : 'Restarts when running work finishes.',
 				{ title: mode === 'stop' ? 'Stopping running work' : 'Restart scheduled', persist: false });
 		} catch (cause) {
 			if (active) { requestError = getErrorMessage(cause, 'Could not schedule the restart'); notify.error(requestError); }
@@ -454,13 +486,14 @@
 		pending = true;
 		try {
 			await api.post<Receipt>('/settings/application-updates', { action: 'cancel' });
-			if (active) notify.info('The update stays downloaded.', { title: 'Schedule cancelled', persist: false });
+			if (active) tell('info', 'The update stays downloaded.', { title: 'Schedule cancelled', persist: false });
 		} catch (cause) {
 			if (active) notify.error(getErrorMessage(cause, 'Could not cancel the restart'));
 		} finally { if (active) { pending = false; optimistic = null; void refresh(); } }
 	}
 	function closeOutcome() { partialShown = ''; closePanel(); }
 	function clicked() {
+		if (onOpen) { onOpen(); return; }
 		if (panel) { closePanel(); return; }
 		// What the restart waits for, and the controls that fit, rather than a request that would be refused.
 		if (opensPanel) { openPanel({ kind: 'waiting' }); void refresh(); return; }
@@ -479,7 +512,8 @@
 		if (done && operationOutcome(done) === 'waiting') watched = done.id;
 		settleManualCheck(next);
 		if (done?.phase !== 'complete') return;
-		receipt = ''; requestError = ''; refusals = {};
+		// In the sheet, an install that finished long ago says nothing about the last request.
+		if (!onOpen || acknowledged !== done.id) { receipt = ''; requestError = ''; refusals = {}; }
 		if (acknowledged === done.id) return;
 		acknowledged = done.id;
 		try { localStorage.setItem(completionKey, acknowledged); } catch { /* Still dedupe within this mount. */ }
@@ -526,7 +560,7 @@
 			// not bring a late notice, nor keep the 2 s poll going meanwhile (#519).
 			if (manualCheckAt && Date.now() - manualCheckAt >= CHECK_TIMEOUT_MS) {
 				manualCheckAt = 0;
-				notify.info(STILL_CHECKING, { title: 'Checking for updates', persist: false });
+				stillChecking();
 			}
 		}
 		finally { reading = false; schedule(); }
@@ -536,13 +570,14 @@
 	}
 	onMount(() => {
 		active = true;
+		const takeBack = updateControl.lend(control);
 		try { acknowledged = localStorage.getItem(completionKey) || ''; } catch { /* Storage may be unavailable. */ }
 		void refresh();
 		window.addEventListener('application-update-policy', refresh);
 		window.addEventListener('application-update-request', activateFromNotification);
 		document.addEventListener('visibilitychange', visibilityChanged);
 		return () => {
-			active = false; clearTimeout(pollTimer); clearTimeout(finishTimer); clearTimeout(hideTimer);
+			active = false; takeBack(); clearTimeout(pollTimer); clearTimeout(finishTimer); clearTimeout(hideTimer);
 			window.removeEventListener('application-update-policy', refresh);
 			window.removeEventListener('application-update-request', activateFromNotification);
 			document.removeEventListener('visibilitychange', visibilityChanged);
@@ -581,6 +616,7 @@
 	function startManualCheck(result: Receipt) {
 		manualCheckAt = Date.now();
 		checkSeen = new Set();
+		sentCheck = { before: checkedBefore, refused: refusedCheck(result), seen: checkSeen };
 		const ids = result.results.filter(w => w.accepted && w.device_id).map(w => w.device_id!);
 		checkAsked = ids.length && ids.length === result.results.filter(w => w.accepted).length ? new Set(ids) : null;
 	}
@@ -589,11 +625,18 @@
 	 *  reports an outcome, or has stayed idle long enough that its check already ran. */
 	function checkSettled(next: Snapshot, elapsed: number): boolean {
 		let settled = true;
-		for (const w of next.workers) {
-			if (!w.online || (!next.update_all_workers && w.is_self === false)) continue;
+		for (const w of inScope(next)) {
+			if (!w.online) continue;
 			// A worker already checking refuses a second check ("already in progress"),
 			// but its check can still find an update: wait for it either way.
-			if (w.phase === 'checking' || w.request_pending) { checkSeen.add(w.device_id); settled = false; continue; }
+			if (w.phase === 'checking' || w.request_pending) {
+				checkSeen.add(w.device_id);
+				if (!checkedBefore.has(w.device_id)) checkedBefore.set(w.device_id, w.checked_at ?? null);
+				settled = false;
+				continue;
+			}
+			// The phone waits for each worker's own answer, as long as a cached reading of a peer can hide it.
+			if (onOpen) { if (!checkEnded(w, sentCheck) && elapsed < REQUEST_WATCH_MS) settled = false; continue; }
 			if (checkAsked && !checkAsked.has(w.device_id)) continue;
 			if (!checkSeen.has(w.device_id) && !OUTCOME_PHASES.has(w.phase) && elapsed < CHECK_IDLE_SETTLE_MS) settled = false;
 		}
@@ -605,17 +648,33 @@
 		const settled = checkSettled(next, elapsed);
 		if (elapsed < MANUAL_CHECK_SETTLE_MS || (!settled && elapsed < CHECK_TIMEOUT_MS)) return;
 		manualCheckAt = 0;
-		const inScope = rows.filter(row => row.role !== 'excluded');
-		const found = available || staged > 0 || inScope.some(row => row.role === 'preparing' && row.worker.phase === 'downloading');
+		if (onOpen) { reportCheck(); return; }
+		const found = available || staged > 0 || targets.some(row => row.role === 'preparing' && row.worker.phase === 'downloading');
 		if (found) {
-			notify.info(summary, { title: ready ? 'Update ready' : 'Update found', persist: false });
+			tell('info', summary, { title: ready ? 'Update ready' : 'Update found', persist: false });
 			return;
 		}
-		if (!settled) notify.info(STILL_CHECKING, { title: 'Checking for updates', persist: false });
-		else if (error) notify.warning(error, { title: 'Update check needs attention', persist: false,
+		if (!settled) stillChecking();
+		else if (error) tell('warning', error, { title: 'Update check needs attention', persist: false,
 			...(installer.length ? { action: { label: INSTALLER_ACTION, onClick: openInstallerPage } } : {}) });
-		else notify.info(snapshot?.update_all_workers ? 'Every included worker is up to date.' : 'This worker is up to date.', { title: 'No updates found', persist: false });
+		else {
+			tell('info', snapshot?.update_all_workers ? 'Every included worker is up to date.' : 'This worker is up to date.', { title: 'No updates found', persist: false });
+		}
 	}
+	/** The phone's answer, for the sheet and, when that is closed, the bell. */
+	function reportCheck() {
+		if (!snapshot) return;
+		answered = true;
+		const name = (w: Worker) => w.is_self ? 'This worker' : w.device_name;
+		const trouble = resultTrouble(answer!, name);
+		tell(trouble ? 'warning' : 'info', `${resultText(answer!, name)}.`, { persist: false,
+			title: trouble ? 'Update check needs attention' : answer!.offered.length ? 'Update found' : 'No updates found' });
+	}
+	function stillChecking() {
+		if (onOpen) { reportCheck(); return; }
+		tell('info', STILL_CHECKING, { title: 'Checking for updates', persist: false });
+	}
+	const inScope = (next: Snapshot) => next.workers.filter(w => next.update_all_workers || w.is_self !== false);
 	/** The manual "Check for updates" entry (#1623). Asks every worker in scope
 	 *  to read its feed now instead of waiting for the daily check. */
 	export async function checkForUpdates() {
@@ -640,16 +699,18 @@
 		}
 		if (result.results.some(w => w.accepted)) {
 			startManualCheck(result);
-			notify.info('Asking each worker in scope for its latest version.', { title: 'Checking for updates', persist: false });
+			tell('info', 'Asking each worker in scope for its latest version.', { title: 'Checking for updates', persist: false });
 		} else {
-			notify.warning(receipt || 'No worker accepted the check.', { title: 'Update check needs attention', persist: false });
+			tell('warning', receipt || 'No worker accepted the check.', { title: 'Update check needs attention', persist: false });
 		}
 	}
 	async function activate(announce = false, forced?: 'check'): Promise<Receipt | null> {
 		if ((forced === 'check' ? checkBlocked : busy) || !snapshot?.allow_updates) return null;
 		const requestedAction = forced ?? (ready ? 'install' : available ? 'download' : 'check');
+		if (onOpen && requestedAction === 'install' && (!(await reachesOnlyNamed()) || busy)) return null;
 		watchUntil = Date.now() + REQUEST_WATCH_MS;
-		pending = true; installRequested = requestedAction === 'install'; requestError = ''; receipt = ''; refusals = {};
+		pending = true; installRequested = requestedAction === 'install'; requestError = ''; receipt = ''; refusals = {}; answered = false; restartNotSent = '';
+		checkedBefore = checkedAt(snapshot.workers);
 		try {
 			const result = await api.post<Receipt>('/settings/application-updates', { action: requestedAction });
 			if (!active) return null;
@@ -665,7 +726,7 @@
 				receipt = [why, receipt].filter(Boolean).join('; ');
 				receiptHeld = true;
 				if (sentAction === 'check' && result.results.some(w => w.accepted)) startManualCheck(result);
-				notify.warning(`${why}.${sentAction === 'check' ? ' Checking for updates first.' : sentAction === 'download' ? ' Downloading first.' : ''}`,
+				tell('warning', `${why}.${sentAction === 'check' ? ' Checking for updates first.' : sentAction === 'download' ? ' Downloading first.' : ''}`,
 					{ title: 'Restart held', persist: false });
 				return result;
 			}
@@ -687,6 +748,49 @@
 		}
 		finally { if (active) { pending = false; void refresh(); } }
 	}
+
+	/** What the phone's Workers sheet works with (update-control). */
+	const control: UpdateControl = {
+		get allowed() { return !!snapshot?.allow_updates; },
+		get all() { return !!snapshot?.update_all_workers; },
+		get rows() { return rows; },
+		get operation() { return operation ?? null; },
+		get outcome() { return outcomeInfo; },
+		get headline() { return headline; },
+		get error() { return error === installerMessage ? '' : error; },
+		get receipt() { return receipt; },
+		get notSent() { return restartNotSent; },
+		get checkFirst() { return checkHeld ? checkWhy : ''; },
+		get answer() { return answer; },
+		get pending() { return pending; },
+		get checking() { return manualCheckAt > 0; },
+		get preparing() { return downloading; },
+		get available() { return available; },
+		get ready() { return ready; },
+		get waiting() { return waiting; },
+		get celebrating() { return celebrating; },
+		get locked() { return restartLocked; },
+		get deferred() { return deferred; },
+		get installer() { return needInstaller; },
+		get dataKept() { return needInstaller.length > 0 && needInstaller.every(row => row.worker.data_kept); },
+		get outcomeOnly() { return outcomeOnly; },
+		get restartWaits() { return restartWaits; },
+		get panel() { return panel; },
+		get panelLabel() { return panelLabel; },
+		get offerStop() { return offerStop; },
+		get offerWhenIdle() { return offerWhenIdle; },
+		get offerCancel() { return offerCancel; },
+		watch(open) {
+			if (sheetOpen === open) return;
+			sheetOpen = open;
+			if (open) { void refresh(); return; }
+			answered = false; restartNotSent = '';
+			closePanel();
+		},
+		check: checkForUpdates,
+		advance: () => activate(),
+		restartLater, cancelRestart, openPanel, closePanel, closeOutcome
+	};
 </script>
 
 <svelte:window onkeydown={panelKey} onmousemove={trackTipTransit} />
@@ -707,8 +811,8 @@
 	<div class="update-slot" class:rail class:complete={celebrating} class:leaving={celebration === 'leaving'}>
 		<button class="update-button" class:ready class:failed={!!error && !waiting && !celebrating && !deferred}
 			class:held={(blocked || deferred) && !error && !waiting && !celebrating} class:attention={outcomeOnly}
-			type="button" onclick={clicked} aria-disabled={busy && !opensPanel} aria-busy={busy && !celebrating} bind:this={buttonEl}
-			aria-label={waiting || celebrating || deferred || restartLocked || outcomeOnly || (blocked && !error) ? headline : busy ? 'Downloading update' : installer.length ? 'Update needs the latest installer' : action}
+			type="button" onclick={clicked} aria-disabled={busy && !opensPanel && !onOpen} aria-busy={busy && !celebrating} bind:this={buttonEl}
+			aria-label={onOpen ? signal : waiting || celebrating || deferred || restartLocked || outcomeOnly || (blocked && !error) ? headline : busy ? 'Downloading update' : installer.length ? 'Update needs the latest installer' : action}
 			aria-haspopup="dialog" aria-expanded={!!panel} aria-controls={panel ? panelId : undefined}
 			aria-describedby={tipOpen ? tooltipId : undefined}
 			onmouseenter={() => { buttonHovered = true; showTip(); }} onmouseleave={(event) => { buttonHovered = false; leaveTip(event, tipEl); }}
@@ -724,7 +828,7 @@
 			{:else if ready}<RefreshCw size={iconSize} strokeWidth={iconStroke} />
 			{:else}<Download size={iconSize} strokeWidth={iconStroke} />{/if}
 		</button>
-		{#if panel}
+		{#if panel && !onOpen}
 			<NotificationSlot order={DOCK_ORDER.restart}>
 			<div class="update-panel" id={panelId} role="dialog" aria-label={panel.kind === 'busy' ? 'Work is still running' : panel.kind === 'installer' ? 'Update needs the latest installer' : panel.kind === 'outcome' ? (outcomeInfo?.headline ?? 'Update finished') : panelLabel}>
 				{#if panel.kind === 'installer'}
@@ -742,7 +846,7 @@
 				{:else if panel.kind === 'busy'}
 					<strong>Work is still running</strong>
 					<p class="panel-hint">Restart would stop it.</p>
-					{#each panel.workers as group (group.device_name)}
+					{#each panel.workers as group, i (group.device_id ?? i)}
 						{#if panel.workers.length > 1}<span class="panel-worker">{group.device_name}</span>{/if}
 						{#if group.blockers}
 							{@render blockerList(group.blockers)}
@@ -935,6 +1039,7 @@
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 	@media (max-width: 639px), (pointer: coarse) { .panel-actions button, .panel-actions a { min-height: 44px; } }
 	@media (hover: none) { .update-slot { width: 40px; height: 40px; } .update-button { border-radius: 11px; } }
+	@media (hover: none) { .update-slot:not(.rail) .update-button::before { content: ''; position: absolute; inset: -2px; } }
 	@media (prefers-reduced-motion: reduce) {
 		.update-button :global(.update-spinner), .completion-ring, .complete .update-button, .leaving { animation: none; }
 		.complete .completion-ring { animation: none; opacity: 0; }

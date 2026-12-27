@@ -1849,6 +1849,19 @@ describe('ws-message-handlers', () => {
 		});
 	});
 
+	it('patches the working-time fields, the chat timer baseline included, without a list reload', () => {
+		vi.useFakeTimers();
+		try {
+			const updates = { work_ms: 5000, work_started_at: '2026-12-26T11:00:00+00:00', work_baseline_ms: 5000 };
+			handlers.handleMessage({ type: 'user_session_updated', session_id: 'elsewhere', updates });
+			vi.advanceTimersByTime(10_000);
+			expect(deps.mergeSessionPatch).toHaveBeenCalledWith('elsewhere', updates);
+			expect(deps.appLoadSessions).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	describe('user_session_updated handler (assistant-question revision, #2263)', () => {
 		const question = (seq: number | null) => ({
 			last_assistant_question_seq: seq,

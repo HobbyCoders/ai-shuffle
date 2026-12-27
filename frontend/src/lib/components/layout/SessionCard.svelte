@@ -218,28 +218,29 @@
 	// turn still holds the live slot, so both totals keep counting.
 	const counting = $derived(isWorkCountingStatus(status));
 	const lastActivity = $derived(timestamp ?? sessionTimestamp(session));
-	// The session's total working time survives Done and settling. It is the
-	// hover title's, and line two's on a row with nothing else to say.
+	// The session's total working time survives Done and settling. It is a
+	// running row's clock, and line two's on a row with nothing else to say.
 	const workMs = $derived(sessionWorkMs(session, now, counting, lastActivity));
 	// The clock answers the question the row's state raises. A chat that is
-	// running says how long this stretch of work (or this park on background
-	// work) has run. Every other chat says how long ago it last did anything,
-	// with "ago", so no one reads a duration as an age: a chat at rest, one
-	// that asked in prose and so ended its turn, and one blocked on a prompt,
-	// which has no stretch open and no recorded start for its wait. The
-	// lifetime total never stands in a turn's place.
+	// running says how long it has worked in total: idle time never counts, and
+	// a wake or a park only opens a new stretch, so the clock does not start over
+	// (owner, 2026-12-26). The stretch is in the title. Every other chat says
+	// how long ago it last did anything, with "ago", so no one reads a duration
+	// as an age: a chat at rest, one that asked in prose and so ended its turn,
+	// and one blocked on a prompt, which has no stretch open and no recorded
+	// start for its wait.
 	const clockRuns = $derived(counting && status !== 'await');
 	const segmentMs = $derived(clockRuns ? sessionSegmentMs(session, now) : null);
 	const restMs = $derived(Math.max(0, now - lastActivity));
-	const timer = $derived(segmentMs === null ? formatAgo(restMs) : formatRowTime(segmentMs, ticking));
+	const timer = $derived(segmentMs === null ? formatAgo(restMs) : formatRowTime(workMs, ticking));
 	/** The phone's clock has a column of its own: no "ago", and a working row's
 	 *  line already says it runs. */
 	const phoneTime = $derived(segmentMs === null ? formatAge(restMs) : '');
 	const timerTitle = $derived.by(() => {
-		const total = `total working time ${formatExactElapsed(workMs)}`;
-		if (segmentMs !== null) return `Running for ${formatExactElapsed(segmentMs)} · ${total}`;
+		const total = formatExactElapsed(workMs);
+		if (segmentMs !== null) return `Total working time ${total} · this stretch ${formatExactElapsed(segmentMs)}`;
 		const age = formatAge(restMs);
-		return `Last activity ${age === 'now' ? 'just now' : `${age} ago`} · ${total}`;
+		return `Last activity ${age === 'now' ? 'just now' : `${age} ago`} · total working time ${total}`;
 	});
 	const title = $derived(session.title?.trim() || 'Untitled');
 	const device = $derived(deviceLabel(session));

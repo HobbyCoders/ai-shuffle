@@ -5,7 +5,7 @@
  * Fast off. Drives the real store through the switch and the hydration.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import type { ComposerSetupState } from '$lib/components/chat/composer-shell';
@@ -73,8 +73,6 @@ async function show(kind: SheetKind) {
 	await tick();
 	dock.setMobileSheetOpen(true, null, kind);
 	await tick();
-	const more = document.querySelector<HTMLElement>('.mcp .phone-menu-more[aria-expanded="false"]');
-	if (more) await fireEvent.click(more);
 }
 async function openControls() {
 	const view = render(ControlsDock, { props: { onSetupChange: (state) => { setup = state; } } });
@@ -87,7 +85,7 @@ const panel = () => document.querySelector<HTMLElement>('.mcp')!;
 const panelAccess = () => within(panel().querySelector<HTMLElement>('[role="radiogroup"][aria-label="Permission"]')!);
 const fastSwitch = () => within(panel()).queryByRole('switch', { name: /^Fast mode/ }) as HTMLButtonElement | null;
 const agentChip = () => within(panel()).getByRole('button', { name: /^Agent:/ });
-/** What the dock tells the composer's Setup button. */
+/** What the dock tells the composer. */
 let setup: ComposerSetupState | null = null;
 
 describe('phone controls on a hidden Task worker (#418)', () => {
@@ -111,9 +109,9 @@ describe('phone controls on a hidden Task worker (#418)', () => {
 		// Loading, not the parent's Overseer or the amber "pick one".
 		await waitFor(() => expect(agentChip().getAttribute('aria-label')).toBe('Agent: Loading agent…'));
 		expect(agentChip().getAttribute('aria-busy')).toBe('true');
-		// Setup claims no mode, Ask included.
-		expect(setup).toMatchObject({ access: '', bypass: false });
-		await show('setup');
+		// The composer claims no mode, Ask included.
+		expect(setup).toMatchObject({ accessMode: null, bypass: false });
+		await show('permissions');
 		expect(panelAccess().getAllByRole('radio').filter(r => r.getAttribute('aria-checked') === 'true')).toHaveLength(0);
 		// Fast is neither On nor Off and cannot be flipped from a guess.
 		await show('setup');
@@ -127,8 +125,8 @@ describe('phone controls on a hidden Task worker (#418)', () => {
 		await waitFor(() => expect(fastSwitch()!.getAttribute('aria-checked')).toBe('true'));
 		expect(fastSwitch()!.hasAttribute('aria-busy')).toBe(false);
 		expect(fastSwitch()!.disabled).toBe(false);
-		expect(setup).toMatchObject({ access: 'Bypass', bypass: true });
-		await show('setup');
+		expect(setup).toMatchObject({ accessMode: 'bypassPermissions', bypass: true });
+		await show('permissions');
 		expect(panelAccess().getByRole('radio', { name: 'Bypass' }).getAttribute('aria-checked')).toBe('true');
 		await show('setup');
 		expect(agentChip().getAttribute('aria-label')).toBe('Agent: Investigator');

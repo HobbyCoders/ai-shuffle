@@ -640,7 +640,7 @@
 	     when a prompt comes or goes. The phone app keeps its notices clear of
 	     `data-thumb-bar`. -->
 	{#if showComposer}
-		<div class="prompt-stack" data-thumb-bar="prompt" inert={!!recovery?.adopt} class:checking-opening={!!recovery?.adopt} class:empty-input-layout={showEmptyHero} style:margin-bottom={approvalShown ? `-${composerHeight}px` : undefined}>
+		<div class="prompt-stack" data-thumb-bar="prompt" inert={!!recovery?.adopt} class:checking-opening={!!recovery?.adopt} class:empty-input-layout={showEmptyHero} style:--composer-height={`${composerHeight}px`} style:margin-bottom={approvalShown ? `-${composerHeight}px` : undefined}>
 			{#if voiceCallActive && $activeSession.sessionId}
 				<div class="call-dock-slot" bind:clientHeight={callDockHeight}><VoiceCallPanel sessionId={$activeSession.sessionId} compact working={$activeSession.isStreaming} /></div>
 			{/if}

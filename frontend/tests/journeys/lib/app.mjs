@@ -98,8 +98,8 @@ export async function waitChat(page, want, { timeout = 60_000 } = {}) {
 	}
 }
 
-/** The control that names the model: the model chip, or Setup in a phone's composer. */
-const modelShown = (page) => page.getByRole('button', { name: /^(Model: |Setup: (?!model loading))/ }).first();
+/** The control that names the model: the model chip, or the model on a phone's status line. */
+const modelShown = (page) => page.getByRole('button', { name: /^Model: (?!model loading)/ }).first();
 
 /** Wait for the app's first screen: a chat with its model named, or the phone app's home. */
 export async function waitApp(page) {
@@ -264,27 +264,46 @@ export async function openPopup(trigger, popup) {
 /** The phone's Setup sheet (agent, project, branch, worker), open. */
 const setupSheet = (page) => page.locator('.mcp.shown[data-sheet="setup"]');
 
+/** The phone composer's one tool button. */
+export const toolButton = (page) => page.locator('.phone-composer [data-tools-toggle]');
+
+/** Phone composer: run one of the tools (`data-tool`), out of the tool button. */
+export async function useTool(page, tool) {
+	// Not a tool still on its way back into the button: a closing row is inert.
+	const chip = page.locator(`.composer-line .tray:not([inert]) [data-tool="${tool}"]`);
+	for (let attempt = 0; attempt < 3 && !(await chip.isVisible()); attempt++) {
+		await toolButton(page).click();
+		await chip.waitFor({ timeout: 3000 }).catch(() => {});
+	}
+	await chip.click();
+}
+
 /**
- * Phone width keeps the selectors in the Setup sheet, reached from Setup at the
- * end of the context line under the composer (each name before it opens its own
- * selector instead). Opens the sheet with its More rows; does nothing on a wider window.
+ * Phone width keeps the selectors in the Setup sheet, reached from Setup among
+ * the composer's tools. Does nothing on a wider window.
  * Returns whether it opened one, so the caller can close it again.
  */
 export async function openChatSetup(page) {
 	if (await setupSheet(page).isVisible()) return false;
-	const setup = page.locator('.composer-context-line [data-controls-trigger]');
-	if (!(await setup.isVisible())) return false;
-	await setup.click();
+	if (!(await toolButton(page).isVisible())) return false;
+	await useTool(page, 'setup');
 	await setupSheet(page).waitFor({ timeout: 10_000 });
-	const more = setupSheet(page).getByRole('button', { name: 'More', exact: true });
-	if (await more.isVisible()) await more.click();
 	return true;
 }
+
+/** Phone: the Permission sheet's modes, open. */
+async function openPhoneAccess(page) {
+	await useTool(page, 'permission');
+	const sheet = page.locator('.mcp.shown[data-sheet="permissions"]');
+	await sheet.waitFor({ timeout: 10_000 });
+	return sheet;
+}
+const phoneMode = (sheet, name, checked) => sheet.getByRole('radiogroup', { name: 'Permission' }).getByRole('radio', { name, checked });
 
 /** Close the sheet `openChatSetup` opened. */
 export async function closeChatSetup(page, opened) {
 	if (!opened) return;
-	// Escape steps back from a selector's page, closes More, then the sheet.
+	// Escape steps back from a selector's page, then closes the sheet.
 	for (let press = 0; press < 4 && (await setupSheet(page).isVisible()); press++) {
 		await page.keyboard.press('Escape');
 		await setupSheet(page).waitFor({ state: 'hidden', timeout: 1000 }).catch(() => {});
@@ -351,15 +370,16 @@ export async function withoutSavedAgentPick(page) {
 	}, 'composer.profile');
 }
 
-/** The mode in use reads `mode`; `reselect` picks it once more. On a phone it is in Setup. */
+/** The mode in use reads `mode`; `reselect` picks it once more. On a phone it is among the tools. */
 export async function expectAccess(page, mode, { reselect = false } = {}) {
 	const name = new RegExp(`^${mode}\\b`);
-	const opened = await openChatSetup(page);
-	if (opened) {
-		const radio = setupSheet(page).getByRole('radiogroup', { name: 'Permission' }).getByRole('radio', { name, checked: true });
-		await radio.waitFor({ timeout: 10_000 });
-		if (reselect) await radio.click();
-		await closeChatSetup(page, opened);
+	if (await toolButton(page).isVisible()) {
+		const sheet = await openPhoneAccess(page);
+		await phoneMode(sheet, name, true).waitFor({ timeout: 10_000 });
+		// A pick closes the sheet, as Escape does.
+		if (reselect) await phoneMode(sheet, name, true).click();
+		else await page.keyboard.press('Escape');
+		await sheet.waitFor({ state: 'hidden', timeout: 5000 });
 		return;
 	}
 	const access = page.getByRole('button', { name: new RegExp(`^Permission mode: ${mode}`) }).first();
@@ -377,19 +397,16 @@ export async function expectAccess(page, mode, { reselect = false } = {}) {
  * before every Python cell on all platforms.
  */
 export async function pickAccess(page, mode) {
-	// A phone picks in Setup, where a pick leaves the sheet open.
-	const setup = page.locator('[data-controls-trigger]').filter({ visible: true });
-	if (await setup.count()) {
-		const opened = await openChatSetup(page);
-		const access = setupSheet(page).getByRole('radiogroup', { name: 'Permission' });
-		const radio = access.getByRole('radio', { name: new RegExp(`^${mode}\\b`, 'i') });
-		if ((await radio.getAttribute('aria-checked')) !== 'true') {
-			await radio.click();
-			// Bypass asks once more.
-			if (/^bypass/i.test(mode)) await setupSheet(page).getByRole('button', { name: 'Turn on Bypass' }).click();
-		}
-		await access.getByRole('radio', { name: new RegExp(`^${mode}\\b`, 'i'), checked: true }).waitFor({ timeout: 10_000 });
-		await closeChatSetup(page, opened);
+	if (await toolButton(page).isVisible()) {
+		const name = new RegExp(`^${mode}\\b`, 'i');
+		const sheet = await openPhoneAccess(page);
+		const radio = phoneMode(sheet, name);
+		const already = (await radio.getAttribute('aria-checked')) === 'true';
+		// A pick closes the sheet; Bypass asks once more first.
+		await radio.click();
+		if (!already && /^bypass/i.test(mode)) await sheet.getByRole('button', { name: 'Turn on Bypass' }).click();
+		await sheet.waitFor({ state: 'hidden', timeout: 5000 });
+		if (!already) await expectAccess(page, mode);
 		return;
 	}
 	const menu = page.getByRole('menu', { name: 'Tool access' });

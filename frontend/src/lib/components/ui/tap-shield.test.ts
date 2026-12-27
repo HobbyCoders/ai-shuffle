@@ -106,6 +106,17 @@ describe('tap shield', () => {
 		expect(tap()).toBe(true);
 	});
 
+	it('takes a tap on what an answer put under the finger, however long the answer took', async () => {
+		tap();
+		await vi.advanceTimersByTimeAsync(2500);
+		shieldTaps(true);
+		expect(tap('touch', 100, 180)).toBe(true);
+		tap();
+		await vi.advanceTimersByTimeAsync(2500);
+		shieldTaps(true);
+		expect(tap()).toBe(false);
+	});
+
 	it('takes a tap pressed in time but lifted late, and a second close starts the moment again', async () => {
 		tap();
 		shieldTaps();

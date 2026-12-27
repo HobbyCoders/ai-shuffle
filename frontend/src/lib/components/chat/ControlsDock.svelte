@@ -22,8 +22,8 @@
 	 * Only one dock popover is open at a time; the ring's own popover closes
 	 * itself on any outside click, so the two never stack.
 	 *
-	 * The phone shell hides this row and shows its own control row instead
-	 * (ComposerContextLine). The send button is not here on any
+	 * The phone shell hides this row and shows its own line and tools instead
+	 * (ComposerLine). The send button is not here on any
 	 * viewport: it is ChatInput's.
 	 *
 	 * Computer use is a GLOBAL toggle (Settings > Security), not a composer
@@ -49,7 +49,7 @@
 	// The controls sheet is the mobile app's; the web build registers none.
 	import { phoneLayout } from './phone/phone-layout.svelte';
 	import { Globe, Lock, SquareTerminal } from 'lucide-svelte';
-	import type { ComposerSetupRow, ComposerSetupState,ComposerSheetKind, ComposerTasksState, TerminalToggle } from './composer-shell';
+	import type { ComposerSetupRow, ComposerSetupState, ComposerSheetKind, ComposerTasksState, ComposerUsageState, TerminalToggle } from './composer-shell';
 	import {
 		getModelLabel,
 		getDefaultModel,
@@ -90,8 +90,10 @@
 		onSheetOpenChange?: (open: boolean) => void;
 		/** The phone's task list gained or lost its rows, or the running count changed. */
 		onTasksChange?: (state: ComposerTasksState) => void;
-		/** The model, permission or Away state changed: the phone's Setup button says them. */
+		/** The model, effort, permission or Away state changed: the phone's status line and tools say them. */
 		onSetupChange?: (state: ComposerSetupState) => void;
+		/** The phone's reading of this chat's context, or of a plan nearly used up, changed. */
+		onUsageChange?: (state: ComposerUsageState) => void;
 		/** Collapsed / expanding-tap: dock stays in the tree but cannot receive the expand click. */
 		inertToolbar?: boolean;
 		/**
@@ -101,7 +103,7 @@
 		panelId?: string;
 	}
 
-	let { panelId, onSheetOpenChange, onTasksChange, onSetupChange, inertToolbar = false, onBrowserToggle, onBrowserPreload, browserOpen = false, terminal, newChat = false }: Props = $props();
+	let { panelId, onSheetOpenChange, onTasksChange, onSetupChange, onUsageChange, inertToolbar = false, onBrowserToggle, onBrowserPreload, browserOpen = false, terminal, newChat = false }: Props = $props();
 
 	// ── Desktop popovers ──────────────────────────────────────────────
 	// Three anchored popovers, one open at a time: the permission menu, the
@@ -221,7 +223,7 @@
 	let mobileSheetOpen = $state(false);
 	/** The Setup row the sheet opened on (a new chat's note), else null. */
 	let mobileSheetRow = $state<ComposerSetupRow | null>(null);
-	/** The sheet the composer's control row asked for. */
+	/** The sheet the phone's line or tools asked for. */
 	let mobileSheetKind = $state<ComposerSheetKind | null>(null);
 	const ownPanelId = $props.id();
 	const mobilePanelId = $derived(panelId ?? ownPanelId);
@@ -401,12 +403,13 @@
 	// Normal requests dedupe, but opening during a mount request must still force
 	// a refresh. Follow-up requests only read the progressively persisted rows.
 	let usageFetchInFlight: Promise<boolean> | null = null;
-	async function refreshUsageLimits(force = false): Promise<boolean> {
+	// `reuse` false: an answer from before now, on its way or seconds old, will not do.
+	async function refreshUsageLimits(force = false, reuse = true): Promise<boolean> {
 		if (usageFetchInFlight) {
-			if (!force) return usageFetchInFlight;
+			if (!force && reuse) return usageFetchInFlight;
 			await usageFetchInFlight;
 		}
-		const request = getUsageLimits(force)
+		const request = getUsageLimits(force, reuse)
 			.then((snap) => {
 				rateLimit.applySnapshot(snap);
 				return snap.provider_refreshing === true;
@@ -449,11 +452,13 @@
 	// Provider quotas (Codex headers, for example) are captured from the
 	// session's own responses and persisted, not broadcast. Re-read the cached
 	// rows when a turn ends with the popover open so it does not keep showing
-	// the reading from before the turn. A plain read: no provider request.
+	// the reading from before the turn, and on the phone with the sheet closed
+	// too: its status line warns about the plan. A plain read: no provider request.
+	const phoneNamesProvider = $derived(!!ControlsSheet && !!($activeSession.liveProvider || decodeProviderModel(modelValue)));
 	let usageTurnStreaming = false;
 	$effect(() => {
 		const streaming = $activeSession.isStreaming === true;
-		if (usageTurnStreaming && !streaming && usageOpen) void refreshUsageLimits();
+		if (usageTurnStreaming && !streaming && (usageOpen || phoneNamesProvider)) void refreshUsageLimits(false, !phoneNamesProvider);
 		usageTurnStreaming = streaming;
 	});
 
@@ -569,10 +574,24 @@
 	const permissionDescription = $derived(
 		permissionPending ? "loading this chat's own setting" : permissionModes.find((m) => m.value === permissionValue)?.description ?? ''
 	);
-	// The phone's Setup button reads these out (ComposerContextLine).
+	// The phone's status line and tools read these out (ComposerLine).
 	$effect(() => {
-		onSetupChange?.({ model: modelButtonLabel, effort: hasModelRoute && showEffort ? effortLabel : '', access: permissionPending ? '' : permissionLabel, bypass: !permissionPending && permissionValue === 'bypassPermissions', away });
+		onSetupChange?.({
+			model: modelButtonLabel,
+			modelLocked,
+			effort: hasModelRoute && showEffort ? effortLabel : '',
+			effortOptions: effortCapability.known ? effortLevels : [],
+			effortValue,
+			effortDefault: effortCapability.defaultValue,
+			accessMode: permissionValue,
+			bypass: permissionValue === 'bypassPermissions',
+			away
+		});
 	});
+	/** The phone's effort bar, on its status line. */
+	export function setEffort(value: string) {
+		return activeSession.setEffortLevelOverride(value);
+	}
 </script>
 
 <div
@@ -692,7 +711,7 @@
 		<!-- What this chat can reach through the Vault. Renders only when the chat
 		     has a request, active access or a saved sign-in to offer, and, like the
 		     browser and terminal, only once the chat is under way. The phone has
-		     all three in its composer's row (ComposerContextLine). -->
+		     all three behind its tool button (ComposerLine). -->
 		{#if !ControlsSheet && !newChat}<VaultChip />{/if}
 
 
@@ -810,6 +829,7 @@
 	setupRow={mobileSheetRow}
 	sheet={mobileSheetKind}
 	{onTasksChange}
+	{onUsageChange}
 	{newChat}
 	panelId={mobilePanelId}
 	{inertToolbar}
@@ -826,12 +846,8 @@
 	onContextChoiceSelect={(choice) => activeSession.setContextWindowChoice(choice)}
 	contextStandardTokens={contextStandardTokens}
 	onContextStandardChange={(tokens) => activeSession.setContextStandardCap(tokens)}
-	effortOptions={effortLevels}
-	effortExplanation={effortCapability.explanation}
 	effortKnown={effortCapability.known}
-	effortDefaultValue={effortCapability.defaultValue}
 	{effortValue}
-	onEffortSelect={(value) => activeSession.setEffortLevelOverride(value)}
 	{fastSupported}
 	fastEnabled={fastMode}
 	{fastPending}

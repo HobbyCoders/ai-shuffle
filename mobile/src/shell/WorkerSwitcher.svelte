@@ -1,9 +1,9 @@
 <script lang="ts">
 	/**
 	 * WorkerSwitcher: which worker this phone is connected to, and the sheet that
-	 * connects it to another (issue #1816). Its name is a line on home and the
-	 * first line of the menu (WorkerName); both open this sheet, and a tap on a
-	 * worker there switches.
+	 * connects it to another (issue #1816). Its name is the first line of the
+	 * menu, and a line on home while the connection has trouble (WorkerName);
+	 * both open this sheet, and a tap on a worker there switches.
 	 *
 	 * The list is the app's (`worker-list` capability) joined with the page's own
 	 * directory, which knows what each worker's chats are doing; a browser and an
@@ -14,9 +14,13 @@
 	 * It is always mounted, because the Android app hides its own worker bar while
 	 * the page says it names the worker (native-shell.ts).
 	 * This is never where a chat runs: moving one chat is "Runs on" in Setup.
+	 *
+	 * An owner updates the workers from here too: one row says the next step, and
+	 * a worker says how its update stands. All of it is the update button's own
+	 * state (update-control); worker-updates.ts puts it in the sheet's words.
 	 */
 	import { onMount, untrack } from 'svelte';
-	import { Check, LoaderCircle, Plus } from 'lucide-svelte';
+	import { Check, LoaderCircle, Plus, RefreshCw } from 'lucide-svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
 	import StateLine from '$lib/components/ui/StateLine.svelte';
 	import type { Install } from '$lib/api/installs';
@@ -29,11 +33,16 @@
 	import { pendingSendReason } from '$lib/stores/session/message-sender';
 	import { isCallActiveFor, voiceCallState } from '$lib/services/voiceCall';
 	import { addNativeWorker, announceWorkerBar, connectNativeWorker, HANGUP_WAIT_MS, hasShellBridge, leaveCall, watchNativeConnect, watchNativeWorkers, type NativeWorker } from '$lib/api/native-shell';
+	import { updateControl } from '$lib/components/layout/sidebar/update-control.svelte';
+	import UpdateChoices from './UpdateChoices.svelte';
+	import { shieldTaps } from '$lib/components/ui/tap-shield';
+	import { choicesTitle, updateLine, updateStep } from './worker-updates';
 	import { connectionWorkers, mergeWorkers, switchRoute, workerKey, workerState, WORKER_SWITCH_CAPABILITY, type ConnectionWorker, type SwitchRoute } from './worker-connection';
 
 	interface Props {
 		/** Id of the connection in words, for the chat title this describes. */
 		labelId?: string;
+		isAdmin?: boolean;
 		open?: boolean;
 		/** Out: the connection in words ("Connected to <worker>"). */
 		label?: string;
@@ -45,7 +54,7 @@
 		trouble?: string | null;
 	}
 	let {
-		labelId, open = $bindable(false), label = $bindable(''), notable = $bindable(null), name = $bindable(null), trouble = $bindable(null)
+		labelId, isAdmin = false, open = $bindable(false), label = $bindable(''), notable = $bindable(null), name = $bindable(null), trouble = $bindable(null)
 	}: Props = $props();
 
 	const USUAL_KEY = 'ai-shuffle:usual-worker';
@@ -194,8 +203,31 @@
 
 	const connectingName = $derived(connecting?.name ?? null);
 	const lastName = remembered(NAME_KEY);
-	/** One worker in a browser leaves nothing to switch and nothing to add. */
-	const switchable = $derived(inApp || workers.length > 1);
+	// --- updates -----------------------------------------------------------------
+	/** Null for anyone who may not update: not the owner, updates off, an agent preview. */
+	const updates = $derived(isAdmin && updateControl.current?.allowed ? updateControl.current : null);
+	const step = $derived(updates && updateStep(updates, workers));
+	const choosing = $derived(!!updates?.panel);
+	// The second tap of a double tap must not press what the first one put under the
+	// finger: another page's rows, a restart where a download was, or the same
+	// choices for other workers.
+	let shown = '';
+	$effect(() => {
+		const page = !open ? '' : updates?.panel?.kind ?? (step?.restarts ? 'restart' : '');
+		const now = `${page} ${page && updates?.notSent}`.trim();
+		if (now !== shown) shieldTaps(!!page);
+		shown = now;
+	});
+	$effect(() => {
+		const control = updateControl.current;
+		const watching = open && isAdmin;
+		if (!control) return;
+		untrack(() => control.watch(watching));
+		return () => untrack(() => control.watch(false));
+	});
+
+	/** One worker in a browser leaves nothing to switch and nothing to add, unless it can be updated. */
+	const switchable = $derived(inApp || workers.length > 1 || !!updates);
 	$effect(() => {
 		label = connectingName ? `Connecting to ${connectingName}` : connectionLabel;
 		notable = connectingName ? `Connecting to ${connectingName}`
@@ -306,7 +338,11 @@
 
 <span class="sr-only" id={labelId}>{label}</span>
 
-<PhoneSheet {open} title="Workers" marker="connectedWorkerSheet" initialFocus="[aria-checked='true']" onClose={closeSheet}>
+<PhoneSheet {open} title={updates && choosing ? choicesTitle(updates) : 'Workers'} marker="connectedWorkerSheet" initialFocus="[aria-checked='true']"
+	onBack={choosing ? updates?.closePanel : undefined} onClose={closeSheet}>
+	{#if updates && choosing}
+		<UpdateChoices {updates} {workers} />
+	{:else}
 	{#if !loaded && !workers.length}
 		<p class="empty" role="status"><LoaderCircle size={16} class="conn-spin" aria-hidden="true" />Loading workers</p>
 	{:else}
@@ -323,6 +359,7 @@
 				{#each workers as worker (workerKey(worker))}
 					{@const going = connecting?.key === workerKey(worker)}
 					{@const state = going ? { line: 'working' as const, text: 'Connecting' } : workerState(worker)}
+					{@const update = updates && !going ? updateLine(updates, worker) : ''}
 					{@const reason = refused?.key === workerKey(worker) ? refused.reason : null}
 					<button type="button" class="phone-sheet-row wk" class:going class:off={worker.online === false && !going} data-worker={worker.id}
 						role="radio" aria-checked={worker.current} aria-disabled={!!connecting && !picked} onclick={() => connect(worker)}>
@@ -330,6 +367,7 @@
 						<span class="wk-text">
 							<span class="wk-who"><span class="wk-name">{worker.name}</span>{#if worker.current}<Check size={18} strokeWidth={2.2} aria-hidden="true" />{/if}</span>
 							<span class="wk-state" data-state={state.line}>{state.text}</span>
+							{#if update}<span class="wk-update">{update}</span>{/if}
 							{#if reason}<span class="wk-reason">{reason}</span>{/if}
 						</span>
 					</button>
@@ -339,10 +377,19 @@
 			<p class="empty">No workers found.</p>
 		{/if}
 	{/if}
+	{#if step && (!lost || step.busy)}
+		<button type="button" class="phone-sheet-row wk step" class:next={step.next} aria-disabled={!step.run || !!connecting} aria-busy={step.busy} aria-haspopup={step.opens ? 'dialog' : undefined}
+			onclick={() => { if (!connecting) step.run?.(); }}>
+			<span class="wk-line">{#if step.busy}<StateLine state="working" width={28} height={16} />{:else}<RefreshCw size={20} strokeWidth={1.8} aria-hidden="true" />{/if}</span>
+			<span class="grow">{step.label}{#if step.note}<small>{step.note}</small>{/if}{#if step.scope}<small>{step.scope}</small>{/if}</span>
+		</button>
+		<p class="sr-only" role="status">{step.said}</p>
+	{/if}
 	{#if inApp}
 		<button type="button" class="phone-sheet-row wk add" disabled={!!connecting} onclick={addWorker}>
 			<span class="wk-line"><Plus size={20} strokeWidth={1.8} aria-hidden="true" /></span>Add worker
 		</button>
+	{/if}
 	{/if}
 </PhoneSheet>
 
@@ -359,8 +406,11 @@
 	.wk-state { flex: none; font-size: 15px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 	.wk-state[data-state='needs'] { color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); }
 	.wk-reason { flex: 1 0 100%; font-size: 15px; line-height: 20px; color: var(--destructive); overflow-wrap: anywhere; }
+	.wk-update { flex: 1 0 100%; font-size: 15px; line-height: 20px; color: var(--muted-foreground); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 	.off .wk-name { color: var(--muted-foreground); }
-	.add { color: var(--muted-foreground); }
+	.add, .step { color: var(--muted-foreground); }
+	/* An update to take is worth a look; looking for one is not. */
+	.step.next { color: var(--foreground); }
 	.workers .wk { transition: opacity var(--dur-quick) ease; }
 	/* One worker is on its way: the rest step back. */
 	.switching .wk:not(.going) { opacity: 0.3; }

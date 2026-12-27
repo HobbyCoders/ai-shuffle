@@ -2,7 +2,7 @@
  * The Agent row in the phone's Setup sheet opens the shared agent menu
  * (ProfileSelector) as the sheet's own "Agent" page: one row per agent with
  * its description, a check on the current one, and a pick that saves and
- * slides back to the list. A name on the composer's context line opens the
+ * slides back to the list. A new chat's note about its agent opens the
  * same page straight away, with no list behind it. The page has its own Back
  * entry over the sheet's (#705).
  */
@@ -58,7 +58,7 @@ function props(overrides: Record<string, unknown> = {}) {
 		open: true, sheet: 'setup' as const, onClose: vi.fn(), onOpenChange: vi.fn(),
 		modelOptions: [], modelValue: 'opus', modelLabel: 'Opus', onModelSelect: vi.fn(),
 		contextChoice: 'standard' as const, onContextChoiceSelect: vi.fn(),
-		effortOptions: [], effortValue: null, onEffortSelect: vi.fn(),
+		effortValue: null,
 		permissionOptions: [{ value: 'default', label: 'Ask', description: '' }], permissionValue: 'default', onPermissionSelect: vi.fn(),
 		showSetup: true,
 		...overrides
@@ -73,7 +73,6 @@ async function openAgentPage(overrides: Record<string, unknown> = {}) {
 	session.store.set({ sessionId: null, mode: 'chat', profile: 'overseer', messages: [], activeTasks: [] });
 	const given = props(overrides);
 	const view = render(MobileComposerControlsSheet, { props: given });
-	await fireEvent.click(within(sheetPanel()).getByRole('button', { name: 'More' }));
 	const row = await within(sheetPanel()).findByRole('button', { name: 'Agent: Overseer' });
 	await fireEvent.click(row);
 	const menu = await within(agentPage()).findByRole('menu', { name: 'Agent selection' });
@@ -106,18 +105,16 @@ describe('Agent in Setup', () => {
 		await waitFor(() => expect(agentPage().querySelector('[role="menu"]')).toBeNull());
 	});
 
-	it('Escape goes back to the list, then closes More, then the sheet', async () => {
+	it('Escape goes back to the list, then closes the sheet', async () => {
 		const { given } = await openAgentPage();
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		await waitFor(() => expect(sheetPanel().getAttribute('aria-label')).toBe('Setup'));
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(within(sheetPanel()).getByRole('button', { name: 'More' })).toBeTruthy();
 		expect(given.onOpenChange).not.toHaveBeenCalledWith(false);
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
 	});
 
-	it('opens straight on the agent list from its name on the context line, with no way back', async () => {
+	it('opens straight on the agent list from the note on a new chat, with no way back', async () => {
 		session.store.set({ sessionId: null, mode: 'chat', profile: 'overseer', messages: [], activeTasks: [] });
 		const given = props({ setupRow: 'agent' });
 		render(MobileComposerControlsSheet, { props: given });

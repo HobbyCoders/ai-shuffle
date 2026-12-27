@@ -23,33 +23,27 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 });
 beforeEach(() => composerPreferences.set('modelEfforts', {}));
 import { effortRegistryFixture as payload } from '$lib/test-stubs/effort-registry';
-let dock: { component: { setMobileSheetOpen(open: boolean, row?: null, kind?: 'setup' | null): void } } | null = null;
+type DockHandle = { setMobileSheetOpen(open: boolean, row?: null, kind?: 'setup' | null): void; setEffort(value: string): void };
+let dock: { component: DockHandle } | null = null;
+/** What the phone's status line draws its effort word and bar from. */
+let setup: ComposerSetupState | null = null;
 const renderDock = () => {
- const view = render(ControlsDock, { props: {} });
+ const view = render(ControlsDock, { props: { onSetupChange: (state: ComposerSetupState) => { setup = state; } } });
  dock = view;
  return view;
 };
-/** Setup's effort bar, portaled to <body>; a model with one level has a button. */
-const panelBar = () => document.querySelector<HTMLInputElement>('.mcp [data-row="effort"] input[aria-label="Reasoning effort"]');
-const panelLevels = () => panelBar() ? Number(panelBar()!.max) + 1 : document.querySelectorAll('.mcp [data-row="effort"] .single').length;
-/** The level the sheet's effort bar stands on: what the chat runs at. */
-const shownEffort = () => panelBar()?.getAttribute('aria-valuetext');
-/** What the effort row says where there is no level to pick. */
+const lineLevels = () => setup?.effortOptions?.length ?? 0;
+/** The level the line's bar stands on: what the chat runs at. */
+const shownEffort = () => setup?.effortOptions?.find((o) => o.value === (setup?.effortValue ?? setup?.effortDefault))?.label;
+/** What Setup says where there is no level to pick. */
 const effortNote = () => document.querySelector('.mcp p[data-row="effort"]')?.textContent?.trim();
-const openMore = async () => {
- const more = document.querySelector<HTMLElement>('.mcp .phone-menu-more[aria-expanded="false"]');
- if (more) await fireEvent.click(more);
-};
-/** Setup opens through the dock's exported setter. An effort pick leaves it open. */
 const openPanel = async () => {
  dock!.component.setMobileSheetOpen(true, null, 'setup');
  await tick();
 };
-/** Pick a level in Setup. */
+/** Pick a level on the line's bar. */
 const pickLevel = async (index: number) => {
- await openPanel();
- await fireEvent.input(panelBar()!, { target: { value: String(index) } });
- await fireEvent.keyDown(panelBar()!, { key: 'Enter' });
+ dock!.component.setEffort(setup!.effortOptions![index].value);
  await tick();
 };
 afterEach(() => document.querySelectorAll('.mcp-portal').forEach((n) => n.remove()));
@@ -60,8 +54,7 @@ describe('ControlsDock dynamic effort', () => {
   await hydrateModelRegistry();
   activeSession.newChat();
   activeSession.setModelOverride('opus');
-  let setup: ComposerSetupState | null = null;
-  render(ControlsDock, { props: { onSetupChange: (state: ComposerSetupState) => { setup = state; } } });
+  renderDock();
   await tick();
   expect(setup).toMatchObject({ model: 'Select model', effort: '' });
   activeSession.setModelOverride('prov:codex:gpt-5.6-sol');
@@ -81,7 +74,7 @@ describe('ControlsDock dynamic effort', () => {
   await tick();
   const toggle = async () => {
    if (surface === 'desktop') await fireEvent.click(screen.getByRole('button', { name: /^Effort:/ }));
-   else { await openPanel(); await openMore(); }
+   else await openPanel();
    const control = screen.getByRole(surface === 'desktop' ? 'button' : 'switch', { name: 'Fast mode' });
    await fireEvent.click(control);
    await tick();
@@ -121,8 +114,7 @@ describe('ControlsDock dynamic effort', () => {
    expect(screen.getByRole('slider').getAttribute('max')).toBe('5');
    await fireEvent.input(screen.getByRole('slider'), { target: { value: '5' } });
   } else {
-   await openPanel();
-   expect(panelLevels()).toBe(6);
+   expect(lineLevels()).toBe(6);
    await pickLevel(5);
   }
   expect(get(activeSession).effortLevelOverride).toBe('ultra');
@@ -140,9 +132,8 @@ describe('ControlsDock dynamic effort', () => {
   if (surface === 'desktop') {
    expect(screen.getByRole('slider').getAttribute('max')).toBe('2');
   } else {
-   await openPanel();
-   expect(panelLevels()).toBe(3);
-   expect(panelBar()?.getAttribute('aria-valuetext')).toBe('Max');
+   expect(lineLevels()).toBe(3);
+   expect(shownEffort()).toBe('Max');
   }
  });
  it.each(['desktop', 'mobile'])('restores independent model efforts through the rendered %s controls', async surface => {
@@ -188,7 +179,6 @@ describe('ControlsDock dynamic effort', () => {
   const chip = () => screen.getByRole('button', { name: /^Effort:/ }).textContent?.trim();
   const shown = () => surface === 'desktop' ? chip() : shownEffort();
   if (surface === 'desktop') await fireEvent.click(screen.getByRole('button', { name: /^Effort:/ }));
-  else await openPanel();
   expect(shown()).toBe('High');
   expect(composerPreferences.effortForModel('opus')).toBeNull();
 
@@ -230,14 +220,13 @@ describe('ControlsDock dynamic effort', () => {
   // High and Max are equally close; the shared policy prefers the lower level.
   expect(get(activeSession).effortLevelOverride).toBe('high');
   expect(screen.getByRole('slider').getAttribute('max')).toBe('2');
-  await openPanel();
-  expect(panelLevels()).toBe(3);
+  expect(lineLevels()).toBe(3);
   activeSession.setModelOverride('prov:or:openai/gpt-5.6-sol');
   await tick();
-  expect(panelLevels()).toBe(6);
+  expect(lineLevels()).toBe(6);
   activeSession.setModelOverride('prov:or:seven');
   await tick();
-  expect(panelLevels()).toBe(7);
+  expect(lineLevels()).toBe(7);
   await pickLevel(0);
   expect(get(activeSession).effortLevelOverride).toBe('none');
   await pickLevel(1);
@@ -245,8 +234,7 @@ describe('ControlsDock dynamic effort', () => {
   activeSession.setModelOverride('prov:or:single');
   activeSession.setEffortLevelOverride('minimal');
   await tick();
-  await openPanel();
-  expect(panelLevels()).toBe(1);
+  expect(lineLevels()).toBe(1);
   expect(get(activeSession).effortLevelOverride).toBe('high');
  });
  it('distinguishes unknown from unsupported on both surfaces without wiping unknown pins', async () => {
@@ -263,15 +251,14 @@ describe('ControlsDock dynamic effort', () => {
   // The phone keeps the unknown pin visible and offers no levels to pick.
   await openPanel();
   expect(document.querySelector('.mcp [data-effort-pinned]')?.textContent?.trim()).toBe('Effort: minimal');
-  expect(panelLevels()).toBe(0);
+  expect(lineLevels()).toBe(0);
   expect(get(activeSession).effortLevelOverride).toBe('minimal');
   activeSession.setModelOverride('prov:or:unsupported');
   await tick();
   expect(get(activeSession).effortLevelOverride).toBeNull();
   // No pin is left to show, and a model without levels has no effort row at all.
   expect(document.querySelector('.mcp [data-effort-pinned]')).toBeNull();
-  await openMore();
   expect(effortNote()).toBeUndefined();
-  expect(panelLevels()).toBe(0);
+  expect(lineLevels()).toBe(0);
  });
 });

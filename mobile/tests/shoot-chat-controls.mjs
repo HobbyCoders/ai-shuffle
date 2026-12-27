@@ -22,16 +22,21 @@ async function open(query = '', { height = 844, reducedMotion = 'reduce' } = {})
 	page.on('pageerror', (e) => errors.push(`${query}: ${e.message}`));
 	page.on('console', (m) => { if (m.type() === 'error') errors.push(`${query}: ${m.text()}`); });
 	await page.goto(`${BASE}${query}`);
-	await page.waitForSelector('.composer-context-line', { timeout: 20000 });
+	await page.waitForSelector('.composer-line', { timeout: 20000 });
 	await page.waitForTimeout(600);
 	return page;
 }
 const shot = (page, name) => page.screenshot({ path: `${out}/${name}.png` });
 
-const line = (page) => page.locator('.composer-context-line');
-/** Tap a control and wait for the sheet with that title. */
-async function openSheet(page, opener, title) {
-	await opener.click();
+const line = (page) => page.locator('.composer-line');
+/** Take the tools out and run one. */
+async function useTool(page, tool) {
+	await page.locator('[data-tools-toggle]').click();
+	await line(page).locator(`[data-tool="${tool}"]`).click();
+}
+/** Run a tool and wait for the sheet with that title. */
+async function openSheet(page, tool, title) {
+	await useTool(page, tool);
 	await page.getByRole('dialog', { name: title, exact: true }).waitFor({ timeout: 5000 });
 	await page.waitForTimeout(400);
 }
@@ -45,10 +50,10 @@ const scenarios = {
 	async rest(theme) {
 		const page = await open(`?theme=${theme}`);
 		await shot(page, `${theme}-1-rest`);
-		await openSheet(page, line(page).locator('[data-controls-trigger]'), 'Setup');
+		await openSheet(page, 'setup', 'Setup');
 		await shot(page, `${theme}-5-setup`);
 		await closeSheet(page);
-		await line(page).locator('[data-tasks-trigger]').click();
+		await useTool(page, 'tasks');
 		await page.locator('.mcp.shown [data-page="tasks"]').waitFor({ timeout: 5000 });
 		await page.waitForTimeout(400);
 		await shot(page, `${theme}-6-tasks`);
@@ -86,7 +91,7 @@ const scenarios = {
 	// Setup's Runs on row opens its own page (the row is fixed text when the chat cannot move).
 	async runsOn(theme) {
 		const page = await open(`?theme=${theme}`);
-		await openSheet(page, line(page).locator('[data-controls-trigger]'), 'Setup');
+		await openSheet(page, 'setup', 'Setup');
 		const runner = page.locator('.mcp.shown').getByRole('button', { name: /^(Runner:|Runs on )/ });
 		if (await runner.count()) { await runner.first().click(); await page.waitForTimeout(600); }
 		await shot(page, `${theme}-13-runs-on-menu`);
@@ -105,7 +110,7 @@ const scenarios = {
 	// Dragging a sheet's header down closes it.
 	async drag(theme) {
 		const page = await open(`?theme=${theme}&prompt=none`, { reducedMotion: 'no-preference' });
-		await openSheet(page, line(page).locator('[data-controls-trigger]'), 'Setup');
+		await openSheet(page, 'setup', 'Setup');
 		const head = await page.locator('.mcp.shown .mcp-head').boundingBox();
 		const x = head.x + head.width / 2, y = head.y + 6;
 		await page.mouse.move(x, y);
@@ -122,8 +127,7 @@ const scenarios = {
 	async contextBound(theme) {
 		for (const bound of ['unknown', 'server']) {
 			const page = await open(`?theme=${theme}&prompt=none&bound=${bound}`);
-			await openSheet(page, line(page).locator('[data-controls-trigger]'), 'Setup');
-			await page.locator('.mcp.shown [data-row="usage"]').click();
+			await line(page).locator('[data-line="usage"]').click();
 			await page.waitForTimeout(400);
 			await shot(page, `${theme}-22-context-${bound}-sheet`);
 			await page.close();

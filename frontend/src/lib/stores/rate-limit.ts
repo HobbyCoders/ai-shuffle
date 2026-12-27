@@ -510,16 +510,24 @@ export function effectivePct(w: UsageWindow, nowMs: number): number {
 	return _displayPct(w.utilization);
 }
 
+/**
+ * Remaining quota before rounding, for comparing: a rounded 10.4 passes for 10.
+ * Full once the window has reset. `reportsUsed`: the window counts what is used.
+ */
+export function exactRemainingPct(w: { utilization: number; resets_at?: string | null }, nowMs: number, reportsUsed: boolean): number {
+	if (windowRolledOver(w, nowMs)) return 100;
+	const pct = _clampPct(w.utilization);
+	return reportsUsed ? 100 - pct : pct;
+}
+
 /** Remaining quota as last reported; full once the window has reset. */
 export function reportedRemainingPct(w: UsageWindow, nowMs: number): number {
-	if (windowRolledOver(w, nowMs)) return 100;
-	return _displayPct(w.utilization);
+	return _displayPct(exactRemainingPct(w, nowMs, false));
 }
 
 /** Remaining quota from a used-quota report; full once the window has reset. */
 export function remainingFromUsedPct(w: { utilization: number; resets_at?: string | null }, nowMs: number): number {
-	if (windowRolledOver(w, nowMs)) return 100;
-	return _displayPct(100 - _clampPct(w.utilization));
+	return _displayPct(exactRemainingPct(w, nowMs, true));
 }
 
 /** Format a countdown like "3h 12m" / "12m 4s"; '' once the reset has passed. */

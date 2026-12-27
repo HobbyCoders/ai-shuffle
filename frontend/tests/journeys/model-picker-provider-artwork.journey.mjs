@@ -1,6 +1,6 @@
 // Real picker DOM with a controlled registry; no provider credentials or calls.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openChatSetup, openPopup, showSidebar, startPhoneChat } from './lib/app.mjs';
+import { expect, gotoApp, openPopup, showSidebar, startPhoneChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const opusProviders = [['Antigravity', 'antigravity'], ['Claude', 'claude'], ['Private Gateway', 'custom']];
@@ -70,9 +70,8 @@ function composerCase(native = false) {
 		setup: (ctx) => load(ctx, native),
 		async act({ page, mark, log }) {
 			await mark('open the composer model picker');
-			// A popover at desktop width; a phone lists the models behind Setup's model name.
+			// A popover at desktop width; a phone opens its Model sheet from the status line.
 			if (!(await picker(page).isVisible())) {
-				await openChatSetup(page);
 				await openPopup(page.getByRole('button', { name: /^Model: / }).filter({ visible: true }).first(), picker(page));
 			}
 			await checkRows(page);

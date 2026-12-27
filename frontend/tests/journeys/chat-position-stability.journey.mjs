@@ -169,7 +169,7 @@ async function openHistory(ctx) {
 
 async function pickNativeAgent({ page, variant }) {
 	const inMobileShell = mobile && variant.viewport === 'phone';
-	// The context line under the composer names the agent too: pick in the Setup sheet.
+	// Setup's tool names the agent too: pick in the Setup sheet.
 	const setup = page.locator('.mcp.shown[data-sheet="setup"]');
 	const opened = inMobileShell && await openChatSetup(page);
 	await pickAgent(page, inMobileShell ? setup : page);

@@ -694,8 +694,9 @@ export type UsageLimitsSnapshot = UsageSnapshot;
  * the usage pill before the first `usage_snapshot` WS event arrives. Pass
  * `refresh=true` to force a live fetch (and provider-usage poll) on the server.
  */
-export async function getUsageLimits(refresh = false): Promise<UsageLimitsSnapshot> {
+export async function getUsageLimits(refresh = false, reuse = true): Promise<UsageLimitsSnapshot> {
 	if (refresh) return api.get<UsageLimitsSnapshot>('/usage/limits?refresh=true');
+	if (!reuse) return api.get<UsageLimitsSnapshot>('/usage/limits');
 	// The composer asks again whenever its model resolves; the reading changes
 	// through usage_snapshot events and forced refreshes, not within seconds.
 	return api.getShared<UsageLimitsSnapshot>('/usage/limits', { maxAgeMs: USAGE_LIMITS_REUSE_MS });

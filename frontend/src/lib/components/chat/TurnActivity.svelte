@@ -33,11 +33,13 @@
 	import { formatDuration } from '$lib/utils/work-log';
 	import { formatTokenCount } from './context-usage';
 	import type { MatrixPattern } from './dot-matrix';
+	import type { TurnElapsed } from './turn-clock';
 	import LivePill from './LivePill.svelte';
 	import StateIcon from '$lib/components/ui/StateIcon.svelte';
 
 	interface Props {
-		startedAt?: string | null;
+		/** The turn's reading at a given moment (turn-clock.ts). */
+		elapsedAt?: TurnElapsed | null;
 		compaction?: LiveCompaction | null;
 		/** False when only a compaction may show: with nothing to report the
 		 *  line renders nothing instead of "Working…". */
@@ -48,7 +50,7 @@
 		thinking?: { tokens: number; at: number } | null;
 	}
 
-	let { startedAt = null, compaction = null, working = true, queued = false, thinking = null }: Props = $props();
+	let { elapsedAt = null, compaction = null, working = true, queued = false, thinking = null }: Props = $props();
 	let now = $state(Date.now());
 	let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -67,7 +69,8 @@
 		return formatDuration(Math.max(0, now - start));
 	}
 
-	const elapsed = $derived(since(startedAt));
+	const elapsedMs = $derived(elapsedAt?.(now) ?? null);
+	const elapsed = $derived(elapsedMs === null ? null : formatDuration(elapsedMs));
 	const shownCompaction = $derived(compactionVisible(compaction, now) ? compaction : null);
 	/** The pill: what is happening, then the quiet rest of the line. */
 	const pill = $derived.by((): { label: string; detail?: string; pattern: MatrixPattern } => {

@@ -90,7 +90,7 @@ function props() {
 		open: true, onClose: vi.fn(), onOpenChange: vi.fn(),
 		modelOptions: [], modelValue: 'opus', modelLabel: 'Opus', onModelSelect: vi.fn(),
 		contextChoice: 'standard' as const, onContextChoiceSelect: vi.fn(),
-		effortOptions: [], effortValue: null, onEffortSelect: vi.fn(),
+		effortValue: null,
 		permissionOptions: [{ value: 'default', label: 'Ask', description: '' }], permissionValue: 'default', onPermissionSelect: vi.fn(),
 		showSetup: true
 	};
@@ -99,7 +99,6 @@ function props() {
 async function openRunsOn() {
 	render(MobileComposerControlsSheet, { props: props() });
 	const panel = document.querySelector<HTMLElement>('.mcp')!;
-	await fireEvent.click(within(panel).getByRole('button', { name: 'More' }));
 	const row = await within(panel).findByRole('button', { name: 'Runner: DesktopWorker' });
 	expect(row.classList.contains('mode-trigger')).toBe(true);
 	expect(row.closest('.mcp-setup')).toBeTruthy();

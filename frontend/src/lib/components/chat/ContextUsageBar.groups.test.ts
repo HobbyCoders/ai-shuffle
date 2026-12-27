@@ -2,7 +2,7 @@
  * ContextUsageBar — which accounts the chat uses, read on the phone's page:
  * its Subscriptions / API keys groups. Each group starts
  * collapsed and remembers its open state. Collapsed, a group shows only what
- * the current chat uses: the plan it runs on (its weekly window), or the API
+ * the current chat uses: the plan it runs on, or the API
  * key it runs on, else the paid API its tools last billed. The account the
  * chat uses is tagged "in use" inside an open group.
  */
@@ -182,7 +182,7 @@ describe('usage groups', () => {
 		const container = await open();
 		expect(group(container, 'group:api').summary()).toBe('fal.ai $8.40 left');
 		// The plan the chat runs on still heads the subscriptions group.
-		expect(group(container, 'group:subscriptions').summary()).toMatch(/^Claude · Weekly/);
+		expect(group(container, 'group:subscriptions').summary()).toBe('Claude · 5-hour 70% left');
 	});
 
 	it.each([

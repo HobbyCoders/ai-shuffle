@@ -77,9 +77,9 @@ export type ComposerSetupRow = 'agent' | 'project' | 'branch' | 'worker';
 /** The phone's sheets, one per question (docs/specs/phone-chat-controls.md). */
 export type ComposerSheetKind = 'model' | 'permissions' | 'usage' | 'setup' | 'tasks';
 
-/** What the Tasks button in the phone composer's row needs to know. */
+/** What Tasks in the phone composer's tool row needs to know. */
 export interface ComposerTasksState {
-	/** There are tasks or watches to list: the button shows. */
+	/** There are tasks or watches to list: Tasks is in the row. */
 	shown: boolean;
 	/** Tasks running now (watches alone do not count). */
 	running: number;
@@ -87,25 +87,51 @@ export interface ComposerTasksState {
 	label: string;
 }
 
-/** What Setup in the phone composer's control row says about the chat's run. */
+/** What the phone composer's status line and tools say about the chat's run. */
 export interface ComposerSetupState {
 	/** The model that runs, as the desktop control names it. */
 	model: string;
+	/** The model cannot be changed in this chat. */
+	modelLocked?: boolean;
 	/** The effort it runs at, or empty for a model without levels. */
 	effort?: string;
-	/** The permission mode in words, or empty while the chat's own setting loads. */
-	access: string;
-	/** Every tool runs unasked: Setup carries the crossed shield. */
+	/** The levels the effort bar offers; empty when the effort cannot be changed. */
+	effortOptions?: ComposerControlOption[];
+	effortValue?: string | null;
+	/** The level the model runs at while none is picked. */
+	effortDefault?: string | null;
+	/** The permission mode, or null while the chat's own setting loads. */
+	accessMode?: string | null;
+	/** Every tool runs unasked: the tool button carries the crossed shield. */
 	bypass: boolean;
-	/** The agent decides alone in this chat: Setup carries the moon. */
+	/** The agent decides alone in this chat: the tool button carries the moon. */
 	away: boolean;
+}
+
+/** How full this chat's context is, and the plan it runs on when that is nearly used up. */
+export interface ComposerUsageState {
+	/** There is a reading. Without one the line shows no number. */
+	read: boolean;
+	percent: number;
+	/** More is in context than the model's window holds. */
+	over: boolean;
+	/** Tokens used, formatted, when the model's window is unknown and no percentage exists. */
+	used: string | null;
+	severity: 'neutral' | 'warning' | 'danger';
+	plan: ComposerPlanLow | null;
+}
+
+/** A plan limit or balance that is nearly gone: "Plan 8% left". `over`: nothing is left. */
+export interface ComposerPlanLow {
+	text: string;
+	over: boolean;
 }
 
 /** Props `ControlsDock` hands the mobile controls sheet. */
 export interface ComposerSheetProps {
 	open: boolean;
 	/**
-	 * The sheet the composer's control row asked for ("Setup", the task list).
+	 * The sheet the composer's line asked for (the model, Setup, the task list).
 	 */
 	sheet?: ComposerSheetKind | null;
 	/**
@@ -115,6 +141,8 @@ export interface ComposerSheetProps {
 	setupRow?: ComposerSetupRow | null;
 	/** The task list gained or lost its rows, or the running count changed. */
 	onTasksChange?: (state: ComposerTasksState) => void;
+	/** The chat's context reading or its plan changed. */
+	onUsageChange?: (state: ComposerUsageState) => void;
 	/** A new chat, before its first message: Setup is the `New session` region. */
 	newChat?: boolean;
 	onClose: () => void;
@@ -134,14 +162,9 @@ export interface ComposerSheetProps {
 	/** The Standard cap in effect; with the setter, Standard is adjustable. */
 	contextStandardTokens?: number | null;
 	onContextStandardChange?: (tokens: number) => void | Promise<void>;
-	effortOptions: ComposerControlOption[];
-	effortExplanation?: string;
+	/** The model's levels are known: its bar is on the composer's status line. If not, Setup says so. */
 	effortKnown?: boolean;
-	/** The level the model runs at while none is picked. */
-	effortDefaultValue?: string | null;
 	effortValue: string | null;
-	/** `null` is a chat that never picked one: the model's own default. */
-	onEffortSelect: (value: string | null) => void;
 	fastSupported?: boolean;
 	fastEnabled?: boolean;
 	/** The chat's own Fast setting has not loaded yet (#418): show it loading and hold the toggle. */
