@@ -48,7 +48,7 @@
 	const facts = $derived.by(() => {
 		if (!inbox) return '';
 		const count = `${shown.length} ${serverState === 'all' ? (shown.length === 1 ? 'pull request' : 'pull requests') : serverState}`;
-		const checked = (checks: string) => shown.filter((pr) => pr.state === 'open' && pr.checks === checks).length;
+		const checked = (checks: string) => shown.filter((pr) => pr.state !== 'merged' && pr.state !== 'closed' && pr.checks === checks).length;
 		const passed = checked('passing'), failed = checked('failing');
 		return [count, passed ? `checks passed on ${passed}` : '', failed ? `checks failed on ${failed}` : ''].filter(Boolean).join(', ');
 	});
