@@ -229,6 +229,99 @@ async def test_cleanup_removes_worktree_and_branch(live_worktree):
     assert listed == {os.path.realpath(repo)}
 
 
+def _merged_and_legacy(project, tmp_path):
+    """A canonical session's checkout A, and a legacy row's checkout B whose
+    nested worktree holds an unsaved file."""
+    from app.core.config import settings
+    from app.db import checkouts, projects_v2
+
+    repo, record = project
+    v2 = projects_v2.upsert_project("git:two-checkouts", name="Two")["id"]
+    checkouts.upsert_checkout(v2, settings.effective_instance_id, str(repo))
+    merged, legacy = tmp_path / "merged", tmp_path / "legacy"
+    git(repo, "worktree", "add", "-q", "-b", "feature/a", str(merged))
+    git(repo, "worktree", "add", "-q", "-b", "feature/b", str(legacy))
+    checkouts.upsert_checkout(v2, settings.effective_instance_id, str(merged), branch="feature/a")
+    _worktree_row(record, "feature/b", legacy, status=WorktreeStatus.ACTIVE)
+    unsaved = legacy / ".fluid" / "worktrees" / "child" / "unsaved"
+    git(legacy, "worktree", "add", "-q", "--detach", str(unsaved.parent))
+    unsaved.write_text("work")
+    # Adoption kept the legacy ID on a session that now runs in A.
+    database.create_session("canonical", "default", project_id="p1", project_v2_id=v2, worktree_id="wt-1")
+    database.set_session_branch("canonical", "feature/a", v2)
+    return v2, merged, legacy, unsaved
+
+
+@pytest.fixture
+def stopped(monkeypatch):
+    """Every bound session is busy; stopping one only records it."""
+    import app.api.git_operations as gitops
+
+    stopped = []
+
+    async def stop(sid):
+        stopped.append(sid)
+
+    monkeypatch.setattr(gitops, "_session_is_busy", lambda sid: sid not in stopped)
+    monkeypatch.setattr(gitops, "_stop_session_for_cleanup", stop)
+    return stopped
+
+
+def _cleanup_op():
+    import app.api.git_operations as gitops
+
+    return gitops.Operation(project_id="p1", kind="ship", steps=[gitops._step("cleanup", "Clean up branch")])
+
+
+async def test_ship_cleanup_never_removes_a_checkout_other_than_the_merged_one(project, tmp_path, stopped):
+    import app.api.git_operations as gitops
+    from app.api.git_helpers import get_working_dir_async
+
+    _, merged, legacy, unsaved = _merged_and_legacy(project, tmp_path)
+    working_dir = await get_working_dir_async("p1", "wt-1", "canonical")
+    assert working_dir == str(merged)  # Ship merges A although the request names B's row
+    op = _cleanup_op()
+    await gitops._do_cleanup(op, working_dir, "wt-1", "feature/a", "main", "canonical")
+
+    assert unsaved.read_text() == "work"
+    assert merged.is_dir() and _branch_of(legacy) == "feature/b"
+    assert op.steps[0]["status"] == "warning"
+    assert op.steps[0]["detail"] == "Skipped: this worktree is not the checkout that was merged"
+    assert stopped == []
+
+
+async def test_ship_cleanup_checks_the_legacy_folder_it_removes(project, tmp_path, stopped):
+    """Same folder: its nested checkout keeps it, and its users are found by path."""
+    import app.api.git_operations as gitops
+    from app.core.config import settings
+    from app.db import checkouts
+
+    v2, _, legacy, unsaved = _merged_and_legacy(project, tmp_path)
+    op = _cleanup_op()
+    await gitops._do_cleanup(op, str(legacy), "wt-1", "feature/b", "main", None)
+    assert unsaved.read_text() == "work" and stopped == []
+    assert op.steps[0]["detail"] == "Skipped: another checkout is inside this worktree"
+
+    git(legacy, "worktree", "remove", "--force", str(unsaved.parent))
+    # A canonical session at the same folder has no legacy ID to be found by.
+    checkouts.upsert_checkout(v2, settings.effective_instance_id, str(legacy), branch="feature/b")
+    database.create_session("by-path", "default", project_v2_id=v2)
+    database.set_session_branch("by-path", "feature/b", v2)
+    await gitops._do_cleanup(op, str(legacy), "wt-1", "feature/b", "main", None)
+    assert sorted(stopped) == ["by-path", "canonical"]
+    assert op.steps[0]["status"] == "done" and not legacy.exists()
+
+
+async def test_cleanup_refuses_a_row_that_moved_after_it_was_checked(project, tmp_path):
+    repo, record = project
+    path = tmp_path / "moved"
+    git(repo, "worktree", "add", "-q", "-b", "feature/live", str(path))
+    _worktree_row(record, "feature/live", path)
+    with pytest.raises(WorktreeError, match="no longer points at"):
+        await worktree_manager.cleanup_worktree("wt-1", expected_path=str(tmp_path / "checked"))
+    assert path.is_dir()
+
+
 async def test_ship_cleanup_stops_sessions_and_removes_provisioned_worktree(
     project, tmp_path, monkeypatch
 ):

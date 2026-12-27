@@ -257,7 +257,7 @@ def _gh_unavailable_error(branch: str, exc: Exception) -> HTTPException:
 def _session_is_busy(session_id: Optional[str]) -> bool:
     """True if *session_id* is mid-turn OR has live background work.
 
-    A parked session with a running sub-agent or backgrounded shell still counts
+    A parked session with a running sub-agent, backgrounded shell or Monitor counts
     as busy — the cleanup step must not yank its worktree/branch out from under
     that work, even though the session itself is not actively streaming.
 
@@ -276,7 +276,8 @@ def _session_is_busy(session_id: Optional[str]) -> bool:
     except Exception:
         logger.exception("liveness: has_active_run failed for %s", session_id)
     try:
-        if task_registry.has_active_background_work(session_id):
+        if (task_registry.has_active_background_work(session_id)
+                or task_registry.has_running_monitor_shell(session_id)):
             return True
     except Exception:
         logger.exception("liveness: has_active_background_work failed for %s", session_id)
@@ -329,11 +330,11 @@ def _checkout_busy_session_ids(project_id: str, working_dir: str) -> Optional[Li
 
     Resolve each busy session using the same cwd authority as git actions, so
     unrelated branches of the project are left alone. ``None`` when the lookup
-    fails or a busy session's cwd is unknown: that is not evidence that
-    deletion is safe, and the session may be unrelated work that must not be
-    stopped.
+    fails, a busy session's cwd is unknown, or it works in another checkout
+    inside this one: that is not evidence that deletion is safe, and the
+    session may be unrelated work that must not be stopped.
     """
-    from app.core.project_resolver import resolve_existing_cwd
+    from app.core.project_resolver import refused_checkout_path, resolve_existing_cwd
     from app.db.checkouts import get_checkouts_by_path
     from app.db.sessions import list_sessions_for_cleanup
     from app.db import database
@@ -357,14 +358,52 @@ def _checkout_busy_session_ids(project_id: str, working_dir: str) -> Optional[Li
                 cwd = get_worktree_working_dir(worktree) if worktree else None
             else:
                 cwd = resolve_existing_cwd(session)
+                if not cwd:
+                    # Off its branch in a known folder outside this one:
+                    # unrelated (#2409). Otherwise keep the checkout rather
+                    # than stop its work.
+                    refused = refused_checkout_path(session)
+                    if refused and not Path(refused).resolve().is_relative_to(target):
+                        continue
             if not cwd:
                 return None
-            if Path(cwd).resolve() == target:
+            folder = Path(cwd).resolve()
+            if folder == target:
                 busy.append(sid)
+            elif folder.is_relative_to(target):
+                return None
     except Exception:
         logger.exception("Failed to check active sessions for checkout %s", working_dir)
         return None
     return busy
+
+
+def _cleanup_target(working_dir: str, worktree_id: Optional[str]) -> Optional[str]:
+    """The one directory a worktree cleanup checks and removes, else ``None``.
+
+    A request can carry a legacy ID its session kept from another worker, and
+    Git actions then ignore that row (``git_helpers._resolve_working_dir``). It
+    must never decide which folder goes: only the merged checkout may.
+    """
+    if not worktree_id:
+        return working_dir
+    from app.core.project_utils import get_worktree_working_dir
+    from app.db import database
+
+    worktree = database.get_worktree(worktree_id)
+    target = get_worktree_working_dir(worktree) if worktree else None
+    return target if target and Path(target).resolve() == Path(working_dir).resolve() else None
+
+
+def _cleanup_busy_session_ids(
+    project_id: str, target: str, worktree_id: Optional[str],
+) -> Optional[List[str]]:
+    """Busy sessions using *target*, plus those bound to its legacy row."""
+    busy = _checkout_busy_session_ids(project_id, target)
+    if busy is None or not worktree_id:
+        return busy
+    bound = _worktree_busy_session_ids(worktree_id)
+    return None if bound is None else list(dict.fromkeys([*bound, *busy]))
 
 
 async def _stop_session_for_cleanup(session_id: str) -> None:
@@ -690,12 +729,27 @@ async def _do_cleanup(
     stopped = 0
     if worktree_id or linked_worktree:
         where = "worktree" if worktree_id else "checkout"
-        if worktree_id:
-            busy = await asyncio.to_thread(_worktree_busy_session_ids, worktree_id)
-        else:
-            busy = await asyncio.to_thread(
-                _checkout_busy_session_ids, op.project_id, working_dir
+        # Every check below and the removal itself use this one path.
+        try:
+            target = await asyncio.to_thread(_cleanup_target, working_dir, worktree_id)
+            nested = bool(target) and await run_git(git_service.nested_worktrees, target)
+        except Exception:
+            logger.exception("Failed to check what cleanup of %s would remove", working_dir)
+            op.set_step(
+                "cleanup", STEP_WARNING, detail=f"Skipped: could not tell what removing this {where} would delete",
             )
+            return
+        if not target or nested:
+            op.set_step(
+                "cleanup",
+                STEP_WARNING,
+                detail=(
+                    f"Skipped: another checkout is inside this {where}" if target
+                    else "Skipped: this worktree is not the checkout that was merged"
+                ),
+            )
+            return
+        busy = await asyncio.to_thread(_cleanup_busy_session_ids, op.project_id, target, worktree_id)
         if busy is None:
             op.set_step(
                 "cleanup",
@@ -729,10 +783,12 @@ async def _do_cleanup(
     try:
         if worktree_id or linked_worktree:
             if worktree_id:
-                ok = await worktree_manager.cleanup_worktree(worktree_id, keep_branch=False)
+                ok = await worktree_manager.cleanup_worktree(
+                    worktree_id, keep_branch=False, expected_path=target,
+                )
             else:
                 ok = await _cleanup_linked_worktree(
-                    op, working_dir, feature_branch, default_branch, session_id
+                    op, target, feature_branch, default_branch, session_id
                 )
             if ok:
                 detail = "Removed worktree"
