@@ -221,10 +221,11 @@ def _sent(request_input):
             for part in item["content"] if part["type"] == "input_audio"]
 
 
-async def _listen(results, turns, refuse=None):
+async def _listen(results, turns, refuse=None, cell=None):
     """Run turns against a fake endpoint. A turn is the number of ``listen`` calls it makes.
 
     ``refuse`` is the number of the request the endpoint rejects for its audio.
+    ``cell`` is a program to run instead of a direct call (code mode).
     """
     calls = []
     registry = ToolRegistry()
@@ -247,8 +248,9 @@ async def _listen(results, turns, refuse=None):
                 "param": "input", "code": "audio_too_large"}})
         if script[len(calls) - 1] == "text":
             return _sse(_CREATED + _TEXT + _COMPLETED)
-        item = {"id": f"fc_{len(calls)}", "type": "function_call", "name": "listen",
-                "call_id": f"call_{len(calls)}", "arguments": json.dumps({"n": len(calls)})}
+        args = {"code": cell} if cell else {"n": len(calls)}
+        item = {"id": f"fc_{len(calls)}", "type": "function_call", "name": "run_python" if cell else "listen",
+                "call_id": f"call_{len(calls)}", "arguments": json.dumps(args)}
         return _sse(_CREATED + _event("response.output_item.added", {"item": item})
                     + _event("response.output_item.done", {"item": item}) + _COMPLETED)
 
@@ -256,6 +258,7 @@ async def _listen(results, turns, refuse=None):
         loop = NativeLoop(
             provider=_subscription(http_client=http), store=MemoryStore(), model=MODEL,
             registry=registry, permissions=PermissionEngine("never_ask"),
+            codemode=CodeModeSession(registry) if cell else None,
         )
         try:
             for n in range(len(turns)):
@@ -282,6 +285,27 @@ async def test_recording_stays_for_follow_up_turns_and_clips_do_not():
         part = items[index + 1]["content"][1]
         assert part == {"type": "input_audio", "audio_url": url}
     assert song not in persisted
+
+
+@pytest.mark.parametrize("code_mode", [False, True])
+async def test_clips_and_recordings_do_not_push_each_other_out(code_mode):
+    """One recording, five clips, then four more recordings: only a clip goes."""
+    songs = [ToolAudio(data=_recording(5, bytes([n])), media_type=RECORDING_TYPE) for n in range(1, 6)]
+    clips = [ToolAudio(data=base64.b64encode(bytes([n]) * 32).decode()) for n in range(1, 6)]
+    audio = (songs[0], *clips, *songs[1:])
+    if code_mode:
+        results = [ToolOutcome(text=f"part {n}", audio=(one,)) for n, one in enumerate(audio)]
+        cell = "from tools.listen import listen\nfor n in range(10):\n    print(listen(n=n))"
+    else:
+        results, cell = [ToolOutcome(text="ok", audio=audio)], None
+    calls, _, _ = await _listen(results, [1, 0], cell=cell)
+    names = {one.data: f"{kind}{n}" for kind, group in (("song", songs), ("clip", clips))
+             for n, one in enumerate(group, 1)}
+    heard = [[names[url.partition("base64,")[2]] for url in _sent(c)] for c in calls]
+    assert heard[1] == ["song1", "clip2", "clip3", "clip4", "clip5", "song2", "song3", "song4", "song5"]
+    assert heard[2] == ["song1", "song2", "song3", "song4", "song5"]
+    result = next(json.dumps(i["output"]) for i in calls[1] if i["type"] == "function_call_output")
+    assert "Earlier audio omitted" in result and "no longer attached" not in result
 
 
 async def test_refused_recording_does_not_break_later_turns():
@@ -311,5 +335,5 @@ def test_recording_validation():
     assert not valid_audio(longest, 24000, "audio/pcm") and not valid_audio(PCM, 24000, "audio/x")
     assert not valid_audio("bad!", 24000, RECORDING_TYPE)
     # Only the host's own decoder makes recordings: a tool's MP3 is not passed on.
-    outcome = _normalize({"audio": [{"data": longest, "media_type": RECORDING_TYPE}]})
+    outcome = _normalize({"audio": [{"data": PCM, "media_type": RECORDING_TYPE}]})
     assert not outcome.audio and "omitted" in outcome.text

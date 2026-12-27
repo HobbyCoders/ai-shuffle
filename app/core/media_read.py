@@ -152,8 +152,10 @@ def _decode(
     first, last = samples, 0
     resampler = av.AudioResampler(format="s16", layout="mono", rate=_RATE)
 
+    overrun = False
+
     def collect(frame: Any) -> None:
-        nonlocal first, last
+        nonlocal first, last, overrun
         if frame is not None and (
             frame.sample_rate <= 0 or frame.samples > frame.sample_rate * 4
         ):
@@ -163,6 +165,9 @@ def _decode(
                 raise _ClipError("Cannot locate this clip: missing audio timestamps.")
             pos = round((chunk.time - origin - start) * _RATE)
             lo, hi = max(0, pos), min(samples, pos + chunk.samples)
+            # The last frame can cross the end with no later frame to show that
+            # the file goes on. One sample over is only rounding.
+            overrun = overrun or pos + chunk.samples > samples + 1
             if hi > lo:
                 view = memoryview(chunk.planes[0])
                 pcm[2 * lo : 2 * hi] = view[2 * (lo - pos) : 2 * (hi - pos)]
@@ -211,9 +216,13 @@ def _decode(
             "No media samples in this interval. Try an earlier start_seconds."
         )
 
-    more = bool(finished) if recording or duration <= 0 else end < duration
-    if recording and not more:
-        duration = end = start + last / _RATE
+    more = bool(finished) if duration <= 0 else end < duration
+    if recording:
+        more = bool(finished) or overrun
+        if not more:
+            duration = end = start + last / _RATE
+        elif duration <= end:
+            duration = 0  # The estimate is wrong: there is sound after it.
     total = f"{duration:.3f}s" if duration > 0 else "unknown"
     notes = [f"Duration: {total}. Clip window: {start:.3f}–{end:.3f}s."]
     if frames:

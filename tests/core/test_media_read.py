@@ -199,6 +199,24 @@ async def test_wrong_duration_estimate_does_not_cut_the_end_off(tmp_path):
     assert not out.is_error, out.text
     assert recording_seconds(out.audio[0].data) == pytest.approx(25, abs=0.5)
     assert "Duration: 25." in out.text and "End of media" in out.text
+    part = await read.handler({"file_path": path.name, "duration_seconds": 20}, _ctx(tmp_path))
+    assert "Duration: unknown" in part.text and "start_seconds=20" in part.text
+
+
+@pytest.mark.asyncio
+async def test_last_frame_crossing_the_end_is_not_the_end_of_the_file(tmp_path):
+    pytest.importorskip("av")
+    path = tmp_path / "edge.wav"
+    _wav(path, (1000, 12))
+    exact = await read.handler({"file_path": path.name, "duration_seconds": 12}, _ctx(tmp_path))
+    assert "Audio: 0.000–12.000s" in exact.text and "End of media" in exact.text
+    with wave.open(str(path), "wb") as out:
+        out.setparams((1, 2, 24_000, 0, "NONE", ""))
+        out.writeframes(struct.pack("<h", 1000) * (12 * 24_000 + 240))  # 10 ms more
+    crossing = await read.handler({"file_path": path.name, "duration_seconds": 12}, _ctx(tmp_path))
+    assert "start_seconds=12." in crossing.text and "End of media" not in crossing.text
+    rest = await read.handler({"file_path": path.name, "start_seconds": 12}, _ctx(tmp_path))
+    assert "Audio: 12.000–12.010s" in rest.text and "End of media" in rest.text
 
 
 @pytest.mark.asyncio

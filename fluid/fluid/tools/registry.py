@@ -26,7 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from fluid.audio import INVALID_AUDIO, MAX_CLIPS, PCM_RATE, PCM_TYPE, valid_pcm
+from fluid.audio import CLIPS_DROPPED, INVALID_AUDIO, MAX_CLIPS, PCM_RATE, PCM_TYPE, valid_audio
 from fluid.tools.hardening import defang_harness_markers, defang_schema, escape_harness_markers
 from fluid.tools.mcp.client import _map_call_result
 from fluid.tools.mcp.manager import McpManager
@@ -387,10 +387,14 @@ def _normalized_result(raw: dict[str, Any]) -> ToolOutcome:
     text = raw.get("text", "")
     items = raw.get("audio") or ()
     if len(items) > MAX_CLIPS:
-        text += f"\n[Earlier audio omitted: only the last {MAX_CLIPS} clips are attached.]"
+        text += "\n" + CLIPS_DROPPED
     audio = []
     for item in items[-MAX_CLIPS:]:
-        if not isinstance(item, dict) or not valid_pcm(item.get("data"), item.get("sample_rate", PCM_RATE)):
+        # Only the host's own decoder makes recordings, so anything but PCM is refused.
+        if (
+            not isinstance(item, dict) or item.get("media_type", PCM_TYPE) != PCM_TYPE
+            or not valid_audio(item.get("data"), item.get("sample_rate", PCM_RATE), PCM_TYPE)
+        ):
             text += "\n" + INVALID_AUDIO
             continue
         audio.append(ToolAudio(data=item["data"]))

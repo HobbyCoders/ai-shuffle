@@ -69,12 +69,12 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from fluid.audio import (
+    CLIPS_DROPPED,
     INVALID_AUDIO,
-    MAX_CLIPS,
-    MAX_RECORDING_SECONDS,
     RECORDING_TYPE,
+    RECORDINGS_DROPPED,
     UNSUPPORTED_AUDIO,
-    recording_seconds,
+    fit_audio,
     valid_audio,
 )
 from fluid.codemode.session import (
@@ -6972,38 +6972,16 @@ class NativeLoop(BackgroundLifecycleMixin):
         }
         self._tool_audio = {key: clips for key, clips in kept.items() if clips}
 
-    def _keep_tool_audio(self, tool_use_id: str, clips: tuple[Audio, ...]) -> str | None:
-        """Hold a result's sound for the next requests, newest first within each limit.
-
-        Clips are limited by count, recordings by their total length. Returns
-        a note when a recording had to go: the model may still rely on it.
-        """
+    def _keep_tool_audio(self, tool_use_id: str, clips: Sequence[Audio]) -> bool:
+        """Hold a result's sound for the next requests. True if a recording had to go."""
         held = [(key, clip) for key, old in self._tool_audio.items() for clip in old]
-        held += [(tool_use_id, clip) for clip in clips]
-        kept: list[tuple[str, Audio]] = []
-        count, seconds, dropped = 0, 0.0, False
-        for key, clip in reversed(held):
-            if clip.media_type != RECORDING_TYPE:
-                count += 1
-                if count > MAX_CLIPS:
-                    continue
-            else:
-                length = recording_seconds(clip.data)
-                # The same second of MP3 padding valid_audio allows.
-                if dropped or seconds + length > MAX_RECORDING_SECONDS + 1:
-                    dropped = True
-                    continue
-                seconds += length
-            kept.append((key, clip))
-        self._tool_audio = {}
-        for key, clip in reversed(kept):
-            self._tool_audio[key] = (*self._tool_audio.get(key, ()), clip)
-        if not dropped:
-            return None
-        return (
-            f"[Older recordings are no longer attached: {MAX_RECORDING_SECONDS // 60} minutes fit at once. "
-            "Read a file again to hear it.]"
+        kept, _, dropped = fit_audio(
+            [*held, *((tool_use_id, clip) for clip in clips)], lambda item: item[1],
         )
+        self._tool_audio = {}
+        for key, clip in kept:
+            self._tool_audio[key] = (*self._tool_audio.get(key, ()), clip)
+        return dropped
 
     async def _with_request_media(self, request: ProviderRequest) -> ProviderRequest:
         """Project media onto the primary call only, after trimming and compaction."""
@@ -7350,16 +7328,18 @@ class NativeLoop(BackgroundLifecycleMixin):
             content.append(Image(media_type=media_type, data=data_b64))
         if outcome.audio:
             # Samples never enter the durable tool result or the event bus.
-            clips = tuple(
-                Audio(clip.data, clip.sample_rate, clip.media_type) for clip in outcome.audio[-MAX_CLIPS:]
+            fitted, clips_dropped, recordings_dropped = fit_audio(outcome.audio)
+            clips = [
+                Audio(clip.data, clip.sample_rate, clip.media_type) for clip in fitted
                 if valid_audio(clip.data, clip.sample_rate, clip.media_type)
-            )
-            if len(clips) < min(len(outcome.audio), MAX_CLIPS):
+            ]
+            if len(clips) < len(fitted):
                 content.append(Text(INVALID_AUDIO))
-            if len(outcome.audio) > MAX_CLIPS:
-                content.append(Text(f"[Earlier audio omitted: only the last {MAX_CLIPS} clips are attached.]"))
-            if clips and (note := self._keep_tool_audio(tool_use_id, clips)):
-                content.append(Text(note))
+            if clips_dropped:
+                content.append(Text(CLIPS_DROPPED))
+            # The model may still rely on a recording that no longer fits.
+            if self._keep_tool_audio(tool_use_id, clips) or recordings_dropped:
+                content.append(Text(RECORDINGS_DROPPED))
         # Nested-instruction injection (instruction-file seam): when a tool
         # touches a path whose own directory carries an AGENTS-family file not
         # in the project stack, ride those instructions into context on this
