@@ -717,7 +717,8 @@ def test_delete_vs_reachable_top_level_message(private_pool, monkeypatch, delete
 @pytest.mark.parametrize(("path", "family"), [
     (path, False) for path in ("envelope", "append", "chunk", "pending", "pending-fallback",
                                "snapshot-rewrite", "snapshot-fresh")
-] + [(path, True) for path in ("chunk", "pending", "pending-fallback", "snapshot-rewrite", "snapshot-fresh")])
+] + [(path, True) for path in ("chunk", "chat-run", "pending", "pending-fallback", "snapshot-rewrite",
+                               "snapshot-fresh")])
 def test_delete_vs_ordinary_mirror_ingestion(private_pool, monkeypatch, path, family):
     """Drive the signed wire and snapshot producers, including a committed-row UPSERT."""
     from app.db import network as store
@@ -754,7 +755,7 @@ def test_delete_vs_ordinary_mirror_ingestion(private_pool, monkeypatch, path, fa
             cursor.execute("SELECT * FROM session_events WHERE session_id=%s", (session_id,))
             record = engine.serialize_row(coll, dict(cursor.fetchone()))
         record["payload"] = {"content": "remote reconciliation"}
-        if path in ("append", "snapshot-fresh"):
+        if path in ("append", "snapshot-fresh", "chat-run"):
             record.update(id="mirror-event-" + uuid4().hex, seq=2)
         rid = coll.record_id(record)
         envs.append(envelope.build(
@@ -767,6 +768,23 @@ def test_delete_vs_ordinary_mirror_ingestion(private_pool, monkeypatch, path, fa
         items.append({"record_id": rid, "record": record, "clock": 2, "origin_device_id": remote.device_id,
                       "deleted": False, "order_seq": record["seq"]})
 
+    if path == "chat-run":
+        # Events of the parent around the bare row of its child: a counter is
+        # reserved for the one, and the other's row is written after it.
+        rows = policy.collection("sessions")
+        with base.get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM sessions WHERE id=%s", (child,))
+            header = engine.serialize_row(rows, dict(cursor.fetchone()))
+        event = items[0]["record"]
+        last = {**event, "id": "mirror-event-" + uuid4().hex, "seq": 3}
+        envs = [envelope.build(
+            network_id=ctx.network_id, collection=target.name, record_id=target.record_id(record), op="upsert",
+            clock=2, origin_device_id=remote.device_id, origin_incarnation=1, origin_seq=index,
+            schema_version=1, key_version=1, network_key=ctx.network_key, signing_private=remote.signing_private,
+            record=record, order_seq=record.get("seq"),
+        ).to_dict() for index, (target, record) in enumerate(((coll, event), (rows, header), (coll, last)), 1)]
+
     if path.startswith("pending"):
         with base.get_db() as conn:
             for env in envs:
@@ -774,6 +792,10 @@ def test_delete_vs_ordinary_mirror_ingestion(private_pool, monkeypatch, path, fa
 
     def ingest():
         result = engine.ApplyResult()
+        if path == "chat-run":
+            assert engine._apply_chat_run(envs, ctx, result)
+            assert result.applied == 3
+            return
         if path == "chunk":
             assert engine._apply_chunk(envs, ctx, result)
             assert result.applied == len(session_ids) and result.retry == 0
@@ -800,7 +822,8 @@ def test_delete_vs_ordinary_mirror_ingestion(private_pool, monkeypatch, path, fa
     # After the fix the same barrier pauses at its earlier C lock instead.
     boundary = lambda sql: (sql.startswith("INSERT INTO session_events")
                             or sql.startswith("INSERT INTO session_event_counters"))
-    _delete_behind_writer(private_pool, monkeypatch, sid, ingest, boundary, mirror_sessions=session_ids)
+    _delete_behind_writer(private_pool, monkeypatch, sid, ingest, boundary,
+                          mirror_sessions=[sid] if path == "chat-run" else session_ids)
     if family:
         assert sessions.get_session(child)["parent_session_id"] is None
         assert len(session_events.get_events(child)) == (2 if path == "snapshot-fresh" else 1)

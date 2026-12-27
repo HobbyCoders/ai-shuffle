@@ -109,7 +109,15 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
    `sync_pending`), decrypt, last-writer-wins on (clock, device id), materialize
    into the domain table, keep the loser in `sync_conflicts` for 30 days
    (columns encrypted at rest are stored as `<secret>`, never in plaintext),
-   advance the watermark. All in one transaction per envelope. A local change
+   advance the watermark. Each envelope stands or falls on its own; several
+   share a transaction for speed. A backlog is mostly the work of running
+   chats, so up to 500 consecutive records of one worker's chats (events, the
+   chat row, its runtime state) share one: events are inserted in bulk, and of
+   the versions of a row that replace each other in the batch only the last
+   is written, though every one is verified and kept for forwarding. Only
+   chat records do: they have no local edits to sign and do not change
+   membership. Anything unusual rolls the batch back and applies it in
+   smaller parts. A local change
    the scanner has not published yet is never replaced: the apply signs it
    first and orders the two normally, and a change that lands during the apply
    makes the op wait one pass. A row the apply itself rewrote (a deleted

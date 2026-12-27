@@ -1450,24 +1450,33 @@ def insert_snapshot_events(cursor, fields, rows: List[List[Any]], versions: List
     return inserted
 
 
-def insert_event_batch(cursor, coll, rows: List[dict], envelopes: List[dict], hashes: List[str]) -> None:
-    """The append-only transcript fast path; caller verified ordering and ownership."""
+def insert_event_batch(cursor, coll, rows: List[dict], envelopes: List[dict], hashes: List[str],
+                       superseded: List[Tuple[dict, str]] = ()) -> None:
+    """The append-only transcript fast path; caller verified ordering and ownership.
+
+    ``superseded``: other operations of the same stream, with their lane, which
+    are kept for forwarding only. The log takes all of them in stream order.
+    """
     now = _now()
+    logged = [(env, LANE_HISTORY) for env in envelopes]
+    if superseded:
+        logged = sorted([*logged, *superseded], key=lambda item: item[0]["origin_seq"])
 
     def insert(table, columns, values, conflict):
         _insert_rows(cursor, table, columns, values, conflict)
 
-    insert("session_events", coll.fields,
-           [[_json(row.get(name)) if name in coll.json_fields else row.get(name) for name in coll.fields]
-            for row in rows], "")
-    insert("sync_records", ("collection", "record_id", "clock", "origin_device_id", "content_hash",
-                            "deleted", "order_seq", "updated_at"),
-           [(env["collection"], env["record_id"], env["clock"], env["origin_device_id"], digest,
-             False, env.get("order_seq"), now) for env, digest in zip(envelopes, hashes)], "")
+    if rows:
+        insert("session_events", coll.fields,
+               [[_json(row.get(name)) if name in coll.json_fields else row.get(name) for name in coll.fields]
+                for row in rows], "")
+        insert("sync_records", ("collection", "record_id", "clock", "origin_device_id", "content_hash",
+                                "deleted", "order_seq", "updated_at"),
+               [(env["collection"], env["record_id"], env["clock"], env["origin_device_id"], digest,
+                 False, env.get("order_seq"), now) for env, digest in zip(envelopes, hashes)], "")
     insert("sync_ops", ("origin_device_id", "incarnation", "seq", "collection", "record_id", "op",
                         "clock", "lane", "envelope", "created_at"),
            [(env["origin_device_id"], env["origin_incarnation"], env["origin_seq"], env["collection"],
-             env["record_id"], env["op"], env["clock"], LANE_HISTORY, _json(env), now) for env in envelopes],
+             env["record_id"], env["op"], env["clock"], lane, _json(env), now) for env, lane in logged],
            "ON CONFLICT (origin_device_id, incarnation, seq) DO NOTHING")
 
 

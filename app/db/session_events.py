@@ -33,7 +33,7 @@ import re
 import threading
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -100,13 +100,44 @@ def send_wake(session_id: str, max_seq: int, *, recheck_log: bool = False) -> No
     others join the next batch, so a hundred streaming agents share a handful of
     notify transactions instead of paying for one per event batch.
     """
+    collected = getattr(_wake_scope, "wakes", None)
+    if collected is not None:
+        _merge_wake(collected, session_id, max_seq, recheck_log)
+        return
+    _dispatch_wakes({session_id: (max_seq, recheck_log)})
+
+
+_wake_scope = threading.local()
+
+
+@contextmanager
+def one_wake():
+    """Send the wakes this thread asks for inside as one, at the end.
+
+    For a transaction that writes many events one by one: each asks for a wake
+    of its own once it commits, and each would be a notify transaction.
+    """
+    if getattr(_wake_scope, "wakes", None) is not None:
+        yield
+        return
+    _wake_scope.wakes = wakes = {}
+    try:
+        yield
+    finally:
+        _wake_scope.wakes = None
+        if wakes:
+            _dispatch_wakes(wakes)
+
+
+def _dispatch_wakes(wakes: Dict[str, Tuple[int, bool]]) -> None:
     global _wakes_sending
     with _wake_lock:
         if _wakes_sending:
-            _merge_wake(_wakes_waiting, session_id, max_seq, recheck_log)
+            for session_id, wake in wakes.items():
+                _merge_wake(_wakes_waiting, session_id, *wake)
             return
         _wakes_sending = True
-    _send_wakes({session_id: (max_seq, recheck_log)})
+    _send_wakes(wakes)
     with _wake_lock:
         if not _wakes_waiting:
             _wakes_sending = False

@@ -121,6 +121,10 @@ let turnStartedSeq = -1;
 // has happened, reconnect backfills (cursor = lastSeq, near-empty) keep live
 // cadence; the reconnect's duplicate sentinel is harmless.
 let everCaughtUp = false;
+// Between `catching_up` and its `caught_up`: many rows of a caught-up chat came
+// at once (its worker was away, or this one). They are batched like a backfill,
+// so the open chat moves to its current state in one step, but they are news.
+let bulkArrival = false;
 // True when `caughtUp` was flipped by the hydration floor below rather than by a
 // real `caught_up` sentinel — the server still owes us one. A frame arriving in
 // this state means the backfill is flowing after all, so we RE-ENTER batch mode
@@ -1267,6 +1271,7 @@ export interface FeedController {
 function resetFeedFlags(): void {
 	caughtUp = false;
 	everCaughtUp = false;
+	bulkArrival = false;
 	sentinelPending = false;
 	bannerAnchor = null;
 	clearBannerGrace();
@@ -1459,6 +1464,7 @@ export const feedController: FeedController = {
 					// over on a rewritten log), turns may have ended in the replay.
 					askOutputTotal();
 					everCaughtUp = true;
+					bulkArrival = false;
 					sentinelPending = false;
 					clearCatchupFallback();
 					if (older && !isPartial()) endOlderLoad(true); // it came whole
@@ -1470,6 +1476,18 @@ export const feedController: FeedController = {
 					captureTranscript();
 					if (older && !older.feed) readOlder(older);
 					adoptOlderLoad();
+					return;
+				}
+				// A backlog follows, up to the next `caught_up`: hold it for one fold.
+				if (type === 'catching_up') {
+					if (!caughtUp || sentinelPending) return; // already batching
+					if (scheduledMode !== 'none') {
+						clearScheduledFlush();
+						fold(); // what came before it is shown now
+					}
+					caughtUp = false;
+					bulkArrival = true;
+					armCatchupFallback(generation);
 					return;
 				}
 				// This load starts at the newest turns; older ones were left out.
@@ -1523,7 +1541,8 @@ export const feedController: FeedController = {
 					feedController.restart(sessionId);
 					return;
 				}
-				if (caughtUp && !sentinelPending &&
+				const live = caughtUp || bulkArrival;
+				if (live && !sentinelPending &&
 					(ev.type === 'turn.started' || ev.type === 'message.user')) {
 					deps?.onSessionActivity?.({ ...ev });
 				}
@@ -1536,7 +1555,7 @@ export const feedController: FeedController = {
 						currentSessionId,
 						typeof ev.content === 'string' ? ev.content : '',
 						typeof ev.turn_id === 'string' && ev.turn_id ? ev.turn_id : undefined,
-						caughtUp,
+						live,
 						// The bubble's own command handle: retires it exactly, history included (#524).
 						typeof ev.command_id === 'string' && ev.command_id ? ev.command_id : undefined,
 						typeof ev.created_at === 'string' ? ev.created_at : undefined,
@@ -1560,7 +1579,7 @@ export const feedController: FeedController = {
 				if (ev.type === 'queued_message.withdrawn' && typeof ev.command_id === 'string' && ev.command_id) {
 					const withdrawn = ev.command_id;
 					const settled = pendingQueue.settleWithdrawalReceipt(withdrawn,
-						typeof ev.created_at === 'string' ? ev.created_at : undefined, caughtUp);
+						typeof ev.created_at === 'string' ? ev.created_at : undefined, live);
 					deps?.update(s => retireSends(s, withdrawn));
 					feedController.settleRetiredSends(sessionId);
 					// This page's Unsend ended here, not on a socket verdict. Another
@@ -1639,22 +1658,23 @@ export const feedController: FeedController = {
 				) {
 					deps?.resolveInteractionByRequestId(ev.request_id);
 				}
-				// During backfill (!caughtUp) accumulate — the complete fold happens
-				// on `caught_up`, however long the backfill runs. After
-				// catch-up, fold on the live cadence: throttled for streaming deltas,
-				// next-frame for everything else.
-				if (!caughtUp) return;
 				if (
+					(caughtUp || bulkArrival) &&
 					ev.type === 'tool.use' &&
 					typeof ev.name === 'string' &&
 					ev.name.startsWith(BROWSER_TOOL_PREFIX)
 				) {
 					// Auto-open the live browser panel the first time the agent drives
-					// a browser tool. LIVE events only (gated on `caughtUp`), so
+					// a browser tool. LIVE events only (a bulk arrival is news too), so
 					// replaying a session's history never pops the panel open;
 					// `autoOpenFor` no-ops if the user closed it for this session.
 					browserPanel.autoOpenFor(currentSessionId);
 				}
+				// During backfill (!caughtUp) accumulate — the complete fold happens
+				// on `caught_up`, however long the backfill runs. After
+				// catch-up, fold on the live cadence: throttled for streaming deltas,
+				// next-frame for everything else.
+				if (!caughtUp) return;
 				scheduleFlush(
 					THROTTLED_EVENT_TYPES.has(String(ev.type)) ? 'throttled' : 'immediate'
 				);

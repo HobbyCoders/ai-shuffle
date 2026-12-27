@@ -263,3 +263,46 @@ async def test_reconnect_never_reseeds_legacy_history(mock_db, gw, monkeypatch):
         await agen.aclose()
 
     assert calls == []
+
+
+@pytest.mark.parametrize("count", [events_mod._BULK_ROWS, 2 * 10, 2 * 10 + 1])
+@pytest.mark.parametrize("pushed", [True, False])
+async def test_a_backlog_is_marked_so_an_open_chat_shows_it_at_once(mock_db, gw, monkeypatch, count, pushed):
+    from tests.shared_fixtures import seed_session
+
+    seed_session("sess-bulk")
+    if count != events_mod._BULK_ROWS:  # several pages, the last one full or not
+        monkeypatch.setattr(events_mod, "_PAGE", 10)
+        monkeypatch.setattr(events_mod, "_BULK_ROWS", 10)
+    monkeypatch.setattr(events_mod, "KEEPALIVE_SECONDS", 30.0 if pushed else 0.05)
+    if not pushed:
+        monkeypatch.setattr(events_mod, "_push_delivery_healthy", lambda tail: False)
+    se.append_events("sess-bulk", [{"type": "turn.started"}])
+    agen = event_stream("sess-bulk", 0)
+    try:
+        await _to_live(agen)
+        await asyncio.sleep(0.05)
+        _, last_seq = se.append_events("sess-bulk", [
+            {"type": "assistant.text_delta", "payload": {"text": str(i)}} for i in range(count)])
+        if pushed:
+            gw._dispatch("sess-bulk", last_seq)
+
+        async def read(until):
+            frames = []
+            async for chunk in agen:
+                frames += [parse_frame(part) for part in chunk.split("\n\n") if part and not part.startswith(":")]
+                if until(frames):
+                    return frames
+
+        frames = await asyncio.wait_for(read(lambda f: f and f[-1]["event"] == "caught_up"), 5)
+        assert frames[0]["event"] == "catching_up"
+        assert [f["id"] for f in frames[1:-1]] == list(range(2, count + 2))
+        assert frames[-1]["data"]["seq"] == last_seq
+        # A live event after it goes out by itself.
+        _, last_seq = se.append_events("sess-bulk", [{"type": "assistant.text_delta", "payload": {"text": "live"}}])
+        if pushed:
+            gw._dispatch("sess-bulk", last_seq)
+        live = await asyncio.wait_for(read(bool), 5)
+        assert [(f["id"], f["event"]) for f in live] == [(last_seq, "assistant.text_delta")]
+    finally:
+        await agen.aclose()

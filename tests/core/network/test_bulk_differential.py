@@ -187,7 +187,9 @@ def test_wire_batches_match_one_transaction_per_op(request, monkeypatch, shape, 
     for w, single in ((bulk, False), (perop, True)):
         with w.active(), monkeypatch.context() as patch:
             patch.setattr(engine, "_apply_chunk", (lambda *a_, **k_: False) if single else counted)
-            if not single:
+            if single:
+                patch.setattr(engine, "_apply_chat_run", lambda *a_, **k_: False)
+            else:
                 patch.setattr(engine, "_lock_deleted_connectors", reserved)
             result = engine.apply_batch(wire)
             while result._pending_more:

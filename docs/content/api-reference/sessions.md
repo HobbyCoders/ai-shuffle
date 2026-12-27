@@ -417,7 +417,7 @@ When `from_seq` is `0` and the conversation has been compacted, the replay skips
 
 With `from_seq=0&tail=1`, a long chat opens at its newest turns: about 30, or fewer when they are large. The newest turn always arrives whole, and so does every turn that still has a running task or an unanswered question or permission request. The stream then starts with one `event: window_start` frame (`{"seq": S, "launches": [...]}`, no `id`): the replay starts at event `S`, and older events exist before it. `launches` holds the older events that started other chats and agents, which can still be working. To show the older turns, request `from_seq=0&full=1` and build the transcript from that replay. Do not join separately built parts, because a later event can change an older turn. Without a `window_start` frame, the replay is the whole transcript, also when the conversation was compacted. This happens for shorter chats and for chats whose open turns reach too far back. A reconnect with `from_seq` above `0` ignores `tail`.
 
-After the replay, the stream sends one `event: caught_up` frame (`{"seq": N}`, no `id`). Idle streams send `: keepalive` comment lines.
+After the replay, the stream sends one `event: caught_up` frame (`{"seq": N}`, no `id`). When many events arrive at once later, for example after another worker was away, they come between an `event: catching_up` frame and another `caught_up`, so that a client can show them in one step. Idle streams send `: keepalive` comment lines.
 
 ### GET /api/v1/sessions/{session_id}/live
 
