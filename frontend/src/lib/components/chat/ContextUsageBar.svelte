@@ -750,8 +750,8 @@
 		return creditText(credits, type)?.short ?? null;
 	}
 	/** A shown balance at or below zero: the same red as a quota window at 0% left. */
-	function creditsExhausted(pb: ProviderUsageBucket): boolean {
-		return creditText(providerCredits(pb), pb.providerType)?.exhausted === true;
+	function creditsExhausted(pb: ProviderUsageBucket, nowMs: number): boolean {
+		return creditText(providerCredits(pb, nowMs), pb.providerType)?.exhausted === true;
 	}
 
 	// The phone's page reads an unsent chat, or one whose worker is not known yet,
@@ -1083,7 +1083,7 @@
 			: isAntigravity ? agSummary : providerWindowSummary(windows, nowMs, showsRemaining);
 		const short = creditsShort(providerCredits(pb, nowMs), pb.providerType);
 		const credits: Headline | null = short
-			? { kind: 'credits', text: short, danger: creditsExhausted(pb), title: creditsSummary(pb.credits, pb.providerType) ?? undefined }
+			? { kind: 'credits', text: short, danger: creditsExhausted(pb, nowMs), title: creditsSummary(pb.credits, pb.providerType) ?? undefined }
 			: null;
 		if (credits && creditsNum(pb.credits, 'balance_remaining') != null) return credits;
 		if (summary) {
