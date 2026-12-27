@@ -871,6 +871,19 @@ class TestPromptsNobodyCanAnswer:
         assert _state(own["id"]) == "cancelled"
         assert [_state(r["id"]) for r in kept] == ["pending"] * 3
 
+    async def test_a_request_let_go_after_the_sweep_read_it_stays(self, monkeypatch):
+        """The release lands between the sweep's read and its cancel."""
+        row = _raise_plain_prompt("r-own")
+        real_cancel = interactions.cancel_interaction
+
+        def release_first(interaction_id, **kw):
+            assert interactions.mark_interaction_released(interaction_id)
+            return real_cancel(interaction_id, **kw)
+
+        monkeypatch.setattr(interactions, "cancel_interaction", release_first)
+        assert await ph.permission_handler.cancel_all_requests(PARENT) == 0
+        assert interactions.answer_interaction(row["id"], {"decision": "allow"})
+
     async def test_a_prompt_on_a_chat_another_worker_owns_is_never_written(self, monkeypatch):
         from app.network import control
 

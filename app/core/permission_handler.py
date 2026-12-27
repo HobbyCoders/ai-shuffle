@@ -650,7 +650,6 @@ class PermissionHandler:
             if await asyncio.to_thread(interactions.mark_interaction_released, interaction_id):
                 from app.core import session_runtime
 
-                cards.keep()
                 # Handed to the engine FIRST, so the engine folds it into this
                 # very result.
                 await session_runtime.try_steer_pending(session_id)

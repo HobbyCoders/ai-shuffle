@@ -172,7 +172,8 @@ async function checkNarrowest(page, variant, where, also = null) {
 /**
  * Scroll a card's button (its last, unless named) to the transcript's foot,
  * where "Jump to latest" floats, then on past it: the button is off every card
- * button at each stop, and is back once the card has moved on.
+ * button at each stop, gone only while it would lie on one (never over a card's
+ * text), and is back once the card has moved on.
  */
 async function checkJumpClear(page, id, where, button = '.actions button') {
 	const jump = page.locator('.jump-latest');
@@ -192,17 +193,22 @@ async function checkJumpClear(page, id, where, button = '.actions button') {
 	for (let step = 0; step < 20; step++) {
 		await scrollBy(12);
 		await painted(page);
-		const covered = await page.evaluate(() => {
-			const button = document.querySelector('.jump-latest');
-			if (!button || getComputedStyle(button).visibility === 'hidden') return null;
-			const j = button.getBoundingClientRect();
-			return [...document.querySelectorAll('[data-agent-action] button')].filter((b) => {
+		const at = await page.evaluate(() => {
+			const layer = document.querySelector('.jump-latest-layer');
+			if (!layer) return null;
+			const j = layer.getBoundingClientRect();
+			const under = [...document.querySelectorAll('[data-agent-action] button')].filter((b) => {
 				const r = b.getBoundingClientRect();
 				return r.left < j.right && r.right > j.left && r.top < j.bottom && r.bottom > j.top;
 			}).map((b) => b.textContent.trim());
+			return { under, hidden: getComputedStyle(layer).visibility === 'hidden' };
 		});
-		if (covered) shown++;
-		expect(!covered?.length, `${where}: Jump to latest covers no card button, got ${JSON.stringify(covered)}`);
+		if (!at) continue;
+		if (at.hidden) expect(at.under.length > 0, `${where}: Jump to latest hides only over a card button`);
+		else {
+			shown++;
+			expect(!at.under.length, `${where}: Jump to latest covers no card button, got ${JSON.stringify(at.under)}`);
+		}
 	}
 	expect(shown > 0, `${where}: Jump to latest shows again past the card's buttons`);
 }
@@ -336,6 +342,8 @@ await runJourney({
 				expect(((await sam.getByTestId('resend-warning').textContent()) || '').includes('second time'), 'Send again warns it can send twice');
 				await checkLayout(page, `${variant.viewport} unsure`);
 				await checkNarrowest(page, variant, 'unsure');
+				// Lee's: on a phone Sam's line is above the foot already at the top.
+				await checkJumpClear(page, 'act-lee', `${variant.viewport} unsure`, '.line');
 
 				// Edited, then unsure: it draws the edit, and settles with the edit's hash.
 				const lee = cardOf(page, 'act-lee');

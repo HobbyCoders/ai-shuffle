@@ -256,15 +256,10 @@ class Cards:
         if self._publishing.locked():
             self._publishing.release()
 
-    def keep(self) -> None:
-        """These prompts outlive the call from here on: it was let go "not run
-        yet" (``owner_confirm``), and their answer wakes the agent."""
-        self._rows.clear()
-
     async def withdraw(self) -> None:
         """Take these prompts down, and any this call would still put up. A
         prompt on its way out goes out first, so no client gets it after its
-        own end."""
+        own end. One let go "not run yet" stays (``cancel_interaction``)."""
         from app.core import interaction_events
         from app.db import interactions
         from app.db.async_database import run_sync

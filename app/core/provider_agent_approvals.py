@@ -710,7 +710,8 @@ def may_cancel(row: Dict[str, Any], asker: str, *, relay: bool = False) -> bool:
     of a chat that merely shows it. And even then not:
 
     * a prompt already let go "not run yet" (``owner_confirm``). It outlives
-      its call by design, and its answer or expiry wakes the agent;
+      its call by design, and its answer or expiry wakes the agent. Also part
+      of the cancel's own guard, for one let go after this read;
     * a proxy for a Task child on another worker. That child's call waits over
       there, so only its own ``relay`` (``remote_task_approvals``) and the
       teardown of that child on the parent's worker end it;

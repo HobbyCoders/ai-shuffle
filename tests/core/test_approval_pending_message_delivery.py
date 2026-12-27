@@ -14,6 +14,7 @@ owner's message into the placeholder result is covered in fluid's
 ``tests/unit/test_deny_carries_steer.py``.
 """
 import asyncio
+import threading
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import AsyncMock
@@ -127,6 +128,34 @@ async def test_another_message_lets_the_waiting_call_go_and_keeps_the_card(
     rows = ph.permission_handler.get_pending_requests(home_id)
     assert [r["request_id"] for r in rows] == [request["request_id"]]
     assert "Not run yet" in away_mode.turn_note(home_id)
+
+
+async def test_a_stop_during_the_release_write_keeps_the_card(
+    home: Home, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """The write is off-thread: it can land while its call is being cancelled."""
+    home_id, _ = home
+    loop = asyncio.get_running_loop()
+    written, cut = asyncio.Event(), threading.Event()
+    real_release = interactions.mark_interaction_released
+
+    def release(interaction_id: str) -> bool:
+        won = real_release(interaction_id)
+        loop.call_soon_threadsafe(written.set)
+        cut.wait(5)
+        return won
+
+    monkeypatch.setattr(interactions, "mark_interaction_released", release)
+    task = _own_call(home_id)
+    await _pending(home_id)
+    await owner_says(home_id, OTHER)
+    await asyncio.wait_for(written.wait(), 12.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    cut.set()
+    [still] = confirm.pending_requests(home_id)
+    assert still["released"]
 
 
 async def test_a_stop_while_the_call_is_let_go_keeps_the_card(

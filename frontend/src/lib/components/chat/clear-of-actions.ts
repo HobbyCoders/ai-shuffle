@@ -8,8 +8,9 @@
  */
 import type { Action } from 'svelte/action';
 
-/** Every button of an approval card, also the one that opens a long prompt whole. */
-const BUTTONS = '[data-agent-action] :is(.actions button, .unfold)';
+/** Every button of an approval card: the decisions, a long prompt's "Show the
+ *  whole" and a decided card's outcome line. Its text is no target. */
+const BUTTONS = '[data-agent-action] button';
 
 export function coversAction(control: DOMRect, buttons: Iterable<DOMRect>): boolean {
 	for (const b of buttons) {
