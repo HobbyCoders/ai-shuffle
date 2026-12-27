@@ -178,6 +178,13 @@
 	}
 
 	// ── New folder ──
+	/** `autofocus` leaves focus on the button that opened the field. Closing it gives focus back. */
+	function nameField(field: HTMLInputElement) {
+		if (!platform.isDesktop) return;
+		const opener = document.activeElement as HTMLElement | null;
+		field.focus();
+		return { destroy() { if (opener?.isConnected && (document.activeElement === field || document.activeElement === document.body)) opener.focus({ preventScroll: true }); } };
+	}
 	function openNewFolder() {
 		showNewFolder = true;
 		newFolderName = '';
@@ -476,7 +483,7 @@
 					<form class="fs-newfolder" onsubmit={(e) => { e.preventDefault(); confirmNewFolder(); }}>
 						<FolderPlus size={16} />
 						<!-- svelte-ignore a11y_autofocus -->
-						<input aria-label="Folder name" placeholder="Folder name" bind:value={newFolderName} autofocus onkeydown={(e) => { if (e.key === 'Escape') showNewFolder = false; }} />
+						<input aria-label="Folder name" placeholder="Folder name" bind:value={newFolderName} use:nameField autofocus onkeydown={(e) => { if (e.key === 'Escape') showNewFolder = false; }} />
 						<button class="st-btn touch primary" disabled={creatingFolder || !newFolderName.trim()}>Create</button>
 						<button type="button" class="st-btn touch" onclick={() => showNewFolder = false}>Cancel</button>
 					</form>
@@ -521,7 +528,7 @@
 							{#if renameTarget?.path === item.path}
 								<form class="fs-rename" onsubmit={(e) => { e.preventDefault(); confirmRename(); }}>
 									<!-- svelte-ignore a11y_autofocus -->
-									<input bind:value={renameValue} aria-label="New name for {item.name}" autofocus onkeydown={(e) => { if (e.key === 'Escape') cancelRename(); }} />
+									<input bind:value={renameValue} aria-label="New name for {item.name}" use:nameField autofocus onkeydown={(e) => { if (e.key === 'Escape') cancelRename(); }} />
 									<button class="st-btn touch icon ghost" title="Save" aria-label="Save"><Check size={15} /></button>
 									<button type="button" class="st-btn touch icon ghost" title="Cancel" aria-label="Cancel" onclick={cancelRename}><X size={15} /></button>
 								</form>
