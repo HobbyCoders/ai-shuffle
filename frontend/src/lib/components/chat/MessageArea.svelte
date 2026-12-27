@@ -3469,8 +3469,10 @@
 					// A desktop prompt can shrink the pane before this row lands and
 					// before the pane's own resize is seen. The room below is still the
 					// taller pane's then, and its bottom is blank: fit it first.
-					if (!platform.isMobile) {
+					if (!platform.isMobile && containerRef) {
 						followPaneHeight();
+						// It misses a shrink that a scroll event measured before it.
+						followedViewportEnd = Math.min(followedViewportEnd, containerRef.scrollTop + containerRef.clientHeight);
 						if (currentTurnAnchorId) await maintainCurrentTurnAnchor();
 						else refreshLatestTurnTailReserve();
 						await tick();
