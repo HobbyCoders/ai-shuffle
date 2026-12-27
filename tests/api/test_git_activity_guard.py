@@ -483,6 +483,6 @@ async def test_discard_in_the_parent_keeps_a_busy_detached_checkout(left, from_b
     result = await from_base('discard_changes', body=DiscardRequest(
         files=files, file_statuses=dict.fromkeys(files, 'untracked')))
     assert (experiment / 'unsaved').read_text() == 'work'
-    assert _git(experiment, 'rev-parse', '--show-toplevel') == str(experiment)
+    assert experiment.samefile(_git(experiment, 'rev-parse', '--show-toplevel'))
     assert not (left.base / 'unrelated').exists()
     assert not result.success
