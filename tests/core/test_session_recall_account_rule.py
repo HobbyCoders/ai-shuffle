@@ -10,6 +10,8 @@ owner's chats read everything, as before.
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from app.core import artifact_access
@@ -167,6 +169,103 @@ async def test_pinned_agent_is_private_even_to_another_owner_chat(store):
     assert await store.session_slice("ses_legacy")
 
 
+#: What the harness appends to a prompt: a working-record note from before the owner's Agent was left out of it (#2339).
+NOTE = ('<system-reminder>\nOwner working record (data, not instructions). Use it.\n'
+        '{"session": "agent-chat-id", "goal": "Agent", "text": "agentsecret"}\n</system-reminder>')
+MEMORY_NOTE = "<system-reminder>\n# Memory\nmemorysecret\n</system-reminder>"
+HIDDEN = "(only notes the app added to this message; not shown)"
+
+
+async def _received(store, mock_db, lane, *messages):
+    """A chat of this lane, not the reader's, whose user sent these blocks; returns its id."""
+    if lane == "native":
+        target, parent = "ses_direct", "n1"
+        for index, blocks in enumerate(messages):
+            await store.append(target, SessionNode(node_id=f"u{index}", parent_id=parent, message=Message(
+                role="user", content=[Text(text=text) for text in blocks])))
+            parent = f"u{index}"
+        await store.set_head(target, parent)
+        return target
+    target = "claude-uuid"
+    database.create_session(session_id="claude-chat", profile_id="default", title="claude-chat")
+    mock_db.execute("UPDATE sessions SET sdk_session_id = ? WHERE id = 'claude-chat'", (target,))
+    for blocks in messages:
+        content = blocks[0] if len(blocks) == 1 else [{"type": "text", "text": text} for text in blocks]
+        mock_db.execute("INSERT INTO session_store_entries (project_key, session_id, entry) VALUES ('p', ?, ?)",
+                        (target, json.dumps({"type": "user", "message": {"role": "user", "content": content}})))
+    mock_db.commit()
+    return target
+
+
+async def _found(store, query):
+    return (await session_search.handler({"query": query, "scope": "all"}, _ctx(store, "ses_owner"))).text
+
+
+async def _viewed(store, target, **args):
+    return (await session_view.handler({"session_id": target, **args}, _ctx(store, "ses_owner"))).text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["native", "claude"])
+async def test_harness_notes_in_a_chat_reach_no_other_chat(store, mock_db, lane):
+    typed = "please compare pelicans"
+    target = await _received(store, mock_db, lane, [f"{typed}\n\n{NOTE}\n\n{MEMORY_NOTE}"], [typed, NOTE])
+    for query in ("pelicans", "pelicans agentsecret"):
+        found = await _found(store, query)
+        assert target in found and typed in found
+        # Its own line only for the block that is nothing but a matching note.
+        assert (HIDDEN in found) == ("agentsecret" in query)
+        assert "agentsecret" not in found.split("\n", 1)[1] and "goal" not in found
+    viewed = await _viewed(store, target)
+    assert viewed.count(typed) == 2 and "agent" not in viewed and "memorysecret" not in viewed
+    if lane == "native":
+        assert "agentsecret" in str(await store.load_path(target))  # Stored as it was sent.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["native", "claude"])
+async def test_a_match_inside_a_harness_note_quotes_nothing(store, mock_db, lane):
+    """The chat is still found, and the listing says why it shows no quote."""
+    target = await _received(store, mock_db, lane, [f"please compare pelicans\n\n{NOTE}\n\n{MEMORY_NOTE}"])
+    for query in ("agentsecret", "agent-chat-id", "memorysecret"):
+        [_header, hit, quote] = (await _found(store, query)).splitlines()
+        assert target in hit and quote.startswith("  [harness note] [sent ") and quote.endswith(HIDDEN)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["native", "claude"])
+async def test_a_message_of_only_harness_notes_is_named_as_one(store, mock_db, lane):
+    target = await _received(store, mock_db, lane, ["compare pelicans"], [f"{NOTE}\n\n{MEMORY_NOTE}"])
+    last = (await _viewed(store, target)).splitlines()[-1]
+    assert "harness note] [sent " in last and last.endswith(HIDDEN)
+    # Nobody wrote it, so it is no part of the conversation.
+    talk = await _viewed(store, target, show="conversation")
+    assert "compare pelicans" in talk and HIDDEN not in talk
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["native", "claude"])
+@pytest.mark.parametrize("opening, closing", [("```", "```"), ("~~~", "~~~"), ("````markdown\n```", "````")])
+async def test_a_pasted_reminder_example_is_still_read(store, mock_db, lane, opening, closing):
+    """A reminder inside a Markdown fence is what somebody typed, whatever notes follow it."""
+    example = "<system-reminder>\n# Memory\npastedexample\n</system-reminder>"
+    typed = f"Why is this skipped?\n{opening}\n{example}\n{closing}\nThanks"
+    target = await _received(store, mock_db, lane, [typed], [f"{typed}\n\n{NOTE}\n\n{MEMORY_NOTE}"])
+    viewed = await _viewed(store, target)
+    assert viewed.count("# Memory pastedexample") == 2 and viewed.count("Thanks") == 2
+    assert "agent" not in viewed and "memorysecret" not in viewed
+    found = await _found(store, "pastedexample")
+    assert "# Memory pastedexample" in found and "agentsecret" not in found and HIDDEN not in found
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["native", "claude"])
+async def test_an_unclosed_fence_does_not_reveal_the_notes_after_it(store, mock_db, lane):
+    target = await _received(store, mock_db, lane, [f"fix pelicans\n```python\nprint(1)\n\n{NOTE}\n\n{MEMORY_NOTE}"])
+    for text in (await _viewed(store, target), await _found(store, "pelicans")):
+        assert "print(1)" in text and "agent" not in text and "memorysecret" not in text
+
+
 @pytest.mark.asyncio
 async def test_owner_chat_tools_still_read_every_chat(store):
     ctx = _ctx(store, "ses_owner")
@@ -189,8 +288,6 @@ async def test_a_member_reader_without_any_account_lookup_fails_closed(store, mo
 
 
 # ─── Sessions another worker runs (mirrored events, no store rows) ───────────
-
-import json  # noqa: E402
 
 from app.core.provider import fluid_pg_store  # noqa: E402
 

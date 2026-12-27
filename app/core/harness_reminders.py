@@ -166,7 +166,7 @@ def _fence_after(state: tuple[str, int] | None, part: str) -> tuple[str, int] | 
     return state
 
 
-def search_visible_text(text: Any) -> Any:
+def search_visible_text(text: Any, *, open_fence_keeps: bool = True) -> Any:
     """What chat search matches and quotes in a user message's ``text``.
 
     :func:`strip_harness_reminders`' rule plus one more condition, so a
@@ -182,6 +182,10 @@ def search_visible_text(text: Any) -> Any:
     before reminders were stripped), so typed text is never dropped. Whitespace
     is not normalised; :func:`sql_search_visible_text` returns exactly the
     same string.
+
+    ``open_fence_keeps=False`` removes the blocks of that final run instead: for
+    a reader the notes must not reach, where a fence somebody forgot to close
+    may not reveal them. A closed fence's example is kept either way.
     """
     if not isinstance(text, str) or _OPEN not in text:
         return text
@@ -196,9 +200,9 @@ def search_visible_text(text: Any) -> Any:
     kept_to_end = False
     for i in range(1, len(parts)):
         part, close = parts[i], closes[i]
-        kept_to_end = kept_to_end or (trailing[i] and fence is not None)
+        kept_to_end = kept_to_end or (open_fence_keeps and trailing[i] and fence is not None)
         if (close != -1 and part.startswith(HARNESS_REMINDER_OPENERS)
-                and fence is None and not kept_to_end):
+                and (fence is None or (trailing[i] and not open_fence_keeps)) and not kept_to_end):
             pieces.append(part[close + len(_CLOSE_LINE):])
             removed = True
         else:

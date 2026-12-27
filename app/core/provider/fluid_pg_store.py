@@ -86,6 +86,7 @@ from fluid.store.base import (
     project_root_for,
 )
 from fluid.store.base import (
+    HARNESS_NOTE_ROLE,
     RecallMessage,
     SessionSearchHit,
     SessionSearchHits,
@@ -647,6 +648,37 @@ _SEARCH_PREFILTER_SESSIONS = 200  # candidate sessions per arm, best match first
 _SEARCH_ROWS_PER_SESSION = 20     # matching rows scored per candidate session
 _SEARCH_TEXTS_PER_SESSION = 3  # matched texts kept per session (tool trims too)
 _SEARCH_SESSION_CAP = 25       # sessions returned (``limit`` is a hint, not a promise)
+
+
+def _spoken(role: str, text: str) -> str:
+    """``text`` as another chat may read it: without the notes the harness added
+    to a user's message, which quote the owner's memory, other chats and (older
+    ones) his private Agent. Search still matches them: leaving them out of the
+    scoring means reading every message that holds one."""
+    from app.core.harness_reminders import search_visible_text
+
+    shown = search_visible_text(text, open_fence_keeps=False) if role == "user" else text
+    return text if shown == text else shown.strip()
+
+
+# Stands in for a message, or a match, that is nothing but those notes.
+_NOTES_NOT_SHOWN = "(only notes the app added to this message; not shown)"
+
+
+def _spoken_message(message: RecallMessage) -> RecallMessage:
+    shown = _spoken(message.role, message.text)
+    if message.text and not shown and not message.tools:
+        message.role, shown = HARNESS_NOTE_ROLE, _NOTES_NOT_SHOWN
+    message.text = shown
+    return message
+
+
+def _spoken_match(role: str, text: str, terms: List[str]) -> tuple:
+    """(role, text) to quote for a matched text: never one without a match in it."""
+    shown = _spoken(role, text)
+    if shown != text and not any(t in session_recall.searchable(shown) for t in terms):
+        return HARNESS_NOTE_ROLE, _NOTES_NOT_SHOWN
+    return role, shown
 
 
 def _sse_entry_texts(entry: Dict[str, Any]) -> List[str]:
@@ -1980,7 +2012,7 @@ def _run_search(terms: List[str], limit: int, exclude_session_id: Optional[str],
             session_id=sid,
             score=slot["score"],
             last_ts=slot["last_ts"],
-            texts=[(role, text) for _n, role, text, _ts in slot["texts"]],
+            texts=[_spoken_match(role, text, terms) for _n, role, text, _ts in slot["texts"]],
             text_times=[ts for _n, _role, _text, ts in slot["texts"]],
             best=best,
             spread=-minus_spread,
@@ -2096,7 +2128,7 @@ def _fluid_recall_rows(cur, session_id: str) -> Optional[List[RecallMessage]]:
         cursor_id = node["parent_id"]
     path.reverse()
     return [
-        recall_message(_as_dict(r["message"]), ts=float(r["ts"] or 0.0))
+        _spoken_message(recall_message(_as_dict(r["message"]), ts=float(r["ts"] or 0.0)))
         for r in path
     ]
 
@@ -2115,7 +2147,7 @@ def _sse_recall_rows(cur, session_id: str) -> Optional[List[RecallMessage]]:
     for r in rows:
         msg = _sse_recall_message(_as_dict(r["entry"]), _entry_ts(r["created_at"]))
         if msg is not None:
-            out.append(msg)
+            out.append(_spoken_message(msg))
     return out
 
 

@@ -258,6 +258,16 @@ def test_search_keeps_everything_after_a_fence_left_open_at_the_end():
     assert "4417" not in visible and "unclosedtilde8812" in visible
 
 
+def test_a_reader_the_notes_must_not_reach_gets_none_after_an_open_fence():
+    """``open_fence_keeps=False`` changes nothing where there is no fence."""
+    for text in search_corpus():
+        if "```" not in text and "~~~" not in text:
+            assert search_visible_text(text, open_fence_keeps=False) == search_visible_text(text)
+    assert search_visible_text("```python\nprint(1)\n\n" + MEMORY, open_fence_keeps=False).strip() == "```python\nprint(1)"
+    for example in (FENCED_EXAMPLE, TILDE_EXAMPLE, OUTER_FENCE_EXAMPLE):
+        assert search_visible_text(example + "\n\n" + MEMORY, open_fence_keeps=False).strip() == example
+
+
 def test_search_rule_agrees_with_the_display_rule_without_fences():
     assert search_visible_text(_note(MEMORY)).strip() == PROMPT
     for text in (PROMPT, "Please explain:\n<system-reminder>\nmy own note\n</system-reminder>",
