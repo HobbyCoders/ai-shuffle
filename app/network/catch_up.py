@@ -32,8 +32,12 @@ What a current version does not say
     Operations are refused past the point where their origin was removed from
     the network. A record alone does not name its place in the stream, so one
     of a removed device's that may lie past that point ends the catch-up, and
-    the operations decide. An agent deleted and created again under one id
-    travels with its deletion, or the grants of the old one would pass on.
+    the operations decide. Where the log lacks those, it is left out if this
+    worker already holds all it accepts (``CatchUp._refuse_removed``).
+    An agent deleted and created again under one id travels with its deletion,
+    or the grants of the old one would pass on. A worker that holds the new
+    agent already, but not yet the deletion's place in the stream, leaves the
+    agent out of its own answers until it does (``_ahead``).
 
 Gaps in the log
     A worker that caught up this way holds no operations for what it skipped,
@@ -127,11 +131,15 @@ class _Listing:
 
 _lock = threading.Lock()
 _listings: Dict[str, _Listing] = {}
+# Agents created anew that a catch-up brought before this worker's position
+# covers their deletion: {own device id: {agent id: that deletion}}.
+_ahead: Dict[str, Dict[str, dict]] = {}
 
 
 def reset_for_tests() -> None:
     with _lock:
         _listings.clear()
+        _ahead.clear()
     _delivered.clear()
 
 
@@ -192,7 +200,8 @@ def _newest_first(cursor, events: Dict[str, array]) -> Dict[str, array]:
 
 
 def _list_changes(cursor, conn, recipient: str, marks: Marks, clocks: Marks, ctx: engine.NetworkContext) -> _Listing:
-    heads = store.takable_streams(marks, store.local_watermarks(conn), recipient)
+    own = store.local_watermarks(conn)
+    heads = store.takable_streams(marks, own, recipient)
     changed, events = store.changed_since(cursor, marks, heads=heads, clocks=clocks)
     preserved = store.preserved_builtin_ids(_conn=conn)
     if preserved and changed.get("permission_rules"):
@@ -201,6 +210,13 @@ def _list_changes(cursor, conn, recipient: str, marks: Marks, clocks: Marks, ctx
         changed.setdefault("agents", set()).update(preserved)
     if "system_settings" in changed:
         changed["system_settings"] -= set(policy.RETIRED_SHARED_SETTING_KEYS)
+    with _lock:
+        ahead = _ahead.get(ctx.device_id) or {}
+        for agent_id, deleted in list(ahead.items()):
+            if int((own.get(deleted["origin_device_id"]) or {}).get(deleted["incarnation"], 0)) >= deleted["seq"]:
+                del ahead[agent_id]
+        if "agents" in changed:
+            changed["agents"] -= set(ahead)
     records = [(coll.name, record_id) for coll in policy.ordered_collections()
                for record_id in _in_order(cursor, coll.name, sorted(changed.get(coll.name, ())))]
     return _Listing(recipient, ctx.network_id, ctx.generation, heads, records, _newest_first(cursor, events),
@@ -243,7 +259,9 @@ def _record_pages(cursor, listing: _Listing, position: int, ctx: engine.NetworkC
             budget -= _cost(item, 0)
             deleted = listing.recreated.get(record_id) if name == "agents" else None
             if deleted is not None and not item["deleted"] and deleted["clock"] < item["clock"]:
-                items.append({"record_id": record_id, **deleted, "deleted": True, "order_seq": None, "record": None})
+                items.append({"record_id": record_id, "clock": deleted["clock"],
+                              "origin_device_id": deleted["origin_device_id"], "deleted": True, "order_seq": None,
+                              "record": None})
             items.append(item)
         if items:
             chunks.append(engine.seal_snapshot_chunk(name, 0, items, False, ctx=ctx, encoding="zlib"))
@@ -328,6 +346,7 @@ def serve(recipient: str, body: Any) -> dict:
             listing = _list_changes(cursor, conn, recipient, marks, _positions(body.get("clocks") or {}, "clocks"), ctx)
             reply["keyring"] = keyring.for_recipient(ctx, member.encryption_public)
             reply["transcripts"] = [[session_id, len(seqs)] for session_id, seqs in listing.events.items()]
+            reply["recreated"] = listing.recreated
             reply["operations"] = store.stream_evidence(cursor, marks, heads=listing.watermarks)
         if sessions is None:
             reply["chunks"], after = _record_pages(cursor, listing, position, ctx)
@@ -372,6 +391,7 @@ class CatchUp:
 
     publisher: str
     marks: Marks
+    gap: bool = False  # the publisher's log lacks some of it, so operations cannot bring it
     trusted: Optional[engine.NetworkContext] = None
     token: Optional[str] = None
     position: Optional[int] = 0  # in the records; None once all of them are here
@@ -422,13 +442,20 @@ class CatchUp:
                 raise ValueError("Catch-up reply does not answer the request")
             return
         events, operations = reply.get("transcripts"), reply.get("operations")
+        recreated = reply.get("recreated")
         if (not isinstance(reply.get("token"), str) or not isinstance(operations, list) or not isinstance(events, list)
+                or not isinstance(recreated, dict)
+                or any(not isinstance(at, dict) or not isinstance(at.get("origin_device_id"), str)
+                       or not isinstance(at.get("incarnation"), str) or type(at.get("seq")) is not int
+                       for at in recreated.values())
                 or any(not isinstance(entry, list) or not entry or not isinstance(entry[0], str) for entry in events)):
             raise ValueError("Malformed catch-up reply")
         trusted = copy_module.deepcopy(ctx)
         peer_snapshot.adopt_keys(trusted, reply.get("keyring") or {})
         self.trusted, self.token, self.floor, self.operations = trusted, reply["token"], floor, operations
         self.events = {entry[0]: 0 for entry in events}
+        with _lock:
+            _ahead.setdefault(trusted.device_id, {}).update(recreated)
 
     def _open(self, chunk: Any, *, events: bool) -> dict:
         body = engine.open_snapshot_chunk(chunk, ctx=self.trusted)
@@ -532,9 +559,9 @@ class CatchUp:
             self._lock(conn)
             cursor = conn.cursor()
             for origin, streams in self.floor.items():
-                for incarnation in streams:
+                for incarnation, head in streams.items():
                     held = int((self.marks.get(origin) or {}).get(incarnation, 0))
-                    if store.get_watermark(cursor, origin, int(incarnation)) > held:
+                    if head > held and store.get_watermark(cursor, origin, int(incarnation)) > held:
                         # While this was interrupted: an older version may have
                         # replaced one of ours (``engine.skip_streams``).
                         raise Restart("Operations arrived during the catch-up; starting over from there")
@@ -565,9 +592,11 @@ class CatchUp:
         """Stop at a version by a removed device that its operations may not have brought here.
 
         ``engine._origin_allowed`` refuses those past the point its removal
-        names. The publisher may not know of the removal yet.
+        names. The publisher may not know of the removal yet. Where it has no
+        operations to go on with, such a version is dropped from the page, if
+        this worker holds the device's stream up to that point: it is a later one.
         """
-        past = set()
+        past, settled = set(), set()
         for origin, streams in self.floor.items():
             member = self.trusted.member(origin)
             if member is None or member.status != membership.STATUS_REVOKED:
@@ -579,13 +608,22 @@ class CatchUp:
                    or (int(inc) == int(limit) and head > int(member.last_seq_accepted))
                    for inc, head in streams.items()):
                 past.add(origin)
+                if member.last_seq_accepted is None or int((self.marks.get(origin) or {}).get(str(limit), 0)) >= int(
+                        member.last_seq_accepted):
+                    settled.add(origin)
         items = [item for item in body["items"] if item["origin_device_id"] in past]
         held = store.records_for_ids(cursor, body["collection"], [item["record_id"] for item in items])
+        dropped = set()
         for item in items:
             known = held.get(item["record_id"])
             if known is None or (int(known["clock"]), known["origin_device_id"]) != (
                     int(item["clock"]), item["origin_device_id"]):
-                raise ValueError("A removed worker's changes need their operations")
+                if not self.gap or item["origin_device_id"] not in settled:
+                    raise ValueError("A removed worker's changes need their operations")
+                dropped.add((item["record_id"], item["origin_device_id"]))
+        if dropped:
+            body["items"] = [item for item in body["items"]
+                             if (item["record_id"], item["origin_device_id"]) not in dropped]
 
     def _keep_operation(self, cursor, data: Any) -> Optional[str]:
         """Store one signed operation; its origin if it is a membership one new to this worker."""
@@ -624,10 +662,10 @@ class CatchUp:
 _delivered: Dict[str, CatchUp] = {}
 
 
-def receive(publisher: str, reply: Any) -> dict:
+def receive(publisher: str, reply: Any, *, gap: bool = False) -> dict:
     """One step of a catch-up that ``publisher`` delivers, because this worker cannot dial it.
 
-    Without a ``reply`` it starts one. Returns ``{"request": ...}``, what the
+    Without a ``reply`` it starts one (``gap``: see ``CatchUp``). Returns ``{"request": ...}``, what the
     publisher passes to its own ``serve`` next, or None there once this
     worker holds everything. The caller runs one step at a time.
     """
@@ -635,7 +673,7 @@ def receive(publisher: str, reply: Any) -> dict:
     if ctx.bootstrap_state != engine.BOOTSTRAP_READY or engine.outbox_held():
         raise ValueError("This worker cannot take a catch-up now")
     if reply is None:
-        run = _delivered[publisher] = CatchUp(publisher, store.local_watermarks())
+        run = _delivered[publisher] = CatchUp(publisher, store.local_watermarks(), gap)
         return {"request": run.request()}
     run = _delivered.pop(publisher, None)
     if run is None:

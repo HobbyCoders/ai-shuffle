@@ -864,7 +864,7 @@ async def _peer_catch_up_deliver(body: Any, device_id: str) -> dict:
     if not isinstance(body, dict):
         raise HTTPException(400, "Body must be an object")
     try:
-        result = await transport.receive_catch_up(device_id, body.get("reply"))
+        result = await transport.receive_catch_up(device_id, body.get("reply"), gap=body.get("gap") is True)
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(409, str(exc)) from exc
     if result.get("request") is None:

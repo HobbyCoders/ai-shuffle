@@ -708,3 +708,101 @@ async def test_catch_ups_that_do_not_close_a_gap_give_way_to_the_full_copy(pair,
     paths = [path for _, path in served.requests]
     assert "/api/v1/network/peer/state" in paths
     assert paths.count(catch_up.PATH) == transport.CATCH_UP_ATTEMPTS
+
+
+async def test_a_worker_that_cannot_ask_gets_what_no_log_has(pair, workers, monkeypatch):
+    a, b, _ = pair
+    c = workers("c")
+    join(a, c)
+    converge([a, b, c])
+    set_owner_pref(c, "of-c", "new")
+    exchange(c, a)
+    with a.active(), store.get_db() as conn:  # as after a full copy, which carries no operations
+        conn.cursor().execute("DELETE FROM sync_ops WHERE origin_device_id = %s", (c.device_id,))
+    monkeypatch.setattr(transport, "CATCH_UP_PUSH_WAIT_SECONDS", 0)
+    to_b = ServedBy(b, "https://b.example.com")
+    link, _ = await sync(a, to_b)
+    await again(link, a, to_b)
+    assert owner_pref(b, "of-c") == "new"
+
+
+async def test_a_removed_workers_late_changes_stay_out_where_the_log_lacks_them(pair, workers):
+    a, b, served = pair
+    c = workers("c")
+    join(a, c)
+    converge([a, b, c])
+    set_owner_pref(c, "of-c", "accepted")
+    converge([a, b, c])
+    with b.active():
+        engine.revoke_device(c.device_id)
+    set_owner_pref(c, "of-c", "too late")
+    away(c, "of-c")
+    await sync(a, ServedBy(c, "https://c.example.com"))  # A caught up, so it holds no operations of C
+    set_owner_pref(a, "colour", "from a")
+    for _ in range(3):  # also once A has heard of the removal, which renews B's token
+        await sync(b, served)
+    assert "/api/v1/network/peer/state" not in [path for _, path in served.requests]
+    assert owner_pref(b, "colour") == "from a" and owner_pref(b, "of-c") == "accepted"
+    with b.active():
+        assert database.get_session("of-c") is None
+
+
+async def test_an_interrupted_relay_keeps_a_new_agent_back(pair, workers):
+    a, b, served = pair
+    c = workers("c")
+    join(a, c)
+    with a.active():
+        database.create_profile("helper", "Helper", None, {})
+        engine.scan_all()
+    converge([a, b, c])
+    with b.active():
+        database.create_api_user("only-helper", "Only", "only-helper-hash", profile_ids=["helper"])
+        engine.scan_all()
+    with a.active():
+        database.update_profile("helper", name="Helper of A")
+        engine.scan_all()
+    with c.active():
+        database.delete_profile("helper")
+        engine.scan_all()
+        database.create_profile("helper", "A different helper", None, {})
+        engine.scan_all()
+    away(c, "of-c")
+    away(a)
+    run = first_replies(a, c)
+    with a.active():
+        run.pause()
+        assert database.get_profile("helper")["name"] == "A different helper"
+    await sync(b, served)
+    assert owner_pref(b, "colour") == owner_pref(a, "colour")
+    with b.active():  # not the new one under the old one's key
+        assert database.get_profile("helper")["name"] != "A different helper"
+    await sync(a, ServedBy(c, "https://c.example.com"))
+    await sync(b, served)
+    with b.active():
+        assert database.get_profile("helper")["name"] == "A different helper"
+        assert not database.get_api_user("only-helper")["is_active"]
+
+
+async def test_new_operations_of_a_stream_that_is_not_behind_do_not_restart(pair, workers):
+    a, b, _ = pair
+    c = workers("c")
+    join(a, c)
+    converge([a, b, c])
+    away(a)
+    run = first_replies(b, a)
+    set_owner_pref(c, "of-c", "live")
+    exchange(c, b)
+    with b.active():
+        while not run.done:
+            run.apply(answer(a, b, run.request()))
+        run.pause()
+    assert owner_pref(b, "of-c") == "live" and owner_pref(b, "colour") == "v14"
+
+
+async def test_deliveries_to_a_slow_worker_end_with_the_pass(pair, monkeypatch):
+    a, b, _ = pair
+    away(a)
+    monkeypatch.setattr(transport, "CATCH_UP_PUSH_WAIT_SECONDS", 0)
+    monkeypatch.setattr(transport, "SYNC_PUSH_SECONDS", 0)
+    _, summary = await sync(a, ServedBy(b, "https://b.example.com"))
+    assert summary["delivered"] and summary["more"]

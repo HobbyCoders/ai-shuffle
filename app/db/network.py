@@ -1005,7 +1005,7 @@ def takable_streams(watermarks: Dict[str, Dict[str, int]], heads: Dict[str, Dict
 
 def recreated_agents(cursor, watermarks: Dict[str, Dict[str, int]], *,
                      heads: Dict[str, Dict[str, int]]) -> Dict[str, dict]:
-    """``{agent id: its last deletion}`` among the operations past ``watermarks``.
+    """``{agent id: its last deletion and where it is}`` among the operations past ``watermarks``.
 
     An agent's id can be used again. The current record alone does not say
     that the agent a worker knows by that id is gone, and with it the grants
@@ -1017,13 +1017,14 @@ def recreated_agents(cursor, watermarks: Dict[str, Dict[str, int]], *,
             last = int((watermarks.get(origin) or {}).get(str(incarnation), 0))
             if last >= int(head):
                 continue
-            cursor.execute("SELECT record_id, clock FROM sync_ops WHERE origin_device_id = %s AND incarnation = %s "
+            cursor.execute("SELECT record_id, clock, seq FROM sync_ops WHERE origin_device_id = %s AND incarnation = %s "
                            "AND seq > %s AND seq <= %s AND collection = 'agents' AND op = 'delete'",
                            (origin, int(incarnation), last, int(head)))
             for row in cursor.fetchall():
                 clock = int(row["clock"])
                 if clock > found.get(row["record_id"], {"clock": 0})["clock"]:
-                    found[row["record_id"]] = {"clock": clock, "origin_device_id": origin}
+                    found[row["record_id"]] = {"clock": clock, "origin_device_id": origin,
+                                               "incarnation": str(incarnation), "seq": int(row["seq"])}
     return found
 
 

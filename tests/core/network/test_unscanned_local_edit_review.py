@@ -16,6 +16,9 @@ from tests.core.network.harness import converge, exchange, join
 from tests.core.network.test_unscanned_local_edit import own_data_keys  # noqa: F401 - fixture
 from tests.core.network.test_unscanned_local_edit import _busy, _cascade_case, _nested_pair, _pair
 
+# With a peer that brings its gap by catch-up, and with an older one that needs the full copy.
+both_ways = pytest.mark.parametrize("catches_up", [False, True])
+
 
 def _heads_reached(a, b):
     """Each worker holds the other's whole stream (no op waits for good)."""
@@ -353,11 +356,12 @@ async def test_a_required_state_copy_does_not_keep_a_held_outbox_closed(workers)
 # -- the agent's tombstone. A scanner pass during the download must sign
 # -- nothing: the copy keeps the rule as B's conflict, as S2's apply does.
 
-async def test_a_scan_during_a_held_state_copy_signs_no_rule_the_copy_deletes(workers, monkeypatch):
+@both_ways
+async def test_a_scan_during_a_held_state_copy_signs_no_rule_the_copy_deletes(workers, monkeypatch, catches_up):
     import httpx
 
     from app.db import profiles, subagents
-    from app.network import transport
+    from app.network import catch_up, transport
     from tests.core.network.test_transport import ServedBy
     a, b = _pair(workers)
     with a.active():
@@ -388,7 +392,14 @@ async def test_a_scan_during_a_held_state_copy_signs_no_rule_the_copy_deletes(wo
         return await download(self, client, ctx, manifest, **kwargs)
 
     monkeypatch.setattr(transport.PeerLink, "_download_state", scan_first)
-    served = ServedBy(a, "http://a.local:8000")
+    apply = catch_up.CatchUp.apply
+
+    def scan_then_apply(self, reply, **kwargs):
+        scans.append(engine.scan_all())
+        return apply(self, reply, **kwargs)
+
+    monkeypatch.setattr(catch_up.CatchUp, "apply", scan_then_apply)
+    served = ServedBy(a, "http://a.local:8000", catch_up=catches_up)
     outcomes = []
     try:
         with b.active():
@@ -422,7 +433,8 @@ async def test_a_scan_during_a_held_state_copy_signs_no_rule_the_copy_deletes(wo
 # -- catch-up must not open the hold, or the scanner signs the rule the copy
 # -- deletes on the next pass.
 
-async def test_a_deferred_state_copy_keeps_a_held_outbox_closed_during_launch_catch_up(workers, monkeypatch):
+@both_ways
+async def test_a_deferred_state_copy_keeps_a_held_outbox_closed_during_launch_catch_up(workers, monkeypatch, catches_up):
     import httpx
 
     from app.db import profiles, subagents
@@ -452,7 +464,8 @@ async def test_a_deferred_state_copy_keeps_a_held_outbox_closed_during_launch_ca
         raise ValueError("This worker is still receiving its transcripts")  # HTTP 409
 
     monkeypatch.setattr(peer_snapshot, "_refuse_partial", backfilling)
-    served = ServedBy(a, "http://a.local:8000")
+    served = ServedBy(a, "http://a.local:8000", catch_up=catches_up)
+    monkeypatch.setattr(transport, "CATCH_UP_RETRY_SECONDS", 0)
     try:
         with b.active():
             link = transport.PeerLink(a.device_id, [served.base_url])
@@ -464,7 +477,8 @@ async def test_a_deferred_state_copy_keeps_a_held_outbox_closed_during_launch_ca
                 assert b.sql("SELECT COUNT(*) AS n FROM sync_ops WHERE collection = 'permission_rules'")[0]["n"] == 0
                 monkeypatch.setattr(peer_snapshot, "_refuse_partial", refuse)  # A finished its backfill
                 summary = await link.sync_once(client, engine.require_context())
-                assert summary.get("snapshot_required") and not summary.get("snapshot_deferred"), summary
+                assert not summary.get("snapshot_deferred"), summary
+                assert summary.get("caught_up" if catches_up else "snapshot_required"), summary
             assert not engine.outbox_held(), summary  # the applied copy opened the outbox
             assert b.sql("SELECT COUNT(*) AS n FROM permission_rules")[0]["n"] == 0
             database.create_tag("after-b", "after-b")  # a later edit on B's stream
@@ -481,7 +495,8 @@ async def test_a_deferred_state_copy_keeps_a_held_outbox_closed_during_launch_ca
     _heads_reached(a, b)
 
 
-async def test_a_held_snooze_survives_a_required_state_copy_through_the_transport(workers, monkeypatch):
+@both_ways
+async def test_a_held_snooze_survives_a_required_state_copy_through_the_transport(workers, monkeypatch, catches_up):
     """S1 through the S7 window: the copy's guarded apply signs B's held
     snooze (``_sign_pending_membership``) before A's newer version lands."""
     import httpx
@@ -512,7 +527,7 @@ async def test_a_held_snooze_survives_a_required_state_copy_through_the_transpor
         engine.hold_outbox(True)  # B restarted
         session_active.write_shared("chat", False, wake)  # the snooze is not signed
         assert _membership(b, "chat") == (False, wake, True)
-    served = ServedBy(a, "http://a.local:8000")
+    served = ServedBy(a, "http://a.local:8000", catch_up=catches_up)
     outcomes = []
     try:
         with b.active():
@@ -520,7 +535,7 @@ async def test_a_held_snooze_survives_a_required_state_copy_through_the_transpor
             async with httpx.AsyncClient(transport=served.transport()) as client:
                 outcomes.append(await link.sync_once(client, engine.require_context()))
             assert not engine.outbox_held(), outcomes
-            assert outcomes[0].get("snapshot_required"), outcomes
+            assert outcomes[0].get("caught_up" if catches_up else "snapshot_required"), outcomes
         _settle(a, b)
     finally:
         with b.active():
@@ -537,7 +552,8 @@ async def test_a_held_snooze_survives_a_required_state_copy_through_the_transpor
 # -- release, and a claim past our log that no signed op proves keeps the
 # -- hold. The copy then signs nothing; it waits on the unsigned edit.
 
-async def test_an_unproven_claim_past_our_log_keeps_the_hold_through_a_required_copy(workers):
+@both_ways
+async def test_an_unproven_claim_past_our_log_keeps_the_hold_through_a_required_copy(workers, catches_up):
     import httpx
 
     from app.db import templates
@@ -572,7 +588,7 @@ async def test_an_unproven_claim_past_our_log_keeps_the_hold_through_a_required_
         engine.hold_outbox(True)  # A restarted
         templates.update_template("t", name="edited on a")  # not published
         signed = a.sql("SELECT COUNT(*) AS n FROM sync_ops WHERE origin_device_id = ?", (a.device_id,))[0]["n"]
-    served = ServedBy(b, "http://b.local:8000")
+    served = ServedBy(b, "http://b.local:8000", catch_up=catches_up)
     outcomes = []
     try:
         with a.active():
@@ -584,7 +600,10 @@ async def test_an_unproven_claim_past_our_log_keeps_the_hold_through_a_required_
                     except Exception as exc:  # noqa: BLE001 - recorded for the assertions below
                         outcomes.append(repr(exc))
             assert engine.outbox_held(), outcomes
-            assert all(engine.LOCAL_CHANGE_WAITS in str(outcome) for outcome in outcomes), outcomes
+            if catches_up:  # put off; only after more failures does the full copy report it
+                assert all(outcome["snapshot_deferred"] for outcome in outcomes), outcomes
+            else:
+                assert all(engine.LOCAL_CHANGE_WAITS in str(outcome) for outcome in outcomes), outcomes
             assert engine.context().identity.incarnation == 1
             assert templates.get_template("t")["name"] == "edited on a"
         assert ("GET", f"/api/v1/network/peer/ops/{a.device_id}/1/{lost['origin_seq']}") in served.requests

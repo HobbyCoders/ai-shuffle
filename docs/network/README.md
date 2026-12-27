@@ -272,8 +272,9 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
   (`engine.skip_streams`); if some were applied during an interruption, it
   starts over from there. Otherwise a lost connection continues where it
   stopped. Changes by a removed worker that may lie past the point its removal
-  accepts end the catch-up; the operations decide. A peer holding such a
-  backlog waits 20 seconds to be asked, then delivers the same answers itself
+  accepts end the catch-up; the operations decide, or, where the log lacks
+  them, they are left out. A peer holding such a
+  backlog waits 3 seconds to be asked, then delivers the same answers itself
   (`POST /api/v1/network/peer/catch-up/deliver`), for a worker that cannot dial
   it. If a catch-up fails, sync goes on with operations; a log gap takes the
   full state copy only after three failures in a row. The exchange answer

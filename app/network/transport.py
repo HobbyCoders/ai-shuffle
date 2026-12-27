@@ -94,7 +94,7 @@ PEER_PULL_SECONDS = 5.0
 # being sent every operation. A push waits this long for it to ask, then
 # delivers the same answers itself (``PeerLink._deliver_catch_up``): a peer that
 # we reach but that cannot reach us has no other way.
-CATCH_UP_PUSH_WAIT_SECONDS = 20.0
+CATCH_UP_PUSH_WAIT_SECONDS = 3.0
 # Ask again after a catch-up failed: this long, doubling up to the limit. After
 # this many failures in a row a gap in the log takes the full state copy.
 CATCH_UP_RETRY_SECONDS = 5.0
@@ -333,13 +333,13 @@ def note_catch_up(device_id: str, frontier: Mapping[str, Mapping[str, int]]) -> 
                                  {origin: dict(streams) for origin, streams in frontier.items()})
 
 
-async def receive_catch_up(device_id: str, reply: Any) -> dict:
+async def receive_catch_up(device_id: str, reply: Any, *, gap: bool = False) -> dict:
     """One step of a catch-up that a peer delivers here (``catch_up.receive``)."""
     if _catch_up_lock.locked() or _receiving_state is not None:
         raise ValueError("This worker is already receiving a copy")
     result: dict = {}
     async with _catch_up_lock:
-        await _finish_in_thread(lambda: result.update(catch_up_mod.receive(device_id, reply)))
+        await _finish_in_thread(lambda: result.update(catch_up_mod.receive(device_id, reply, gap=gap)))
     return result
 
 
@@ -1194,7 +1194,8 @@ class PeerLink:
             if catches_up and catch_ups < CATCH_UP_PER_PASS and (
                     exchange.get("snapshot_required") or catch_up_mod.wanted(marks, theirs, ctx.device_id)):
                 catch_ups += 1
-                ctx, received = await self._catch_up(client, ctx, marks, theirs)
+                ctx, received = await self._catch_up(client, ctx, marks, theirs,
+                                                     gap=bool(exchange.get("snapshot_required")))
                 if received is not None:
                     summary["received"] += received
                     summary["caught_up"] = True
@@ -1312,26 +1313,29 @@ class PeerLink:
                     break
             outbound, held, snapshot = await asyncio.to_thread(
                 store.exchange_batch, theirs, limit=BATCH_LIMIT, exclude_origin=self.device_id)
-            if not outbound:
-                self._push_waits_since = None  # nothing is waiting: the next absence waits anew
-                break
             if exchange.get("catch_up") == catch_up_mod.VERSION:
                 far = catch_up_mod.wanted(theirs, held, self.device_id)
                 if far or snapshot:
-                    # It lacks what our log no longer has, or a lot.
+                    # It lacks what our log no longer has (then there may be no
+                    # operation to send at all), or a lot.
                     if not catch_up and self._leaves_push_to_peer():
                         summary["unsettled"] = True
                         if far:
                             break
                     elif time.monotonic() >= self._deliver_retry_at:
-                        delivered = await self._deliver_catch_up(client, ctx)
+                        delivered = await self._deliver_catch_up(client, ctx, gap=snapshot)
                         if delivered is not None:
                             summary["delivered"] = True
                             if _advance(theirs, delivered):
-                                continue
+                                if time.monotonic() < push_deadline:
+                                    continue
+                                summary["more"] = True  # what changed meanwhile, on the next pass
+                                break
                             self._deliver_retry_at = time.monotonic() + CATCH_UP_RETRY_MAX_SECONDS
                 else:
-                    self._push_waits_since = None
+                    self._push_waits_since = None  # nothing much is waiting: the next absence waits anew
+            if not outbound:
+                break
             full = len(outbound) >= BATCH_LIMIT
             if snapshot:
                 # The other worker's next pull requests what our log lacks. Send
@@ -1395,7 +1399,8 @@ class PeerLink:
         return ctx, theirs.get(ctx.device_id) or {}
 
     async def _catch_up(self, client: httpx.AsyncClient, ctx: engine.NetworkContext, marks: dict,
-                        theirs: Dict[str, Dict[str, int]]) -> tuple[engine.NetworkContext, Optional[int]]:
+                        theirs: Dict[str, Dict[str, int]], *,
+                        gap: bool = False) -> tuple[engine.NetworkContext, Optional[int]]:
         """Fetch what changed past ``marks`` in one go (``app.network.catch_up``).
 
         Returns the current context and the records applied, or None when the
@@ -1415,6 +1420,7 @@ class PeerLink:
             run, self._catch_up_run = self._catch_up_run, None
             if run is None or not run.usable(ctx):
                 run = catch_up_mod.CatchUp(self.device_id, marks)
+            run.gap = gap
             _receiving_state = self.device_id
             self.syncing, progressed = True, False
             try:
@@ -1467,8 +1473,8 @@ class PeerLink:
                         catch_up_mod.deficit(marks, run.floor, ctx.device_id))
             return engine.require_context(), run.applied
 
-    async def _deliver_catch_up(self, client: httpx.AsyncClient,
-                                ctx: engine.NetworkContext) -> Optional[Dict[str, Dict[str, int]]]:
+    async def _deliver_catch_up(self, client: httpx.AsyncClient, ctx: engine.NetworkContext, *,
+                                gap: bool) -> Optional[Dict[str, Dict[str, int]]]:
         """Hand the peer the answers it would have fetched (``catch_up.receive``).
 
         Returns the position it reached, or None when it did not take them:
@@ -1478,7 +1484,7 @@ class PeerLink:
         reply = None
         try:
             while True:
-                answer = await self.call(client, ctx, "POST", catch_up_mod.DELIVER_PATH, json_body={"reply": reply},
+                answer = await self.call(client, ctx, "POST", catch_up_mod.DELIVER_PATH, json_body={"reply": reply, "gap": gap},
                                          timeout=catch_up_mod.REQUEST_TIMEOUT)
                 request = answer.get("request") if isinstance(answer, dict) else None
                 if request is None:
