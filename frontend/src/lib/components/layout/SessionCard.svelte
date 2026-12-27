@@ -513,7 +513,8 @@
 				}
 				case 'activate':
 				case 'unsnooze':
-					await appData.setSessionActive(id, true);
+					if (platform.isMobile) await moveChat(id, true);
+					else await appData.setSessionActive(id, true);
 					break;
 				case 'snooze':
 					onSnooze?.(id);

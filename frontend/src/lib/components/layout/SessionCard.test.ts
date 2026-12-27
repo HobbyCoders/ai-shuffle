@@ -527,9 +527,12 @@ describe('SessionCard swipe gestures', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('settles a swiped chat silently, and speaks up only when that is refused', async () => {
+	it.each([
+		['settles', true],
+		['brings back', false],
+	])('%s a swiped chat silently, and speaks up only when that is refused', async (_what, wasActive) => {
 		const swipeAway = async () => {
-			const { container, unmount } = renderCard({ is_active: true });
+			const { container, unmount } = renderCard({ is_active: wasActive });
 			const { frame, card } = parts(container);
 			await down(card, { x: 280 });
 			await move(frame, { x: 100 });
@@ -538,7 +541,7 @@ describe('SessionCard swipe gestures', () => {
 			unmount();
 		};
 		await swipeAway();
-		expect(mocks.setSessionActive).toHaveBeenCalledExactlyOnceWith('session-a', false);
+		expect(mocks.setSessionActive).toHaveBeenCalledExactlyOnceWith('session-a', !wasActive);
 		expect(mocks.banner).not.toHaveBeenCalled();
 		mocks.setSessionActive.mockRejectedValueOnce(new Error('offline'));
 		await swipeAway();
