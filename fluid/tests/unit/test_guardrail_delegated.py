@@ -117,6 +117,39 @@ def test_mapper_reads_refusals_and_reroutes() -> None:
     assert len(served) == 1 and not served[0].rerouted
 
 
+def _kinds(mapper: StreamJsonMapper, *frames: dict) -> list[str]:
+    return [type(event).__name__ for frame in frames for event in mapper.feed(frame).events]
+
+
+def test_the_answering_model_is_reported_before_the_reply_text() -> None:
+    # A host labels streamed text with the last model it heard of: reported
+    # after the text, a turn's first reply kept the alias it asked for.
+    def stream(event: dict, parent: str | None = None) -> dict:
+        return {"type": "stream_event", "event": event, "parent_tool_use_id": parent}
+
+    def start(model: str) -> dict:
+        return {"type": "message_start", "message": {"id": "m1", "model": model}}
+
+    text = [
+        stream({"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}),
+        stream({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": "hi"}}),
+    ]
+    whole = {"type": "assistant", "message": {
+        "id": "m1", "model": "claude-opus-5-5", "role": "assistant",
+        "content": [{"type": "text", "text": "hi"}],
+    }}
+
+    def alias() -> StreamJsonMapper:
+        return StreamJsonMapper(session_id="s", turn_id="t", model="opus", user_node_id="n")
+
+    streamed = _kinds(alias(), stream(start("claude-opus-5-5")), *text, whole)
+    assert streamed == ["ModelServed", "BlockStart", "TextDelta"]  # once, and first
+    assert _kinds(alias(), whole)[:2] == ["ModelServed", "BlockStart"]  # nothing streamed
+    # A subagent's own model is not the turn's.
+    assert _kinds(alias(), stream(start("claude-haiku-5-5"), parent="toolu_1")) == []
+
+
 async def test_continue_resends_on_the_suggested_model_then_restores(tmp_path) -> None:
     loop, record = _loop(tmp_path, [
         _refused_turn(),

@@ -12,6 +12,10 @@
 //                       claude-mythos-5-1), then uncheck Mythos in Settings:
 //                       the picker hides Mythos while the existing Mythos chat
 //                       still displays "Mythos 5.1"
+//   one-name-per-model  a chat on the Sonnet alias, answered by another version
+//                       than this list gives the alias (a worker with an older
+//                       Claude Code): every reply names the version that
+//                       answered, turn after turn and after a reload
 import { readFileSync } from 'node:fs';
 import { runJourney } from './runner.mjs';
 import {
@@ -37,6 +41,17 @@ import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 const CLAUDE_AGENT = 'Dev (Claude Code)';
 const MYTHOS = 'claude-mythos-5-1';
 const MYTHOS_LABEL = 'Mythos 5.1';
+
+// The seeded agent asks for the Sonnet alias, listed as Sonnet 5.5.
+const OLDER = 'claude-sonnet-4-6';
+const OLDER_LABEL = 'Sonnet 4.6';
+
+/** Both replies on screen carry the name of the version that answered. */
+async function expectReplyNames(page, log) {
+	const names = (await page.locator('.aname-text:visible').allTextContents()).map((s) => s.trim());
+	log(`reply names: ${names.join(', ')}`);
+	expect(names.length === 2 && names.every((name) => name === OLDER_LABEL), `both replies are named ${OLDER_LABEL} (got ${names})`);
+}
 
 /** The fake CLI's log: one JSON line per event, `start` lines carry argv. */
 const cliLog = (status) => readFileSync(status.claude_cli.log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
@@ -155,6 +170,29 @@ await runJourney({
 					// Restore Mythos 5.1 so the dev instance stays clean for subsequent variants/runs.
 					await api(page, 'PUT', '/models/claude/subscription/models', { model: MYTHOS, enabled: true }).catch(() => {});
 				}
+			}
+		},
+		{
+			name: 'one-name-per-model',
+			viewports: ['desktop', 'phone'],
+			throttles: ['fast'],
+			async setup({ page, status }) {
+				await openClaudeChat({ page, status });
+			},
+			async act({ page, mark, variant, log }) {
+				// One reply a turn: the name came after its text, so it kept the alias's.
+				for (const turn of [1, 2]) {
+					await mark(`turn ${turn}`);
+					await typeAndSend(page, `names ${uniq()} ${scriptTag(variant, 'default', { served_model: OLDER })}`);
+					await waitTurnSettled(page, { messagesAtLeast: 2 * turn });
+				}
+				await expectReplyNames(page, log);
+			},
+			// Not recorded: a reload replaces the page.
+			async verify({ page, log }) {
+				await page.reload();
+				await waitTurnSettled(page, { messagesAtLeast: 4 });
+				await expectReplyNames(page, log);
 			}
 		}
 	],

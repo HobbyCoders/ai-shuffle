@@ -823,7 +823,7 @@
 			]
 		},
 		{
-			"why": "a Claude subscription's models come from Claude Code: Settings lists every version, Mythos included, and a turn runs on exactly the picked version",
+			"why": "a Claude subscription's models come from Claude Code: Settings lists every version, Mythos included, a turn runs on exactly the picked version, and every reply names the version that answered",
 			"journeys": ["claude-cli-models"],
 			"globs": [
 				"frontend/tests/journeys/claude-cli-models.journey.mjs",
@@ -833,7 +833,8 @@
 				"frontend/src/lib/constants/models.svelte.ts",
 				"app/core/claude_cli_models.py",
 				"app/core/model_registry.py",
-				"app/api/model_registry.py"
+				"app/api/model_registry.py",
+				"fluid/fluid/engine/delegated_proto.py"
 			]
 		},
 		{
