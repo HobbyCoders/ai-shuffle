@@ -4612,18 +4612,19 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # the CLI's limit the model would read only a preview. The rest wait for
         # the next boundary, in order. A single message over the limit goes on an
         # answer with nothing else in it (its whole text is saved to the CLI's
-        # file); there is no way to make it fit.
+        # file); there is no way to make it fit. Not under "Send now": the frame
+        # that goes on with the turn takes any length.
+        cut = live_cut(self)
         specific = output.get("hookSpecificOutput")
         existing = specific.get("additionalContext") if isinstance(specific, dict) else None
         lead = f"{existing}\n\n" if existing else ""
         peers: list[AgentMessage | Steer] = []
         for op in self._pending_peers:
-            if (peers or lead) and (
+            if (peers or lead or cut is not None) and (
                 utf16_len(lead + self._boundary_text([*peers, op])) > HOOK_CONTEXT_INLINE_CHARS
             ):
                 break
             peers.append(op)
-        cut = live_cut(self)
         if cut is not None and any(
             op.id in cut.wanted for op in self._pending_peers[len(peers):]
         ):
@@ -4631,8 +4632,11 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             # call is interrupted instead (_map_until_result): the frame that
             # goes on with the turn has room for every waiting message, in
             # order. Not this hook: Claude Code 2.1.286 crashes when it is
-            # interrupted while a PostToolBatch answer is due.
+            # interrupted while a PostToolBatch answer is due. That call may
+            # take long to open, so the clock on the step starts with the
+            # interrupt, not with the denial.
             cut.outgrown = True
+            cut.stopping_since = None
             return []
         if not peers:
             return []
@@ -5294,6 +5298,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 # A subagent's hooks say nothing about this batch.
                 if mapper.main_tool_use_ids.intersection(_batch_calls(hook)):
                     await self._store_held_results()
+                del line, text, frame, mapped, hook  # a batch's results can be large
                 continue
             next_call = _opens_main_call(frame, mapped)
             if mapped.is_result or next_call:

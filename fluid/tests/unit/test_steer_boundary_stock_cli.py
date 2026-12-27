@@ -71,6 +71,7 @@ class StreamingProvider:
             number = len(self.requests)
             self.requests.append(request)
             blocks = self.replies[number] if number < len(self.replies) else [say("Done.")]
+            await asyncio.sleep(blocks[0].get("opens", 0))  # a provider slow to answer
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
 
             async def send(kind: str, **fields) -> None:
@@ -365,13 +366,21 @@ async def test_stock_cli_two_long_messages_are_stored_with_the_result_they_came_
     assert _delivered(nodes) == {"toolu_1": [], "toolu_2": ["q1", "q2"]}
 
 
-async def test_stock_cli_send_now_on_a_message_with_no_room_still_sends_it(tmp_path, stock_cli) -> None:
+LONG = f"{'x' * 12_000} and so: do B instead"
+
+
+@pytest.mark.parametrize("texts", [["x" * 5000, "y" * 5000], [LONG]], ids=["behind another", "alone"])
+async def test_stock_cli_send_now_on_a_message_with_no_room_still_sends_it(
+    tmp_path, stock_cli, texts,
+) -> None:
+    ids = [f"q{n}" for n in range(1, len(texts) + 1)]
+
     async def act(loop, provider) -> None:
         await _until(lambda: any(isinstance(e, PermissionRequest)
                                  for e in loop.bus.log(loop.session_id)))
-        await loop.submit(Steer(text="x" * 5000, id="q1"))
-        await loop.submit(Steer(text="y" * 5000, id="q2"))
-        assert await loop.send_steer_now("q2")
+        for id, text in zip(ids, texts):
+            await loop.submit(Steer(text=text, id=id))
+        assert await loop.send_steer_now(ids[-1])
 
     events, provider, _nodes = await _run(tmp_path, stock_cli, [
         [_bash("toolu_1", _touch(tmp_path / "ran"))],
@@ -379,13 +388,37 @@ async def test_stock_cli_send_now_on_a_message_with_no_room_still_sends_it(tmp_p
     ], act, mode="default")
 
     # The call that went out without them is cut as it starts.
-    assert "x" * 5000 not in _sent(provider, 1) and provider.words < 100
-    sent = _sent(provider, 2)
-    assert sent.count("x" * 5000) == sent.count("y" * 5000) == 1
-    assert _receipts(events) == ["q1", "q2"] and not (tmp_path / "ran").exists()
+    assert STEER_OPEN not in _model_input(provider, 1)[0] and provider.words < 100
+    sent, _results_text = _model_input(provider, 2)
+    # Whole, to its last words and the closing marker.
+    assert sent.count("".join(format_steer(text) for text in texts).strip()) == 1
+    assert sent.count(STEER_CLOSE) == len(texts)
+    assert _receipts(events) == ids and not (tmp_path / "ran").exists()
     assert _results(events)["toolu_1"].output == STEER_SKIP_TEXT
     assert len(provider.requests) == 3
     _one_turn(events)
+
+
+async def test_stock_cli_a_stop_ends_the_turn_while_send_now_waits_for_the_next_call(
+    tmp_path, stock_cli,
+) -> None:
+    async def act(loop, provider) -> None:
+        await _until(lambda: any(isinstance(e, PermissionRequest)
+                                 for e in loop.bus.log(loop.session_id)))
+        await loop.submit(Steer(text=LONG, id="q1"))
+        assert await loop.send_steer_now("q1")
+        await _until(lambda: len(provider.requests) == 2)
+        await loop.submit(Interrupt())
+
+    started = asyncio.get_running_loop().time()
+    events, provider, _nodes = await _run(tmp_path, stock_cli, [
+        [_bash("toolu_1", _touch(tmp_path / "ran"))], [{**say("Too late."), "opens": 15}],
+    ], act, mode="default")
+
+    end, = _ends(events)
+    assert isinstance(end, Interrupted) and asyncio.get_running_loop().time() - started < 12
+    assert len(provider.requests) == 2 and _receipts(events) == []
+    assert not (tmp_path / "ran").exists()
 
 
 def _noise(path: Path, side: int = 700) -> None:

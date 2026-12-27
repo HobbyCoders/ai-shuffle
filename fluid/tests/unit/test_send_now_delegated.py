@@ -357,11 +357,13 @@ async def test_a_cut_marks_the_main_threads_open_calls_as_dropped_and_tells_the_
 # ─── a message that does not fit the answer ──────────────────────────────────
 
 
-async def test_send_now_on_a_message_with_no_room_hands_nothing_over_yet() -> None:
-    """An earlier message alone would end the cut without the one it is for. No
-    interrupt inside a hook either: that ends an older CLI. What follows is in
+@pytest.mark.parametrize("sizes", [(5000, 5000), (12_000,)], ids=["behind another", "alone"])
+async def test_send_now_on_a_message_with_no_room_hands_nothing_over_yet(sizes) -> None:
+    """An earlier message alone would end the cut without the one it is for, and
+    of one too long by itself the model reads a preview. No interrupt inside a
+    hook either: that ends an older CLI. What follows is in
     test_stock_cli_send_now_on_a_message_with_no_room_still_sends_it."""
-    first, second = Steer(text="x" * 5000, id="q1"), Steer(text="y" * 5000, id="q2")
+    waiting = [Steer(text="x" * size, id=f"q{n}") for n, size in enumerate(sizes, 1)]
     loop, mapper = await _loop()
     asked = asyncio.Event()
 
@@ -373,12 +375,13 @@ async def test_send_now_on_a_message_with_no_room_hands_nothing_over_yet() -> No
     call = asyncio.create_task(
         loop._answer_hook_request(_pre_tool_use("toolu_main"), mapper=mapper))
     await asyncio.wait_for(asked.wait(), 5)
-    loop._pending_peers += [first, second]
-    assert await loop.send_steer_now("q2")
+    loop._pending_peers += waiting
+    assert await loop.send_steer_now(waiting[-1].id)
     await asyncio.wait_for(call, 5)
     assert _denial(loop.answers[-1]) == STEER_SKIP_TEXT and _context(loop.answers[-1]) == ""
     assert loop.interrupts == 0 and not loop.step_cut.ended and _receipts(loop) == []
-    assert [op.id for op in loop._pending_peers] == ["q1", "q2"]
+    assert loop._pending_peers == waiting
+    assert loop.step_cut.stopping_since is None  # nothing was told to stop yet
     loop._end_cut()
 
 

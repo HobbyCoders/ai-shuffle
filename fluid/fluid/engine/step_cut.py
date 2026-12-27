@@ -15,8 +15,8 @@ class StepCut:
     """
 
     # When the step was told to stop (``time.monotonic``). None while the cut
-    # waits for something that finishes by itself: a compaction, or a
-    # synchronous Task on its way to the background.
+    # waits for something that finishes by itself: a compaction, a synchronous
+    # Task on its way to the background, or the next model call (``outgrown``).
     stopping_since: float | None = None
     # Delegated engine: the CLI was asked to end its turn, so the ``result``
     # that follows ends the step and not this turn.
