@@ -854,6 +854,20 @@ describe('git store — inline mutation payloads (G6)', () => {
 	});
 });
 
+describe('git store — a discard that kept something', () => {
+	it('applies what changed, then rejects with the reason', async () => {
+		await git.loadRepository('p1', false, 'ses-1');
+		mocks.getChangedFiles.mockClear();
+		const reason = 'experiment is a separate Git checkout, so its files were not touched.';
+		mocks.discardChanges.mockResolvedValue({ success: false, message: reason, status: status({ modified: [], untracked: ['experiment/'] }), diff_stats: null });
+
+		await expect(git.discardChanges(['c.ts', 'experiment/'], { 'c.ts': 'untracked', 'experiment/': 'untracked' })).rejects.toThrow(reason);
+		expect(git.current.status).toMatchObject({ modified: 0, untracked: 1 }); // counts
+		expect(mocks.getChangedFiles).toHaveBeenCalledTimes(1);
+		expect(git.current.error).toBeNull();
+	});
+});
+
 describe('git store — GitHub availability hysteresis (G10c)', () => {
 	it('a single failed auth check does not flip GitHub availability', async () => {
 		await git.loadRepository('p1', false, 'ses-1');
