@@ -76,7 +76,7 @@
 <section bind:this={element} class="settings-shell view-panel" class:native={platform.isMobile} class:index class:slim={layout?.mode === 'split'} aria-label={title} aria-busy={loading || undefined} {onkeydown}>
 	<header class="panel-header">
 		{#if index}
-			<div class="page-name"><h1 data-page-title>{title}</h1><p>{facts}</p></div>
+			<div class="page-name"><h1 data-page-title>{title}</h1>{#if facts !== undefined}<p>{facts}</p>{/if}</div>
 		{:else if layout?.mode === 'split' && layout.back}
 			<h1><button type="button" class="to-list" aria-label={`Back to the ${title} list`} onclick={layout.back}><ChevronLeft aria-hidden="true" />{title}</button></h1>
 		{:else}
