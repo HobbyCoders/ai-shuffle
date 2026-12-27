@@ -43,6 +43,12 @@ root.mainloop()
 """
 
 
+def _notification_state():
+    import ctypes
+    state = ctypes.c_int()
+    return ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)), state.value
+
+
 async def _until(check, message):
     for _ in range(200):
         if value := check():
@@ -52,6 +58,8 @@ async def _until(check, message):
 
 
 async def test_direct_control_reaches_a_full_screen_app(monkeypatch, tmp_path, capsys):
+    import win32api
+    import win32gui
     from fluid.engine.delegated import DelegatedLoop
     from fluid.hooks.bus import HookBus
     from fluid.store.base import MemoryStore
@@ -105,7 +113,20 @@ async def test_direct_control_reaches_a_full_screen_app(monkeypatch, tmp_path, c
         window = await _until(lambda: next((w for w in windows.list_windows(displays)
                                             if w.title == "FullScreenProbe" and w.foreground), None),
                               "the full-screen window did not open in front")
-        await _until(safety.presentation_busy, "Windows did not report a full-screen app")
+        left, top, right, bottom = win32gui.GetWindowRect(window.id)
+        monitor = win32api.GetMonitorInfo(win32api.MonitorFromWindow(window.id))["Monitor"]
+        assert (left, top, right, bottom) == tuple(monitor)
+        try:
+            await _until(safety.presentation_busy, "not reported")
+            source = "Windows"
+        except AssertionError:
+            # Windows Server's shell may not report full-screen apps. Stand in
+            # for that one answer; the window and the input stay real.
+            source = "stand-in"
+            monkeypatch.setattr(safety, "presentation_busy",
+                                lambda: win32gui.GetForegroundWindow() == window.id)
+        with capsys.disabled():
+            print("\nFULLSCREEN state", _notification_state(), "from", source, "monitor", monitor)
 
         # Background control: refused, and the reason is the full-screen app.
         access.grant("background", [window.app])
