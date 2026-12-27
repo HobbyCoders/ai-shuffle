@@ -718,6 +718,11 @@ class DevClaude(script.Fake):
                 "cache_read_input_tokens": self.context_tokens(),
                 "cache_creation_input_tokens": 0, **self.speed_field()}
 
+    def served_model(self) -> str:
+        """The model a reply names: the tag's ``served_model=ID``, as the real
+        CLI names the version an alias (``opus``) runs, else the one asked for."""
+        return self.turn_tag.get("served_model") or self.model
+
     def speed_field(self) -> dict:
         """``usage.speed``. The tag's ``speed=null`` / ``speed=missing`` play the
         records that report none; ``fast_refused=REASON`` and ``fast_cooldown=1``
@@ -763,8 +768,9 @@ class DevClaude(script.Fake):
         self.message_id = "msg_fake_" + uuid.uuid4().hex[:20]
         self.block = 0
         self.stream({"type": "message_start", "message": {
-            "id": self.message_id, "type": "message", "role": "assistant", "model": self.model,
-            "content": [], "stop_reason": None, "usage": self.usage()}})
+            "id": self.message_id, "type": "message", "role": "assistant",
+            "model": self.served_model(), "content": [], "stop_reason": None,
+            "usage": self.usage()}})
 
     def end_message(self, stop_reason: str, output: int) -> None:
         self.stream({"type": "message_delta", "delta": {"stop_reason": stop_reason},
@@ -773,8 +779,8 @@ class DevClaude(script.Fake):
 
     def assistant_frame(self, block: dict, row: dict, stop_reason: str | None) -> None:
         message = {"id": self.message_id, "type": "message", "role": "assistant",
-                   "model": self.model, "content": [block], "stop_reason": stop_reason,
-                   "usage": self.usage()}
+                   "model": self.served_model(), "content": [block],
+                   "stop_reason": stop_reason, "usage": self.usage()}
         handle = self._add("assistant", message, row)
         self.emit({"type": "assistant", "uuid": handle, "session_id": self.sid,
                    "parent_tool_use_id": None, "message": message})
