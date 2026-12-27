@@ -366,11 +366,17 @@ class GitCommitMixin:
 
         Git writes through another checkout that now occupies a tracked folder,
         and to restore a file it deletes a folder that took the file's place,
-        with everything in it. A submodule is a tracked folder and is left to Git.
+        with everything in it. A Windows junction is such a folder to Git, which
+        clears what it leads to; a symlink is replaced itself. A submodule is a
+        tracked folder and is left to Git.
         """
         path = os.path.normpath(os.path.join(root, file))
         name = _shown(root, path)
         if path != root:
+            if _is_link_like(path) and not os.path.islink(path):
+                return _out_of_reach(root, path) or (
+                    f"{name} is a junction, and restoring it could delete files in the "
+                    "folder it leads to, so it was not touched.")
             if _is_link_like(path) or not os.path.isdir(path):
                 return _out_of_reach(root, path)
             source = ["ls-tree", "-z", "HEAD"] if staged else ["ls-files", "-s", "-z"]
@@ -446,13 +452,17 @@ class GitCommitMixin:
                         reasons[f] = reason
                         group.remove(f)
 
-            # Deleted first: a file staged as deleted can also be in a new
-            # folder, and must end up restored.
+            # A file staged as deleted can also be in a new folder. Restoring it
+            # is Git's to do: deleted here, a failed restore would leave it gone.
+            restoring = {os.path.normpath(os.path.join(root, f)) for f in staged + modified}
+
+            # Deleted first, so nothing new is left in the way of a restore
             for f, paths in plan.items():
                 path = os.path.normpath(os.path.join(root, f))
                 folder = path if os.path.isdir(path) and not _is_link_like(path) else None
                 try:
-                    undeleted = [_shown(root, p) for p in _delete_paths(paths, folder)]
+                    undeleted = [_shown(root, p) for p in _delete_paths(
+                        [p for p in paths if p not in restoring], folder)]
                 except OSError as e:
                     logger.warning(f"Failed to delete untracked file {f}: {e}")
                     failed.add(f)
