@@ -42,18 +42,20 @@ class Offer:
     request_id: str
     generation: int
     surface: object
+    args: dict
     voice: object = None
     approved: bool = False
     call: str | None = None
 
-    def covers(self, args, approved_args):
+    def is_for(self, args):
         """Whether the call running now is the one the card was shown for."""
         from fluid.tools.registry import current_tool_use_id
 
         # The native loop's code mode prompts and runs one call under two ids,
         # so only the CLI's calls can be told apart by id.
-        return (args == approved_args and self.surface.main_caller()
-                and (self.surface.live or current_tool_use_id.get() == self.call))
+        if self.surface.live:
+            return args == self.args
+        return self.surface.main_caller() and current_tool_use_id.get() == self.call
 
 
 def acknowledge(socket, sid, request_id, scope):
@@ -75,22 +77,29 @@ def spoken(desk, request_id):
             offer.approved = getattr(voice, "local_desktop_owner", False) is True
 
 
-def approved(sid, args=None):
-    """Whether the live turn holds an unspent direct yes (for this call).
+def _approvals(sid):
+    """The live turn's unspent direct yeses.
 
-    It lives on the turn alone. Never record it as the session's first-use
-    confirmation: a call that is denied after its card would leave that behind
-    for a later turn's ordinary, session-wide grant.
+    They live on the turn alone, each tied to its call. Never record one as
+    the session's first-use confirmation: a call denied after its card would
+    leave that behind for some other call's ordinary, session-wide grant.
     """
-    approval = getattr(_runtime(sid), "desktop_approval", None)
-    return approval is not None and (args is None or approval[0].covers(args, approval[1]))
+    return getattr(_runtime(sid), "desktop_approvals", [])
+
+
+def was_direct(sid, request_id):
+    """Whether this card's yes was for direct control."""
+    return any(offer.request_id == request_id for offer in _approvals(sid))
+
+
+def approved(sid, args):
+    """Whether the call running now holds a direct yes."""
+    return any(offer.is_for(args) for offer in _approvals(sid))
 
 
 async def ask(prompt, *, first_use, **kwargs):
     sid = kwargs["session_id"]
     args = kwargs["tool_input"]
-    if (waiting := _runtime(sid)) is not None:
-        waiting.desktop_approval = None  # a new request replaces an unspent yes
     if (sys.platform != "win32" or not first_use or kwargs.get("agent_id")
             or any(args.get(k) for k in ("clipboardRead", "clipboardWrite", "systemKeyCombos"))):
         return await prompt(**kwargs)
@@ -111,7 +120,7 @@ async def ask(prompt, *, first_use, **kwargs):
         return await prompt(**kwargs)  # the CLI's direct control is for typed turns
     from fluid.tools.registry import current_tool_use_id
 
-    offer = Offer(kwargs["request_id"], abort.generation(sid), surface, voice,
+    offer = Offer(kwargs["request_id"], abort.generation(sid), surface, dict(args), voice,
                   # Bypass asks from inside the call, whose id is the running one.
                   call=kwargs.get("tool_use_id") or current_tool_use_id.get())
     runtime.desktop_offer = offer
@@ -125,7 +134,7 @@ async def ask(prompt, *, first_use, **kwargs):
             from app.core.agent_types import PermissionResultDeny
 
             return PermissionResultDeny(message="Approve this request individually on this PC or in its call.")
-        runtime.desktop_approval = (offer, dict(args))
+        runtime.desktop_approvals = [*_approvals(sid), offer]
     return result
 
 
@@ -228,15 +237,12 @@ class DesktopTask(DesktopPlayback):
 async def activate(sid, profile_id, args):
     """Spend the approval at dispatch, not during permission evaluation."""
     runtime = _runtime(sid)
-    approval = getattr(runtime, "desktop_approval", None)
-    if not approval:
+    offer = next((offer for offer in reversed(_approvals(sid)) if offer.is_for(args)), None)
+    if offer is None:
         return None
-    offer = approval[0]
-    if not offer.covers(args, approval[1]):
-        # The direct-control card was for another request. Its yes must not
-        # turn into this request's ordinary, session-wide grant.
+    runtime.desktop_approvals = [other for other in _approvals(sid) if other is not offer]
+    if offer.args != args:
         raise ValueError("The approved request changed. Request access again.")
-    runtime.desktop_approval = None
     row = await run_sync(database.get_session, sid)
     try:
         lease = await talk_control.start_approved(row)

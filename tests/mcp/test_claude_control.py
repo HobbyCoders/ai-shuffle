@@ -174,6 +174,23 @@ async def test_the_yes_belongs_to_one_call(claude, tmp_path, monkeypatch):
     assert claude.surface.active() is None and not access.is_granted(SID)
 
 
+@pytest.mark.parametrize("args", [ARGS, {**ARGS, "apps": ["Paint"]}])
+async def test_a_direct_yes_never_joins_another_requests_grant(claude, tmp_path, monkeypatch, args):
+    """Request B gets its own ordinary grant before approved call A runs."""
+    await approve(claude.chat, tmp_path, monkeypatch)
+
+    async def prompt(**kwargs):
+        return SimpleNamespace(behavior="allow")
+
+    await chat_control.ask(prompt, first_use=True, session_id=SID, request_id="b",
+                           tool_input={"apps": ["Calculator"], "clipboardRead": True})
+    assert not chat_control.was_direct(SID, "b")
+    access.grant(SID, ["Calculator"], clipboard_read=True)
+    result = await claude.call(DESKTOP + "request_access", args)
+    assert access.info(SID)["apps"] == ["Calculator"]
+    assert result["is_error"] is (args is not ARGS) and bool(claude.surface.active()) is (args is ARGS)
+
+
 @pytest.mark.parametrize("call", ["voice", "delegated"])
 async def test_voice_work_keeps_the_ordinary_card(claude, monkeypatch, call):
     asked = []

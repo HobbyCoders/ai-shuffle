@@ -140,8 +140,8 @@ async def test_direct_control_reaches_a_full_screen_app(monkeypatch, tmp_path, c
 
         # Direct control, as after the owner's own yes on the card.
         args = {"apps": [window.app], "reason": "Press a key"}
-        runtime.desktop_approval = (
-            chat_control.Offer("card", abort.generation(SID), surface, approved=True, call="grant"), dict(args))
+        runtime.desktop_approvals = [
+            chat_control.Offer("card", abort.generation(SID), surface, dict(args), approved=True, call="grant")]
         access.approve_request(SID)
         granted = await call("request_access", args, "grant")
         assert not granted["is_error"], granted

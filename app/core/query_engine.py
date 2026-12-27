@@ -2904,7 +2904,7 @@ async def _stream_to_websocket_turn(
                             return result
                         if talk_control.current(_sid) is not None:
                             return PermissionResultDeny(message="The desktop session changed.")
-                        if first_use and not chat_control.approved(_sid):
+                        if first_use and not chat_control.was_direct(_sid, request_id):
                             cu_access.confirm_first_use(_sid)
                         return PermissionResultAllow()
                     # All other computer-use actions: access is gated by request_access.
