@@ -1,8 +1,9 @@
 // Journey: a long chat opens on its newest turns (`/events?tail=1`), and the
-// turns before them arrive when the reader needs them: scrolling up to them,
-// or going to one on the rail. What is on screen must not move or repeat when
-// they do. A load that fails says so and can be tried again, and a rewind names
-// its message, so a prompt the chat repeats needs no older turns.
+// turns before them arrive a page at a time (`/events/earlier`) before the
+// reader needs them: scrolling up towards them, or going to one on the rail.
+// What is on screen must not move, stop or repeat when they do. A page that
+// cannot be read is tried again, then says so and offers a button, and a rewind
+// names its message, so a prompt the chat repeats needs no older turns.
 //
 // `--mobile-shell` opens the phone variants in the separately built production
 // /mobile/ shell (npm run build, app.preview stamp, devloop up --no-vite).
@@ -33,21 +34,21 @@ async function openLongChat(ctx) {
 	ctx.state = {};
 }
 
-/** Break the first whole-history load (the one without `tail=1`) after its first
- *  bytes, and hold its next connection a moment, so the page has to resume it. */
+/** Break the first page of older turns after its first bytes, so it has to be
+ *  asked for again. */
 const cutFirstOlderLoad = (page) => page.evaluate(() => {
 	const real = window.fetch;
 	window.__olderLoads = [];
 	window.fetch = async (input, init) => {
 		const url = new URL(String(input?.url ?? input), location.href);
-		if (!url.pathname.endsWith('/events') || url.searchParams.has('tail') || (window.__olderLoads.length === 0 && url.searchParams.get('from_seq') !== '0')) return real(input, init);
+		if (!url.pathname.endsWith('/events/earlier')) return real(input, init);
 		window.__olderLoads.push(url.search);
 		if (window.__olderLoads.length > 1) return real(input, init);
 		const response = await real(input, init);
 		const reader = response.body.getReader();
 		return new Response(new ReadableStream({
 			async start(controller) {
-				controller.enqueue((await reader.read()).value);
+				controller.enqueue((await reader.read()).value.slice(0, 100));
 				await new Promise((resolve) => setTimeout(resolve, 600));
 				await reader.cancel();
 				controller.error(new TypeError('cut by the journey'));
@@ -55,7 +56,7 @@ const cutFirstOlderLoad = (page) => page.evaluate(() => {
 		}), { status: response.status, headers: response.headers });
 	};
 });
-/** Refuse every whole-history load until `__refuseLoads` is cleared. In the page:
+/** Refuse every page of older turns until `__refuseLoads` is cleared. In the page:
  *  the web UI's service worker answers its requests, where `page.route` is blind. */
 const refuseOlderLoads = (page) => page.evaluate(() => {
 	const real = window.fetch;
@@ -63,8 +64,7 @@ const refuseOlderLoads = (page) => page.evaluate(() => {
 	window.__refusedLoads = 0;
 	window.fetch = (input, init) => {
 		const url = new URL(String(input?.url ?? input), location.href);
-		const older = url.pathname.endsWith('/events') && !url.searchParams.has('tail') && url.searchParams.get('from_seq') === '0';
-		if (!older || !window.__refuseLoads) return real(input, init);
+		if (!url.pathname.endsWith('/events/earlier') || !window.__refuseLoads) return real(input, init);
 		window.__refusedLoads++;
 		return Promise.reject(new TypeError('refused by the journey'));
 	};
@@ -72,6 +72,7 @@ const refuseOlderLoads = (page) => page.evaluate(() => {
 const olderLoads = (page) => page.evaluate(() => window.__olderLoads.length);
 
 const messages = (page) => page.locator('[data-ui-state="chat"]').getAttribute('data-ui-messages').then(Number);
+/** The turns before the newest ones are few enough here to come as one page. */
 const allLoaded = (page) => page.waitForFunction(
 	(least) => Number(document.querySelector('[data-ui-state="chat"]').getAttribute('data-ui-messages')) >= least, PROMPTS * 2);
 
@@ -121,7 +122,7 @@ const cases = [
 			const [before, after] = [followed.frames[at - 1], followed.frames.at(-1)];
 			const loads = await page.evaluate(() => window.__olderLoads);
 			log(`${loads.length} older loads (${loads}); ${followed.key}: top ${before?.top} before, ${after.top} after`);
-			expect(loads.length >= 2, 'the cut load connected again');
+			expect(loads.length >= 2, 'the cut page was asked for again');
 			expect(at > 0 && before.top !== null && after.top !== null, 'the row the reader was on is still there');
 			for (const frame of followed.frames.slice(at)) {
 				expect(frame.top !== null && Math.abs(frame.top - before.top) <= 2, `the row stays where it was (${before.top} → ${frame.top})`);
@@ -135,6 +136,52 @@ const cases = [
 				await page.waitForTimeout(80);
 			}
 			await first.waitFor();
+			await expectNoRowTwice(page);
+			expect((await messages(page)) === PROMPTS * 2, 'every message is here once');
+		}
+	},
+	{
+		// The complaint this feature is judged by: on the way up nothing may stop
+		// the reader, show that it loads, or put other rows under their eyes.
+		name: 'reading-up-never-stops',
+		throttles: ['fast'],
+		setup: openLongChat,
+		async act({ page, mark, log }) {
+			await page.evaluate((selector) => {
+				const pane = document.querySelector(selector);
+				const seen = (window.__up = { stops: 0, labels: 0, back: 0, frames: 0, running: true });
+				let was = new Map();
+				const step = () => {
+					const box = pane.getBoundingClientRect(), now = new Map();
+					for (const row of pane.querySelectorAll('[data-transcript-key]')) {
+						const { top, bottom } = row.getBoundingClientRect();
+						if (bottom > box.top && top < box.bottom) now.set(row.dataset.transcriptKey, top);
+					}
+					const control = [...pane.querySelectorAll('.earlier-row:not(.earlier-measure)')].find((row) => /earlier/i.test(row.textContent));
+					seen.frames++;
+					if (pane.scrollTop <= 1 && control) seen.stops++;
+					if (control && control.getBoundingClientRect().bottom > box.top) seen.labels++;
+					const shared = [...now].find(([key]) => was.has(key));
+					// Rows only ever come down while the reader goes up.
+					if (was.size && (!shared || shared[1] < was.get(shared[0]) - 2)) seen.back++;
+					was = now;
+					if (seen.running) requestAnimationFrame(step);
+				};
+				step();
+			}, LOG);
+			await mark('read on up to the first turn');
+			await page.locator(LOG).hover();
+			const first = page.locator(LOG).getByText('Turn 1: carry on with part 1.', { exact: true });
+			for (let i = 0; i < 1200 && !(await first.count()); i++) {
+				await page.mouse.wheel(0, -150);
+				await page.waitForTimeout(20);
+			}
+			await first.waitFor();
+			const seen = await page.evaluate(() => { window.__up.running = false; return window.__up; });
+			log(JSON.stringify(seen));
+			expect(seen.stops === 0, `the reader never runs into the edge (${seen.stops} of ${seen.frames} frames)`);
+			expect(seen.labels === 0, `nor sees that turns are loading (${seen.labels} frames)`);
+			expect(seen.back === 0, `and no row moves the other way (${seen.back} frames)`);
 			await expectNoRowTwice(page);
 			expect((await messages(page)) === PROMPTS * 2, 'every message is here once');
 		}
@@ -174,13 +221,13 @@ const cases = [
 				let release;
 				const held = new Promise((resolve) => (release = resolve));
 				window.__releaseStartUp = release;
-				window.__heldProjects = window.__fullLoads = 0;
+				window.__heldProjects = window.__pageLoads = 0;
 				window.fetch = async (input, init) => {
 					const url = new URL(String(input?.url ?? input), location.href);
 					if (url.pathname === '/api/v1/projects') { window.__heldProjects++; await held; }
 					// The older load is still running when start-up ends.
-					if (url.pathname.endsWith('/events') && url.searchParams.get('full') === '1') {
-						window.__fullLoads++;
+					if (url.pathname.endsWith('/events/earlier')) {
+						window.__pageLoads++;
 						await held.then(() => new Promise((resolve) => setTimeout(resolve, 500)));
 					}
 					return real(input, init);
@@ -197,7 +244,7 @@ const cases = [
 			await mark('start-up goes on');
 			await page.evaluate(() => window.__releaseStartUp());
 			await allLoaded(page);
-			expect(await page.evaluate(() => window.__fullLoads) > 1, 'start-up opened the chat again under the load');
+			expect(await page.evaluate(() => window.__pageLoads) > 1, 'start-up opened the chat again under the load');
 			await page.getByText('Part 60 is done.').waitFor();
 			await expectNoRowTwice(page);
 		}
@@ -222,7 +269,7 @@ const cases = [
 			const asked = await refused();
 			await page.mouse.wheel(0, -200);
 			await page.waitForTimeout(1500);
-			expect((await refused()) === asked, 'scrolling alone does not ask again');
+			expect((await refused()) === asked, 'scrolling does not ask again at once');
 
 			await mark('try again');
 			await page.evaluate(() => { window.__refuseLoads = false; });

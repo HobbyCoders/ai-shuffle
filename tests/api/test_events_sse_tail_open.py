@@ -10,7 +10,7 @@ import json
 import pytest
 
 from app.api import events as events_api
-from app.api.events import event_stream
+from app.api.events import earlier_page, event_stream
 from app.db import session_events as se
 from tests.api.sse_helpers import parse_frame
 from tests.shared_fixtures import (  # noqa: F401  (reset_backfill_memo is autouse)
@@ -348,6 +348,19 @@ async def test_any_log_opens_at_a_safe_turn_or_whole(session, gw, monkeypatch, s
     assert all(start <= at for at in running.values()), "everything open is inside"
     assert opened[1:] == [f for f in whole if f.get("id", 0) >= start or f["event"] == "caught_up"]
 
+    # Read on backwards: page by page it is the same history, whole.
+    held = [f["data"] for f in opened[1:-1]]
+    while start is not None:
+        page = await earlier_page(SESSION, start, rng.choice([None, 1, 4]))
+        assert page["epoch"] == whole[-1]["data"]["epoch"]
+        # (The real floor never opens a window at the very first event.)
+        assert page["events"] or start == 1, "a page that says there is more always brings some"
+        if page["start"] is not None:
+            assert page["start"] in {at[0] for at in prompts.values()}
+            assert page["events"][0]["seq"] == page["start"] < start
+        held, start = page["events"] + held, page["start"]
+    assert held == [f["data"] for f in whole[:-1]]
+
 
 @pytest.mark.asyncio
 async def test_the_full_replay_leaves_out_no_compacted_prefix(session, gw, monkeypatch):
@@ -383,3 +396,79 @@ async def test_the_route_reads_the_option(session, monkeypatch):
     response = await events_api.stream_session_events(None, SESSION, 0, None, True, True, "token")
     await asyncio.wait_for(anext(aiter(response.body_iterator)), 5)
     assert seen == {"from_seq": 0, "tail_only": True, "full": True}
+
+
+@pytest.mark.asyncio
+async def test_a_page_ends_where_the_held_turns_begin(session):
+    starts = [turn(f"t{i}") for i in range(80)]
+    page = await earlier_page(session, starts[50])
+    assert page["start"] == starts[20]
+    assert [e["seq"] for e in page["events"]] == list(range(starts[20], starts[50]))
+    first = await earlier_page(session, starts[20])
+    assert first["start"] is None
+    assert [e["seq"] for e in first["events"]] == list(range(1, starts[20]))
+
+
+@pytest.mark.asyncio
+async def test_a_page_stays_bounded_however_long_the_chat_is(session, monkeypatch):
+    monkeypatch.setattr(se, "TAIL_WINDOW_BYTES", 40_000)
+    starts = [turn(f"t{i}", reply="x" * 4_000) for i in range(100)]
+    page = await earlier_page(session, starts[90])
+    assert len(json.dumps(page)) < 60_000
+    # A bigger page brings its byte limit with it.
+    assert len((await earlier_page(session, starts[90], 60))["events"]) > len(page["events"])
+
+
+@pytest.mark.asyncio
+async def test_a_rewind_after_the_page_still_decides_where_it_starts(session, monkeypatch):
+    """The rewind is among the turns the reader holds; its cut reaches further back."""
+    monkeypatch.setattr(se, "TAIL_WINDOW_TURNS", 1)
+    kept = [turn(f"t{i}") for i in range(3)]
+    gone = [turn(f"gone{i}") for i in range(5)]
+    add(("transcript.rewound", None, {"from_seq": gone[0] + 1}))
+    held = turn("after")
+    assert (await earlier_page(session, held))["start"] == kept[-1]
+
+
+@pytest.mark.asyncio
+async def test_the_page_names_the_launches_still_left_out(session):
+    add(("turn.started", "t0", {}), ("message.user", "t0", {"content": "go"}), *launch("u1", "child-1"))
+    starts = [turn(f"t{i}") for i in range(1, 80)]
+    page = await earlier_page(session, starts[60])
+    assert [e["type"] for e in page["launches"]] == ["tool.use", "tool.result"]
+    assert (await earlier_page(session, starts[10]))["launches"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", ["", "gzip, br"])
+async def test_the_page_route_compresses_for_clients_that_accept_it(session, monkeypatch, accepted):
+    import gzip
+    from types import SimpleNamespace
+
+    async def allowed(*_):
+        return None
+
+    monkeypatch.setattr(events_api, "require_transcript_session", allowed)
+    starts = [turn(f"t{i}", reply="x" * 500) for i in range(40)]
+    request = SimpleNamespace(headers={"accept-encoding": accepted})
+    response = await events_api.read_earlier_events(request, session, starts[35], None, "token")
+    assert response.headers.get("content-encoding") == ("gzip" if accepted else None)
+    body = gzip.decompress(response.body) if accepted else response.body
+    assert json.loads(body) == json.loads(json.dumps(await earlier_page(session, starts[35]), default=str))
+
+
+@pytest.mark.asyncio
+async def test_a_log_replaced_during_the_read_is_refused(session, monkeypatch):
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+
+    async def allowed(*_):
+        return None
+
+    monkeypatch.setattr(events_api, "require_transcript_session", allowed)
+    epochs = iter(["one", "two"])
+    monkeypatch.setattr(events_api, "get_reader_epoch", lambda _s: next(epochs))
+    turn("t0")
+    with pytest.raises(HTTPException) as refused:
+        await events_api.read_earlier_events(SimpleNamespace(headers={}), session, 4, None, "token")
+    assert refused.value.status_code == 409
