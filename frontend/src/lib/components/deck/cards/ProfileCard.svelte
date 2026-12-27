@@ -11,7 +11,7 @@
 	 * in the detail's danger zone.
 	 */
 	import { tick, untrack } from 'svelte';
-	import { ViewShell, ViewPanel, PanelSearch, PanelIconButton } from '$lib/components/layout/view';
+	import { ViewShell, ViewPanel, PanelSearch } from '$lib/components/layout/view';
 	import { Bot, Plus, Users } from 'lucide-svelte';
 	import { watchResources } from '$lib/services/watch-resources';
 	import AIGenerateDialog from './AIGenerateDialog.svelte';
@@ -86,7 +86,6 @@
 
 	let { initialSelectedId }: Props = $props();
 
-	const SELECTED_KEY = 'agents.selected';
 
 	// Internal data state - loaded from stores/API
 	let allSubagents = $state<RosterAgent[]>([]);
@@ -172,10 +171,6 @@
 			starterTeam = result;
 			await Promise.all([loadData(true), tabsStore.loadProfiles()]);
 			notify(`Installed the ${result.name.toLowerCase()}.`, { severity: 'success' });
-			// Open the first new agent unless something is already open.
-			const firstId = result.agents.find((a) => a.existing_agent_id)?.existing_agent_id;
-			const first = firstId ? profiles.find((p) => p.id === firstId) : undefined;
-			if (first && viewMode !== 'form' && !stacked) void selectProfile(first);
 		} catch (e: any) {
 			notify('Failed to install the starter team: ' + (e?.detail || e?.message || 'Unknown error'), {
 				severity: 'error'
@@ -383,15 +378,6 @@
 		toolSelectionMode = 'all';
 	}
 
-	function rememberSelection(id: string | null) {
-		try {
-			if (id) sessionStorage.setItem(SELECTED_KEY, id);
-			else sessionStorage.removeItem(SELECTED_KEY);
-		} catch {
-			// Storage blocked: the page opens on the first agent next time.
-		}
-	}
-
 	async function openNewForm(nextTab: AgentTab = 'profile') {
 		await flushPendingPersist();
 		remoteChange = '';
@@ -419,7 +405,6 @@
 			openEditForm(profile);
 			tab = nextTab ?? 'profile';
 			openKey += 1;
-			rememberSelection(profile.id);
 		} else if (nextTab) {
 			tab = nextTab;
 		}
@@ -489,30 +474,8 @@
 		draftId = null;
 		resetForm();
 		editingProfile = null;
-		rememberSelection(null);
+		if (platform.isDesktop) backToList();
 	}
-
-	// Desktop opens on an agent: the deep link, the last one, or the first.
-	let autoOpened = false;
-	$effect(() => {
-		if (autoOpened || loading || stacked || viewMode === 'form' || profiles.length === 0) return;
-		if (initialSelectedId) return; // the deep link below wins
-		autoOpened = true;
-		untrack(() => {
-			let stored: string | null = null;
-			try {
-				stored = sessionStorage.getItem(SELECTED_KEY);
-			} catch {
-				stored = null;
-			}
-			const first =
-				profiles.find((p) => p.id === stored) ??
-				sections.yours[0] ??
-				sections.builtin[0] ??
-				profiles[0];
-			if (first) void selectProfile(first);
-		});
-	});
 
 	// Consume the deep-link exactly once, after the target profile has loaded.
 	let deepLinkConsumed = false;
@@ -521,7 +484,6 @@
 		const target = profiles.find((p) => p.id === initialSelectedId);
 		if (!target) return; // profiles not loaded yet — wait for the next run
 		deepLinkConsumed = true;
-		autoOpened = true;
 		untrack(() => void selectProfile(target));
 		layout.clearFeatureItemId();
 	});
@@ -690,7 +652,6 @@
 				created_at: '',
 				updated_at: ''
 			};
-			rememberSelection(data.id);
 		}
 		lastPersisted = writtenSnapshot;
 		// An edit undone while this save ran equals the old saved form, so the
@@ -795,11 +756,9 @@
 		if (!target) {
 			await dropPending();
 			clearSelection();
-			if (stacked) backToList();
+			backToList();
 			return;
 		}
-		const order = [...sections.yours, ...sections.builtin];
-		const at = order.findIndex((p) => p.id === target.id);
 		try {
 			await dropPending();
 			await tabsStore.deleteProfile(target.id);
@@ -807,10 +766,7 @@
 			// Deleting a starter role can bring the offer back.
 			if (starterTeam) void loadTeamTemplates();
 			clearSelection();
-			const rest = order.filter((p) => p.id !== target.id);
-			const next = rest[Math.min(Math.max(at, 0), rest.length - 1)];
-			if (stacked) backToList();
-			else if (next) void selectProfile(next);
+			backToList();
 		} catch (e: any) {
 			notify('Failed to delete agent: ' + (e.detail || e.message || 'Unknown error'), { severity: 'error' });
 		}
@@ -1011,6 +967,11 @@
 		...folders.map((f) => ({ value: f, label: f })),
 		{ value: FOLDER_NONE, label: 'No folder' }
 	]);
+	/** How many follow the subagent default instead of a model of their own. */
+	const pinnedFacts = $derived.by(() => {
+		const following = subagentDefault?.model ? profiles.filter((p) => !pinnedModel(profileModels(p))).length : 0;
+		return following ? `, ${following === profiles.length ? 'all' : following} on the default model` : '';
+	});
 	const openFolder = $derived(editingProfile ? folderOf(editingProfile.id, assignments, folders) : '');
 </script>
 
@@ -1026,6 +987,13 @@
 	>
 		<Users />{installingTeam ? 'Installing…' : 'Install starter team'}
 	</button>
+{/snippet}
+
+{#snippet firstAgent()}
+	<EmptyDetail title="Make your first agent" message={emptyMessage}>
+		<button type="button" class="st-btn primary" onclick={() => (showNewDialog = true)}>New agent</button>
+		{#if offerStarterTeam}{@render installTeamButton(false)}{/if}
+	</EmptyDetail>
 {/snippet}
 
 {#snippet listFilters()}
@@ -1057,8 +1025,10 @@
 	<ViewShell label="Agents" inheritScope bind:stacked detailOpen={pane === 'detail'} onBack={() => pane = 'list'}>
 		{#snippet panel()}
 		<ViewPanel title="Agents" count={loading && profiles.length === 0 ? undefined : profiles.length}
+			main={{ label: 'New agent', icon: Plus, onclick: () => (showNewDialog = true) }}
+			facts={loading && profiles.length === 0 ? '' : `${profiles.length} ${profiles.length === 1 ? 'agent' : 'agents'}${pinnedFacts}`}
+			loading={loading && profiles.length === 0}
 			listLabel="Agent list" filters={hasBuiltins || folders.length > 0 ? listFilters : undefined}>
-			{#snippet actions()}<PanelIconButton label="New agent" icon={Plus} onclick={() => showNewDialog = true} />{/snippet}
 			{#snippet search()}<PanelSearch placeholder="Search agents" bind:value={query} />{/snippet}
 			<AgentList
 				{sections}
@@ -1072,6 +1042,7 @@
 				{query}
 				showYours={filter !== 'builtin'}
 				{metaOf}
+				empty={noneOfYours && !hasBuiltins && !platform.isMobile ? firstAgent : undefined}
 				onSelect={(p) => selectProfile(p)}
 				onSelectDraft={showDetail}
 				onClear={() => {
@@ -1080,7 +1051,7 @@
 					folderFilter = '';
 				}}
 			/>
-			{#if offerStarterTeam && !loading}
+			{#if offerStarterTeam && !loading && (platform.isMobile || (pane === 'list' && (!noneOfYours || hasBuiltins)))}
 				<div class="starter-foot">{@render installTeamButton(false)}</div>
 			{/if}
 		</ViewPanel>
@@ -1135,7 +1106,7 @@
 					<span class="sk" style:height="56px"></span>
 					<span class="sk" style:height="180px"></span>
 				</div>
-			{:else if noneOfYours && !loading}
+			{:else if noneOfYours && !loading && platform.isMobile}
 				<EmptyDetail icon={Bot} title="Make your first agent" message={emptyMessage}>
 					<button type="button" class="st-btn primary" onclick={() => (showNewDialog = true)}><Plus />New agent</button>
 					{#if offerStarterTeam}{@render installTeamButton(false)}{/if}

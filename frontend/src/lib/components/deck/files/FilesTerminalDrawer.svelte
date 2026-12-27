@@ -72,5 +72,8 @@
 	.message :global(.ftd-spin) { flex: none; animation: spin 1s linear infinite; }
 	@media (prefers-reduced-motion: reduce) { .message :global(.ftd-spin) { animation: none; } }
 	.files-terminal :global(.tpanel) { flex: 1; min-height: 0; }
+	/* On the desktop it is one of the floating surfaces. */
+	:global(html[data-platform='desktop']) .files-terminal { inset: 16px 16px 16px auto; height: auto; overflow: hidden; border: 0; border-radius: var(--float-radius); background: var(--popover); box-shadow: var(--float-edge), var(--float-shadow); }
+	@media (max-width: 700px) { :global(html[data-platform='desktop']) .files-terminal { inset: 16px; width: auto; } }
 	@media (max-width: 700px) { .files-terminal { inset: 52px 0 0; width: 100%; padding-bottom: env(safe-area-inset-bottom); } }
 </style>

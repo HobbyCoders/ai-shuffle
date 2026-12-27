@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Switch from '$lib/components/settings/rows/Switch.svelte';
 	/** Files: shared navigation panel and a full-width workspace table. */
-	import { getContext, onMount, untrack } from 'svelte';
+	import { getContext, onMount, tick, untrack } from 'svelte';
 	import { ViewShell, ViewPanel, Checkbox, DetailPane, EmptyDetail, InlineBanner } from '$lib/components/layout/view';
 	import { FEATURE_PANEL_CONTEXT, type FeaturePanelContext } from '$lib/components/layout/feature-panel-context';
 	import FilesPreview from './FilesPreview.svelte';
@@ -24,6 +24,7 @@
 	import FilesTerminalDrawer from './FilesTerminalDrawer.svelte';
 	import { TerminalSquare } from 'lucide-svelte';
 	import { platform } from '$lib/stores/platform.svelte';
+	import { flyText } from '$lib/motion/move';
 	let terminalDrawer: ReturnType<typeof FilesTerminalDrawer>;
 	let terminalBusy = $state(false);
 	let narrow = $state(false);
@@ -31,7 +32,8 @@
 	// desktop header actions are hidden, so it must keep the inline actions.
 	const phone = $derived(narrow || platform.isMobile);
 	const feature = getContext<FeaturePanelContext | undefined>(FEATURE_PANEL_CONTEXT);
-	let detailOpen = $state(false);
+	// A narrow desktop card starts on the files; the folders are a step back.
+	let detailOpen = $state(platform.isDesktop);
 	let preview = $state<FileItem | null>(null);
 	const folderName = $derived($breadcrumbs.at(-1)?.name || 'Workspace');
 
@@ -176,6 +178,13 @@
 	}
 
 	// ── New folder ──
+	/** `autofocus` leaves focus on the button that opened the field. Closing it gives focus back. */
+	function nameField(field: HTMLInputElement) {
+		if (!platform.isDesktop) return;
+		const opener = document.activeElement as HTMLElement | null;
+		field.focus();
+		return { destroy() { if (opener?.isConnected && (document.activeElement === field || document.activeElement === document.body)) opener.focus({ preventScroll: true }); } };
+	}
 	function openNewFolder() {
 		showNewFolder = true;
 		newFolderName = '';
@@ -296,8 +305,45 @@
 	function rowClick(item: FileItem) {
 		if (renameTarget?.path === item.path) return;
 		if (item.type === 'directory') navigate(item.path);
+		else if (platform.isDesktop) openFile(item);
 		else preview = item;
 	}
+
+	// ── A file on the desktop page: it takes the folder's place ──
+	let filesPage = $state<HTMLElement>();
+	let folderTop = 0;
+	const slot = () => filesPage?.closest<HTMLElement>('.view-main-slot');
+	const heading = () => slot()?.querySelector<HTMLElement>('[data-settings-heading="detail"]') ?? null;
+	const nameIn = (path: string) => [...(slot()?.querySelectorAll<HTMLElement>('[data-file]') ?? [])]
+		.find((row) => row.dataset.file === path)?.querySelector<HTMLElement>('.fs-nm-text') ?? null;
+	function openFile(item: FileItem) {
+		folderTop = slot()?.scrollTop ?? 0;
+		const name = nameIn(item.path);
+		if (name) void flyText(name, heading);
+		preview = item;
+		void tick().then(() => {
+			slot()?.scrollTo?.({ top: 0 });
+			heading()?.focus({ preventScroll: true });
+		});
+	}
+	/** Back to the folder, at the row the file was opened from. */
+	function closeFile() {
+		const path = preview?.path;
+		if (!path) return;
+		const title = heading();
+		if (title && platform.isDesktop) void flyText(title, () => nameIn(path));
+		preview = null;
+		if (platform.isDesktop) void tick().then(() => {
+			slot()?.scrollTo?.({ top: folderTop });
+			nameIn(path)?.closest<HTMLElement>('.fs-row')?.focus({ preventScroll: true });
+		});
+	}
+	const listed = $derived.by(() => {
+		if (loading || loadError || !$sortedFiles.length) return '';
+		const folders = $sortedFiles.filter((item) => item.type === 'directory').length;
+		const count = $sortedFiles.length - folders;
+		return [folders ? `${folders} ${folders === 1 ? 'folder' : 'folders'}` : '', count ? `${count} ${count === 1 ? 'file' : 'files'}` : ''].filter(Boolean).join(', ');
+	});
 
 	function download(item: FileItem, e: Event) {
 		e.stopPropagation();
@@ -317,7 +363,9 @@
 	}
 	function onWindowKeydown(e: KeyboardEvent) {
 		if (feature && !feature.active) return;
-		if (e.key === 'Escape') actionsOpenPath = null;
+		if (e.key !== 'Escape') return;
+		actionsOpenPath = null;
+		if (platform.isDesktop && preview && !e.defaultPrevented && !pendingDelete && !pendingBulkDelete) closeFile();
 	}
 
 	// ── Presentation helpers ──
@@ -356,7 +404,7 @@
 {#snippet deleting()}<div class="fs-deleting" role="status"><Loader2 size={16} class="fs-spin" aria-hidden="true" /><span>{deletingNote}</span></div>{/snippet}
 {#snippet problem()}<InlineBanner tone="info">{error}{#snippet actions()}<button class="st-btn touch dense" aria-label="Dismiss error" onclick={() => files.clearError()}><X size={14} /></button>{/snippet}</InlineBanner>{/snippet}
 
-<ViewShell label="Files" {detailOpen} detailKey={`${workerId ?? ''}:${currentPath}`} onBack={() => detailOpen = false}>
+<ViewShell label="Files" beside {detailOpen} itemOpen={platform.isDesktop && !!preview} detailKey={`${workerId ?? ''}:${currentPath}`} onBack={() => { if (platform.isDesktop && preview) closeFile(); else detailOpen = false; }}>
 	{#snippet panel()}
 		<ViewPanel title="Files" listLabel="Folders on {workerName}">
 			{#snippet filters()}
@@ -394,8 +442,8 @@
 	{/snippet}
 	{#snippet main(back)}
 		{#snippet desktopActions()}
-			{#if workerId === null}<button class="st-btn touch" disabled={loading || !!loadError || terminalBusy} onclick={() => terminalDrawer.open(currentPath)} title="Open terminal in this folder on this worker"><TerminalSquare size={15} /><span>Open terminal here</span></button>{/if}
-			<button class="st-btn touch" onclick={openNewFolder} disabled={!!loadError}><FolderPlus size={15} /><span>New folder</span></button>
+			{#if workerId === null}<button class="st-btn touch icon" disabled={loading || !!loadError || terminalBusy} onclick={() => terminalDrawer.open(currentPath)} title="Open terminal in this folder on this worker" aria-label="Open terminal here"><TerminalSquare size={16} /></button>{/if}
+			<button class="st-btn touch icon" onclick={openNewFolder} disabled={!!loadError} title="New folder" aria-label="New folder"><FolderPlus size={16} /></button>
 			<button class="st-btn touch primary" onclick={triggerUpload} disabled={uploading || !!loadError}>{#if uploading}<Loader2 size={15} class="fs-spin" />{:else}<Upload size={15} />{/if}<span>{uploading ? `Uploading ${uploadProgress}%` : 'Upload'}</span></button>
 		{/snippet}
 		{#snippet phoneMore()}
@@ -409,7 +457,20 @@
 					{/each}
 				</nav>
 			{/snippet}
-			<DetailPane width="data" name={folderName} subtitle={currentPath ? folderCrumbs : undefined} onBack={back} backLabel="Files" primary={phone ? undefined : desktopActions} phoneMenu={workerId === null ? phoneMore : undefined}>
+			{#snippet folderFacts()}{#if currentPath}{@render folderCrumbs()}{/if}{#if listed}<span>{listed}</span>{/if}{/snippet}
+			{#snippet fileFacts()}{@render folderCrumbs()}{#if preview}<span>{preview.sizeFormatted ?? ''}</span><span title={new Date(preview.modifiedAt).toLocaleString()}>Changed {relTime(preview.modifiedAt)}</span>{/if}{/snippet}
+			{#snippet fileActions()}{#if preview}{@const file = preview}
+				<button class="st-btn touch primary" onclick={(e) => download(file, e)}><Download size={15} /><span>Download</span></button>
+				<button class="st-btn touch icon" title="Close" aria-label="Close preview" onclick={back}><X size={16} /></button>
+			{/if}{/snippet}
+			<div class="fs-page" bind:this={filesPage}>
+			{#if platform.isDesktop && preview}
+				<DetailPane width="data" name={preview.name} subtitle={fileFacts} onBack={back} backLabel={folderName} primary={fileActions}>
+					{#snippet topStatus()}{/snippet}
+					{#key `${workerId}:${preview.path}`}<FilesPreview page item={preview} base={files.base()} onClose={back} />{/key}
+				</DetailPane>
+			{:else}
+			<DetailPane width="data" name={folderName} subtitle={platform.isDesktop ? folderFacts : currentPath ? folderCrumbs : undefined} onBack={back} backLabel="Files" primary={phone ? undefined : desktopActions} phoneMenu={workerId === null ? phoneMore : undefined}>
 				{#snippet tile()}{/snippet}
 				{#snippet topStatus()}{/snippet}
 				{#if phone}
@@ -422,7 +483,7 @@
 					<form class="fs-newfolder" onsubmit={(e) => { e.preventDefault(); confirmNewFolder(); }}>
 						<FolderPlus size={16} />
 						<!-- svelte-ignore a11y_autofocus -->
-						<input aria-label="Folder name" placeholder="Folder name" bind:value={newFolderName} autofocus onkeydown={(e) => { if (e.key === 'Escape') showNewFolder = false; }} />
+						<input aria-label="Folder name" placeholder="Folder name" bind:value={newFolderName} use:nameField autofocus onkeydown={(e) => { if (e.key === 'Escape') showNewFolder = false; }} />
 						<button class="st-btn touch primary" disabled={creatingFolder || !newFolderName.trim()}>Create</button>
 						<button type="button" class="st-btn touch" onclick={() => showNewFolder = false}>Cancel</button>
 					</form>
@@ -467,14 +528,14 @@
 							{#if renameTarget?.path === item.path}
 								<form class="fs-rename" onsubmit={(e) => { e.preventDefault(); confirmRename(); }}>
 									<!-- svelte-ignore a11y_autofocus -->
-									<input bind:value={renameValue} aria-label="New name for {item.name}" autofocus onkeydown={(e) => { if (e.key === 'Escape') cancelRename(); }} />
+									<input bind:value={renameValue} aria-label="New name for {item.name}" use:nameField autofocus onkeydown={(e) => { if (e.key === 'Escape') cancelRename(); }} />
 									<button class="st-btn touch icon ghost" title="Save" aria-label="Save"><Check size={15} /></button>
 									<button type="button" class="st-btn touch icon ghost" title="Cancel" aria-label="Cancel" onclick={cancelRename}><X size={15} /></button>
 								</form>
 							{:else}
 								{@const Ic = fileIcon(item)}
 								{@const going = isGoing($files.deleting, files.base(), item.path)}
-								<div class="fs-row" class:going inert={going} aria-busy={going || undefined} class:selected={$files.selectedFiles.has(item.path)} role="button" tabindex="0"
+								<div class="fs-row" class:going inert={going} aria-busy={going || undefined} class:selected={$files.selectedFiles.has(item.path)} data-file={item.path} role="button" tabindex="0"
 									onclick={() => rowClick(item)} onkeydown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); rowClick(item); } }}>
 									<Checkbox isolate label="Select {item.name}" checked={$files.selectedFiles.has(item.path)} onchange={() => files.toggleSelection(item.path)} />
 									<span class="fs-nm" title={item.name}>{#if going}<Loader2 size={16} class="fs-spin" />{:else}<Ic size={16} />{/if}<span class="fs-nm-text">{item.name}</span></span>
@@ -492,12 +553,10 @@
 						{/if}
 					{#if isDragging}<div class="fs-droplay"><Upload size={26} /><span>Drop files to upload</span></div>{/if}
 				</div>
-				{#if !loading && !loadError && $sortedFiles.length}
-					{@const folders = $sortedFiles.filter(item => item.type === 'directory').length}
-					{@const countFiles = $sortedFiles.length - folders}
-					<div class="fs-footer">{[folders ? `${folders} ${folders === 1 ? 'folder' : 'folders'}` : '', countFiles ? `${countFiles} ${countFiles === 1 ? 'file' : 'files'}` : ''].filter(Boolean).join(', ')}</div>
-				{/if}
+				{#if listed && !platform.isDesktop}<div class="fs-footer">{listed}</div>{/if}
 			</DetailPane>
+			{/if}
+			</div>
 	{/snippet}
 </ViewShell>
 <FilesTerminalDrawer bind:this={terminalDrawer} bind:busy={terminalBusy} active={feature?.active ?? true} />
@@ -506,7 +565,7 @@
 <ConfirmDialog open={pendingBulkDelete} title="Delete selected items" message={`Delete ${selectedCount} selected item${selectedCount === 1 ? '' : 's'}? This cannot be undone.`} confirmLabel="Delete" danger onConfirm={confirmDeleteSelected} onCancel={() => pendingBulkDelete = false} />
 
 <style>
-	.fs-tree { display: contents; }
+	.fs-tree, .fs-page { display: contents; }
 	.fs-root { width: 100%; justify-content: flex-start; }
 	.fs-root.on { background: var(--st-accent); }
 	.fs-hidden { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 0 8px; font-size: 13px; color: var(--st-mfg); }
@@ -550,5 +609,19 @@
 	@keyframes fs-spin { to { transform: rotate(360deg); } }
 	@container settings (max-width: 850px) { .fs-row { grid-template-columns: 32px minmax(0, 1fr) 112px 64px 100px; gap: 8px; } }
 	@media (max-width: 600px), (pointer: coarse) { .fs-root { min-height: 44px; } .fs-row { grid-template-columns: 32px minmax(0, 1fr) 44px 44px; grid-template-areas: "select name size actions"; gap: 6px; min-height: 52px; } .fs-md { display: none; } .fs-crumbs button { max-width: 180px; } .fs-newfolder input, .fs-rename input { height: 44px; font-size: 16px; } }
+	/* The desktop page: plain rows, no rules between them. */
+	:global(html[data-platform='desktop']) .fs-row { min-height: 46px; border-bottom: 0; border-radius: 12px; font-size: 14px; outline-offset: -2px; }
+	:global(html[data-platform='desktop']) .fs-row--head { min-height: 38px; font-size: 13px; }
+	:global(html[data-platform='desktop']) .fs-row .fs-nm-text { font-weight: 500; }
+	:global(html[data-platform='desktop']) .fs-row--head .fs-nm { font-weight: 400; }
+	:global(html[data-platform='desktop']) .fs-row .fs-nm :global(svg) { color: var(--st-mfg); }
+	:global(html[data-platform='desktop']) .fs-crumbs { margin-left: -8px; }
+	:global(html[data-platform='desktop']) .fs-crumbs button { height: 24px; min-height: 24px; padding-inline: 8px; font-size: 14.5px; font-weight: 400; }
+	:global(html[data-platform='desktop']) .fs-droplay { border-radius: 14px; }
+	/* Beside the folders in a small window the name keeps the room; the open file says its size and date. */
+	@container st-detail (max-width: 560px) {
+		:global(html[data-platform='desktop']) .fs-row { grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-areas: "select name actions"; gap: 8px; }
+		:global(html[data-platform='desktop']) :is(.fs-sz, .fs-md, .fs-actions-head) { display: none; }
+	}
 	@media (prefers-reduced-motion: reduce) { :global(.fs-spin) { animation: none; } }
 </style>
