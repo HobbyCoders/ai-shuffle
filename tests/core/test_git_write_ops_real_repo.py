@@ -14,7 +14,16 @@ import pytest
 from app.core import git_commit_ops
 from app.core.git_cache import _git_cache
 from app.core.git_service import GitService
-from tests.git_repo_helpers import clone, commit_file, git, hermetic_git_env, init_repo, make_origin, write
+from tests.git_repo_helpers import (
+    clone,
+    commit_file,
+    git,
+    hermetic_git_env,
+    init_repo,
+    make_origin,
+    non_utf8_name_supported,
+    write,
+)
 
 
 @pytest.fixture
@@ -365,6 +374,123 @@ def test_discard_of_a_folder_removes_a_link_in_it_and_never_its_target(svc, repo
 
     assert not (repo / "new").exists()
     assert (outside / "keep.txt").read_text() == "keep\n" and (outside / ".git").is_dir()
+
+
+@pytest.mark.parametrize("ignore_file", ["untracked", "modified"])
+def test_discard_deletes_only_what_was_new_before_the_request(svc, repo, ignore_file):
+    """Discarding .gitignore in the same request changes what Git ignores."""
+    if ignore_file == "modified":
+        commit_file(repo, ".gitignore", "", "no rules yet")
+    write(repo / ".gitignore", "*.env\n")
+    write(repo / "new/note.txt", "n\n")
+    write(repo / "new/secret.env", "secret\n")
+
+    result = svc.discard_changes(
+        str(repo), [".gitignore", "new/"], {".gitignore": ignore_file, "new/": "untracked"})
+
+    assert result == (True, [], {})
+    assert (repo / "new/secret.env").read_text() == "secret\n"
+    assert not (repo / "new/note.txt").exists()
+
+
+def test_discard_restores_a_file_that_also_sat_in_a_discarded_folder(svc, repo):
+    git(repo, "rm", "-q", "--cached", "src/app.py")
+    assert svc.get_status(str(repo))["untracked"] == ["src/"]
+
+    result = svc.discard_changes(
+        str(repo), ["src/app.py", "src/"], {"src/app.py": "staged", "src/": "untracked"})
+
+    assert result == (True, [], {})
+    assert (repo / "src/app.py").read_text() == "print(1)\n"
+    assert svc.get_status(str(repo))["is_clean"] is True
+
+
+@pytest.mark.parametrize("entry", ["new/", "new/name\ufffd"])
+def test_discard_never_deletes_a_name_it_could_not_read(svc, repo, entry):
+    """A name that is not UTF-8 decodes to the name of another, ignored file."""
+    if not non_utf8_name_supported(repo):
+        pytest.skip("the filesystem takes only valid names")
+    write(repo / ".git/info/exclude", "name\ufffd\n")
+    write(repo / "new/name\ufffd", "ignored\n")
+    raw = os.path.join(os.fsencode(repo), b"new", b"name\xff")
+    with open(raw, "wb") as handle:
+        handle.write(b"listed\n")
+
+    ok, failed, reasons = svc.discard_changes(str(repo), [entry], {entry: "untracked"})
+
+    assert (ok, failed) == (False, [entry])
+    assert "could not be read" in reasons[entry]
+    assert (repo / "new/name\ufffd").read_text() == "ignored\n"
+    assert os.path.exists(raw)
+
+
+@pytest.mark.parametrize("category", ["untracked", "modified", "staged"])
+def test_discard_refuses_a_row_below_a_link(svc, repo, tmp_path, category):
+    from app.core.checkout_manager import _link_directory
+    outside = tmp_path / "outside"
+    write(outside / "app.py", "outside\n")
+    _link_directory(repo / "src", repo / "src-link")
+    _link_directory(outside, repo / "out-link")
+    rows = ["src-link/app.py", "out-link/app.py"]
+
+    ok, failed, reasons = svc.discard_changes(str(repo), rows, dict.fromkeys(rows, category))
+
+    assert (ok, failed) == (False, rows)
+    assert reasons["src-link/app.py"] == "src-link is a link, so nothing below it was touched."
+    assert (repo / "src/app.py").read_text() == "print(1)\n"
+    assert (outside / "app.py").read_text() == "outside\n"
+    assert os.path.lexists(repo / "src-link")
+
+    # The link as the entry is removed itself.
+    links = ["src-link", "out-link"]
+    assert svc.discard_changes(
+        str(repo), links, dict.fromkeys(links, "untracked")) == (True, [], {})
+    assert not os.path.lexists(repo / "src-link")
+    assert (repo / "src/app.py").exists() and (outside / "app.py").exists()
+
+
+def test_discarding_every_expanded_row_never_reaches_through_a_link(svc, repo, tmp_path):
+    """On Windows the link is a real junction, which Git can list through."""
+    from app.core.checkout_manager import _link_directory
+    outside = tmp_path / "outside"
+    write(outside / "keep.txt", "keep\n")
+    write(repo / "new/a.txt", "a\n")
+    _link_directory(outside, repo / "new/link")
+    rows = svc.expand_untracked_dirs(str(repo), svc.get_status(str(repo))["untracked"])
+    print("rows:", rows)
+
+    svc.discard_changes(str(repo), rows, dict.fromkeys(rows, "untracked"))
+    assert not (repo / "new/a.txt").exists()
+    assert (outside / "keep.txt").read_text() == "keep\n"
+
+    write(repo / "new/a.txt", "a\n")
+    svc.discard_changes(str(repo), ["new/"], {"new/": "untracked"})
+    assert not (repo / "new/a.txt").exists()
+    assert (outside / "keep.txt").read_text() == "keep\n"
+
+
+def test_discarding_a_staged_file_leaves_other_staged_files_staged(svc, repo):
+    for name in ("[ab].txt", "b.txt"):
+        commit_file(repo, name, "old\n", name)
+        write(repo / name, "new\n")
+    write(repo / "a.txt", "new\n")
+    git(repo, "add", "-A")
+
+    assert svc.discard_changes(
+        str(repo), ["[ab].txt"], {"[ab].txt": "staged"}) == (True, [], {})
+
+    assert git(repo, "diff", "--cached", "--name-only").split() == ["a.txt", "b.txt"]
+    assert (repo / "[ab].txt").read_text() == "old\n"
+
+
+def test_discard_keeps_a_folder_whose_git_marker_is_empty(svc, repo):
+    write(repo / "new/note.txt", "n\n")
+    (repo / "new/child/.git").mkdir(parents=True)
+
+    svc.discard_changes(str(repo), ["new/"], {"new/": "untracked"})
+
+    assert not (repo / "new/note.txt").exists()
+    assert (repo / "new/child/.git").is_dir()
 
 
 def test_discard_stops_at_a_junction_git_listed_through(svc, repo, monkeypatch):
