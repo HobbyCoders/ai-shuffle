@@ -11,6 +11,8 @@
 //   home-bar   a reply streaming on a phone with a home bar, then a message queued
 //              under it: every update used to scroll the chat 34px further into
 //              blank space, until the reply was under the header
+//   dock       a call dock over the chat shrinks while someone reads above the
+//              bottom: they stay where they are (the dock's height is set by hand)
 //   return     back and forth between a short chat and the long one: each return
 //              lands on the bottom at once, not short of the room its last prompt
 //              needs to sit at the top
@@ -137,16 +139,22 @@ const homeBarReply = {
 			const top = el.getBoundingClientRect().top;
 			return {
 				prompt: Math.round([...el.querySelectorAll('[data-user-turn-id]')].at(-1).getBoundingClientRect().top - top),
-				end: Math.round(el.querySelector('.transcript-tail-spacer').getBoundingClientRect().top - top),
-				room: parseFloat(getComputedStyle(el.querySelector('.transcript-tail-spacer')).scrollMarginBottom)
+				end: Math.round(el.querySelector('.transcript-tail-spacer').getBoundingClientRect().top - top)
 			};
 		});
 		const atTop = async (what) => {
 			const now = await place();
 			log(`${what}: ${JSON.stringify(now)}`);
-			expect(now.room === 34, `the phone has a home bar (${now.room}px)`);
 			expect(now.prompt >= 0 && now.prompt <= 34, `${what}: the prompt is at the top of a reply that fits (${JSON.stringify(now)})`);
 		};
+		const inset = await page.evaluate(() => {
+			const probe = document.body.appendChild(document.createElement('div'));
+			probe.style.paddingBottom = 'env(safe-area-inset-bottom, 0px)';
+			const px = getComputedStyle(probe).paddingBottom;
+			probe.remove();
+			return px;
+		});
+		expect(inset === '34px', `the phone has a home bar (${inset})`);
 		await mark('send');
 		await typeAndSend(page, `home bar ${uniq()} [script:tool-tall-reply]`);
 		await page.getByText('Paragraph 1 of the reply', { exact: false }).last().waitFor({ timeout: 60_000 });
@@ -156,6 +164,42 @@ const homeBarReply = {
 		await page.locator('.pending-messages').waitFor({ timeout: 20_000 });
 		await page.waitForTimeout(500);
 		await atTop('with a message queued');
+	}
+};
+
+const dock = {
+	name: 'dock', viewports: ['phone'], throttles: ['fast'],
+	async setup(ctx) {
+		const { page } = ctx;
+		await openNewChat(ctx, { project: PROJECT });
+		await pickAccess(page, 'Bypass');
+		await typeAndSend(page, `earlier ${uniq()} [script:long tps=2000]`);
+		await waitTurnSettled(page, { messagesAtLeast: 2 });
+		await typeAndSend(page, `short ${uniq()}`);
+		await waitTurnSettled(page, { messagesAtLeast: 4 });
+	},
+	async act({ page, mark, log }) {
+		const dockIs = (px) => page.locator(LOG).evaluate((el, height) => {
+			el.style.setProperty('--call-dock-reserve', `${height}px`);
+		}, px);
+		const at = () => page.locator(LOG).evaluate((el) => ({
+			prompt: Math.round([...el.querySelectorAll('[data-user-turn-id]')].at(-1).getBoundingClientRect().top - el.getBoundingClientRect().top),
+			below: Math.round(el.scrollHeight - el.clientHeight - el.scrollTop)
+		}));
+		await dockIs(300);
+		await page.waitForTimeout(500);
+		await mark('read just above the bottom');
+		await page.locator(LOG).hover();
+		await page.mouse.wheel(0, -80);
+		await page.waitForTimeout(700);
+		const before = await at();
+		await mark('the dock shrinks');
+		await dockIs(170);
+		await page.waitForTimeout(700);
+		const after = await at();
+		log(`${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
+		expect(before.below > 0 && before.below < 130, `the reader is within the lost room of the bottom (${before.below}px)`);
+		expect(Math.abs(after.prompt - before.prompt) <= 1, `the reader stays where they were (${before.prompt} -> ${after.prompt})`);
 	}
 };
 
@@ -184,4 +228,4 @@ const back = {
 	}
 };
 
-await runJourney({ name: 'reader-scroll', cases: [overPage, reopen, homeBarReply, back], allow: [...DEV_INSTANCE_NOISE] });
+await runJourney({ name: 'reader-scroll', cases: [overPage, reopen, homeBarReply, dock, back], allow: [...DEV_INSTANCE_NOISE] });

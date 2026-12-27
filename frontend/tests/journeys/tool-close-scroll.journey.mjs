@@ -12,6 +12,8 @@
 //             long reply keeps the reader at the end of it
 //   docked    the same mid-reply with a queued message docked under the reply,
 //             over a phone's bottom safe area
+//   docked-above  the same after scrolling up into the turn before: closing the
+//             row leaves the reader there
 
 import { runJourney } from './runner.mjs';
 import { PROJECT, SEEDED, expect, homeBar, openFromSidebar, openNewChat, pickAccess, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
@@ -225,4 +227,34 @@ const docked = {
 	}
 };
 
-await runJourney({ name: 'tool-close-scroll', cases: [settled, earlier, streaming, docked], allow: [...DEV_INSTANCE_NOISE] });
+const dockedAbove = {
+	name: 'docked-above', viewports: ['phone'], throttles: ['fast'],
+	async setup(ctx) {
+		const { page } = ctx;
+		await homeBar(page);
+		await openNewChat(ctx, { project: PROJECT });
+		await pickAccess(page, 'Bypass');
+		await typeAndSend(page, `earlier ${uniq()} [script:long tps=2000]`);
+		await waitTurnSettled(page, { messagesAtLeast: 2 });
+		await typeAndSend(page, `slow ${uniq()} [script:tool-tall-reply]`);
+		await page.getByText('Paragraph 1 of the reply', { exact: false }).last().waitFor({ timeout: 60_000 });
+		await typeAndSend(page, `queued ${uniq()}`);
+		await page.locator('.pending-messages').waitFor({ timeout: 20_000 });
+	},
+	async act({ page, mark, log }) {
+		const region = workLog(page);
+		await mark('open the commands, scroll up and close them');
+		await press(page, openLog(region).first());
+		await wheel(page, -120);
+		const header = region.getByRole('button', { name: /^Hide work details/ }).first();
+		const pressedAt = await topOf(page, header);
+		await press(page, header);
+		await page.waitForTimeout(1000);
+		const now = await topOf(page, openLog(region).first());
+		log(`pressed at ${pressedAt}, now at ${now}`);
+		await waitChat(page, { streaming: 'true' });
+		expect(Math.abs(now - pressedAt) <= 1, `the reader is not pulled back down (${pressedAt} -> ${now})`);
+	}
+};
+
+await runJourney({ name: 'tool-close-scroll', cases: [settled, earlier, streaming, docked, dockedAbove], allow: [...DEV_INSTANCE_NOISE] });

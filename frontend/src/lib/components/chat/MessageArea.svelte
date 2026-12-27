@@ -2176,9 +2176,39 @@
 		};
 	});
 
+	/**
+	 * The call dock can shrink (its camera goes off) while someone reads. The
+	 * column loses that room before any reserve pass knows, and the browser clamps
+	 * the reader. Whichever sees it first, the clamp's scroll event or the column
+	 * observer, runs this while the place before it is still recorded: the reserve
+	 * takes over the lost room and the reader is put back before the paint.
+	 */
+	let roomSeen: { sessionId: string | null; room: number } = { sessionId: null, room: 0 };
+	function keepPlaceAcrossRoom(): boolean {
+		const sessionId = $activeSession.sessionId, room = roomUnderReserve(), seen = roomSeen;
+		roomSeen = { sessionId, room };
+		if (room >= seen.room || sessionId !== seen.sessionId || windowShifting) return false;
+		const before = lastScrollMetrics, now = readScrollMetrics(), container = containerRef;
+		if (!container || !before || !now || before.clientHeight !== now.clientHeight ||
+			before.scrollTop <= now.scrollTop || distanceFromBottom(now) > 1) return false;
+		const top = before.scrollTop, version = windowShiftVersion;
+		if (currentTurnAnchorId) {
+			void maintainCurrentTurnAnchor(false, top);
+			return true;
+		}
+		const pending = pendingReadingRestore = { container, version, top };
+		refreshLatestTurnTailReserve();
+		void tick().then(() => {
+			if (pendingReadingRestore === pending) pendingReadingRestore = null;
+			if (container === containerRef && version === windowShiftVersion && sessionId === $activeSession.sessionId) setProgrammaticScrollTop(top);
+		});
+		return true;
+	}
+
 	function handleScroll() {
 		if (!containerRef) return;
 		if (anchorRounding && containerRef.scrollTop !== anchorRounding.scrollTop) anchorRounding = null;
+		if (keepPlaceAcrossRoom()) return;
 		notePlaceBeforeTaller();
 		scheduleReadingAnchorCapture();
 		if (followPaneHeight()) return;
@@ -2465,16 +2495,17 @@
 
 	/**
 	 * Following again would show the reader nothing new. Docked bubbles and an
-	 * error end their own margin past the reveal, so with them in place the test
-	 * is that the reply and the controls fit in the view, wherever a safe area or
-	 * call room puts the scroll end.
+	 * error end their own margin past the reveal, so with them the test is that
+	 * they are in view where they are drawn, not where the reply leaves room: a
+	 * reader who moved up has them below the fold and stays put.
 	 */
 	function nothingLeftToReveal(): boolean {
 		const metrics = readScrollMetrics();
 		if (!metrics) return false;
 		return distanceFromBottom(metrics) <= 1 ||
 			resolveAnchoredRevealDelta(metrics.scrollTop, metrics.clientHeight, renderedFollowEnd()) <= 1 ||
-			(tailControlsExtent() > 0 && transcriptContentEnd() <= metrics.scrollTop + metrics.clientHeight + 1);
+			(tailControlsExtent() > 0 &&
+				renderedFollowEnd() - MIN_TRANSCRIPT_TAIL_RESERVE <= metrics.scrollTop + metrics.clientHeight + 1);
 	}
 
 	async function placeAfterDisclosure(noted: NonNullable<typeof readerDisclosure>) {
@@ -2865,6 +2896,14 @@
 			observer.disconnect();
 			if (raf !== null) cancelAnimationFrame(raf);
 		};
+	});
+
+	// Sees the room under the reserve change when nothing scrolls.
+	$effect(() => {
+		if (!chatColumnRef || !isMounted) return;
+		const observer = new ResizeObserver(() => { keepPlaceAcrossRoom(); });
+		observer.observe(chatColumnRef, { box: 'border-box' });
+		return () => observer.disconnect();
 	});
 
 	// A docked bubble that grows under a shown banner (a narrower column wraps
