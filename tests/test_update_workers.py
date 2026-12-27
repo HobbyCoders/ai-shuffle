@@ -1284,3 +1284,79 @@ def test_a_worker_that_updates_alone_follows_no_install(pair):
     pair.values[updates.ALL_KEY] = "false"
     asyncio.run(fleet.peer_action(_install_from_a(pair), "peer"))
     assert fleet.progress.load() is None
+    # Turned off after it followed one: the copy neither shows nor holds this worker's own update.
+    pair.values[updates.ALL_KEY] = "true"
+    asyncio.run(fleet.peer_action({"operation": "changed", "install": _share(pair)}, "peer"))
+    assert fleet.progress.load()["origin"] == "peer"
+    pair.values[updates.ALL_KEY] = "false"
+    assert asyncio.run(fleet.snapshot())["operation"] is None
+    assert asyncio.run(fleet.dispatch("check"))["scope"] == "current"
+
+
+def test_an_install_found_while_asking_for_one_is_not_started_again(pair, monkeypatch):
+    rows = fleet.runners.directory()["runners"]
+    away = {"device_id": "third", "device_name": "Third", "is_self": False, "online": False}
+    monkeypatch.setattr(fleet.runners, "directory", lambda: {"self_device_id": "self", "runners": [*rows, away]})
+
+    def begin():
+        pair.begin()
+        saved = fleet.progress.load()
+        saved["workers"].append({**saved["workers"][0], "device_id": "third", "device_name": "Third"})
+        fleet.progress.atomic_json(fleet.progress._path(), saved)
+    pair.on_a(begin)
+    with pytest.raises(ValueError, match="previous update"):
+        asyncio.run(fleet.dispatch("install"))
+    assert fleet.progress.load()["id"] == "op"
+    assert not [c for c in pair.remote.await_args_list if c.args[2]["operation"] == "action"]
+
+
+def test_a_slow_worker_is_shown_once_it_answers(pair, monkeypatch):
+    monkeypatch.setattr(fleet, "CHANGE_READ_SECONDS", 0.01)
+    answer = pair.remote.side_effect
+    seen = []
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def slow(*args, **kwargs):
+            await gate.wait()
+            return await answer(*args, **kwargs)
+        pair.remote.side_effect = slow
+        shown = asyncio.ensure_future(fleet._show_change())
+        while not pair.shown:
+            await asyncio.sleep(0.01)
+        seen.append(fleet._peer_status["peer"]["value"])
+        pair.shown.clear()
+        gate.set()
+        await shown
+        seen.append(fleet._peer_status["peer"]["value"]["phase"])
+    asyncio.run(scenario())
+    assert seen == [None, "ready"] and (("updates",), "admin") in pair.shown
+
+
+def test_the_record_is_read_and_removed_as_the_account_that_wrote_it(pair, monkeypatch):
+    # Docker agent isolation: atomic_json leaves a private file of the service account.
+    from contextlib import contextmanager
+    from pathlib import Path
+    inside = []
+
+    @contextmanager
+    def service_files():
+        inside.append(True)
+        try:
+            yield
+        finally:
+            inside.pop()
+    pair.begin()
+    monkeypatch.setattr(fleet.progress, "service_files", service_files)
+    for name in ("read_text", "unlink"):
+        real = getattr(Path, name)
+
+        def guarded(path, *args, _real=real, **kwargs):
+            if path == fleet.progress._path() and not inside:
+                raise PermissionError(path)
+            return _real(path, *args, **kwargs)
+        monkeypatch.setattr(Path, name, guarded)
+    assert fleet.progress.load()["id"] == "op"
+    fleet.progress.discard("op")
+    assert fleet.progress.load() is None

@@ -543,7 +543,9 @@
 	function schedule() {
 		clearTimeout(pollTimer); pollTimer = undefined;
 		if (!active || document.hidden) return;
-		const moving = pending || waiting || downloading || (manualCheckAt > 0 && Date.now() - manualCheckAt < CHECK_TIMEOUT_MS) || Date.now() < watchUntil;
+		// An up-to-date worker that is asked to check is no part of an update yet, but its answer may be.
+		const checks = !!snapshot && inScope(snapshot).some(w => w.online && (w.phase === 'checking' || !!w.request_pending));
+		const moving = pending || waiting || downloading || checks || (manualCheckAt > 0 && Date.now() - manualCheckAt < CHECK_TIMEOUT_MS) || Date.now() < watchUntil;
 		pollTimer = setTimeout(refresh, moving ? FAST_POLL_MS : IDLE_POLL_MS);
 	}
 	async function refresh() {

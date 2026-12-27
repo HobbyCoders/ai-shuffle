@@ -128,6 +128,21 @@ it('shows an install started on another worker as soon as the server says update
  expect((await screen.findByRole('button',{name:'Waiting on all workers to finish startup'})).getAttribute('aria-disabled')).toBe('true');
  expect(api.post).not.toHaveBeenCalled();
 });
+it('follows a check asked for elsewhere on workers that are up to date', async()=>{
+ vi.useFakeTimers();
+ try {
+  // The container updater reports the running version while it is idle or checking.
+  const current={...worker,phase:'idle',version:'abc123',running_version:'abc123',role:'excluded',label:'Already up to date'};
+  api.get.mockResolvedValue({...state,workers:[current]});
+  render(DesktopUpdateButton); await vi.advanceTimersByTimeAsync(0);
+  api.get.mockResolvedValue({...state,workers:[{...current,phase:'checking'}]});
+  resourceSync.invalidate(['updates']); await vi.advanceTimersByTimeAsync(150);
+  expect(screen.queryByRole('button')).toBeNull();
+  api.get.mockResolvedValue({...state,workers:[{...worker,version:'def456',running_version:'abc123'}]});
+  await vi.advanceTimersByTimeAsync(2_100);
+  expect(screen.getByRole('button',{name:'Download update'})).toBeTruthy();
+ } finally { cleanup(); vi.useRealTimers(); }
+});
 it('reads again on a change only while it is mounted', async()=>{
  const view=render(DesktopUpdateButton);
  await screen.findByRole('button',{name:'Download update'});

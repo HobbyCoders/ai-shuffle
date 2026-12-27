@@ -526,6 +526,13 @@ async def _follow(device_id, install, asked_at):
         logger.warning("Application update: could not follow the install of %s", device_id, exc_info=True)
 
 
+def _load_operation():
+    """The install to show and to wait for. A copy of a peer's counts only while
+    this worker takes part in all-worker updates."""
+    operation = progress.load()
+    return None if operation and operation.get("origin") and not updates.all_workers() else operation
+
+
 async def _show_change():
     """Read every peer anew, then tell the open screens. A screen that read the
     old phases would see nothing moving and wait a minute to look again."""
@@ -539,7 +546,10 @@ async def _show_change():
             _peer_status[row["device_id"]] = {"at": float("-inf"), "value": known.get("value"), "task": None}
             reads.add(asyncio.ensure_future(_peer_status_for(row["device_id"], fresh=True)))
         if reads:
-            await asyncio.wait(reads, timeout=CHANGE_READ_SECONDS)
+            _, late = await asyncio.wait(reads, timeout=CHANGE_READ_SECONDS)
+            if late:
+                _announce()  # what is known now, then again with the slow answer
+                await asyncio.wait(late)
     _announce()
 
 
@@ -836,7 +846,7 @@ async def snapshot(*, fresh=False):
     listing = await run_sync(runners.directory)
     rows = [{"device_id": listing.get("self_device_id") or "local", "device_name": "Current worker", "is_self": True,
              "online": True, **local, **await _async_waiting_status(local), "deferred": _deferred is not None}]
-    operation = await run_sync(progress.load)
+    operation = await run_sync(_load_operation)
     # A completed install is terminal (progress.observe returns it as saved), so
     # its cohort no longer needs reading.
     tracked = ({row["device_id"] for row in operation["workers"]}
@@ -854,7 +864,7 @@ async def snapshot(*, fresh=False):
         rows.extend(await asyncio.gather(*(read(row) for row in listing["runners"]
                                           if not row["is_self"] and (local["update_all_workers"] or row["device_id"] in tracked))))
         # Those readings may have brought an install a peer started, or ended one.
-        operation = await run_sync(progress.load)
+        operation = await run_sync(_load_operation)
         verifying = _verifying(operation)
     # A peer's stop finishes after its action reply. Correlate the later status
     # receipt with this operation, never a historical failure or another sender.
@@ -987,7 +997,7 @@ def _later(result):
 
 
 async def _send(action, mode=None, scope=None):
-    operation = await run_sync(progress.load)
+    operation = await run_sync(_load_operation)
     if operation and operation["phase"] != "complete":
         previous = await snapshot()
         if previous.get("operation") and previous["operation"]["phase"] == "waiting":
@@ -997,9 +1007,10 @@ async def _send(action, mode=None, scope=None):
             # errors still show on their rows; the old error could otherwise
             # stay on the button for good when its target can never run (the
             # worker was reinstalled).
-            await run_sync(progress.discard, operation["id"])
+            failed = previous["operation"]["id"]
+            await run_sync(progress.discard, failed)
             if await _in_scope(scope):
-                _in_background(_tell_peers(discarded=operation["id"]))
+                _in_background(_tell_peers(discarded=failed))
     listing = await run_sync(runners.directory)
     all_workers = await _in_scope(scope)
     request_id = uuid.uuid4().hex
@@ -1009,6 +1020,9 @@ async def _send(action, mode=None, scope=None):
         # (often one that has not checked yet) is sent the download instead,
         # and nothing installs until every included worker is staged.
         current = await snapshot(fresh=True)
+        if current["plan"]["waiting"]:
+            # That reading found an install another worker had already started.
+            raise UpdateNotSent("Waiting on workers to finish the previous update")
         if not current["plan"]["ready"]:
             if mode in ("stop", "when_idle"):
                 raise UpdateNotSent(current["plan"]["held"] or "Not every worker is staged yet; nothing was installed")

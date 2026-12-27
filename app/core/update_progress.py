@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.core.config import settings
 from app.core.application_updates import atomic_json
+from app.core.private_storage import service_files
 
 _lock = threading.RLock()
 STARTUP_TIMEOUT = 10 * 60
@@ -30,7 +31,8 @@ def _path():
 
 
 def load():
-    with _lock:
+    # Under Docker agent isolation the service account owns what atomic_json wrote.
+    with _lock, service_files():
         try:
             value = json.loads(_path().read_text(encoding="utf-8"))
             if (isinstance(value, dict) and isinstance(value.get("id"), str)
@@ -53,6 +55,11 @@ def begin(request_id, rows):
         atomic_json(_path(), value)
 
 
+def _forget():
+    with service_files():
+        _path().unlink(missing_ok=True)
+
+
 def discard(request_id):
     """Forget an operation that never started any install (every worker busy),
     or a failed one the owner moved past by asking for a new check."""
@@ -60,7 +67,7 @@ def discard(request_id):
         _discarded.add(request_id)
         value = load()
         if value and value["id"] == request_id:
-            _path().unlink(missing_ok=True)
+            _forget()
 
 
 class SharedWorker(BaseModel):
@@ -112,7 +119,7 @@ def follow(origin, offered, names, *, asked_at):
         if offered is None:
             if (held and held.get("origin") == origin and held.get("phase") != "complete"
                     and held.get("followed_at", 0) <= asked_at):
-                _path().unlink(missing_ok=True)
+                _forget()
             return
         try:
             install = SharedInstall.model_validate(offered)
