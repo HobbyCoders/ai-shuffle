@@ -169,7 +169,10 @@
 			$activeView?.type === 'session' &&
 			$activeView.sessionId === sessionId &&
 			$activeSession?.sessionId === sessionId;
-		if (!alreadyOpen) visitSession(sessionId);
+		if (!alreadyOpen) {
+			navigationClaimed = true;
+			visitSession(sessionId);
+		}
 		// Once the open has bound the chat (a frame later when the sidebar closes first).
 		if (validPostId(postId)) requestAnimationFrame(() => pendingFocus.set({ sessionId, postId }));
 	}
@@ -230,6 +233,96 @@
 	onMount(async () => {
 		// The root layout owns auth routing and delays this mount until verified.
 		if (!$isAuthenticated) return;
+		// Keyboard shortcuts and the open-session event work from the first frame:
+		// the page is on screen and takes clicks while the loads below run, so a key
+		// pressed then must not be dropped (#1859). The navigation they make claims
+		// boot (navigationClaimed) like a click does.
+		shortcutRegistrations = [
+			// Ctrl+K: Spotlight, or Settings search while Settings is on screen.
+			registerSearchShortcut({
+				isSpotlightOpen: () => showSpotlight,
+				setSpotlightOpen: (open) => { showSpotlight = open; }
+			}),
+			registerShortcut({
+				id: 'new-chat',
+				description: 'New chat session',
+				key: 'n',
+				cmdOrCtrl: true,
+				category: 'chat',
+				// Ctrl/Cmd+N types nothing, so it also works from the message
+				// editor, where the cursor usually is. Other fields keep it off.
+				allowInInput: isMessageEditorKey,
+				action: () => {
+					if (phoneHome.open) pushNewChatHistory();
+					handleNewSession();
+				}
+			}),
+			registerShortcut({
+				id: 'pick-project',
+				description: 'Pick a project (new session)',
+				...PROJECT_PICKER_SHORTCUT,
+				category: 'chat',
+				// From the message editor too, like Ctrl/Cmd+N, and inside the
+				// open picker. Anywhere but the new-session screen it declines,
+				// so the browser's own Cmd/Ctrl+P (print) is untouched.
+				allowInInput: (e) => isMessageEditorKey(e) || isProjectPickerKey(e),
+				action: () => (openProjectPicker() ? undefined : NOT_HANDLED)
+			}),
+			registerShortcut({
+				id: 'show-shortcuts',
+				description: 'Show keyboard shortcuts',
+				key: '/',
+				cmdOrCtrl: true,
+				category: 'general',
+				action: () => { showKeyboardShortcuts = !showKeyboardShortcuts; }
+			}),
+			registerShortcut({
+				id: 'show-shortcuts-question',
+				description: 'Show keyboard shortcuts',
+				key: '?',
+				category: 'general',
+				action: () => { showKeyboardShortcuts = true; }
+			}),
+			registerShortcut(closeModalShortcut([
+				{ isOpen: () => showKeyboardShortcuts, close: () => { showKeyboardShortcuts = false; } },
+				{ isOpen: () => showSpotlight, close: () => { showSpotlight = false; } },
+				{ isOpen: () => showImportModal, close: () => { showImportModal = false; } },
+				{ isOpen: () => showTagManager, close: () => { showTagManager = false; } }
+			])),
+			registerShortcut({
+				id: 'open-settings',
+				description: 'Open settings',
+				key: ',',
+				cmdOrCtrl: true,
+				category: 'navigation',
+				action: () => handleOpenFeature('settings')
+			}),
+			registerShortcut({
+				id: 'open-profiles',
+				description: 'Open agents',
+				key: 'p',
+				cmdOrCtrl: true,
+				shift: true,
+				category: 'navigation',
+				action: () => handleOpenFeature('profile')
+			}),
+			registerShortcut({
+				id: 'advanced-search',
+				description: 'Search everything',
+				key: 'f',
+				cmdOrCtrl: true,
+				shift: true,
+				category: 'navigation',
+				action: () => { showSpotlight = !showSpotlight; }
+			})
+		];
+		// The in-app notification bell opens the relevant session without a reload.
+		openSessionEventHandler = (event: Event) => {
+			const detail = (event as CustomEvent).detail;
+			handleNotificationOpenSession(detail?.sessionId, detail?.focus);
+		};
+		window.addEventListener('open-session', openSessionEventHandler);
+
 		// Navigation origin includes auth + JS loading. This is bootstrap settled,
 		// not proof that a restored transcript or all feature panels are ready.
 		// Bounded, content-free milestones cover boots whose paint sample is
@@ -408,13 +501,6 @@
 
 		cancelBootstrapPaint = finishJourneyAfterPaint('app.bootstrap', bootstrapKey);
 
-		// The in-app notification bell opens the relevant session without a reload.
-		openSessionEventHandler = (event: Event) => {
-			const detail = (event as CustomEvent).detail;
-			handleNotificationOpenSession(detail?.sessionId, detail?.focus);
-		};
-		window.addEventListener('open-session', openSessionEventHandler);
-
 		if (opening) {
 			const place = activeSession.current;
 			if (!navigationClaimed && pendingOpening()?.id === opening.id && initGeneration === getInitGeneration()
@@ -444,87 +530,6 @@
 		document.addEventListener('visibilitychange', visibilityChangeHandler);
 		focusHandler = () => refreshBoardIfVisible();
 		window.addEventListener('focus', focusHandler);
-
-		// Register keyboard shortcuts
-		shortcutRegistrations = [
-			// Ctrl+K: Spotlight, or Settings search while Settings is on screen.
-			registerSearchShortcut({
-				isSpotlightOpen: () => showSpotlight,
-				setSpotlightOpen: (open) => { showSpotlight = open; }
-			}),
-			registerShortcut({
-				id: 'new-chat',
-				description: 'New chat session',
-				key: 'n',
-				cmdOrCtrl: true,
-				category: 'chat',
-				// Ctrl/Cmd+N types nothing, so it also works from the message
-				// editor, where the cursor usually is. Other fields keep it off.
-				allowInInput: isMessageEditorKey,
-				action: () => {
-					if (phoneHome.open) pushNewChatHistory();
-					handleNewSession();
-				}
-			}),
-			registerShortcut({
-				id: 'pick-project',
-				description: 'Pick a project (new session)',
-				...PROJECT_PICKER_SHORTCUT,
-				category: 'chat',
-				// From the message editor too, like Ctrl/Cmd+N, and inside the
-				// open picker. Anywhere but the new-session screen it declines,
-				// so the browser's own Cmd/Ctrl+P (print) is untouched.
-				allowInInput: (e) => isMessageEditorKey(e) || isProjectPickerKey(e),
-				action: () => (openProjectPicker() ? undefined : NOT_HANDLED)
-			}),
-			registerShortcut({
-				id: 'show-shortcuts',
-				description: 'Show keyboard shortcuts',
-				key: '/',
-				cmdOrCtrl: true,
-				category: 'general',
-				action: () => { showKeyboardShortcuts = !showKeyboardShortcuts; }
-			}),
-			registerShortcut({
-				id: 'show-shortcuts-question',
-				description: 'Show keyboard shortcuts',
-				key: '?',
-				category: 'general',
-				action: () => { showKeyboardShortcuts = true; }
-			}),
-			registerShortcut(closeModalShortcut([
-				{ isOpen: () => showKeyboardShortcuts, close: () => { showKeyboardShortcuts = false; } },
-				{ isOpen: () => showSpotlight, close: () => { showSpotlight = false; } },
-				{ isOpen: () => showImportModal, close: () => { showImportModal = false; } },
-				{ isOpen: () => showTagManager, close: () => { showTagManager = false; } }
-			])),
-			registerShortcut({
-				id: 'open-settings',
-				description: 'Open settings',
-				key: ',',
-				cmdOrCtrl: true,
-				category: 'navigation',
-				action: () => handleOpenFeature('settings')
-			}),
-			registerShortcut({
-				id: 'open-profiles',
-				description: 'Open agents',
-				key: 'p',
-				cmdOrCtrl: true,
-				shift: true,
-				category: 'navigation',
-				action: () => handleOpenFeature('profile')
-			}),
-			registerShortcut({
-				id: 'advanced-search',
-				description: 'Search everything',
-				key: 'f',
-				cmdOrCtrl: true,
-				shift: true,
-				category: 'navigation',
-				action: () => { showSpotlight = !showSpotlight; }
-			})
-		];
 
 		// Initialize global STT
 		cleanupGlobalStt = initGlobalStt();

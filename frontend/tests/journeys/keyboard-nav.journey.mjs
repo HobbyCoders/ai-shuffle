@@ -2,21 +2,28 @@
 // menu open is a new line (#1194), Ctrl+N works from the message editor
 // (#1202), New chat pressed right after Send never carries the message into the
 // new chat (#1077), a send from a chat opened by link survives boot opening
-// that chat again (#1350), and browser Back after a sidebar chat switch returns
-// to the previous chat (#953).
+// that chat again (#1350), Ctrl+N works while the app still loads (#1859), and
+// browser Back after a sidebar chat switch returns to the previous chat (#953).
 import { runJourney } from './runner.mjs';
 import {
 	SEEDED,
 	chatState,
 	expect,
 	gotoApp,
+	holdBootLoad,
 	isPhone,
 	openFromSidebar,
+	openRailPlace,
 	showSidebar,
+	waitAddress,
 	waitChat,
 	waitChatOpen
 } from './lib/app.mjs';
+import { waitForBootReconciled } from './lib/boot.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
+
+/** Read only by the app's own startup, which waits for it before it settles. */
+const BOOT_HOLD = { path: '/api/v1/tags', ms: 20_000 };
 
 await runJourney({
 	name: 'keyboard-nav',
@@ -26,6 +33,33 @@ await runJourney({
 	// the page (it did on a hosted phone run, so the send went straight out).
 	browser: async () => ({ context: { serviceWorkers: 'block' } }),
 	cases: [ {
+		// The page takes the keys as soon as it shows, not once every boot load
+		// has answered: Ctrl+N pressed on a reloaded Settings page was dropped (#1859).
+		name: 'new-chat-key-while-the-app-loads',
+		viewports: ['desktop'],
+		throttles: ['fast'],
+		async setup({ page, status }) {
+			await gotoApp(page, status);
+			await openRailPlace(page, 'Settings');
+			await page.getByRole('navigation', { name: 'Settings', exact: true }).waitFor();
+			await holdBootLoad(page, BOOT_HOLD.path, BOOT_HOLD.ms, { releaseOnSignal: true });
+			await page.reload({ waitUntil: 'domcontentloaded' });
+			await page.getByRole('navigation', { name: 'Settings', exact: true }).waitFor();
+			await page.waitForFunction(() => typeof window.__journeyBootHold?.release === 'function');
+		},
+		async act({ page, mark }) {
+			await mark('Ctrl+N while a boot load is held');
+			await page.keyboard.press('Control+n');
+			await waitChat(page, { surface: 'new' }, { timeout: 5000 });
+			expect(await page.evaluate(() => window.__journeyBootHold.releasedAt === null), 'the new chat opened while the app was still loading');
+			await mark('the load answers');
+			await page.evaluate(() => window.__journeyBootHold.release());
+			await waitForBootReconciled(page, { timeout: BOOT_HOLD.ms });
+			// Boot's last step puts the address right; the new chat must outlast it.
+			await waitAddress(page, '');
+			await waitChat(page, { surface: 'new', session: 'none', loading: 'false' }, { timeout: 5000 });
+		}
+	}, {
 		name: 'browser-back-after-a-sidebar-switch',
 		viewports: ['desktop'],
 		throttles: ['fast'],
