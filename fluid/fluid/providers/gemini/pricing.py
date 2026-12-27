@@ -8,7 +8,9 @@ these legs only use implicit caching, so no storage price applies.
 
 Several rows are scheduled: Google lists a price "through" one date and
 another "starting" the next. A call is priced by the UTC date it ran.
-A model without a row returns None: never guess a price.
+A model without a row has its live list price, or None: never guess a price.
+The rows come first because the live list has no dates: in December 2026 it
+already showed the Flash prices that start in January.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import datetime as _dt
 from collections.abc import Mapping
 from typing import Any
 
-from fluid.providers.pricing import ModelPrice, _cost_from_price
+from fluid.providers.pricing import ModelPrice, _cost_from_price, live_price
 
 _SOURCE = "https://aistudio.google.com/docs/pricing; read 2026-11-11; Standard tier"
 
@@ -52,9 +54,10 @@ PRICES: dict[str, _Schedule] = {
 
 
 def price_for(model: str, on: _dt.date | None = None) -> ModelPrice | None:
-    schedule = PRICES.get((model or "").strip().lower().removeprefix("models/"))
+    name = (model or "").strip().lower().removeprefix("models/")
+    schedule = PRICES.get(name)
     if not schedule:
-        return None
+        return live_price("google", name)
     day = on or _dt.datetime.now(_dt.timezone.utc).date()
     chosen: ModelPrice | None = None
     for start, price in schedule:

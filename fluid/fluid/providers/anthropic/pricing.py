@@ -26,6 +26,8 @@ guess a price.
 
 from __future__ import annotations
 
+from fluid.providers.pricing import live_price
+
 # Longest-prefix-first: matched against the lowercased model id with
 # ``str.startswith``, first match wins. Order matters — specific dated/legacy
 # families must precede the shorter family-wide fallbacks.
@@ -113,22 +115,51 @@ def _long_context_tier(model: str, prompt_tokens: int) -> bool:
 
 
 def estimate_cost(model: str, usage: dict) -> float | None:
-    """Estimated USD cost of one model call, or ``None`` for unknown models."""
-    rates = _rates(model)
-    if rates is None:
-        return None
-    input_rate, output_rate = rates
+    """Estimated USD cost of one model call, or ``None`` for unknown models.
+
+    Only for a model of this table: the rest are priced one step later, after
+    the host's own catalog (see ``fluid.providers.pricing``), which may hold a
+    custom endpoint's price.
+    """
+    return None if _rates(model) is None else list_cost(model, usage)
+
+
+def list_cost(model: str, usage: dict, *, live: bool = True) -> float | None:
+    """Anthropic's list price of one call, with or without a table row.
+    ``live=False`` reads the table only.
+
+    The live list price of exactly this model wins over the table, whose
+    family rows price an unlisted version as its older sibling. The table
+    keeps the 1M beta tier, which the live list does not describe.
+    """
     input_tokens = usage.get("input_tokens", 0) or 0
     cache_write = usage.get("cache_creation_input_tokens", 0) or 0
     cache_read = usage.get("cache_read_input_tokens", 0) or 0
     output_tokens = usage.get("output_tokens", 0) or 0
     prompt_tokens = input_tokens + cache_write + cache_read
+    write_5m, write_1h = _cache_write_split(usage, cache_write)
+    if live and not _long_context_tier(model, prompt_tokens):
+        price = live_price("anthropic", model)
+        if price is not None:
+            price = price.for_prompt(prompt_tokens)
+            read_rate = price.cached_input
+            write_rate = price.cache_write
+            return (
+                input_tokens * price.input
+                + cache_read * (price.input * _cache_read_multiplier(model) if read_rate is None else read_rate)
+                + write_5m * (price.input * _CACHE_WRITE_MULTIPLIER if write_rate is None else write_rate)
+                + write_1h * price.input * _CACHE_WRITE_1H_MULTIPLIER
+                + output_tokens * price.output
+            ) / 1_000_000
+    rates = _rates(model)
+    if rates is None:
+        return None
+    input_rate, output_rate = rates
     if (model or "").lower().startswith("claude-haiku-5-5") and prompt_tokens > 100_000:
         input_rate, output_rate = 0.50, 2.50
     elif _long_context_tier(model, prompt_tokens):
         input_rate *= _LONG_CONTEXT_INPUT_MULTIPLIER
         output_rate *= _LONG_CONTEXT_OUTPUT_MULTIPLIER
-    write_5m, write_1h = _cache_write_split(usage, cache_write)
     total = (
         input_tokens * input_rate
         + write_5m * _CACHE_WRITE_MULTIPLIER * input_rate

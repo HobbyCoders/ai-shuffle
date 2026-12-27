@@ -41,6 +41,8 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 ### Agents and providers
 
+- Model prices update by themselves, about every six hours, from the public list at models.dev. A new model no longer shows **Unpriced** until the next app update, and very long prompts are priced at the higher rate some models charge for them.
+- GPT 6.3 Astra and GPT 6.1 Terra have prices, and Claude Opus 5.6, Sonnet 5.5 and Sonnet 5.6 use their own instead of an older version's.
 - Your always-on agent says **Needs you**, and alerts your phone, only when it cannot go on without you: a question or permission card, an action to decide, or a duty that is stuck until you answer. Reports, the morning brief, finished tasks and questions it merely types no longer do. Deciding the last action clears it without a reply.
 - You can rename your always-on agent: open its chat's menu and pick **Rename**. On the phone it has its own panel above your chats.
 - A chat that waits over an hour on a swarm or a long command no longer marks it as stopped while it still works. A running command stays listed, its result still arrives, and the chat gets one reminder to check that it is not stuck.
