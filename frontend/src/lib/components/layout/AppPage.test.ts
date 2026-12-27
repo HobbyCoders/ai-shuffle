@@ -53,6 +53,7 @@ vi.mock('$lib/components/TagManager.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/SpotlightSearch.svelte', () => ({ default: () => ({}) }));
 import AppPage from './AppPage.svelte';
 import { needsYou, needsYouElsewhere } from '$lib/stores/needs-you.svelte';
+import { registerShortcut } from '$lib/services/keyboard';
 import { activeView, layout, sidebarCollapsed, sidebarOverlay } from '$lib/stores/layout.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { isAdmin } from '$lib/stores/auth.svelte';
@@ -210,6 +211,38 @@ describe('AppPage initial landing', () => {
   render(AppPage, { shell }); await fireEvent.click(screen.getByRole('button', { name: 'New conversation' }));
   release(); await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce());
   expect(mocks.openFeaturePage).not.toHaveBeenCalled(); expect(get(activeView)?.type).toBe('session');
+ });
+ // #1859: Ctrl+N pressed while the page was on screen and one load still ran was dropped.
+ it('opens a new chat for Ctrl+N pressed while the startup loads run', async () => {
+  let release!: () => void; mocks.load.mockReturnValue(new Promise<void>(resolve => { release = resolve; }));
+  views.set({ type: 'settings' }); window.history.replaceState({}, '', '/?settings=memory');
+  const page = render(AppPage, { shell });
+  await waitFor(() => expect(registerShortcut).toHaveBeenCalled());
+  vi.mocked(registerShortcut).mock.calls.find(([shortcut]) => shortcut.id === 'new-chat')![0].action();
+  expect(mocks.newChat).toHaveBeenCalledOnce(); expect(get(activeView)).toEqual(emptyView);
+  release(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledExactlyOnceWith('?settings=memory', true));
+  expect(mocks.newChat).toHaveBeenCalledOnce(); expect(get(activeView)).toEqual(emptyView);
+  const registered = vi.mocked(registerShortcut).mock.results.map(result => result.value.unregister);
+  page.unmount();
+  for (const unregister of registered) expect(unregister).toHaveBeenCalledOnce();
+ });
+ // Signed out while the page still started: its keys and listeners would win over the next page's.
+ it.each(['init', 'load'] as const)('starts nothing more once it is gone while %s is pending', async pending => {
+  let release!: () => void; mocks[pending].mockReturnValue(new Promise<void>(resolve => { release = resolve; }));
+  const added = vi.spyOn(window, 'addEventListener'), removed = vi.spyOn(window, 'removeEventListener'), onDocument = vi.spyOn(document, 'addEventListener');
+  try {
+   const page = render(AppPage, { shell });
+   await waitFor(() => expect(pending === 'init' ? mocks.init : registerShortcut).toHaveBeenCalled());
+   const traversal = added.mock.calls.filter(([type]) => type === 'popstate');
+   expect(traversal).toHaveLength(1);
+   page.unmount(); expect(removed).toHaveBeenCalledWith('popstate', traversal[0][1]);
+   added.mockClear(); onDocument.mockClear(); vi.mocked(registerShortcut).mockClear();
+   release(); await new Promise(resolve => setTimeout(resolve));
+   window.dispatchEvent(new CustomEvent('open-session', { detail: { sessionId: 'agent-chat' } }));
+   expect(mocks.openSession).not.toHaveBeenCalled(); expect(registerShortcut).not.toHaveBeenCalled();
+   expect(added).not.toHaveBeenCalled(); expect(onDocument).not.toHaveBeenCalled();
+   expect(mocks.initGlobalStt).not.toHaveBeenCalled(); expect(mocks.openSettingsAddress).not.toHaveBeenCalled();
+  } finally { added.mockRestore(); removed.mockRestore(); onDocument.mockRestore(); }
  });
  it('lets explicit session deep-links take priority', async () => {
   mocks.init.mockImplementation(async (opts?: { deepLinkSessionId?: string }) => {
@@ -427,6 +460,27 @@ describe('AppPage open-session event', () => {
  // The Android app sends this for a notification tapped during a call, when it cannot reload the page.
  const open = (detail: unknown) => window.dispatchEvent(new CustomEvent('open-session', { detail }));
  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+ // A tap while the startup loads run (#1859).
+ const duringLoads = async (address: string) => {
+  let load!: () => void; mocks.load.mockReturnValue(new Promise<void>(resolve => { load = resolve; }));
+  window.history.replaceState({}, '', address);
+  render(AppPage, { shell }); await waitFor(() => expect(registerShortcut).toHaveBeenCalled());
+  return load;
+ };
+ it('keeps an already open chat over the Settings address the app loaded on', async () => {
+  views.set({ type: 'session', sessionId: 'agent-chat' }); active.set({ sessionId: 'agent-chat', draft: '', project: null });
+  const load = await duringLoads('/?settings=memory');
+  open({ sessionId: 'agent-chat' });
+  load(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledExactlyOnceWith('?settings=memory', true));
+  expect(mocks.openSession).not.toHaveBeenCalled();
+ });
+ it('still finishes a link to the same chat', async () => {
+  active.set({ sessionId: 'agent-chat', draft: '', project: null });
+  const load = await duringLoads('/?session=agent-chat');
+  open({ sessionId: 'agent-chat' });
+  load(); await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce());
+  expect(mocks.openSession).toHaveBeenCalledExactlyOnceWith('agent-chat', undefined, { reopen: true });
+ });
  it('shows the named post, once the chat is open and also when it already was', async () => {
   const { pendingFocus } = await import('$lib/stores/deep-link-focus');
   const chatAtFocus: unknown[] = [];
