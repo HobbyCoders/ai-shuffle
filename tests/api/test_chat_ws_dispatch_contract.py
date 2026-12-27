@@ -1245,6 +1245,23 @@ async def test_stop_forwarded_to_an_offline_worker_offers_a_fork(ws_env, monkeyp
     }
 
 
+async def test_clearing_another_accounts_mirrored_chat_never_reaches_its_owner(ws_env, monkeypatch):
+    from app.core import mobile_tool_identity
+    from app.network import control
+
+    monkeypatch.setattr(cwh.ChatWebSocketHandler, "_network_owner", AsyncMock(return_value="owner-dev"))
+    monkeypatch.setattr(control, "owner_of", lambda _row: "owner-dev")
+    monkeypatch.setattr(mobile_tool_identity, "bind_session",
+                        MagicMock(side_effect=PermissionError("Session principal mismatch")))
+    call = AsyncMock()
+    monkeypatch.setattr(control, "call", call)
+    sid = _make_session("sess-clr-other")
+    async with _connect(ws_env) as conn:
+        replies = await conn.roundtrip({"type": "clear_queued_messages", "session_id": sid})
+    assert {"type": "error", "message": "Session authorization denied"} in replies
+    call.assert_not_awaited()
+
+
 async def test_clearing_a_mirrored_chat_withdraws_each_message_on_its_owner(ws_env, monkeypatch):
     from app.network import control
 

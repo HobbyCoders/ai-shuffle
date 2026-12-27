@@ -3235,6 +3235,9 @@ class ChatWebSocketHandler:
         if not await self._may_act_on_session(session_id):
             return
 
+        if not await self._authorize_mobile_session(session_id):
+            return
+
         if await self._network_owner(session_id):
             # Only the owner can clear its queue: withdraw each message there, as
             # × on every chip does. This mirror's own table is always empty.
