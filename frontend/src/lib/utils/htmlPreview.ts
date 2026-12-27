@@ -157,6 +157,8 @@ export const HTML_PREVIEW_METHODS = {
 	scrollTo: 'ai-shuffle/scroll-to',
 	/** frame → app: the pointer entered or left the page (reveals the controls). */
 	hover: 'ai-shuffle/hover',
+	/** frame → app: the reader scrolled up over an inline page, whose input the app cannot see. */
+	scrollUp: 'ai-shuffle/scroll-up',
 	/** app → frame: live theme variables and scroll mode. */
 	hostContextChanged: 'ui/notifications/host-context-changed'
 } as const;
@@ -167,6 +169,7 @@ export type HtmlPreviewMessage =
 	| { kind: 'image'; src: string; name: string }
 	| { kind: 'escape' }
 	| { kind: 'hover'; inside: boolean }
+	| { kind: 'scroll-up' }
 	| { kind: 'scroll'; top: number };
 
 const MAX_IMAGE_SOURCE_LENGTH = 12 * 1024 * 1024;
@@ -203,6 +206,8 @@ export function readHtmlPreviewMessage(data: unknown): HtmlPreviewMessage | null
 			return typeof p.top === 'number' && Number.isFinite(p.top) && p.top >= 0 ? { kind: 'scroll', top: p.top } : null;
 		case HTML_PREVIEW_METHODS.hover:
 			return typeof p.inside === 'boolean' ? { kind: 'hover', inside: p.inside } : null;
+		case HTML_PREVIEW_METHODS.scrollUp:
+			return { kind: 'scroll-up' };
 		default:
 			return null;
 	}
@@ -295,7 +300,9 @@ const PINNED_CSS = ':where(html){scrollbar-width:thin}';
 // on the image or a container below <body>; opening the lightbox as well
 // would hide the page's change behind it.
 // An inline page cannot scroll, so its #anchor links ask the parent to
-// scroll the transcript to the target instead.
+// scroll the transcript to the target instead. Its wheel, touch and scroll keys
+// move the transcript too, but only this document gets the events, so it says
+// when they go up: a chat following a live reply has to let go (MessageArea).
 const BOOTSTRAP_SCRIPT = `(function(){
 var P=window.parent;var M=${JSON.stringify(HTML_PREVIEW_METHODS)};
 var T=document.getElementById('ais-host-theme'),S=document.getElementById('ais-host-mode'),INLINE=${JSON.stringify(INLINE_CSS)},PINNED=${JSON.stringify(PINNED_CSS)};
@@ -325,6 +332,12 @@ if(!e.defaultPrevented&&!moved&&!own(t))post({jsonrpc:'2.0',method:M.openImage,p
 document.addEventListener('keydown',function(e){if(e.key==='Escape'&&e.isTrusted&&!e.defaultPrevented)post({jsonrpc:'2.0',method:M.escape});});
 var R=document.documentElement;R.addEventListener('mouseenter',function(){post({jsonrpc:'2.0',method:M.hover,params:{inside:true}});});
 R.addEventListener('mouseleave',function(){post({jsonrpc:'2.0',method:M.hover,params:{inside:false}});});
+function up(e){if(e.isTrusted)post({jsonrpc:'2.0',method:M.scrollUp});}
+var W={passive:true,capture:true},low=0;
+window.addEventListener('wheel',function(e){if(e.deltaY<0&&!e.ctrlKey)up(e);},W);
+window.addEventListener('touchstart',function(e){low=e.touches[0]?e.touches[0].clientY:0;},W);
+window.addEventListener('touchmove',function(e){if(!e.touches[0])return;var y=e.touches[0].clientY;if(y-low>=8){up(e);low=y;}else if(y<low)low=y;},W);
+window.addEventListener('keydown',function(e){var t=e.target;if((e.key==='PageUp'||e.key==='ArrowUp'||e.key==='Home'||(e.key===' '&&e.shiftKey))&&!e.defaultPrevented&&!(t instanceof Element&&(t.isContentEditable||t.closest('input,textarea,select'))))up(e);});
 if(!framed)return;var ready=false,lastV=0;
 function measure(){var r=document.documentElement,v=window.innerHeight;if(!ready||!r||!v)return;var h=Math.ceil((r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height)+Math.max(0,v-r.clientHeight));
 if(!h||(h===last&&v===lastV))return;last=h;lastV=v;post({jsonrpc:'2.0',method:M.sizeChanged,params:{height:h,viewport:v}});}

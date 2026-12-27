@@ -42,7 +42,7 @@ function reserveFixture({ earlierTurn = false, clientHeight = 693, contentEnd = 
   latestTurnTailPx: initialReserve, transcript: { latestUserTurnId: 'latest-user' },
   MIN_TRANSCRIPT_TAIL_RESERVE: 24, turnAnchorId: (id: string) => id,
   transcriptContentEnd: () => contentEnd, readingFloorReserve: () => 0, shouldAutoScroll: true,
-  tailControlsExtent: () => controlsExtent, resolveAnchoredTailReserve,
+  tailControlsExtent: () => controlsExtent, roomUnderReserve: () => 0, resolveAnchoredTailReserve,
   disengageAutoScroll: vi.fn()
  };
  const owner = new Function('scope', `with(scope) { ${tailOwner}; ${adapter}; return { latestTurnTailNow, handleReaderDisclosure }; }`)(scope);

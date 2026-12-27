@@ -16,6 +16,7 @@ import {
 } from './media';
 import { chatFileUrl } from './chat-files';
 import { renderChatMarkdown } from './chat-markdown';
+import { sanitizeHtml } from './sanitize';
 import editResult from '../../../../tests/fixtures/media_edit_result.json';
 
 // The chat reply's render: media markdown becomes players in marked's own
@@ -79,6 +80,26 @@ describe('media markdown in the chat render', () => {
 		expect(v).toContain('<video');
 		const a = renderMedia('Listen [theme](/api/generated-audio/by-path?path=/w/t.wav)');
 		expect(a).toContain('<audio');
+	});
+
+	it('shows the title of an audio player as text', () => {
+		const url = '/api/generated-audio/by-path?path=/w/fly%20high.mp3';
+		const title = (markdown: string) => {
+			const root = document.createElement('div');
+			root.innerHTML = sanitizeHtml(renderMedia(markdown));
+			expect(root.querySelector('audio')?.getAttribute('aria-label')).toBe(root.querySelector('.generated-audio-title')?.textContent);
+			return root.querySelector('.generated-audio-title')?.textContent;
+		};
+		expect(title(`[Fly High (Screamo)](${url})`)).toBe('Fly High (Screamo)');
+		expect(title(`![Fly High](${url})`)).toBe('Fly High');
+		expect(title(`[**Fly** & \`High\` <3](${url})`)).toBe('Fly & High <3');
+		expect(title(`[Rock &amp; Roll](${url})`)).toBe('Rock & Roll');
+		expect(title(`![Rock &amp; Roll](${url})`)).toBe('Rock & Roll');
+		expect(title(`[**mix of \`a.wav\`** \`&amp;\`](${url})`)).toBe('mix of a.wav &amp;');
+		expect(title(`[*see ![cover](/x.png)*](${url})`)).toBe('see cover');
+		expect(title(`[\\*Live\\* &lt;b&gt;](${url})`)).toBe('*Live* <b>');
+		// No label: the file name still tells two players apart.
+		expect(title(`![](${url})`)).toBe('fly high.mp3');
 	});
 
 	it('leaves non-media links and plain text untouched', () => {

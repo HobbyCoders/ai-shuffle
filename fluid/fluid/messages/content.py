@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
 
-from fluid.audio import PCM_RATE
+from fluid.audio import PCM_RATE, PCM_TYPE
 
 
 @dataclass
@@ -95,10 +95,11 @@ class Image(ContentBlock):
 
 @dataclass
 class Audio(ContentBlock):
-    """Request-only PCM. Never serialize samples into conversation history."""
+    """Request-only sound. Never serialize samples into conversation history."""
 
     data: str = field(repr=False)
     sample_rate: int = PCM_RATE
+    media_type: str = PCM_TYPE
 
     def to_dict(self) -> dict[str, Any]:
         return Text("[Transient audio omitted]").to_dict()

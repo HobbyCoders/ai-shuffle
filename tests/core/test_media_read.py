@@ -9,6 +9,7 @@ from fractions import Fraction
 from functools import partial
 
 import pytest
+from fluid.audio import PCM_TYPE, RECORDING_TYPE, recording_seconds, valid_audio
 from fluid.tools.builtins import read
 from fluid.tools.registry import ToolCtx
 
@@ -107,26 +108,126 @@ async def test_image_only_model_and_final_window(tmp_path, movie):
     assert past.is_error and "duration" in past.text
 
 
-@pytest.mark.asyncio
-async def test_audio_only_max_length_and_exact_samples(tmp_path):
-    pytest.importorskip("av")
-    path = tmp_path / "audio.wav"
+def _wav(path, *parts):
+    """Mono 24 kHz: one (sample value, seconds) square wave after another."""
     with wave.open(str(path), "wb") as out:
         out.setparams((1, 2, 24_000, 0, "NONE", ""))
-        out.writeframes(struct.pack("<h", -321) * 24_000 * 12)
-        out.writeframes(struct.pack("<h", 567) * 24_000)
+        for value, seconds in parts:
+            period = struct.pack("<h", value) * 50 + struct.pack("<h", -value) * 50
+            out.writeframes(period * (seconds * 240))
+
+
+def _loudness(clip):
+    """Peak sample of each second in a returned recording."""
+    import av
+
+    samples = []
+    with av.open(io.BytesIO(base64.b64decode(clip.data)), format="mp3") as sound:
+        assert sound.streams.audio[0].rate == 24_000
+        assert sound.streams.audio[0].layout.name == "mono"
+        for frame in sound.decode(audio=0):
+            data = bytes(av.AudioResampler(format="s16", layout="mono", rate=24_000)
+                         .resample(frame)[0].planes[0])[: frame.samples * 2]
+            samples += struct.unpack(f"<{len(data) // 2}h", data)
+    return [max(samples[i : i + 24_000]) for i in range(0, len(samples) - 12_000, 24_000)]
+
+
+@pytest.mark.asyncio
+async def test_audio_file_plays_whole_as_one_recording(tmp_path):
+    pytest.importorskip("av")
+    path = tmp_path / "song.wav"
+    _wav(path, (1000, 40), (9000, 20))
     args = {"file_path": path.name}
-    first = await read.handler(args, _ctx(tmp_path))
-    assert not first.is_error and "start_seconds=12" in first.text, first.text
-    assert not first.images
-    data = base64.b64decode(first.audio[0].data)
-    assert len(data) == 12 * 24_000 * 2 and struct.unpack("<h", data[-2:])[0] == -321
-    last = await read.handler({**args, "start_seconds": 12}, _ctx(tmp_path))
-    assert not last.is_error and "End of media" in last.text, last.text
-    data = base64.b64decode(last.audio[0].data)
-    assert len(data) == 24_000 * 2 and struct.unpack("<h", data[:2])[0] == 567
+    whole = await read.handler(args, _ctx(tmp_path))
+    assert not whole.is_error, whole.text
+    assert "Duration: 60.000s" in whole.text and "Audio: 0.000–60.000s" in whole.text
+    assert "End of media" in whole.text and "Add " not in whole.text
+    assert not whole.images
+    (clip,) = whole.audio
+    assert clip.media_type == RECORDING_TYPE
+    assert valid_audio(clip.data, clip.sample_rate, clip.media_type)
+    # The size gives the length, and the whole file is there, in order.
+    assert recording_seconds(clip.data) == pytest.approx(60, abs=0.5)
+    levels = _loudness(clip)
+    assert len(levels) == 60
+    assert max(levels[1:39]) < 3000 < 6000 < min(levels[41:59])
+
+    part = await read.handler({**args, "start_seconds": 30, "duration_seconds": 15}, _ctx(tmp_path))
+    assert "Audio: 30.000–45.000s" in part.text and "Add 30.000s" in part.text
+    assert "start_seconds=45" in part.text and "End of media" not in part.text
+    assert recording_seconds(part.audio[0].data) == pytest.approx(15, abs=0.5)
+
+    past = await read.handler({**args, "start_seconds": 90}, _ctx(tmp_path))
+    assert past.is_error and not past.audio
     unsupported = await read.handler(args, _ctx(tmp_path, audio=False))
     assert unsupported.is_error and "cannot receive audio" in unsupported.text
+
+
+@pytest.mark.asyncio
+async def test_long_audio_continues_in_a_second_read(tmp_path, monkeypatch):
+    pytest.importorskip("av")
+    monkeypatch.setattr(media_read, "MAX_RECORDING_SECONDS", 20)
+    path = tmp_path / "long.wav"
+    _wav(path, (1000, 30))
+    first = await read.handler({"file_path": path.name}, _ctx(tmp_path))
+    assert "Audio: 0.000–20.000s" in first.text and "start_seconds=20" in first.text
+    last = await read.handler({"file_path": path.name, "start_seconds": 20}, _ctx(tmp_path))
+    assert "Audio: 20.000–30.000s" in last.text and "End of media" in last.text
+
+
+@pytest.mark.asyncio
+async def test_wrong_duration_estimate_does_not_cut_the_end_off(tmp_path):
+    """An MP3 without a length header is estimated from the bitrate of its first frames."""
+    av = pytest.importorskip("av")
+    path = tmp_path / "vbr.mp3"
+    data = b""
+    for rate, seconds in ((128_000, 5), (32_000, 20)):
+        codec = av.CodecContext.create("libmp3lame", "w")
+        codec.sample_rate, codec.layout, codec.format = 24_000, "mono", "s16p"
+        codec.bit_rate = rate
+        codec.open()
+        for _ in range(seconds * 24_000 // codec.frame_size):
+            frame = av.AudioFrame(format="s16p", layout="mono", samples=codec.frame_size)
+            frame.planes[0].update(struct.pack("<h", 3000) * (frame.planes[0].buffer_size // 2))
+            frame.sample_rate = 24_000
+            data += b"".join(bytes(p) for p in codec.encode(frame))
+        data += b"".join(bytes(p) for p in codec.encode(None))
+    path.write_bytes(data)
+    with av.open(str(path)) as container:
+        assert container.duration / av.time_base < 15  # The estimate is short.
+    out = await read.handler({"file_path": path.name}, _ctx(tmp_path))
+    assert not out.is_error, out.text
+    assert recording_seconds(out.audio[0].data) == pytest.approx(25, abs=0.5)
+    assert "Duration: 25." in out.text and "End of media" in out.text
+    part = await read.handler({"file_path": path.name, "duration_seconds": 20}, _ctx(tmp_path))
+    assert "Duration: unknown" in part.text and "start_seconds=20" in part.text
+
+
+@pytest.mark.asyncio
+async def test_last_frame_crossing_the_end_is_not_the_end_of_the_file(tmp_path):
+    pytest.importorskip("av")
+    path = tmp_path / "edge.wav"
+    _wav(path, (1000, 12))
+    exact = await read.handler({"file_path": path.name, "duration_seconds": 12}, _ctx(tmp_path))
+    assert "Audio: 0.000–12.000s" in exact.text and "End of media" in exact.text
+    with wave.open(str(path), "wb") as out:
+        out.setparams((1, 2, 24_000, 0, "NONE", ""))
+        out.writeframes(struct.pack("<h", 1000) * (12 * 24_000 + 240))  # 10 ms more
+    crossing = await read.handler({"file_path": path.name, "duration_seconds": 12}, _ctx(tmp_path))
+    assert "start_seconds=12." in crossing.text and "End of media" not in crossing.text
+    rest = await read.handler({"file_path": path.name, "start_seconds": 12}, _ctx(tmp_path))
+    assert "Audio: 12.000–12.010s" in rest.text and "End of media" in rest.text
+
+
+@pytest.mark.asyncio
+async def test_video_still_plays_in_short_clips(tmp_path, movie):
+    path = tmp_path / "video.mp4"
+    path.write_bytes(movie)
+    out = await read.handler({"file_path": path.name}, _ctx(tmp_path))
+    assert out.audio[0].media_type == PCM_TYPE and out.images
+    assert "stays attached" not in out.text
+    long = await read.handler({"file_path": path.name, "duration_seconds": 13}, _ctx(tmp_path))
+    assert long.is_error and "at most 12" in long.text
 
 
 @pytest.mark.asyncio
@@ -162,7 +263,7 @@ async def test_unavailable_decoder_and_remote_path(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "start,length", [(-1, 1), (0, 0), (1, 13), (float("nan"), 3), (0, True)]
+    "start,length", [(-1, 1), (0, 0), (1, 1141), (float("nan"), 3), (0, True)]
 )
 def test_invalid_windows_do_not_decode(start, length):
     result = media_read.read_media(

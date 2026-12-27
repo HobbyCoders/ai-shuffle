@@ -28,6 +28,7 @@ import {
 	nextStickToBottom,
 	readingAnchorOf,
 	resolveAnchoredTailReserve,
+	resolveDisclosureScrollTop,
 	resolveReadingAnchorDelta,
 	shouldAutoScrollOnChange,
 	shouldFollowLatestTurnOnSettle,
@@ -311,5 +312,42 @@ describe('queued prompt tracker', () => {
 		tracker.releaseStopFollow();
 		expect(tracker.classify({ content: 'Continue', commandId: 'client-b' })).toEqual({ fromQueue: true, followsStop: false });
 		expect(tracker.classify({ content: 'Continue', commandId: 'client-b' })).toEqual({ fromQueue: false, followsStop: false });
+	});
+});
+
+describe('resolveDisclosureScrollTop', () => {
+	// A 600px view over a turn whose prompt starts at 1000: at rest it sits at 984.
+	const turn = { scrollTop: 1300, edgeShift: 0, clientHeight: 600, contentEnd: 1200, promptTop: 1000, pastPrompt: true };
+	const rest = 1000 - CURRENT_TURN_ANCHOR_OFFSET;
+
+	it('puts a reader who scrolled into a closed row back at the prompt of a short turn', () => {
+		expect(resolveDisclosureScrollTop({ ...turn, closed: true })).toBe(rest);
+	});
+
+	it('does not reveal the turn before when the toggle would pull the view above the prompt', () => {
+		expect(resolveDisclosureScrollTop({ ...turn, edgeShift: -700, closed: true })).toBe(rest);
+		expect(resolveDisclosureScrollTop({ ...turn, edgeShift: -700, closed: true, pastPrompt: false })).toBe(600);
+	});
+
+	it('goes no further than the end of a reply taller than the view', () => {
+		const contentEnd = 1800;
+		const end = contentEnd + MIN_TRANSCRIPT_TAIL_RESERVE - 600;
+		expect(resolveDisclosureScrollTop({ ...turn, contentEnd, scrollTop: 1500, closed: true })).toBe(end);
+		expect(resolveDisclosureScrollTop({ ...turn, contentEnd, scrollTop: 1100, closed: true })).toBe(1100);
+	});
+
+	it('keeps a reader at the end of a long reply at its end', () => {
+		// The log's end moved up 1000px with the rows above the reply.
+		const g = { scrollTop: 2644, edgeShift: -1000, clientHeight: 600, contentEnd: 2220, promptTop: 1000, pastPrompt: true, closed: true };
+		expect(resolveDisclosureScrollTop(g)).toBe(1644);
+	});
+
+	it('keeps the toggle where it was pressed when a row opens', () => {
+		expect(resolveDisclosureScrollTop({ ...turn, edgeShift: 40, closed: false })).toBe(1340);
+	});
+
+	it('uses the content end alone while the latest prompt is not mounted', () => {
+		expect(resolveDisclosureScrollTop({ ...turn, promptTop: null, pastPrompt: false, closed: true }))
+			.toBe(1200 + MIN_TRANSCRIPT_TAIL_RESERVE - 600);
 	});
 });

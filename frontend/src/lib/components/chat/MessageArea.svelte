@@ -46,6 +46,7 @@
 	import { TRANSCRIPT_PRESENTATION, TRANSCRIPT_ACTIONS, type TranscriptPresentation, type TranscriptActions } from './TranscriptHydrationBoundary.svelte';
 	import TranscriptLoadingSkeleton from './TranscriptLoadingSkeleton.svelte';
 	import { sessionEphemeralCache } from '$lib/stores/session-cache';
+	import { DISCLOSURE_CLOSED, disclosureEdge, disclosureOpen, disclosureToggle } from './reader-disclosure';
 	import { createScrollTopPersist, readLeavingScrollTop } from './scroll-top-persist';
 	import { vaultPending } from '$lib/stores/vault';
 	import { proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
@@ -85,6 +86,7 @@
 		resolveAnchoredRevealDelta,
 		resolveAnchoredTailReserve,
 		resolveCurrentTurnAnchorScrollTop,
+		resolveDisclosureScrollTop,
 		resolveReadingAnchorDelta,
 		type ReadingAnchor,
 		shouldAutoScrollOnChange,
@@ -350,7 +352,9 @@
 			scrollToBottom();
 			armSettleIdleTimer();
 		});
-		settleObserver.observe(content);
+		// border-box: the reserve is the column's padding, and the opening scroll
+		// owes its room as much as it does a late row.
+		settleObserver.observe(content, { box: 'border-box' });
 		armSettleIdleTimer();
 	}
 
@@ -1325,7 +1329,7 @@
 			const anchorTop = containerRef.scrollTop + anchorBox.top - containerBox.top;
 			const contentEnd = transcriptContentEnd();
 			const desired = resolveAnchoredTailReserve({
-				clientHeight: containerRef.clientHeight,
+				clientHeight: containerRef.clientHeight - roomUnderReserve(),
 				contentAfterAnchor: Math.max(0, contentEnd - anchorTop)
 			}) + tailControlsExtent();
 			if (desired > Math.max(tailReservePx, latestTurnTailPx)) {
@@ -1590,6 +1594,11 @@
 		return Math.max(0, containerRef.clientHeight - floor - errorHeight);
 	}
 
+	/** What the column's padding adds under the reserve: the safe-area inset and call room. */
+	function roomUnderReserve(): number {
+		return tailSpacerRef ? parseFloat(getComputedStyle(tailSpacerRef).scrollMarginBottom) || 0 : 0;
+	}
+
 	function rowGapPx(): number {
 		return chatColumnRef ? parseFloat(getComputedStyle(chatColumnRef).rowGap) || 0 : 0;
 	}
@@ -1604,7 +1613,7 @@
 		if (!containerRef) return 0;
 		// Call room stays held after hangup so the transcript does not move.
 		// Use that same room for both control placement and the followed edge.
-		const callRoom = chatColumnRef ? parseFloat(getComputedStyle(chatColumnRef).getPropertyValue('--call-dock-reserve')) || 0 : 0;
+		const callRoom = callRoomPx();
 		// An error-owned slot with no bubble left is not a visible control.
 		const emptySlot = !!tailQueueSlotPx && !handoffSlotPx && !tailControlsRef?.querySelector('.pending-messages')?.firstElementChild;
 		const controls = [tailControlsRef, tailErrorRef].filter((el): el is HTMLDivElement =>
@@ -1617,9 +1626,18 @@
 				+ (el === tailErrorRef ? tailErrorOffsetPx : 0))) + MIN_TRANSCRIPT_TAIL_RESERVE + callRoom;
 			return containerRef.scrollTop + end - containerRef.getBoundingClientRect().top;
 		}
-		// Keep prose (and the working line in its existing 24px tail) above
-		// the held call room, without changing the zero-room follow coordinates.
+		return proseFollowEnd();
+	}
+
+	/** Keep prose (and the working line in its existing 24px tail) above the
+	 * held call room, without changing the zero-room follow coordinates. */
+	function proseFollowEnd(): number {
+		const callRoom = callRoomPx();
 		return transcriptContentEnd() + (callRoom > 0 ? callRoom + MIN_TRANSCRIPT_TAIL_RESERVE : 0);
+	}
+
+	function callRoomPx(): number {
+		return chatColumnRef ? parseFloat(getComputedStyle(chatColumnRef).getPropertyValue('--call-dock-reserve')) || 0 : 0;
 	}
 
 	/**
@@ -1643,8 +1661,9 @@
 	 * scrollTop. It may grow freely. The floor is read from painted geometry, not
 	 * from any remembered share, so repeated passes over one layout cannot give the
 	 * same room up twice. Once following resumes, the plain followed value applies.
-	 * Like the followed floor it counts from the prose end, so the safe-area inset
-	 * and call room the padding adds come on top: it can over-hold, never under.
+	 * Both floors leave out the safe-area inset and call room, which the padding
+	 * adds under the reserve. Counting that room as reserve let a follower scroll
+	 * into it and be owed it again, one inset further down on every pass.
 	 * A zero-height pane has no view to measure, so it holds the applied reserve.
 	 */
 	function readingFloorReserve(): number {
@@ -1658,7 +1677,7 @@
 		const owedEnd = shouldAutoScroll
 			? followedViewportEnd - Math.max(0, followedProseEnd - proseEnd)
 			: Math.max(containerRef.scrollTop, restoring) + containerRef.clientHeight;
-		return Math.max(0, owedEnd - reserveStart);
+		return Math.max(0, owedEnd - reserveStart - roomUnderReserve());
 	}
 
 	/**
@@ -1707,8 +1726,13 @@
 		const anchorTop = containerRef.scrollTop + anchor.getBoundingClientRect().top - containerBox.top;
 		const contentEnd = transcriptContentEnd();
 		const contentAfterAnchor = Math.max(0, contentEnd - anchorTop);
+		// As in refreshLatestTurnTailReserve: a clamp that the reserve is about to
+		// grow back under must not read as the reader moving up (followGrowthNow).
+		// lastKnownScrollTop stays: it is the place to restore (beforeShrink).
+		const clamped = followerClamp();
+		if (clamped) lastScrollMetrics = clamped;
 		tailReservePx = Math.max(readingFloorReserve(), resolveAnchoredTailReserve({
-			clientHeight: containerRef.clientHeight,
+			clientHeight: containerRef.clientHeight - roomUnderReserve(),
 			contentAfterAnchor
 		}) + tailControlsExtent());
 		// Once this anchor has measured, a passive reserve measured before it (a
@@ -1754,6 +1778,15 @@
 		// Error row (#1341) still leaves that slot docked at the bottom.
 		if (restingOnNotSentRows(notSentHold.messages) && !$activeSession.error) return;
 		if (!currentTurnAnchorId && !shouldAutoScroll) return;
+		// The transcript moved up and nothing in it changed size: the reader did
+		// that (Tab to a button above, find in page), and its scroll event is still
+		// to come. Following now would undo the move before anything saw it.
+		const metrics = readScrollMetrics();
+		if (metrics && lastScrollMetrics && !windowShifting && !pendingScrollToBottom &&
+			!nextStickToBottom(true, lastScrollMetrics, metrics)) {
+			readerMoved = true; // handleScroll saves the place and pages for it.
+			return disengageAutoScroll();
+		}
 		const contentEnd = renderedFollowEnd();
 		const delta = resolveAnchoredRevealDelta(containerRef.scrollTop, containerRef.clientHeight, contentEnd);
 		if (delta > 0) setProgrammaticScrollTop(containerRef.scrollTop + delta);
@@ -1818,7 +1851,7 @@
 				+ (Number.parseFloat(style.marginTop) || 0) + (Number.parseFloat(style.marginBottom) || 0);
 		}
 		return Math.max(readingFloorReserve(), resolveAnchoredTailReserve({
-			clientHeight: containerRef.clientHeight,
+			clientHeight: containerRef.clientHeight - roomUnderReserve(),
 			contentAfterAnchor: Math.max(0, contentEnd - anchorTop - removedHeight)
 		}) + tailControlsExtent());
 	}
@@ -1827,13 +1860,19 @@
 		// Content that shrank may have clamped a follower to the new bottom. Take
 		// that as the baseline before the reserve grows back under it, or the
 		// clamp's own scroll event would read as the reader moving up.
-		const metrics = shouldAutoScroll ? readScrollMetrics() : null;
-		if (metrics && metrics.scrollTop < lastKnownScrollTop && distanceFromBottom(metrics) <= 1) {
-			lastKnownScrollTop = metrics.scrollTop;
-			lastScrollMetrics = metrics;
+		const clamped = followerClamp();
+		if (clamped) {
+			lastKnownScrollTop = clamped.scrollTop;
+			lastScrollMetrics = clamped;
 		}
 		const tail = latestTurnTailNow();
 		if (tail !== null && tail !== latestTurnTailPx) latestTurnTailPx = tail;
+	}
+
+	/** Where shrinking content left a follower: at the new bottom, above their place. */
+	function followerClamp(): ScrollMetrics | null {
+		const metrics = shouldAutoScroll ? readScrollMetrics() : null;
+		return metrics && metrics.scrollTop < lastKnownScrollTop && distanceFromBottom(metrics) <= 1 ? metrics : null;
 	}
 
 	function scheduleLatestTurnTailRefresh() {
@@ -1916,6 +1955,16 @@
 		}));
 	}
 
+	/** The end of the transcript as laid out. A row drawn below its place (a
+	 *  glide's transform) stretches scrollHeight for as long as it plays; going
+	 *  to the bottom then left the reader on blank space, which the floors kept. */
+	function transcriptEnd(): number {
+		if (!containerRef) return 0;
+		if (!chatColumnRef) return containerRef.scrollHeight;
+		const end = containerRef.scrollTop + chatColumnRef.getBoundingClientRect().bottom - containerRef.getBoundingClientRect().top;
+		return Math.min(containerRef.scrollHeight, Math.ceil(end));
+	}
+
 	function scrollToBottom() {
 		// Deferred mount/resize/settle callbacks may outlive the user's release.
 		if (selectionBlocksNavigation || (!shouldAutoScroll && !pendingScrollToBottom)) return;
@@ -1933,7 +1982,7 @@
 			const staleTail = tailNow === null
 				? 0
 				: Math.max(0, Math.max(tailReservePx, latestTurnTailPx) - Math.max(tailReservePx, tailNow));
-			containerRef.scrollTop = containerRef.scrollHeight - containerRef.clientHeight - staleTail;
+			containerRef.scrollTop = transcriptEnd() - containerRef.clientHeight - staleTail;
 			lastKnownScrollTop = containerRef.scrollTop;
 			// Refresh the scroll-direction baseline so a later genuine user scroll
 			// is measured against where WE left the viewport (the bottom), not a
@@ -2359,6 +2408,122 @@
 		});
 	}
 
+	// Any row the reader opens or closes (reader-disclosure.ts). Opening one
+	// releases following, like a fold, and the row stays where it was pressed.
+	// Closing one gives its room back: without this the reading floor owed the
+	// closed row's height to a reader who had scrolled into it, and left the
+	// chat resting on blank space with the latest prompt out of place.
+	let readerDisclosure: {
+		toggle: HTMLElement; log: HTMLElement | null; edge: () => number | null; edgeAt: number; wasOpen: boolean;
+		pastPrompt: boolean; sessionId: string | null; version: number;
+	} | null = null;
+	/** The chat was following when a disclosure released it; closing back at the end resumes. */
+	let followedBeforeDisclosure: { sessionId: string | null } | null = null;
+
+	function latestPromptTop(): number | null {
+		const id = transcript.latestUserTurnId;
+		const prompt = id ? document.getElementById(turnAnchorId(id)) : null;
+		if (!prompt || !containerRef?.contains(prompt)) return null;
+		return containerRef.scrollTop + prompt.getBoundingClientRect().top - containerRef.getBoundingClientRect().top;
+	}
+
+	/** Before the row changes: where the toggle is, and whether the reader was following. */
+	function noteReaderDisclosure(event: MouseEvent) {
+		const toggle = containerRef && disclosureToggle(event.target, containerRef);
+		const sessionId = $activeSession.sessionId;
+		if (!containerRef || !toggle || sessionId !== $liveActiveSession.sessionId ||
+			(transcriptActions && !transcriptActions.isCurrent(sessionId))) return;
+		const promptTop = latestPromptTop();
+		const edge = disclosureEdge(toggle);
+		const noted = readerDisclosure = {
+			toggle, log: toggle.closest<HTMLElement>('.worklog'), wasOpen: disclosureOpen(toggle),
+			edge, edgeAt: edge() ?? 0,
+			pastPrompt: promptTop !== null && containerRef.scrollTop >= resolveCurrentTurnAnchorScrollTop(promptTop) - 1,
+			sessionId, version: windowShiftVersion
+		};
+		// The running-tasks row below the transcript is a control: opening it
+		// keeps the follower, whose view shows the list as it grows.
+		if (toggle.closest('[data-transcript-key]')) {
+			if (shouldAutoScroll) followedBeforeDisclosure = { sessionId };
+			disengageAutoScroll();
+		}
+		// The change lands before the next paint; a click that changed nothing expires.
+		requestAnimationFrame(() => requestAnimationFrame(() => { if (readerDisclosure === noted) readerDisclosure = null; }));
+	}
+
+	/** In the commit that opened or closed the row. True once it has taken the pass over. */
+	function settleReaderDisclosure(): boolean {
+		const noted = readerDisclosure;
+		if (!noted || !containerRef || (noted.toggle.isConnected && disclosureOpen(noted.toggle) === noted.wasOpen)) return false;
+		readerDisclosure = null;
+		if (noted.sessionId !== $activeSession.sessionId || noted.version !== windowShiftVersion) return false;
+		if (noted.wasOpen) {
+			followedViewportEnd = followedProseEnd = 0;
+			noted.log?.dispatchEvent(new CustomEvent(DISCLOSURE_CLOSED));
+		}
+		// A follower (the running-tasks row) is placed by the ordinary pass.
+		if (shouldAutoScroll || currentTurnAnchorId) return false;
+		void placeAfterDisclosure(noted);
+		return true;
+	}
+
+	/**
+	 * Following again would show the reader nothing new. Docked bubbles and an
+	 * error end their own margin past the reveal, so with them the test is that
+	 * they are in view where they are drawn, not where the reply leaves room: a
+	 * reader who moved up has them below the fold and stays put.
+	 */
+	function nothingLeftToReveal(): boolean {
+		const metrics = readScrollMetrics();
+		if (!metrics) return false;
+		return distanceFromBottom(metrics) <= 1 ||
+			resolveAnchoredRevealDelta(metrics.scrollTop, metrics.clientHeight, renderedFollowEnd()) <= 1 ||
+			(tailControlsExtent() > 0 &&
+				renderedFollowEnd() - MIN_TRANSCRIPT_TAIL_RESERVE <= metrics.scrollTop + metrics.clientHeight + 1);
+	}
+
+	async function placeAfterDisclosure(noted: NonNullable<typeof readerDisclosure>) {
+		if (!containerRef) return;
+		const top = resolveDisclosureScrollTop({
+			scrollTop: containerRef.scrollTop,
+			edgeShift: (noted.edge() ?? noted.edgeAt) - noted.edgeAt,
+			closed: noted.wasOpen,
+			clientHeight: containerRef.clientHeight,
+			contentEnd: proseFollowEnd(),
+			promptTop: latestPromptTop(),
+			pastPrompt: noted.pastPrompt
+		});
+		// The reserve owes a reader their view, so move them off the closed row's
+		// room before it is measured.
+		if (top < containerRef.scrollTop) setProgrammaticScrollTop(top);
+		const tail = latestTurnTailNow();
+		if (tail !== null) latestTurnTailPx = tail;
+		await tick();
+		if (!containerRef || noted.sessionId !== $activeSession.sessionId || noted.version !== windowShiftVersion || windowShifting) return;
+		setProgrammaticScrollTop(top);
+		if (noted.wasOpen && followedBeforeDisclosure?.sessionId === noted.sessionId && nothingLeftToReveal() &&
+			mountedEnd >= displayItems.length && pinnedTranscriptRange() === null) {
+			followedBeforeDisclosure = null;
+			shouldAutoScroll = true;
+		}
+		// Our own move: handleScroll does not save it, and the old place belongs
+		// to the taller transcript.
+		const cacheKey = $activeSession.sessionId ?? 'new';
+		scrollPositionCache.set(cacheKey, containerRef.scrollTop);
+		scrollTopPersist.schedule(cacheKey, containerRef.scrollTop);
+		scheduleReadingAnchorCapture();
+		updateJumpToLatestVisibility();
+		updateCurrentTurnIndex();
+	}
+
+	$effect(() => {
+		const el = containerRef;
+		if (!el) return;
+		// Capture: before the row's own handler, wherever Svelte delegates it.
+		el.addEventListener('click', noteReaderDisclosure, true);
+		return () => el.removeEventListener('click', noteReaderDisclosure, true);
+	});
+
 	// Restore scroll position only on mount - not on every reactive update
 	onMount(() => {
 		isMounted = true;
@@ -2574,12 +2739,17 @@
 		// settling it is layout work against nothing, and pendingScrollToBottom
 		// already guarantees a settle once the transcript lands (S11). Sessions
 		// whose transcript is already in the store still settle immediately.
-		tick().then(() => {
+		tick().then(async () => {
 			if (!containerRef) return;
 			const state = $activeSession;
 			if (state.isLoadingSession || state.isRestoringSession || state.messages.length === 0) {
 				return;
 			}
+			// The reserve still fits the chat just left. Size it for this one first,
+			// or the chat opens above its bottom and hops down a frame later.
+			refreshLatestTurnTailReserve();
+			await tick();
+			if (!containerRef || $activeSession.sessionId !== currentId) return;
 			scrollToBottomUntilStable();
 			scheduleLatestTurnTailRefresh();
 		});
@@ -2724,6 +2894,8 @@
 	// its blank back itself, after its paint.
 	$effect(() => {
 		if (!shouldAutoScroll) return;
+		// Following again on its own ends what an open row had put on hold.
+		followedBeforeDisclosure = null;
 		untrack(() => {
 			if (handoffSlotPx) return;
 			if (currentTurnAnchorId) scheduleCurrentTurnAnchorMaintenance();
@@ -2852,7 +3024,7 @@
 	$effect(() => {
 		if (!chatColumnRef) return;
 		const observer = new MutationObserver(() => {
-			if (windowShifting) return;
+			if (windowShifting || settleReaderDisclosure()) return;
 			// Size controls for scrolled-up readers too, without moving them.
 			if (!currentTurnAnchorId) refreshLatestTurnTailReserve();
 			if (!shouldAutoScroll) return;
@@ -3762,6 +3934,8 @@
 		flex: 0 0 0;
 		height: 0;
 		pointer-events: none;
+		/* No layout: the room under the reserve, in px for roomUnderReserve(). */
+		scroll-margin-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--call-dock-reserve, 0px));
 	}
 
 	/* Restore call room after subtracting the full reserve. It stays held on

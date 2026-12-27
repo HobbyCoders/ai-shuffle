@@ -1,4 +1,4 @@
-"""Decode one bounded Read clip from an already authorized file handle."""
+"""Decode one bounded Read of a media file from an already authorized file handle."""
 
 from __future__ import annotations
 
@@ -10,13 +10,17 @@ from fractions import Fraction
 from threading import BoundedSemaphore
 from typing import Any, BinaryIO
 
+from fluid.audio import MAX_RECORDING_SECONDS, PCM_RATE, PCM_TYPE, RECORDING_BITRATE, RECORDING_TYPE
 from fluid.tools.builtins.read import MEDIA_FORMATS
 from fluid.tools.registry import ToolImage, ToolOutcome
 
-_RATE = 24_000
-_MAX_SECONDS = 12
+_RATE = PCM_RATE
+_MAX_SECONDS = 12  # Video, which also carries frames. An audio file plays whole.
 _MAX_PIXELS = 4096 * 2160
 _MAX_BYTES = 128 * 1024 * 1024
+# 19 minutes of 96 kHz stereo 32-bit WAV is 0.8 GiB. Read in small pieces.
+_MAX_RECORDING_BYTES = 1024 * 1024 * 1024
+_RECORDING_DEADLINE = 60
 _DECODERS = BoundedSemaphore(2)
 
 
@@ -65,19 +69,45 @@ def _jpeg(av: Any, frame: Any) -> ToolImage:
     )
 
 
+def _mp3(av: Any, pcm: bytes, deadline: float) -> bytes:
+    """Constant bitrate, so fluid can tell a recording's length from its size."""
+    codec = av.CodecContext.create("libmp3lame", "w")
+    codec.sample_rate = _RATE
+    codec.layout = "mono"
+    codec.format = "s16p"
+    codec.bit_rate = RECORDING_BITRATE
+    codec.time_base = Fraction(1, _RATE)
+    codec.open()
+    size = (codec.frame_size or 1152) * 2
+    out = bytearray()
+    for pos in range(0, len(pcm), size):
+        if time.monotonic() > deadline:
+            raise _ClipError("Media decode budget exceeded. Try a shorter duration_seconds.")
+        part = pcm[pos : pos + size]
+        frame = av.AudioFrame(format="s16p", layout="mono", samples=len(part) // 2)
+        plane = frame.planes[0]
+        plane.update(part.ljust(plane.buffer_size, b"\0"))
+        frame.sample_rate = _RATE
+        frame.time_base = codec.time_base
+        frame.pts = pos // 2
+        for packet in codec.encode(frame):
+            out += bytes(packet)
+    for packet in codec.encode(None):
+        out += bytes(packet)
+    return bytes(out)
+
+
 def _decode(
     av: Any,
     source: _Input,
     container: Any,
     start: float,
-    length: float,
+    length: float | None,
     include_audio: bool,
-) -> tuple[str, tuple[ToolImage, ...], bytes]:
+) -> tuple[str, tuple[ToolImage, ...], bytes, bool]:
+    """Return the notes, frames, PCM and whether this is an audio file."""
     origin = (container.start_time or 0) / av.time_base
     duration = (container.duration or 0) / av.time_base
-    end = min(start + length, duration) if duration > 0 else start + length
-    if end <= start:
-        raise _ClipError(f"Start is past the media duration ({duration:.3f}s).")
     video = next(
         (
             s
@@ -89,6 +119,21 @@ def _decode(
     audio = next(iter(container.streams.audio), None)
     if video is None and audio is not None and not include_audio:
         raise _ClipError("This model cannot receive audio. Use an audio-capable model.")
+    recording = video is None and audio is not None
+    if recording:
+        # The container's duration can be an estimate (an MP3 without a header),
+        # so it must not cut the end off: play until the samples stop.
+        end = start + (length or MAX_RECORDING_SECONDS)
+        source.remaining = _MAX_RECORDING_BYTES
+        source.deadline = time.monotonic() + _RECORDING_DEADLINE
+    else:
+        if (length or 0) > _MAX_SECONDS:
+            raise _ClipError(f"Video plays at most {_MAX_SECONDS} duration_seconds at a time.")
+        end = start + (length or _MAX_SECONDS)
+        if duration > 0:
+            end = min(end, duration)
+        if end <= start:
+            raise _ClipError(f"Start is past the media duration ({duration:.3f}s).")
     tracks = [s for s in (video, audio if include_audio else None) if s is not None]
     if not tracks:
         raise _ClipError("No playable audio or video track.")
@@ -107,8 +152,10 @@ def _decode(
     first, last = samples, 0
     resampler = av.AudioResampler(format="s16", layout="mono", rate=_RATE)
 
+    overrun = False
+
     def collect(frame: Any) -> None:
-        nonlocal first, last
+        nonlocal first, last, overrun
         if frame is not None and (
             frame.sample_rate <= 0 or frame.samples > frame.sample_rate * 4
         ):
@@ -118,6 +165,9 @@ def _decode(
                 raise _ClipError("Cannot locate this clip: missing audio timestamps.")
             pos = round((chunk.time - origin - start) * _RATE)
             lo, hi = max(0, pos), min(samples, pos + chunk.samples)
+            # The last frame can cross the end with no later frame to show that
+            # the file goes on. One sample over is only rounding.
+            overrun = overrun or pos + chunk.samples > samples + 1
             if hi > lo:
                 view = memoryview(chunk.planes[0])
                 pcm[2 * lo : 2 * hi] = view[2 * (lo - pos) : 2 * (hi - pos)]
@@ -128,8 +178,9 @@ def _decode(
     finished = set()
     pixels = 0
     for count, packet in enumerate(container.demux(*tracks)):
-        if count >= 8192 or time.monotonic() > source.deadline:
-            raise _ClipError("Media decode budget exceeded. Try a shorter clip.")
+        # A recording has many small packets; its deadline bounds the work.
+        if (count >= 8192 and not recording) or time.monotonic() > source.deadline:
+            raise _ClipError("Media decode budget exceeded. Try a shorter duration_seconds.")
         if packet.stream.index in finished:
             continue
         for frame in packet.decode():
@@ -165,6 +216,13 @@ def _decode(
             "No media samples in this interval. Try an earlier start_seconds."
         )
 
+    more = bool(finished) if duration <= 0 else end < duration
+    if recording:
+        more = bool(finished) or overrun
+        if not more:
+            duration = end = start + last / _RATE
+        elif duration <= end:
+            duration = 0  # The estimate is wrong: there is sound after it.
     total = f"{duration:.3f}s" if duration > 0 else "unknown"
     notes = [f"Duration: {total}. Clip window: {start:.3f}–{end:.3f}s."]
     if frames:
@@ -179,17 +237,26 @@ def _decode(
             swapped = array("h", data)
             swapped.byteswap()
             data = swapped.tobytes()
-        notes.append(f"Audio: {start + first / _RATE:.3f}–{start + last / _RATE:.3f}s.")
+        heard = start + first / _RATE
+        notes.append(f"Audio: {heard:.3f}–{start + last / _RATE:.3f}s.")
+        if recording:
+            if heard >= 0.5:
+                notes.append(f"Add {heard:.3f}s to the times you hear.")
+            notes.append(
+                "The sound stays attached for follow-up questions. "
+                "If you can no longer hear it, Read the file again."
+            )
     elif audio and not include_audio:
         notes.append("Audio omitted: this model only receives frames.")
     else:
         notes.append("No audio in this interval." if audio else "No audio track.")
-    if (duration > 0 and end < duration) or (duration <= 0 and finished):
+    if more:
         resume = f"{end:.6f}".rstrip("0").rstrip(".")
         notes.append(f"Next: Read with start_seconds={resume}.")
     else:
         notes.append("End of media.")
-    return " ".join(notes), tuple(_jpeg(av, frame) for _, frame in frames), data
+    images = tuple(_jpeg(av, frame) for _, frame in frames)
+    return " ".join(notes), images, data, recording
 
 
 def read_media(
@@ -197,15 +264,20 @@ def read_media(
 ) -> ToolOutcome:
     """Synchronous host callback for local and confined Read, run off the event loop."""
     start = arguments.get("start_seconds", 0)
-    length = arguments.get("duration_seconds", _MAX_SECONDS)
+    length = arguments.get("duration_seconds")
     if (
         type(start) not in (int, float)
         or not 0 <= start <= 10**9
-        or type(length) not in (int, float)
-        or not 0.001 <= length <= _MAX_SECONDS
+        or (
+            length is not None
+            and (type(length) not in (int, float) or not 0.001 <= length <= MAX_RECORDING_SECONDS)
+        )
     ):
         return ToolOutcome(
-            text="Use nonnegative start_seconds and duration_seconds from 0.001 to 12.",
+            text=(
+                "Use nonnegative start_seconds and duration_seconds from 0.001 "
+                f"to {_MAX_SECONDS} for video or {MAX_RECORDING_SECONDS} for audio."
+            ),
             is_error=True,
         )
     try:
@@ -234,9 +306,11 @@ def read_media(
                 "analyzeduration": "3000000",
             },
         ) as container:
-            text, images, pcm = _decode(
+            text, images, sound, recording = _decode(
                 av, source, container, start, length, include_audio
             )
+        if recording and sound:
+            sound = _mp3(av, sound, source.deadline)
     except _ClipError as exc:
         return ToolOutcome(text=str(exc), is_error=True)
     except (av.FFmpegError, OSError, ValueError, RuntimeError, OverflowError, EOFError):
@@ -246,9 +320,12 @@ def read_media(
     finally:
         _DECODERS.release()
 
-    if pcm:
+    if sound:
         from fluid.tools.registry import ToolAudio
 
-        audio = ToolAudio(data=base64.b64encode(pcm).decode("ascii"), sample_rate=_RATE)
+        audio = ToolAudio(
+            data=base64.b64encode(sound).decode("ascii"), sample_rate=_RATE,
+            media_type=RECORDING_TYPE if recording else PCM_TYPE,
+        )
         return ToolOutcome(text=text, images=images, audio=(audio,))
     return ToolOutcome(text=text, images=images)

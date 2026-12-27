@@ -1,0 +1,32 @@
+{
+  "description": "Three Bash calls whose output fills each tool card, then twenty short paragraphs streamed slowly enough to open the finished calls, scroll into them and close them while the reply is still arriving. The whole reply is taller than the view.",
+  "steps": [
+    {
+      "text": "Let me print some numbers.",
+      "tool_calls": [
+        {
+          "name": "Bash",
+          "input": {
+            "command": "seq 1 60"
+          }
+        },
+        {
+          "name": "Bash",
+          "input": {
+            "command": "seq 101 160"
+          }
+        },
+        {
+          "name": "Bash",
+          "input": {
+            "command": "seq 201 260"
+          }
+        }
+      ]
+    },
+    {
+      "tps": 16,
+      "text": "Paragraph 1 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 2 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 3 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 4 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 5 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 6 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 7 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 8 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 9 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 10 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 11 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 12 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 13 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 14 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 15 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 16 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 17 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 18 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 19 of the reply arrives while the reader is looking at the commands above it.\n\nParagraph 20 of the reply arrives while the reader is looking at the commands above it.\n\nThat is the end of the slow reply."
+    }
+  ]
+}
