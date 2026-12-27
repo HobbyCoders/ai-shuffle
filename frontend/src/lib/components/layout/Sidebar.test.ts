@@ -1841,6 +1841,38 @@ describe('The phone app’s home', () => {
 		expect(screen.queryByRole('dialog', { name: 'Chat actions' })).toBeNull();
 	});
 
+	/** Hold the first of two chats until it lifts, then start to drag it. */
+	async function dragFirstChat() {
+		// As the phone's shell does: the list is an overlay there, so never "expanded".
+		layout.setSidebarOverlay(true);
+		mocks.sessions.set([session('a', 'A chat', null, true), session('b', 'B chat', null, true)]);
+		const view = render(Sidebar, { props: { ...sidebarProps, drawerOpen: true } });
+		vi.useFakeTimers();
+		onTestFinished(() => { vi.useRealTimers(); });
+		const card = cardFrame('A chat').querySelector('.scard')!;
+		const finger = { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10 };
+		await fireEvent.pointerDown(card, { ...finger, clientY: 10 });
+		await vi.advanceTimersByTimeAsync(900);
+		await fireEvent.pointerMove(card, { ...finger, clientY: 30 });
+		expect(cardFrame('A chat').classList.contains('moving')).toBe(true);
+		return view;
+	}
+
+	it('keeps hold of a chat being dragged when the account’s settings are read again', async () => {
+		await dragFirstChat();
+		// About once a minute, and whenever the phone comes back online.
+		mocks.adapters.get('layout')!.apply({ sidebarCollapsed: false, sidebarWidth: 320 });
+		await tick();
+		expect(cardFrame('A chat').classList.contains('moving')).toBe(true);
+	});
+
+	it('lets go of a chat being dragged when home is left', async () => {
+		const view = await dragFirstChat();
+		await view.rerender({ drawerOpen: false });
+		await tick();
+		expect(cardFrame('A chat').classList.contains('moving')).toBe(false);
+	});
+
 	it('gives up the actions sheet’s Back step before the snooze picker takes its own', async () => {
 		mocks.sessions.set([session('a', 'A chat', null, false)]);
 		sidebarGroups.set({ ...sidebarGroups.current, settled: false });

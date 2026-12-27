@@ -8,8 +8,9 @@
 // Guards: the drag also opens the chat it moved, the row does not follow the
 // pointer, letting go drops it somewhere other than where it was drawn, Escape
 // or a cancelled touch still moves it, a finger that only scrolls picks a row
-// up, a hold with no drag stops starting selection, or a drag near the edge of
-// a long list cannot reach the rows out of sight.
+// up, a hold with no drag stops starting selection, a drag near the edge of
+// a long list cannot reach the rows out of sight, or the app reading the
+// account's settings again takes the row out of the finger (#2452).
 //
 // The chats are the case's own (created through the API, deleted by the runner
 // afterwards). They share one group ("No project") with whatever else has no
@@ -117,6 +118,26 @@ async function finger(page, { x, y }, { hold = 0, dy = 0, steps = 12, beforeLift
 const HOLD = 650;
 const centre = (page, id) => page.evaluate((selector) => document.querySelector(selector).scrollIntoView({ block: 'center' }), CARD(id));
 const listScroll = (page) => page.evaluate(() => document.querySelector('.sidebar .list').scrollTop);
+
+/**
+ * Have the app read the account again, as it does about once a minute and when
+ * the connection comes back, and wait until it has taken the settings in. The
+ * saved layout gets a width of its own to tell by; a new dev instance has no
+ * saved layout, and a preview cannot write one.
+ */
+async function readAccountAgain(page) {
+	const sidebarWidth = 333;
+	await page.route('**/api/v1/preferences/all', async (route) => {
+		const response = await route.fetch();
+		const body = await response.json();
+		body.preferences.layout = { sidebarCollapsed: false, sidebarWidth };
+		await route.fulfill({ response, json: body });
+	});
+	const list = page.waitForResponse((response) => /\/sessions\/cursor\?.*membership=active/.test(response.url()));
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	await page.waitForFunction((width) => JSON.parse(localStorage.getItem('ai-shuffle-layout') ?? '{}').sidebarWidth === width, sidebarWidth);
+	await list;
+}
 
 await runJourney({
 	name: 'sidebar-move',
@@ -282,6 +303,30 @@ await runJourney({
 				await bar.click();
 				await bar.waitFor({ state: 'hidden' });
 				await expectOrder(page, [b, c, a], 'selecting moves nothing');
+			}
+		},
+		{
+			name: `${mobileShell ? 'native' : 'responsive'}-drag-while-settings-load`,
+			viewports: ['phone'],
+			throttles: ['fast'],
+			setup: (ctx) => setupChats(ctx, 3),
+			async act({ page, mark }) {
+				const [a, b, c] = page.__chats;
+				await centre(page, b);
+				const from = await middle(page, a);
+				const dy = ((await middle(page, b)).y - from.y) * 2;
+				await mark('the account is read again while the first chat is held below the last');
+				await finger(page, from, {
+					hold: HOLD,
+					dy,
+					async beforeLift() {
+						await expectFollows(page, a, from.y + dy);
+						await readAccountAgain(page);
+						await expectFollows(page, a, from.y + dy);
+					}
+				});
+				await expectOrder(page, [b, c, a], 'the chat lands where the finger let it go');
+				await expectRest(page);
 			}
 		},
 		{
