@@ -73,7 +73,22 @@ def test_a_host_rate_silences_the_unpriced_family_warning(caplog, monkeypatch) -
     assert not [r for r in caplog.records if r.levelno == logging.WARNING]
 
 
-# ─── gpt-6.2-astra and gpt-6.2-sol ──────────────────────────────────────────
+@pytest.mark.parametrize(("model", "rates"), [
+    # (input, cache read, 5-minute cache write, output), from the vendors'
+    # pricing pages on 2026-12-26.
+    ("gpt-6.3-astra", (8.00, 0.40, 10.00, 40.00)),
+    ("gpt-6.1-terra", (1.00, 0.05, 1.25, 5.00)),
+    ("claude-opus-5-6", (4.00, 0.20, 5.00, 20.00)),
+    ("claude-sonnet-5-6", (2.00, 0.10, 2.50, 10.00)),
+    ("claude-sonnet-5-5", (2.00, 0.10, 2.50, 10.00)),
+    ("claude-sonnet-5", (2.00, 0.20, 2.50, 10.00)),
+    ("claude-mythos-5-1", (10.00, 0.25, 12.50, 50.00)),
+    ("glm-5.3-flash", (0.15, 0.03, 0.15, 0.50)),
+    ("glm-5.3-flashx", (0.37, 0.075, 0.37, 1.25)),
+])
+def test_december_2026_list_prices(model: str, rates: tuple[float, ...]) -> None:
+    keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+    assert [estimate_cost(model, _only(key)) for key in keys] == pytest.approx(list(rates))
 
 
 # ─── gpt-6-astra cache writes and gpt-6-sol ─────────────────────────────────

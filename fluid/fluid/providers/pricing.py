@@ -166,15 +166,17 @@ def normalize_model_id(model: str | None) -> str:
 # ``source`` note says so on each row.
 _XAI = "docs.x.ai/docs/models, 2026-09-04; short-context tier (<200k prompt)"
 _ZAI = "docs.z.ai/guides/overview/pricing, 2026-09-04"
+_ZAI_5_3 = "docs.z.ai/guides/overview/pricing, 2026-12-26"
 # The gpt-6 rows (astra, sol, luna) as the pricing page read on this date.
 _OPENAI_6_LUNA = "developers.openai.com/api/docs/pricing, 2026-09-23; short-context tier"
-# gpt-6.1-sol, the only gpt-6.1 id the page lists (Standard table, short
-# context, <=272K input). gpt-6.1-terra and gpt-6.1-astra are not listed.
+# gpt-6.1-sol (Standard table, short context, <=272K input).
 _OPENAI_6_1 = "developers.openai.com/api/docs/pricing, 2026-10-16; Standard, short-context tier"
 # gpt-6.2-astra and gpt-6.2-sol (Standard table, short context, <=272K input,
 # 30-minute cache write). The page lists no gpt-6.2-luna or gpt-6.2-terra, so
 # those stay on the unpriced "gpt-6" row and keep warning.
 _OPENAI_6_2 = "developers.openai.com/api/docs/pricing, 2026-11-23; Standard, short-context tier"
+# gpt-6.3-astra and gpt-6.1-terra (same table and columns).
+_OPENAI_6_3 = "developers.openai.com/api/docs/pricing, 2026-12-26; Standard, short-context tier"
 
 PRICES: list[tuple[str, ModelPrice]] = [
     # ── xAI, reached through the openai_responses dialect ────────────────
@@ -191,9 +193,9 @@ PRICES: list[tuple[str, ModelPrice]] = [
     ("grok", ModelPrice(source="xAI — rate not sourced; host must supply")),
     # ── Z.AI / GLM (direct or through OpenRouter) ─────────────────────────
     # Longest prefix first: "glm-5.3-flash" must precede "glm-5.3", and the
-    # "-flashx"/"-airx" variants their plain siblings. The 5.3-flash rate is
-    # the page's promotional one (ends 2026-09-09).
-    ("glm-5.3-flash", ModelPrice(input=0.075, cached_input=0.015, output=0.25, source=_ZAI)),
+    # "-flashx"/"-airx" variants their plain siblings.
+    ("glm-5.3-flashx", ModelPrice(input=0.37, cached_input=0.075, output=1.25, source=_ZAI_5_3)),
+    ("glm-5.3-flash", ModelPrice(input=0.15, cached_input=0.03, output=0.50, source=_ZAI_5_3)),
     ("glm-5.3", ModelPrice(input=1.40, cached_input=0.26, output=4.40, source=_ZAI)),
     ("glm-5.2", ModelPrice(input=1.40, cached_input=0.26, output=4.40, source=_ZAI)),
     ("glm-5.1", ModelPrice(input=1.40, cached_input=0.26, output=4.40, source=_ZAI)),
@@ -233,6 +235,20 @@ PRICES: list[tuple[str, ModelPrice]] = [
         ModelPrice(
             input=2.00, cached_input=0.10, cache_write=2.50, output=10.00,
             source=_OPENAI_6_1,
+        ),
+    ),
+    (
+        "gpt-6.1-terra",
+        ModelPrice(
+            input=1.00, cached_input=0.05, cache_write=1.25, output=5.00,
+            source=_OPENAI_6_3,
+        ),
+    ),
+    (
+        "gpt-6.3-astra",
+        ModelPrice(
+            input=8.00, cached_input=0.40, cache_write=10.00, output=40.00,
+            source=_OPENAI_6_3,
         ),
     ),
     # Without these rows every gpt-6.2-astra and gpt-6.2-sol call fell through
