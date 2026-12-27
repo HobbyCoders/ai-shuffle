@@ -4386,6 +4386,44 @@ def adopt_watermarks(watermarks: Mapping[str, Mapping[str, int]], *, ctx: Networ
                                (origin, int(incarnation), int(last_seq)))
 
 
+def pass_refused(theirs: Mapping[str, Mapping[str, int]]) -> bool:
+    """Move past what a peer holds of a removed device beyond the point its removal accepts.
+
+    Each of those operations would be refused (``_origin_allowed``) and move
+    the position by one. Only once all that is accepted is here: a position in
+    a later incarnation ends the earlier ones. Returns whether anything moved.
+    """
+    def tails(cursor, ctx: NetworkContext) -> Dict[str, Dict[str, int]]:
+        found: Dict[str, Dict[str, int]] = {}
+        for member in ctx.members.values():
+            limit, streams = member.last_incarnation_accepted, theirs.get(member.device_id)
+            if member.status != membership.STATUS_REVOKED or limit is None or not streams:
+                continue
+            if store.get_watermark(cursor, member.device_id, int(limit)) < int(member.last_seq_accepted or 0):
+                continue
+            past = {str(inc): int(head) for inc, head in streams.items() if int(inc) >= int(limit)
+                    and int(head) > store.get_watermark(cursor, member.device_id, int(inc))}
+            if past:
+                found[member.device_id] = past
+        return found
+
+    ctx = cached_context()
+    if ctx is None or not any(member.status == membership.STATUS_REVOKED and member.device_id in theirs
+                              for member in ctx.members.values()):
+        return False
+    with get_db() as conn:
+        cursor = conn.cursor()
+        if not tails(cursor, ctx):
+            return False
+        store.lock_state(cursor)
+        current = load_context(conn, publish=False)
+        if current is None or current.network_id != ctx.network_id:
+            return False
+        refused = tails(cursor, current)
+        adopt_watermarks(refused, ctx=current, _conn=conn)
+        return bool(refused)
+
+
 def finish_bootstrap(*, ctx: Optional[NetworkContext] = None) -> NetworkContext:
     store.update_state(bootstrap_state=BOOTSTRAP_READY)
     ctx = context(refresh=True)

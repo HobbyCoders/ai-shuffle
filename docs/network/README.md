@@ -271,9 +271,11 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
   date them. While it runs, operations up to the target are left to it
   (`engine.skip_streams`); if some were applied during an interruption, it
   starts over from there. Otherwise a lost connection continues where it
-  stopped. Changes by a removed worker that may lie past the point its removal
-  accepts end the catch-up; the operations decide, or, where the log lacks
-  them, they are left out. A peer holding such a
+  stopped. Two kinds of backlog are replayed operation by operation (unless the
+  log has gaps), because a current version hides what came before it: an agent deleted and created again under one id,
+  and a version by a removed worker past the point its removal accepts. A
+  worker that holds everything it accepts of a removed one moves past the rest
+  at once (`engine.pass_refused`). A peer holding such a
   backlog waits 3 seconds to be asked, then delivers the same answers itself
   (`POST /api/v1/network/peer/catch-up/deliver`), for a worker that cannot dial
   it. If a catch-up fails, sync goes on with operations; a log gap takes the

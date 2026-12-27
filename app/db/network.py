@@ -1003,29 +1003,31 @@ def takable_streams(watermarks: Dict[str, Dict[str, int]], heads: Dict[str, Dict
     return streams
 
 
-def recreated_agents(cursor, watermarks: Dict[str, Dict[str, int]], *,
-                     heads: Dict[str, Dict[str, int]]) -> Dict[str, dict]:
-    """``{agent id: its last deletion and where it is}`` among the operations past ``watermarks``.
-
-    An agent's id can be used again. The current record alone does not say
-    that the agent a worker knows by that id is gone, and with it the grants
-    that named it (``engine.materialize``).
-    """
-    found: Dict[str, dict] = {}
+def recreated_agents(cursor, watermarks: Dict[str, Dict[str, int]], *, heads: Dict[str, Dict[str, int]]) -> Dict[str, dict]:
+    """``{agent id: its deletion}`` for those created anew since, among the operations past ``watermarks``."""
+    deleted: Dict[str, dict] = {}
     for origin, streams in heads.items():
         for incarnation, head in streams.items():
             last = int((watermarks.get(origin) or {}).get(str(incarnation), 0))
-            if last >= int(head):
-                continue
-            cursor.execute("SELECT record_id, clock, seq FROM sync_ops WHERE origin_device_id = %s AND incarnation = %s "
-                           "AND seq > %s AND seq <= %s AND collection = 'agents' AND op = 'delete'",
-                           (origin, int(incarnation), last, int(head)))
-            for row in cursor.fetchall():
-                clock = int(row["clock"])
-                if clock > found.get(row["record_id"], {"clock": 0})["clock"]:
-                    found[row["record_id"]] = {"clock": clock, "origin_device_id": origin,
-                                               "incarnation": str(incarnation), "seq": int(row["seq"])}
-    return found
+            if last < int(head):
+                cursor.execute("SELECT record_id, clock FROM sync_ops WHERE origin_device_id = %s AND incarnation = %s "
+                               "AND seq > %s AND seq <= %s AND collection = 'agents' AND op = 'delete'",
+                               (origin, int(incarnation), last, int(head)))
+                for row in cursor.fetchall():
+                    if int(row["clock"]) > deleted.get(row["record_id"], {"clock": 0})["clock"]:
+                        deleted[row["record_id"]] = {"clock": int(row["clock"]), "origin_device_id": origin}
+    current = records_for_ids(cursor, "agents", sorted(deleted))
+    return {agent_id: deleted[agent_id] for agent_id, row in current.items()
+            if not row["deleted"] and int(row["clock"]) > deleted[agent_id]["clock"]}
+
+
+def operations_for_ids(cursor, collection: str, record_ids: List[str]) -> set:
+    """Which of ``record_ids`` have a signed operation here."""
+    if not record_ids:
+        return set()
+    cursor.execute("SELECT DISTINCT record_id FROM sync_ops WHERE collection = %s AND record_id IN "
+                   f"({', '.join(['%s'] * len(record_ids))})", (collection, *record_ids))
+    return {row["record_id"] for row in cursor.fetchall()}
 
 
 def stream_evidence(cursor, watermarks: Dict[str, Dict[str, int]], *,

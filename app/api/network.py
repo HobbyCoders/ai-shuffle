@@ -636,6 +636,7 @@ async def peer_exchange(body: ExchangeRequest, device_id: str = Depends(tokens.r
             elif released:
                 catalog.publish_owned()
             tokens.remember_binding_support(device_id, body.token_binding_proof)
+            engine.pass_refused(body.watermarks)  # this worker may never dial that one itself
             ops, heads, snapshot = store.exchange_batch(body.watermarks, limit=body.limit, lane=body.lane,
                                                        exclude_origin=device_id)
             if body.lane is None:
@@ -864,7 +865,7 @@ async def _peer_catch_up_deliver(body: Any, device_id: str) -> dict:
     if not isinstance(body, dict):
         raise HTTPException(400, "Body must be an object")
     try:
-        result = await transport.receive_catch_up(device_id, body.get("reply"), gap=body.get("gap") is True)
+        result = await transport.receive_catch_up(device_id, body.get("reply"))
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(409, str(exc)) from exc
     if result.get("request") is None:

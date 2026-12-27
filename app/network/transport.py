@@ -333,13 +333,13 @@ def note_catch_up(device_id: str, frontier: Mapping[str, Mapping[str, int]]) -> 
                                  {origin: dict(streams) for origin, streams in frontier.items()})
 
 
-async def receive_catch_up(device_id: str, reply: Any, *, gap: bool = False) -> dict:
+async def receive_catch_up(device_id: str, reply: Any) -> dict:
     """One step of a catch-up that a peer delivers here (``catch_up.receive``)."""
     if _catch_up_lock.locked() or _receiving_state is not None:
         raise ValueError("This worker is already receiving a copy")
     result: dict = {}
     async with _catch_up_lock:
-        await _finish_in_thread(lambda: result.update(catch_up_mod.receive(device_id, reply, gap=gap)))
+        await _finish_in_thread(lambda: result.update(catch_up_mod.receive(device_id, reply)))
     return result
 
 
@@ -1189,6 +1189,9 @@ class PeerLink:
                     await before_apply()
                 # Catch up to a fixed frontier, not a continuously moving writer.
                 target = {origin: dict(streams) for origin, streams in theirs.items() if origin != ctx.device_id}
+            if await asyncio.to_thread(engine.pass_refused, theirs):
+                marks = await asyncio.to_thread(store.local_watermarks)
+                continue  # it compared with, and may have answered for, the older position
             deferred = False
             catches_up = exchange.get("catch_up") == catch_up_mod.VERSION
             if catches_up and catch_ups < CATCH_UP_PER_PASS and (
@@ -1323,7 +1326,7 @@ class PeerLink:
                         if far:
                             break
                     elif time.monotonic() >= self._deliver_retry_at:
-                        delivered = await self._deliver_catch_up(client, ctx, gap=snapshot)
+                        delivered = await self._deliver_catch_up(client, ctx)
                         if delivered is not None:
                             summary["delivered"] = True
                             if _advance(theirs, delivered):
@@ -1473,8 +1476,8 @@ class PeerLink:
                         catch_up_mod.deficit(marks, run.floor, ctx.device_id))
             return engine.require_context(), run.applied
 
-    async def _deliver_catch_up(self, client: httpx.AsyncClient, ctx: engine.NetworkContext, *,
-                                gap: bool) -> Optional[Dict[str, Dict[str, int]]]:
+    async def _deliver_catch_up(self, client: httpx.AsyncClient,
+                                ctx: engine.NetworkContext) -> Optional[Dict[str, Dict[str, int]]]:
         """Hand the peer the answers it would have fetched (``catch_up.receive``).
 
         Returns the position it reached, or None when it did not take them:
@@ -1484,7 +1487,7 @@ class PeerLink:
         reply = None
         try:
             while True:
-                answer = await self.call(client, ctx, "POST", catch_up_mod.DELIVER_PATH, json_body={"reply": reply, "gap": gap},
+                answer = await self.call(client, ctx, "POST", catch_up_mod.DELIVER_PATH, json_body={"reply": reply},
                                          timeout=catch_up_mod.REQUEST_TIMEOUT)
                 request = answer.get("request") if isinstance(answer, dict) else None
                 if request is None:

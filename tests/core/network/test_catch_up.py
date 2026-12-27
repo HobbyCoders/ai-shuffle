@@ -747,7 +747,7 @@ async def test_a_removed_workers_late_changes_stay_out_where_the_log_lacks_them(
         assert database.get_session("of-c") is None
 
 
-async def test_an_interrupted_relay_keeps_a_new_agent_back(pair, workers):
+async def test_a_new_agent_under_a_used_id_reaches_every_worker_with_its_deletion(pair, workers):
     a, b, served = pair
     c = workers("c")
     join(a, c)
@@ -758,29 +758,82 @@ async def test_an_interrupted_relay_keeps_a_new_agent_back(pair, workers):
     with b.active():
         database.create_api_user("only-helper", "Only", "only-helper-hash", profile_ids=["helper"])
         engine.scan_all()
-    with a.active():
-        database.update_profile("helper", name="Helper of A")
-        engine.scan_all()
     with c.active():
         database.delete_profile("helper")
         engine.scan_all()
+    away(c, "of-c")
+    from_c = ServedBy(c, "https://c.example.com")
+    await sync(a, from_c)  # A holds the deletion's operation, and gaps around it
+    with c.active():
         database.create_profile("helper", "A different helper", None, {})
         engine.scan_all()
     away(c, "of-c")
+    await sync(a, from_c)
     away(a)
-    run = first_replies(a, c)
-    with a.active():
-        run.pause()
-        assert database.get_profile("helper")["name"] == "A different helper"
-    await sync(b, served)
-    assert owner_pref(b, "colour") == owner_pref(a, "colour")
-    with b.active():  # not the new one under the old one's key
-        assert database.get_profile("helper")["name"] != "A different helper"
-    await sync(a, ServedBy(c, "https://c.example.com"))
     await sync(b, served)
     with b.active():
         assert database.get_profile("helper")["name"] == "A different helper"
         assert not database.get_api_user("only-helper")["is_active"]
+
+
+async def test_a_change_hidden_by_a_removed_workers_later_one_arrives(pair, workers):
+    a, b, served = pair
+    c = workers("c")
+    join(a, c)
+    set_owner_pref(a, "shared", "old")
+    converge([a, b, c])
+    with b.active():
+        engine.revoke_device(c.device_id)
+    set_owner_pref(a, "shared", "valid")
+    exchange(a, c)
+    set_owner_pref(c, "shared", "too late")
+    away(c, "of-c")
+    away(a)
+    await sync(a, ServedBy(c, "https://c.example.com"))
+    assert owner_pref(a, "shared") == "too late"
+    for _ in range(2):
+        await sync(b, served)
+    assert owner_pref(b, "shared") == "valid" and owner_pref(b, "colour") == "v14"
+
+
+async def test_a_removed_workers_version_ahead_of_the_relays_position_stays_out(pair, workers):
+    a, b, served = pair
+    c = workers("c")
+    join(a, c)
+    set_owner_pref(a, "shared", "old")
+    converge([a, b, c])
+    with b.active():
+        engine.revoke_device(c.device_id)
+    set_owner_pref(a, "shared", "valid")
+    exchange(a, c)
+    set_owner_pref(c, "shared", "too late")
+    away(c, "of-c")
+    away(a)
+    run = first_replies(a, c)  # interrupted: A holds C's version, not C's position
+    with a.active():
+        run.pause()
+    assert owner_pref(a, "shared") == "too late"
+    await sync(b, served)
+    assert owner_pref(b, "shared") == "valid" and owner_pref(b, "colour") == "v14"
+
+
+@pytest.mark.parametrize("evidence", [True, False])
+async def test_a_delivered_admission_needs_its_operation(pair, workers, monkeypatch, evidence):
+    a, b, _ = pair
+    c, x = workers("c"), workers("x")
+    join(a, c)
+    converge([a, b, c])
+    with c.active():
+        engine.admit_device(device_id=x.device_id, signing_public=x.identity.signing_public,
+                            encryption_public=x.identity.encryption_public, name="X")
+    away(c, "of-c")
+    await sync(a, ServedBy(c, "https://c.example.com"))
+    if not evidence:  # A took it from a full copy
+        a.sql("DELETE FROM sync_ops WHERE origin_device_id = ?", (c.device_id,))
+    monkeypatch.setattr(transport, "CATCH_UP_PUSH_WAIT_SECONDS", 0)
+    await sync(a, ServedBy(b, "https://b.example.com"))
+    with b.active():
+        assert (engine.require_context().member(x.device_id) is not None) is evidence
 
 
 async def test_new_operations_of_a_stream_that_is_not_behind_do_not_restart(pair, workers):
