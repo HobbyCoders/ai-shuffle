@@ -460,6 +460,12 @@ async def test_the_agents_replies_reach_no_other_chats_working_record(
         assert "PRIVATE-REPLY" not in text and agent not in text
         for kept in ("PEER-REPLY", "PEER-REPLY-NEED", "STARTED-WORK", "SHARED-DECISION", peer):
             assert kept in text
+    # One directory read serves the live sessions and the items alike.
+    lookup, reads = owner_agent.private_conversation_ids, []
+    monkeypatch.setattr(owner_agent, "private_conversation_ids", lambda: reads.append(1) or lookup())
+    working_record.summary(reader)
+    working_record.snapshot(reader)
+    assert len(reads) == 2
     # Paging counts only what the reader can see.
     first = await record_tool(reader, action="list", limit=len(page["items"]))
     assert len(first["items"]) == len(page["items"]) and first["next_offset"] is None

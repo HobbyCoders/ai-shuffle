@@ -102,8 +102,10 @@ def _private_to(viewer: str | None) -> set[str]:
     return private_conversation_ids() - {viewer}
 
 
-def live_sessions(exclude: str | None = None) -> list[dict[str, Any]]:
-    """The owner's live chats, without ``exclude`` (the reader) and the owner's Agent."""
+def live_sessions(exclude: str | None = None, *, private: set[str] | None = None) -> list[dict[str, Any]]:
+    """The owner's live chats, without ``exclude`` (the reader) and the owner's Agent.
+
+    ``private``: the reader's ``_private_to``, when the caller already has it."""
     from app.core import session_orchestration as orch
     from app.db.wakeups import armed_wake_sql
     # Read the catalog directly, including mirrored sessions regardless of the
@@ -123,7 +125,7 @@ def live_sessions(exclude: str | None = None) -> list[dict[str, Any]]:
                 AND COALESCE(s.hidden,FALSE)=FALSE AND COALESCE(s.is_worker,FALSE)=FALSE
             ORDER BY s.updated_at DESC, s.id LIMIT 100""")
         rows = [dict(row) for row in cur.fetchall()]
-    private = _private_to(exclude)
+    private = _private_to(exclude) if private is None else private
     memo = {}
     result = []
     for row in rows:
@@ -180,12 +182,12 @@ def snapshot(session_id: str, *, offset: int = 0, limit: int = LIST_DEFAULT,
         raise ValueError(f"limit must be an integer from 1 to {LIST_MAX}")
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         raise ValueError("offset must be a non-negative integer")
-    rows = store.items(include_resolved=include_resolved, offset=offset, limit=limit + 1,
-                       private=_private_to(session_id))
+    private = _private_to(session_id)
+    rows = store.items(include_resolved=include_resolved, offset=offset, limit=limit + 1, private=private)
     result: dict[str, Any] = {"items": [], "next_offset": None, "note": LIST_NOTE}
     if offset == 0:
         # Live sessions lead the first page only, under their own share.
-        live = live_sessions(exclude=session_id)
+        live = live_sessions(exclude=session_id, private=private)
         result["note"] += (
             " Live sessions are sampled from at most the 100 most recently updated candidates; "
             "sessions_omitted counts only sampled sessions left off by the preview budget. "
@@ -236,8 +238,8 @@ def summary(session_id: str, *, owner_row: dict[str, Any] | None = None) -> str:
     if owner_row is not None and owner_row.get("id") != session_id:
         raise PermissionError("Working-record session identity mismatch")
     require_owner(owner_row if owner_row is not None else session_id)
-    sessions = live_sessions(exclude=session_id)
     private = _private_to(session_id)
+    sessions = live_sessions(exclude=session_id, private=private)
     # Fair round-robin between categories: a flood of reports must not hide
     # decisions/pending items or the live work. IDs lead, so truncation cannot
     # turn an acknowledged item into an unresolvable anonymous fragment.
