@@ -126,9 +126,10 @@ async def _run_turn(engine, text, timeout=60, answer=None):
 
 
 async def _connected(tmp_path, client, monkeypatch, *, defer=True, mode="bypassPermissions",
-                     register=None, **restrictions):  # noqa: F811
+                     register=None, extra=None, **restrictions):  # noqa: F811
     """``register(registry)`` adds tools to the session registry before the
-    bridge is built, as the app's own in-proc servers are."""
+    bridge is built, as the app's own in-proc servers are. ``extra`` is what
+    the options builder stamps on the turn."""
     from fluid.store.base import MemoryStore
 
     if not defer:
@@ -138,7 +139,7 @@ async def _connected(tmp_path, client, monkeypatch, *, defer=True, mode="bypassP
     servers["weather"] = {"type": "stdio", "command": sys.executable, "args": ["-I", FAKE_MCP],
                           "env": {"FLUID_FAKE_INSTRUCTIONS": "Weather server rules: cite the city."}}
     options = SessionOptions(model="gemini-3.1-pro", cwd=str(tmp_path), permission_mode=mode,
-                             mcp_servers=servers, extra={"provider_id": row["id"], "app_session_id": "s-acp"},
+                             mcp_servers=servers, extra={"provider_id": row["id"], "app_session_id": "s-acp", **(extra or {})},
                              **restrictions)
     adapter = ha.HarnessAdapter()
     adapter._options = options

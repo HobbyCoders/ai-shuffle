@@ -189,11 +189,11 @@ def _prompt(name: str, data: dict[str, Any], reason_type: str | None = None) -> 
 def deny_drafts():
     saved: list[str] = []
 
-    def install(session_id: str, tool_name: str) -> None:
+    def install(session_id: str, tool_name: str, pattern: str | None = None) -> None:
         saved.append(session_id)
         permission_handler._session_rules.setdefault(session_id, []).append(PermissionRule(
             id="deny-drafts", session_id=session_id, profile_id=None, tool_name=f"mcp__builtins__{tool_name}",
-            tool_pattern=None, decision=PermissionDecision.DENY))
+            tool_pattern=pattern, decision=PermissionDecision.DENY))
 
     yield install
     for session_id in saved:

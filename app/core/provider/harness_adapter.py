@@ -3917,7 +3917,7 @@ class HarnessAdapter:
                 if (
                     isinstance(translated, PermissionRequestEvent)
                     and getattr(translated, "risk", None) != "question"
-                    and self._mode_approves(translated)
+                    and (self._mode_approves(translated) or await self._may_draft(translated))
                 ):
                     # Native leg, no approver: the modes that approve on their
                     # own allow here too, as they do in a watched session.
@@ -4708,7 +4708,9 @@ class HarnessAdapter:
         the owner set asks about it: an ask rule or a hook of the claude CLI,
         and any prompt of the native engine, which allows the draft itself and
         so asks only for a hook or the repeat guard. That goes to the owner in
-        every mode, Bypass included.
+        every mode, Bypass included. Antigravity asks about every tool in Ask
+        mode and says no reason; the app's hooks ask on its bridge instead
+        (:meth:`_guard_draft_dispatch`).
         """
         from app.core.background_permissions import leaves_mail_unsent
 
@@ -4717,7 +4719,15 @@ class HarnessAdapter:
             return True
         extra = (self._options.extra or {}) if self._options is not None else {}
         return (bool(extra.get("agent_conversation")) and leaves_mail_unsent(name, ev.input)
-                and (not self._is_delegated or ev.reason_type in ("rule", "hook")))
+                and (self._leg() == "native" or ev.reason_type in ("rule", "hook")))
+
+    async def _may_draft(self, ev: PermissionRequestEvent) -> bool:
+        """``background_permissions.agent_may_draft`` for a prompt the engine raised."""
+        from app.core.background_permissions import agent_may_draft
+
+        return await agent_may_draft(
+            self._permission_tool_name(ev.name), ev.input, await run_sync(self._resolve_app_session_id),
+            source=self._tool_source(ev.name))
 
     def _tool_source(self, tool_name: str) -> Optional[str]:
         """The registration this session's registry resolves ``tool_name`` to
@@ -4874,11 +4884,7 @@ class HarnessAdapter:
                 elif saved == "allow":
                     allow = True
         if allow is None:
-            from app.core.background_permissions import agent_may_draft
-
-            allow = self._mode_approves(ev) or await agent_may_draft(
-                self._permission_tool_name(ev.name), ev.input, await run_sync(self._resolve_app_session_id),
-                source=self._tool_source(ev.name))
+            allow = self._mode_approves(ev) or await self._may_draft(ev)
             if not allow:
                 message = _NO_APPROVER_DENIAL
         if not allow:
@@ -7169,6 +7175,7 @@ class HarnessAdapter:
         from fluid.tools.registry import ToolOutcome
 
         from app.core.background_permissions import NO_OWNER_DENIAL, leaves_mail_unsent
+        from app.mcp.connector_gateway_sdk import invoked_action
 
         dispatch = registry.dispatch
 
@@ -7176,8 +7183,13 @@ class HarnessAdapter:
             name: str, input: Dict[str, Any], ctx: Optional[ToolCtx] = None, **kwargs: Any,
         ) -> ToolOutcome:
             if leaves_mail_unsent(name, input):
+                # A Deny narrowed to one action holds for the action the
+                # gateway will run, however the call spells it.
+                spellings = [input]
+                if "action" in input and input["action"] != invoked_action(input):
+                    spellings.append({**input, "action": invoked_action(input)})
                 try:
-                    denied = await self._saved_rule_decision(name, input) == "deny"
+                    denied = "deny" in [await self._saved_rule_decision(name, data) for data in spellings]
                 except Exception:  # noqa: BLE001 — fail closed: the call may be one the owner saved as Deny
                     logger.warning("[HarnessAdapter] saved-rule lookup failed for %s; denying it",
                                    name, exc_info=True)
@@ -8432,6 +8444,11 @@ def _acp_bridge_deferral(options: SessionOptions):
     since a deferred tool must never become unreachable. A background
     proactive run and the ``AI_SHUFFLE_PERF_BRIDGE_DEFER`` kill switch defer
     nothing either.
+
+    The owner agent's conversation lists its Gmail tool: ``agy`` titles its
+    prompt with the tool it calls, and for a deferred one that is only
+    "CallTool", so a draft could not be told from any other call
+    (:meth:`HarnessAdapter._may_draft`).
     """
     from app.core.provider.fluid_tool_bridge import acp_bridge_deferred
 
@@ -8440,7 +8457,8 @@ def _acp_bridge_deferral(options: SessionOptions):
     permit = _tool_predicate(options)
     if permit is not None and not permit("ToolSearch"):
         return None
-    return acp_bridge_deferred()
+    own = options.extra.get("agent_conversation")
+    return acp_bridge_deferred(frozenset({"mcp__builtins__gmail_invoke"}) if own else frozenset())
 
 
 def _session_mode(options: SessionOptions) -> str:
