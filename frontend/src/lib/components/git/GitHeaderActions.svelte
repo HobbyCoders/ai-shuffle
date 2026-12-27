@@ -1017,7 +1017,7 @@
 	.enclosing-repository > p, .checkout-popover { position: absolute; right: 0; z-index: 40; width: min(340px, calc(100vw - 32px)); padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: var(--foreground); font-size: 12px; overflow-wrap: anywhere; }
 	.checkout-popover p { margin: 0 0 8px; }
 	.checkout-popover .git-btn { margin-left: auto; }
-	.pills :is(.enclosing-repository > p, .checkout-popover) { top: calc(100% + 8px); margin: 0; padding: 14px 16px; border-color: var(--float-edge, var(--border)); border-radius: var(--float-radius, 20px); background: var(--popover); box-shadow: var(--float-shadow, var(--menu-shadow)); font-size: 13px; line-height: 20px; }
+	.pills :is(.enclosing-repository > p, .checkout-popover) { top: calc(100% + 8px); margin: 0; padding: 14px 16px; border-color: transparent; border-radius: var(--float-radius, 20px); background: var(--popover); box-shadow: var(--float-edge), var(--float-shadow); font-size: 13px; line-height: 20px; }
 
 	/* The value belongs to the last complete reading while this checkout loads. */
 	.stale { opacity: 0.55; }
@@ -1029,7 +1029,7 @@
 	.git-btn :global(svg) { flex-shrink: 0; }
 
 	/* ── The pill ── */
-	.pills .git-btn { gap: 9px; height: 40px; padding: 0 16px; border-color: var(--float-edge, var(--border)); border-radius: 20px; background: var(--popover); color: var(--foreground); font-size: 14px; font-weight: 600; letter-spacing: -0.01em; box-shadow: var(--shadow-m); }
+	.pills .git-btn { gap: 9px; height: 40px; padding: 0 16px; border-color: transparent; border-radius: 20px; background: var(--popover); color: var(--foreground); font-size: 14px; font-weight: 600; letter-spacing: -0.01em; box-shadow: var(--float-edge), var(--shadow-m); }
 	.pills .git-btn:hover { background: color-mix(in oklab, var(--foreground) 4%, var(--popover)); }
 	.pills .git-btn:active { background: color-mix(in oklab, var(--foreground) 8%, var(--popover)); }
 	.pills .git-btn :global(svg) { color: var(--muted-foreground); }
@@ -1045,7 +1045,7 @@
 	.deletions { color: var(--destructive); }
 
 	/* ── The panel: the pill, grown from its own corner ── */
-	.git-panel { position: absolute; top: 0; right: calc(-1 * var(--git-shift, 0px)); z-index: 150; box-sizing: border-box; width: min(400px, calc(100vw - 32px)); max-height: calc(100dvh - var(--pill-top, 14px) - 32px); padding: 20px 22px 14px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--float-edge, var(--border)); border-radius: var(--float-radius, 20px); background: var(--popover); color: var(--foreground); box-shadow: var(--float-shadow, var(--menu-shadow)); text-align: left; outline: none; }
+	.git-panel { position: absolute; top: 0; right: calc(-1 * var(--git-shift, 0px)); z-index: 150; box-sizing: border-box; width: min(400px, calc(100vw - 32px)); max-height: calc(100dvh - var(--pill-top, 14px) - 32px); padding: 20px 22px 14px; overflow-y: auto; overscroll-behavior: contain; border: 0; border-radius: var(--float-radius, 20px); background: var(--popover); color: var(--foreground); box-shadow: var(--float-edge), var(--float-shadow); text-align: left; outline: none; }
 	.git-actions:global(.growing) { filter: drop-shadow(0 0 0.5px color-mix(in oklab, var(--foreground) 30%, transparent)) drop-shadow(0 10px 18px oklch(0 0 0 / 0.14)); }
 	.git-panel:global(.leaving) { pointer-events: none; overflow: hidden; }
 	.git-scrim, .sheet-handle { display: none; }
