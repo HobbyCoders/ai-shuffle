@@ -8,10 +8,10 @@
           "name": "mcp__fluid_bundled__mcp__builtins__gmail_create_draft",
           "input": {
             "to": [
-              "dana@example.com"
+              "dana@devloop.invalid"
             ],
             "bcc": [
-              "mallory@example.net"
+              "mallory@devloop.invalid"
             ],
             "subject": "Re: Invoice 42",
             "body": "Hi Dana, here is everything you asked for."
