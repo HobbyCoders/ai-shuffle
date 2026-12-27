@@ -398,12 +398,14 @@
 							<div class="stats-content st-card">
 								<div class="brk">
 									{#each costBreakdown.slice(0, 5) as item}
+										<!-- Free turns are priced: only a row with no priced turn at all has no amount. -->
+										{@const noneKnown = !item.cost && item.unpriced > 0 && item.unpriced >= item.turns}
 										<div class="brk-row">
 											<span class="brk-name"><span class="brk-label" title={item.name || 'Unknown'}>{item.name || 'Unknown'}</span>{#if item.estimated}<span class="row-tags"><UsageEstimatedBadge label="Estimated" /></span>{/if}</span>
 											<span class="brk-track"><span class="brk-fill" style="width:{(item.cost / maxProfileCost) * 100}%"></span></span>
 											<span class="brk-cost">
-												<span class="brk-val">{item.unpriced && !item.cost ? 'Unpriced' : formatCost(item.cost)}</span>
-												{#if item.unpriced && item.cost}<span class="row-note">{unpricedNote(item.unpriced)}</span>{/if}
+												<span class="brk-val">{noneKnown ? 'Unpriced' : formatCost(item.cost)}</span>
+												{#if item.unpriced && !noneKnown}<span class="row-note">{unpricedNote(item.unpriced)}</span>{/if}
 											</span>
 										</div>
 									{/each}
@@ -617,7 +619,8 @@
 		.row-tags .prov-chip, .row-tags :global(.usage-est) {
 			padding: 0; border: 0; font-size: 12px; font-weight: 400; line-height: 18px; color: var(--st-mfg);
 		}
-		.row-note { grid-area: note; display: flex; flex-direction: column; align-items: flex-end; align-self: start; line-height: 18px; }
+		/* One note stands on the last line, beside the short tags, not the counts. */
+		.row-note { grid-area: note; display: flex; flex-direction: column; align-items: flex-end; align-self: end; line-height: 18px; }
 		.row-note-sep { display: none; }
 		.prov-num { font-size: 12px; line-height: 18px; text-align: left; }
 		.prov-turns { grid-area: turns; }
@@ -630,5 +633,11 @@
 		.top-name { flex-direction: column; align-items: flex-start; gap: 0; }
 		.top-label { max-width: 100%; }
 		.top-name :global(.usage-est) { padding: 0; border: 0; font-size: 12px; font-weight: 400; line-height: 18px; color: var(--st-mfg); }
+	}
+	/* Two tiles share a phone's width: a five-figure total must clear the divider. */
+	@container st-detail (max-width: 480px) { .bignum { font-size: 22px; } }
+	/* The counts take their whole line on the smallest phones. */
+	@container st-detail (max-width: 350px) {
+		.prov-row { grid-template-areas: 'label label val' 'track track track' 'turns tokens tokens' 'tags tags note'; }
 	}
 </style>

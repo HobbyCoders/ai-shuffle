@@ -271,7 +271,6 @@ html:root[data-platform='mobile'] .top-row .top-arrow { opacity: 1;
 html:root[data-platform='mobile'] .stats-empty-row { padding-block: 12px; }
 @media (max-width: 380px) {
 	html:root[data-platform='mobile'] .metrics > .metric { padding: 14px; }
-	html:root[data-platform='mobile'] .metrics .bignum { font-size: 22px; }
 }
 
 /* ── frontend/src/lib/components/layout/view/ViewShell.svelte ──────────────── */

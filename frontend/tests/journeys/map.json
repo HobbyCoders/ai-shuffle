@@ -205,6 +205,11 @@
 			]
 		},
 		{
+			"why": "the Stats lists stay readable at phone widths, measured on the rendered page",
+			"journeys": ["stats-phone-rows"],
+			"globs": ["frontend/src/lib/components/deck/cards/StatsCard.svelte", "frontend/src/lib/components/deck/cards/statsProviders.ts", "frontend/src/lib/components/deck/cards/statsChart.ts", "frontend/tests/journeys/stats-phone-rows.journey.mjs"]
+		},
+		{
 			"why": "note writing, autosave, Preview and moved actions remain reachable in responsive and native shells",
 			"journeys": ["notes-writing"],
 			"globs": ["frontend/src/lib/components/deck/cards/NotesCard.svelte", "frontend/tests/journeys/notes-writing.journey.mjs"]
