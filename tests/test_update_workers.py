@@ -1098,3 +1098,265 @@ def test_snapshot_reports_the_installer_remedy_for_this_desktop_and_a_peer(setup
     workers = asyncio.run(fleet.snapshot())["workers"]
     assert [(w["remedy"], w["data_kept"]) for w in workers] == [
         ("installer", True), ("installer", False), (None, False)]
+
+
+# Clicking update on one worker shows the same update on the others.
+@pytest.fixture
+def pair(setup, monkeypatch, tmp_path):
+    """This process as "self" (B), and "peer" (A), whose record lives beside it.
+
+    Only the wire is stood in for: what A shares and what B keeps are the real
+    producer and consumer, each on its own file.
+    """
+    values, remote = setup
+    values[updates.ALL_KEY] = "true"
+    member = SimpleNamespace(kind="worker", status="active")
+    monkeypatch.setattr(fleet.engine, "context", lambda: SimpleNamespace(member=lambda _: member))
+    shown = []
+    from app.core.global_events import global_events
+    monkeypatch.setattr(global_events, "resources_changed", lambda *names, user_type="admin", **_: shown.append((names, user_type)))
+    monkeypatch.setattr(fleet.progress, "_discarded", set())
+    own = fleet.progress._path
+
+    def on_a(act):
+        monkeypatch.setattr(fleet.progress, "_path", lambda: tmp_path / "a.json")
+        try:
+            return act()
+        finally:
+            monkeypatch.setattr(fleet.progress, "_path", own)
+
+    def begin(name="op"):
+        fleet.progress.begin(name, [{"device_id": "self", "device_name": "Local"},
+                                    {"device_id": "peer", "device_name": "Current worker"}])
+        for device in ("self", "peer"):
+            fleet.progress.record(name, device, target_version=B[:12], from_version=A)
+    a_state = {"supported": True, "allow_updates": True, "phase": "ready", "version": B[:12], "running_version": A}
+
+    async def call(_device, _kind, body, **_kwargs):
+        if body["operation"] == "status":
+            return {**a_state, "shared_install": on_a(lambda: fleet.progress.shared(fleet.progress.load()))}
+        return {"accepted": True, "reason": "Request queued"}
+    remote.side_effect = call
+    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
+    return SimpleNamespace(on_a=on_a, begin=begin, a_state=a_state, shown=shown, remote=remote, values=values)
+
+
+def _share(pair):
+    return pair.on_a(lambda: fleet.progress.shared(fleet.progress.load()))
+
+
+def _install_from_a(pair, name="op"):
+    pair.on_a(lambda: pair.begin(name))
+    return {"operation": "action", "action": "install", "request_id": name, "expires_at": time.time() + 10,
+            "install": _share(pair)}
+
+
+def test_an_install_started_on_a_peer_shows_here_and_finishes_here(pair, monkeypatch):
+    async def scenario():
+        assert (await fleet.peer_action(_install_from_a(pair), "peer"))["accepted"]
+        assert (("updates",), "admin") in pair.shown
+        state = await fleet.snapshot(fresh=True)
+        assert state["operation"]["id"] == "op" and state["operation"]["outcome"] == "waiting"
+        # Named as this worker knows them, not as the sender does.
+        assert [w["device_name"] for w in state["operation"]["workers"]] == ["Current worker", "Peer"]
+        # A second click here cannot start over it.
+        with pytest.raises(ValueError, match="previous update"):
+            await fleet.dispatch("install")
+        # This worker restarts first, while the other is still away.
+        monkeypatch.setattr(fleet, "_peer_status", {})
+        answer = pair.remote.side_effect
+        pair.remote.side_effect = RuntimeError("restarting")
+        updates.desktop_exchange({"phase": "idle", "running_version": B})
+        state = await fleet.snapshot(fresh=True)
+        assert [w["status"] for w in state["operation"]["workers"]] == ["verified", "waiting"]
+        pair.remote.side_effect = answer
+        pair.a_state.update(phase="idle", version=None, running_version=B)
+        state = await fleet.snapshot(fresh=True)
+        assert state["operation"]["outcome"] == "complete" and state["operation"]["completed_at"]
+    asyncio.run(scenario())
+
+
+def test_a_changed_worker_brings_its_install_and_takes_it_back(pair):
+    async def scenario():
+        pair.on_a(pair.begin)
+        assert (await fleet.peer_action({"operation": "changed", "install": _share(pair)}, "peer"))["accepted"]
+        await asyncio.gather(*fleet._change_tasks)
+        assert (("updates",), "admin") in pair.shown
+        # Read anew before the screens were told, never the old phase.
+        assert fleet._peer_status["peer"]["value"]["phase"] == "ready"
+        assert "shared_install" not in fleet._peer_status["peer"]["value"]
+        assert (await fleet.snapshot())["operation"]["outcome"] == "waiting"
+        # Every worker was busy, so nothing restarts anywhere.
+        pair.on_a(lambda: fleet.progress.discard("op"))
+        await fleet.peer_action({"operation": "changed", "install": _share(pair)}, "peer")
+        assert (await fleet.snapshot())["operation"] is None
+        await asyncio.gather(*fleet._change_tasks)
+    asyncio.run(scenario())
+
+
+def test_one_poll_is_enough_to_find_an_install_started_elsewhere(pair):
+    # The announcement was missed: the ordinary status read repairs it.
+    pair.on_a(pair.begin)
+    assert asyncio.run(fleet.snapshot(fresh=True))["operation"]["outcome"] == "waiting"
+
+
+def test_an_all_worker_request_tells_peers_and_a_solo_one_does_not(pair):
+    def told():
+        return [call.args[2] for call in pair.remote.await_args_list if call.args[2]["operation"] == "changed"]
+
+    async def scenario(scope):
+        await fleet.dispatch("install", scope=scope)
+        await asyncio.gather(*fleet._change_tasks)
+    asyncio.run(scenario("current"))
+    assert told() == [] and (("updates",), "admin") in pair.shown
+    assert fleet.progress.shared(fleet.progress.load()) is None  # nobody else's install
+    fleet.progress.discard(fleet.progress.load()["id"])
+    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
+    asyncio.run(scenario(None))
+    sent = next(call.args[2] for call in pair.remote.await_args_list if call.args[2].get("action") == "install")
+    assert sent["install"]["id"] == sent["request_id"] == told()[0]["install"]["id"]
+    accepted = {row["device_id"]: row["accepted"] for row in told()[0]["install"]["workers"]}
+    assert accepted == {"self": True, "peer": True}
+
+
+def test_moving_past_a_failed_install_here_clears_it_everywhere(pair, monkeypatch):
+    async def scenario():
+        await fleet.peer_action(_install_from_a(pair), "peer")
+        updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A, "error": "Restart failed"})
+        assert (await fleet.snapshot(fresh=True))["operation"]["outcome"] == "failed"
+        await fleet.dispatch("check")
+        await asyncio.gather(*fleet._change_tasks)
+        assert {"operation": "changed", "discarded": "op"} in [call.args[2] for call in pair.remote.await_args_list]
+        # The other worker has not heard yet and still reports it.
+        assert (await fleet.snapshot(fresh=True))["operation"] is None
+    asyncio.run(scenario())
+    monkeypatch.setattr(fleet.progress, "_discarded", set())
+
+    async def heard():
+        fleet.progress.begin("op", [{"device_id": "self", "device_name": "Local"}, {"device_id": "peer", "device_name": "Peer"}])
+        await fleet.peer_action({"operation": "changed", "discarded": "op"}, "peer")
+        assert fleet.progress.load() is None
+        await asyncio.gather(*fleet._change_tasks)
+    asyncio.run(heard())
+
+
+def test_a_copy_correlates_each_workers_stop_with_the_worker_that_asked(pair):
+    async def scenario():
+        await fleet.peer_action(_install_from_a(pair), "peer")
+        # A asked itself with the plain id; this worker was asked as "peer:op".
+        pair.a_state["stop_result"] = {"request_id": "op", "accepted": False, "reason": "Busy with running work: Fix login"}
+        for _ in range(2):  # and A's own record, not settled yet, does not undo it
+            state = await fleet.snapshot(fresh=True)
+            assert state["operation"]["refused_workers"] == [
+                {"device_id": "peer", "device_name": "Peer", "reason": "Busy with running work: Fix login"}]
+    asyncio.run(scenario())
+
+
+def test_which_install_a_worker_follows(pair):
+    now = time.time()
+    names = {"self": "Current worker", "peer": "Peer"}
+    pair.on_a(pair.begin)
+    offered = _share(pair)
+
+    def follow(**change):
+        fleet.progress.follow("peer", {**offered, **change}, names, asked_at=now)
+        return (fleet.progress.load() or {}).get("id")
+    assert follow(age=fleet.progress.STARTUP_TIMEOUT) is None  # history
+    assert follow(complete=True) is None
+    assert follow(workers="x") is None  # malformed
+    assert follow(age=float("nan")) is None
+    assert follow() == "op"
+    assert follow(id="older", age=300) == "op"
+    # An answer asked for before the install was known here says nothing about it.
+    fleet.progress.follow("peer", None, {}, asked_at=now - 60)
+    fleet.progress.follow("third", None, {}, asked_at=time.time() + 1)
+    assert fleet.progress.load()["id"] == "op"
+    # A copy is its origin's to share, never relayed.
+    assert fleet.progress.shared(fleet.progress.load()) is None
+    fleet.progress.follow("peer", None, {}, asked_at=time.time() + 1)
+    assert fleet.progress.load() is None
+    # This worker's own newer install is not replaced by a peer's older one.
+    pair.begin("mine")
+    assert follow(age=5) == "mine"
+
+
+def test_a_worker_that_updates_alone_follows_no_install(pair):
+    pair.values[updates.ALL_KEY] = "false"
+    asyncio.run(fleet.peer_action(_install_from_a(pair), "peer"))
+    assert fleet.progress.load() is None
+    # Turned off after it followed one: the copy neither shows nor holds this worker's own update.
+    pair.values[updates.ALL_KEY] = "true"
+    asyncio.run(fleet.peer_action({"operation": "changed", "install": _share(pair)}, "peer"))
+    assert fleet.progress.load()["origin"] == "peer"
+    pair.values[updates.ALL_KEY] = "false"
+    assert asyncio.run(fleet.snapshot())["operation"] is None
+    assert asyncio.run(fleet.dispatch("check"))["scope"] == "current"
+
+
+def test_an_install_found_while_asking_for_one_is_not_started_again(pair, monkeypatch):
+    rows = fleet.runners.directory()["runners"]
+    away = {"device_id": "third", "device_name": "Third", "is_self": False, "online": False}
+    monkeypatch.setattr(fleet.runners, "directory", lambda: {"self_device_id": "self", "runners": [*rows, away]})
+
+    def begin():
+        pair.begin()
+        saved = fleet.progress.load()
+        saved["workers"].append({**saved["workers"][0], "device_id": "third", "device_name": "Third"})
+        fleet.progress.atomic_json(fleet.progress._path(), saved)
+    pair.on_a(begin)
+    with pytest.raises(ValueError, match="previous update"):
+        asyncio.run(fleet.dispatch("install"))
+    assert fleet.progress.load()["id"] == "op"
+    assert not [c for c in pair.remote.await_args_list if c.args[2]["operation"] == "action"]
+
+
+def test_a_slow_worker_is_shown_once_it_answers(pair, monkeypatch):
+    monkeypatch.setattr(fleet, "CHANGE_READ_SECONDS", 0.01)
+    answer = pair.remote.side_effect
+    seen = []
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def slow(*args, **kwargs):
+            await gate.wait()
+            return await answer(*args, **kwargs)
+        pair.remote.side_effect = slow
+        shown = asyncio.ensure_future(fleet._show_change())
+        while not pair.shown:
+            await asyncio.sleep(0.01)
+        seen.append(fleet._peer_status["peer"]["value"])
+        pair.shown.clear()
+        gate.set()
+        await shown
+        seen.append(fleet._peer_status["peer"]["value"]["phase"])
+    asyncio.run(scenario())
+    assert seen == [None, "ready"] and (("updates",), "admin") in pair.shown
+
+
+def test_the_record_is_read_and_removed_as_the_account_that_wrote_it(pair, monkeypatch):
+    # Docker agent isolation: atomic_json leaves a private file of the service account.
+    from contextlib import contextmanager
+    from pathlib import Path
+    inside = []
+
+    @contextmanager
+    def service_files():
+        inside.append(True)
+        try:
+            yield
+        finally:
+            inside.pop()
+    pair.begin()
+    monkeypatch.setattr(fleet.progress, "service_files", service_files)
+    for name in ("read_text", "unlink"):
+        real = getattr(Path, name)
+
+        def guarded(path, *args, _real=real, **kwargs):
+            if path == fleet.progress._path() and not inside:
+                raise PermissionError(path)
+            return _real(path, *args, **kwargs)
+        monkeypatch.setattr(Path, name, guarded)
+    assert fleet.progress.load()["id"] == "op"
+    fleet.progress.discard("op")
+    assert fleet.progress.load() is None
