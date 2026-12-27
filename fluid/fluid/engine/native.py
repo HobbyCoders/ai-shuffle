@@ -68,7 +68,15 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from fluid.audio import INVALID_AUDIO, MAX_CLIPS, UNSUPPORTED_AUDIO, valid_pcm
+from fluid.audio import (
+    INVALID_AUDIO,
+    MAX_CLIPS,
+    MAX_RECORDING_SECONDS,
+    RECORDING_TYPE,
+    UNSUPPORTED_AUDIO,
+    recording_seconds,
+    valid_audio,
+)
 from fluid.codemode.session import (
     CODE_MODE_SOURCE,
     SKILLS_SOURCE,
@@ -793,6 +801,14 @@ def _observed_tier(value: Any, missing: str) -> str:
     return tier if _OBSERVABLE_TIER.fullmatch(tier) else "unrecognized_format"
 
 
+def _is_audio_rejection(payload: dict[str, Any]) -> bool:
+    """Did the provider refuse the sound in a request, or the size of its body?"""
+    if payload.get("retriable"):
+        return False
+    refusal = f"{payload.get('code') or ''} {payload.get('message') or ''}".lower()
+    return "audio" in refusal or payload.get("status") == 413
+
+
 def _is_payload_rejection(message: str, status: int | None = None) -> bool:
     """Did the provider reject an image in the payload, not the prompt size?
 
@@ -1356,6 +1372,8 @@ class NativeLoop(BackgroundLifecycleMixin):
     ) -> None:
         self.provider = provider
         self.media_context = media_context
+        # Sound by the tool call that returned it, in memory only. PCM clips
+        # last one turn; recordings stay for follow-up questions.
         self._tool_audio: dict[str, tuple[Audio, ...]] = {}
         self.store = store
         self.bus = bus or EventBus()
@@ -3162,7 +3180,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 await self._end_failed_turn(self._active_turn_id, exc)
             raise
         finally:
-            self._tool_audio.clear()
+            self._drop_tool_clips()
             self._stop_turn_watchdog()
             if self._settlement.pending():
                 # No ending went out: settle with what is known.
@@ -6947,6 +6965,46 @@ class NativeLoop(BackgroundLifecycleMixin):
             tool_use_id=tool_use_id,
         ))
 
+    def _drop_tool_clips(self) -> None:
+        kept = {
+            key: tuple(c for c in clips if c.media_type == RECORDING_TYPE)
+            for key, clips in self._tool_audio.items()
+        }
+        self._tool_audio = {key: clips for key, clips in kept.items() if clips}
+
+    def _keep_tool_audio(self, tool_use_id: str, clips: tuple[Audio, ...]) -> str | None:
+        """Hold a result's sound for the next requests, newest first within each limit.
+
+        Clips are limited by count, recordings by their total length. Returns
+        a note when a recording had to go: the model may still rely on it.
+        """
+        held = [(key, clip) for key, old in self._tool_audio.items() for clip in old]
+        held += [(tool_use_id, clip) for clip in clips]
+        kept: list[tuple[str, Audio]] = []
+        count, seconds, dropped = 0, 0.0, False
+        for key, clip in reversed(held):
+            if clip.media_type != RECORDING_TYPE:
+                count += 1
+                if count > MAX_CLIPS:
+                    continue
+            else:
+                length = recording_seconds(clip.data)
+                # The same second of MP3 padding valid_audio allows.
+                if dropped or seconds + length > MAX_RECORDING_SECONDS + 1:
+                    dropped = True
+                    continue
+                seconds += length
+            kept.append((key, clip))
+        self._tool_audio = {}
+        for key, clip in reversed(kept):
+            self._tool_audio[key] = (*self._tool_audio.get(key, ()), clip)
+        if not dropped:
+            return None
+        return (
+            f"[Older recordings are no longer attached: {MAX_RECORDING_SECONDS // 60} minutes fit at once. "
+            "Read a file again to hear it.]"
+        )
+
     async def _with_request_media(self, request: ProviderRequest) -> ProviderRequest:
         """Project media onto the primary call only, after trimming and compaction."""
         extra = await self.media_context(request) if self.media_context is not None else []
@@ -7022,6 +7080,9 @@ class NativeLoop(BackgroundLifecycleMixin):
                         chunk = next_chunk.result()
                     except StopAsyncIteration:
                         return
+                    if chunk.kind == "error" and _is_audio_rejection(chunk.payload):
+                        # Kept, it would fail every later turn the same way.
+                        self._tool_audio.clear()
                     yield chunk
                 finally:
                     # Direct aclose cancels this reader rather than winning
@@ -7290,17 +7351,15 @@ class NativeLoop(BackgroundLifecycleMixin):
         if outcome.audio:
             # Samples never enter the durable tool result or the event bus.
             clips = tuple(
-                Audio(clip.data, clip.sample_rate) for clip in outcome.audio[-MAX_CLIPS:]
-                if valid_pcm(clip.data, clip.sample_rate)
+                Audio(clip.data, clip.sample_rate, clip.media_type) for clip in outcome.audio[-MAX_CLIPS:]
+                if valid_audio(clip.data, clip.sample_rate, clip.media_type)
             )
             if len(clips) < min(len(outcome.audio), MAX_CLIPS):
                 content.append(Text(INVALID_AUDIO))
             if len(outcome.audio) > MAX_CLIPS:
                 content.append(Text(f"[Earlier audio omitted: only the last {MAX_CLIPS} clips are attached.]"))
-            if clips:
-                while sum(map(len, self._tool_audio.values())) + len(clips) > MAX_CLIPS:
-                    self._tool_audio.pop(next(iter(self._tool_audio)))
-                self._tool_audio[tool_use_id] = clips
+            if clips and (note := self._keep_tool_audio(tool_use_id, clips)):
+                content.append(Text(note))
         # Nested-instruction injection (instruction-file seam): when a tool
         # touches a path whose own directory carries an AGENTS-family file not
         # in the project stack, ride those instructions into context on this

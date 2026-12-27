@@ -26,7 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from fluid.audio import INVALID_AUDIO, MAX_CLIPS, PCM_RATE, valid_pcm
+from fluid.audio import INVALID_AUDIO, MAX_CLIPS, PCM_RATE, PCM_TYPE, valid_pcm
 from fluid.tools.hardening import defang_harness_markers, defang_schema, escape_harness_markers
 from fluid.tools.mcp.client import _map_call_result
 from fluid.tools.mcp.manager import McpManager
@@ -267,10 +267,14 @@ class ToolImage:
 
 @dataclass(frozen=True, kw_only=True)
 class ToolAudio:
-    """Base64 mono PCM16 LE for the model, never a UI or kernel payload."""
+    """Base64 sound for the model, never a UI or kernel payload.
+
+    Mono PCM16 LE, or a whole recording (``fluid.audio.RECORDING_TYPE``).
+    """
 
     data: str = field(repr=False)
     sample_rate: int = PCM_RATE
+    media_type: str = PCM_TYPE
 
 
 @dataclass(frozen=True, kw_only=True)

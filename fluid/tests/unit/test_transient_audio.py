@@ -7,7 +7,14 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from fluid.audio import MAX_CLIPS, valid_pcm
+from fluid.audio import (
+    MAX_CLIPS,
+    MAX_RECORDING_SECONDS,
+    RECORDING_BITRATE,
+    RECORDING_TYPE,
+    valid_audio,
+    valid_pcm,
+)
 from fluid.codemode.session import CodeModeSession
 from fluid.context.screening import redact_text
 from fluid.engine.native import NativeLoop
@@ -203,3 +210,106 @@ def test_invalid_or_excess_samples_never_become_text_or_audio():
     assert PCM not in repr(build_request_body(request))  # no client opt-in
     body = build_request_body(request, input_audio=True)
     assert repr(body).count(PCM) == MAX_CLIPS and "omitted" in repr(body)
+
+
+def _recording(seconds, fill=b"\x01"):
+    return base64.b64encode(fill * (RECORDING_BITRATE // 8 * seconds)).decode()
+
+
+def _sent(request_input):
+    return [part["audio_url"] for item in request_input if isinstance(item.get("content"), list)
+            for part in item["content"] if part["type"] == "input_audio"]
+
+
+async def _listen(results, turns, refuse=None):
+    """Run turns against a fake endpoint. A turn is the number of ``listen`` calls it makes.
+
+    ``refuse`` is the number of the request the endpoint rejects for its audio.
+    """
+    calls = []
+    registry = ToolRegistry()
+    queue = iter(results)
+
+    async def listen(_input, _ctx):
+        return next(queue)
+
+    registry.register_builtin(ToolSpec(
+        name="listen", description="Play a file.",
+        input_schema={"type": "object", "properties": {"n": {"type": "integer"}}},
+    ), listen)
+    script = [step for n in turns for step in ("tool",) * n + ("text",)]
+
+    def respond(request):
+        calls.append(json.loads(request.content)["input"])
+        if len(calls) == refuse:
+            return httpx.Response(400, json={"error": {
+                "message": "The audio input is too long.", "type": "invalid_request_error",
+                "param": "input", "code": "audio_too_large"}})
+        if script[len(calls) - 1] == "text":
+            return _sse(_CREATED + _TEXT + _COMPLETED)
+        item = {"id": f"fc_{len(calls)}", "type": "function_call", "name": "listen",
+                "call_id": f"call_{len(calls)}", "arguments": json.dumps({"n": len(calls)})}
+        return _sse(_CREATED + _event("response.output_item.added", {"item": item})
+                    + _event("response.output_item.done", {"item": item}) + _COMPLETED)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        loop = NativeLoop(
+            provider=_subscription(http_client=http), store=MemoryStore(), model=MODEL,
+            registry=registry, permissions=PermissionEngine("never_ask"),
+        )
+        try:
+            for n in range(len(turns)):
+                await loop.submit(UserTurn(content=f"turn {n}"))
+                await loop.wait_turn()
+            events = [e for e in loop.bus.log(loop.session_id) if isinstance(e, ToolResult)]
+            nodes = await loop.store.load_path(loop.session_id)
+        finally:
+            await loop.aclose()
+    assert len(calls) == len(script)
+    return calls, events, repr([asdict(n) for n in nodes] + [asdict(e) for e in events])
+
+
+async def test_recording_stays_for_follow_up_turns_and_clips_do_not():
+    song = _recording(74)
+    out = ToolOutcome(text="Audio: 0–74s", audio=(
+        ToolAudio(data=song, media_type=RECORDING_TYPE), ToolAudio(data=PCM)))
+    calls, _, persisted = await _listen([out], [1, 0, 0])
+    url = f"data:audio/mpeg;base64,{song}"
+    assert [_sent(c) for c in calls] == [[], [url, f"data:audio/pcm;base64,{PCM}"], [url], [url]]
+    # It keeps its place right after the result, so the cached prefix holds.
+    for items in calls[1:]:
+        index = next(i for i, item in enumerate(items) if item["type"] == "function_call_output")
+        part = items[index + 1]["content"][1]
+        assert part == {"type": "input_audio", "audio_url": url}
+    assert song not in persisted
+
+
+async def test_refused_recording_does_not_break_later_turns():
+    out = ToolOutcome(text="ok", audio=(ToolAudio(data=_recording(5), media_type=RECORDING_TYPE),))
+    calls, _, _ = await _listen([out], [1, 0, 0], refuse=3)
+    assert [len(_sent(c)) for c in calls] == [0, 1, 1, 0]
+
+
+async def test_total_recording_length_is_bounded_and_the_model_is_told():
+    minute = MAX_RECORDING_SECONDS // 19
+    first, second, third = (_recording(8 * minute, bytes([n])) for n in (1, 2, 3))
+    results = [ToolOutcome(text="ok", audio=(ToolAudio(data=d, media_type=RECORDING_TYPE),))
+               for d in (first, second, third)]
+    calls, _, _ = await _listen(results, [2, 1])
+    urls = [f"data:audio/mpeg;base64,{d}" for d in (first, second, third)]
+    # By index: a mismatch must not print megabytes of base64.
+    assert [urls.index(u) for u in _sent(calls[2])] == [0, 1]
+    assert [urls.index(u) for u in _sent(calls[4])] == [1, 2]
+    told = [json.dumps(i["output"]) for i in calls[4] if i["type"] == "function_call_output"]
+    assert ["no longer attached" in t for t in told] == [False, False, True]
+
+
+def test_recording_validation():
+    longest = _recording(MAX_RECORDING_SECONDS)
+    assert valid_audio(longest, 24000, RECORDING_TYPE)
+    assert not valid_audio(_recording(MAX_RECORDING_SECONDS + 2), 24000, RECORDING_TYPE)
+    assert not valid_audio(longest, 24000, "audio/pcm") and not valid_audio(PCM, 24000, "audio/x")
+    assert not valid_audio("bad!", 24000, RECORDING_TYPE)
+    # Only the host's own decoder makes recordings: a tool's MP3 is not passed on.
+    outcome = _normalize({"audio": [{"data": longest, "media_type": RECORDING_TYPE}]})
+    assert not outcome.audio and "omitted" in outcome.text
