@@ -6,12 +6,16 @@
 	 * (`lead`), at most three more rows (`children`), and everything else behind
 	 * a quiet "More" (`more`) that opens in place. More stays at the bottom of
 	 * the sheet, under the finger that tapped it, and the rows appear above it:
-	 * a second tap there, Android Back or Escape closes them again.
+	 * a second tap there, Android Back or Escape closes them again. A swipe up
+	 * over the sheet opens them too, and a swipe down closes them.
 	 *
 	 * Rows are `phone-sheet-row` (phone-sheet.css): a name and at most one
-	 * `value`. The lead is a `phone-menu-lead` button, or any one control.
+	 * `value`. The lead is a `phone-menu-lead` button, or any one control. A menu
+	 * of plain actions has no lead: every row the same size, each with an icon
+	 * (`icons` gives More one as well, so the words line up).
 	 */
 	import { tick, untrack, type Snippet } from 'svelte';
+	import { ChevronUp } from 'lucide-svelte';
 	import { sheetLayers } from './sheet-layers';
 
 	interface Props {
@@ -22,11 +26,13 @@
 		/** Says what is behind it when that is one thing. */
 		moreLabel?: string;
 		moreOpen?: boolean;
+		/** Its rows have icons. */
+		icons?: boolean;
 		/** Accessible name of the whole menu. */
 		label?: string;
 	}
 
-	let { lead, children, more, moreLabel = 'More', moreOpen = $bindable(false), label }: Props = $props();
+	let { lead, children, more, moreLabel = 'More', moreOpen = $bindable(false), icons = false, label }: Props = $props();
 
 	const uid = $props.id();
 	const layers = sheetLayers();
@@ -38,6 +44,17 @@
 		if (!shown) return;
 		return untrack(() => layers?.add(close));
 	});
+
+	$effect(() => {
+		if (!more) return;
+		return untrack(() => layers?.offerMore({ open: () => shown, set }));
+	});
+
+	/** From a swipe: focus only moves when what held it is going away. */
+	function set(open: boolean) {
+		if (!open && extra?.contains(document.activeElement)) close();
+		else moreOpen = open;
+	}
 
 	function close() {
 		moreOpen = false;
@@ -61,7 +78,7 @@
 	{#if more}
 		<div class="phone-menu-foot">
 			<button bind:this={button} type="button" class="phone-sheet-row phone-menu-more" aria-expanded={shown}
-				aria-controls={shown ? `${uid}-more` : undefined} onclick={toggle}>{shown ? 'Less' : moreLabel}</button>
+				aria-controls={shown ? `${uid}-more` : undefined} onclick={toggle}>{#if icons}<ChevronUp size={20} strokeWidth={1.8} aria-hidden="true" />{/if}{shown ? 'Less' : moreLabel}</button>
 		</div>
 	{/if}
 </div>

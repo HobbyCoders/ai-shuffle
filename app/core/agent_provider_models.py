@@ -17,7 +17,7 @@ call never chooses or changes providers.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -29,17 +29,23 @@ logger = logging.getLogger(__name__)
 NATIVE_PROVIDER_KEY = "__native__"
 
 # The voice agent is not a provider: a voice call is funded by an OpenAI
-# Realtime row, but the WORKERS it dispatches can run on any leg. This key in
-# ``config.provider_models`` holds the agent's voice-mode assignment — a bare
-# native model id (Claude) or a ``prov:<providerId>:<modelId>`` composite — and
-# is what makes an agent dispatchable from a voice call at all. Same sentinel
-# discipline as the native key: it can never collide with a provider row id.
+# Realtime row, but the WORKERS it dispatches can run on any leg. A voice call
+# runs an agent on the agent's own model; this key in ``config.provider_models``
+# overrides that with a model for calls only — a bare native model id (Claude)
+# or a ``prov:<providerId>:<modelId>`` composite — or with ``VOICE_OFF``. Same
+# sentinel discipline as the native key: it can never collide with a provider
+# row id.
 VOICE_PROVIDER_KEY = "__voice__"
+
+# The ``__voice__`` value that keeps an agent out of voice calls. A ``prov:`` id
+# with a missing half on purpose: every release decodes that as "no model", so
+# an older paired worker does not offer the agent either. A plain word would
+# read there as a Claude model id.
+VOICE_OFF = "prov:off"
 
 # The agent's one model for every chat caller, whichever provider calls it. An
 # entry for the caller's own provider wins over it; the owner's subagent
-# default applies only when the agent has neither. Voice never reads it: a
-# ``__voice__`` entry is what makes an agent dispatchable from a call at all.
+# default applies only when the agent has neither.
 ANY_PROVIDER_KEY = "__any__"
 
 
@@ -185,6 +191,42 @@ def _clean_description(value: Any, *, limit: int = 240) -> str:
     return text[:cut].rstrip() + "…"
 
 
+def provider_models_error(new: Any, old: Any = None) -> str | None:
+    """Why a ``provider_models`` write is refused, or None.
+
+    Only for writes: reads stay tolerant. An entry that equals the saved one
+    passes, so an odd old value never blocks an unrelated edit. Spaces around a
+    key or value do not count: the editor trims both when it saves.
+    """
+    if not isinstance(new, Mapping):
+        return None
+    from app.core.query_options import decode_provider_model, is_native_claude_model
+
+    saved = {
+        key.strip(): value.strip()
+        for key, value in (old.items() if isinstance(old, Mapping) else ())
+        if isinstance(key, str) and isinstance(value, str)
+    }
+    for key, value in new.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        text = value.strip()
+        if saved.get(key.strip()) == text:
+            continue
+        if key.strip() != VOICE_PROVIDER_KEY:
+            if text == VOICE_OFF:
+                return f"provider_models: '{VOICE_OFF}' is only for {VOICE_PROVIDER_KEY}, not {key}."
+        elif text and text != VOICE_OFF and not (
+            decode_provider_model(text) or is_native_claude_model(text)
+        ):
+            return (
+                f"provider_models: '{text}' is not a value for {VOICE_PROVIDER_KEY}. Use a Claude "
+                f"model, prov:<providerId>:<modelId>, or '{VOICE_OFF}' to keep the agent out of "
+                "voice calls; leave the key out to use the agent's own model."
+            )
+    return None
+
+
 def caller_subagents_refusal(caller_profile_id: str | None) -> tuple[str, str] | None:
     """The reason and message for a disallowed or unreadable caller policy.
 
@@ -222,6 +264,101 @@ def caller_subagents_disabled(caller_profile_id: str | None) -> bool:
     return caller_subagents_refusal(caller_profile_id) is not None
 
 
+def _invoke_allowlist(caller_config: Mapping[str, Any]) -> set[str] | None:
+    """The agent ids a caller may invoke; ``None`` means every agent.
+
+    Current profiles persist the choice explicitly: ``all`` exposes every
+    provider-compatible target, ``custom`` exposes exactly the selected IDs
+    (including an empty set) and ``none`` exposes nothing (the delegation
+    tools are off the surface too, see ``tool_access.resolve_tool_access``).
+    Older profiles had no mode; preserve their historical empty-means-all
+    behavior.
+    """
+    raw = caller_config.get("enabled_agents")
+    mode = caller_config.get("agent_invoke_mode")
+    if mode == "none":
+        return set()
+    if mode == "all" or (mode != "custom" and not (isinstance(raw, list) and raw)):
+        return None
+    return {str(value) for value in (raw or []) if isinstance(value, str)}
+
+
+def _valid_on_leg(cache: dict[str, Any], leg: str | None, model: str) -> bool:
+    """Whether a decoded binding can run; ``cache`` holds the provider rows read."""
+    if not leg:
+        return True
+    if leg not in cache:
+        cache[leg] = _load_provider_row(leg)
+    return _validated_provider_model(leg, model, cache[leg])
+
+
+def usable_provider_ids() -> set[str]:
+    """The provider rows whose stored credential can run a model now."""
+    from app.core.credential_gate import usable_provider_rows
+
+    return {str(row.get("id")) for row in usable_provider_rows()}
+
+
+def leg_ready(
+    provider: Mapping[str, Any] | None, usable: set[str], api_user_id: str | None = None
+) -> bool:
+    """Whether Task could start a worker on a leg here now, from stored state.
+
+    ``provider`` is the active row, ``None`` native Claude; ``usable`` is
+    :func:`usable_provider_ids`. Native Claude is judged on its mode and last
+    sign-in check, and counts as ready while that is unknown: this never runs
+    the CLI. Chat's Task does not ask (it reports the missing login instead,
+    and a remote start is checked by its own worker); a voice call does, to
+    choose between an agent's models. ``api_user_id`` is the API key it is for:
+    the owner's subscriptions are not for it, as the turn's own check says
+    (``credential_gate.requester_refusal``).
+    """
+    try:
+        if api_user_id:
+            from app.core import credential_gate
+
+            if (
+                credential_gate.claude_cli_uses_subscription() if provider is None
+                else credential_gate.provider_row_is_subscription(
+                    provider.get("provider_type"), provider.get("auth_mode"))
+            ):
+                return False
+        if provider is None:
+            from app.core.credential_gate import _claude_ready_for_default
+
+            return _claude_ready_for_default(probe=False)
+        from app.core.task_dispatch import _credential_gap
+
+        provider_id = str(provider.get("id"))
+        return provider_id in usable and _credential_gap(provider_id) is None
+    except Exception:  # noqa: BLE001 — a broken check must not look like "ready"
+        logger.warning("Could not check a voice agent's credentials", exc_info=True)
+        return False
+
+
+def _own_binding(
+    config: Mapping[str, Any], provider_id: str | None
+) -> tuple[str | None, str] | None:
+    """The agent's own assignment for one calling provider, decoded."""
+    return decode_subagent_binding(
+        provider_key(provider_id), model_for_provider(config, provider_id)
+    )
+
+
+def _default_binding(
+    provider_id: str | None, cache: dict[str, Any]
+) -> tuple[str | None, str] | None:
+    """The owner's subagent default, decoded for this caller's key the way an
+    assignment is: a composite pins its provider, a Claude alias the native
+    leg. A default that can no longer run reads as no default."""
+    from app.core import subagent_default
+
+    binding = decode_subagent_binding(
+        provider_key(provider_id), subagent_default.read().model
+    )
+    return binding if binding and _valid_on_leg(cache, *binding) else None
+
+
 def available_subagents(
     caller_profile_id: str | None, provider_id: str | None
 ) -> tuple[SubagentTarget, ...]:
@@ -251,30 +388,9 @@ def available_subagents(
     if not caller:
         return ()
     caller_config = caller.get("config") or {}
-    raw_allowlist = caller_config.get("enabled_agents")
-    # Current profiles persist the choice explicitly: ``all`` exposes every
-    # provider-compatible target, ``custom`` exposes exactly the selected IDs
-    # (including an empty set) and ``none`` exposes nothing (the delegation
-    # tools are off the surface too, see ``tool_access.resolve_tool_access``).
-    # Older profiles had no mode; preserve their historical empty-means-all
-    # behavior.
-    invoke_mode = caller_config.get("agent_invoke_mode")
-    if invoke_mode == "none":
+    allowlist = _invoke_allowlist(caller_config)
+    if allowlist is not None and not allowlist:
         return ()
-    if invoke_mode == "custom":
-        allowlist = {
-            str(value)
-            for value in (raw_allowlist or [])
-            if isinstance(value, str)
-        }
-    elif invoke_mode == "all":
-        allowlist = None
-    else:
-        allowlist = (
-            {str(value) for value in raw_allowlist if isinstance(value, str)}
-            if isinstance(raw_allowlist, list) and raw_allowlist
-            else None
-        )
 
     # Fail closed when the CALLER's provider is missing or disabled — the parent
     # could not be running on it. A *target* assignment that names a bad
@@ -292,23 +408,7 @@ def available_subagents(
         logger.debug("Could not list profiles for subagent discovery", exc_info=True)
         return ()
     caller_key = provider_id or None
-    map_key = provider_key(provider_id)
-
-    def _valid_on_leg(leg: str | None, model: str) -> bool:
-        if not leg:
-            return True
-        if leg not in provider_cache:
-            provider_cache[leg] = _load_provider_row(leg)
-        return _validated_provider_model(leg, model, provider_cache[leg])
-
-    # The owner's subagent default, decoded once for this caller's key the way
-    # an assignment is: a composite pins its provider, a Claude alias the
-    # native leg. A default that can no longer run reads as no default.
-    from app.core import subagent_default
-
-    default_binding = decode_subagent_binding(map_key, subagent_default.read().model)
-    if default_binding is not None and not _valid_on_leg(*default_binding):
-        default_binding = None
+    default_binding = _default_binding(provider_id, provider_cache)
 
     for row in rows:
         target_id = str(row.get("id") or "").strip()
@@ -319,11 +419,9 @@ def available_subagents(
 
         config = row.get("config") or {}
         source = "pin"
-        binding = decode_subagent_binding(
-            map_key, model_for_provider(config, provider_id)
-        )
+        binding = _own_binding(config, provider_id)
         if binding is not None:
-            if not _valid_on_leg(*binding):
+            if not _valid_on_leg(provider_cache, *binding):
                 continue
         elif default_binding is not None:
             binding, source = default_binding, "default"
@@ -390,21 +488,79 @@ def decode_voice_binding(value: Any) -> tuple[str | None, str] | None:
 
     Voice values use the same codec as Task assignments on ``__voice__``: a bare
     model id is the native Claude leg; a composite names a provider row.
+    ``VOICE_OFF`` names no model and decodes to ``None``.
     """
     return decode_subagent_binding(VOICE_PROVIDER_KEY, value)
 
 
+def _follows_voice(config: Mapping[str, Any]) -> bool:
+    """No ``__voice__`` entry: calls use the agent's own model."""
+    return VOICE_PROVIDER_KEY not in normalized_provider_models(config)
+
+
+def _voice_binding(
+    config: Mapping[str, Any],
+    provider_order: Sequence[str],
+    default_binding: tuple[str | None, str] | None,
+    cache: dict[str, Any],
+    runs: Callable[[tuple[str | None, str]], bool],
+) -> tuple[str | None, str] | None:
+    """The leg and model a voice call runs an agent on, or ``None``.
+
+    A ``__voice__`` entry is the whole answer. Without one it is what Task
+    resolves for the agent. A call has no calling provider to pick between
+    per-provider pins, so they are tried in a fixed order and the first that
+    can run (``runs``: still listed, with a working credential on this worker)
+    is used: Claude callers' (which falls back to ``__any__``), then
+    each provider's in ``provider_order`` (the order the Models tab lists
+    them). As in Task, the subagent default is only for an agent with no
+    assignment of its own. ``voiceModel`` in the frontend's ``agentList.ts``
+    mirrors this order.
+    """
+    models = normalized_provider_models(config)
+    if VOICE_PROVIDER_KEY in models:
+        binding = decode_voice_binding(models[VOICE_PROVIDER_KEY])
+        return binding if binding and _valid_on_leg(cache, *binding) else None
+
+    rank = {provider_id: index for index, provider_id in enumerate(provider_order)}
+    pinned = sorted(
+        (
+            key for key in models
+            if key not in (NATIVE_PROVIDER_KEY, ANY_PROVIDER_KEY)
+        ),
+        key=lambda key: (rank.get(key, len(rank)), key),
+    )
+    own = [
+        binding for caller in (None, *pinned)
+        if (binding := _own_binding(config, caller)) is not None
+    ]
+    if not own:
+        own = [default_binding] if default_binding else []
+    return next((item for item in own if runs(item)), None)
+
+
 def available_voice_subagents(
     exclude_profile_id: str | None = None,
+    caller_profile_id: str | None = None,
+    api_user_id: str | None = None,
 ) -> tuple[SubagentTarget, ...]:
-    """The roster a VOICE call may dispatch: agents with a voice assignment.
+    """The roster a VOICE call may dispatch.
 
     Voice mode has no caller provider to scope by — the call is funded by an
     OpenAI Realtime row that says nothing about where a worker should run — so
-    eligibility is the agent's own ``__voice__`` entry, decoded into the leg it
-    pins. A provider-bound assignment is dropped (never offered) when its row is
-    missing or disabled, or the model fails the provider's validation, so a name
-    the voice model reads back is always one dispatch accepts.
+    each agent comes back pinned to the leg :func:`_voice_binding` gives it. An
+    agent is dropped (never offered) when it is kept out of calls or has no
+    model that can run, so a name the voice model reads back is one dispatch
+    accepts.
+
+    ``caller_profile_id`` is the agent the call runs as; ``None`` is the
+    settings listing, which has no caller. A caller that cannot be read, or
+    whose tools leave out Task, is offered nothing. Agents that merely follow
+    their own model are offered under Task's rules: not the caller itself
+    (dispatch refuses that cycle), and only those it may invoke. A saved
+    ``__voice__`` model is an explicit choice and skips that list, as it always
+    has. ``api_user_id`` is the API key the workers would run for; see
+    :func:`leg_ready`.
     """
     from app.db import database
 
@@ -415,28 +571,59 @@ def available_voice_subagents(
         return ()
 
     from app.core.builtin_subagents import is_read_only_tool_surface
+    from app.core.tool_access import task_permitted
+
+    allowlist: set[str] | None = None
+    if caller_profile_id:
+        try:
+            caller = database.get_profile(caller_profile_id)
+        except Exception:
+            logger.warning("Could not read the voice caller's policy", exc_info=True)
+            caller = None
+        if not caller or not task_permitted(caller.get("config")):
+            return ()
+        allowlist = _invoke_allowlist(caller.get("config") or {})
+
+    provider_order: list[str] = []
+    try:
+        provider_order = [
+            str(row.get("id")) for row in database.get_enabled_model_providers() or []
+        ]
+    except Exception:
+        logger.debug("Could not read the provider order for voice", exc_info=True)
 
     provider_cache: dict[str, Any] = {}
+    default_binding = _default_binding(None, provider_cache)
+    usable = usable_provider_ids()
+    ready: dict[str | None, bool] = {}
+
+    def runs(binding: tuple[str | None, str]) -> bool:
+        leg = binding[0]
+        if not _valid_on_leg(provider_cache, *binding):
+            return False
+        if leg not in ready:
+            ready[leg] = leg_ready(provider_cache[leg] if leg else None, usable, api_user_id)
+        return ready[leg]
+
     targets: list[SubagentTarget] = []
     for row in rows:
         target_id = str(row.get("id") or "").strip()
         if not target_id or target_id == exclude_profile_id:
             continue
         config = row.get("config") or {}
-        binding = decode_voice_binding(
-            normalized_provider_models(config).get(VOICE_PROVIDER_KEY)
-        )
+        if _follows_voice(config) and (
+            target_id == caller_profile_id
+            or (allowlist is not None and target_id not in allowlist)
+        ):
+            continue
+        binding = _voice_binding(config, provider_order, default_binding, provider_cache, runs)
         if binding is None:
             continue
+        # A saved call model skips ``runs`` for the owner, whose worker reports
+        # what is missing. A key's worker would only be refused.
+        if api_user_id and not runs(binding):
+            continue
         provider_id, model = binding
-
-        if provider_id:
-            if provider_id not in provider_cache:
-                provider_cache[provider_id] = _load_provider_row(provider_id)
-            if not _validated_provider_model(
-                provider_id, model, provider_cache[provider_id]
-            ):
-                continue
 
         targets.append(
             SubagentTarget(

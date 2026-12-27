@@ -131,7 +131,7 @@ async def test_none_refuses_an_explicit_voice_roster(mock_db, monkeypatch):
     _caller(database)
     database.update_profile("helper", config={"provider_models": {"__voice__": "sonnet"}})
     roster = available_voice_subagents()
-    assert [target.id for target in roster] == ["helper"]
+    assert "helper" in {target.id for target in roster}
     worker = AsyncMock(return_value=provider_agent.WorkerOutcome(
         ok=True, session_id="voice-worker", report="done"))
     monkeypatch.setattr(provider_agent, "dispatch_worker", worker)

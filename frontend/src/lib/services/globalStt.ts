@@ -9,7 +9,8 @@
  *   re-encode to WAV, upload it, wait for one answer.
  *
  * Either way the finished text lands on the clipboard and, if something is
- * focused, at the caret.
+ * focused, at the caret. Words that reach neither, or whose chat is no longer
+ * open, are kept as `undelivered` for the voice island to hand over.
  */
 
 import { writable, get } from 'svelte/store';
@@ -19,8 +20,10 @@ import { loadVoiceSettings } from '$lib/api/voice';
 import { registerShortcut, type ShortcutRegistration } from './keyboard';
 import { hotkeyPreferences, type HotkeyConfig } from '$lib/stores/hotkeyPreferences.svelte';
 import { convertToWav } from '$lib/utils/audioConvert';
+import { COPY_ERROR_MESSAGE, copyText } from '$lib/utils/clipboard';
 import { registerReloadBlocker } from './app-update';
 import { playEarcon, primeEarcons, setEarconsEnabled } from '$lib/utils/earcon';
+import { captureHotkeyTarget, cursorInComposer, insertIntoComposer, type HotkeyTarget } from './hotkeyTarget';
 import {
 	fetchSttCapability,
 	startSttStream,
@@ -48,6 +51,14 @@ export interface VoiceInputSink {
 	onDiscard?: () => void;
 }
 
+/** Finished words that could not go where they belong. */
+export interface UndeliveredWords {
+	text: string;
+	/** The chat they were for; undefined when they were for no chat. */
+	sessionId?: string | null;
+	error: string;
+}
+
 export interface GlobalSttState {
 	/** Which surface started this dictation and should display its controls. */
 	source: 'global' | 'composer';
@@ -57,6 +68,8 @@ export interface GlobalSttState {
 	audioLevel: number;
 	error: string | null;
 	lastTranscription: string | null;
+	/** Kept until the user copies or discards them: a later dictation adds to them. */
+	undelivered: UndeliveredWords | null;
 	/** Which path this press took. */
 	mode: GlobalSttMode;
 	/** Live only: the segment being spoken right now, still growing. */
@@ -92,6 +105,7 @@ const initialState: GlobalSttState = {
 	audioLevel: 0,
 	error: null,
 	lastTranscription: null,
+	undelivered: null,
 	mode: 'idle',
 	partial: '',
 	segments: [],
@@ -103,10 +117,11 @@ const initialState: GlobalSttState = {
 export const globalSttState = writable<GlobalSttState>(initialState);
 
 // An update never reloads the page over a dictation that is still recording
-// or transcribing (app-update.ts); it keeps going in a background tab.
+// or transcribing (app-update.ts); it keeps going in a background tab. Nor over
+// words that are only here.
 registerReloadBlocker(() => {
 	const stt = get(globalSttState);
-	return stt.isRecording || stt.isTranscribing || stt.isPreparing ? 'dictation' : null;
+	return stt.isRecording || stt.isTranscribing || stt.isPreparing || stt.undelivered ? 'dictation' : null;
 });
 
 const BAND_COUNT = 28;
@@ -184,6 +199,9 @@ let outputSink: ((text: string) => void) | null = null;
 // can render text as it arrives; when it is present the final text has already
 // been written, so outputSink is not called again.
 let liveSink: VoiceInputSink | null = null;
+
+// The chat this hotkey dictation was started in, if any.
+let hotkeyTarget: HotkeyTarget | null = null;
 
 function settleSink(discard = false): void {
 	const sink = liveSink;
@@ -599,6 +617,7 @@ async function startRecording(source: GlobalSttState['source']): Promise<void> {
 	if (source === 'global') {
 		outputSink = null;
 		liveSink = null;
+		hotkeyTarget = captureHotkeyTarget();
 	}
 
 	globalSttState.update((s) => ({
@@ -1007,43 +1026,65 @@ async function outputText(text: string, myRun?: number): Promise<void> {
 	}
 
 	// Always copy to clipboard first
+	let copied = false;
 	try {
 		await navigator.clipboard.writeText(text);
+		copied = true;
 	} catch (e) {
 		console.error('[GlobalSTT] Failed to copy to clipboard:', e);
 		// Continue anyway - we'll try to paste if possible
 	}
 	if (myRun !== undefined && !isCurrentRun(myRun)) return;
 
-	// Check if an input element is focused
-	const activeElement = document.activeElement;
-	const isInputFocused =
-		activeElement instanceof HTMLInputElement ||
-		activeElement instanceof HTMLTextAreaElement ||
-		(activeElement instanceof HTMLElement && activeElement.isContentEditable);
+	// Words for one chat never go into another chat's fields.
+	const target = hotkeyTarget;
+	const left = !!target && !target.isOpen();
+	const forChat = target && (target.composer || left) ? target : null;
+	const inserted = left ? false
+		: forChat ? (cursorInComposer() && insertAtCursor(text)) || insertIntoComposer(text)
+		: insertAtCursor(text);
+	if (inserted || (copied && !forChat)) return;
 
-	if (isInputFocused) {
-		// Try to insert text at cursor position
-		try {
-			// execCommand is deprecated but still widely supported and works well for this
-			const inserted = document.execCommand('insertText', false, text);
+	keepUndelivered(text, forChat?.sessionId, left ? LEFT_CHAT_ERROR
+		: forChat ? 'Your words could not be added to the message box.'
+		: 'Your words could not be copied to the clipboard.');
+}
 
-			if (!inserted) {
-				// Fallback: try input event dispatch for some frameworks
-				if (activeElement instanceof HTMLInputElement || activeElement instanceof HTMLTextAreaElement) {
-					const start = activeElement.selectionStart || 0;
-					const end = activeElement.selectionEnd || 0;
-					const currentValue = activeElement.value;
-					activeElement.value = currentValue.slice(0, start) + text + currentValue.slice(end);
-					activeElement.selectionStart = activeElement.selectionEnd = start + text.length;
-					activeElement.dispatchEvent(new Event('input', { bubbles: true }));
-				}
-			}
+export const LEFT_CHAT_ERROR = 'Not added: you left the chat you started in.';
 
-		} catch (e) {
-			console.error('[GlobalSTT] Failed to insert text:', e);
-			// Text is already on clipboard, user can paste manually
-		}
+/** Keep words that have nowhere to go, with why, in the voice island. `sessionId` undefined: they are for no chat. */
+export function keepUndelivered(text: string, sessionId: string | null | undefined, error: string): void {
+	globalSttState.update((s) => {
+		const kept = s.undelivered;
+		return { ...s, undelivered: {
+			text: kept ? `${kept.text}\n${text}` : text,
+			sessionId: !kept || kept.sessionId === sessionId ? sessionId : undefined,
+			error
+		} };
+	});
+	playEarcon('error');
+}
+
+/** Insert where the cursor is. False when nothing there takes text. */
+function insertAtCursor(text: string): boolean {
+	const active = document.activeElement;
+	const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
+	if (!field && !(active instanceof HTMLElement && active.isContentEditable)) return false;
+	try {
+		// execCommand is deprecated but still widely supported and works well for this
+		if (document.execCommand('insertText', false, text)) return true;
+		// Fallback: try input event dispatch for some frameworks. A checkbox and
+		// the like have no selection and take no text.
+		if (!field || field.readOnly || field.disabled || field.selectionStart === null) return false;
+		const start = field.selectionStart;
+		const end = field.selectionEnd ?? start;
+		field.value = field.value.slice(0, start) + text + field.value.slice(end);
+		field.selectionStart = field.selectionEnd = start + text.length;
+		field.dispatchEvent(new Event('input', { bubbles: true }));
+		return true;
+	} catch (e) {
+		console.error('[GlobalSTT] Failed to insert text:', e);
+		return false;
 	}
 }
 
@@ -1166,6 +1207,24 @@ export function clearError(): void {
 	globalSttState.update((s) => ({ ...s, error: null }));
 }
 
+/** The user does not want the kept words. */
+export function dropUndelivered(): void {
+	globalSttState.update((s) => ({ ...s, undelivered: null }));
+}
+
+/** Hand the kept words over. Call from a click: the browser may need one to allow it. */
+export async function copyUndelivered(): Promise<void> {
+	const kept = get(globalSttState).undelivered;
+	if (!kept) return;
+	let error: string | null = null;
+	try {
+		await copyText(kept.text);
+	} catch {
+		error = COPY_ERROR_MESSAGE;
+	}
+	globalSttState.update((s) => s.undelivered !== kept ? s : { ...s, undelivered: error ? { ...kept, error } : null });
+}
+
 /**
  * Abandon voice input in flight. Explicit Discard removes owned speech;
  * navigation may retain the already-visible words with `discard: false`.
@@ -1214,7 +1273,7 @@ export function cancelVoiceInput({ discard = true }: { discard?: boolean } = {})
 	// Navigation also cleans up completed runs; only active recording needs a stop cue.
 	if (wasRecording) playEarcon('stop');
 	globalSttUpload.set(null);
-	globalSttState.set({ ...initialState });
+	globalSttState.update((s) => ({ ...initialState, undelivered: s.undelivered }));
 }
 
 /**

@@ -1066,7 +1066,7 @@
 	{/if}
 {/snippet}
 
-<div class="main-panel" class:no-bar={!header && hideTopBar}>
+<div class="main-panel" class:no-bar={!header && hideTopBar} class:narrow={!!header || phoneLayout.active}>
 	{#if header}
 		<!-- The mobile shell owns its header: one bar with these actions on its right. -->
 		{@render header({
@@ -1196,8 +1196,10 @@
 			{/key}
 		{/if}
 		<!-- Every notification draws here (#1823): under the header, centred on
-		     the chat column (not the side panel), outside the inert surface. -->
-		<NotificationDock span={chatColumnWidth} />
+		     the chat column (not the side panel), outside the inert surface. The
+		     phone's home has its own dock: under it, this one would draw each
+		     notice a second time, out of sight. -->
+		{#if !navigationOverlayOpen}<NotificationDock span={chatColumnWidth} />{/if}
 	</div>
 </div>
 
@@ -1248,6 +1250,12 @@
 		min-height: 0;
 		overflow: hidden;
 	}
+
+	/* A narrow page starts right under the header with a field or a button: the
+	   docked voice island gets a line of its own above it. */
+	.feature-panel { box-sizing: border-box; transition: padding-top var(--dur-move) var(--spring-move); }
+	.narrow .main-content:has(> :global(.notification-dock .island)) .feature-panel { padding-top: 56px; }
+	@media (prefers-reduced-motion: reduce) { .feature-panel { transition: none; } }
 
 	/* Kept-alive but off-screen panel: no layout, no paint, not focusable. */
 	.feature-panel.is-inactive {

@@ -1810,9 +1810,7 @@ describe('The phone app’s home', () => {
 		await tick();
 		const sheet = screen.getByRole('dialog', { name: 'Chat actions' });
 		expect(within(sheet).getAllByRole('button').map((n) => n.textContent?.trim() || n.getAttribute('aria-label')))
-			.toEqual(['Close', 'Settle', 'Snooze', 'Rename', 'Fork', 'More']);
-		await fireEvent.click(within(sheet).getByRole('button', { name: 'More' }));
-		expect(within(sheet).getByRole('button', { name: 'Copy chat ID' })).toBeTruthy();
+			.toEqual(['Close', 'Rename', 'Fork', 'Copy chat ID', 'Delete']);
 
 		// Escape on the question asked over the sheet answers the question alone.
 		await fireEvent.click(within(sheet).getByRole('button', { name: 'Delete' }));
@@ -1841,7 +1839,7 @@ describe('The phone app’s home', () => {
 		expect(screen.queryByRole('dialog', { name: 'Chat actions' })).toBeNull();
 	});
 
-	it('gives up the actions sheet’s Back step before the snooze picker takes its own', async () => {
+	it('offers a settled chat its way back in the actions sheet', async () => {
 		mocks.sessions.set([session('a', 'A chat', null, false)]);
 		sidebarGroups.set({ ...sidebarGroups.current, settled: false });
 		render(Sidebar, { props: sidebarProps });
@@ -1852,11 +1850,7 @@ describe('The phone app’s home', () => {
 		await vi.advanceTimersByTimeAsync(900);
 		await fireEvent.pointerUp(card, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
 		await tick();
-		backSteps.length = 0;
-		await fireEvent.click(within(screen.getByRole('dialog', { name: 'Chat actions' })).getByRole('button', { name: 'Snooze' }));
-		await tick();
-		await tick();
-		expect(screen.getByRole('dialog', { name: 'Snooze chat' })).toBeTruthy();
-		expect(backSteps).toEqual(['drawerChatActions leaves', 'drawerSnooze opens']);
+		const names = within(screen.getByRole('dialog', { name: 'Chat actions' })).getAllByRole('button').map((n) => n.getAttribute('aria-label') ?? n.textContent?.trim());
+		expect(names).toEqual(['Close', 'Move chat to Active', 'Rename', 'Fork', 'Copy chat ID', 'Delete']);
 	});
 });

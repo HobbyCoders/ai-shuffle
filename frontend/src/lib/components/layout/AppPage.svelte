@@ -21,7 +21,7 @@
 	import { onMount, onDestroy, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beginJourney, cancelJourney, claimNavigationOrigin, finishJourneyAfterPaint } from '$lib/services/journey-timing';
-	import { isAuthenticated, isAdmin } from '$lib/stores/auth.svelte';
+	import { auth, isAuthenticated, isAdmin } from '$lib/stores/auth.svelte';
 	import { memoryHealth } from '$lib/stores/memory-health.svelte';
 	import { ownerAgent } from '$lib/stores/agent.svelte';
 	import { needsYou } from '$lib/stores/needs-you.svelte';
@@ -60,8 +60,7 @@
 	// Layout components
 	import type { Snippet } from 'svelte';
 	import type { AppShellProps } from './app-shell';
-	import ActiveVoiceCallBar from '$lib/components/voice/ActiveVoiceCallBar.svelte';
-	import GlobalVoiceInput from '$lib/components/voice/GlobalVoiceInput.svelte';
+	import VoiceIsland from '$lib/components/voice/VoiceIsland.svelte';
 
 	// Modals
 	import KeyboardShortcutsModal from '$lib/components/KeyboardShortcutsModal.svelte';
@@ -634,9 +633,14 @@
 	// a narrow window mounts the sidebar only while it is open. Signing out
 	// or losing owner rights forgets it, and its actions with it (same cleanup
 	// rule as above): no email body or recipient outlives the session.
+	const accountKey = $derived.by(() => {
+		const who = $auth.status?.preference_identity;
+		return who ? `${who.user_type}:${who.user_id}` : null;
+	});
 	$effect(() => {
 		if (!$isAuthenticated || !$isAdmin) return;
-		const stop = untrack(() => ownerAgent.watch());
+		const owner = accountKey;
+		const stop = untrack(() => ownerAgent.watch(owner));
 		return () => untrack(() => { stop(); ownerAgent.reset(); agentActions.reset(); });
 	});
 	const groupToolCalls = $derived(chatPreferences.current?.groupToolCalls !== false);
@@ -728,7 +732,7 @@
 		<p class="text-muted-foreground">Checking connection...</p>
 	</div>
 {:else}
-	<ActiveVoiceCallBar onReturn={visitSession} />
+	<VoiceIsland onReturn={visitSession} />
 	<!-- App shell (desktop AppLayout or the mobile app's layout) around MainPanel -->
 	{@render shell({
 		isAdmin: $isAdmin,
@@ -781,7 +785,4 @@
 			ontagsupdated={() => loadAllTags()}
 		/>
 	{/if}
-
-	<!-- Global STT Indicator -->
-	<GlobalVoiceInput />
 {/if}

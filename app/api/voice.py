@@ -24,8 +24,8 @@ Deliberately small surface:
   Idempotent.
 * ``GET  /api/v1/voice/sessions/{id}/state`` — is a bridge attached, and is its
   sideband still connected.
-* ``GET  /api/v1/voice/agents`` — the agents a voice call can dispatch (those
-  with a voice assignment under Agents → Provider models → Voice).
+* ``GET  /api/v1/voice/agents`` — the agents a voice call can dispatch
+  (those with a usable model that are not kept out of calls).
 """
 
 import asyncio
@@ -42,7 +42,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.api.auth import get_api_user_from_request, require_auth
-from app.api.sessions_helpers import check_session_access_for_api_user
+from app.api.sessions_helpers import api_user_may_use_profile, check_session_access_for_api_user
 from app.db import database
 from app.db.async_database import run_sync
 from app.core.voice_models import (
@@ -360,8 +360,10 @@ async def get_voice_providers(http_request: Request, token: str = Depends(requir
     )
 
 
-def list_voice_agents() -> List[Dict[str, Any]]:
+def list_voice_agents(api_user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """The voice-dispatchable roster with a display name for each leg.
+
+    A key with assigned agents sees only those, as in ``GET /agents``.
 
     Synchronous (call via ``run_sync``). Read from the same resolver the bridge
     dispatches through, so what Settings shows is exactly what a call can use.
@@ -370,7 +372,9 @@ def list_voice_agents() -> List[Dict[str, Any]]:
 
     names: Dict[str, str] = {}
     out: List[Dict[str, Any]] = []
-    for target in available_voice_subagents():
+    for target in available_voice_subagents(api_user_id=(api_user or {}).get("id")):
+        if not api_user_may_use_profile(api_user, target.id):
+            continue
         provider_id = target.provider_id
         if provider_id and provider_id not in names:
             try:
@@ -392,13 +396,14 @@ def list_voice_agents() -> List[Dict[str, Any]]:
 
 
 @router.get("/agents", response_model=List[VoiceAgent])
-async def get_voice_agents(token: str = Depends(require_auth)):
+async def get_voice_agents(http_request: Request, token: str = Depends(require_auth)):
     """List the agents a voice call can dispatch work to.
 
     Empty is the Settings surface's cue to point at the Agents editor: an
-    agent joins this list by getting a model under Provider models → Voice.
+    agent is in this list when its own model (or the subagent default) can run,
+    unless its Voice calls choice on the Models tab is off or names another model.
     """
-    return await run_sync(list_voice_agents)
+    return await run_sync(list_voice_agents, get_api_user_from_request(http_request))
 
 
 @router.post("/preview")

@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('$lib/stores/auth.svelte', async () => {
 	const { writable } = await import('svelte/store');
 	// session-switcher reads auth.current.status to skip a preview's device-key write.
-	return { isAuthenticated: writable(true), isAdmin: writable(true), auth: { current: { status: null } } };
+	return { isAuthenticated: writable(true), isAdmin: writable(true), auth: { ...writable({ status: null }), current: { status: null } } };
 });
 vi.mock('$lib/stores/active-session', async () => {
 	const { writable } = await import('svelte/store');
@@ -46,8 +46,7 @@ vi.mock('$lib/stores/session/v2/feed-controller', () => ({
 	feedController: { start: vi.fn(), stop: vi.fn(), invalidate: vi.fn(), isFeeding: () => false, isReducerStreaming: () => false, retractOptimisticSend: vi.fn(), clearOptimisticSend: vi.fn(), cachedPatch: () => null, reconcileRunningTasks: () => false, hasAppliedUsage: () => false },
 	OPTIMISTIC_STREAMING_ON: { isStreaming: true, optimisticStreaming: true }
 }));
-vi.mock('$lib/components/voice/ActiveVoiceCallBar.svelte', () => ({ default: () => ({}) }));
-vi.mock('$lib/components/voice/GlobalVoiceInput.svelte', () => ({ default: () => ({}) }));
+vi.mock('$lib/components/voice/VoiceIsland.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/KeyboardShortcutsModal.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/ImportSessionModal.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/TagManager.svelte', () => ({ default: () => ({}) }));

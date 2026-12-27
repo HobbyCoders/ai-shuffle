@@ -89,13 +89,15 @@ Rewritten 2026-12-25, after the owner called the first version's submenus too cl
 
 > **A sheet opens with one large thing and at most three more. The rest is behind "More".**
 
-The menu of places is the exception: it has no More. Every place is one tap, the four used most large on the left and the rest small beside them. A place says one short fact only when there is something to know, and the connected worker's name is the title. Pressing the menu button, sliding up to a place and letting go is one movement (`mobile/src/shell/menu-slide.ts`).
+A menu of plain actions has no large line, because none of them is the likely one: Chat actions shows every action at one size with its icon (Rename, Fork, Copy chat ID, then More). Settle and Snooze are swipes on the chat's row in the list and are not repeated there (owner, 2026-12-26).
 
-- **One large line** (28 px) is what the person most likely wants. The rows under it are 52 px high with 17 px text, no icons, no dividers and no section headings.
+The menu of places is another exception: it has no More. Every place is one tap, the four used most large on the left and the rest small beside them. A place says one short fact only when there is something to know, and the connected worker's name is the title. Pressing the menu button, sliding up to a place and letting go is one movement (`mobile/src/shell/menu-slide.ts`).
+
+- **One large line** (28 px) is what the person most likely wants. The rows under it are 52 px high with 17 px text, no icons (a menu of plain actions has them), no dividers and no section headings.
 - **One value per row**, at the right, and no sentence under it. A row that can do nothing now is not shown.
-- **More** opens in place: the sheet grows and the word becomes "Less". More, Android Back and Escape each close it before they close the sheet.
+- **More** opens in place: the sheet grows and the word becomes "Less". More, Android Back and Escape each close it before they close the sheet. A swipe up anywhere on the sheet opens it too, and a swipe down over the rows closes it.
 - **A page** (a list, a form) slides in with a Back button and replaces the menu. Back returns to the menu as it was, with focus on the row that opened the page.
-- The sheet floats 8 px off the screen's edges, is as tall as its content and scrolls past 72 px under the top. Drag down, tap outside, Close, Escape and Android Back close it. Focus is trapped while it is open and returns to the control that opened it, and a second tap never lands on what was under the sheet.
+- The sheet floats 8 px off the screen's edges, is as tall as its content and scrolls past 72 px under the top. Dragging the handle down (the line the title is on), a tap outside, Close, Escape and Android Back close it; a drag that starts on the rows never does. Focus is trapped while it is open and returns to the control that opened it, and a second tap never lands on what was under the sheet.
 
 A pick from a page takes the person back one step: to the composer when the page was opened straight from there, otherwise to the menu. Everything on the menu itself (effort, permission, speed, Away) stays put, because the sheet is where its result shows.
 
@@ -196,7 +198,7 @@ The desktop composer does not change.
 
 ## Acceptance
 
-- Every phone sheet opens with one large thing and at most three more, then More. Everything else is under More or on a page, and nothing is dropped.
+- Every phone sheet opens with one large thing and at most three more, then More; a menu of plain actions opens with rows of one size. Everything else is under More or on a page, and nothing is dropped.
 - Android Back and Escape close one layer at a time: a page or a waiting Bypass, then More, then the sheet.
 - Bypass needs a second, separate tap. A double tap on "Bypass" does not turn it on.
 - Usage is on the first level from 80% full, and under More below that.

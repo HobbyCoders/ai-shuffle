@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('$lib/stores/auth.svelte', async () => {
  const { writable } = await import('svelte/store');
- return { isAuthenticated: writable(true), isAdmin: writable(true) };
+ return { isAuthenticated: writable(true), isAdmin: writable(true), auth: writable({ status: null }) };
 });
 vi.mock('$lib/stores/active-session', async () => {
  const { writable } = await import('svelte/store');
@@ -45,8 +45,7 @@ vi.mock('$lib/api/client', () => ({ getTags: vi.fn().mockResolvedValue([]) }));
 vi.mock('$lib/api/owner-agent', () => ({ getOwnerAgent: mocks.getOwnerAgent, startOwnerAgent: vi.fn(), retireOwnerAgent: vi.fn() }));
 // These are unrelated shell peripherals. The production AppPage lifecycle and
 // its actual shell callback wiring below remain mounted and exercised.
-vi.mock('$lib/components/voice/ActiveVoiceCallBar.svelte', () => ({ default: () => ({}) }));
-vi.mock('$lib/components/voice/GlobalVoiceInput.svelte', () => ({ default: () => ({}) }));
+vi.mock('$lib/components/voice/VoiceIsland.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/KeyboardShortcutsModal.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/ImportSessionModal.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/TagManager.svelte', () => ({ default: () => ({}) }));

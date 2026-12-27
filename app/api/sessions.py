@@ -1675,8 +1675,8 @@ async def write_title_and_status(existing: dict, title: Optional[str],
                                  session_status: Optional[str] = None) -> Optional[dict]:
     """The app's one title (and status) write: the row, its CLI transcript, open clients.
 
-    ``PATCH /sessions/{id}`` and renaming the always-on agent by talking
-    (``app.core.agent_settings``) both land here, so other tabs, devices and
+    ``PATCH /sessions/{id}`` and renaming the always-on agent
+    (``agent_settings.retitle_conversation``) both land here, so other tabs, devices and
     a mirrored copy follow either one the same way. For a chat another worker
     runs, the route renames it there first (``app.network.session_title``);
     this then only brings the copy here up to date.

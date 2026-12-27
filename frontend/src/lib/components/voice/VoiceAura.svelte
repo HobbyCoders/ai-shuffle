@@ -81,26 +81,14 @@
 		still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 		measure();
 		readTheme();
-		const panel = surface?.() ?? host.parentElement;
-		const move = (event: PointerEvent) => {
-			// Not over a control: there the mouse is pressing something, not playing.
-			const free = event.pointerType === 'mouse' && !(event.target as Element).closest('button, a, input');
-			mouse = free ? toLocal(event.clientX, event.clientY) : null;
-		};
-		const leave = () => { mouse = null; };
-		panel?.addEventListener('pointermove', move);
-		panel?.addEventListener('pointerleave', leave);
 		const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
 		resize?.observe(host);
 		// The theme can change under a long call.
 		const themeChange = new MutationObserver(readTheme);
 		themeChange.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
 		release = () => {
-			panel?.removeEventListener('pointermove', move);
-			panel?.removeEventListener('pointerleave', leave);
 			resize?.disconnect();
 			themeChange.disconnect();
-			mouse = null;
 		};
 		last = performance.now();
 		frame = requestAnimationFrame(tick);
@@ -140,6 +128,26 @@
 
 	$effect(() => {
 		if (mode !== 'off' && canvas) untrack(start);
+	});
+
+	const shows = $derived(mode !== 'off');
+	// On its own, because the surface can be bound after the dots start.
+	$effect(() => {
+		const panel = shows ? surface?.() ?? host?.parentElement : null;
+		if (!panel) return;
+		const move = (event: PointerEvent) => {
+			// Not over a control: there the mouse is pressing something, not playing.
+			const free = event.pointerType === 'mouse' && !(event.target as Element).closest('button, a, input');
+			mouse = free ? toLocal(event.clientX, event.clientY) : null;
+		};
+		const leave = () => { mouse = null; };
+		panel.addEventListener('pointermove', move);
+		panel.addEventListener('pointerleave', leave);
+		return () => {
+			panel.removeEventListener('pointermove', move);
+			panel.removeEventListener('pointerleave', leave);
+			leave();
+		};
 	});
 	onDestroy(stop);
 </script>

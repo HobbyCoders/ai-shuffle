@@ -7,7 +7,7 @@
 // starters; a starter puts its words in the composer and sends nothing.
 // Guards: the row missing or repeated in a lane, the count shown with nothing
 // waiting, the row carrying chat actions the server would refuse, the open
-// conversation offering Move, Rename or Delete (it is pinned), the greeting
+// conversation offering Move or Delete (it is pinned), Rename not naming the agent, the greeting
 // missing (or the plain "Conversation cleared" in its place), a starter that
 // sends or leaves the composer empty, "Retire agent…" missing from the menu or
 // retiring without asking, the row staying after a retire, the retired
@@ -241,19 +241,27 @@ await runJourney({
 				await expectAccess(page, 'Bypass', { reselect: true });
 				expect(!await page.evaluate(() => window.__agentPermissionWrite), 'reselecting the default never saves Bypass on the chat');
 
-				await mark('the open conversation offers no move, rename or delete');
+				await mark('the open conversation offers no move or delete');
 				// Pinned to its worker: the runner chip is read-only, not the Move menu.
 				expect((await page.getByRole('button', { name: /^Runner: / }).count()) === 0,
 					'the agent conversation has no Move to another worker menu');
 				await page.locator('button.title-trigger[aria-haspopup="menu"]').first().click();
 				const actions = page.getByRole('menu', { name: 'Chat actions' });
 				await actions.getByRole('menuitem', { name: 'Copy session ID' }).waitFor({ timeout: 10_000 });
-				for (const gone of ['Rename chat', 'Delete']) {
+				for (const gone of ['Rename chat', 'Delete']) { // "Rename…" names the agent instead.
 					expect((await actions.getByRole('menuitem', { name: gone }).count()) === 0,
 						`the agent conversation's menu offers no ${gone}`);
 				}
-				await page.keyboard.press('Escape');
-				await actions.waitFor({ state: 'detached', timeout: 10_000 });
+
+				await mark('rename the agent');
+				await actions.getByRole('menuitem', { name: 'Rename…' }).click();
+				const field = page.getByRole('textbox', { name: 'Rename agent' });
+				await field.fill('Juno');
+				await field.press('Enter');
+				await page.locator('button.title-trigger').filter({ hasText: 'Juno' }).waitFor({ timeout: 10_000 });
+				// The row too, where it is beside the chat (a phone's list is closed).
+				await page.waitForFunction(() => document.querySelector('[data-agent-greeting] p')?.textContent?.startsWith('I am Juno.')
+					&& (document.querySelector('[data-agent-row]')?.getAttribute('aria-label') ?? 'Juno, ').startsWith('Juno, '), null, { timeout: 10_000 });
 
 				await mark('pick a starter');
 				await page.getByRole('group', { name: 'Ways to start' }).getByRole('button', { name: STARTER }).click();

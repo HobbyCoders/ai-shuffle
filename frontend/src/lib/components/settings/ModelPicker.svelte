@@ -49,6 +49,8 @@
 		/** Offer an empty assignment for provider-scoped subagent configuration. */
 		allowEmpty?: boolean;
 		emptyLabel?: string;
+		/** Further choices above the models that are not models themselves (e.g. "Not in voice calls"). */
+		extraOptions?: { value: string; label: string }[];
 		/** Optional friendly trigger label when a saved value is not in the catalog. */
 		fallbackLabel?: string;
 		/**
@@ -73,6 +75,7 @@
 		providerScope,
 		allowEmpty = false,
 		emptyLabel = 'Unavailable as subagent',
+		extraOptions = [],
 		fallbackLabel,
 		allowCustom = true,
 		apiKeyOnly = false
@@ -86,7 +89,7 @@
 	const pickerId = $props.id();
 	const selectionId = `${pickerId}-selection`;
 
-	const leadingRows = $derived(allowEmpty ? [{ value: '', label: emptyLabel }] : []);
+	const leadingRows = $derived([...(allowEmpty ? [{ value: '', label: emptyLabel }] : []), ...extraOptions]);
 	const trailingRows = $derived(
 		allowCustom && !providerModelsOnly && !providerScope
 			? [{ value: CUSTOM_VALUE, label: 'Custom…' }]
@@ -185,7 +188,8 @@
 		currentOption ? catalog.groups.find((g) => g.key === currentOption.groupKey) : undefined
 	);
 	const currentLabel = $derived.by(() => {
-		if (allowEmpty && !value) return emptyLabel;
+		const extra = leadingRows.find((r) => r.value === value);
+		if (extra) return extra.label;
 		if (value === CUSTOM_VALUE) return 'Custom…';
 		if (currentOption) return currentOption.label;
 		if (fallbackLabel) return fallbackLabel;

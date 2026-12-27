@@ -3,9 +3,11 @@
 	 * PhoneSheet — the phone app's one bottom sheet.
 	 *
 	 * One rounded panel floating at the bottom: a grab handle, one title with a
-	 * 44px Close, and a PhoneMenu under it (phone-sheet.css). Pull it down, flick
-	 * it, tap the dimmed page, press Escape or Android Back to close it; an open
-	 * "More" inside it closes first (sheet-layers.ts).
+	 * 44px Close, and a PhoneMenu under it (phone-sheet.css). Pull or flick it down
+	 * by its handle (the line the title is on), tap the dimmed page, press Escape
+	 * or Android Back to close it; Escape and Back close an open "More" inside it
+	 * first (sheet-layers.ts). A swipe up over it opens More, one down over its
+	 * content closes More again and never the sheet.
 	 *
 	 * It is as tall as its content, up to 82% of the screen, and springs to its
 	 * new height when a tap changes what it shows; `tall` fills the
@@ -21,7 +23,7 @@
 	import { focusTrap } from './focus-trap';
 	import { portal } from './portal';
 	import { shieldTaps } from './tap-shield';
-	import { growsWithContent, provideSheetLayers } from './sheet-layers';
+	import { growsWithContent, provideSheetLayers, swipesForMore } from './sheet-layers';
 	import { reducedMotion } from '$lib/motion/spring';
 	import { canStartSheetDrag, moveSheetDrag, sheetDragDismisses, startSheetDrag, type SheetDrag } from './sheet-drag';
 	import './phone-sheet.css';
@@ -118,7 +120,7 @@
 		if (!stepBack()) onClose();
 	}
 
-	// ── Pull down to close ────────────────────────────────────────────────
+	// ── Pull the handle down to close (swipesForMore has the content) ─────
 	let drag: SheetDrag | null = null;
 	let dragY = $state(0);
 	let dragging = $state(false);
@@ -131,7 +133,8 @@
 		};
 		const start = (event: TouchEvent) => {
 			if (event.touches.length !== 1) return end(event, true);
-			drag = startSheetDrag(point(event), canStartSheetDrag(event.target, node));
+			const byHandle = !!(event.target as Element | null)?.closest?.('.phone-sheet-head');
+			drag = byHandle ? startSheetDrag(point(event), canStartSheetDrag(event.target, node)) : null;
 		};
 		const move = (event: TouchEvent) => {
 			if (!drag || moveSheetDrag(drag, point(event)) !== 'drag') return;
@@ -192,6 +195,7 @@
 			use:focusTrap={{ initial: initialFocus, returnFocus: holdsFocus }}
 			use:obscuresTranscript={true}
 			use:pullToClose
+			use:swipesForMore={layers}
 			use:growsWithContent
 		>
 			<header class="phone-sheet-head" class:bare={heading === null}>

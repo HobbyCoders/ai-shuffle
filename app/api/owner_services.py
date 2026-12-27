@@ -128,6 +128,34 @@ async def create_owner_agent(body: OwnerAgentCreate | None = None) -> Any:
         raise HTTPException(409, str(exc)) from exc
 
 
+class OwnerAgentRename(BaseModel):
+    """The always-on agent's new name: one line, trimmed, 1 to 80 characters."""
+    model_config = ConfigDict(extra="forbid")
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _clean(cls: type[OwnerAgentRename], value: str) -> str:
+        from app.core.owner_agent import clean_name
+
+        return clean_name(value)
+
+
+@_agent_routes.patch("/agent")
+async def rename_owner_agent(body: OwnerAgentRename) -> Any:
+    """Rename the owner's agent and its conversation; the agent as ``GET`` shows it.
+
+    409 with a sentence, and nothing renamed, when there is no agent or its
+    worker is offline or needs an update.
+    """
+    from app.core import owner_agent
+
+    try:
+        return await owner_agent.rename(body.name)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @_agent_routes.delete("/agent")
 async def retire_owner_agent() -> Any:
     """Retire the owner's agent: it stops, its duties stop, its chat becomes ordinary.

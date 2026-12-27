@@ -1313,33 +1313,25 @@ html.desktop.desktop-blurred :is(.sb-head, .topbar) {
 }
 
 /* ---- Unified strip -------------------------------------------------------
-   The sidebar's black plane continues across the whole window: the main
-   panel's top bar takes the sidebar colours, and the card under the strip
-   (AppLayout) brings its own edge. The strip holds what the two
-   headers already held: brand, search and bell on the left; sidebar toggle,
-   breadcrumb, the current page's actions and the account badge on the
-   right. Nothing else moves up here. */
+   The sidebar's header and the main panel's top bar are one strip at the top
+   of the window. The top bar belongs to the card it heads (AppLayout), in the
+   card's colours. */
 html.desktop .topbar {
-	background: var(--sidebar);
-	color: var(--sidebar-foreground);
 	/* The transparent border keeps the strip's content box unchanged. */
 	border-bottom-color: transparent;
 }
-/* A window zoomed below 768px has no card: the strip needs its own hairline,
-   drawn under it because the OS paints the caption buttons over the strip. */
-html.desktop .app-shell:not(.with-rail) .topbar:not(.no-rule) {
-	box-shadow: 0 1px 0 var(--sidebar-border);
+/* The rule is drawn under the strip because the OS paints the caption buttons
+   over all of it. */
+html.desktop .topbar:not(.no-rule) {
+	box-shadow: 0 1px 0 var(--border);
 }
-/* On a page without a top bar the window buttons are over the strip above the
-   card, so the page's own actions need not step aside for them. */
+/* A page without a top bar starts under an empty strip of the card's own, so
+   its actions need not step aside for the window buttons. */
 html.desktop .with-rail .main-panel .st-dtop {
 	inset-inline-end: var(--st-gutter);
 }
 html.desktop .with-rail .page-terminal > .bar {
 	padding-right: 14px;
-}
-html.desktop .topbar .tb-icon:hover {
-	background: var(--sidebar-accent);
 }
 /* Page actions lent to the strip keep their own button styles; only the
    spacing is normalised so pages with a primary button and pages with a

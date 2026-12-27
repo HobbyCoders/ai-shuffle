@@ -24,15 +24,16 @@
 	 * default (no pinned model), use one model of its own whichever provider
 	 * calls it, or pin a model per provider. Without the
 	 * endpoint (an older worker answers 404) only the per-provider pickers show,
-	 * as before. Voice has its own card either way.
+	 * as before. The last row is voice calls: they use this agent's model unless
+	 * the owner keeps the agent out of calls or picks another model for them.
 	 */
 	import type { SubagentDefault } from '$lib/api/subagentDefault';
 	import RowGroup from '$lib/components/settings/rows/RowGroup.svelte';
 	import SettingRow from '$lib/components/settings/rows/SettingRow.svelte';
 	import InlineBanner from '$lib/components/settings/rows/InlineBanner.svelte';
 	import ModelPicker from '$lib/components/settings/ModelPicker.svelte';
-	import { ANY_PROVIDER_KEY, NATIVE_PROVIDER_KEY, VOICE_PROVIDER_KEY, subagentPickerValue } from '$lib/constants/models';
-	import { modelMode, pinnedModel, type ModelMode } from './agentList';
+	import { ANY_PROVIDER_KEY, NATIVE_PROVIDER_KEY, VOICE_OFF, VOICE_PROVIDER_KEY, isRegistryHydrated, subagentPickerValue } from '$lib/constants/models';
+	import { modelMode, pinnedModel, runnableModel, voiceModel, type ModelMode } from './agentList';
 	import { onMount, untrack } from 'svelte';
 	import { providers as providersStore } from '$lib/stores/providers.svelte';
 	import { claudeInUse, claudeUsageRecorded } from '$lib/components/settings/providers/providers-model';
@@ -86,6 +87,19 @@
 	$effect(() => {
 		const current = stored;
 		untrack(() => (stash = { ...stash, [current]: undefined }));
+	});
+
+	/** What a voice call runs this agent on while it has no voice choice of its own. */
+	const followed = $derived(voiceModel(providerModels, subagentDefault?.model, providers, getClaudeAuth()));
+	const cannotRun = $derived(
+		!!followed && isRegistryHydrated() && !runnableModel(followed, providers, getClaudeAuth())
+	);
+	const voice = $derived(providerModels[VOICE_PROVIDER_KEY] || '');
+	const voiceHint = $derived.by(() => {
+		if (voice === VOICE_OFF) return "Calls can't hand it work.";
+		if (voice) return 'Its model when a call hands it work.';
+		if (cannotRun) return "Not offered: this model can't run here now.";
+		return followed ? 'When a call hands it work.' : 'Not offered until this agent has a model.';
 	});
 
 	let changing = $state(false);
@@ -196,6 +210,22 @@
 	{/if}
 {/snippet}
 
+{#snippet voiceRow()}
+	<!-- Voice is not a provider: the call is funded by its own row, and the
+	     workers it dispatches can run on any leg. -->
+	<SettingRow label="Voice calls" hint={voiceHint}>
+		<ModelPicker
+			label="Voice calls"
+			value={voice}
+			allowEmpty
+			emptyLabel={followed ? `Same as this agent (${modelLabel(followed)})` : 'Same as this agent'}
+			extraOptions={[{ value: VOICE_OFF, label: 'Not in voice calls' }]}
+			allowCustom={false}
+			onSelect={(value) => setProviderModel(VOICE_PROVIDER_KEY, value)}
+		/>
+	</SettingRow>
+{/snippet}
+
 {#if defaultError}
 	<InlineBanner>{defaultError}</InlineBanner>
 {/if}
@@ -280,6 +310,7 @@
 				{/if}
 			{/each}
 		</div>
+		{@render voiceRow()}
 	</RowGroup>
 	{#if mode === 'pinned'}
 		<p class="st-note">Leave a provider empty to hide it there.</p>
@@ -287,25 +318,10 @@
 {:else}
 	<RowGroup title="Models">
 		{@render pickers()}
+		{@render voiceRow()}
 	</RowGroup>
 	<p class="st-note">Leave a provider empty to hide it there.</p>
 {/if}
-
-<RowGroup title="Voice calls">
-	<!-- Voice is not a provider: a voice call is funded by an OpenAI Realtime
-	     row, but the workers it dispatches can run on any leg. This picks that
-	     leg and is what makes the agent dispatchable from a call at all. -->
-	<SettingRow label="Voice" hint="When voice hands off.">
-		<ModelPicker
-			label="Voice"
-			value={providerModels[VOICE_PROVIDER_KEY] || ''}
-			allowEmpty
-			emptyLabel="Not in voice calls"
-			allowCustom={false}
-			onSelect={(value) => setProviderModel(VOICE_PROVIDER_KEY, value)}
-		/>
-	</SettingRow>
-</RowGroup>
 
 <style>
 	.valtx {
@@ -333,7 +349,8 @@
 		display: flex;
 		justify-content: flex-end;
 	}
-	.tiers > * + .tier {
+	.tiers > * + .tier,
+	.tiers + :global(.st-row) {
 		border-top: 1px solid var(--st-border);
 	}
 	.tier {
