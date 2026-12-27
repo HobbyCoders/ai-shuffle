@@ -213,7 +213,8 @@ async def test_pre_approved_tools_and_the_status_tool_do_not_ask(rows):
     for name in ("Read", "Grep", "Recall", "TodoWrite", "Plan", "Note", "Ledger", "ScheduleWakeup",
                  gtools.STATUS_TOOL, "gmail_search_threads", "calendar_list_events", "drive_search_files"):
         assert not await _asks(name, {}), name
-    # Writing a draft is not pre-approved.
+    # Writing a draft is not pre-approved: only the agent's own conversation
+    # drafts without asking (tests/core/test_agent_draft_permissions.py).
     assert await _asks("gmail_create_draft", {"to": ["a@example.test"]})
 
 
@@ -622,7 +623,9 @@ async def test_native_google_catalog_uses_direct_tools_even_after_sign_out(
     assert "run_python" not in await surface()
 
 
-async def test_native_google_draft_still_asks_in_bypass(signed_in_conversation):
+async def test_native_google_draft_still_asks_in_bypass_outside_the_agents_conversation(signed_in_conversation):
+    """Neither chat here is the owner agent's (there is no agent row), where a
+    draft needs no card (tests/core/test_agent_draft_permissions.py)."""
     from fluid.hooks.bus import HookDecision
 
     asked, _calls, _seen, ran, result = await _native_turn(

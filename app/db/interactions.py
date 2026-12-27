@@ -209,13 +209,16 @@ def answer_question_and_enqueue(
 
 
 def cancel_interaction(interaction_id: str, *, _conn: Any = None) -> bool:
-    """Cancel a pending interaction. False if it is no longer pending."""
+    """Cancel a pending interaction. False if it is no longer pending, or is a
+    request already let go "not run yet" (:func:`mark_interaction_released`):
+    its answer or expiry ends that one. Guarded here, so a release that lands
+    after the caller read the row still wins."""
     session_id = None
     with (nullcontext(_conn) if _conn is not None else get_db()) as conn:
         cursor = conn.cursor()
         cursor.execute(
             "UPDATE pending_interactions SET state='cancelled' "
-            "WHERE id=%s AND state='pending'",
+            "WHERE id=%s AND state='pending' AND payload->>'released' IS NULL",
             (interaction_id,),
         )
         cancelled = cursor.rowcount > 0
@@ -480,6 +483,20 @@ def get_pending_interactions(session_id: str) -> List[Dict[str, Any]]:
             "WHERE session_id=%s AND state='pending' AND (expires_at IS NULL OR expires_at >= NOW()) "
             "ORDER BY created_at",
             (session_id,),
+        )
+        rows = rows_to_list(cursor.fetchall())
+    return [r for r in (_parse_row(row) for row in rows) if r is not None]
+
+
+def get_all_pending(kind: str) -> List[Dict[str, Any]]:
+    """Every chat's pending, unexpired interactions of ``kind``, oldest first."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM pending_interactions "
+            "WHERE state='pending' AND kind=%s AND (expires_at IS NULL OR expires_at >= NOW()) "
+            "ORDER BY created_at",
+            (kind,),
         )
         rows = rows_to_list(cursor.fetchall())
     return [r for r in (_parse_row(row) for row in rows) if r is not None]

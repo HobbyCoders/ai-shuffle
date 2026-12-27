@@ -168,6 +168,9 @@
 			$activeView?.type === 'session' &&
 			$activeView.sessionId === sessionId &&
 			$activeSession?.sessionId === sessionId;
+		// It outranks the address the app loaded on, open already or not. Only a
+		// link to this same chat stays boot's to finish (the reopen in onMount).
+		if (!alreadyOpen || $pendingDeepLink !== sessionId) navigationClaimed = true;
 		if (!alreadyOpen) visitSession(sessionId);
 		// Once the open has bound the chat (a frame later when the sidebar closes first).
 		if (validPostId(postId)) requestAnimationFrame(() => pendingFocus.set({ sessionId, postId }));
@@ -223,9 +226,95 @@
 		_refreshBoard();
 	}
 
+	function registerShortcuts() {
+		shortcutRegistrations = [
+			// Ctrl+K: Spotlight, or Settings search while Settings is on screen.
+			registerSearchShortcut({
+				isSpotlightOpen: () => showSpotlight,
+				setSpotlightOpen: (open) => { showSpotlight = open; }
+			}),
+			registerShortcut({
+				id: 'new-chat',
+				description: 'New chat session',
+				key: 'n',
+				cmdOrCtrl: true,
+				category: 'chat',
+				// Ctrl/Cmd+N types nothing, so it also works from the message
+				// editor, where the cursor usually is. Other fields keep it off.
+				allowInInput: isMessageEditorKey,
+				action: () => {
+					if (phoneHome.open) pushNewChatHistory();
+					handleNewSession();
+				}
+			}),
+			registerShortcut({
+				id: 'pick-project',
+				description: 'Pick a project (new session)',
+				...PROJECT_PICKER_SHORTCUT,
+				category: 'chat',
+				// From the message editor too, like Ctrl/Cmd+N, and inside the
+				// open picker. Anywhere but the new-session screen it declines,
+				// so the browser's own Cmd/Ctrl+P (print) is untouched.
+				allowInInput: (e) => isMessageEditorKey(e) || isProjectPickerKey(e),
+				action: () => (openProjectPicker() ? undefined : NOT_HANDLED)
+			}),
+			registerShortcut({
+				id: 'show-shortcuts',
+				description: 'Show keyboard shortcuts',
+				key: '/',
+				cmdOrCtrl: true,
+				category: 'general',
+				action: () => { showKeyboardShortcuts = !showKeyboardShortcuts; }
+			}),
+			registerShortcut({
+				id: 'show-shortcuts-question',
+				description: 'Show keyboard shortcuts',
+				key: '?',
+				category: 'general',
+				action: () => { showKeyboardShortcuts = true; }
+			}),
+			registerShortcut(closeModalShortcut([
+				{ isOpen: () => showKeyboardShortcuts, close: () => { showKeyboardShortcuts = false; } },
+				{ isOpen: () => showSpotlight, close: () => { showSpotlight = false; } },
+				{ isOpen: () => showImportModal, close: () => { showImportModal = false; } },
+				{ isOpen: () => showTagManager, close: () => { showTagManager = false; } }
+			])),
+			registerShortcut({
+				id: 'open-settings',
+				description: 'Open settings',
+				key: ',',
+				cmdOrCtrl: true,
+				category: 'navigation',
+				action: () => handleOpenFeature('settings')
+			}),
+			registerShortcut({
+				id: 'open-profiles',
+				description: 'Open agents',
+				key: 'p',
+				cmdOrCtrl: true,
+				shift: true,
+				category: 'navigation',
+				action: () => handleOpenFeature('profile')
+			}),
+			registerShortcut({
+				id: 'advanced-search',
+				description: 'Search everything',
+				key: 'f',
+				cmdOrCtrl: true,
+				shift: true,
+				category: 'navigation',
+				action: () => { showSpotlight = !showSpotlight; }
+			})
+		];
+	}
+
 	const bootstrapKey = $props.id();
 	let cancelBootstrapPaint = () => {};
-	onDestroy(() => { cancelBootstrapPaint(); cancelJourney('app.bootstrap', bootstrapKey); });
+	let stopNotingTraversal = () => {};
+	// Sign-out can take the page down while onMount still waits: it must stop there,
+	// or this page's keys and listeners would outlive it and win over the next page's.
+	let destroyed = false;
+	onDestroy(() => { destroyed = true; stopNotingTraversal(); cancelBootstrapPaint(); cancelJourney('app.bootstrap', bootstrapKey); });
 	onMount(async () => {
 		// The root layout owns auth routing and delays this mount until verified.
 		if (!$isAuthenticated) return;
@@ -248,6 +337,7 @@
 		let traversedDuringBoot = false;
 		const noteTraversal = () => { traversedDuringBoot = true; };
 		window.addEventListener('popstate', noteTraversal);
+		stopNotingTraversal = () => window.removeEventListener('popstate', noteTraversal);
 		const deepLinkSessionId = deepLinkSessionIdFrom(bootSearch);
 		const note = pendingOpening();
 		const opening = !deepLinkSessionId && note?.generation === getInitGeneration() ? note : null;
@@ -282,6 +372,7 @@
 		const initializing = activeSession.init({ deepLinkSessionId });
 		const initGeneration = getInitGeneration();
 		await initializing;
+		if (destroyed) return;
 		performance.mark?.('shuffle:boot.init.end');
 		// The layout's explicit New Chat wins over an older backend session
 		// snapshot (see below). Settle that now, not after the loads: until then
@@ -294,10 +385,20 @@
 		// different chat after them is one the user created or opened meanwhile,
 		// and the reconcile must not close it (#811).
 		const sessionAfterInit = $activeSession?.sessionId ?? null;
+		// Keys and notification taps open chats, so they start once init has
+		// restored this tab's chat and connected: moving on before that cancels
+		// both. They do not wait for the loads below (#1859).
+		registerShortcuts();
+		openSessionEventHandler = (event: Event) => {
+			const detail = (event as CustomEvent).detail;
+			handleNotificationOpenSession(detail?.sessionId, detail?.focus);
+		};
+		window.addEventListener('open-session', openSessionEventHandler);
 		// Finish the New Chat's remembered project and branch as soon as the
 		// catalog is in, even under text typed while it loaded.
 		const catalogLoaded = catalogLoad.then(() => activeSession.resolveComposerDefaultsAfterCatalog());
 		await Promise.all([earlyData ?? loadIndependentData(), catalogLoaded]);
+		if (destroyed) return;
 		// Sessions were just loaded — seed the board-refresh debounce so the first
 		// board render / focus event doesn't immediately refetch the same list.
 		_lastBoardRefresh = Date.now();
@@ -401,18 +502,11 @@
 		// A Settings address (`?settings=<page>`) opens that page; a chat link
 		// outranks it and only clears it from the address bar. After a Back or
 		// Forward during boot the entry now on screen says what to show.
-		window.removeEventListener('popstate', noteTraversal);
+		stopNotingTraversal();
 		const settingsSearch = deepLinkSessionId ? '' : traversedDuringBoot ? window.location.search : bootSearch;
 		openSettingsAddress(settingsSearch, navigationClaimed);
 
 		cancelBootstrapPaint = finishJourneyAfterPaint('app.bootstrap', bootstrapKey);
-
-		// The in-app notification bell opens the relevant session without a reload.
-		openSessionEventHandler = (event: Event) => {
-			const detail = (event as CustomEvent).detail;
-			handleNotificationOpenSession(detail?.sessionId, detail?.focus);
-		};
-		window.addEventListener('open-session', openSessionEventHandler);
 
 		if (opening) {
 			const place = activeSession.current;
@@ -443,87 +537,6 @@
 		document.addEventListener('visibilitychange', visibilityChangeHandler);
 		focusHandler = () => refreshBoardIfVisible();
 		window.addEventListener('focus', focusHandler);
-
-		// Register keyboard shortcuts
-		shortcutRegistrations = [
-			// Ctrl+K: Spotlight, or Settings search while Settings is on screen.
-			registerSearchShortcut({
-				isSpotlightOpen: () => showSpotlight,
-				setSpotlightOpen: (open) => { showSpotlight = open; }
-			}),
-			registerShortcut({
-				id: 'new-chat',
-				description: 'New chat session',
-				key: 'n',
-				cmdOrCtrl: true,
-				category: 'chat',
-				// Ctrl/Cmd+N types nothing, so it also works from the message
-				// editor, where the cursor usually is. Other fields keep it off.
-				allowInInput: isMessageEditorKey,
-				action: () => {
-					if (phoneHome.open) pushNewChatHistory();
-					handleNewSession();
-				}
-			}),
-			registerShortcut({
-				id: 'pick-project',
-				description: 'Pick a project (new session)',
-				...PROJECT_PICKER_SHORTCUT,
-				category: 'chat',
-				// From the message editor too, like Ctrl/Cmd+N, and inside the
-				// open picker. Anywhere but the new-session screen it declines,
-				// so the browser's own Cmd/Ctrl+P (print) is untouched.
-				allowInInput: (e) => isMessageEditorKey(e) || isProjectPickerKey(e),
-				action: () => (openProjectPicker() ? undefined : NOT_HANDLED)
-			}),
-			registerShortcut({
-				id: 'show-shortcuts',
-				description: 'Show keyboard shortcuts',
-				key: '/',
-				cmdOrCtrl: true,
-				category: 'general',
-				action: () => { showKeyboardShortcuts = !showKeyboardShortcuts; }
-			}),
-			registerShortcut({
-				id: 'show-shortcuts-question',
-				description: 'Show keyboard shortcuts',
-				key: '?',
-				category: 'general',
-				action: () => { showKeyboardShortcuts = true; }
-			}),
-			registerShortcut(closeModalShortcut([
-				{ isOpen: () => showKeyboardShortcuts, close: () => { showKeyboardShortcuts = false; } },
-				{ isOpen: () => showSpotlight, close: () => { showSpotlight = false; } },
-				{ isOpen: () => showImportModal, close: () => { showImportModal = false; } },
-				{ isOpen: () => showTagManager, close: () => { showTagManager = false; } }
-			])),
-			registerShortcut({
-				id: 'open-settings',
-				description: 'Open settings',
-				key: ',',
-				cmdOrCtrl: true,
-				category: 'navigation',
-				action: () => handleOpenFeature('settings')
-			}),
-			registerShortcut({
-				id: 'open-profiles',
-				description: 'Open agents',
-				key: 'p',
-				cmdOrCtrl: true,
-				shift: true,
-				category: 'navigation',
-				action: () => handleOpenFeature('profile')
-			}),
-			registerShortcut({
-				id: 'advanced-search',
-				description: 'Search everything',
-				key: 'f',
-				cmdOrCtrl: true,
-				shift: true,
-				category: 'navigation',
-				action: () => { showSpotlight = !showSpotlight; }
-			})
-		];
 
 		// Initialize global STT
 		cleanupGlobalStt = initGlobalStt();

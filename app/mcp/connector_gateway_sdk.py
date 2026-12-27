@@ -24,7 +24,7 @@ import asyncio
 import json
 import logging
 from dataclasses import asdict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from app.mcp.config_helpers import _json_default
 
@@ -190,6 +190,65 @@ async def _work_run_gate(
     return allowed, None
 
 
+def invoked_action(args: Mapping[str, Any]) -> str:
+    """The action id a ``{type}_invoke`` call names. Whatever classifies a call
+    reads it here, so it can never disagree with what the gateway runs."""
+    return str(args.get("action") or "").strip()
+
+
+#: The owner's action card (``agent_actions`` kind) each Gmail action that sends
+#: mail becomes in the owner agent's own conversation (:func:`_agent_mail_card`).
+AGENT_MAIL_CARDS = {"send_email": "mail.send", "reply_email": "mail.reply"}
+
+
+def _sends_mail(action_id: str) -> bool:
+    """Whether a Gmail action sends mail, or may: the app's own catalog lists it
+    as composing mail and it is not the draft, or does not list it."""
+    from app.core.connectors.gmail_actions import ACTIONS_BY_ID
+
+    known = ACTIONS_BY_ID.get(action_id)
+    return known is None or (known.category == "compose" and known.id != "create_draft")
+
+
+async def _agent_mail_card(
+    session_id: str, connector_id: str, action_id: str, params: Dict[str, Any], *, agent_tool: bool,
+) -> Optional[Dict[str, Any]]:
+    """The answer to a Gmail action that sends mail from the owner agent's own
+    conversation; None for every other session, which sends as before.
+
+    Nothing is sent here: the mail is stored as the owner's action card, as
+    ``PrepareAction`` stores it, and the app sends it once the owner approves
+    (``app.core.action_executors``). This is the one place every engine's call
+    goes through, so no mode, saved rule or permission prompt decides it.
+    ``agent_tool``: the tool was built for the agent's conversation, so it
+    never sends, even if the agent has moved since. A failed check refuses.
+    """
+    if not agent_tool:
+        from app.core.owner_agent import local_active
+
+        try:
+            agent = await asyncio.to_thread(local_active)
+        except Exception:
+            logger.warning("Agent lookup failed for %s; refusing to send mail", session_id, exc_info=True)
+            return _err("Could not check whose conversation this is, so nothing was sent.")
+        if not agent or agent.get("conversation_session_id") != session_id:
+            return None
+    kind = AGENT_MAIL_CARDS.get(action_id)
+    if kind is None:
+        return _err(f"Nothing was sent: there is no approval card for {action_id!r}, and your agent sends mail "
+                    "only through one. Save a draft instead (create_draft).")
+    from app.core.action_tools import prepare_in_conversation
+
+    summary = "Reply to an email" if kind == "mail.reply" else f"Email to {params.get('to')}"
+    try:
+        card = await prepare_in_conversation(session_id, {
+            "kind": kind, "payload": {**params, "connector_id": connector_id}, "summary": summary})
+    except (ValueError, PermissionError) as exc:
+        return _err(f"Nothing was sent. Sending from this conversation makes a {kind} card for the owner, "
+                    f"and this one could not be made: {exc}")
+    return _ok({"action": action_id, "sent": False, **card})
+
+
 def _config_flag(config: Optional[Dict[str, Any]], key: str) -> bool:
     """Truthy config flag that treats 'false'/'0'/'no' strings as False."""
     value = (config or {}).get(key)
@@ -299,6 +358,11 @@ def _build_pair_for_type(
 
     actions_tool_name = f"{connector_type}_actions"
     invoke_tool_name = f"{connector_type}_invoke"
+    agent_tool = False
+    if connector_type == "gmail":
+        from app.core.agent_settings import is_agent_conversation
+
+        agent_tool = is_agent_conversation(session_id)
 
     tool_kwargs = {"annotations": annotations} if annotations is not None else {}
     account_property = {"account": {
@@ -392,7 +456,7 @@ def _build_pair_for_type(
     async def gateway_invoke(args: dict) -> dict:
         from app.core.connectors.base import validate_action_params
 
-        action_id = str(args.get("action") or "").strip()
+        action_id = invoked_action(args)
         params = args.get("params") or {}
         if not action_id:
             return _err("action is required.")
@@ -433,6 +497,12 @@ def _build_pair_for_type(
         validation_error = validate_action_params(action_def, params)
         if validation_error:
             return _err(f"Invalid params for {action_id!r}: {validation_error}")
+
+        if connector_type == "gmail" and _sends_mail(action_id):
+            card = await _agent_mail_card(session_id, context["connector_id"], action_id, params,
+                                          agent_tool=agent_tool)
+            if card is not None:
+                return card
 
         if action_def.risk == "destructive" and not _config_flag(
             instance.config, "auto_approve_destructive"

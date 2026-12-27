@@ -237,7 +237,7 @@ class PermissionHandler:
         """
         if (
             self._one_shot_only(payload)
-            or (session_id, payload.get("request_id")) not in self._active_requests
+            or not self.is_waiting(session_id, payload.get("request_id"))
         ):
             return ["none"]
         scopes = ["none", "session"]
@@ -331,9 +331,22 @@ class PermissionHandler:
                 safety_check=safety_check,
                 cards=cards,
             )
+        except asyncio.CancelledError:
+            # The call that asked is gone (its client was evicted or crashed, or
+            # the app is stopping), so no answer could reach it: its prompt goes
+            # too, wherever it is shown. A proxy for a Task child on another
+            # worker stays: that child still waits (remote_task_approvals).
+            if (provider_agent or {}).get("remote_approval_id") is None:
+                cards.shown()
+                await asyncio.shield(cards.withdraw())
+            raise
         finally:
             cards.shown()
             self._active_requests.discard(key)
+
+    def is_waiting(self, session_id: str | None, request_id: str | None) -> bool:
+        """Whether a call in this process is waiting on that prompt's answer."""
+        return (session_id, request_id) in self._active_requests
 
     # ------------------------------------------------------------------
     # pending_interactions-backed permission flow
@@ -1424,30 +1437,13 @@ class PermissionHandler:
         return cancelled
 
     async def cancel_all_requests(self, session_id: str) -> int:
-        """Cancel all pending requests for a session"""
-        from app.core import interaction_wait
-        from app.db import interactions
+        """Cancel every prompt that ends with this session's calls, here and on
+        the chats it was raised on (``provider_agent_approvals.may_cancel``).
+        What others ask on this chat, and what it let go "not run yet", stay."""
+        from app.core import provider_agent_approvals
 
-        rows = self._v2_pending_permissions(session_id)
-        count = 0
-        cancelled_rows: List[tuple] = []
-        for row in rows:
-            if await run_sync(interactions.cancel_interaction, row["id"]):
-                count += 1
-                cancelled_rows.append(
-                    (row["id"], (row.get("payload") or {}).get("request_id"))
-                )
-        if count:
-            interaction_wait.notify_changed(session_id)
-            # Durable lifecycle events: one interaction.expired
-            # (reason="cancelled") per row whose guarded cancel won.
-            from app.core import interaction_events
-
-            for cancelled_interaction_id, rid in cancelled_rows:
-                await interaction_events.emit_interaction_expired(
-                    session_id, cancelled_interaction_id, rid, "cancelled",
-                )
-        return count
+        return await provider_agent_approvals.close_prompts(
+            await asyncio.to_thread(provider_agent_approvals.prompts_asked_by, session_id))
 
     def clear_session_rules(self, session_id: str):
         """Clear session-level rules when session ends"""

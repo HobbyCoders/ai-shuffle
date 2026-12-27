@@ -59,6 +59,8 @@ def stale_entries(rows):
     for row in rows:
         if row.get('decision') == 'denied':
             continue
+        if row.get('platform') == 'browser':
+            continue  # Two browsers of the same kind are two devices.
         name = ' '.join(str(row.get('device_name') or '').split()).casefold()
         if not name:
             continue

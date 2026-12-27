@@ -9,7 +9,8 @@ loop in :func:`watch_api_key`, which re-validates the principal every
 :func:`recheck` or the device's unpair routes call
 :func:`close_paired_client_sockets`, and closes the socket with 4001 when the
 key is disabled, rotated or deleted, or the device is unpaired or its session
-token replaced.
+token replaced. The live chat feed over HTTP ends the same way
+(``app.api.sse_utils.PassiveEventResponse``).
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import asyncio
 import contextlib
 import logging
 import weakref
-from typing import AsyncIterator, Awaitable, Callable, Dict, Optional
+from typing import AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
 from fastapi import WebSocket
 
@@ -31,6 +32,12 @@ REVOKED_CLOSE_CODE = 4001
 PAIRED_WATCH_PREFIX = "paired:"
 
 _watches: Dict[str, "weakref.WeakSet[_KeyWatch]"] = {}
+_device_rechecks: List[Callable[[str], object]] = []
+
+
+def on_device_unpaired(recheck_device: Callable[[str], object]) -> None:
+    """Call ``recheck_device(client_id)`` too when a paired device is revoked."""
+    _device_rechecks.append(recheck_device)
 
 
 def watch_key(principal: object) -> Optional[str]:
@@ -117,12 +124,13 @@ def recheck_paired_client(client_id: str) -> int:
 def close_paired_client_sockets(client_id: str) -> None:
     """After an unpair: every socket the device holds re-checks now and closes with 4001.
 
-    The chat sockets (``chat_ws_handler``) and every watched socket. Without
+    The chat sockets (``chat_ws_handler``), every watched socket, and whatever
+    registered with :func:`on_device_unpaired` (the terminals). Without
     this an idle socket would only notice at its periodic re-check. Never
     raises: the unpair is committed and the periodic re-check still runs.
     """
     from app.api.chat_ws_handler import recheck_paired_client_sockets
-    for signal in (recheck_paired_client_sockets, recheck_paired_client):
+    for signal in (recheck_paired_client_sockets, recheck_paired_client, *_device_rechecks):
         try:
             signal(client_id)
         except Exception:  # noqa: BLE001

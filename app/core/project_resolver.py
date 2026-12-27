@@ -491,6 +491,38 @@ def resolve_existing_cwd(session_row: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def refused_checkout_path(session_row: Dict[str, Any]) -> Optional[str]:
+    """The folder of a branch session whose checkout left its branch, else ``None``.
+
+    :func:`resolve_existing_cwd` answers ``None`` both when a session's folder
+    cannot be located and when it is there but detached or switched. Guards that
+    only ask where another session is working call this after that ``None`` to
+    tell the two apart (#2409). Never use it as a working directory: the
+    checkout is still refused for the session's own branch.
+
+    ``None`` unless the location is certain: exactly one registered folder of
+    the branch exists here, and it is its own Git working tree (a leftover
+    folder would run Git in the enclosing repository). Pure read.
+    """
+    branch = _effective_branch(session_row)
+    project = resolve_project_v2(session_row) if branch else None
+    if not project:
+        return None
+    rows = checkouts_db.list_checkouts_with_legacy_fallback(
+        project["id"], settings.effective_instance_id, branch=branch
+    )
+    paths = {checkout_manager._resolve_checkout_path(row["path"]) for row in rows if row.get("path")}
+    folders = {os.path.realpath(path) for path in paths if os.path.isdir(path)}
+    if len(folders) != 1:
+        return None
+    folder = folders.pop()
+    try:
+        checkout_manager._require_checkout_root(folder)
+    except checkout_manager.WorktreeError:
+        return None
+    return folder
+
+
 def follow_own_branch_switch(session_row: Dict[str, Any]) -> bool:
     """Rebind a running session to the branch its agent switched to (#2369).
 

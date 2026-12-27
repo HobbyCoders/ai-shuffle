@@ -595,7 +595,12 @@ async def logout(request: Request, response: Response):
     if cookie_token or not bearer_token:
         owner_auth.same_origin(request)
     for token in dict.fromkeys(t for t in (cookie_token, bearer_token) if t):
+        from app.core import browser_signin
         from app.core.pairing import hash_controller_session
+        browser_id = await run_sync(browser_signin.sign_out, token)
+        if browser_id:
+            await run_sync(audit_service.log_logout, request, browser_id, "paired_client")
+            continue
         paired_client = await run_sync(get_paired_client_from_token, token, touch=False)
         if paired_client:
             await run_sync(db.clear_paired_client_session, paired_client["id"], hash_controller_session(token))

@@ -9,6 +9,8 @@ from app.core.config import settings
 def create_schema(cursor):
     from app.core.owner_auth import create_schema as create_owner_schema
     create_owner_schema(cursor)
+    from app.db.browser_signins import create_schema as create_browser_signin_schema
+    create_browser_signin_schema(cursor)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS mobile_hub_binding (
             id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -126,6 +128,7 @@ def disconnect():
         for key in (secret_key(), 'mobile_managed_pending:' + settings.effective_instance_id,
                     'mobile_managed_credential:' + settings.effective_instance_id):
             c.execute('DELETE FROM system_settings WHERE key=%s', (key,))
+        c.execute('DELETE FROM owner_browser_signins WHERE instance_id=%s', (settings.effective_instance_id,))
 
 
 def local_device_id(server_id, hub_device_id):
@@ -159,12 +162,14 @@ def ownership(device_id=None, *, paired_client_id=None):
 
 
 def enroll(identity, info, key_hash, expires_at, scopes, *, session_token_hash=None, scoped=False,
-           install_proof_hash=None):
+           install_proof_hash=None, browser_signin=None):
     """All rows commit together or none do; an existing entry is never overwritten
     except by renew_installation (same account, hub device and installation proof).
 
     Tombstone authorizations are intentionally retained after local deletion.
     Reusing a deleted or denied hub device identity requires a fresh identity.
+    ``browser_signin`` is the open sign-in (``app.db.browser_signins``) this
+    device belongs to; without a live one nothing is enrolled.
     """
     hub_device_id = identity['device_id']
     device_id = local_device_id(identity['server_id'], hub_device_id) if scoped else hub_device_id
@@ -214,6 +219,9 @@ def enroll(identity, info, key_hash, expires_at, scopes, *, session_token_hash=N
             c.execute("""INSERT INTO mobile_install_proofs (device_id, proof_hash) VALUES (%s, %s)
                 ON CONFLICT(device_id) DO UPDATE SET proof_hash=excluded.proof_hash""",
                 (device_id, install_proof_hash))
+        if browser_signin:
+            from app.db.browser_signins import attach_device
+            attach_device(c, browser_signin, device_id, expires_at)
     return device_id
 
 
@@ -232,6 +240,8 @@ def _renew_installation(c, identity, info, device_id, key_hash, expires_at, scop
       fresh enrollment, pending exactly as a new identity would be.
     - Owner-revoked: comes back only as a request needing a manual decision;
       a new record id makes the managed-worker auto-approval refuse it.
+    - A browser's record belongs to the one sign-in that created it and is
+      never renewed.
     """
     c.execute('SELECT * FROM mobile_worker_authorizations WHERE device_id=%s FOR UPDATE', (device_id,))
     auth = c.fetchone()
@@ -245,7 +255,7 @@ def _renew_installation(c, identity, info, device_id, key_hash, expires_at, scop
     c.execute('SELECT * FROM mobile_devices WHERE device_id=%s FOR UPDATE', (device_id,))
     device = c.fetchone()
     if (not client or not device or client['device_id'] != device_id
-            or device['paired_client_id'] != client['id']):
+            or device['paired_client_id'] != client['id'] or client['platform'] == 'browser'):
         raise ValueError('Device already authorized; use a fresh installation identity')
     c.execute("""SELECT decision FROM mobile_worker_confirmations
         WHERE server_id=%s AND device_id=%s AND paired_client_id=%s FOR UPDATE""",
@@ -341,6 +351,9 @@ def confirm_device(owner, approved, *, mobile_record_id=None, account_binding=No
                 or (mobile_record_id is not None and device['id'] != mobile_record_id)):
             raise ValueError('Device authorization changed')
         if account_binding is not None:
+            # A browser needs a decision by someone who is already the owner.
+            if client['platform'] == 'browser':
+                raise ValueError('Approve this browser in Settings > Devices on this worker first')
             c.execute("""SELECT decision, mobile_record_id FROM mobile_worker_confirmations
                 WHERE server_id=%s AND device_id=%s AND paired_client_id=%s""",
                 (owner['server_id'], owner['device_id'], owner['paired_client_id']))
@@ -358,6 +371,9 @@ def confirm_device(owner, approved, *, mobile_record_id=None, account_binding=No
             from app.core.device_keys import key_expiry
             if key_expiry(dict(device)) <= datetime.now(timezone.utc):
                 raise ValueError('Device credential expired; pair this device again')
+            if client['platform'] == 'browser':
+                from app.db.browser_signins import require_live
+                require_live(c, owner['device_id'])
         decision = 'approved' if approved else 'denied'
         c.execute("""INSERT INTO mobile_worker_confirmations
             (server_id, device_id, paired_client_id, decision, mobile_record_id, decided_at)
@@ -388,8 +404,14 @@ def list_confirmations():
                 JOIN mobile_devices d ON d.device_id=a.device_id
                 WHERE a.server_id=%s""", (binding['server_id'],))
             result.extend(dict(row) for row in c.fetchall())
+    from app.db.browser_signins import waiting
+    signins = waiting()
     for item in result:
         item['confirmation'] = confirmation(item)
+        # What a waiting browser shows its owner, to compare before approving.
+        signin = signins.get(item['device_id'])
+        if signin:
+            item['browser_sign_in'] = {k: signin[k] for k in ('match_code', 'client_ip', 'created_at', 'expires_at')}
     return result
 
 

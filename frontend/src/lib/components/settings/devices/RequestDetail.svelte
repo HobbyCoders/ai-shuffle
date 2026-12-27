@@ -1,7 +1,8 @@
 <script lang="ts">
 	/**
 	 * A device that signed in through the account and asks this worker to
-	 * approve it. Approve only after the ID matches the one on the device.
+	 * approve it. Approve only after the ID matches the one on the device; for a
+	 * browser at the remote access address, after both show the same code.
 	 */
 	import { RefreshCw, ShieldQuestion } from 'lucide-svelte';
 	import type { WorkerDeviceConfirmation } from '$lib/api/worker-device-confirmations';
@@ -12,7 +13,7 @@
 	import InlineConfirm from '../rows/InlineConfirm.svelte';
 	import InlineBanner from '../rows/InlineBanner.svelte';
 	import HelpTip from '../rows/HelpTip.svelte';
-	import { requestExpired, requestId, requestStatusText, type DeviceRequests } from './device-requests.svelte';
+	import { isBrowserRequest, requestExpired, requestId, requestStatusText, type DeviceRequests } from './device-requests.svelte';
 
 	interface Props {
 		requests: DeviceRequests;
@@ -24,6 +25,12 @@
 	const APPROVE_HELP =
 		'Only approve a request you started. Compare this device ID with the one shown on the device; names are not proof. A LAN connection alone cannot approve.';
 
+	const BROWSER_HELP =
+		'Only allow a browser you are signing in yourself, right now, and only when both show the same code. It gets full owner access, including the Vault. The name and address come from the browser and are not proof.';
+
+	const browser = $derived(isBrowserRequest(device));
+	const signIn = $derived(device.browser_sign_in);
+	const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 	const name = $derived(device.device_name || 'Unnamed device');
 	const expired = $derived(requestExpired(device));
 	const open = $derived(!device.revoked_at && device.confirmation !== 'denied');
@@ -52,31 +59,24 @@
 	{name}
 	icon={ShieldQuestion}
 	status={tone}
-	statusText={pending ? (expired ? 'Key expired' : 'Awaiting your approval') : requestStatusText(device)}
+	statusText={pending ? (expired ? (browser ? 'Request ended' : 'Key expired') : 'Awaiting your approval') : requestStatusText(device)}
 	badge="Access request"
-	subtitle={pending ? 'Wants to be approved' : undefined}
+	subtitle={pending ? (browser ? 'Wants to sign in as the owner' : 'Wants to be approved') : undefined}
+	primary={pending && !browser ? approve : undefined}
 	category="devices"
 	item={requestId(device)}
-	dangerRows={open ? denyRow : undefined}
-	facts={[
+	dangerRows={open && !(browser && pending) ? denyRow : undefined}
+	facts={browser && signIn ? [
+		{ label: 'Browser', value: name },
+		{ label: 'Internet address', value: signIn.client_ip, mono: true },
+		{ label: 'Asked at', value: time(signIn.created_at) },
+		{ label: 'Ends at', value: time(signIn.expires_at) }
+	] : [
 		{ label: 'Device ID', value: device.hub_device_id || device.device_id, mono: true },
 		{ label: 'Platform', value: device.platform || 'Unknown' },
 		{ label: 'Key expires', value: expires }
 	]}
 >
-	{#snippet primary()}
-		{#if pending}
-			<InlineConfirm
-				label="Approve"
-				question="IDs match?"
-				tone="primary"
-				variant="primary"
-				disabled={blocked || expired}
-				bind:armed={() => requests.isArmed(device, true), (v) => (v ? requests.arm(device, true) : requests.disarm())}
-				onConfirm={() => requests.decide()}
-			/>
-		{/if}
-	{/snippet}
 	{#snippet banner()}
 		{#if requests.error}
 			<InlineBanner tone="warn">
@@ -88,16 +88,42 @@
 		{/if}
 	{/snippet}
 
-	<RowGroup title="Check the ID">
-		{#snippet actions()}<HelpTip text={APPROVE_HELP} about="Approving devices" />{/snippet}
-		<SettingRow label="ID shown on the device">
-			<ValueText value={device.hub_device_id || device.device_id} mono tone="fg" />
-		</SettingRow>
-		<SettingRow label="Approve from" hint="LAN alone cannot approve">
-			<ValueText value="This worker or an approved device" />
-		</SettingRow>
+	<RowGroup title={!browser ? 'Check the ID' : signIn ? 'Check the code' : 'Request'}>
+		{#snippet actions()}<HelpTip text={browser ? BROWSER_HELP : APPROVE_HELP} about="Approving devices" />{/snippet}
+		{#if browser}
+			{#if signIn}
+				<SettingRow label="Code shown in the browser" hint="Allow it only if both codes are the same">
+					<span class="match-code">{signIn.match_code}</span>
+				</SettingRow>
+			{/if}
+			{#if pending}
+				<!-- Under the code it depends on, and one question at a time. -->
+				<SettingRow
+					label={signIn ? 'Sign this browser in?' : 'This sign-in has ended'}
+					hint={signIn ? 'It becomes the owner here' : 'Start again in the browser'}
+				>
+					{#if !requests.isArmed(device, true)}
+						<InlineConfirm
+							label="Deny"
+							question="Deny it?"
+							disabled={blocked}
+							bind:armed={() => requests.isArmed(device, false), (v) => (v ? requests.arm(device, false) : requests.disarm())}
+							onConfirm={() => requests.decide()}
+						/>
+					{/if}
+					{#if signIn && !requests.isArmed(device, false)}{@render approve()}{/if}
+				</SettingRow>
+			{/if}
+		{:else}
+			<SettingRow label="ID shown on the device">
+				<ValueText value={device.hub_device_id || device.device_id} mono tone="fg" />
+			</SettingRow>
+			<SettingRow label="Approve from" hint="LAN alone cannot approve">
+				<ValueText value="This worker or an approved device" />
+			</SettingRow>
+		{/if}
 		{#if device.confirmation === 'denied'}
-			<SettingRow label="Denied for good" hint="Pair a new identity">
+			<SettingRow label="Denied for good" hint={browser ? 'It can ask again with a new sign-in' : 'Pair a new identity'}>
 				<ValueText value="Cannot be approved again" />
 			</SettingRow>
 		{/if}
@@ -114,6 +140,18 @@
 	</RowGroup>
 </DetailPane>
 
+{#snippet approve()}
+	<InlineConfirm
+		label={browser ? 'Allow' : 'Approve'}
+		question={browser ? 'Codes match?' : 'IDs match?'}
+		tone="primary"
+		variant="primary"
+		disabled={blocked || expired}
+		bind:armed={() => requests.isArmed(device, true), (v) => (v ? requests.arm(device, true) : requests.disarm())}
+		onConfirm={() => requests.decide()}
+	/>
+{/snippet}
+
 {#snippet denyRow()}
 	<SettingRow
 		label={device.confirmation === 'approved' ? 'Revoke approval' : 'Deny this request'}
@@ -128,3 +166,13 @@
 		/>
 	</SettingRow>
 {/snippet}
+
+<style>
+	.match-code {
+		font-family: var(--font-mono, monospace);
+		font-size: 20px;
+		font-weight: 600;
+		letter-spacing: 0.1em;
+		color: var(--st-fg);
+	}
+</style>

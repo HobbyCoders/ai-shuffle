@@ -199,6 +199,9 @@ runJourney({ name: 'model-tuning-speed', cases: [{
     await page.reload();
     await speed(page).waitFor();
     expect(await speed(page).inputValue() === 'ultrafast', 'reload restores Ultrafast');
+    // Settings can show before the app has restored its state, and shortcuts start
+    // then. Not a wait for the rest of startup: the key must work during it (#1859).
+    await page.waitForFunction(() => performance.getEntriesByName('shuffle:boot.init.end').length > 0);
     await newChatSpeed(page, 'Ultrafast');
     // Ultrafast → Fast keeps modelFast on, so only modelSpeed is written.
     for (const [tier, changed, values] of [['Fast', [1], [true, null]], ['Standard', [0], [false, null]]]) {

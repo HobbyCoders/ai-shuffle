@@ -180,6 +180,11 @@
 			"globs": ["frontend/tests/journeys/settings-vault.journey.mjs", "frontend/src/lib/components/settings/vault/**", "frontend/src/lib/settings/entries/vault.ts", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/settings/shell/DetailPane.svelte", "app/api/vault.py"]
 		},
 		{
+			"why": "A browser signs in with the account at the remote access address, waits for approval, and an owner allows it in Settings > Devices",
+			"journeys": ["browser-sign-in"],
+			"globs": ["frontend/tests/journeys/browser-sign-in.journey.mjs", "frontend/src/lib/components/AccountSignIn.svelte", "frontend/src/lib/components/OwnerAccessGate.svelte", "frontend/src/lib/stores/browser-sign-in.svelte.ts", "frontend/src/lib/api/browser-sign-in.ts", "frontend/src/lib/api/worker-device-confirmations.ts", "frontend/src/lib/components/settings/devices/RequestDetail.svelte", "frontend/src/lib/components/settings/devices/DevicesCollection.svelte", "frontend/src/lib/components/settings/devices/device-requests.svelte.ts", "app/api/browser_signin.py", "app/api/mobile_hub.py", "app/core/browser_signin.py"]
+		},
+		{
 			"why": "Settings deep links show the requested phone detail and preserve both Back steps",
 			"journeys": ["settings-detail-link"],
 			"globs": ["frontend/tests/journeys/settings-detail-link.journey.mjs", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/settings/shell/BackRow.svelte", "frontend/src/lib/components/settings/shell/CollectionPage.svelte"]

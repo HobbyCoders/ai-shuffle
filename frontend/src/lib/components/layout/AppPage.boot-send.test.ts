@@ -35,7 +35,6 @@ vi.mock('$lib/stores/layout.svelte', async () => {
 vi.mock('$lib/stores/sessionMode.svelte', () => ({ appMode: { current: 'chat', set: vi.fn() }, normalizeSessionMode: (mode: string) => mode || 'code' }));
 vi.mock('$lib/services/session-navigation', () => ({ openSession: vi.fn(), openSessionFromList: vi.fn(), visitSession: vi.fn(), followChatHistory: vi.fn() }));
 vi.mock('$lib/navigation/overlay-history.svelte', () => ({ installOverlayHistory: () => () => {}, openSettingsAddress: vi.fn() }));
-vi.mock('$lib/services/keyboard', () => ({ registerShortcut: vi.fn(() => ({ unregister: vi.fn() })) }));
 vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
 vi.mock('$lib/services/resource-sync', () => ({ resourceSync: { invalidate: vi.fn(), subscribe: vi.fn(() => () => {}) } }));
 vi.mock('$lib/services/globalStt', () => ({ initGlobalStt: mocks.ready }));
@@ -456,6 +455,32 @@ it('does not dispatch into a different session adopted during the connection wai
 	ctx.preferences.resolve(null);
 	await initializing;
 	expect(get(state).sessionId).toBe('different');
+});
+
+// #1859: the keys work while the startup loads run. Not before: a new chat while the
+// preferences are pending advances the generation, and init then neither restores
+// this tab's compose nor connects the socket.
+const ctrlN = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, cancelable: true }));
+it('leaves Ctrl+N alone until init has restored and connected, then takes it during the loads', async () => {
+	mocks.get.mockResolvedValue(null);
+	const data = deferred<void>();
+	mocks.load.mockImplementation(() => data.promise);
+	const ctx = setup();
+	render(AppPage, { shell });
+	await waitFor(() => expect(mocks.init).toHaveBeenCalledOnce());
+	const generation = getInitGeneration();
+	ctrlN(); await tick();
+	expect(getInitGeneration()).toBe(generation);
+	expect(mocks.newChat).not.toHaveBeenCalled();
+	ctx.preferences.resolve(null);
+	await waitFor(() => expect(ctx.wsConn.connect).toHaveBeenCalledOnce());
+	await tick(); ctrlN();
+	expect(mocks.newChat).toHaveBeenCalledOnce();
+	expect(getInitGeneration()).toBeGreaterThan(generation);
+	expect(mocks.ready).not.toHaveBeenCalled(); // the loads are still held
+	data.resolve();
+	await waitFor(() => expect(mocks.ready).toHaveBeenCalledOnce());
+	expect(persistedView()).toEqual({ type: 'session', sessionId: null });
 });
 
 // #930: a fresh browser (no saved layout view) shows the new-session screen

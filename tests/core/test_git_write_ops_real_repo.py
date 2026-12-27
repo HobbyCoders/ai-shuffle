@@ -13,6 +13,7 @@ import pytest
 
 from app.core import git_commit_ops
 from app.core.git_cache import _git_cache
+from app.core.git_commit_ops import StashRefused
 from app.core.git_service import GitService
 from tests.git_repo_helpers import (
     clone,
@@ -835,6 +836,51 @@ def test_pull_auto_stash_keeps_local_edits(svc, repo, remote_pair):
     assert (repo / "remote.txt").exists()
     assert (repo / "src/app.py").read_text() == "print(2)\n"
     assert git(repo, "stash", "list") == ""
+
+
+def test_stash_refuses_a_checkout_deeper_in_a_replaced_file(svc, repo):
+    """The stash covers the whole repository, also when run from a subfolder."""
+    git(repo, "rm", "-q", "a.txt")
+    git(repo, "worktree", "add", "-q", "--detach", "a.txt/chat")
+    unsaved = write(repo / "a.txt" / "chat" / "unsaved.txt", "work in progress\n")
+
+    with pytest.raises(StashRefused, match="^a.txt is a folder, and restoring it could delete files in it"):
+        svc.stash_push(str(repo / "src"))
+
+    assert unsaved.read_text() == "work in progress\n"
+    assert git(repo, "stash", "list") == ""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot hold control characters")
+@pytest.mark.parametrize("name", ["docs\r", "docs\n"])
+def test_stash_refuses_a_name_with_a_line_break(svc, repo, name):
+    """A carriage return is read back as a newline, which names another path."""
+    commit_file(repo, name, "tracked\n", "odd name")
+    git(repo, "rm", "-q", "--", name)
+    git(repo, "worktree", "add", "-q", "--detach", str(repo / name))
+    unsaved = write(repo / name / "unsaved.txt", "work in progress\n")
+
+    with pytest.raises(StashRefused) as refused:
+        svc.stash_push(str(repo))
+
+    assert str(refused.value) == "The name of docs\ufffd could not be read, so nothing was stashed."
+    assert unsaved.read_text() == "work in progress\n"
+    assert git(repo, "stash", "list") == ""
+
+
+def test_stash_leaves_a_moved_submodule_to_git(svc, repo):
+    init_repo(repo / "sub")
+    git(repo, "add", "sub")
+    git(repo, "commit", "-q", "-m", "submodule")
+    commit_file(repo / "sub", "s.txt", "s\n", "submodule work")
+    write(repo / "sub" / "unsaved.txt", "work in progress\n")
+    git(repo, "add", "sub")
+    write(repo / "a.txt", "local edit\n")
+
+    assert svc.stash_push(str(repo)) is True
+
+    assert (repo / "a.txt").read_text() == "a\n"
+    assert (repo / "sub" / "unsaved.txt").read_text() == "work in progress\n"
 
 
 def test_pull_auto_stash_restored_when_fetch_fails(svc, repo):

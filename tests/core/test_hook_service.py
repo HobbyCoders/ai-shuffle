@@ -2,6 +2,9 @@
 Tests for the unified hook service.
 """
 
+import json
+import sys
+
 import pytest
 from unittest.mock import patch, AsyncMock, MagicMock
 
@@ -792,3 +795,37 @@ class TestMatcherTimeouts:
         config = build_hooks_config(str(tmp_path), None, plugin_paths=[str(plugin_dir)])
         assert config["PostToolUse"][0].timeout >= 135
         assert config["Stop"][0].timeout >= 120  # plugin Stop default
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uvloop does not run on Windows")
+@pytest.mark.parametrize("path", ["app", "plugin"])
+def test_a_hook_that_exits_without_reading_its_input_still_decides(monkeypatch, tmp_path, path):
+    """The app's own event loop raises when the hook is gone before its input is
+    written. The deny it had already printed must not become "no opinion"."""
+    uvloop = pytest.importorskip("uvloop")
+    from app.core import hook_service
+
+    spawn = hook_service.spawn_hook_shell
+
+    async def gone_before_the_write(*args, **kwargs):
+        process = await spawn(*args, **kwargs)
+        await process.wait()
+        return process
+
+    monkeypatch.setattr(hook_service, "spawn_hook_shell", gone_before_the_write)
+    command, sent = "echo '{\"decision\":\"block\"}'", {"tool_name": "Bash", "tool_input": {}}
+
+    async def answer():
+        if path == "app":
+            status, _code, out, _err = await hook_service._execute_db_bash_hook(
+                {"command": command}, sent, str(tmp_path))
+            assert status == "ok"
+            return json.loads(out)
+        return await hook_service.execute_plugin_hook(
+            {"command": command}, sent, str(tmp_path))
+
+    loop = uvloop.new_event_loop()
+    try:
+        assert loop.run_until_complete(answer()) == {"decision": "block"}
+    finally:
+        loop.close()
