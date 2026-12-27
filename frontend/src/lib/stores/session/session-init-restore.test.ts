@@ -303,6 +303,22 @@ describe('session-init · isRestoringSession on persisted restore', () => {
 
 		expect(getState().sessionId).toBe('explicit-target');
 		expect(getState().title).toBe('Chosen');
+		// The chosen chat still needs its socket: it is what registers the chat
+		// with the worker, so a message sent from another device shows here.
+		expect(deps.wsConn.activate).toHaveBeenCalledTimes(1);
+		expect(deps.wsConn.connect).toHaveBeenCalledTimes(1);
+	});
+
+	it('opens the socket when a chat was chosen and the saved selection then fails to load', async () => {
+		let fail!: (error: Error) => void;
+		const { init, deps } = makeInit(null, vi.fn(() => new Promise<PersistedSession | null>((_, reject) => { fail = reject; })));
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const initializing = init();
+		await Promise.resolve();
+		bumpInitGeneration();
+		fail(new Error('offline'));
+		await initializing;
+		expect(deps.wsConn.connect).toHaveBeenCalledTimes(1);
 	});
 
 	it.each([null, 'existing'])('keeps an existing worktree binding but does not restore a new composer’s unscoped intent (session=%s)', async sessionId => {

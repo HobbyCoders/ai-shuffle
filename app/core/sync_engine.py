@@ -110,6 +110,17 @@ def invalidate_queue_snapshot(session_id: str) -> None:
         epoch.revision += 1
 
 
+# Told of every queue change this worker publishes about a chat it runs:
+# ``(session_id, empty)``. The worker network registers it, so chats open on
+# other workers follow (app/network/queue_sync.py).
+_queue_listener: Optional[Callable[[str, bool], None]] = None
+
+
+def set_queue_listener(listener: Optional[Callable[[str, bool], None]]) -> None:
+    global _queue_listener
+    _queue_listener = listener
+
+
 def _session_coalesce_key(event_type: str, session_id: str) -> Optional[Tuple[Any, ...]]:
     """Coalescing key for a session-scoped SyncEvent, or None if it must not drop."""
     if event_type in _COALESCABLE_SESSION_EVENTS:
@@ -717,6 +728,11 @@ class SyncEngine:
         )
         # Send to ALL devices (including source) so everyone is in sync
         await self.broadcast_event(event, exclude_device_id=None)
+        if _queue_listener is not None:
+            try:
+                _queue_listener(session_id, not queued_messages and pending_peer_messages == [])
+            except Exception:  # noqa: BLE001 - this worker's own devices have it already
+                logger.warning("Queue change of %s not announced", session_id, exc_info=True)
 
     async def broadcast_session_updated(
         self,

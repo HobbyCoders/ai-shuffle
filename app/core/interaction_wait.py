@@ -222,8 +222,9 @@ async def _set_work_paused(session_id: str, paused: bool) -> None:
 class Cards:
     """The prompts one approver call put up, so exactly those can come down.
 
-    A prompt normally outlives its waiter: a restart or an evicted session must
-    find it still answerable. Only :meth:`withdraw` takes it down.
+    A question outlives its waiter: its answer starts a turn, so a restart or an
+    evicted session must find it still answerable. A permission prompt does not
+    (``PermissionHandler.request_permission``): only its waiter acts on it.
     """
 
     def __init__(self) -> None:
@@ -258,7 +259,7 @@ class Cards:
     async def withdraw(self) -> None:
         """Take these prompts down, and any this call would still put up. A
         prompt on its way out goes out first, so no client gets it after its
-        own end."""
+        own end. One let go "not run yet" stays (``cancel_interaction``)."""
         from app.core import interaction_events
         from app.db import interactions
         from app.db.async_database import run_sync

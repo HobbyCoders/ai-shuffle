@@ -130,6 +130,7 @@ def main(argv=None) -> int:
         return 0
     if min(args.lock_timeout_ms, args.statement_timeout_ms) <= 0:
         parser.error("timeouts must be positive")
+    from app.core.config import UnnamedDataFolderError
     from app.db import base
 
     try:
@@ -147,6 +148,9 @@ def main(argv=None) -> int:
                         statement_timeout_ms=args.statement_timeout_ms)
         print("Recall cache committed; the optional cache is now available to searches.")
         return 0
+    except UnnamedDataFolderError as exc:
+        print(exc)
+        return 1
     except Exception as exc:  # noqa: BLE001 — do not print connection/transcript details
         if isinstance(exc, ManagedDataDirectoryError):
             print(str(exc))

@@ -10,7 +10,7 @@ import os
 import re
 import stat
 import subprocess
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.core.git_cache import (
     _git_cache,
@@ -132,6 +132,28 @@ class GitBranchMixin:
         except (subprocess.SubprocessError, OSError) as e:
             logger.warning(f"get_current_branch failed for '{working_dir}': {e}")
             return None
+
+    def get_held_branches(self, working_dir: str) -> Set[str]:
+        """Branches a checkout is using: HEAD's, and those of a paused rebase or bisect.
+
+        Both detach HEAD but return to (or rewrite) their branch when they end.
+        Unlike :meth:`get_current_branch`, raises when Git cannot say, so an
+        empty set means that no branch is in use.
+        """
+        head = self._run_git(working_dir, ["symbolic-ref", "-q", "HEAD"], timeout=5)
+        dirs = git_dirs(working_dir)
+        if head.returncode not in (0, 1) or dirs is None:
+            raise ValueError(f"Cannot read which branches {working_dir!r} is using")
+        refs = [head.stdout.strip()] if head.returncode == 0 else []
+        for name in ("rebase-merge/head-name", "rebase-merge/update-refs",
+                     "rebase-apply/head-name", "BISECT_START"):
+            try:
+                with open(os.path.join(dirs[0], name), encoding="utf-8") as fh:
+                    # Commit ids and "detached HEAD" lines match no branch.
+                    refs.extend(fh.read().splitlines())
+            except FileNotFoundError:
+                continue
+        return {ref.removeprefix("refs/heads/") for ref in refs}
 
     def get_default_branch(self, working_dir: str) -> str:
         """

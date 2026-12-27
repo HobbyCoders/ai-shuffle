@@ -1,6 +1,7 @@
 """Read-only WAL/checkpoint deltas: python -m scripts.diagnostics.wal_sample --interval 10.
 
-Uses the app's managed database settings. Statistics are never reset. PostgreSQL
+Uses the app's managed database settings; from a git checkout, set DATA_DIR in the
+command. Statistics are never reset. PostgreSQL
 14+ exposes pg_stat_wal; PostgreSQL 17+ moves checkpoints to pg_stat_checkpointer.
 Sync times can remain zero when the server's I/O timing collection is disabled.
 """

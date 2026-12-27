@@ -18,6 +18,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.apply:
         parser.print_help()
         return 0
+    from app.core.config import UnnamedDataFolderError
     from app.db import base, history_indexing, session_recall
 
     try:
@@ -32,6 +33,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Experimental opt-in saved. The running worker will migrate and catch up "
               "between foreground turns; restart recovery is automatic.")
         return 0
+    except UnnamedDataFolderError as exc:
+        print(exc)
+        return 1
     except Exception as exc:  # noqa: BLE001 — never expose connection details
         print(f"Opt-in failed ({type(exc).__name__}); no connection details are printed.")
         return 1

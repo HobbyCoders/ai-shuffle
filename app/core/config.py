@@ -188,6 +188,12 @@ def _is_text(annotation) -> bool:
     return annotation is str
 
 
+class UnnamedDataFolderError(RuntimeError):
+    """A git checkout was about to use a data folder its environment does not
+    name. The message says what to set and holds no credential, so a command
+    may print it."""
+
+
 class Settings(BaseSettings):
     """Startup/deployment settings; area-owned legacy fields are marked PR N.
 
@@ -1135,6 +1141,12 @@ class Settings(BaseSettings):
         import re
         import stat
 
+        if _SOURCE_CHECKOUT and self.effective_data_dir == _ASSUMED_DATA_DIR:
+            raise UnnamedDataFolderError(
+                f"Refusing the database in {self.effective_data_dir}: this code runs from a git checkout "
+                "and DATA_DIR is not set in its environment, so that folder may belong to the AI Shuffle "
+                "installed on this machine. Set DATA_DIR to the folder you mean to use."
+            )
         path = self.effective_data_dir / "managed-postgres.json"
         message = (
             "Managed PostgreSQL is not ready: a valid private managed-postgres.json "
@@ -1245,6 +1257,20 @@ ENV_FILE_PATH: Optional[str] = _absolute_env_file()
 
 # Global settings instance
 settings = Settings()
+
+# Whether this code runs from a git checkout (a linked worktree's ``.git`` is a
+# file). Installed copies carry none: the container image, a downloaded update
+# and the desktop app's server folder.
+_SOURCE_CHECKOUT = (Path(__file__).resolve().parents[2] / ".git").exists()
+
+# The data folder this process assumed because its environment names none: the
+# platform's default, or the one in the env file of the app that started it
+# (AI_SHUFFLE_ENV_FILE). In an installed copy that is its own folder. In a
+# checkout it is probably the live install's, so get_database_connection
+# refuses it (#2439). Every launcher names DATA_DIR for the worker it starts.
+_ASSUMED_DATA_DIR: Optional[Path] = None if any(
+    name.upper() == "DATA_DIR" and value.strip() for name, value in os.environ.items()
+) else settings.data_dir
 
 # Mutable runtime overrides (separate from frozen Pydantic settings)
 # These take priority over settings fields when set.

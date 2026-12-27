@@ -789,7 +789,7 @@ async def test_an_oversized_frame_ends_the_cli_and_the_next_turn_resumes(tmp_pat
     """A stdout line over the stream limit fails its turn and ends that CLI at
     once: what it writes next is never read as the next turn's reply, which
     runs on a fresh CLI resumed from the saved handle."""
-    monkeypatch.setattr(delegated_mod, "STREAM_LINE_LIMIT", 64 * 1024)
+    monkeypatch.setattr(delegated_mod, "CLI_LINE_LIMIT", 64 * 1024)
     first = [
         {"op": "tool_use", "id": "toolu_big", "name": "Read", "input": {"file_path": "big.txt"}},
         {"op": "tool_result", "tool_use_id": "toolu_big", "content": "x" * 200_000},
@@ -820,7 +820,7 @@ async def test_an_oversized_startup_frame_never_gets_the_turn(tmp_path, monkeypa
     """A frame over the stream limit while the CLI registers its hooks puts
     that CLI out of step before any turn: it is ended and the turn fails
     without the user frame ever being written to it."""
-    monkeypatch.setattr(delegated_mod, "STREAM_LINE_LIMIT", 64 * 1024)
+    monkeypatch.setattr(delegated_mod, "CLI_LINE_LIMIT", 64 * 1024)
     run = Scripted(tmp_path, {"init": {"tools": ["Bash", "x" * 200_000]}})
     try:
         events = await run.turn("one")
