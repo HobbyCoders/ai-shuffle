@@ -111,6 +111,30 @@ async def approve(chat, tmp_path, monkeypatch, *, voice=False, scope=True, deny=
         access.approve_request(SID)
 
 
+async def test_code_mode_runs_the_approved_call_under_another_id(chat, tmp_path, monkeypatch):
+    from fluid.tools.registry import current_tool_use_id
+
+    await approve(chat, tmp_path, monkeypatch)
+    token = current_tool_use_id.set("inner")
+    try:
+        result = await chat.tools["request_access"](ARGS)
+    finally:
+        current_tool_use_id.reset(token)
+    assert payload(result)["granted_apps"] == ["Notepad"] and chat.surface.active()
+    abort.stop_active()
+
+
+async def test_an_unused_yes_dies_with_its_turn(chat, tmp_path, monkeypatch):
+    """A call denied after its card must not leave a session-wide grant behind."""
+    await approve(chat, tmp_path, monkeypatch)
+    later = session_runtime.SessionRuntime({"session_id": SID, "id": "later"})
+    monkeypatch.setattr(later, "_live_adapter", lambda: SimpleNamespace(_engine=chat.engine))
+    monkeypatch.setitem(session_runtime._live_runtimes, SID, later)
+    access.approve_request(SID)  # as Bypass, a rule or a hook lets the next call in
+    result = await chat.tools["request_access"](ARGS)
+    assert result["isError"] and not access.is_granted(SID) and chat.surface.active() is None
+
+
 @pytest.mark.parametrize("voice", [False, True])
 async def test_chat_task(chat, tmp_path, monkeypatch, voice):
     await approve(chat, tmp_path, monkeypatch, voice=voice)

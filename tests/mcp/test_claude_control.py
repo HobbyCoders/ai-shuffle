@@ -14,7 +14,7 @@ from fluid.store.base import MemoryStore
 from fluid.tools.mcp import bridge_child
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 
-from app.core import chat_control, pc_surface, session_runtime, talk_control
+from app.core import chat_control, pc_surface, session_runtime, talk_control, voice_stream
 from app.core.provider.fluid_tool_bridge import register_sdk_tools
 from app.core.provider.harness_adapter import HarnessAdapter
 from app.mcp.computer_use import abort, access, activity
@@ -170,8 +170,24 @@ async def test_the_yes_belongs_to_one_call(claude, tmp_path, monkeypatch):
     """Equal arguments are not the same request."""
     await approve(claude.chat, tmp_path, monkeypatch)
     result = await claude.call(DESKTOP + "request_access", ARGS, tid="other")
-    assert result["is_error"] and "changed" in result["text"]
+    assert result["is_error"] and "not approve" in result["text"]
     assert claude.surface.active() is None and not access.is_granted(SID)
+
+
+@pytest.mark.parametrize("call", ["voice", "delegated"])
+async def test_voice_work_keeps_the_ordinary_card(claude, monkeypatch, call):
+    asked = []
+
+    async def prompt(**kwargs):
+        asked.append(kwargs.get("title"))
+
+    if call == "voice":
+        monkeypatch.setitem(voice_stream.calls, SID, SimpleNamespace(
+            lease=None, connected=True, local_desktop_owner=True))
+    else:
+        claude.chat.runtime.turn["payload"] = {"voice_delegation": True}
+    await chat_control.ask(prompt, first_use=True, session_id=SID, request_id="r", tool_input=ARGS)
+    assert asked == [None]
 
 
 async def test_no_direct_card_when_the_cli_does_not_ask_first(claude, monkeypatch):

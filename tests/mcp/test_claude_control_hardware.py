@@ -143,7 +143,6 @@ async def test_direct_control_reaches_a_full_screen_app(monkeypatch, tmp_path, c
         runtime.desktop_approval = (
             chat_control.Offer("card", abort.generation(SID), surface, approved=True, call="grant"), dict(args))
         access.approve_request(SID)
-        access.confirm_first_use(SID)
         granted = await call("request_access", args, "grant")
         assert not granted["is_error"], granted
 

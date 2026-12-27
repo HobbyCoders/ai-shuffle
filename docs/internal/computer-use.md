@@ -272,7 +272,7 @@ foreground control too.
 
 ### Direct control in Claude chats
 
-Claude chats get the same card, foreground control, takeover and tools
+Typed Claude turns get the same card, foreground control, takeover and tools
 (`pc_surface.ClaudeSurface`). Only the owner's individual answer on this PC
 counts, and it covers the one `request_access` call it was shown for. Three
 things work differently because the Claude Code CLI builds its own requests:

@@ -47,12 +47,13 @@ class Offer:
     call: str | None = None
 
     def covers(self, args, approved_args):
-        """Only the very call the card was shown for may spend its yes."""
+        """Whether the call running now is the one the card was shown for."""
         from fluid.tools.registry import current_tool_use_id
 
-        call = current_tool_use_id.get()
+        # The native loop's code mode prompts and runs one call under two ids,
+        # so only the CLI's calls can be told apart by id.
         return (args == approved_args and self.surface.main_caller()
-                and (call is None or call == self.call))
+                and (self.surface.live or current_tool_use_id.get() == self.call))
 
 
 def acknowledge(socket, sid, request_id, scope):
@@ -74,9 +75,22 @@ def spoken(desk, request_id):
             offer.approved = getattr(voice, "local_desktop_owner", False) is True
 
 
+def approved(sid, args=None):
+    """Whether the live turn holds an unspent direct yes (for this call).
+
+    It lives on the turn alone. Never record it as the session's first-use
+    confirmation: a call that is denied after its card would leave that behind
+    for a later turn's ordinary, session-wide grant.
+    """
+    approval = getattr(_runtime(sid), "desktop_approval", None)
+    return approval is not None and (args is None or approval[0].covers(args, approval[1]))
+
+
 async def ask(prompt, *, first_use, **kwargs):
     sid = kwargs["session_id"]
     args = kwargs["tool_input"]
+    if (waiting := _runtime(sid)) is not None:
+        waiting.desktop_approval = None  # a new request replaces an unspent yes
     if (sys.platform != "win32" or not first_use or kwargs.get("agent_id")
             or any(args.get(k) for k in ("clipboardRead", "clipboardWrite", "systemKeyCombos"))):
         return await prompt(**kwargs)
@@ -93,6 +107,8 @@ async def ask(prompt, *, first_use, **kwargs):
     if voice is not None and (not voice.connected or voice.lease is not None
                               or not getattr(voice, "local_desktop_owner", False)):
         return await prompt(**kwargs)
+    if not surface.live and (voice is not None or (runtime.turn.get("payload") or {}).get("voice_delegation")):
+        return await prompt(**kwargs)  # the CLI's direct control is for typed turns
     from fluid.tools.registry import current_tool_use_id
 
     offer = Offer(kwargs["request_id"], abort.generation(sid), surface, voice,
