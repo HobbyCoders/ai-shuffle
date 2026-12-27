@@ -269,6 +269,10 @@ html:root[data-platform='mobile'] .tiptap-editor {
 html:root[data-platform='mobile'] .top-row .top-arrow { opacity: 1;
 }
 html:root[data-platform='mobile'] .stats-empty-row { padding-block: 12px; }
+/* The tiles of an automation's run summary (AutomationDetail.svelte) too. */
+@media (max-width: 380px) {
+	html:root[data-platform='mobile'] .metrics > .metric { padding: 14px; }
+}
 
 /* ── frontend/src/lib/components/layout/view/ViewShell.svelte ──────────────── */
 
