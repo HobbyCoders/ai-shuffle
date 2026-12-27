@@ -253,6 +253,7 @@ describe('HTML preview frame messages', () => {
 		expect(readHtmlPreviewMessage({ ...size(400), params: { height: 400, viewport: 'x' } })).toEqual({ kind: 'size', height: 400 });
 		expect(readHtmlPreviewMessage(link('https://example.com/a?b#c'))).toEqual({ kind: 'link', url: 'https://example.com/a?b#c' });
 		expect(readHtmlPreviewMessage({ jsonrpc: '2.0', method: HTML_PREVIEW_METHODS.escape })).toEqual({ kind: 'escape' });
+		expect(readHtmlPreviewMessage({ jsonrpc: '2.0', method: HTML_PREVIEW_METHODS.scrollUp })).toEqual({ kind: 'scroll-up' });
 		expect(readHtmlPreviewMessage({ jsonrpc: '2.0', method: HTML_PREVIEW_METHODS.openImage, params: { src: 'data:image/png;base64,AAAA', name: ' Chart ' } }))
 			.toEqual({ kind: 'image', src: 'data:image/png;base64,AAAA', name: 'Chart' });
 	});

@@ -79,6 +79,9 @@
 				if (previewHasUserIntent(frame)) onScrollTo?.(message.top);
 			} else if (message.kind === 'hover') {
 				onHover?.(message.inside);
+			} else if (message.kind === 'scroll-up') {
+				// What the transcript would have seen over any other row.
+				if (display === 'inline') frame?.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
 			} else if (message.kind === 'escape') {
 				// Escape is not a user activation, so focus is the whole gate.
 				if (document.activeElement === frame) onEscape?.();

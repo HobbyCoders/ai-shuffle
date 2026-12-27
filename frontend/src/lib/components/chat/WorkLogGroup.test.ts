@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
-import { createRawSnippet } from 'svelte';
+import { createRawSnippet, tick } from 'svelte';
 import type { ChatMessage } from '$lib/stores/types';
 import WorkLogGroup from './WorkLogGroup.svelte';
+import { DISCLOSURE_CLOSED } from './reader-disclosure';
 import { buildTranscriptModel, createTranscriptModelBuilder, type DisplayItem } from '$lib/utils/work-log';
 import { createFoldState } from '$lib/stores/session/fold-state';
 
@@ -49,6 +50,28 @@ describe('WorkLogGroup', () => {
 		// The bottom "Show fewer log entries" row (the header is covered below).
 		await fireEvent.click(screen.getByRole('button', { name: 'Hide work details' }));
 		expect(screen.getAllByTestId('work-row').map(el => el.textContent)).toEqual(['Final answer']);
+	});
+
+	it('gives up the height it holds when the reader closes a row, though not when its own work shrinks', async () => {
+		let height = 500;
+		const measured = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+			.mockImplementation(() => ({ top: 0, bottom: height, height }) as DOMRect);
+		try {
+			const props = (rows: number) => ({
+				...baseProps, mode: 'live' as const, holdHeight: true,
+				sequence: Array.from({ length: rows }, (_, index) => ({ message: { ...message, id: `tool-${index}` }, index, hiddenWhenCollapsed: true }))
+			});
+			const { rerender } = render(WorkLogGroup, { props: props(1) });
+			const section = screen.getByRole('region', { name: 'Work log' });
+			expect(section.style.minHeight).toBe('500px');
+			height = 400;
+			await rerender(props(2));
+			expect(section.style.minHeight).toBe('500px');
+			section.dispatchEvent(new CustomEvent(DISCLOSURE_CLOSED));
+			expect(section.style.minHeight).toBe('400px');
+		} finally {
+			measured.mockRestore();
+		}
 	});
 
 	it('drops gallery duplicates only from rows that fed the gallery, not from a post-steer answer', () => {
@@ -149,10 +172,10 @@ describe('WorkLogGroup', () => {
 		});
 
 		/** Each row on screen is 100px tall (jsdom has no layout), and animations are recorded. */
-		const withGlides = async (check: (animate: ReturnType<typeof vi.fn>, drawn: { bottom: number }) => Promise<void>) => {
-			const drawn = { bottom: 0 };
+		const withGlides = async (check: (animate: ReturnType<typeof vi.fn>, drawn: { bottom: number; scrolled: number }) => Promise<void>) => {
+			const drawn = { bottom: 0, scrolled: 0 };
 			const top = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-				return { top: 100 * [...document.querySelectorAll('.wlrow, .sequence-row:not([hidden])')].indexOf(this), height: 0, bottom: drawn.bottom } as DOMRect;
+				return { top: 100 * [...document.querySelectorAll('.wlrow, .sequence-row:not([hidden])')].indexOf(this) - drawn.scrolled, height: 0, bottom: drawn.bottom } as DOMRect;
 			});
 			const animate = vi.fn(function (this: Element, _frames: Keyframe[]) { return { cancel() {}, finished: Promise.resolve() }; });
 			Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate });
@@ -178,6 +201,18 @@ describe('WorkLogGroup', () => {
 				expect(moved).toBe(100);
 				expect(animate.mock.contexts).toContain(before);
 				expect(animate.mock.calls[animate.mock.contexts.indexOf(before)][0]).toEqual([{ transform: `translateY(${moved}px)` }, { transform: 'none' }]);
+			});
+		});
+
+		it('does not take the scroll that opens a chat for a fold', async () => {
+			await withGlides(async (animate, drawn) => {
+				const view = render(WorkLogGroup, { ...logOf(true), folds: createFoldState(memoryStorage()) });
+				// The chat goes to its end in the commit that mounted the log.
+				drawn.scrolled = 2237;
+				await tick();
+				await tick();
+				expect(animate).not.toHaveBeenCalled();
+				view.unmount();
 			});
 		});
 

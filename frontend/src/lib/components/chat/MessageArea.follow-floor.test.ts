@@ -78,7 +78,7 @@ function probe() {
 			getBoundingClientRect: () => ({ top: 0, bottom: painted(), height: painted() }),
 			querySelector: () => env.pendingHeight > 0 ? { firstElementChild: row } : null
 		}, chatColumnRef = {};
-		const getComputedStyle = () => ({ rowGap: String(env.gap) }), rowGapPx = () => env.gap;
+		const getComputedStyle = () => ({ rowGap: String(env.gap) }), rowGapPx = () => env.gap, roomUnderReserve = () => 0;
 		const activeSession = {}, get = () => env.session;
 		const liveActiveSession = { clearError: () => { env.session = { ...env.session, error: null }; } };
 		const untrack = fn => fn();
@@ -478,7 +478,7 @@ function appendProbe(overrides: Record<string, unknown> = {}) {
 		const retained = { dataset: { transcriptKey: env.retainedKey }, getBoundingClientRect: () => ({ top: 100 + env.removed }) };
 		const chatColumnRef = { querySelector: () => first, querySelectorAll: () => [first, retained] };
 		const earlierRowRef = { getBoundingClientRect: () => ({ height: env.headerHeight }) };
-		const getComputedStyle = () => ({ rowGap: '18' });
+		const getComputedStyle = () => ({ rowGap: '18' }), roomUnderReserve = () => 0;
 		const displayItems = [{ key: env.firstKey }, { key: 'second' }, { key: 'third' }];
 		const displayItemKey = item => item.key;
 		const windowSessionKey = 'long', mountedRangeCache = new Map(), SCROLL_CACHE_MAX = 1;
