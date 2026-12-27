@@ -207,6 +207,30 @@ def search_visible_text(text: Any) -> Any:
     return "".join(pieces)[1:] if removed else text
 
 
+# A working record as a stored prompt can hold it: the whole block, or the part of
+# one that a compaction split, between the lead, cut and split lines of
+# fluid.engine.compact_restore. The record has no blank line.
+_WORKING_RECORD_RE = re.compile(
+    r"^(?:<system-reminder>\nOwner working record \(|\[working_record, continued\]\n)(?:.+\n)*?"
+    r"(?:</system-reminder>|\[working_record (?:cut: it was longer than \d+ characters|continues in a later note)\])$", re.M)
+
+
+def strip_working_record(text: str) -> str:
+    """``text`` without the owner's working record. One pasted in a Markdown fence
+    is kept if the fence closes after it; what ends a text in an open one is not."""
+    kept: list[str] = []
+    cursor = 0
+    for record in _WORKING_RECORD_RE.finditer(text):
+        fence = _fence_after(None, text[:record.start()])
+        # Only typed text closes it: not the notes that follow, whole or split.
+        typed = re.split(r"(?m)^\[\w+, continued\]$", strip_harness_reminders(text[record.end():]))[0]
+        if fence and any(_fence_after(fence, line) is None for line in typed.split("\n")):
+            continue
+        kept.append(text[cursor:record.start()])
+        cursor = record.end()
+    return "".join([*kept, text[cursor:]]).strip() if kept else text
+
+
 def _sql_text(value: str) -> str:
     """``value`` as a PostgreSQL escape-string literal, ``%`` doubled for the
     ``%s`` parameter style the queries are executed with."""
