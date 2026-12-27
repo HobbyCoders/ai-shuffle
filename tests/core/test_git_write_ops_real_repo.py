@@ -405,6 +405,21 @@ def test_discard_restores_a_file_that_also_sat_in_a_discarded_folder(svc, repo):
     assert svc.get_status(str(repo))["is_clean"] is True
 
 
+def test_a_failed_restore_leaves_the_file_a_discarded_folder_also_held(svc, repo):
+    git(repo, "rm", "-q", "--cached", "src/app.py")
+    write(repo / "src/app.py", "edited\n")
+    write(repo / "src/new.txt", "n\n")
+    write(repo / "added.txt", "added\n")
+    git(repo, "add", "added.txt")  # not in HEAD, so Git rejects the whole restore
+    rows = {"src/app.py": "staged", "added.txt": "staged", "src/": "untracked"}
+
+    ok, failed, _ = svc.discard_changes(str(repo), list(rows), rows)
+
+    assert (ok, failed) == (False, ["src/app.py", "added.txt"])
+    assert (repo / "src/app.py").read_text() == "edited\n"
+    assert not (repo / "src/new.txt").exists()
+
+
 @pytest.mark.parametrize("entry", ["new/", "new/name\ufffd"])
 def test_discard_never_deletes_a_name_it_could_not_read(svc, repo, entry):
     """A name that is not UTF-8 decodes to the name of another, ignored file."""
@@ -449,6 +464,35 @@ def test_discard_refuses_a_row_below_a_link(svc, repo, tmp_path, category):
     assert (repo / "src/app.py").exists() and (outside / "app.py").exists()
 
 
+@pytest.mark.parametrize("category", ["modified", "staged"])
+def test_restoring_a_file_a_link_replaced_keeps_what_the_link_leads_to(
+    svc, repo, tmp_path, category
+):
+    """Git replaces a symlink, but takes a Windows junction for a folder in the
+    file's place and clears it, through to the files it leads to."""
+    from app.core.checkout_manager import _link_directory
+    outside = tmp_path / "outside"
+    write(outside / "unsaved.txt", "unsaved\n")
+    (repo / "a.txt").unlink()
+    if category == "staged":
+        git(repo, "rm", "-q", "--cached", "a.txt")
+    _link_directory(outside, repo / "a.txt")
+    before = git(repo, "diff", "--cached", "--name-status")
+
+    ok, failed, reasons = svc.discard_changes(str(repo), ["a.txt"], {"a.txt": category})
+    print("result:", ok, failed, reasons, git(repo, "status", "--porcelain"))
+
+    assert (outside / "unsaved.txt").read_text() == "unsaved\n"
+    if os.name == "nt":
+        assert (ok, failed) == (False, ["a.txt"])
+        assert "is a junction" in reasons["a.txt"]
+        assert os.path.lexists(repo / "a.txt")
+        assert git(repo, "diff", "--cached", "--name-status") == before
+    else:
+        assert (ok, failed, reasons) == (True, [], {})
+        assert (repo / "a.txt").read_text() == "a\n" and not (repo / "a.txt").is_symlink()
+
+
 def test_discarding_every_expanded_row_never_reaches_through_a_link(svc, repo, tmp_path):
     """On Windows the link is a real junction, which Git can list through."""
     from app.core.checkout_manager import _link_directory
@@ -457,7 +501,6 @@ def test_discarding_every_expanded_row_never_reaches_through_a_link(svc, repo, t
     write(repo / "new/a.txt", "a\n")
     _link_directory(outside, repo / "new/link")
     rows = svc.expand_untracked_dirs(str(repo), svc.get_status(str(repo))["untracked"])
-    print("rows:", rows)
 
     svc.discard_changes(str(repo), rows, dict.fromkeys(rows, "untracked"))
     assert not (repo / "new/a.txt").exists()
