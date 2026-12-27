@@ -57,9 +57,14 @@ cannot add an entry of its own.
 The delegated Claude Code path stages `claude_output_guard` independently
 of the optional guidance mod. Its `session.append` function hook applies
 the same marker replacements inside CLI-owned `tool_result.content`, for
-built-in and MCP tools, successes and failures. Host-authored deliveries
-remain unchanged. If the guard cannot run, the selected compatibility
-policy keeps tools running with a one-time visible warning and ERROR log;
+built-in and MCP tools, successes and failures. The guard makes no
+exceptions: a denial's reason is a tool result too, so the host never puts a
+delivery there. What the user or another agent wrote reaches the model as hook
+context beside the result (`additionalContext` on the answer for that call, or
+on the end of its batch for a denied permission request), which the guard does
+not touch and no tool output can reach. A marker quoted inside the user's own
+message is defanged, so it cannot end the genuine one early.
+If the guard cannot run, the selected compatibility policy keeps tools running with a one-time visible warning and ERROR log;
 pre-existing tool deny policies still apply.
 
 **4. Prompt-bound file screening** (`fluid/context/screening.py`).

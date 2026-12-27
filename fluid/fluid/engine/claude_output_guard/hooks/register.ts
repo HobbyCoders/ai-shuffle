@@ -2,10 +2,17 @@
 // rewrites successes only; session.append covers errors too, before Claude Code
 // adds host hook context, steering, and its own reminders to the model input.
 import type { Register } from 'claude-code'
-import { defangToolMessage } from './tool_output.ts'
+import { defangToolMessage, slimBatch } from './tool_output.ts'
 
 export const register: Register = (on) => {
   on('session.append', async ($, e, next) => next({ ...e, message: defangToolMessage(e.message) }))
+
+  // The host asks at the end of a batch, only to learn which calls ended: what
+  // the user wrote meanwhile goes out as that answer's own context. Claude Code
+  // repeats every result of the batch in the question, on one line of its
+  // output, and several images could pass the host's line limit and end the
+  // session. Such a batch is asked about without its results.
+  on('classic.PostToolBatch', async ($, e, next) => next(slimBatch(e)))
 
   // A listed plugin is not proof its function hooks loaded. The host accepts
   // only this process's nonce at its own temporary receipt path, not text from

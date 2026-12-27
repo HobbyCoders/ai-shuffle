@@ -59,6 +59,10 @@ def _denial(output: dict) -> str | None:
     return hook.get("permissionDecisionReason") if hook.get("permissionDecision") == "deny" else None
 
 
+def _context(output: dict) -> str:
+    return (output.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+
+
 # ─── whose decision "Send now" may end ───────────────────────────────────────
 
 
@@ -107,7 +111,7 @@ async def test_a_main_thread_decision_ended_by_send_now_is_a_deny() -> None:
     assert await loop.send_steer_now("q1")
     await asyncio.wait_for(call, 5)
     [answer] = loop.answers
-    assert _denial(answer).startswith(STEER_SKIP_TEXT) and "do B instead" in _denial(answer)
+    assert _denial(answer) == STEER_SKIP_TEXT and "do B instead" in _context(answer)
     assert loop.interrupts == 0 and loop.step_cut.ended
     receipts = [e for e in loop.bus.log(loop.session_id) if isinstance(e, SteerDelivered)]
     assert [s["id"] for r in receipts for s in r.steers] == ["q1"]
@@ -162,7 +166,12 @@ async def test_a_message_stays_until_the_last_running_call_ends() -> None:
     assert "do B instead" in str(loop.answers[1]) and _receipts(loop) == ["q1"]
 
 
-async def test_a_message_held_for_a_call_that_is_then_denied_goes_on_that_denial() -> None:
+def _batch_end(*calls: str, **extra):
+    return replace(_hook("PostToolBatch", "hook-1"), tool_use_id="hook-1", input={
+        "tool_calls": [{"tool_name": "Bash", "tool_use_id": call} for call in calls], **extra})
+
+
+async def test_a_message_held_for_a_call_that_is_then_denied_goes_with_the_batch() -> None:
     loop, mapper = await _two_running()
     await loop._answer_hook_request(_hook("PostToolUse", "toolu_main"), mapper=mapper)
     loop._interrupted.clear()
@@ -174,8 +183,23 @@ async def test_a_message_held_for_a_call_that_is_then_denied_goes_on_that_denial
             await asyncio.sleep(0)
     await loop.submit(RespondPermission(request_id="p1", decision="deny", message="No."))
     await asyncio.wait_for(asked, 5)
-    assert loop.answers[-1]["message"].startswith("No.")
-    assert "do B instead" in loop.answers[-1]["message"] and _receipts(loop) == ["q1"]
+    assert loop.answers[-1]["message"] == "No." and _receipts(loop) == []
+    # A subagent's batch, or one the host denied nothing in, is not its end.
+    await loop._answer_hook_request(_batch_end("toolu_other", agent_id="a1"), mapper=mapper)
+    await loop._answer_hook_request(_batch_end("toolu_sub"), mapper=mapper)
+    assert loop.answers[-2:] == [{}, {}] and _receipts(loop) == []
+    await loop._answer_hook_request(_batch_end("toolu_main", "toolu_other"), mapper=mapper)
+    assert "do B instead" in _context(loop.answers[-1]) and _receipts(loop) == ["q1"]
+    await loop._answer_hook_request(_batch_end("toolu_main", "toolu_other"), mapper=mapper)
+    assert loop.answers[-1] == {}
+
+
+async def test_the_end_of_a_batch_after_a_stop_carries_nothing() -> None:
+    loop, mapper = await _two_running()
+    await loop._answer_hook_request(_hook("PostToolUse", "toolu_main"), mapper=mapper)
+    loop._interrupted.set()
+    await loop._answer_hook_request(_batch_end("toolu_main", "toolu_other"), mapper=mapper)
+    assert loop.answers[-1] == {} and _receipts(loop) == []
 
 
 async def test_a_call_that_ends_with_no_hook_leaves_the_message_to_the_next_boundary() -> None:
@@ -185,8 +209,8 @@ async def test_a_call_that_ends_with_no_hook_leaves_the_message_to_the_next_boun
         {"type": "tool_result", "tool_use_id": "toolu_other", "is_error": True}]}}, None)
     mapper.main_tool_use_ids.add("toolu_next")
     await loop._answer_hook_request(_pre_tool_use("toolu_next"), mapper=mapper)
-    assert _denial(loop.answers[-1]).startswith(STEER_SKIP_TEXT)
-    assert "do B instead" in _denial(loop.answers[-1]) and _receipts(loop) == ["q1"]
+    assert _denial(loop.answers[-1]) == STEER_SKIP_TEXT
+    assert "do B instead" in _context(loop.answers[-1]) and _receipts(loop) == ["q1"]
 
 
 async def test_send_now_on_an_undecided_call_also_ends_the_one_running_beside_it() -> None:

@@ -432,6 +432,11 @@ _CLI_HOOK_EVENTS: dict[str, str] = {
     "PreCompact": PRE_COMPACT,
     "SessionStart": SESSION_START,
 }
+# Asked once every call of a model message has ended, denied ones included,
+# before the model reads them (checked on 2.1.239 to 2.1.358). It feeds no
+# HookBus event: it carries what waited on a denied permission request
+# (``_batch_boundary``).
+_BATCH_HOOK_EVENT = "PostToolBatch"
 # Without a HookBus: PreToolUse checks guard readiness for every session.
 # A deny policy also needs that event, plus ledger re-injection on SessionStart.
 _POLICY_HOOK_EVENTS = ("PreToolUse", "SessionStart")
@@ -1248,7 +1253,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
     supports_async_tool_policy = True
 
     # Which host denials may carry the user steers and peers waiting for a tool
-    # boundary (``_deny_boundary``): called with the deny's text, True to carry.
+    # boundary (``_deny_may_carry``): called with the deny's text, True to carry.
     # None (the default) carries nothing, so a deny caused by Stop, settle, a
     # timeout or a cancelled prompt never receipts a steer the dying turn will
     # not deliver. A host sets it after construction; an older loop simply
@@ -1495,6 +1500,12 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # A user message was kept off a finished call's result because another
         # call of the batch still ran: that one's end carries it, denied or not.
         self._held_back = False
+        # Ended calls the waiting text could not go out with: the end of their
+        # batch carries it (_batch_boundary) unless a later call did. Results
+        # that land just before that end are stored after it, so that a stored
+        # result records what was delivered with it.
+        self._batch_owed: set[str] = set()
+        self._held_results: list[SessionNode] = []
         # Messages being written to the CLI, each with its receipt (_hand_over).
         self._hand_overs: set[asyncio.Future[Exception | None]] = set()
         # The permission request the turn's reader is parked on.
@@ -3636,6 +3647,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             self._started_calls.clear()
             self._running_calls.clear()
             self._held_back = False
+            self._batch_owed.clear()
             self._clear_main_compaction()
             self._active_turn_id = None
             self._pending_usage_snapshots.clear()
@@ -4555,6 +4567,18 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             return []
         if asyncio.get_running_loop().time() - asked_at > PEER_BOUNDARY_HOOK_BUDGET:
             return []
+        return self._carry_as_context(event, output, tool_use_id, mapper)
+
+    def _carry_as_context(
+        self, event: str, output: dict[str, Any], tool_use_id: str, mapper: StreamJsonMapper,
+    ) -> list[AgentMessage | Steer]:
+        """Take the waiting text this hook answer has room for, as its
+        ``additionalContext``.
+
+        The CLI shows that as host context beside the result. It is never part
+        of the result's own text, where the output guard rewrites every marker
+        (nothing in the text could prove who wrote it) and where another hook's
+        denial can replace ours."""
         # The whole answer stays inline, with what the hook already said: over
         # the CLI's limit the model would read only a preview. The rest wait for
         # the next boundary, in order. A single message over the limit goes on an
@@ -4588,11 +4612,11 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         """The model reads a batch's results together, after its last call. While
         another call runs, a user message put on this one would be receipted as
         read when it is not, and "Send now" would be gone while it can still
-        help. So it stays for the call that ends last. If that one ends with no
-        boundary of its own, the message waits for the next call, or for its
-        own turn after this one."""
+        help. So it stays for the call that ends last, or, if that one ends with
+        no boundary of its own, for the end of the batch."""
         if self._user_steer_waiting() and self._runs_beside(tool_use_id):
             self._held_back = True
+            self._batch_owed.add(tool_use_id)
             return True
         return False
 
@@ -4659,20 +4683,22 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             for op in peers
         ).strip()
 
-    def _deny_boundary(
+    def _deny_may_carry(
         self, tool_use_id: str | None, mapper: StreamJsonMapper | None,
         message: str | None,
-    ) -> list[AgentMessage | Steer]:
-        """Take the waiting peers and user steers a main-thread DENY may carry.
+    ) -> bool:
+        """Whether a main-thread DENY brings the waiting peers and user steers
+        to the model.
 
         A call the host denies (a permission prompt answered with a deny, or
         a PreToolUse deny) never runs, so no PostToolUse boundary follows it;
-        held text would wait for a later tool call or the next turn. The deny
-        message is that call's ``tool_result``, so it carries them instead:
-        NativeLoop folds steers into a denied call's result the same way. An
-        owner chat relies on this when it answers a call waiting on approval
-        with "not run yet" so the owner's other message reaches the model in
-        the same turn (#523).
+        held text would wait for a later tool call or the next turn. An owner
+        chat relies on this when it answers a call waiting on approval with
+        "not run yet" so the owner's other message reaches the model in the
+        same turn (#523). The text goes beside the denial, never in it (see
+        :meth:`_carry_as_context`): on the PreToolUse answer itself, or, as a
+        permission reply has no field for it, on the end of the batch
+        (:meth:`_batch_boundary`).
 
         Only a deny the host opted in carries anything
         (:attr:`deny_carries_steers` answers True for ``message``), or one that
@@ -4685,31 +4711,59 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         (``agent_id``) is refused earlier, in :meth:`_pre_tool_use_deny_boundary`.
         """
         if not self._pending_peers or mapper is None:
-            return []
+            return False
         carries = self.deny_carries_steers
         try:
             if not self._held_back and message != STEER_SKIP_TEXT and (
                 carries is None or not carries(message or "")
             ):
-                return []
+                return False
         except Exception:  # noqa: BLE001 — a failing predicate carries nothing
             logger.warning("deny_carries_steers failed; the deny carries nothing", exc_info=True)
-            return []
+            return False
+        return (
+            self._peer_admission_open
+            and not self._interrupted.is_set()
+            and self._hook_stop_reason is None
+            and mapper.turn_id == self._active_turn_id
+            and not self._cut_sent
+            and bool(tool_use_id) and tool_use_id in mapper.main_tool_use_ids
+        )
+
+    def _batch_boundary(
+        self, request: HookCallbackRequest, output: dict[str, Any],
+        mapper: StreamJsonMapper | None,
+    ) -> tuple[list[AgentMessage | Steer], str | None]:
+        """Take the text a call of this batch could not go out with (a denied
+        permission request, or a call that ended while another still ran), and
+        the call it goes with.
+
+        The host's own record of those calls decides (``_batch_owed``), by id,
+        never anything a result says. A later call of the batch may have carried
+        the text already; a Stop, or a message taken back, leaves nothing."""
+        calls = request.input.get("tool_calls")
+        owed = [
+            call["tool_use_id"] for call in (calls if isinstance(calls, list) else [])
+            if isinstance(call, dict) and call.get("tool_use_id") in self._batch_owed
+        ]
+        if mapper is None or not owed or request.input.get("agent_id"):
+            return [], None
+        self._batch_owed.difference_update(owed)
         if (
-            not self._peer_admission_open
-            or self._interrupted.is_set()
-            or self._hook_stop_reason is not None
-            or mapper.turn_id != self._active_turn_id
-            or self._cut_sent
+            not self._pending_peers or not self._peer_admission_open
+            or self._interrupted.is_set() or self._hook_stop_reason is not None
+            or mapper.turn_id != self._active_turn_id or self._cut_sent
         ):
-            return []
-        if not tool_use_id or tool_use_id not in mapper.main_tool_use_ids:
-            return []
-        if self._waits_for_the_batch(tool_use_id):
-            return []
-        peers, self._pending_peers = self._pending_peers, []
-        self._note_steered(peers, tool_use_id, mapper)
-        return peers
+            return [], None
+        return self._carry_as_context(_BATCH_HOOK_EVENT, output, owed[-1], mapper), owed[-1]
+
+    async def _store_held_results(self) -> None:
+        """Store the results held back for their batch's end, in order."""
+        while self._held_results:
+            node = self._held_results[0]
+            self._record_boundary_steers(node.message)
+            await self.store.append(self.session_id, node)
+            self._held_results.pop(0)
 
     def _delivered_on(
         self, tool_use_id: str | None, deliveries: list[SteerDelivery],
@@ -4749,7 +4803,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         user node of its own did (``node_id``).
 
         A user steer names the tool result it rode on: the CLI keeps the text
-        as a hook attachment (or inside a denial) and never echoes it on
+        as a hook attachment and never echoes it on
         stream-json, so this receipt is the only record that places it in
         the transcript.
         """
@@ -5084,6 +5138,11 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             except Exception:
                 logger.debug("could not record the held model call's usage", exc_info=True)
             raise
+        finally:
+            try:
+                await self._store_held_results()
+            finally:
+                self._held_results.clear()
 
     async def _release_held_usage(
         self, mapper: StreamJsonMapper, held_snapshots: dict[int, Usage],
@@ -5180,8 +5239,13 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             if mapped.hook_request is not None:
                 # The CLI waits on this answer before it goes on, so it is
                 # given here, in stream order.
+                if mapped.hook_request.callback_id != _HOOK_CALLBACK_PREFIX + _BATCH_HOOK_EVENT:
+                    await self._store_held_results()  # another call follows
                 await self._answer_hook_request(mapped.hook_request, mapper=mapper)
+                await self._store_held_results()
                 continue
+            if mapped.is_result or mapped.opened_call is not None:
+                await self._store_held_results()  # no batch end came
             if mapped.unsupported_request is not None:
                 await self._refuse_control_request(*mapped.unsupported_request)
                 continue
@@ -5314,11 +5378,16 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             if mapped.message is not None and mapped.node_id is not None:
                 if self.claude_mod_compaction and isinstance(frame.get("uuid"), str):
                     mapped.message.provider_meta["claude_uuid"] = frame["uuid"]
-                self._record_boundary_steers(mapped.message)
                 node = SessionNode(
                     node_id=mapped.node_id, parent_id=parent.node_id, message=mapped.message,
                 )
-                await self.store.append(sid, node)
+                if self._held_results or (
+                    self._batch_owed and not self._running_calls and mapped.message.role == "user"
+                ):
+                    self._held_results.append(node)
+                else:
+                    self._record_boundary_steers(mapped.message)
+                    await self.store.append(sid, node)
                 self._replay_filter.note(mapped.message)
                 parent = node
                 if mapped.message.role == "assistant":
@@ -5559,7 +5628,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         ``RespondPermission`` (the reader emitted the PermissionRequest).
 
         A deny for a main-thread call also carries the peers and user steers
-        waiting for a tool boundary (``_deny_boundary``; ``mapper`` is the
+        waiting for a tool boundary (``_deny_may_carry``; ``mapper`` is the
         running turn's, passed by its reader).
 
         The wait also ends on an Interrupt. The turn's reader is what is
@@ -5659,21 +5728,15 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             self._remember_allow(bridge.tool_name, input)
             suggestions = bridge.suggestions
         message = resp.message
-        carried: list[AgentMessage | Steer] = []
         if not allow:
             self._running_calls.discard(str(bridge.tool_use_id))
-            carried = self._deny_boundary(bridge.tool_use_id, mapper, message)
-        if carried:
-            message = f"{message or 'permission denied'}\n\n{self._boundary_text(carried)}"
-        if not allow and resp.message == STEER_SKIP_TEXT:
-            self._steer_skips[bridge.tool_use_id] = message or STEER_SKIP_TEXT
-        failed = await self._hand_over(
-            self._control_response(
-                bridge.cli_request_id, allow, input, message=message, permissions=suggestions,
-            ), carried, bridge.tool_use_id,
+            if self._deny_may_carry(bridge.tool_use_id, mapper, message):
+                self._batch_owed.add(bridge.tool_use_id)
+        if not allow and message == STEER_SKIP_TEXT:
+            self._steer_skips[bridge.tool_use_id] = message
+        await self._write_control_response(
+            bridge.cli_request_id, allow, input, message=message, permissions=suggestions,
         )
-        if failed is not None:
-            raise failed
 
     async def _watch_parked_stdout(self, cli_request_id: str) -> str:
         """Read stdout while the turn's reader is parked on a permission.
@@ -5824,7 +5887,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         """CLI hook events; PreToolUse always checks output-guard readiness, and
         PreCompact always logs why Claude Code's own summarizer runs."""
         if self.hooks is not None:
-            return tuple(_CLI_HOOK_EVENTS)
+            return (*_CLI_HOOK_EVENTS, _BATCH_HOOK_EVENT)
         if self._needs_policy_hook():
             return (*_POLICY_HOOK_EVENTS, "PreCompact")
         if self.compact_context is not None:
@@ -5987,16 +6050,18 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._reject_note(hook=True)  # an older answer that never got written
         asked_at = asyncio.get_running_loop().time()
         peers: list[AgentMessage | Steer] = []
+        call = request.tool_use_id or request.input.get("tool_use_id")
         event = None
         if request.callback_id.startswith(_HOOK_CALLBACK_PREFIX):
             event = request.callback_id[len(_HOOK_CALLBACK_PREFIX):]
         response: dict[str, Any]
         output: dict[str, Any] = {}
         try:
-            if event not in _CLI_HOOK_EVENTS:
+            if event not in _CLI_HOOK_EVENTS and event != _BATCH_HOOK_EVENT:
                 raise ValueError(f"unknown hook callback: {request.callback_id!r}")
-            if event == "PreToolUse":
-                call = request.tool_use_id or request.input.get("tool_use_id")
+            if event == _BATCH_HOOK_EVENT:
+                peers, call = self._batch_boundary(request, output, mapper)
+            elif event == "PreToolUse":
                 main = None if request.input.get("agent_id") else mapper
                 skipped = self._skips_for_steer(call, main)
                 if not skipped:
@@ -6014,14 +6079,12 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     }}
                 peers = self._pre_tool_use_deny_boundary(request, output, mapper)
                 if skipped:
-                    self._steer_skips[str(call)] = (
-                        output["hookSpecificOutput"]["permissionDecisionReason"])
+                    self._steer_skips[str(call)] = STEER_SKIP_TEXT
                 elif call and not _denies(output):
                     self._started_calls.add(str(call))
                     if main is not None and call in main.main_tool_use_ids:
                         self._running_calls.add(str(call))
             else:
-                call = request.tool_use_id or request.input.get("tool_use_id")
                 if event in _PEER_BOUNDARY_HOOK_EVENTS and not request.input.get("agent_id"):
                     self._running_calls.discard(str(call))
                 output = await self._run_cli_hook(event, request.input, request.tool_use_id)
@@ -6049,8 +6112,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             peers = []
         try:
             failed = await self._hand_over(
-                {"type": "control_response", "response": response}, peers,
-                request.tool_use_id or request.input.get("tool_use_id"),
+                {"type": "control_response", "response": response}, peers, call,
             )
         except asyncio.CancelledError:
             self._reject_note(hook=True)
@@ -6091,10 +6153,11 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self, request: HookCallbackRequest, output: dict[str, Any],
         mapper: StreamJsonMapper | None,
     ) -> list[AgentMessage | Steer]:
-        """Carry waiting text on a PreToolUse DENY (see :meth:`_deny_boundary`).
+        """Carry waiting text on a PreToolUse DENY (see :meth:`_deny_may_carry`).
 
         The CLI reads ``permissionDecisionReason`` back to the model as the
-        denied call's result. A deny that also ends the query carries nothing.
+        denied call's result, and shows ``additionalContext`` beside it: the
+        text goes there. A deny that also ends the query carries nothing.
         """
         specific = output.get("hookSpecificOutput")
         if (
@@ -6104,13 +6167,14 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             or request.input.get("agent_id")
         ):
             return []
-        reason = str(specific.get("permissionDecisionReason") or "denied")
-        peers = self._deny_boundary(
-            request.tool_use_id or request.input.get("tool_use_id"), mapper, reason,
-        )
-        if peers:
-            specific["permissionDecisionReason"] = f"{reason}\n\n{self._boundary_text(peers)}"
-        return peers
+        call = request.tool_use_id or request.input.get("tool_use_id")
+        if (
+            mapper is None or not call
+            or not self._deny_may_carry(call, mapper, specific.get("permissionDecisionReason"))
+            or self._waits_for_the_batch(call)
+        ):
+            return []
+        return self._carry_as_context("PreToolUse", output, call, mapper)
 
     def _missing_output_guard_denies(self) -> bool:
         policy = guard_policy.UNAVAILABLE_GUARD_POLICY
