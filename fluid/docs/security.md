@@ -62,10 +62,13 @@ exceptions: a denial's reason is a tool result too, so the host never puts a
 delivery there. What the user or another agent wrote reaches the model as hook
 context beside the result (`additionalContext` on the answer for that call, or
 on the end of its batch for a denied permission request), which the guard does
-not touch and no tool output can reach. A marker quoted inside the user's own
-message is defanged, so it cannot end the genuine one early.
-If the guard cannot run, the selected compatibility policy keeps tools running with a one-time visible warning and ERROR log;
-pre-existing tool deny policies still apply.
+not touch and no tool output can reach. A configured hook's own text travels
+there too and may quote a file or a command, so the host defangs it first.
+A marker quoted inside the user's own message is defanged, so it cannot end
+the genuine one early.
+If the guard cannot run, the selected compatibility policy keeps tools
+running with a one-time visible warning and ERROR log; pre-existing tool
+deny policies still apply.
 
 **4. Prompt-bound file screening** (`fluid/context/screening.py`).
 Instruction files (AGENTS.md chain, nested files, the identity file) and

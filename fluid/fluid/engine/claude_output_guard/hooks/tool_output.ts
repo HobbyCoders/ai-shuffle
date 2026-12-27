@@ -50,13 +50,3 @@ export function defangToolMessage<T extends { content: unknown[] }>(message: T):
     }),
   }
 }
-
-// Characters of one batch-end question: at most 3 bytes each in UTF-8, so the
-// line stays under the host's 16 MiB (STREAM_LINE_LIMIT).
-export const MAX_BATCH_CHARS = 4 * 1024 * 1024
-
-export function slimBatch<T extends { tool_calls?: unknown }>(event: T): T {
-  const calls = event.tool_calls
-  if (!Array.isArray(calls) || JSON.stringify(calls).length <= MAX_BATCH_CHARS) return event
-  return { ...event, tool_calls: calls.map(({ tool_response: _, ...call }) => call) }
-}

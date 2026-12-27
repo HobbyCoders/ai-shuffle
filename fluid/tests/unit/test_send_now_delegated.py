@@ -21,6 +21,8 @@ from fluid.events import (
 )
 from fluid.events.model import Interrupted
 from fluid.events.ops import Interrupt, Steer
+from fluid.hooks.bus import POST_TOOL_USE, HookBus
+from fluid.messages.content import ToolResultBlock
 
 from tests.unit.test_delegated_scripted_cli import Scripted
 from tests.unit.test_deny_carries_steer import _armed_loop, _pre_tool_use as _request
@@ -145,6 +147,7 @@ async def _two_running():
     loop, mapper = await _loop()
     for call in ("toolu_main", "toolu_other"):
         mapper.main_tool_use_ids.add(call)
+        loop._main_tools_open.add(call)
         await loop._answer_hook_request(_pre_tool_use(call), mapper=mapper)
     loop._pending_peers.append(STEER)
     loop.answers.clear()
@@ -192,6 +195,96 @@ async def test_a_message_held_for_a_call_that_is_then_denied_goes_with_the_batch
     assert "do B instead" in _context(loop.answers[-1]) and _receipts(loop) == ["q1"]
     await loop._answer_hook_request(_batch_end("toolu_main", "toolu_other"), mapper=mapper)
     assert loop.answers[-1] == {}
+
+
+async def test_the_end_of_a_batch_with_every_result_stored_leaves_the_message_waiting() -> None:
+    """No stored result can record it any more, so it is not handed over there:
+    the next call, or its own turn, has it."""
+    loop, mapper = await _two_running()
+    await loop._answer_hook_request(_hook("PostToolUse", "toolu_main"), mapper=mapper)
+    for call in ("toolu_main", "toolu_other"):
+        await loop._stdin_lane_frame({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": call}]}}, None)
+    await loop._answer_hook_request(_batch_end("toolu_main", "toolu_other"), mapper=mapper)
+    assert loop.answers[-1] == {} and _receipts(loop) == []
+    assert [op.id for op in loop._pending_peers] == ["q1"]
+    mapper.main_tool_use_ids.add("toolu_next")
+    await loop._answer_hook_request(_pre_tool_use("toolu_next"), mapper=mapper)
+    assert "do B instead" in _context(loop.answers[-1]) and _receipts(loop) == ["q1"]
+
+
+def _call_hook(event: str, call: str, **extra) -> dict:
+    return {"op": "hook", "event": event, "input": {
+        "tool_name": "Bash", "tool_input": {}, "tool_use_id": call, **extra}}
+
+
+def _batch_step(**extra) -> dict:
+    return {"op": "hook", "event": "PostToolBatch", "input": {"tool_calls": [
+        {"tool_name": "Bash", "tool_use_id": call, **extra} for call in ("toolu_a", "toolu_b")]}}
+
+
+# A finishes while B runs, so A's result is stored before B's.
+_BESIDE = [
+    *({"op": "tool_use", "id": call, "name": "Bash", "msg_id": "m1"} for call in ("toolu_a", "toolu_b")),
+    _call_hook("PreToolUse", "toolu_a"), _call_hook("PreToolUse", "toolu_b"),
+    _call_hook("PostToolUse", "toolu_a"), {"op": "tool_result", "tool_use_id": "toolu_a"},
+]
+_B_ENDS = [_call_hook("PostToolUse", "toolu_b"), {"op": "tool_result", "tool_use_id": "toolu_b"}]
+_ANSWER = [{"op": "text", "text": "Doing B"}, {"op": "result"}]
+
+
+async def _written_during_the_first(run, *texts: str) -> None:
+    """The user writes while A's own PostToolUse hook runs."""
+    async def write(_event, payload):
+        if payload["tool_use_id"] == "toolu_a":
+            for number, text in enumerate(texts, 1):
+                await run.loop.submit(Steer(text=text, id=f"q{number}"))
+
+    run.loop.hooks.on(POST_TOOL_USE, write)
+
+
+@pytest.mark.parametrize("texts, end", [
+    (["x" * 5000, "y" * 5000], _B_ENDS),
+    (["do B instead"], _B_ENDS[1:]),
+    (["do B instead"], [_B_ENDS[1], _call_hook("PreToolUse", "toolu_sub", agent_id="agent_1"), {
+        "op": "frame", "frame": {"type": "assistant", "parent_tool_use_id": "toolu_task", "message": {
+            "id": "msg_sub", "role": "assistant", "model": "claude-fake", "usage": {"input_tokens": 3},
+            "content": [{"type": "text", "text": "still looking"}]}}}]),
+], ids=["two answers", "B has no hook", "a subagent works on"])
+async def test_what_the_end_of_a_batch_carries_is_stored_with_its_last_result(
+    tmp_path, texts, end,
+) -> None:
+    run = Scripted(tmp_path, {"turns": [[*_BESIDE, *end, _batch_step(), *_ANSWER]]},
+                   hooks=HookBus(), permission_mode="bypassPermissions")
+    await _written_during_the_first(run, *texts)
+    try:
+        events = await run.turn("go")
+        assert isinstance(events[-1], TurnComplete)
+        sent = [s for e in events if isinstance(e, SteerDelivered) for s in e.steers]
+        ids = [f"q{n}" for n in range(1, len(texts) + 1)]
+        assert [(s["id"], s["tool_use_id"]) for s in sent] == [(i, "toolu_b") for i in ids]
+        nodes = await run.store.load_path(run.sid)
+        assert {b.tool_use_id: [s.id for s in b.delivered_steers] for n in nodes
+                for b in n.message.content if isinstance(b, ToolResultBlock)} == {
+                    "toolu_a": [], "toolu_b": ids}
+        assert [n.parent_id for n in nodes[1:]] == [n.node_id for n in nodes[:-1]]
+        assert nodes[-1].message.text() == "Doing B"
+    finally:
+        await run.aclose()
+
+
+async def test_the_end_of_a_batch_with_many_images_does_not_end_the_turn(tmp_path) -> None:
+    """The CLI repeats every result on that one line."""
+    big = _batch_step(tool_response="x" * (delegated.STREAM_LINE_LIMIT * 5 // 8))
+    run = Scripted(tmp_path, {"turns": [[*_BESIDE, *_B_ENDS[1:], big, *_ANSWER]]},
+                   hooks=HookBus(), permission_mode="bypassPermissions")
+    await _written_during_the_first(run, "do B instead")
+    try:
+        events = await run.turn("go")
+        assert isinstance(events[-1], TurnComplete), events[-1]
+        assert "do B instead" in _context(run.records("hook")[-1]["answer"])
+    finally:
+        await run.aclose()
 
 
 async def test_the_end_of_a_batch_after_a_stop_carries_nothing() -> None:
@@ -259,6 +352,44 @@ async def test_a_cut_marks_the_main_threads_open_calls_as_dropped_and_tells_the_
     loop._end_cut()
     await announce("toolu_next")
     assert not loop.call_dropped("toolu_next") and loop.call_dropped("toolu_main")
+
+
+# ─── a message that does not fit the answer ──────────────────────────────────
+
+
+async def test_send_now_on_a_message_with_no_room_hands_nothing_over_yet() -> None:
+    """An earlier message alone would end the cut without the one it is for. No
+    interrupt inside a hook either: that ends an older CLI. What follows is in
+    test_stock_cli_send_now_on_a_message_with_no_room_still_sends_it."""
+    first, second = Steer(text="x" * 5000, id="q1"), Steer(text="y" * 5000, id="q2")
+    loop, mapper = await _loop()
+    asked = asyncio.Event()
+
+    async def policy(_input, _call):
+        asked.set()
+        await asyncio.sleep(30)
+
+    loop._cli_pre_tool_use = policy
+    call = asyncio.create_task(
+        loop._answer_hook_request(_pre_tool_use("toolu_main"), mapper=mapper))
+    await asyncio.wait_for(asked.wait(), 5)
+    loop._pending_peers += [first, second]
+    assert await loop.send_steer_now("q2")
+    await asyncio.wait_for(call, 5)
+    assert _denial(loop.answers[-1]) == STEER_SKIP_TEXT and _context(loop.answers[-1]) == ""
+    assert loop.interrupts == 0 and not loop.step_cut.ended and _receipts(loop) == []
+    assert [op.id for op in loop._pending_peers] == ["q1", "q2"]
+    loop._end_cut()
+
+
+async def test_send_now_on_a_message_that_fits_needs_no_interrupt() -> None:
+    loop, mapper = await _loop(Steer(text="x" * 5000, id="q1"), Steer(text="y" * 5000, id="q2"))
+    loop._parked_permission = bridge = PermissionBridge(
+        cli_request_id="r1", fluid_request_id="p1", tool_name="Bash", input={}, tool_use_id="toolu_main")
+    loop._arm_permission(bridge)
+    assert await loop.send_steer_now("q1")
+    await loop._answer_hook_request(_pre_tool_use("toolu_main"), mapper=mapper)
+    assert loop.interrupts == 0 and loop.step_cut.ended and _receipts(loop) == ["q1"]
 
 
 # ─── handed over and receipted as one ────────────────────────────────────────
