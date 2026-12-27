@@ -415,18 +415,16 @@ def _handler(action_id: str) -> Callable[[Handler], Handler]:
 
 async def _send(conn: Any, body: Dict[str, Any], **facts: Any) -> Dict[str, Any]:
     """Post one email, once. When the answer is lost the mail may have gone, and
-    whoever asked is told so; a refusal, or a post that never left, is raised."""
-    import httplib2
-    from google.auth.exceptions import GoogleAuthError
-
+    whoever asked is told so; a refusal, or a post that never began, is raised."""
+    transport = _no_replay_transport(conn)
     try:
-        result = await _call(conn._service.users().messages().send(userId="me", body=body),
-                             http=_no_replay_transport(conn))
-    except (GoogleAuthError, httplib2.ServerNotFoundError, ConnectionRefusedError):
-        raise
+        result = await _call(conn._service.users().messages().send(userId="me", body=body), http=transport)
     except Exception as exc:  # noqa: BLE001 - classified for the caller
         failure = _write_failure(exc, "email", wait_on_429=False)
-        if failure["outcome"] != "unknown":
+        # Without a status from Gmail, only the transport knows whether the post began.
+        never_began = (_http_status(exc) is None and transport is not None
+                       and not transport.http.mail_may_have_gone)
+        if failure["outcome"] != "unknown" or never_began:
             raise
         logger.warning("Gmail gave no clear answer to a send: %s", type(exc).__name__)
         return {**failure, "error": f"{failure['error']} It may have been sent. Tell the user to check the Sent "
@@ -801,15 +799,18 @@ def _no_replay_http_class() -> type:
 
     import httplib2
 
-    def once(base: type) -> type:
+    def once(base: type, http: Any) -> type:
         class _Once(base):  # type: ignore[misc, valid-type]
             _unanswered = False
 
-            def request(self, *args: Any, **kwargs: Any) -> Any:
+            def request(self, method: str, url: str, *args: Any, **kwargs: Any) -> Any:
                 if self._unanswered:
                     raise UnansweredSend("The connection to Gmail closed before it answered.")
                 self._unanswered = True
-                return super().request(*args, **kwargs)
+                # Told by the request, not the connection: a token refresh may share it.
+                if url.split("?")[0].endswith("/messages/send"):
+                    http.mail_may_have_gone = True
+                return super().request(method, url, *args, **kwargs)
 
             def getresponse(self, *args: Any, **kwargs: Any) -> Any:
                 response = super().getresponse(*args, **kwargs)
@@ -818,11 +819,18 @@ def _no_replay_http_class() -> type:
         return _Once
 
     class _NoReplayHttp(httplib2.Http):
+        #: A send's POST began, and Gmail has not refused it with a complete 401
+        #: (the one answer google-auth goes on from, to refresh and post again).
+        mail_may_have_gone = False
+
         def request(self, uri: str, method: str = "GET", body: Any = None, headers: Any = None,
                     redirections: int = httplib2.DEFAULT_MAX_REDIRECTS, connection_type: Any = None) -> Any:
             if connection_type is None:
-                connection_type = once(httplib2.SCHEME_TO_CONNECTION[urllib.parse.urlsplit(uri).scheme.lower()])
-            return super().request(uri, method, body, headers, redirections, connection_type)
+                connection_type = once(httplib2.SCHEME_TO_CONNECTION[urllib.parse.urlsplit(uri).scheme.lower()], self)
+            response, content = super().request(uri, method, body, headers, redirections, connection_type)
+            if response.status == 401:
+                self.mail_may_have_gone = False
+            return response, content
 
     _NO_REPLAY_HTTP = _NoReplayHttp
     return _NoReplayHttp
