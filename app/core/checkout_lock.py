@@ -457,15 +457,16 @@ def shell_command(tool_name: str, tool_input: Any) -> Optional[str]:
 
 
 def pending_changes(tool_name: str, tool_input: Any, cwd: Optional[str]) -> List[BranchChange]:
-    """Cheap pre-check (no I/O): the candidate changes this call would make."""
+    """Cheap pre-check (no Git, no database): the candidate changes this call would make."""
     command = shell_command(tool_name, tool_input)
     if not command:
         return []
-    base = tool_input.get("cwd") if isinstance(tool_input.get("cwd"), str) else None
-    start = base or cwd
-    if start and base and not os.path.isabs(base) and cwd:
-        start = _join(cwd, base)
-    return branch_changes(command, start or os.getcwd())
+    from fluid.tools.shell import shell_cwd
+
+    start = shell_cwd(tool_input.get("cwd"), cwd) or os.getcwd()
+    # ``git -C ..`` climbs from the folder a linked start leads to. On Windows
+    # it climbs by name, from the link itself, as :func:`_join` does.
+    return branch_changes(command, start if os.name == "nt" else os.path.realpath(start))
 
 
 def tool_denial(session_id: Optional[str], tool_name: str, tool_input: Any,

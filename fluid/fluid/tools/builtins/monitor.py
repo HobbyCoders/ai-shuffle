@@ -14,7 +14,9 @@ The spawner receives ``(input, ctx)`` and must return a ``BackgroundTaskReceipt`
 (or a ``ToolOutcome`` carrying one, or a mapping with ``task_id``). Contract for
 ``input``:
   * command — the shell command to run (required)
-  * cwd     — working directory (default: the session cwd)
+  * cwd     — working directory (default: the session cwd). Resolve it with
+              :func:`fluid.tools.shell.shell_cwd`, the rule the permission
+              check uses: a relative one starts from the session cwd
   * serves  — the process is MEANT to stay up (a dev server, a tunnel). The
               task is still registered, surfaced and stoppable, but it is kept
               out of park accounting: see ``BackgroundTaskReceipt.serves``.
