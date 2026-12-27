@@ -126,7 +126,11 @@ describe('Settings > Vault is not shown where a secret would be unsafe', () => {
 
 	it('asks the worker nothing on a plain HTTP page', async () => {
 		secure(false);
-		expect(await blocked()).toContain('not available on this connection');
+		const reason = await blocked();
+		expect(reason).toContain('not available on this connection');
+		// It names places that work, never the address no browser can sign in at (#2264).
+		expect(reason).toContain('For a Docker worker, use the desktop app on another computer');
+		expect(reason).not.toContain('remote access address');
 		expect(api.get).not.toHaveBeenCalled();
 		expect(button('Add sign-in').disabled).toBe(true);
 	});

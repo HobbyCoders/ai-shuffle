@@ -230,7 +230,7 @@ function same(a: VaultForm, b: VaultForm): boolean {
 
 const PREVIEW_TEXT = 'A preview sign-in cannot open the Vault.';
 export const INSECURE_TEXT =
-	"The Vault is not available on this connection. Open Settings in the AI Shuffle desktop app window, or through this worker's HTTPS remote access address.";
+	'The Vault is not available on this connection. Open Settings in the AI Shuffle desktop app window or the Android app. For a Docker worker, use the desktop app on another computer in its worker network.';
 
 /** HTTPS or loopback, the only connections the worker accepts a secret on. */
 function secureConnection(): boolean {

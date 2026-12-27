@@ -217,6 +217,11 @@
 					tone="fg"
 				/>
 			</SettingRow>
+			{#if c.url}
+				<SettingRow label="Address">
+					<span class="address">{c.url}</span>
+				</SettingRow>
+			{/if}
 			{#if flow.browserViaAccount}
 				<SettingRow label="This browser">
 					<ValueText value="Signed in through the account" />
@@ -267,6 +272,13 @@
 	.rh {
 		font-size: 12.5px;
 		color: var(--st-mfg);
+	}
+	.address {
+		font-family: var(--st-mono);
+		font-size: 12.5px;
+		user-select: all;
+		overflow-wrap: anywhere;
+		white-space: normal;
 	}
 	.err {
 		font-size: 12.5px;

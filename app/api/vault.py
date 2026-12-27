@@ -51,10 +51,12 @@ logger = logging.getLogger(__name__)
 
 UNSUPPORTED_OWNER = "Unknown control action"
 
-INSECURE_TRANSPORT = ("The Vault is not available on this connection. Open this chat in the "
-                      "AI Shuffle desktop app window, or through this worker's HTTPS remote access address.")
-INSECURE_SETTINGS = ("The Vault is not available on this connection. Open Settings in the "
-                     "AI Shuffle desktop app window, or through this worker's HTTPS remote access address.")
+# No browser can sign in as the owner at the remote access address, so do not
+# send people there: only an account-enrolled app is the owner on that listener.
+_WHERE = ("in the AI Shuffle desktop app window or the Android app. For a Docker worker, use the "
+          "desktop app on another computer in its worker network.")
+INSECURE_TRANSPORT = "The Vault is not available on this connection. Open this chat " + _WHERE
+INSECURE_SETTINGS = "The Vault is not available on this connection. Open Settings " + _WHERE
 
 
 def private_transport(request: Request, message: str = INSECURE_TRANSPORT) -> None:

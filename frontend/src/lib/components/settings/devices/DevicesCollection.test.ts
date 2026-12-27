@@ -365,6 +365,16 @@ describe('Devices list', () => {
 		expect(screen.getByRole('switch', { name: /Always on/ }).getAttribute('aria-checked')).toBe('true');
 	});
 
+	it('shows the remote access address to open in a paired browser (#2264)', async () => {
+		connection = {
+			signed_in: true, profile_ready: true, status: 'connected', url: 'https://shuffle-demo.example.com',
+			code: null, qr_svg: null, error: null, refusal: null
+		};
+		await model.account.refresh();
+		show('account');
+		expect(screen.getByText('https://shuffle-demo.example.com')).toBeTruthy();
+	});
+
 	it('shows the tunnel limit refusal with a Cloud link', async () => {
 		const message = 'Remote access is off: this account already uses its one remote connection.';
 		connection = {
