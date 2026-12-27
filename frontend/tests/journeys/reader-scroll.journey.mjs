@@ -8,12 +8,15 @@
 //   reopen     a chat left mid-reply and opened again once it has finished: a
 //              work log took the opening scroll for a fold and slid its rows down,
 //              and the chat opened thousands of pixels below its last message
+//   home-bar   a reply streaming on a phone with a home bar, then a message queued
+//              under it: every update used to scroll the chat 34px further into
+//              blank space, until the reply was under the header
 //   return     back and forth between a short chat and the long one: each return
 //              lands on the bottom at once, not short of the room its last prompt
 //              needs to sit at the top
 
 import { runJourney } from './runner.mjs';
-import { PROJECT, SEEDED, expect, gotoApp, openFromSidebar, openNewChat, pickAccess, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, SEEDED, expect, gotoApp, homeBar, openFromSidebar, openNewChat, pickAccess, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const LOG = '[role="log"][aria-label="Conversation messages"]';
@@ -122,6 +125,40 @@ const reopen = {
 	}
 };
 
+const homeBarReply = {
+	name: 'home-bar', viewports: ['phone'], throttles: ['fast'],
+	async setup(ctx) {
+		await homeBar(ctx.page);
+		await openNewChat(ctx, { project: PROJECT });
+		await pickAccess(ctx.page, 'Bypass');
+	},
+	async act({ page, mark, log }) {
+		const place = () => page.locator(LOG).evaluate((el) => {
+			const top = el.getBoundingClientRect().top;
+			return {
+				prompt: Math.round([...el.querySelectorAll('[data-user-turn-id]')].at(-1).getBoundingClientRect().top - top),
+				end: Math.round(el.querySelector('.transcript-tail-spacer').getBoundingClientRect().top - top),
+				room: parseFloat(getComputedStyle(el.querySelector('.transcript-tail-spacer')).scrollMarginBottom)
+			};
+		});
+		const atTop = async (what) => {
+			const now = await place();
+			log(`${what}: ${JSON.stringify(now)}`);
+			expect(now.room === 34, `the phone has a home bar (${now.room}px)`);
+			expect(now.prompt >= 0 && now.prompt <= 34, `${what}: the prompt is at the top of a reply that fits (${JSON.stringify(now)})`);
+		};
+		await mark('send');
+		await typeAndSend(page, `home bar ${uniq()} [script:tool-tall-reply]`);
+		await page.getByText('Paragraph 1 of the reply', { exact: false }).last().waitFor({ timeout: 60_000 });
+		await atTop('replying');
+		await mark('queue a message');
+		await typeAndSend(page, `queued ${uniq()}`);
+		await page.locator('.pending-messages').waitFor({ timeout: 20_000 });
+		await page.waitForTimeout(500);
+		await atTop('with a message queued');
+	}
+};
+
 const back = {
 	name: 'return', viewports: ['phone'], throttles: ['fast'],
 	async setup({ page, status }) {
@@ -147,4 +184,4 @@ const back = {
 	}
 };
 
-await runJourney({ name: 'reader-scroll', cases: [overPage, reopen, back], allow: [...DEV_INSTANCE_NOISE] });
+await runJourney({ name: 'reader-scroll', cases: [overPage, reopen, homeBarReply, back], allow: [...DEV_INSTANCE_NOISE] });

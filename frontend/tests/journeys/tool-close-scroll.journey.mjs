@@ -14,7 +14,7 @@
 //             over a phone's bottom safe area
 
 import { runJourney } from './runner.mjs';
-import { PROJECT, SEEDED, expect, openFromSidebar, openNewChat, pickAccess, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, SEEDED, expect, homeBar, openFromSidebar, openNewChat, pickAccess, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const LOG = '[role="log"][aria-label="Conversation messages"]';
@@ -195,8 +195,7 @@ const docked = {
 	name: 'docked', viewports: ['phone'], throttles: ['fast'],
 	async setup(ctx) {
 		const { page } = ctx;
-		const cdp = await page.context().newCDPSession(page);
-		await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34, bottomMax: 34 } });
+		await homeBar(page);
 		await openNewChat(ctx, { project: PROJECT });
 		await pickAccess(page, 'Bypass');
 		await typeAndSend(page, `slow ${uniq()} [script:tool-tall-reply]`);
@@ -207,6 +206,10 @@ const docked = {
 	async act({ page, mark, log }) {
 		const following = () => page.locator(LOG).evaluate((el) => el.style.overflowAnchor === 'none');
 		const region = workLog(page);
+		expect(await following(), 'the chat follows the reply');
+		// A click on a row that is not scrolls to it first, and that ends following.
+		const rowAt = await topOf(page, openLog(region).first());
+		expect(rowAt >= 0, `the row is on screen before the click (${rowAt}px)`);
 		await mark('open and close the commands with a message queued');
 		await press(page, openLog(region).first());
 		expect(!(await following()), 'opening a row stops following');

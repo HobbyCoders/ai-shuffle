@@ -1334,7 +1334,7 @@
 			const anchorTop = containerRef.scrollTop + anchorBox.top - containerBox.top;
 			const contentEnd = transcriptContentEnd();
 			const desired = resolveAnchoredTailReserve({
-				clientHeight: containerRef.clientHeight,
+				clientHeight: containerRef.clientHeight - roomUnderReserve(),
 				contentAfterAnchor: Math.max(0, contentEnd - anchorTop)
 			}) + tailControlsExtent();
 			if (desired > Math.max(tailReservePx, latestTurnTailPx)) {
@@ -1599,6 +1599,11 @@
 		return Math.max(0, containerRef.clientHeight - floor - errorHeight);
 	}
 
+	/** What the column's padding adds under the reserve: the safe-area inset and call room. */
+	function roomUnderReserve(): number {
+		return tailSpacerRef ? parseFloat(getComputedStyle(tailSpacerRef).scrollMarginBottom) || 0 : 0;
+	}
+
 	function rowGapPx(): number {
 		return chatColumnRef ? parseFloat(getComputedStyle(chatColumnRef).rowGap) || 0 : 0;
 	}
@@ -1652,8 +1657,9 @@
 	 * scrollTop. It may grow freely. The floor is read from painted geometry, not
 	 * from any remembered share, so repeated passes over one layout cannot give the
 	 * same room up twice. Once following resumes, the plain followed value applies.
-	 * Like the followed floor it counts from the prose end, so the safe-area inset
-	 * and call room the padding adds come on top: it can over-hold, never under.
+	 * Both floors leave out the safe-area inset and call room, which the padding
+	 * adds under the reserve. Counting that room as reserve let a follower scroll
+	 * into it and be owed it again, one inset further down on every pass.
 	 * A zero-height pane has no view to measure, so it holds the applied reserve.
 	 */
 	function readingFloorReserve(): number {
@@ -1667,7 +1673,7 @@
 		const owedEnd = shouldAutoScroll
 			? followedViewportEnd - Math.max(0, followedProseEnd - proseEnd)
 			: Math.max(containerRef.scrollTop, restoring) + containerRef.clientHeight;
-		return Math.max(0, owedEnd - reserveStart);
+		return Math.max(0, owedEnd - reserveStart - roomUnderReserve());
 	}
 
 	/**
@@ -1722,7 +1728,7 @@
 		const clamped = followerClamp();
 		if (clamped) lastScrollMetrics = clamped;
 		tailReservePx = Math.max(readingFloorReserve(), resolveAnchoredTailReserve({
-			clientHeight: containerRef.clientHeight,
+			clientHeight: containerRef.clientHeight - roomUnderReserve(),
 			contentAfterAnchor
 		}) + tailControlsExtent());
 		// Once this anchor has measured, a passive reserve measured before it (a
@@ -1841,7 +1847,7 @@
 				+ (Number.parseFloat(style.marginTop) || 0) + (Number.parseFloat(style.marginBottom) || 0);
 		}
 		return Math.max(readingFloorReserve(), resolveAnchoredTailReserve({
-			clientHeight: containerRef.clientHeight,
+			clientHeight: containerRef.clientHeight - roomUnderReserve(),
 			contentAfterAnchor: Math.max(0, contentEnd - anchorTop - removedHeight)
 		}) + tailControlsExtent());
 	}
@@ -3937,6 +3943,8 @@
 		flex: 0 0 0;
 		height: 0;
 		pointer-events: none;
+		/* No layout: the room under the reserve, in px for roomUnderReserve(). */
+		scroll-margin-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--call-dock-reserve, 0px));
 	}
 
 	/* Restore call room after subtracting the full reserve. It stays held on

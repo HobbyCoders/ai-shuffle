@@ -608,6 +608,12 @@ export async function waitTurnSettled(page, { messagesAtLeast = 2, text = null, 
 	if (hold) await page.waitForTimeout(hold);
 }
 
+/** Give the page a phone's home bar: a 34px safe area at the bottom. */
+export async function homeBar(page) {
+	const cdp = await page.context().newCDPSession(page);
+	await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34, bottomMax: 34 } });
+}
+
 /** Every transcript row id on the page, in order (data-ui-row). */
 export function rowIds(page) {
 	return page.evaluate(() => [...document.querySelectorAll('[data-ui-row]')].map((el) => el.getAttribute('data-ui-row')));
