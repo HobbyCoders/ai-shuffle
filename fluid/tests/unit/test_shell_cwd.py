@@ -322,11 +322,51 @@ def test_a_later_ask_loosens_a_deny_only_for_the_folder_it_names(folders, requir
         assert outcome(cwd, ("deny", frontend), ("ask", None)) == "ask"
 
 
-def test_no_spelling_is_judged_looser_than_the_folder_it_starts_in(folders, requires_symlinks) -> None:
-    """For any list of rules, a relative or linked ``cwd`` gets the decision of
-    the absolute path of the folder it really starts in, or a stricter one.
-    The one exception is a rule that matches the text as written, which rules
-    on ``cwd`` always did."""
+@pytest.mark.parametrize("tool", ["Bash", "Monitor"])
+def test_a_rule_on_a_sibling_folder_reaches_all_its_spellings(folders, requires_symlinks, tool) -> None:
+    """Checkouts often lie side by side, so a rule may name ``../main``."""
+    session, main = folders.checkout, folders.checkout.parent / "main"
+    main.mkdir()
+    (session / "link").symlink_to(main, target_is_directory=True)
+
+    def verdict(cwd: str, *rules: tuple[str, str | None]) -> str | None:
+        return evaluate_rules([
+            Rule(tool=tool, decision=decision, input_globs={} if glob is None else {"cwd": glob})
+            for decision, glob in rules
+        ], tool, {"command": "ls", "cwd": cwd}, cwd=str(session))
+
+    spellings = ("../main", "../main/", "../checkout/../main", "link", str(main), f"{main}/", str(session / "link"))
+    for named in ("../main", str(main)):
+        for cwd in spellings:
+            assert verdict(cwd, ("allow", None), ("deny", named)) == "deny", (named, cwd)
+            assert verdict(cwd, ("deny", None), ("ask", named)) == "ask", (named, cwd)
+            assert verdict(cwd, ("ask", None), ("deny", named)) == "deny", (named, cwd)
+            assert verdict(cwd, ("ask", named), ("deny", None)) == "deny", (named, cwd)
+            assert verdict(cwd, ("deny", named), ("ask", None)) == "ask", (named, cwd)
+            # An allow covers the written text and nothing else.
+            assert verdict(cwd, ("deny", None), ("allow", named)) == ("allow" if cwd == named else "deny")
+        for cwd in ("..", ".", "../install", "frontend"):
+            assert verdict(cwd, ("allow", None), ("deny", named)) == "allow", (named, cwd)
+
+
+def test_a_folder_on_another_drive_keeps_its_absolute_form(folders, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows has no relative path between drives."""
+    def no_relative_path(*_args: str) -> str:
+        raise ValueError("path is on mount 'D:', start on mount 'C:'")
+
+    monkeypatch.setattr(os.path, "relpath", no_relative_path)
+    rule = Rule(tool="Bash", decision="deny", input_globs={"cwd": str(folders.checkout / "frontend")})
+    assert rule.matches("Bash", {"command": "ls", "cwd": "frontend"}, cwd=str(folders.checkout))
+
+
+def test_no_spelling_of_a_folder_is_judged_looser_than_another(folders, requires_symlinks) -> None:
+    """Every ``cwd`` that starts in one folder gets the same verdict from any
+    list of rules, or a stricter one.
+
+    The exception is the match on the text as written, which rules on ``cwd``
+    always had: an allow that matches this spelling, or a deny or ask whose
+    pattern (``link``, ``../main/``) is not the folder's own path, absolute or
+    from the session."""
     session, other = folders.checkout, folders.install
     for folder in (session / "a" / "b", other / "sub" / "deep"):
         folder.mkdir(parents=True)
@@ -334,44 +374,52 @@ def test_no_spelling_is_judged_looser_than_the_folder_it_starts_in(folders, requ
     (session / "in").symlink_to(session / "a" / "b", target_is_directory=True)
     (session / "a" / "up").symlink_to(session, target_is_directory=True)
 
-    calls: dict[str, str] = {}
+    spellings: dict[str, set[str]] = {}
+    parts = ("a", "b", "out", "in", "up", "sub", "deep", "install", "checkout", "..", ".")
     for size in (1, 2, 3):
-        for parts in itertools.product(("a", "b", "out", "in", "up", "deep", "..", "."), repeat=size):
-            written = "/".join(parts)
+        for chosen in itertools.product(parts, repeat=size):
+            written = "/".join(chosen)
             try:
-                os.chdir(session / written if size == 1 else os.path.join(session, written))
+                os.chdir(os.path.join(session, written))
             except OSError:
                 continue
             started = os.path.realpath(os.getcwd())
-            calls[os.path.join(session, written)] = started
+            same = spellings.setdefault(started, {started, f"{started}/"})
+            same.add(os.path.join(session, written))
             # Windows opens ``missing/..``; the tools refuse it and run nothing.
             if cwd_problem(written, shell_cwd(written, str(session))) is None:
-                calls[written] = started
+                same.update((written, f"{written}/"))
     os.chdir(other)
-    assert len(calls) > 100
+    real_session = os.path.realpath(session)
+    names = {started: (started, os.path.relpath(started, real_session).replace("\\", "/")) for started in spellings}
+    assert "../install" in names[os.path.realpath(other)] and len(spellings) >= 7
 
-    globs = [None, "*", "a", "a/*", "a/b", "out", "in", "../*", "*/sub", "sub", "a:*"]
-    for folder in (session, session / "a", session / "a" / "b", session / "out", session / "a" / "up",
-                   other, other / "sub", other / "sub" / "deep"):
+    globs = [None, "*", "a", "a/*", "a/b", "out", "in", "..", "../*", "../install", "../install/", "../install/*",
+             "../install/sub", "../checkout", "*/sub", "sub", "a:*", "../install:*"]
+    for folder in (*spellings, session / "out", session / "a" / "up"):
         globs += [str(folder), f"{folder}/*", f"{folder}:*"]
     strictness = {"allow": 0, "ask": 1, "deny": 2}
     rng = random.Random(2336)
     compared = 0
-    for _ in range(2000):
+    for _ in range(1200):
         rules = [
             Rule(tool="Bash", decision=rng.choice(tuple(strictness)), input_globs={} if glob is None else {"cwd": glob})
             for glob in rng.choices(globs, k=rng.randint(1, 4))
         ]
-        written, started = rng.choice(tuple(calls.items()))
-        if any(pattern_matches(written, glob) for rule in rules for glob in rule.input_globs.values()):
-            continue
-        compared += 1
-        engine = PermissionEngine("on_write", rules=rules)
-        calls_made = [{"command": "ls", "cwd": cwd} for cwd in (written, started)]
-        got, expected = (engine.decide(BASH_SPEC, call, cwd=str(session)).decision for call in calls_made)
-        assert strictness[got] >= strictness[expected], (written, started, rules)
-        if not any(rule.decision == "allow" for rule in rules):
-            # Nothing is stricter by accident either: the rules say the same.
-            got, expected = (evaluate_rules(rules, "Bash", call, cwd=str(session)) for call in calls_made)
-            assert got == expected, (written, started, rules)
-    assert compared > 700
+        written_globs = [(rule.decision, glob) for rule in rules for glob in rule.input_globs.values()]
+        started = rng.choice(sorted(spellings))
+        engine = PermissionEngine("never_ask", rules=rules)
+        verdicts = {}
+        for cwd in {*rng.sample(sorted(spellings[started]), 5), *names[started]}:
+            if any(decision != "allow" and pattern_matches(cwd, glob)
+                   and not any(pattern_matches(name, glob) for name in names[started])
+                   for decision, glob in written_globs):
+                continue
+            verdicts[cwd] = engine.decide(BASH_SPEC, {"command": "ls", "cwd": cwd}, cwd=str(session)).decision
+        for cwd, got in verdicts.items():
+            if any(decision == "allow" and pattern_matches(cwd, glob) for decision, glob in written_globs):
+                continue
+            for another, expected in verdicts.items():
+                compared += 1
+                assert strictness[got] >= strictness[expected], (cwd, another, rules)
+    assert compared > 10_000

@@ -241,8 +241,9 @@ def _starts_in(value: str, pattern: str, cwd: str | None) -> bool:
     """Whether ``pattern`` names the folder a shell call's ``cwd`` starts in.
 
     Only the real folder counts, as its absolute path and relative to the real
-    session folder. A spelling collapsed by name (``link/..``) can be another
-    folder, and an ``ask`` written for that one would lift an earlier ``deny``.
+    session folder, also from outside it (``../main``). A spelling collapsed by
+    name (``link/..``) can be another folder, and an ``ask`` written for that
+    one would lift an earlier ``deny``.
     """
     from fluid.tools.shell import shell_cwd
 
@@ -251,9 +252,14 @@ def _starts_in(value: str, pattern: str, cwd: str | None) -> bool:
         return False
     try:
         real = os.path.realpath(start)
-        forms = {real, *_resolved_forms(real, os.path.realpath(cwd or real), bool(cwd))}
     except (OSError, ValueError):
         return False
+    forms = {real, real.replace("\\", "/")}
+    if cwd:
+        try:
+            forms.add(os.path.relpath(real, os.path.realpath(cwd)).replace("\\", "/"))
+        except (OSError, ValueError):  # Different drives have no relative form.
+            pass
     patterns = {pattern, _normalize_pattern(pattern)}
     return any(pattern_matches(f, p) or fnmatchcase(f, p) for f in forms for p in patterns)
 
