@@ -413,6 +413,27 @@ def _handler(action_id: str) -> Callable[[Handler], Handler]:
 
 # -- compose ----------------------------------------------------------------
 
+async def _send(conn: Any, body: Dict[str, Any], **facts: Any) -> Dict[str, Any]:
+    """Post one email, once. When the answer is lost the mail may have gone, and
+    whoever asked is told so; a refusal, or a post that never left, is raised."""
+    import httplib2
+    from google.auth.exceptions import GoogleAuthError
+
+    try:
+        result = await _call(conn._service.users().messages().send(userId="me", body=body),
+                             http=_no_replay_transport(conn))
+    except (GoogleAuthError, httplib2.ServerNotFoundError, ConnectionRefusedError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - classified for the caller
+        failure = _write_failure(exc, "email", wait_on_429=False)
+        if failure["outcome"] != "unknown":
+            raise
+        logger.warning("Gmail gave no clear answer to a send: %s", type(exc).__name__)
+        return {**failure, "error": f"{failure['error']} It may have been sent. Tell the user to check the Sent "
+                                    "folder, and do not send it again unless they ask."}
+    return _ok(message_id=result.get("id"), thread_id=result.get("threadId"), **facts)
+
+
 @_handler("send_email")
 async def _send_email(conn, params, ctx):
     to = str(params.get("to") or "").strip()
@@ -422,11 +443,7 @@ async def _send_email(conn, params, ctx):
         return _err("to, subject, and body are required.")
     raw = _build_mime(conn, to, subject, str(body),
                       cc=params.get("cc"), bcc=params.get("bcc"))
-    # A lost answer is never sent again: the mail may have gone.
-    result = await _call(conn._service.users().messages().send(
-        userId="me", body={"raw": raw},
-    ), http=_no_replay_transport(conn))
-    return _ok(message_id=result.get("id"), thread_id=result.get("threadId"))
+    return await _send(conn, {"raw": raw})
 
 
 @_handler("reply_email")
@@ -451,9 +468,7 @@ async def _reply_email(conn, params, ctx):
         subject=orig_subject,
         body=body,
     )
-    result = await _call(conn._service.users().messages().send(userId="me", body=send_body),
-                         http=_no_replay_transport(conn))
-    return _ok(message_id=result.get("id"), thread_id=result.get("threadId"), to=to_email)
+    return await _send(conn, send_body, to=to_email)
 
 
 @_handler("create_draft")
@@ -713,7 +728,7 @@ async def _original(conn: Any, message_id: str) -> Dict[str, Any]:
     """The facts a reply is built from (raises what Gmail raised)."""
     original = await _call(conn._service.users().messages().get(
         userId="me", id=message_id, format="metadata",
-        metadataHeaders=["From", "Subject", "Message-ID", "References"],
+        metadataHeaders=["From", "Subject", "Date", "Message-ID", "References"],
     ))
     headers = original.get("payload", {}).get("headers", [])
     sender = conn._get_header(headers, "From")
@@ -724,6 +739,7 @@ async def _original(conn: Any, message_id: str) -> Dict[str, Any]:
         "from": sender,
         "recipient": reply_recipient(sender),
         "subject": conn._get_header(headers, "Subject"),
+        "date": conn._get_header(headers, "Date"),
         "rfc822_message_id": rfc822_id,
         "references": _references(conn._get_header(headers, "References"), rfc822_id),
     }

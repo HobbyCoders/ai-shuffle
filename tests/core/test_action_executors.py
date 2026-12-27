@@ -476,6 +476,20 @@ async def test_a_reply_goes_in_the_thread_to_the_sender_worked_out_at_preparatio
     ).encode()
 
 
+async def test_a_reply_card_dates_the_message_it_answers(agent: dict[str, Any], gmail: Any) -> None:
+    """Two threads with one sender and subject read alike without it."""
+    service = gmail[1]
+    dates = {"m1": "Mon, 7 Dec 2026 09:00:00 +0000", "m2": "Tue, 8 Dec 2026 10:30:00 +0100", "m3": "Approved by Google"}
+    shown = {}
+    for mid, date in dates.items():
+        service.store[mid] = inbox_message(mid)
+        next(h for h in service.store[mid]["payload"]["headers"] if h["name"] == "Date")["value"] = date
+        row = await agent_actions.prepare(agent["id"], "mail.reply", {"message_id": mid, "body": "Hi"},
+                                          summary="Reply", why=None, idem_key=f"run:{mid}")
+        shown[mid] = agent_actions.card(row)["original_message_date"]
+    assert shown == {"m1": "Mon, 07 Dec 2026 09:00:00 +0000", "m2": "Tue, 08 Dec 2026 10:30:00 +0100", "m3": ""}
+
+
 async def test_a_reply_to_someone_other_than_the_sender_is_refused(agent: dict[str, Any], gmail: Any) -> None:
     _conn, service = gmail
     service.store["m1"] = inbox_message("m1")
@@ -1148,6 +1162,42 @@ async def test_a_chat_s_own_send_is_posted_once_when_gmail_hangs_up_unanswered(
     monkeypatch.setattr(gmail_actions, "_call", reads_answer)
     result = await hung_up_gmail(hangs_up).execute_action(action, params)
     assert result["success"] is False and hangs_up.posts == 1
+    # What the model reads: it may have gone, and it must not try again.
+    for words in ("may have been sent", "check the Sent folder", "do not send it again"):
+        assert words in result["error"], result
+
+
+@pytest.mark.parametrize("status,uncertain", [(400, False), (403, False), (429, False), (503, True)])
+async def test_a_chat_s_own_send_says_it_may_have_gone_only_when_it_may(
+    monkeypatch: pytest.MonkeyPatch, hangs_up: HangsUpAfterThePost, status: int, uncertain: bool,
+) -> None:
+    async def answers(request: Any, **kwargs: Any) -> Any:
+        raise http_error(status)
+
+    monkeypatch.setattr(gmail_actions, "_call", answers)
+    result = await hung_up_gmail(hangs_up).execute_action(
+        "send_email", {"to": "dana@example.com", "subject": "Hi", "body": "Hello"})
+    assert result["success"] is False and ("may have been sent" in result["error"]) is uncertain
+    if not uncertain:  # A clear refusal reads as it always did.
+        assert result["error"].startswith("Action 'send_email' failed: ") and str(status) in result["error"]
+
+
+@pytest.mark.parametrize("action,params", [
+    ("send_email", {"to": "dana@example.com", "subject": "Hi", "body": "Hello"}),
+    ("reply_email", {"message_id": "18c2f0a1b2c3d4e5", "body": "Hello"}),
+])
+async def test_a_chat_s_own_send_that_never_left_does_not_say_it_may_have_gone(
+    monkeypatch: pytest.MonkeyPatch, hangs_up: HangsUpAfterThePost, action: str, params: dict[str, Any],
+) -> None:
+    async def unreachable(request: Any, **kwargs: Any) -> Any:
+        if action == "reply_email":  # The read before the send already fails.
+            assert request.method == "GET"
+            raise TimeoutError("timed out")
+        raise httplib2.ServerNotFoundError("Unable to find the server")
+
+    monkeypatch.setattr(gmail_actions, "_call", unreachable)
+    result = await hung_up_gmail(hangs_up).execute_action(action, params)
+    assert result["success"] is False and "may have been sent" not in result["error"]
 
 
 class AnswersFromAScript(HangsUpAfterThePost):
