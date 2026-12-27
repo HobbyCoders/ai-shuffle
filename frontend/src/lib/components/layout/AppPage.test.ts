@@ -226,6 +226,24 @@ describe('AppPage initial landing', () => {
   page.unmount();
   for (const unregister of registered) expect(unregister).toHaveBeenCalledOnce();
  });
+ // Signed out while the page still started: its keys and listeners would win over the next page's.
+ it.each(['init', 'load'] as const)('starts nothing more once it is gone while %s is pending', async pending => {
+  let release!: () => void; mocks[pending].mockReturnValue(new Promise<void>(resolve => { release = resolve; }));
+  const added = vi.spyOn(window, 'addEventListener'), removed = vi.spyOn(window, 'removeEventListener'), onDocument = vi.spyOn(document, 'addEventListener');
+  try {
+   const page = render(AppPage, { shell });
+   await waitFor(() => expect(pending === 'init' ? mocks.init : registerShortcut).toHaveBeenCalled());
+   const traversal = added.mock.calls.filter(([type]) => type === 'popstate');
+   expect(traversal).toHaveLength(1);
+   page.unmount(); expect(removed).toHaveBeenCalledWith('popstate', traversal[0][1]);
+   added.mockClear(); onDocument.mockClear(); vi.mocked(registerShortcut).mockClear();
+   release(); await new Promise(resolve => setTimeout(resolve));
+   window.dispatchEvent(new CustomEvent('open-session', { detail: { sessionId: 'agent-chat' } }));
+   expect(mocks.openSession).not.toHaveBeenCalled(); expect(registerShortcut).not.toHaveBeenCalled();
+   expect(added).not.toHaveBeenCalled(); expect(onDocument).not.toHaveBeenCalled();
+   expect(mocks.initGlobalStt).not.toHaveBeenCalled(); expect(mocks.openSettingsAddress).not.toHaveBeenCalled();
+  } finally { added.mockRestore(); removed.mockRestore(); onDocument.mockRestore(); }
+ });
  it('lets explicit session deep-links take priority', async () => {
   mocks.init.mockImplementation(async (opts?: { deepLinkSessionId?: string }) => {
    if (opts?.deepLinkSessionId) active.set({ sessionId: opts.deepLinkSessionId, draft: '', project: null });

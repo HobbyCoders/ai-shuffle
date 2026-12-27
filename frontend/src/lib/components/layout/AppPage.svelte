@@ -311,7 +311,11 @@
 
 	const bootstrapKey = $props.id();
 	let cancelBootstrapPaint = () => {};
-	onDestroy(() => { cancelBootstrapPaint(); cancelJourney('app.bootstrap', bootstrapKey); });
+	let stopNotingTraversal = () => {};
+	// Sign-out can take the page down while onMount still waits: it must stop there,
+	// or this page's keys and listeners would outlive it and win over the next page's.
+	let destroyed = false;
+	onDestroy(() => { destroyed = true; stopNotingTraversal(); cancelBootstrapPaint(); cancelJourney('app.bootstrap', bootstrapKey); });
 	onMount(async () => {
 		// The root layout owns auth routing and delays this mount until verified.
 		if (!$isAuthenticated) return;
@@ -334,6 +338,7 @@
 		let traversedDuringBoot = false;
 		const noteTraversal = () => { traversedDuringBoot = true; };
 		window.addEventListener('popstate', noteTraversal);
+		stopNotingTraversal = () => window.removeEventListener('popstate', noteTraversal);
 		const deepLinkSessionId = deepLinkSessionIdFrom(bootSearch);
 		const note = pendingOpening();
 		const opening = !deepLinkSessionId && note?.generation === getInitGeneration() ? note : null;
@@ -368,6 +373,7 @@
 		const initializing = activeSession.init({ deepLinkSessionId });
 		const initGeneration = getInitGeneration();
 		await initializing;
+		if (destroyed) return;
 		performance.mark?.('shuffle:boot.init.end');
 		// The layout's explicit New Chat wins over an older backend session
 		// snapshot (see below). Settle that now, not after the loads: until then
@@ -393,6 +399,7 @@
 		// catalog is in, even under text typed while it loaded.
 		const catalogLoaded = catalogLoad.then(() => activeSession.resolveComposerDefaultsAfterCatalog());
 		await Promise.all([earlyData ?? loadIndependentData(), catalogLoaded]);
+		if (destroyed) return;
 		// Sessions were just loaded — seed the board-refresh debounce so the first
 		// board render / focus event doesn't immediately refetch the same list.
 		_lastBoardRefresh = Date.now();
@@ -496,7 +503,7 @@
 		// A Settings address (`?settings=<page>`) opens that page; a chat link
 		// outranks it and only clears it from the address bar. After a Back or
 		// Forward during boot the entry now on screen says what to show.
-		window.removeEventListener('popstate', noteTraversal);
+		stopNotingTraversal();
 		const settingsSearch = deepLinkSessionId ? '' : traversedDuringBoot ? window.location.search : bootSearch;
 		openSettingsAddress(settingsSearch, navigationClaimed);
 
