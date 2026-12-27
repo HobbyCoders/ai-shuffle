@@ -63,6 +63,8 @@
 	// A request was accepted, but no status read since shows it yet: stay busy
 	// instead of offering the same action again for a moment.
 	let unconfirmed = $state(false);
+	// The completion moment is for provider updates, not for the last recorded install.
+	let providersDone = $state(false);
 	let confirmSeq = 0;
 	let readAgain = false;
 	let installRequested = $state(false);
@@ -210,8 +212,8 @@
 		? providersFailed.map(({ worker, item }) => `${behind.size > 1 ? `${worker.device_name}: ` : ''}${providerLine(item).replace(/\.$/, '')}.`).join(' ') : '');
 	const error = $derived(requestError || operationError || installerMessage || targets.find(row => row.worker.error)?.worker.error || held || providerError);
 	// "Allow updates" covers AI Shuffle itself; provider updates have their own switch in Settings > Providers.
-	const visible = $derived(!!snapshot && (providersFound.length > 0 || providersFailed.length > 0 || providersUpdating.length > 0
-		|| (snapshot.allow_updates && (waiting || celebrating || ready || available || downloading || restartWaits.length > 0 || checkFirst || !!partialNote || !!receipt || !!error))));
+	const visible = $derived(!!snapshot && (providersFound.length > 0 || providersFailed.length > 0 || providersUpdating.length > 0 || celebrating
+		|| (snapshot.allow_updates && (waiting || ready || available || downloading || restartWaits.length > 0 || checkFirst || !!partialNote || !!receipt || !!error))));
 	// Only provider updates are running: a restart or download elsewhere stays available.
 	const updatingProviders = $derived(providersUpdating.length > 0 && !ready && !available && !downloading && !providersFound.length);
 	const busy = $derived(pending || unconfirmed || downloading || waiting || celebrating || restartLocked || updatingProviders);
@@ -226,15 +228,17 @@
 	const UP_TO_DATE = new Set(['Already up to date', 'No update offered']);
 	const isCurrent = (row: (typeof rows)[number]) => row.role === 'excluded' && UP_TO_DATE.has(row.label) && !row.worker.providers?.length;
 	const current = $derived(rows.filter(isCurrent));
-	const showOperation = $derived(!!operation && (waiting || celebrating || !!operationError || !!partialNote));
+	const showOperation = $derived(!!operation && (waiting || (celebrating && !providersDone) || !!operationError || !!partialNote));
 	const reports = $derived(showOperation
 		? operation!.workers.map(w => `${w.device_name}: ${w.message}`).join('; ')
 		: rows.map(row => `${row.worker.device_name}: ${[row.label, ...(row.worker.providers ?? []).map(providerLine)].join(', ')}`).join('; '));
 	// A desktop's first start after an update can take minutes before its window returns; never look hung.
 	const FIRST_START_NOTE = 'Starting the new version can take a few minutes.';
 	// Only the workers that needed the update restart: name them when that is not everyone.
-	const startingUp = $derived(operation && snapshot?.update_all_workers && operation.workers.length < rows.filter(row => row.worker.online).length
-		? operation.workers.map(w => w.device_name).join(', ') : '');
+	// Until the server's record of this install arrives, those are the staged ones.
+	const restarting = $derived(outcomeInfo?.outcome === 'waiting' ? operation!.workers.map(w => w.device_name)
+		: targets.filter(row => row.role === 'staged').map(row => row.worker.device_name));
+	const startingUp = $derived(snapshot?.update_all_workers && restarting.length < rows.filter(row => row.worker.online).length ? restarting.join(', ') : '');
 	const headline = $derived(celebrating ? 'Update complete' : waiting ? `Waiting ${startingUp ? `for ${startingUp}` : 'on all workers'} to finish startup`
 		: stopping ? 'Stopping running work…' : restartQueued ? 'Restart requested' : deferred ? 'Restarts when work finishes'
 		: operationError ? outcomeInfo!.headline : error ? 'Update needs attention' : providersFirst ? action : blocked ? 'Ready; waiting for running work'
@@ -523,8 +527,21 @@
 		const ended = after.filter(row => running.has(key(row)) && (row.item.state === 'updated' || row.item.state === 'failed'));
 		const say = (state: string) => ended.filter(row => row.item.state === state)
 			.map(({ worker, item }) => `${snapshot?.update_all_workers ? `${worker.device_name}: ` : ''}${item.message || `${item.name} ${state === 'updated' ? 'is up to date.' : 'could not be updated.'}`}`).join(' ');
-		if (say('updated')) notify.success(say('updated'), { title: 'Provider updated', persist: false });
+		if (say('updated')) {
+			notify.success(say('updated'), { title: 'Provider updated', persist: false });
+			// The button is about to go away: end like an app update does, once nothing is left to do.
+			if (!available && !downloading && !staged && !waiting && !providersFound.length && !providersUpdating.length && !providersFailed.length) {
+				providersDone = true;
+				celebrate();
+			}
+		}
 		if (say('failed')) notify.error(say('failed'), { title: 'Provider update failed', persist: false });
+	}
+	function celebrate() {
+		clearTimeout(finishTimer); clearTimeout(hideTimer);
+		celebration = 'complete';
+		finishTimer = setTimeout(() => { celebration = 'leaving'; }, 1850);
+		hideTimer = setTimeout(() => { celebration = 'none'; providersDone = false; closeTip(); }, 2150);
 	}
 	function applySnapshot(next: Snapshot) {
 		const before = untrack(() => providerRows);
@@ -555,10 +572,8 @@
 			return;
 		}
 		if (!recent || staged || available || downloading) return;
-		clearTimeout(finishTimer); clearTimeout(hideTimer);
-		celebration = 'complete';
-		finishTimer = setTimeout(() => { celebration = 'leaving'; }, 1850);
-		hideTimer = setTimeout(() => { celebration = 'none'; closeTip(); }, 2150);
+		providersDone = false;
+		celebrate();
 	}
 	function schedule() {
 		clearTimeout(pollTimer); pollTimer = undefined;
@@ -880,7 +895,7 @@
 					{#each rows.filter(row => !isCurrent(row)) as row (row.worker.device_id)}
 						<div class="worker-row"><span>{row.worker.device_name}</span><span class:verified={row.role === 'staged' && (!row.wait || row.wait.state === 'ready')}>{row.label}</span></div>
 						{#each row.worker.providers ?? [] as item (item.provider)}
-							<div class="worker-row provider-row" data-state={item.state}><span>{item.name}</span><span>{providerText(item)}</span></div>
+							<div class="worker-row provider-row" data-state={item.state}><span>{item.name}</span><span>{item.state === 'failed' && providerError ? 'Not updated' : providerText(item)}</span></div>
 						{/each}
 						{#if row.wait && row.wait.state !== 'ready' && row.role !== 'excluded' && row.wait.reason !== 'updater_idle'}
 							<div class="wait-tip">

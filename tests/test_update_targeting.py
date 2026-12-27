@@ -250,9 +250,9 @@ def test_a_slow_cli_probe_never_delays_the_update_status(claude, monkeypatch):
 
 def test_check_for_updates_also_asks_the_vendors(setup, monkeypatch):
     asked = []
-    monkeypatch.setattr(claude_cli_install, "check_on_startup", lambda cli: asked.append("claude"))
+    monkeypatch.setattr(claude_cli_install, "check_on_startup", lambda cli: cli.installed and asked.append("claude"))
     monkeypatch.setattr("app.core.antigravity.check_on_startup", lambda: asked.append("antigravity"))
-    monkeypatch.setattr("app.core.claude_cli_status.get_status", lambda *a, **k: SimpleNamespace(installed=True))
+    monkeypatch.setattr("app.core.claude_cli_status.get_status", lambda force=False: SimpleNamespace(installed=force))
 
     async def scenario():
         await fleet.dispatch("check")

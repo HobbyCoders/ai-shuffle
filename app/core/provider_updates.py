@@ -216,7 +216,8 @@ async def _check() -> None:
     try:
         running = {name for name in cli_update_check.NAMES if (_job(name) or {}).get("state") == "running"}
         if cli_update_check.CLAUDE not in running:
-            cli = await run_sync(claude_cli_status.get_status)
+            # Fresh: Claude Code may have updated itself since it was last read.
+            cli = await run_sync(claude_cli_status.get_status, True)
             await run_sync(claude_cli_install.check_on_startup, cli)
         if cli_update_check.ANTIGRAVITY not in running:
             antigravity.check_on_startup()

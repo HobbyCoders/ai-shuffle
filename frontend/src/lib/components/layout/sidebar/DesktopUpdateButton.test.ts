@@ -704,7 +704,10 @@ describe('only the workers that need it', () => {
   api.get.mockResolvedValue(all({ ...current, providers: [{ ...claude, state: 'updated', message: 'Claude Code updated from 2.1.3 to 2.1.9.' }] }));
   refresh();
   await waitFor(() => expect(notice.success).toHaveBeenCalledExactlyOnceWith('Studio: Claude Code updated from 2.1.3 to 2.1.9.', expect.anything()));
-  await waitFor(() => expect(screen.queryByRole('button')).toBeNull());
+  // It ends like an app update: a moment of "Update complete", then the button goes away.
+  expect(screen.getByRole('button', { name: 'Update complete' })).toBeTruthy();
+  expect(announcedStatus()).toContain('Studio: Already up to date');
+  await waitFor(() => expect(screen.queryByRole('button')).toBeNull(), { timeout: 3500 });
  });
 
  it('names the workers a restart waits on when the others were not part of it', async () => {
