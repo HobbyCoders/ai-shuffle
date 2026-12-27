@@ -394,7 +394,7 @@ describe('editing a saved sign-in of a mirrored chat inline', () => {
  it('refuses to take private details outside a secure context', async () => {
   Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false });
   const form = await openEditor('NAS');
-  expect(form.getByRole('alert').textContent).toContain('HTTPS');
+  expect(form.getByRole('alert').textContent).toContain("Open the desktop app, or the Android app signed in to the worker's HobbyCoders account");
   expect((form.getByLabelText('Password') as HTMLInputElement).disabled).toBe(true);
   expect((form.getByRole('button', {name: 'Save changes'}) as HTMLButtonElement).disabled).toBe(true);
  });
