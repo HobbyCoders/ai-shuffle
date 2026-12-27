@@ -169,6 +169,50 @@ async function checkNarrowest(page, variant, where, also = null) {
 	await phoneWidth(page, variant, 412);
 }
 
+/**
+ * Scroll a card's button (its last, unless named) to the transcript's foot,
+ * where "Jump to latest" floats, then on past it: the button is off every card
+ * button at each stop, gone only while it would lie on one (never over a card's
+ * text), and is back once the card has moved on.
+ */
+async function checkJumpClear(page, id, where, button = '.actions button') {
+	const jump = page.locator('.jump-latest');
+	const last = cardOf(page, id).locator(button).last();
+	const scrollBy = (px, to = null) => page.evaluate(([px, to]) => {
+		let el = document.querySelector('[data-agent-action]');
+		while (el && !(el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement;
+		// The gesture first, as a reader's: until then the chat follows its end,
+		// and a slow frame would take a scripted scroll back down.
+		el.dispatchEvent(new WheelEvent('wheel', { deltaY: px, bubbles: true }));
+		to?.scrollIntoView({ block: 'end' });
+		el.scrollTop += px;
+	}, [px, to]);
+	await scrollBy(-60, await last.elementHandle());
+	await jump.waitFor({ state: 'attached', timeout: 5_000 });
+	let shown = 0;
+	for (let step = 0; step < 20; step++) {
+		await scrollBy(12);
+		await painted(page);
+		const at = await page.evaluate(() => {
+			const layer = document.querySelector('.jump-latest-layer');
+			if (!layer) return null;
+			const j = layer.getBoundingClientRect();
+			const under = [...document.querySelectorAll('[data-agent-action] button')].filter((b) => {
+				const r = b.getBoundingClientRect();
+				return r.left < j.right && r.right > j.left && r.top < j.bottom && r.bottom > j.top;
+			}).map((b) => b.textContent.trim());
+			return { under, hidden: getComputedStyle(layer).visibility === 'hidden' };
+		});
+		if (!at) continue;
+		if (at.hidden) expect(at.under.length > 0, `${where}: Jump to latest hides only over a card button`);
+		else {
+			shown++;
+			expect(!at.under.length, `${where}: Jump to latest covers no card button, got ${JSON.stringify(at.under)}`);
+		}
+	}
+	expect(shown > 0, `${where}: Jump to latest shows again past the card's buttons`);
+}
+
 /** The strip sits in the composer's column, edge to edge with it. */
 async function checkStripEdges(page, where) {
 	const edges = await page.evaluate(() => {
@@ -207,6 +251,8 @@ await runJourney({
 				await checkStripEdges(page, `${variant.viewport} waiting`);
 				// At 360 px as well, before going back to 412.
 				await checkNarrowest(page, variant, 'waiting', (where) => checkStripEdges(page, where));
+
+				await checkJumpClear(page, 'act-dana', `${variant.viewport} waiting`);
 
 				// The body is the agent's (maybe copied from mail): plain text only.
 				const body = cardOf(page, 'act-dana').getByTestId('action-body');
@@ -296,6 +342,8 @@ await runJourney({
 				expect(((await sam.getByTestId('resend-warning').textContent()) || '').includes('second time'), 'Send again warns it can send twice');
 				await checkLayout(page, `${variant.viewport} unsure`);
 				await checkNarrowest(page, variant, 'unsure');
+				// Lee's: on a phone Sam's line is above the foot already at the top.
+				await checkJumpClear(page, 'act-lee', `${variant.viewport} unsure`, '.line');
 
 				// Edited, then unsure: it draws the edit, and settles with the edit's hash.
 				const lee = cardOf(page, 'act-lee');
@@ -335,6 +383,7 @@ await runJourney({
 				const unfold = run.getByTestId('action-unfold');
 				expect(((await unfold.textContent()) || '').includes(`Show the whole prompt (${PROMPT.length.toLocaleString('en-US')} characters)`), 'the button says how long it is');
 				await checkLayout(page, `${variant.viewport} session folded`);
+				await checkJumpClear(page, 'act-run', `${variant.viewport} session folded`, '.unfold');
 				await unfold.click();
 				const opened = await body.evaluate((el) => ({ folded: el.classList.contains('folded'), clipped: el.scrollHeight > el.clientHeight + 1 }));
 				expect(!opened.folded && !opened.clipped, `opened, the whole prompt shows, got ${JSON.stringify(opened)}`);

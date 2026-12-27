@@ -166,6 +166,9 @@ _MUTATING_ACTIONS = {
     'create_pull_request', 'finish', 'ship',
 }
 
+# Body fields that name a branch the action moves, deletes or checks out.
+_BRANCH_FIELDS = ('branch_name', 'branch', 'new_branch', 'ref', 'head', 'name', 'base_branch')
+
 def _read_root(path):
     return _enclosing_repository(path, allow_fast_path=False)
 
@@ -225,7 +228,10 @@ async def _guard_mutation(action_name, values, endpoint=None):
     if action_name not in _MUTATING_ACTIONS:
         return
     branches = [values.get('branch_name')]
-    branches.extend(getattr(body, key, None) for key in ('branch_name', 'branch', 'ref', 'head', 'name', 'base_branch'))
+    branches.extend(getattr(body, key, None) for key in _BRANCH_FIELDS)
+    # Git expands "@{-1}" and "x@{u}" to a branch this check would not see.
+    if any(b and '@{' in b for b in branches):
+        raise HTTPException(400, "Name the branch itself. Git shorthand such as '@{-1}' is not accepted here.")
     await run_sync(require_idle_git_target, project_id, cwd, branches)
 
 

@@ -14,6 +14,8 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 - A message you send while an agent works is read as soon as the running step finishes, before the agent starts anything else.
 - **Send now** on a waiting message replaces **Interrupt**. It stops the current step and the agent carries on with your message in the same turn. Background work keeps running.
+- With Claude, a message sent just as the agent starts several steps at once reaches it unaltered. The agent could take such a message for a fake one and doubt it.
+- A message sent from your phone or another worker to a chat that is already working shows at once on every screen that has the chat open. It used to appear only when the agent read it.
 - Scrolling up with the scrollbar, the keyboard or a middle click while a reply streams keeps your place. The chat no longer pulls you back to the bottom.
 - While an agent thinks or works, the chat shows a small pill with an animated dot grid in your theme's colours. Thinking pulses outwards; working draws sparks inwards.
 - The running tasks list names each swarm agent as it finishes, without opening the swarm. An agent or swarm that has run for ten minutes shows its last activity, and a warning after 30 quiet minutes.
@@ -55,6 +57,10 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Signing out of such a browser, or revoking it, ends its access at once, open chats and terminals included. Removing a paired phone now closes its open chats and terminals at once too.
 - A browser that cannot sign in where it is now offers **Connect with a code** and says where it can sign in.
 - Settings on a browser or phone paired with a code say that the device is not the owner, instead of asking for an approval that nothing can give.
+
+### Git
+
+- Discarding a new folder in **Review changes** no longer deletes other checkouts inside it, such as the working copies of your chats, or files Git ignores. A folder that is itself another checkout is kept and the panel says so. To delete one on purpose, use **Files**.
 
 ### Search
 

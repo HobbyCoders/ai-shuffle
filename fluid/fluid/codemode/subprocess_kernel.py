@@ -47,6 +47,7 @@ from fluid.codemode.kernel import (
 )
 from fluid.codemode.truncate import DEFAULT_LIMIT, DEFAULT_STDOUT_CAP
 from fluid.codemode.vfs import DEFAULT_ALLOWLIST
+from fluid.tools.child_env import HOST_DATA_NAMES
 from fluid.tools.registry import current_call_time_left
 
 _RUNNER = os.path.join(os.path.dirname(__file__), "_runner.py")
@@ -72,11 +73,12 @@ _SENSITIVE_ENV_NAMES = frozenset({
     "GITHUB_TOKEN", "GH_TOKEN", "HF_TOKEN", "HUGGINGFACE_HUB_TOKEN",
     "NPM_TOKEN", "PYPI_TOKEN", "DATABASE_URL",
     "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV",
-})
+}) | HOST_DATA_NAMES
 
 
 def scrub_env(environ: Mapping[str, str]) -> dict[str, str]:
-    """``environ`` minus every variable whose name looks like a credential."""
+    """``environ`` minus every variable whose name looks like a credential, the
+    worker's Python settings and the app's own data folders."""
     return {
         name: value for name, value in environ.items()
         if name.upper() not in _SENSITIVE_ENV_NAMES

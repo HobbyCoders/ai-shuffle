@@ -40,6 +40,14 @@ def test_cancel_pending(mock_db):
     assert ix.cancel_interaction(created["id"]) is False
 
 
+def test_cancel_leaves_a_released_request_answerable(mock_db):
+    """Its call was let go "not run yet": the answer or expiry ends it (#523)."""
+    created = ix.create_interaction("s1", "permission", {}, 60)
+    assert ix.mark_interaction_released(created["id"]) is True
+    assert ix.cancel_interaction(created["id"]) is False
+    assert ix.answer_interaction(created["id"], {"decision": "allow"}) is True
+
+
 def test_expire_due_detailed_returns_swept_rows(mock_db):
     live = ix.create_interaction("s1", "permission", {}, 60)
     overdue_a = ix.create_interaction("s1", "permission", {"request_id": "req-a"}, -1)

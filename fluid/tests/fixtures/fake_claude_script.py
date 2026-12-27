@@ -67,6 +67,9 @@ Steps (``op``):
   tool_result {"tool_use_id", "content", "echo_input"?}   the CLI's tool_result
               echo. A denied call reports the deny message with ``is_error``;
               ``echo_input`` reports the (possibly rewritten) input it ran.
+  hook        {"event", "input"?}                  a ``hook_callback`` for an
+              event registered at ``initialize``; blocks until its answer,
+              kept as a ``hook`` record
   cancel      {"id"}                               control_cancel_request
   result      {"subtype"?, "usage"?, "cost"?, "num_turns"?, "errors"?,
                "result"?}                          the turn's result frame
@@ -127,7 +130,7 @@ class Fake:
         allowed = _flag("--allowed-tools") or ""
         self.allowed = [p for p in allowed.split(",") if p]
         self.sid = _flag("--resume") or (script.get("init") or {}).get("session_id", "cli-sess-1")
-        self.msg_counter = 0
+        self.msg_counter = self.hook_counter = 0
         # The real CLI's isBypassPermissionsModeAvailable, fixed at launch.
         self.bypass_available = (
             self.mode == "bypassPermissions" or "--allow-dangerously-skip-permissions" in sys.argv
@@ -322,6 +325,27 @@ class Fake:
                 self.record("decision", tool_use_id=tid, response=self.decisions[tid])
                 return
 
+    def hook(self, step: dict) -> None:
+        event, data = step["event"], step.get("input", {})
+        self.hook_counter += 1
+        rid = f"cli_hook_{self.hook_counter}"
+        self.emit({"type": "control_request", "request_id": rid, "request": {
+            "subtype": "hook_callback", "callback_id": f"fluid_{event}",
+            "tool_use_id": data.get("tool_use_id", rid),
+            "input": {"hook_event_name": event, **data},
+        }})
+        while True:
+            msg = self.read()
+            if msg is None:
+                sys.exit(0)
+            if msg.get("type") == "user":
+                self.queued_users.append(msg)
+                continue
+            response = msg.get("response") or {}
+            if msg.get("type") == "control_response" and response.get("request_id") == rid:
+                self.record("hook", event=event, answer=response.get("response"))
+                return
+
     def tool_result(self, step: dict) -> None:
         tid = step["tool_use_id"]
         decision = self.decisions.get(tid, {"behavior": "allow"})
@@ -406,6 +430,8 @@ class Fake:
             self.stream_text(step)
         elif op == "ask":
             self.ask(step)
+        elif op == "hook":
+            self.hook(step)
         elif op == "tool_result":
             self.tool_result(step)
         elif op == "cancel":

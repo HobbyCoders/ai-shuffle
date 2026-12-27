@@ -142,6 +142,12 @@ def defang_harness_markers(text: str) -> str:
     return text
 
 
+def defang_steer_markers(text: str) -> str:
+    """The user's own words for inside the steering marker: a marker they quote
+    (a pasted transcript) must not end theirs early or open a second one."""
+    return _STEER_MARKER_RE.sub(r"[\1user•interjection", text)
+
+
 _MARKER_GAP_RE = re.compile(r"(?<=\w)[\s-]+(?=\w)")
 
 

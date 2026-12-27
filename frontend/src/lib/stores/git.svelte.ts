@@ -1949,7 +1949,11 @@ export const git = {
 		await git.refreshChangedFiles();
 	},
 
-	/** @see stageFiles — same inline-payload + changed-files reconcile, same error rule. */
+	/**
+	 * @see stageFiles — same inline-payload + changed-files reconcile, same error rule.
+	 * Rejects with the server's message when it kept something (another checkout
+	 * in the folder, a file it could not delete), after applying what did change.
+	 */
 	async discardChanges(files: string[], fileStatuses: Record<string, string>) {
 		if (!_state.projectId) return;
 
@@ -1962,6 +1966,7 @@ export const git = {
 		);
 		_applyMutationPayload(response.status, response.diff_stats);
 		await git.refreshChangedFiles();
+		if (response.success === false) throw new Error(response.message);
 	},
 
 	clearError() {

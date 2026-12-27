@@ -1258,11 +1258,13 @@ async def interrupt_owned_session(session_id: str, mode: str = "stop", *, stop_b
     """
     from app.core import turn_manager
     from app.core.scoped_remote_stop import incomplete_text
+    from app.core.session_runtime import _broadcast_queue_after_start
     from app.db.async_database import run_sync
 
     if mode == "send_now" and (message_id or client_message_id) and await send_message_now(
         session_id, turn_id, message_id, client_message_id,
     ):
+        await _broadcast_queue_after_start(session_id)
         return {"interrupted": False, "finished": False, "turn_id": turn_id, "steered": True}
     # Before the flip's wait: once it commits, the next turn can start.
     scope = capture_stop_scope(session_id)
@@ -1284,6 +1286,8 @@ async def interrupt_owned_session(session_id: str, mode: str = "stop", *, stop_b
         results = await stop_all_background_tasks(
             session_id, user_stop=True, scope=scope, receipt=receipt,
         )
+        # The Stop emptied the queue: the waiting bubbles go with it.
+        await _broadcast_queue_after_start(session_id)
     interrupted = row is not None or receipt is not None
     finished = bool(is_stop and not interrupted and await run_sync(
         turn_manager.stop_target_finished, session_id, turn_id,

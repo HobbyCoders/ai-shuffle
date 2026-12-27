@@ -163,6 +163,95 @@ class TestDatabasePaths:
             settings.get_database_connection()
 
 
+class TestCheckoutRefusesTheAssumedDatabase:
+    """#2439: code run from a git checkout must not fall back to the data
+    folder of the AI Shuffle installed on the same machine.
+
+    Each case is a fresh process, because the folder is settled at import. It
+    only asks which connection the app code would use; nothing connects. The
+    "live" folder is a synthetic one at the platform's default place under a
+    private home.
+    """
+
+    PROBE = (
+        "import sys; from app.core import config; config._SOURCE_CHECKOUT = sys.argv[1] == 'checkout'\n"
+        "try: print('port', config.settings.get_database_connection()['port'])\n"
+        "except RuntimeError as exc: print('refused', exc)\n"
+    )
+
+    @staticmethod
+    def _data_folder(path, port):
+        import json
+        path.mkdir(parents=True)
+        descriptor = path / "managed-postgres.json"
+        descriptor.write_text(json.dumps(dict(version=1, host="127.0.0.1", port=port, user="ai_shuffle",
+                                              password="synthetic", database="ai_shuffle")))
+        descriptor.chmod(0o600)
+        return path
+
+    def _ask(self, home, source="checkout", code=PROBE, **env):
+        import subprocess
+        import sys
+        kept = {k: v for k, v in os.environ.items()
+                if k.upper() in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG")}
+        root = Path(__file__).resolve().parents[2]
+        result = subprocess.run(
+            [sys.executable, "-c", code, source], cwd=home, capture_output=True, text=True, timeout=60,
+            env={**kept, "HOME": str(home), "USERPROFILE": str(home), "LOCAL_MODE": "true",
+                 "PYTHONPATH": os.pathsep.join([str(root), str(root / "fluid")]), **env})
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    @pytest.fixture
+    def home(self, tmp_path):
+        import sys
+        home = tmp_path.resolve() / "home"
+        default = {"win32": home / ".ai-shuffle",
+                   "darwin": home / "Library/Application Support/ai-shuffle"}.get(
+                       sys.platform, home / ".local/share/ai-shuffle")
+        self._data_folder(default, 6001)
+        return home
+
+    def test_the_platform_default_folder_is_refused(self, home):
+        answer = self._ask(home)
+        assert answer.startswith("refused") and "DATA_DIR" in answer
+        assert "synthetic" not in answer
+        # A blank value names nothing.
+        assert self._ask(home, DATA_DIR=" ").startswith("refused")
+
+    @pytest.mark.parametrize("command", [
+        ("history_indexing", "--apply"), ("session_recall_cache", "--apply"), ("session_recall_projection", "--remove"),
+    ], ids=lambda command: command[0])
+    def test_a_maintenance_command_says_what_to_set(self, home, command):
+        """It printed only the exception's type, and one advised a retry."""
+        module, flag = command
+        answer = self._ask(home, code=(
+            "from app.core import config; config._SOURCE_CHECKOUT = True\n"
+            f"from app.maintenance.{module} import main; print('exit', main(['{flag}']))\n"))
+        message, code = answer.splitlines()
+        assert message.startswith("Refusing the database in ") and "Set DATA_DIR" in message
+        assert code == "exit 1" and "synthetic" not in answer
+
+    def test_a_folder_named_only_by_the_apps_env_file_is_refused(self, home, tmp_path):
+        live = self._data_folder(tmp_path.resolve() / "live", 6002)
+        env_file = tmp_path / "worker.env"
+        env_file.write_text(f"DATA_DIR={live.as_posix()}\n")
+        assert self._ask(home, AI_SHUFFLE_ENV_FILE=str(env_file)).startswith("refused")
+        assert self._ask(home, "installed", AI_SHUFFLE_ENV_FILE=str(env_file)) == "port 6002"
+
+    def test_a_folder_named_in_the_environment_is_used(self, home, tmp_path):
+        private = self._data_folder(tmp_path.resolve() / "private", 6003)
+        assert self._ask(home, DATA_DIR=str(private)) == "port 6003"
+
+    def test_an_installed_copy_still_finds_its_default_folder(self, home):
+        assert self._ask(home, "installed") == "port 6001"
+
+    def test_a_linked_worktree_counts_as_a_checkout(self):
+        from app.core import config
+        root = Path(config.__file__).resolve().parents[2]
+        assert config._SOURCE_CHECKOUT is (root / ".git").exists()
+
+
 class TestGetDeploymentInfo:
     """Test get_deployment_info method."""
 

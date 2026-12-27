@@ -8,8 +8,10 @@ import asyncio
 import contextlib
 import contextvars
 import json
+import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -193,6 +195,54 @@ async def test_a_cut_that_waits_is_watched_from_when_it_really_starts(mock_db, m
     adapter.step_cut.stopping()
     await asyncio.wait_for(asyncio.shield(runtime._send_now_watch), 5)
     assert turns_db.get_turn(live["id"])["interrupt_mode"] == "send_now"
+
+
+async def test_a_slow_next_call_is_no_stuck_step_and_one_that_hangs_is(mock_db, monkeypatch, tmp_path):
+    """A message too long for the denied call's hook answer goes out once the
+    next model call opens and is cut. How long that takes is not the step's
+    doing, and only a call that ignores the interrupt is stuck."""
+    from fluid.engine.delegated import DelegatedLoop
+    from fluid.events.ops import UserTurn
+    from fluid.hooks.bus import HookBus
+    from fluid.store.base import MemoryStore
+
+    sid = "now-slow-call"
+    monkeypatch.setattr(session_runtime, "SEND_NOW_STUCK_SECONDS", 0.1)
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps({"turns": [[
+        {"op": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}},
+        {"op": "ask", "id": "ask_1", "tool_use_id": "toolu_1", "name": "Bash"},
+        {"op": "tool_result", "tool_use_id": "toolu_1"},
+        {"op": "hook", "event": "PostToolBatch", "input": {
+            "tool_calls": [{"tool_name": "Bash", "tool_use_id": "toolu_1"}]}},
+        {"op": "sleep", "s": 2},
+        {"op": "frame", "frame": {"type": "stream_event", "event": {
+            "type": "message_start", "message": {"usage": {"input_tokens": 9}}}}},
+        {"op": "hang"},
+    ]]}), encoding="utf-8")
+    fake = Path(__file__).resolve().parents[2] / "fluid/tests/fixtures/fake_claude_script.py"
+    loop = DelegatedLoop(
+        store=MemoryStore(), model="claude-fake", claude_cmd=[sys.executable, str(fake)],
+        env={"FAKE_CLAUDE_SCRIPT": str(script)}, hooks=HookBus())
+
+    async def until(condition):
+        async with asyncio.timeout(15):
+            while not condition():
+                await asyncio.sleep(0.02)
+
+    live, runtime, [row] = _setup(sid, "x" * 12_000)
+    try:
+        await loop.submit(UserTurn(content="go"))
+        await until(lambda: loop._parked_permission)
+        with _pooled(_harness(loop)):
+            assert await session_runtime.try_send_now(sid, row["id"], live["id"]) is True
+            await until(lambda: loop.step_cut.interrupt_sent or runtime._send_now_watch.done())
+            assert loop.step_cut.interrupt_sent and not runtime._send_now_watch.done()
+            assert turns_db.get_turn(live["id"])["state"] == "running"
+            await asyncio.wait_for(asyncio.shield(runtime._send_now_watch), 5)
+        assert turns_db.get_turn(live["id"])["interrupt_mode"] == "send_now"
+    finally:
+        await loop.aclose()
 
 
 async def test_a_finished_cut_never_ends_the_step_after_it(mock_db, monkeypatch):
@@ -713,16 +763,18 @@ async def test_a_policy_card_goes_with_the_call_send_now_cut(mock_db, way):
     assert _pending(sid) == []
 
 
-async def test_an_evicted_calls_card_stays_answerable(mock_db):
-    """Only a cut takes a card down: a restart must find it again."""
-    sid = "now-card-evicted"
+@pytest.mark.parametrize("asks", [None, "question"])
+async def test_an_evicted_calls_prompt_goes_and_its_question_stays(mock_db, asks):
+    """An answer starts a turn, so a question waits for one across a restart.
+    A permission's reaches only the call that asked, and that is gone (#2261)."""
+    sid = f"now-card-evicted-{asks}"
     _seed_session(sid)
-    adapter = _asking(sid)
+    adapter = _asking(sid, asks=asks)
     adapter._engine.step_cut = StepCut(ended=True)  # an earlier Send now, long over
     ask = asyncio.create_task(adapter._ask_owner("Bash", {"command": "ls"}))
     await _until(lambda: _pending(sid))
     await _end(ask)
-    assert len(_pending(sid)) == 1
+    assert len(_pending(sid)) == (1 if asks else 0)
 
 
 async def test_a_card_still_being_stored_when_the_call_is_cut_is_withdrawn(mock_db, monkeypatch):

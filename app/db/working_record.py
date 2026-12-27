@@ -5,6 +5,7 @@ an API user or a worker-local authentication id). No session FK: reports and
 choices must survive settling/deleting the conversation that produced them.
 """
 import json
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -13,6 +14,8 @@ from app.db.base import get_db, parse_jsonb
 
 OWNER = "@owner"
 KINDS = ("goal", "decision", "pending", "needs_owner", "report")
+# Ids of needs_owner items taken from a chat's report, not added with the tool.
+NEED_PREFIX = "need:"
 
 
 def create_schema(cursor: Any) -> None:
@@ -100,7 +103,12 @@ def resolve(item_id: str) -> bool:
 
 
 def items(*, include_resolved: bool = False, limit: int = 100, offset: int = 0,
-          kind: str | None = None) -> list[dict[str, Any]]:
+          kind: str | None = None, item_id: str | None = None,
+          private: Collection[str] = ()) -> list[dict[str, Any]]:
+    """``private``: chats the reader may not discover. What the app took from
+    their replies (reports and the needs in them) is left out; an item one of
+    them added on purpose is the owner's shared record and stays, unnamed."""
+    hidden = sorted(private)
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute("SELECT w.*, CASE WHEN a.item_id IS NULL THEN 'open' ELSE 'resolved' END AS status "
@@ -108,21 +116,22 @@ def items(*, include_resolved: bool = False, limit: int = 100, offset: int = 0,
                     "ON a.item_id=w.id AND a.owner_key=w.owner_key WHERE w.owner_key=%s "
                     + ("" if include_resolved else "AND a.item_id IS NULL ")
                     + ("AND w.kind=%s " if kind else "")
+                    + ("AND w.id=%s " if item_id is not None else "")
+                    + ("AND NOT ((w.kind='report' OR w.id LIKE %s) AND COALESCE(w.source_session_id,'') IN ("
+                       + ",".join(["%s"] * len(hidden)) + ")) " if hidden else "")
                     + "ORDER BY w.updated_at DESC, w.id LIMIT %s OFFSET %s",
-                    (OWNER, *((kind,) if kind else ()), limit, offset))
-        return [dict(row) for row in cur.fetchall()]
+                    (OWNER, *((kind,) if kind else ()), *((item_id,) if item_id is not None else ()),
+                     *((NEED_PREFIX + "%", *hidden) if hidden else ()), limit, offset))
+        rows = [dict(row) for row in cur.fetchall()]
+    for row in rows:
+        if row["source_session_id"] in private:
+            row["source_session_id"] = row["source_turn_id"] = None
+    return rows
 
 
-def item(item_id: str) -> dict[str, Any] | None:
+def item(item_id: str, *, private: Collection[str] = ()) -> dict[str, Any] | None:
     """One owner item (open or resolved) with its acknowledgement status."""
-    with get_db() as conn:
-        cur = conn.cursor()
-        cur.execute("SELECT w.*, CASE WHEN a.item_id IS NULL THEN 'open' ELSE 'resolved' END AS status "
-                    "FROM owner_working_items w LEFT JOIN owner_working_acknowledgements a "
-                    "ON a.item_id=w.id AND a.owner_key=w.owner_key WHERE w.owner_key=%s AND w.id=%s",
-                    (OWNER, item_id))
-        row = cur.fetchone()
-        return dict(row) if row else None
+    return next(iter(items(include_resolved=True, limit=1, item_id=item_id, private=private)), None)
 
 
 def _changed(item_id: str, *, collection: str = "working_record") -> None:
