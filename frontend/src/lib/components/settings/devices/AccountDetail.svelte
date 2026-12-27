@@ -64,7 +64,7 @@
 					onConfirm: () => flow.signOut(),
 					disabled: flow.busy
 				},
-				...(flow.browserViaAccount
+				...(flow.browserSignedIn
 					? [
 							{
 								label: 'Sign this browser out',
@@ -222,9 +222,9 @@
 					<span class="address">{c.url}</span>
 				</SettingRow>
 			{/if}
-			{#if flow.browserViaAccount}
+			{#if flow.browserSignedIn}
 				<SettingRow label="This browser">
-					<ValueText value="Signed in through the account" />
+					<ValueText value="Signed in" />
 				</SettingRow>
 			{/if}
 		</RowGroup>

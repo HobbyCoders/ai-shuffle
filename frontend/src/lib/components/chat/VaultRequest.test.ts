@@ -222,7 +222,7 @@ describe('VaultRequest', () => {
 	it('refuses to collect secrets outside a secure context or after the request expired', async () => {
 		Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false });
 		mount();
-		expect((await screen.findByRole('alert')).textContent).toMatch(/the desktop app or the Android app/);
+		expect((await screen.findByRole('alert')).textContent).toMatch(/the Android app signed in to the worker's HobbyCoders account/);
 		expect((screen.getByRole('button', { name: 'Connect' }) as HTMLButtonElement).disabled).toBe(true);
 		cleanup();
 		Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true });

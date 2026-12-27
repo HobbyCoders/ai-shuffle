@@ -198,7 +198,7 @@ describe('guided service sign-in', () => {
 		mount({ vaultAvailable: false }); await review();
 		expect(field('API key or token').disabled).toBe(true);
 		expect((screen.getByRole('checkbox', { name: /Save to Vault under this name/ }) as HTMLInputElement).disabled).toBe(true);
-		expect(screen.getByRole('alert').textContent).toMatch(/the desktop app or the Android app/);
+		expect(screen.getByRole('alert').textContent).toMatch(/the Android app signed in to the worker's HobbyCoders account/);
 	});
 
 	// #673: the form's own choices used to wipe the token the owner had just pasted.

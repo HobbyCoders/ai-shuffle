@@ -87,9 +87,9 @@ When an agent asks for a folder, a machine or a web service, a Vault card appear
 
 - the AI Shuffle desktop app window;
 - the Android app, signed in to the same HobbyCoders account as the worker;
-- a browser on the same computer, when the worker runs without Docker and without the desktop app.
+- a browser on the same computer, at `localhost`, when the worker runs without Docker and without the desktop app.
 
-Anywhere else the Vault stays closed. A browser on your home network or Tailscale over `http://` shows "The Vault is not available on this connection", even when it is signed in as the owner. A browser connected with a pairing code cannot open it either.
+Anywhere else the Vault stays closed. A browser on your home network or Tailscale over `http://` shows "The Vault is not available on this connection", even when it is signed in as the owner. A phone or browser connected with a pairing code cannot open it either.
 
 **With a Docker worker and no Android phone,** use the desktop app on another computer:
 

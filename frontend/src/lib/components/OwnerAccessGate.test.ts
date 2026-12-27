@@ -52,7 +52,9 @@ describe('OwnerAccessGate notice', () => {
 		expect(view.getByRole('status').textContent).toContain('cannot sign in to AI Shuffle at this address');
 		expect(view.queryByLabelText('Owner password')).toBeNull();
 		expect(view.getByRole('link', { name: 'Connect with a code' }).getAttribute('href')).toBe('/pair');
-		expect(view.getByText(/cannot open your other chats, the Vault or owner settings/)).toBeTruthy();
+		// "Add device" starts with a worker invite, which /pair refuses: name the kind that works.
+		expect(view.getByText(/Settings → Devices → Add device → Phone or browser\./)).toBeTruthy();
+		expect(view.getByText(/not open your other chats, the Vault or owner settings/)).toBeTruthy();
 		expect(view.queryByText(/remote browsers connect through your HobbyCoders account/)).toBeNull();
 	});
 });

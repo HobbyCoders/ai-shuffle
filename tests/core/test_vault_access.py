@@ -1233,7 +1233,7 @@ async def test_vault_origins_through_real_ingress(monkeypatch, case, scheme, por
     assert error.value.status_code == 403, case
     # Actionable for the common case of a browser tab beside the desktop app.
     assert "desktop app window" in error.value.detail
-    assert "Android app" in error.value.detail
+    assert "Android app signed in to the worker's HobbyCoders account" in error.value.detail
     # No browser can become the owner at the remote access address (#2264).
     assert "remote access address" not in error.value.detail
     api.require_session.assert_not_awaited()

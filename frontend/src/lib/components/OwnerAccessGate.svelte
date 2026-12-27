@@ -161,7 +161,7 @@
 			<div class="text-center">
 				<p role="status" class="text-foreground mb-2">This browser cannot sign in to AI Shuffle at this address.</p>
 				<p class="text-muted-foreground mb-3 text-sm">To sign in with the owner password, open it from your local network or your Tailscale network, using the server's address, localhost, or a hostname allowed by SHUFFLE_LOCAL_HOSTNAMES.</p>
-				<p class="text-muted-foreground mb-4 text-sm">From anywhere else, use the Android app with your HobbyCoders account, or connect this browser with a code from Settings → Devices → Add device. A browser connected with a code can start its own chats. It cannot open your other chats, the Vault or owner settings.</p>
+				<p class="text-muted-foreground mb-4 text-sm">From anywhere else, use the Android app signed in to the worker's HobbyCoders account, or connect this browser with a code: Settings → Devices → Add device → Phone or browser. With a code you can start chats here, but not open your other chats, the Vault or owner settings.</p>
 				<div class="flex flex-wrap justify-center gap-3">
 					<a href="/pair" class="ui-button">Connect with a code</a>
 					<button type="button" class="ui-button primary" onclick={onRetry}>Try again</button>

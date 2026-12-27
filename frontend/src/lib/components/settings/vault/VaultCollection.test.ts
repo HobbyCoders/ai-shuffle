@@ -3,7 +3,7 @@
  * a web service (only the fields of that kind are sent), editing with only the
  * changed fields, secrets that never stay in the form, removal after a
  * confirmation, and the states in which the Vault is not shown at all (plain
- * HTTP, preview sign-in, unapproved device, locked encryption key).
+ * HTTP, preview sign-in, not the owner, locked encryption key).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
@@ -129,7 +129,8 @@ describe('Settings > Vault is not shown where a secret would be unsafe', () => {
 		const reason = await blocked();
 		expect(reason).toContain('not available on this connection');
 		// It names places that work, never the address no browser can sign in at (#2264).
-		expect(reason).toContain('For a Docker worker, use the desktop app on another computer');
+		expect(reason).toContain("the Android app signed in to the worker's HobbyCoders account");
+		expect(reason).toContain('Docker without Android: use the desktop app on another computer');
 		expect(reason).not.toContain('remote access address');
 		expect(api.get).not.toHaveBeenCalled();
 		expect(button('Add sign-in').disabled).toBe(true);
@@ -142,13 +143,14 @@ describe('Settings > Vault is not shown where a secret would be unsafe', () => {
 		expect(button('Add sign-in').disabled).toBe(true);
 	});
 
-	it('is read-only for a device that is not approved', async () => {
+	it('is read-only for a device that is not the owner, and promises no approval (#2264)', async () => {
 		(isAdmin as unknown as Writable<boolean>).set(false);
 		api.get.mockRejectedValue({ status: 403, detail: 'Admin access required' });
 		settingsNav.reset();
 		settingsNav.selectCategory('vault');
 		render(VaultCollection);
-		expect(await screen.findByText('Available after approval')).toBeTruthy();
+		expect(await screen.findByText('Only available to the owner')).toBeTruthy();
+		expect(document.body.textContent).not.toMatch(/approv/i);
 		expect(button('Add sign-in').disabled).toBe(true);
 	});
 

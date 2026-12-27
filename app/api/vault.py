@@ -53,8 +53,8 @@ UNSUPPORTED_OWNER = "Unknown control action"
 
 # No browser can sign in as the owner at the remote access address, so do not
 # send people there: only an account-enrolled app is the owner on that listener.
-_WHERE = ("in the AI Shuffle desktop app window or the Android app. For a Docker worker, use the "
-          "desktop app on another computer in its worker network.")
+_WHERE = ("in the desktop app window, or in the Android app signed in to the worker's HobbyCoders account. "
+          "Docker without Android: use the desktop app on another computer in the worker network.")
 INSECURE_TRANSPORT = "The Vault is not available on this connection. Open this chat " + _WHERE
 INSECURE_SETTINGS = "The Vault is not available on this connection. Open Settings " + _WHERE
 

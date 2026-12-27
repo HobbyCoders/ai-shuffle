@@ -112,8 +112,12 @@ export class AccountFlow {
 		return remoteAccessLabel(this.connection);
 	}
 
-	/** This browser signed in through the account (it can sign itself out). */
-	get browserViaAccount(): boolean {
+	/**
+	 * This browser signed in, so it can sign itself out: with the owner password,
+	 * or as a paired device. `auth_mode` is 'account' for both; it does not say
+	 * which, and is 'local' only for access without a sign-in.
+	 */
+	get browserSignedIn(): boolean {
 		return auth.current.status?.auth_mode === 'account';
 	}
 

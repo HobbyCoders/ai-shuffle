@@ -3,24 +3,25 @@
 Start Shuffle with its normal desktop launcher or Docker entrypoint. First-time
 setup asks how to start (clean install, sign in to a Shuffle account, or join
 another worker with its invite), then for the workspace and, optionally, model
-providers and GitHub. It does not create a username or password and does not
-require a Shuffle account.
+providers and GitHub. It creates an owner password (optional in the desktop
+app) and does not require a Shuffle account.
 
-The local listener (port 8000 by default) grants owner access to direct local/LAN
-requests. Tailscale counts as local: peers in 100.64.0.0/10 and MagicDNS names
-under `ts.net` are trusted like LAN addresses. Everyone allowed to reach that
-trusted interface on your LAN or tailnet can operate the installation. Existing
-Devices and scoped integration API keys continue to work; supplying an
-integration credential retains its restricted role. Public hostnames, public
-source addresses, forwarded proxy requests, and cross-site browser requests do
-not receive automatic local authority.
+On the local listener (port 8000 by default) a browser on your LAN signs in with
+the owner password. Tailscale counts as local: peers in 100.64.0.0/10 and
+MagicDNS names under `ts.net` are treated like LAN addresses. Two cases need no
+password: loopback on a desktop or native install (never in Docker), and other
+machines on your LAN or tailnet while **Trusted LAN, no login** is on (off by
+default). With it on, everyone who can reach that interface is the owner.
+Paired devices and scoped integration API keys keep their own restricted roles.
+Public hostnames, public source addresses, forwarded proxy requests, and
+cross-site browser requests never get access without a password.
 
-Shuffle is not hosted on the internet and never asks its owner to sign in: there
-is no login page, password, or browser account sign-in. For phone access, open
-**Devices → Remote access**, name the worker, and link it to your Shuffle account
-from the Android app. Shuffle configures its managed tunnel automatically. The
-remote listener accepts only devices paired that way; browsers must use the
-local listener.
+The remote listener refuses the owner password, and browsers have no account
+sign-in. For phone access, sign in to your Shuffle account under **Settings →
+Devices** and in the Android app; Shuffle configures its managed tunnel
+automatically. A phone signed in to the account that this worker is linked to is
+the owner there. A phone or browser paired with a code is not: it can start
+chats, but cannot open the owner's chats, the Vault or owner settings.
 
 ## Listener boundary
 
@@ -129,7 +130,7 @@ Keep the old backup/configuration matched to its old data generation. Do not
 launch an old application image against the migrated live database to test
 rollback. Test rollback and fresh installation with isolated copies first.
 
-Local access is the only way a browser operates the worker: with
-`SHUFFLE_LOCAL_ACCESS=false` the web UI is unavailable until it is enabled
-again. Credential-key recovery is separate and is described in the restore
-guide.
+`SHUFFLE_LOCAL_ACCESS=false` turns off access without a password (loopback and
+Trusted LAN) and creating the first owner password. A browser on the local
+listener can still sign in with a password that is already set. Credential-key
+recovery is separate and is described in the restore guide.

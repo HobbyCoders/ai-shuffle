@@ -632,7 +632,7 @@ curl -X DELETE http://localhost:8000/api/v1/mobile/hub/account/devices/REGISTRAT
 
 ## Account device approval
 
-Signing in to the Shuffle account on a phone or browser does not by itself give it access to this worker: the owner approves each device here.
+Signing in to the Shuffle account on a phone does not by itself give it access to this worker: the owner approves each device here.
 
 **Auth:** An owner session on this worker (owner token, the owner's signed-in browser, or local access from the worker's own machine), or an account device the owner already approved here. API-user keys and other paired devices get `403`.
 
