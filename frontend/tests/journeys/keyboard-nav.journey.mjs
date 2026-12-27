@@ -33,19 +33,20 @@ await runJourney({
 	// the page (it did on a hosted phone run, so the send went straight out).
 	browser: async () => ({ context: { serviceWorkers: 'block' } }),
 	cases: [ {
-		// The page takes the keys as soon as it shows, not once every boot load
-		// has answered: Ctrl+N pressed on a reloaded Settings page was dropped (#1859).
+		// The page takes the keys once init has restored it, not once every boot
+		// load has answered: Ctrl+N on a reloaded Settings page was dropped (#1859).
 		name: 'new-chat-key-while-the-app-loads',
-		viewports: ['desktop'],
 		throttles: ['fast'],
 		async setup({ page, status }) {
 			await gotoApp(page, status);
+			await showSidebar(page);
 			await openRailPlace(page, 'Settings');
 			await page.getByRole('navigation', { name: 'Settings', exact: true }).waitFor();
 			await holdBootLoad(page, BOOT_HOLD.path, BOOT_HOLD.ms, { releaseOnSignal: true });
 			await page.reload({ waitUntil: 'domcontentloaded' });
 			await page.getByRole('navigation', { name: 'Settings', exact: true }).waitFor();
-			await page.waitForFunction(() => typeof window.__journeyBootHold?.release === 'function');
+			await page.waitForFunction(() => typeof window.__journeyBootHold?.release === 'function'
+				&& performance.getEntriesByName('shuffle:boot.init.end').length > 0);
 		},
 		async act({ page, mark }) {
 			await mark('Ctrl+N while a boot load is held');

@@ -212,12 +212,12 @@ describe('AppPage initial landing', () => {
   release(); await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce());
   expect(mocks.openFeaturePage).not.toHaveBeenCalled(); expect(get(activeView)?.type).toBe('session');
  });
- // #1859: the page is on screen before the loads end, and keys pressed then were dropped.
- it.each(['init', 'load'] as const)('opens a new chat for Ctrl+N pressed while startup waits (%s)', async held => {
-  let release!: () => void; mocks[held].mockReturnValue(new Promise<void>(resolve => { release = resolve; }));
+ // #1859: Ctrl+N pressed while the page was on screen and one load still ran was dropped.
+ it('opens a new chat for Ctrl+N pressed while the startup loads run', async () => {
+  let release!: () => void; mocks.load.mockReturnValue(new Promise<void>(resolve => { release = resolve; }));
   views.set({ type: 'settings' }); window.history.replaceState({}, '', '/?settings=memory');
   const page = render(AppPage, { shell });
-  await waitFor(() => expect(mocks.load).toHaveBeenCalled());
+  await waitFor(() => expect(registerShortcut).toHaveBeenCalled());
   vi.mocked(registerShortcut).mock.calls.find(([shortcut]) => shortcut.id === 'new-chat')![0].action();
   expect(mocks.newChat).toHaveBeenCalledOnce(); expect(get(activeView)).toEqual(emptyView);
   release(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledExactlyOnceWith('?settings=memory', true));
@@ -442,14 +442,48 @@ describe('AppPage open-session event', () => {
  // The Android app sends this for a notification tapped during a call, when it cannot reload the page.
  const open = (detail: unknown) => window.dispatchEvent(new CustomEvent('open-session', { detail }));
  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
- it('opens the chat during startup and keeps it over the page the app loaded on (#1859)', async () => {
-  let release!: () => void; mocks.load.mockReturnValue(new Promise<void>(resolve => { release = resolve; }));
-  views.set({ type: 'settings' }); window.history.replaceState({}, '', '/?settings=memory');
-  render(AppPage, { shell }); await waitFor(() => expect(mocks.load).toHaveBeenCalled());
-  open({ sessionId: 'agent-chat' });
-  expect(mocks.openSession).toHaveBeenCalledExactlyOnceWith('agent-chat');
-  release(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledExactlyOnceWith('?settings=memory', true));
+ // #1859: during startup the event was lost. Opening a chat before init is done would
+ // cancel its restore and connection, so an earlier one waits for init, not for the loads.
+ const held = async (address: string) => {
+  let init!: () => void, load!: () => void;
+  mocks.init.mockReturnValue(new Promise<void>(resolve => { init = resolve; }));
+  mocks.load.mockReturnValue(new Promise<void>(resolve => { load = resolve; }));
+  window.history.replaceState({}, '', address);
+  render(AppPage, { shell }); await waitFor(() => expect(mocks.init).toHaveBeenCalled());
+  return { init, load };
+ };
+ it('opens the last chat asked for during init once init is done, over the page the app loaded on', async () => {
+  views.set({ type: 'settings' });
+  const { init, load } = await held('/?settings=memory');
+  open({ sessionId: 'chat-b' }); open({ sessionId: 'agent-chat' });
+  expect(mocks.openSession).not.toHaveBeenCalled();
+  init(); await waitFor(() => expect(mocks.openSession).toHaveBeenCalledExactlyOnceWith('agent-chat'));
+  expect(mocks.openSettingsAddress).not.toHaveBeenCalled();
+  load(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledExactlyOnceWith('?settings=memory', true));
   expect(get(activeView)).toEqual({ type: 'session', sessionId: 'agent-chat' });
+ });
+ it('drops a chat asked for during init when the reader picked another one since', async () => {
+  const { init, load } = await held('/');
+  open({ sessionId: 'agent-chat' });
+  await fireEvent.click(screen.getByRole('button', { name: 'Open chat B' }));
+  init(); load(); await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce());
+  expect(mocks.openSession).toHaveBeenCalledExactlyOnceWith('chat-b');
+ });
+ it('keeps an already open chat over the Settings address the app loaded on', async () => {
+  views.set({ type: 'session', sessionId: 'agent-chat' }); active.set({ sessionId: 'agent-chat', draft: '', project: null });
+  const { init, load } = await held('/?settings=memory');
+  init(); await waitFor(() => expect(registerShortcut).toHaveBeenCalled());
+  open({ sessionId: 'agent-chat' });
+  load(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledExactlyOnceWith('?settings=memory', true));
+  expect(mocks.openSession).not.toHaveBeenCalled();
+ });
+ it('still finishes a link to the same chat', async () => {
+  active.set({ sessionId: 'agent-chat', draft: '', project: null });
+  const { init, load } = await held('/?session=agent-chat');
+  init(); await waitFor(() => expect(registerShortcut).toHaveBeenCalled());
+  open({ sessionId: 'agent-chat' });
+  load(); await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce());
+  expect(mocks.openSession).toHaveBeenCalledExactlyOnceWith('agent-chat', undefined, { reopen: true });
  });
  it('shows the named post, once the chat is open and also when it already was', async () => {
   const { pendingFocus } = await import('$lib/stores/deep-link-focus');

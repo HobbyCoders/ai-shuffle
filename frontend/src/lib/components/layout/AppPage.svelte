@@ -169,10 +169,10 @@
 			$activeView?.type === 'session' &&
 			$activeView.sessionId === sessionId &&
 			$activeSession?.sessionId === sessionId;
-		if (!alreadyOpen) {
-			navigationClaimed = true;
-			visitSession(sessionId);
-		}
+		// It outranks the address the app loaded on, open already or not. Only a
+		// link to this same chat stays boot's to finish (the reopen in onMount).
+		if (!alreadyOpen || $pendingDeepLink !== sessionId) navigationClaimed = true;
+		if (!alreadyOpen) visitSession(sessionId);
 		// Once the open has bound the chat (a frame later when the sidebar closes first).
 		if (validPostId(postId)) requestAnimationFrame(() => pendingFocus.set({ sessionId, postId }));
 	}
@@ -227,16 +227,7 @@
 		_refreshBoard();
 	}
 
-	const bootstrapKey = $props.id();
-	let cancelBootstrapPaint = () => {};
-	onDestroy(() => { cancelBootstrapPaint(); cancelJourney('app.bootstrap', bootstrapKey); });
-	onMount(async () => {
-		// The root layout owns auth routing and delays this mount until verified.
-		if (!$isAuthenticated) return;
-		// Keyboard shortcuts and the open-session event work from the first frame:
-		// the page is on screen and takes clicks while the loads below run, so a key
-		// pressed then must not be dropped (#1859). The navigation they make claims
-		// boot (navigationClaimed) like a click does.
+	function registerShortcuts() {
 		shortcutRegistrations = [
 			// Ctrl+K: Spotlight, or Settings search while Settings is on screen.
 			registerSearchShortcut({
@@ -316,13 +307,15 @@
 				action: () => { showSpotlight = !showSpotlight; }
 			})
 		];
-		// The in-app notification bell opens the relevant session without a reload.
-		openSessionEventHandler = (event: Event) => {
-			const detail = (event as CustomEvent).detail;
-			handleNotificationOpenSession(detail?.sessionId, detail?.focus);
-		};
-		window.addEventListener('open-session', openSessionEventHandler);
+	}
 
+	const bootstrapKey = $props.id();
+	let cancelBootstrapPaint = () => {};
+	let destroyed = false;
+	onDestroy(() => { destroyed = true; cancelBootstrapPaint(); cancelJourney('app.bootstrap', bootstrapKey); });
+	onMount(async () => {
+		// The root layout owns auth routing and delays this mount until verified.
+		if (!$isAuthenticated) return;
 		// Navigation origin includes auth + JS loading. This is bootstrap settled,
 		// not proof that a restored transcript or all feature panels are ready.
 		// Bounded, content-free milestones cover boots whose paint sample is
@@ -375,6 +368,27 @@
 		// send never reaches it while the first loads run.
 		const initializing = activeSession.init({ deepLinkSessionId });
 		const initGeneration = getInitGeneration();
+		// Keys and notification taps open chats, so they start once init has
+		// restored this tab's chat and connected: moving on before that cancels
+		// both. They do not wait for the loads below (#1859), nor for good on an
+		// init that fails or hangs. The last tap that came early opens then, unless
+		// the reader has moved on since.
+		let earlyTap: { sessionId?: string; focus?: unknown } | null = null;
+		let takingInput = false;
+		const takeInput = () => {
+			if (takingInput || destroyed) return;
+			takingInput = true;
+			registerShortcuts();
+			if (navigationClaimed || traversedDuringBoot || hasBootSendClaim(getInitGeneration())) return;
+			handleNotificationOpenSession(earlyTap?.sessionId, earlyTap?.focus);
+		};
+		openSessionEventHandler = (event: Event) => {
+			const detail = (event as CustomEvent).detail;
+			if (takingInput) handleNotificationOpenSession(detail?.sessionId, detail?.focus);
+			else earlyTap = detail;
+		};
+		window.addEventListener('open-session', openSessionEventHandler);
+		setTimeout(takeInput, 20_000);
 		await initializing;
 		performance.mark?.('shuffle:boot.init.end');
 		// The layout's explicit New Chat wins over an older backend session
@@ -388,6 +402,7 @@
 		// different chat after them is one the user created or opened meanwhile,
 		// and the reconcile must not close it (#811).
 		const sessionAfterInit = $activeSession?.sessionId ?? null;
+		takeInput();
 		// Finish the New Chat's remembered project and branch as soon as the
 		// catalog is in, even under text typed while it loaded.
 		const catalogLoaded = catalogLoad.then(() => activeSession.resolveComposerDefaultsAfterCatalog());
