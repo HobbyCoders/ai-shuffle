@@ -332,8 +332,9 @@ describe('SessionCard actions', () => {
 		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', true);
 	});
 
-	// ── The clock: how long ago at rest, how long this turn while running ─────
-	// The total working time (#1619) is kept, in the clock's hover title.
+	// ── The clock: how long ago at rest, the total worked while running ───────
+	// The total working time (#1619) leaves out idle time and never restarts; the
+	// current stretch is in the clock's hover title.
 	const timerOf = (container: HTMLElement) => container.querySelector('.timer');
 
 	it('shows how long ago a done card last did anything, with the working total in the title', () => {
@@ -343,15 +344,38 @@ describe('SessionCard actions', () => {
 		expect(timerOf(container)?.getAttribute('title')).toBe('Last activity 19m ago · total working time 12m 34s');
 	});
 
-	it('shows how long the running turn has run, not the banked total', () => {
+	it('shows the total worked while running, and this stretch in the title', () => {
 		// Banked 1h earlier, the current turn started 2m before `now`.
 		const { container } = renderCard(
 			{ work_ms: 3_600_000, work_started_at: '2026-08-20T12:04:00Z' },
 			{ status: 'working' }
 		);
 
-		expect(timerOf(container)?.textContent).toBe('2m 00s');
-		expect(timerOf(container)?.getAttribute('title')).toBe('Running for 2m 00s · total working time 1h 02m 00s');
+		expect(timerOf(container)?.textContent).toBe('1h 02m');
+		expect(timerOf(container)?.getAttribute('title')).toBe('Total working time 1h 02m 00s · this stretch 2m 00s');
+	});
+
+	it('never starts over when a parked chat wakes, however often', async () => {
+		// Each wake and each park banks the stretch before it and opens a new one.
+		const { container, rerender } = renderCard(
+			{ work_ms: 1_800_000, work_started_at: '2026-08-20T12:05:00Z' },
+			{ status: 'parked' }
+		);
+		expect(timerOf(container)?.textContent).toBe('31m');
+
+		await rerender({
+			now: Date.parse('2026-08-20T12:10:05Z'),
+			session: session({ work_ms: 2_100_000, work_started_at: '2026-08-20T12:10:00Z' }) as never,
+			status: 'working'
+		} as never);
+		expect(timerOf(container)?.textContent).toBe('35m 05s');
+
+		await rerender({
+			now: Date.parse('2026-08-20T12:12:00Z'),
+			session: session({ work_ms: 2_160_000, work_started_at: '2026-08-20T12:11:00Z' }) as never,
+			status: 'parked'
+		} as never);
+		expect(timerOf(container)?.textContent).toBe('37m');
 	});
 
 	it('says when a chat blocked on a prompt last did anything, never the lifetime total', async () => {
@@ -370,13 +394,13 @@ describe('SessionCard actions', () => {
 		expect(timerOf(container)?.textContent).toBe('1m ago');
 		expect(timerOf(container)?.getAttribute('title')).toBe('Last activity 1m ago · total working time 1h 02m 00s');
 
-		// A wake turn starts: the clock follows that turn.
+		// A wake turn starts: the clock carries on from what was worked before.
 		await rerender({
 			now: Date.parse('2026-08-20T13:06:00Z'),
 			session: session({ work_ms: 90_000, work_started_at: '2026-08-20T13:05:30Z' }) as never,
 			status: 'working',
 		} as never);
-		expect(timerOf(container)?.textContent).toBe('30s');
+		expect(timerOf(container)?.textContent).toBe('2m 00s');
 	});
 
 	it('keeps counting while parked on background work', async () => {
@@ -385,12 +409,12 @@ describe('SessionCard actions', () => {
 			{ work_ms: 90_000, work_started_at: '2026-08-20T12:05:00Z' },
 			{ status: 'parked' }
 		);
-		expect(timerOf(container)?.textContent).toBe('1m');
+		expect(timerOf(container)?.textContent).toBe('2m');
 
 		// Ten minutes later the background work is still running.
 		await rerender({ now: Date.parse('2026-08-20T12:16:00Z') } as never);
-		expect(timerOf(container)?.textContent).toBe('11m');
-		expect(timerOf(container)?.getAttribute('title')).toBe('Running for 11m 00s · total working time 12m 30s');
+		expect(timerOf(container)?.textContent).toBe('12m');
+		expect(timerOf(container)?.getAttribute('title')).toBe('Total working time 12m 30s · this stretch 11m 00s');
 	});
 
 	it('treats a chat that asked in prose as at rest', () => {

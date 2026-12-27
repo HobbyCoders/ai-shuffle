@@ -530,6 +530,9 @@ class Session(SessionBase):
     # The card shows ``work_ms`` plus the open segment while it runs.
     work_ms: int = 0
     work_started_at: Optional[datetime] = None
+    # The working total when the owner's last message started work; the chat's
+    # own timer shows the total minus this. NULL = unknown.
+    work_baseline_ms: Optional[int] = None
     last_user_message_at: Optional[datetime] = None
     last_user_message_seq: Optional[int] = None
     last_user_message_epoch: Optional[str] = None

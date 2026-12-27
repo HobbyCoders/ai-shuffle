@@ -54,7 +54,7 @@ reached) is unchanged.
 | Root layout | `src/routes/+layout.svelte` → shared `RootLayout` | `src/routes/+layout.svelte` → `RootLayout` with `mobileApp` |
 | `<html data-platform>` | `desktop`, static in `src/app.html` | `mobile`, static in `src/app.html` |
 | Mobile CSS | none | `src/mobile.css` (global rules) |
-| Mobile-only modules | none | `src/shell/*` (AppTopBar, ThumbBar, PlacesSheet, WorkerSwitcher, MobileComposerControlsSheet, mobile-composer-collapse) |
+| Mobile-only modules | none | `src/shell/*` (AppTopBar, ThumbBar, PlacesSheet, WorkerSwitcher, UpdateChoices, MobileComposerControlsSheet, mobile-composer-collapse) |
 | Build flag | `VITE_SHUFFLE_SHELL` unset → desktop | `VITE_SHUFFLE_SHELL=mobile` (set by `vite.config.js`) |
 | Dependencies | `node_modules` | linked to `../frontend/node_modules` (`npm run deps`) |
 
@@ -263,12 +263,15 @@ The rules for changing the contract:
 
 ### Switching workers and the worker bar
 
-The connected worker's name is a line under home's headline and the first line
-of the menu (`mobile/src/shell/WorkerName.svelte`). A tap on it opens the
+The connected worker's name is the first line of the menu
+(`mobile/src/shell/WorkerName.svelte`). Home does not repeat it (owner,
+2026-12-26): a line under its headline appears only while that worker is out of
+reach, offline or being switched. A tap on it opens the
 Workers sheet, and a tap on a worker there switches
 (`mobile/src/shell/WorkerSwitcher.svelte`). In a chat the worker row in Chat
 actions opens the same sheet. The line shows when there is more than one worker,
-and always in the app, where it is also the way to add one. A chat's own bar
+when the viewer may update them, and always in the app, where it is also the way to
+add one. A chat's own bar
 names the worker only when it is out of reach or is not the first one this
 phone connected through. The component stays mounted under every chat and page,
 so the app's own bar never comes back.
@@ -280,6 +283,28 @@ last used, and offline ones are last. The app's list and the page's directory
 shows once; an origin that two workers share joins nothing. The app's id decides
 what a tap connects to. The page sees no chats of a worker it cannot match, such
 as one paired with the phone alone, so that one says "Online" instead of "Idle".
+
+An owner updates the workers from this sheet too. One row after them is the next
+step in words (check, download, restart), with what it is about or how the last
+check ended under it, and a worker's row says how its update stands when there is
+something to say. The rules, the only poll and the requests stay in
+`DesktopUpdateButton.svelte`, which home's header always keeps mounted, also under
+an open chat. It lends them to the sheet through `sidebar/update-control.svelte.ts`.
+On the phone the button itself is only the sign that there is an update: a tap
+opens the sheet. A restart that would stop running work opens the choices as a
+page of the sheet (`UpdateChoices.svelte`), and the second tap of a double tap
+cannot press one of them (`tap-shield.ts`). A notice in the phone's bell never
+restarts or stops anything; its one button opens this sheet.
+
+The account's workers and the ones this phone knows are two lists, so a step always
+names the workers it reaches, by the rule each worker applies to that request
+(`local_action` in `app/core/update_workers.py`): a download also reaches an idle
+worker, a restart only those that are ready (`sidebar/update-reach.ts`). Before a
+restart is sent the workers are read again: if it would reach one that was not named at
+the tap, nothing is sent and the choices show the new names. How a check ended is decided in one
+place for the sheet and the bell (`sidebar/update-check-result.ts`): a worker is up
+to date only when it shows that this check ran. Otherwise the check failed there, with
+the reason, or it gave no answer.
 
 Chats of the owner's other workers are already in home's list and open there
 without a switch. What a switch changes is the worker behind the page: where a

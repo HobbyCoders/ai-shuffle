@@ -1,10 +1,8 @@
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { tick } from 'svelte';
+import { cleanup, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { writable } from 'svelte/store';
 import type { ComposerSheetProps } from '../composer-shell';
-import { EFFORT_OPTIONS, UNKNOWN_EFFORT } from '$lib/constants/model-effort';
 import MobileComposerControlsSheet from './MobileComposerControlsSheet.svelte';
 import '$lib/test-stubs/composer-dom';
 import { activeSession, streamingSessions } from '$lib/stores/active-session';
@@ -27,12 +25,11 @@ vi.mock('$lib/components/chat/RunningTasksList.svelte', () => import('$lib/test-
 vi.mock('$lib/components/settings/ModelPickerPanel.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 
 afterEach(cleanup);
-const adjustable = EFFORT_OPTIONS.filter(o => ['low', 'medium', 'high'].includes(o.value));
 function props(overrides: Partial<ComposerSheetProps> = {}): ComposerSheetProps {
  return {
   open: true, onClose: vi.fn(), modelOptions: [], modelValue: 'sonnet', modelLabel: 'Sonnet', onModelSelect: vi.fn(),
-  contextChoice: 'standard', onContextChoiceSelect: vi.fn(), effortOptions: adjustable, effortValue: null,
-  effortKnown: true, effortDefaultValue: 'high', onEffortSelect: vi.fn(),
+  contextChoice: 'standard', onContextChoiceSelect: vi.fn(), effortValue: null,
+  effortKnown: true,
   permissionOptions: [{ value: 'default', label: 'Ask', description: 'Ask first' }],
   permissionValue: 'default', onPermissionSelect: vi.fn(), ...overrides
  };
@@ -41,10 +38,10 @@ const effortRow = () => document.querySelector<HTMLElement>('.mcp [data-row="eff
 
 describe('phone effort slot across late capability changes', () => {
  it('keeps a pinned unknown value visible but never offers unreported levels', () => {
-  render(MobileComposerControlsSheet, props({ sheet: 'setup', effortKnown: false, effortOptions: [], effortValue: 'ultra', effortExplanation: UNKNOWN_EFFORT }));
+  render(MobileComposerControlsSheet, props({ sheet: 'setup', effortKnown: false, effortValue: 'ultra' }));
   expect(effortRow()?.dataset.effortPinned).toBe('ultra');
   expect(effortRow()?.textContent).toBe('Effort: ultra');
-  expect(screen.queryByRole('radio', { name: 'Ultra' })).toBeNull();
+  expect(screen.queryByRole('slider')).toBeNull();
  });
 });
 
@@ -84,47 +81,7 @@ describe('a phone sheet keeps keyboard focus while open (#1407)', () => {
  });
 });
 
-describe('the swipe for More belongs to the first page', () => {
- const swipe = async (target: Element, dy: number) => {
-  for (const [type, y] of [['touchstart', 400], ['touchmove', 400 + dy / 2], ['touchmove', 400 + dy], ['touchend', 400 + dy]] as const) {
-   const event = new Event(type, { bubbles: true, cancelable: true });
-   Object.assign(event, { touches: type === 'touchend' ? [] : [{ identifier: 1, clientX: 100, clientY: y, target }] });
-   target.dispatchEvent(event);
-  }
-  await tick();
- };
- const page = (name: string) => document.querySelector<HTMLElement>(`.mcp-page[data-page="${name}"] .mcp-scroll`)!;
- const more = () => document.querySelector<HTMLElement>('.mcp .phone-menu-more')!;
-
- it('leaves Setup’s More as it was while a page covers it', async () => {
-  const onClose = vi.fn();
-  render(MobileComposerControlsSheet, props({ sheet: 'setup', onClose }));
-  await tick();
-  await swipe(page('main'), -80);
-  expect(more().getAttribute('aria-expanded')).toBe('true');
-  const opener = document.querySelector<HTMLElement>('.mcp [data-row="usage"]')!;
-  await fireEvent.click(opener);
-  expect(page('usage').parentElement!.classList.contains('active')).toBe(true);
-
-  await swipe(page('usage'), 200);
-  expect(more().getAttribute('aria-expanded')).toBe('true');
-  expect(opener.isConnected).toBe(true);
-  await fireEvent.click(screen.getByRole('button', { name: 'Back to Setup' }));
-  await tick();
-  expect(document.activeElement).toBe(opener);
-
-  // Back on the first page the swipe closes More, never the sheet; and a page
-  // over a closed More does not open it.
-  await swipe(page('main'), 200);
-  expect(more().getAttribute('aria-expanded')).toBe('false');
-  await fireEvent.click(document.querySelector<HTMLElement>('.mcp [data-model-in-use]')!);
-  await swipe(page('model'), -80);
-  expect(more().getAttribute('aria-expanded')).toBe('false');
-  expect(onClose).not.toHaveBeenCalled();
- });
-});
-
-describe('the running count the sheet reports to the context line', () => {
+describe('the running count the sheet reports to the composer', () => {
  it('counts a chat this one started as running work, beside its tasks', () => {
   const started = {
    id: 'm1', role: 'assistant', content: '', type: 'tool_use', toolName: 'mcp__fluid_bundled__mcp__builtins__StartSession',
@@ -134,7 +91,7 @@ describe('the running count the sheet reports to the context line', () => {
   (streamingSessions as unknown as { set: (v: unknown) => void }).set(new Set(['chat-a']));
   const onTasksChange = vi.fn();
   render(MobileComposerControlsSheet, props({ onTasksChange }));
-  // The context line's Tasks button shows the count and reads the label out.
+  // The Tasks tool shows the count and reads the label out.
   expect(onTasksChange).toHaveBeenLastCalledWith({ shown: true, running: 1, label: '1 task running: 1 chat' });
  });
 

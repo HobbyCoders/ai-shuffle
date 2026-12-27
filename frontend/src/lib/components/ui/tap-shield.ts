@@ -10,7 +10,8 @@
  * click. A close no touch made (Back, Escape) takes nothing.
  *
  * PhoneSheet and the composer's sheets raise it as they close; focusTrap raises
- * it when a modal dialog goes away. It does nothing on the web.
+ * it when a modal dialog goes away; the Workers sheet raises it when its page
+ * changes under the finger. It does nothing on the web.
  */
 import { platform } from '$lib/stores/platform.svelte';
 
@@ -53,8 +54,9 @@ if (typeof window !== 'undefined') {
 	window.addEventListener('click', swallow, true);
 }
 
-export function shieldTaps() {
-	if (!platform.isMobile || !last || Date.now() - last.at > TOUCH_MADE_IT_MS) return;
+/** `answered`: what the last tap asked for has only now replaced what was under the finger, however long it took. */
+export function shieldTaps(answered = false) {
+	if (!platform.isMobile || !last || (!answered && Date.now() - last.at > TOUCH_MADE_IT_MS)) return;
 	raised = last;
 	clearTimeout(timer);
 	timer = setTimeout(() => (raised = null), TAP_SHIELD_MS);

@@ -43,15 +43,20 @@ export interface CardParts {
 	surface: HTMLElement;
 	/** The text, moved along with the edge above it. */
 	text: () => HTMLElement | null;
-	/** How much of the island the card covers now: all of it, or a new chat's control row. */
-	cardHeight: () => number;
+	/** The status line at the island's top: outside the card, until the card holds a prompt above it. */
+	line: () => HTMLElement | null;
+	/** A new chat is written on the page: there is no card yet. */
+	onPage: () => boolean;
 }
 
 /** Follow the card's size for as long as it is on screen. */
-export function followCard({ island, surface, text, cardHeight }: CardParts): () => void {
+export function followCard({ island, surface, text, line, onPage }: CardParts): () => void {
 	if (typeof ResizeObserver === 'undefined') return () => {};
 	let total = 0;
 	let shown = 0;
+	let wasPage = false;
+	/** Where the text starts: beside the buttons, or on lines of its own. */
+	let textLeft: number | null = null;
 	let running: Animation | null = null;
 	let textRunning: Animation | null = null;
 	let promptRunning: Animation | null = null;
@@ -59,23 +64,45 @@ export function followCard({ island, surface, text, cardHeight }: CardParts): ()
 
 	const follow = (answered?: Node) => {
 		if (!island.isConnected) return;
-		const lift = prompt?.isConnected ? prompt.offsetHeight : 0;
-		const own = cardHeight();
-		if (!own) return;
+		if (onPage()) {
+			wasPage = true;
+			shown = 0;
+			return;
+		}
+		const above = line()?.offsetHeight ?? 0;
+		const lift = prompt?.isConnected ? prompt.offsetHeight + above : 0;
+		const own = island.offsetHeight - above;
+		if (own <= 0) return;
 		const next = own + lift;
-		surface.style.setProperty('--card-lift', `${lift}px`);
+		surface.style.setProperty('--card-lift', `${lift - above}px`);
 		// The first size, and a size read while hidden, is where it starts.
 		const before = !shown ? 0 : running?.playState === 'running'
 			? total - (parseFloat(getComputedStyle(surface).clipPath.slice('inset('.length)) || 0)
 			: shown;
 		total = island.offsetHeight + HEADROOM;
 		shown = next;
-		if (!before || Math.abs(before - next) < 1) return;
+		const formed = wasPage && !before;
+		wasPage = false;
+		const radius = getComputedStyle(surface).getPropertyValue('--composer-radius').trim() || '0px';
+		if (formed) {
+			// The box takes shape around the buttons that stood on the page.
+			running = play(surface, [
+				{ clipPath: `inset(${total - next + 10}px 56px 10px 56px round ${radius})`, opacity: 0 },
+				{ opacity: 1, offset: 0.5 },
+				{ clipPath: `inset(${total - next}px 0px 0px 0px round ${radius})`, opacity: 1 }
+			], { spring: springs.soft });
+		}
+		if (!before || Math.abs(before - next) < 1) {
+			textLeft = text()?.getBoundingClientRect().left ?? null;
+			return;
+		}
 		running?.cancel();
 		textRunning?.cancel();
 		promptRunning?.cancel();
 		lineRunning?.cancel();
-		const radius = getComputedStyle(surface).getPropertyValue('--composer-radius').trim() || '0px';
+		const left = text()?.getBoundingClientRect().left ?? null;
+		const aside = left !== null && textLeft !== null ? textLeft - left : 0;
+		textLeft = left;
 		running = play(surface, [{ clipPath: clip(total - before, radius) }, { clipPath: clip(total - next, radius) }]);
 		const travel = next - before;
 		if (running && answered instanceof HTMLElement && !lift) leaveWith(surface, answered, island.offsetHeight);
@@ -89,7 +116,7 @@ export function followCard({ island, surface, text, cardHeight }: CardParts): ()
 		// Only a step of a line or two: a sent or restored draft has its own way in.
 		if (Math.abs(travel) > 80) return;
 		textRunning = play(text(), [
-			{ transform: `translateY(${travel}px)`, clipPath: `inset(0px 0px ${Math.max(0, travel)}px 0px)` },
+			{ transform: `translate(${aside}px, ${travel}px)`, clipPath: `inset(0px 0px ${Math.max(0, travel)}px 0px)` },
 			{ transform: 'none', clipPath: 'inset(0px)' }
 		]);
 	};
@@ -138,10 +165,10 @@ const BUBBLE_WAIT_MS = 900;
 
 /**
  * A new chat's first send: the words leave the page they were written on and
- * land in their bubble, and the line under them settles onto the composer.
+ * land in their bubble, and the line under them becomes the status line's track.
  * Call it before the editor is cleared.
  */
-export async function flyFirstMessage(editor: HTMLElement, line: HTMLElement | null, card: () => HTMLElement | null): Promise<void> {
+export async function flyFirstMessage(editor: HTMLElement, line: HTMLElement | null, track: () => HTMLElement | null): Promise<void> {
 	if (reducedMotion() || typeof editor.animate !== 'function') return;
 	const from = editor.getBoundingClientRect();
 	const written = line?.getBoundingClientRect();
@@ -151,13 +178,15 @@ export async function flyFirstMessage(editor: HTMLElement, line: HTMLElement | n
 	words.setAttribute('aria-hidden', 'true');
 	Object.assign(words.style, {
 		position: 'fixed', left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, zIndex: '400', pointerEvents: 'none',
-		...typeOf(style), color: style.color, whiteSpace: 'pre-wrap', overflowWrap: 'break-word'
+		...typeOf(style), color: style.color,
+		// The editor's own wrapping, or a word near the edge changes lines as it lifts off.
+		whiteSpace: style.whiteSpace, overflowWrap: 'break-word'
 	});
 	document.body.append(words);
 	try {
 		const bubble = await firstBubble();
 		if (!bubble) return;
-		if (written) settleLine(written, card()?.getBoundingClientRect());
+		if (written) settleLine(written, track());
 		const flight = flyText(words, () => bubble, { spring: springs.soft });
 		words.style.visibility = 'hidden';
 		await flight;
@@ -176,19 +205,21 @@ async function firstBubble(): Promise<HTMLElement | null> {
 	return null;
 }
 
-function settleLine(from: DOMRect, card: DOMRect | undefined): void {
-	if (!card) return;
+function settleLine(from: DOMRect, track: HTMLElement | null): void {
+	const seat = track?.offsetParent;
+	const to = track?.getBoundingClientRect();
+	if (!track || !to?.width || !(seat instanceof HTMLElement)) return;
 	const line = document.createElement('div');
 	line.setAttribute('aria-hidden', 'true');
-	const top = from.top + from.height / 2;
+	// It hangs where it will land: the composer is still taking its size.
 	Object.assign(line.style, {
-		position: 'fixed', left: `${from.left}px`, top: `${top}px`, width: `${from.width}px`, height: '1.8px', borderRadius: '1px',
-		background: 'var(--muted-foreground)', zIndex: '399', pointerEvents: 'none'
+		position: 'absolute', left: `${track.offsetLeft}px`, bottom: `${seat.clientHeight - track.offsetTop - track.offsetHeight}px`, width: `${track.offsetWidth}px`,
+		height: '2px', borderRadius: '1px', background: 'var(--muted-foreground)', transformOrigin: '0 50%', pointerEvents: 'none'
 	});
-	document.body.append(line);
+	seat.append(line);
 	void settled(play(line, [
-		{ transform: 'none', opacity: 1 },
-		{ transform: `translateY(${card.top - top}px)`, opacity: 0.9, offset: 0.8 },
-		{ transform: `translateY(${card.top - top}px) scaleX(0.9)`, opacity: 0 }
+		{ transform: `translate(${from.left - to.left}px, ${from.top + from.height / 2 - to.top}px) scaleX(${from.width / to.width})`, opacity: 1 },
+		{ transform: 'translate(0px, 0px) scaleX(1)', opacity: 0.9, offset: 0.85 },
+		{ transform: 'translate(0px, 0px) scaleX(1)', opacity: 0 }
 	], { spring: springs.soft, fill: 'both' })).then(() => line.remove());
 }

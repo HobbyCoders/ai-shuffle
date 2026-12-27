@@ -1,5 +1,5 @@
 <script lang="ts">
-	/** The connected worker's name, as the way to switch: a line of home, and the menu's first. */
+	/** The connected worker's name, as the way to switch: the menu's first line, and one of home's while the connection has trouble. */
 	import { ChevronDown } from 'lucide-svelte';
 
 	interface Props {

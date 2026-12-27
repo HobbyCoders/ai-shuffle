@@ -722,6 +722,7 @@ async def _broadcast_work_time(session_id: str) -> None:
             updates={
                 "work_ms": int(row.get("work_ms") or 0),
                 "work_started_at": started,
+                "work_baseline_ms": row.get("work_baseline_ms"),
                 "last_turn_failed": outcome == "failed",
                 # A Stop, before any reply text or after it, reads Stopped (#1340).
                 "last_turn_stopped": outcome == "stopped",

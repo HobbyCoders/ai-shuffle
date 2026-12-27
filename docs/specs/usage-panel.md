@@ -39,7 +39,8 @@ and everything else is one or two panes in.
 | Context, "This chat", below on its own surface | How full it is and the tokens used of the window. When the next turn gets another window, a line says so | The parts of the window and the model |
 
 The account that leads is the one that pays for the chat's next message, or the
-panel says that is not known. It never shows another account's figure:
+panel says that is not known. It never shows another account's figure. The
+phone's page and the warning on its status line follow the same rule:
 
 - **Worker**: the one the chat runs on; for an unsent chat, the one picked in
   **Runs on**.
@@ -77,10 +78,11 @@ tall, and scrolls inside when the window leaves less.
 | Part | Collapsed | Expanded |
 | --- | --- | --- |
 | Context window (top) | One severity-colored bar with the total % | Segmented bar per category, rows with tokens and %, trailing model row |
+| Another worker whose model is not known | "<worker>, Not reported. Depends on <worker>'s default model" in place of a chat's account | - |
 | Claude subscription row | The 5-hour window's **remaining %** (weekly on a plan without a 5-hour window) | Every reported window (5-hour, weekly, weekly Opus/Sonnet, Fable) as "<n>% left" with reset countdowns |
 | ChatGPT row | Weekly subscription window remaining | Windows plus extra credits only when the reported balance is > 0 (credits are not USD) |
 | SuperGrok row | Subscription window remaining | Windows and plan |
-| OpenRouter row | Account credit left (key spend limit only when there is no account balance) | Same, plus the dashboard link |
+| OpenRouter row | Account credit left. The key's own row instead when there is no account balance, the key was refused or its limit is lower: one row for the two | Same, plus the dashboard link |
 | fal.ai row | Credit balance left | Same, plus the dashboard link |
 | OpenAI API key | "—" (no meter: credit needs a Platform session or Admin key) | "Credit balance is shown only on the OpenAI Platform" and the link to its Usage page |
 
@@ -97,8 +99,15 @@ short:
 
 | Group | Collapsed shows | Empty when |
 | --- | --- | --- |
-| Subscriptions | The plan the chat runs on, named, with its **weekly** window's remaining % (the row's own headline when the plan has no weekly window) | The chat runs on an API key |
+| Subscriptions | The plan the chat runs on, named, with the figure the desktop leads with and its window ("Claude · 5-hour 72% left") | The chat runs on an API key, or its account is not known |
 | API keys | The API key the chat runs on; otherwise the paid API its tools last billed (fal.ai after generating an image, an OpenAI or xAI key after an image on that key), named, with that row's headline | The chat used no paid API |
+
+Once 10% or less is left (before rounding) of a quota this chat's model spends, that quota leads,
+in the group and in the row: the lowest one, so the page says what the status
+line said ("Plan 6% left"). These are the 5-hour and weekly windows, Claude's
+weekly limit for the chat's own model (Opus, Sonnet or Fable), and the model's
+own group in an Antigravity account. `lowQuota` and `planWarning` in
+`usage-account.ts` are the one rule for both.
 
 The paid API a chat's tools billed is read from the chat's own tool results:
 the generation tools' result names the source and account it ran on; plan
@@ -134,7 +143,7 @@ remaining.
 | Close | Escape (focus returns to the ring), or click outside | Leave the page |
 | Hide an account | **Hide** in its details | Eye-off icon on its row |
 | Restore a hidden account | "Show <name>" at the end of All accounts | "Hidden providers (n)" at the bottom |
-| Refresh | Opening the panel requests a refresh, rate-limited by the cooldowns in the sources doc | Same |
+| Refresh | Opening the panel requests a refresh, rate-limited by the cooldowns in the sources doc. While it is open, the end of a turn reads the worker's saved figures again | Same. On the phone the end of each turn on a provider's account reads them once, open or not, for the status line |
 | Motion | The panel grows from the ring, a pane slides in and the height follows; none with reduced motion | Bars move to a new value; none with reduced motion |
 
 Hidden accounts, and what the phone's page has expanded, are account-synced
@@ -146,10 +155,10 @@ preferences (`expansion-preferences`), so every device shows the same set.
 | --- | --- |
 | Any reading | Values + "Checked <age>" |
 | Reset time has passed without a new report | The window as full again (100% left), with "reset, waiting for a new report" (phone: "reset · awaiting next report") in place of a countdown. A limited key's old dollars go with it, in the figure and the details |
-| Source refused the credential | "Key refused" for a saved key ("Access refused" for a sign-in on the desktop) in place of the figure, even after good readings; retried only after the credential changes. An older figure stays in the details only, as "Last reading 3d ago: $14.20 left" |
-| OpenRouter refused the chat's key, but a management key still reads the account | The key leads with "Key refused". The desktop lists the balance as its own account ("OpenRouter Account"); the phone drops it. The desktop also leads with the key when its own limit is lower than the balance, in dollars; once that limit has started over, with its percentage |
-| The chat runs on another worker and no model is known for it (desktop) | "Not reported. Depends on <worker>'s default model" |
-| The chat runs on another worker that has reported nothing | Claude: "No reading yet. Not reported from <worker> yet". An Antigravity Google sign-in (desktop): "Not reported", because each worker keeps its own; a key is the same account on every worker and keeps its reading |
+| Source refused the credential | "Key refused" for a saved key ("Access refused" for a sign-in) in place of the figure, even after good readings; retried only after the credential changes. An older figure stays in the details only, as "Last reading 3d ago: $14.20 left" |
+| OpenRouter refused the chat's key, but a management key still reads the account | The key leads with "Key refused". The desktop lists the balance as its own account ("OpenRouter Account"); the phone drops it. Both also lead with the key when its own limit is lower than the balance, in dollars; once that limit has started over, with its percentage |
+| The chat runs on another worker and no model is known for it | "Not reported. Depends on <worker>'s default model" |
+| The chat runs on another worker that has reported nothing | Claude: "No reading yet. Not reported from <worker> yet". An Antigravity Google sign-in: "Not reported", because each worker keeps its own; a key is the same account on every worker and keeps its reading |
 | No data yet (Claude before the first run) | "No reading yet. Appears after the next Claude turn"; its windows as "not reported yet" |
 | Provider not configured | Row absent |
 

@@ -11,7 +11,7 @@
 </script>
 
 <script lang="ts">
-	import type { ComposerSetupState, ComposerSheetKind, ComposerTasksState, TerminalToggle } from './composer-shell';
+	import type { ComposerSetupState, ComposerSheetKind, ComposerTasksState, ComposerUsageState, TerminalToggle } from './composer-shell';
 	import { noteSend } from './send-flight';
 	/**
 	 * ChatInput - the split-chips composer (mockup: docs/design/composer-split-chips.mockup.html).
@@ -27,10 +27,11 @@
 	 *      repository / branch / worktree) in a chat; NewSessionSentence's
 	 *      controls on a new session (`newSession`).
 	 *
-	 * The phone has one card and nothing under it: the text, then one row with
-	 * attach, the tools, Setup, the mic and one circle (phone/phone-composer.css).
-	 * A new chat is written on the page itself, over the same row: the same
-	 * editor, set large (phone/NewChatStart.svelte).
+	 * The phone has a status line (phone/ComposerLine.svelte) over a slim box:
+	 * attach, the tool button, the text, the mic and one circle. The text gets lines of
+	 * its own above the buttons once it no longer fits between them
+	 * (phone/phone-composer.css). A new chat is written on the page itself, with
+	 * no box: the same editor, set large (phone/NewChatStart.svelte).
 	 *
 	 * Delegates voice recording to VoiceRecorder, calls to VoiceCallButton,
 	 * controls to ControlsDock, and drag-and-drop to the inline overlay.
@@ -82,10 +83,12 @@
 	// gets the desktop no-op defaults (see composer-shell.ts).
 	import { composerShell } from './composer-shell';
 	import { phoneLayout } from './phone/phone-layout.svelte';
-	import ComposerContextLine from './phone/ComposerContextLine.svelte';
+	import ComposerLine from './phone/ComposerLine.svelte';
+	import ComposerToolButton from './phone/ComposerToolButton.svelte';
 	import NewChatStart from './phone/NewChatStart.svelte';
 	import { newChatQuestion, writtenLarge } from './phone/context-line';
 	import { flyFirstMessage, followCard, turnSign } from './phone/card-motion';
+	import { followMenuRoom } from './phone/menu-room';
 	import { play } from '$lib/motion/move';
 	import { springs } from '$lib/motion/spring';
 	import { draftIsGitRepo } from './contextPills';
@@ -106,7 +109,7 @@
 	import ControlsDock from './ControlsDock.svelte';
 	import ContextPillBar from './ContextPillBar.svelte';
 	import NewSessionSentence from '$lib/components/layout/NewSessionSentence.svelte';
-	import { ArrowUp, Plus } from 'lucide-svelte';
+	import { ArrowUp, Paperclip, Plus } from 'lucide-svelte';
 	import { composerCircles, createArrivalGuard, createPressTracker, phoneRow, type RowButton } from './composer-wrap';
 	import { hasAtMention, findLastAtMentionIndex, extractAtMentionQuery, extractFileChips, isUploadChip } from './tiptap/serialization';
 
@@ -959,17 +962,44 @@
 			island,
 			surface,
 			text: () => (newPage ? null : editorDom()?.closest<HTMLElement>('.editor-shell') ?? null),
-			cardHeight: () => (newPage ? CONTROL_ROW_PX : island.offsetHeight)
+			line: () => island.querySelector<HTMLElement>('.composer-line'),
+			onPage: () => newPage
 		});
 	});
-	/** The control row with its padding: `.composer-surface` on a new chat (phone-composer.css). */
-	const CONTROL_ROW_PX = 56;
+
+	/**
+	 * What the editor shows. A restored draft is a document in `inputValue`, so
+	 * the editor is asked. Chips are drawn wider than their text, and a new line
+	 * needs its own room: neither is plain.
+	 */
+	let written = $state({ text: '', plain: true });
+	$effect(() => {
+		void inputValue;
+		const text = editorRef?.getText() ?? '';
+		const message = editorRef?.getMessage() ?? '';
+		written = { text, plain: uploadedFiles.length === 0 && !/[\r\n]/.test(text) && message.trim() === text.trim() };
+	});
+	/** The words and the buttons share one line while the words fit between them. */
+	let wordsFit = $state(true);
+	let areaRef = $state<HTMLDivElement | null>(null);
+	let fitRef = $state<HTMLSpanElement | null>(null);
+	const oneLine = $derived(phone && !newPage && written.plain && wordsFit);
+	$effect(() => {
+		const area = areaRef;
+		const words = fitRef;
+		const cluster = sendClusterRef;
+		if (!phone || !area || !words || !cluster || typeof ResizeObserver === 'undefined') return;
+		// The two buttons at the left, and the paddings of the row and the text (phone-composer.css).
+		const TAKEN = 88 + 10 + 10;
+		const observer = new ResizeObserver(() => { wordsFit = words.offsetWidth <= area.clientWidth - cluster.offsetWidth - TAKEN; });
+		for (const part of [area, words, cluster]) observer.observe(part);
+		return () => observer.disconnect();
+	});
 
 	/** A new chat's words are large until they are a message to read back. */
 	let large = $state(true);
 	$effect(() => {
-		void inputValue;
-		const length = editorRef?.getText().length ?? 0;
+		const length = written.text.length;
 		untrack(() => {
 			const next = writtenLarge(length, large);
 			if (next === large) return;
@@ -992,7 +1022,7 @@
 		// Attachments are drawn as chips there and as cards here: they just arrive.
 		if (!newPage || !editor || uploadedFiles.length > 0) return;
 		flying = true;
-		void flyFirstMessage(editor, newChatStartRef?.lineElement() ?? null, () => islandRef).finally(() => { flying = false; });
+		void flyFirstMessage(editor, newChatStartRef?.lineElement() ?? null, () => islandRef?.querySelector<HTMLElement>('[data-context-track]') ?? null).finally(() => { flying = false; });
 	}
 
 	// Voice recording state (bindable from VoiceRecorder) is declared with
@@ -1007,17 +1037,24 @@
 	// Autocomplete state
 	let showCommandAutocomplete = $state(false);
 	let showFileAutocomplete = $state(false);
+	$effect(() => {
+		if (phone && areaRef && (showCommandAutocomplete || showFileAutocomplete)) return followMenuRoom(areaRef, newPage);
+	});
 	let composerFocused = $state(false);
 	let mobileControlsOpen = $state(false);
-	/** The sheet the control row opened ("Setup", the task list), for its buttons' expanded state. */
+	/** The sheet the phone's line opened (the model, Setup, the task list), for its buttons' expanded state. */
 	let mobileLineSheet = $state<ComposerSheetKind | null>(null);
-	/** The phone's tasks and watches: the control row shows its Tasks button from it. */
+	/** The phone's tasks and watches: Tasks is among its tools from it. */
 	let mobileTasks = $state<ComposerTasksState | null>(null);
-	/** What runs this chat, for the phone's Setup button. */
+	/** What runs this chat and how full its context is, for the phone's status line and tools. */
 	let mobileSetup = $state<ComposerSetupState | null>(null);
+	let mobileUsage = $state<ComposerUsageState | null>(null);
+	let toolsOpen = $state(false);
+	let composerLineRef = $state<ComposerLine | null>(null);
 	let controlsDockRef = $state<ControlsDock | null>(null);
 	const composerUid = $props.id();
 	const controlsPanelId = `${composerUid}-chat-controls`;
+	const toolTrayId = `${composerUid}-tools`;
 	let commandJustSelected = false;
 	let commandAutocompleteRef = $state<CommandAutocomplete | null>(null);
 	let fileAutocompleteRef = $state<FileAutocomplete | null>(null);
@@ -1243,7 +1280,8 @@
 		if (event.defaultPrevented) return;
 		if (!(event.target instanceof Element)) return;
 		// Buttons/inputs handle themselves (e.g. the inline file-chip remove).
-		if (event.target.closest('button, a, input, select, textarea')) return;
+		// Between two words of the phone's status line is not a place to type either.
+		if (event.target.closest('button, a, input, select, textarea, .composer-line')) return;
 		// A chip's own click positions the caret — only bare padding forwards.
 		if (event.target.closest('[data-file-chip], .file-chip')) return;
 		event.preventDefault();
@@ -2177,6 +2215,7 @@
 	class:desktop-composer={!phone}
 	class:new-page={newPage}
 	class:written-small={newPage && !large}
+	class:one-line={oneLine}
 	class:flying
 	class:has-draft={hasMessageContent}
 	class:dictating={isRecording || isTranscribing}
@@ -2277,7 +2316,31 @@
 				     never inside this element's event path. -->
 				<!-- svelte-ignore a11y_click_events_have_key_events -->
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
-				<div class="input-area" onclick={handleEditorAreaClick}>
+				<div class="input-area" onclick={handleEditorAreaClick} bind:this={areaRef}>
+					{#if phone}
+						<!-- Before the text in the page, as they are on the screen. -->
+						<ComposerLine
+							bind:this={composerLineRef}
+							bind:toolsOpen
+							newChat={newSession}
+							toolButton={() => areaRef?.querySelector<HTMLElement>('[data-tools-toggle]') ?? null}
+							trayId={toolTrayId}
+							sheetOpen={mobileControlsOpen}
+							openSheet={mobileLineSheet}
+							panelId={controlsPanelId}
+							{agentNeeded}
+							setup={mobileSetup}
+							usage={mobileUsage}
+							onEffort={(value) => { void controlsDockRef?.setEffort(value); }}
+							tasks={mobileTasks}
+							{browserOpen}
+							{onBrowserToggle}
+							{onBrowserPreload}
+							{terminal}
+							onOpenSheet={(kind) => { controlsDockRef?.setMobileSheetOpen(true, null, kind); mobileLineSheet = kind; }}
+						/>
+						<span class="words-fit" aria-hidden="true"><span bind:this={fitRef}>{(written.text || ghostReply || composerPlaceholder).slice(0, 120)}</span></span>
+					{/if}
 					<!-- Attach: a circle left of the text (bottom-left once it wraps).
 					     A code-lane upload lands in the project's or worktree's
 					     uploads dir; a chat-lane one in the workspace's shared
@@ -2286,10 +2349,15 @@
 						aria-label={isUploading ? 'Uploading' : 'Attach files'} title={attachTitle}>
 						{#if isUploading}
 							<svg class="composer-attach-spin" width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-width="2" stroke-dasharray="40" stroke-dashoffset="12" /></svg>
+						{:else if phone}
+							<Paperclip size={20} strokeWidth={1.75} aria-hidden="true" />
 						{:else}
 							<Plus size={18} strokeWidth={2} aria-hidden="true" />
 						{/if}
 					</button>
+					{#if phone}
+						<ComposerToolButton open={toolsOpen} newChat={newSession} setup={mobileSetup} trayId={toolTrayId} onToggle={(byKeys) => composerLineRef?.toggleTools(byKeys)} />
+					{/if}
 					<!-- Textarea with autocomplete -->
 					<div class="textarea-wrapper">
 						<CommandAutocomplete
@@ -2354,22 +2422,6 @@
 							{agentNeeded}
 							panelId={controlsPanelId}
 							onOpen={(row) => { controlsDockRef?.setMobileSheetOpen(true, row); mobileLineSheet = 'setup'; }}
-						/>
-					{/if}
-					{#if phone}
-						<ComposerContextLine
-							newChat={newSession}
-							sheetOpen={mobileControlsOpen}
-							openSheet={mobileLineSheet}
-							panelId={controlsPanelId}
-							{agentNeeded}
-							setup={mobileSetup}
-							tasks={mobileTasks}
-							{browserOpen}
-							{onBrowserToggle}
-							{onBrowserPreload}
-							{terminal}
-							onOpenSheet={(kind) => { controlsDockRef?.setMobileSheetOpen(true, null, kind); mobileLineSheet = kind; }}
 						/>
 					{/if}
 
@@ -2437,9 +2489,10 @@
 					inertToolbar={toolbarPointerBlocked}
 					onTasksChange={(state) => { mobileTasks = state; }}
 					onSetupChange={(state) => { mobileSetup = state; }}
+					onUsageChange={(state) => { mobileUsage = state; }}
 					onSheetOpenChange={(open) => {
 						mobileControlsOpen = open;
-						// The control row names its sheet after this call.
+						// The phone's line names its sheet after this call.
 						mobileLineSheet = null;
 						if (open) keepMobileComposerExpanded();
 						else scheduleMobileComposerReconciliation();
@@ -2598,11 +2651,11 @@
 	/* Dictating: the aura takes the bottom edge, so the controls over it step
 	   back until they are reached for, and the hint comes into focus. */
 	.chat-island > :global(.controls-dock),
-	.chat-island :global(.composer-context-line) {
+	.chat-island :global(.composer-line) {
 		transition: opacity 220ms ease;
 	}
 	.chat-island.voice-live > :global(.controls-dock:not(:hover):not(:focus-within)),
-	.chat-island.voice-live :global(.composer-context-line:not(:hover):not(:focus-within)) {
+	.chat-island.voice-live :global(.composer-line:not(.out):not(:hover):not(:focus-within)) {
 		opacity: 0.3;
 	}
 	.chat-island.voice-live :global(.ProseMirror p.is-editor-empty:first-child::before) {
@@ -2830,7 +2883,7 @@
 	@media (prefers-reduced-motion: reduce) {
 		.chat-island,
 		.chat-island > :global(.controls-dock),
-		.chat-island :global(.composer-context-line),
+		.chat-island :global(.composer-line),
 		.composer-attach,
 		.send-btn {
 			transition: none;

@@ -3,6 +3,7 @@
  * the usage stores; the phone's page and the desktop popover only lay them out.
  */
 import type { UsageSeverity } from './context-usage';
+import type { ComposerPlanLow } from './composer-shell';
 
 /**
  * A window row as drawn: a reported window, or a placeholder for a baseline
@@ -14,6 +15,8 @@ export interface UsageSlot {
 	label: string;
 	/** Null for a placeholder: the row shows "—" and an empty bar. */
 	pct: number | null;
+	/** What is left before rounding, for comparing; null when nothing says what is left. */
+	left: number | null;
 	severity: UsageSeverity;
 	resetText: string;
 }
@@ -43,6 +46,8 @@ export interface UsageAccount {
 	suffix: string;
 	/** The windows the main screen may lead with, the preferred one first. */
 	main: UsageSlot[];
+	/** The chat model's own weekly limit ("Weekly Opus"), spent beside the windows in `main`. */
+	modelQuota?: UsageSlot;
 	/** A dollar balance; `onKey` when it is one key's limit. */
 	balance: { amount: string; onKey: boolean; danger: boolean } | null;
 	/** The dollars lead even when the account also reports windows. */
@@ -155,6 +160,35 @@ export function usageFigure(account: UsageAccount): UsageFigure {
 	}
 	if (slot) return { kind: 'window', text: `${slot.pct}%`, suffix: account.suffix, severity: slot.severity, slot };
 	return { kind: 'none', text: account.note ?? '—', suffix: '', severity: 'neutral', slot: null };
+}
+
+export const KEY_REFUSED = 'Key refused';
+/** From here a plan is worth a word on the composer; the rest forgives float noise in a share of dollars. */
+const PLAN_LOW_PCT = 10 + 1e-6;
+
+/**
+ * The quota nearest its end among those this chat's next message spends, once
+ * 10% or less is left, for the account that pays for it. The phone's status
+ * line warns about it and the Usage sheet then leads with it.
+ */
+export function lowQuota({ main, modelQuota }: UsageAccount): UsageSlot | null {
+	return [...main, ...(modelQuota ? [modelQuota] : [])]
+		.filter((slot) => slot.left != null && slot.left <= PLAN_LOW_PCT)
+		.reduce<UsageSlot | null>((least, slot) => (!least || slot.left! < least.left! ? slot : least), null);
+}
+
+/** What the phone's status line says about the account that pays for the chat, or null. */
+export function planWarning(account: UsageAccount): ComposerPlanLow | null {
+	if (account.note === KEY_REFUSED) return { text: KEY_REFUSED, over: true };
+	const left = lowQuota(account)?.pct;
+	const { balance } = account;
+	if (balance && usageFigure(account).kind === 'balance') {
+		if (balance.danger) return { text: 'Credits used up', over: true };
+		// A sum alone never says it is low: only a key's own limit has a size.
+		return balance.onKey && left != null ? { text: `Key ${balance.amount} left`, over: false } : null;
+	}
+	if (left == null) return null;
+	return left <= 0 ? { text: 'Plan used up', over: true } : { text: `Plan ${left}% left`, over: false };
 }
 
 const words = (text: string) => text.toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);

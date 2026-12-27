@@ -256,7 +256,7 @@ describe('the panes', () => {
 
 describe('the one figure an account shows', () => {
 	const slot = (type: string, pct: number | null, severity: UsageSlot['severity'] = 'neutral', label = type): UsageSlot =>
-		({ type, label, pct, severity, resetText: '' });
+		({ type, label, pct, left: pct, severity, resetText: '' });
 	const account = (over: Partial<UsageAccount>) => ({ main: [], balance: null, balanceLeads: false, note: null, suffix: ' left', ...over }) as UsageAccount;
 
 	it('keeps the first window unless another is in a worse state', () => {

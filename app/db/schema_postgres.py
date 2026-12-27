@@ -345,6 +345,9 @@ def create_postgres_schema(cursor: Any) -> None:
             -- (NULL when no turn holds the live slot). See app/db/turns.py.
             work_ms BIGINT DEFAULT 0,
             work_started_at TIMESTAMP WITH TIME ZONE,
+            -- The working total when the owner's last message started work: the
+            -- chat's timer counts from here. NULL = unknown.
+            work_baseline_ms BIGINT,
             -- Turns up to this insert_order no longer speak for the chat's outcome
             -- (reset, or moved here), and outcome_baseline_failed stands in for
             -- them until a newer turn ends. Never replicated. See app/db/turns.py.

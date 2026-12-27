@@ -458,7 +458,9 @@ def _materialize_session_questions(record: Dict[str, Any]) -> Dict[str, Any]:
     # names a tier is stored as an agreeing pair (model_speed.stored_pair);
     # an owner of this build already publishes one, so its hash is unchanged.
     record = {"last_assistant_question_seq": None, "last_assistant_question_epoch": None, "speed": None,
-              **record}
+              "work_baseline_ms": None, **record}
+    # Nor may it keep a ``work_baseline_ms``: such an owner moves ``work_ms`` on
+    # without it, and the chat's timer would count from an old message.
     # The Google fence's fact is never cleared: a record without it (an older
     # owner, or one that never held Google's tools) leaves a stored one alone.
     if record.get("google_data_at") is None:
@@ -481,7 +483,7 @@ _register(Collection(
             "mode", "hidden", "is_worker", "pr_number", "pr_url", "pr_state", "pull_requests", "work_ms",
             "work_started_at", "last_user_message_at", "last_user_message_seq", "last_user_message_epoch",
             "last_assistant_question_seq", "last_assistant_question_epoch", "away_mode", "provenance_owner", "fast_pinned",
-            "push_attention_state", "speed", "google_data_at"),
+            "push_attention_state", "speed", "google_data_at", "work_baseline_ms"),
     json_fields=("placement", "workspace_project_ids", "pull_requests", "push_attention_state"),
     mode=MODE_OWNER_ORDERED, resource="sessions", priority=90,
     materialize_hook=_materialize_session_questions,
@@ -489,14 +491,15 @@ _register(Collection(
     # only ``fast``, which is on for Ultrafast too, so they run it on Fast.
     # ``google_data_at`` (the Google fence's fact) travels so that a copy made
     # from a mirror ("Fork here") is fenced too.
-    late_fields=("speed", "google_data_at"),
+    late_fields=("speed", "google_data_at", "work_baseline_ms"),
     local_fields=("instance_id", "sdk_session_id", "worktree_id", "worktree_branch", "worktree_path",
                   "cloud_branch", "working_set_ref", "context_usage_json", "v2_stream",
                   "workspace_facts"),
     scan_skip=("context_usage_json", "workspace_facts"),
     notes="Session catalog. Owner-ordered: only the owner device publishes. speed (standard|fast|ultrafast) "
           "is optional and refines fast; an older owner's row omits it, which clears it. google_data_at "
-          "(set once the chat has held Google's tools) is optional and never cleared by a record without it."))
+          "(set once the chat has held Google's tools) is optional and never cleared by a record without it. "
+          "work_baseline_ms (the chat timer's start) is optional; an older owner's row omits it, which clears it."))
 
 _register(Collection(
     name="session_runtime", table="network_session_runtime", keys=("session_id",),

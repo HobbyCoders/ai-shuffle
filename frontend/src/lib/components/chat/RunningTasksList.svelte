@@ -1933,9 +1933,11 @@
 	}
 	.rt-list .group-count { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 	.size-roomy.row { overflow: hidden; border-bottom: 1px solid var(--border-subtle, var(--border)); }
+	/* One grid cell for the row and the Stop background it slides off, so that
+	   background is exactly as tall; notes under the row have their own lines. */
+	.size-roomy.row:not(.watch) { display: grid; grid-template-columns: minmax(0, 1fr); }
+	.size-roomy.row:not(.watch) > .row-inner, .row-under { grid-area: 1 / 1; }
 	.row-under {
-		position: absolute;
-		inset: 0;
 		display: flex;
 		align-items: center;
 		justify-content: flex-end;
@@ -1945,7 +1947,6 @@
 		color: var(--destructive);
 		font-size: 0.8125rem;
 		font-weight: 600;
-		max-height: 56px;
 	}
 	.row.armed .row-under { background: var(--destructive); color: var(--destructive-foreground); }
 	.size-roomy .row-inner, .member.size-roomy {
@@ -2315,8 +2316,6 @@
 		padding-top: 9px;
 		padding-bottom: 9px;
 	}
-	/* The Stop background behind a swiped row is as tall as the two-line row. */
-	.rt-page :global(.size-roomy:not(.watch):not(:has(> .row-inner > .as-button)) > .row-under) { max-height: none; }
 	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-icon) { grid-area: icon; }
 	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-name) { grid-area: name; min-height: 0; }
 	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-actions) { grid-area: actions; }

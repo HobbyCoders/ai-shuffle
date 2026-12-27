@@ -37,7 +37,7 @@ This is the easiest way to use AI Shuffle from the Android app, from any network
 1. On the worker, open **Settings → Devices** and sign in to (or create) your free HobbyCoders account.
 2. Install the [Android app](https://play.google.com/store/apps/details?id=com.hobbycoders.aishuffle) and sign in with the same account.
 3. The phone waits for one approval on the worker, and can read and do nothing until then. Where you are already the owner, open **Settings → Devices**; the notification bell tells you too. Open the request, check that the phone shows the same code, and choose **Allow**. Choose **Deny** if you did not start it. An app that shows a device ID instead of a code needs an update to show one. If you cannot update it, compare every character with the **Device ID** in the request, and allow the phone only if it shows that ID for this same worker, right now.
-4. Tap **Try again** on the phone, or open the app again. It opens on your chats. With more than one worker, tap the worker's name under the headline to switch.
+4. Tap **Try again** on the phone, or open the app again. It opens on your chats. With more than one worker, open the menu and tap the worker's name at its top to switch.
 
 You are already the owner in the desktop app, in a browser signed in with the owner password, and on any phone or browser you allowed before. A browser that **Trusted LAN** lets in without the password cannot approve (see below).
 

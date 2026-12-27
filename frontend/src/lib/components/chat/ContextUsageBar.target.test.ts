@@ -80,7 +80,8 @@ function twoInstallSnapshot() {
 
 beforeEach(() => {
 	setTarget(null);
-	activeSession.setModelOverride(null);
+	// Another worker's default model is not known here, so the chat names its own.
+	activeSession.setModelOverride('opus');
 	_deviceName = null;
 	localStorage.clear();
 	rateLimit.__resetForTests();
@@ -107,7 +108,6 @@ describe('ContextUsageBar — resolved target', () => {
 	it('the desktop popover leads with the remote install, named, and never the self one', async () => {
 		twoInstallSnapshot();
 		setTarget('worker');
-		activeSession.setModelOverride('opus');
 		const { container } = render(ContextUsageBar);
 		await fireEvent.click(container.querySelector('.usage-indicator')!);
 		const plan = container.querySelector('[aria-label="Plan usage"]')!.textContent!.replace(/\s+/g, ' ');

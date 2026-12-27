@@ -92,6 +92,9 @@ export interface Session {
 	/** Start of the turn running now, null when none is. The card adds the
 	 *  live interval to `work_ms` while the turn runs. */
 	work_started_at?: string | null;
+	/** `work_ms` when the last user message started work: the chat's own timer
+	 *  counts from it. Null when unknown; absent from older workers. */
+	work_baseline_ms?: number | null;
 	/** When the last user message (prompt, steer, command, REST/connector
 	 *  message) was persisted, UTC. Null until the first one after the column
 	 *  existed; agent notes and wakes do not move it. */

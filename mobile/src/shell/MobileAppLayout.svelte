@@ -314,6 +314,7 @@
 				{onSettledOpenSession}
 				{onOpenSession}
 				{onOpenFeature}
+				onOpenUpdates={worker.onOpen}
 			>
 				{#snippet homeBar({ ask: start, askLabel }: { ask: () => void; askLabel: string })}
 					<ThumbBar
@@ -326,7 +327,8 @@
 					/>
 				{/snippet}
 				{#snippet homeNote()}
-					{#if worker.name}<div class="worker-line"><WorkerName {worker} /></div>{/if}
+					<!-- The menu names the worker; home says only that something is wrong with it. -->
+					{#if worker.name && worker.trouble}<div class="worker-line"><WorkerName {worker} /></div>{/if}
 				{/snippet}
 			</Sidebar>
 			{#if home}<div class="home-alerts"><NotificationDock omit={undoable?.id} /></div>{/if}
@@ -360,7 +362,7 @@
 		</div>
 	</div>
 </div>
-<WorkerSwitcher labelId={workerLabelId} bind:open={workerOpen} bind:label={workerLabel} bind:notable={workerNotable} bind:name={workerName} bind:trouble={workerTrouble} />
+<WorkerSwitcher {isAdmin} labelId={workerLabelId} bind:open={workerOpen} bind:label={workerLabel} bind:notable={workerNotable} bind:name={workerName} bind:trouble={workerTrouble} />
 <PlacesSheet open={placesOpen} {isAdmin} {worker} onClose={() => (placesOpen = false)} onOpen={openPlace} />
 
 <style>

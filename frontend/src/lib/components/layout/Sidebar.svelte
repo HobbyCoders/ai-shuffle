@@ -196,6 +196,8 @@
 		homeBar?: Snippet<[{ ask: () => void; askLabel: string }]>;
 		/** Phone: one line under the headline (the connected worker). */
 		homeNote?: Snippet;
+		/** Phone: where an update's state and choices are (the Workers sheet). */
+		onOpenUpdates?: () => void;
 		/** Explicit desktop opt-in: the phone's home must never receive a page panel. */
 		panelHost?: boolean;
 	}
@@ -211,6 +213,7 @@
 		drawerOpen = true,
 		homeBar,
 		homeNote,
+		onOpenUpdates,
 		panelHost = false
 	}: Props = $props();
 
@@ -1731,7 +1734,7 @@
 
 {#snippet globalControls(rail: boolean)}
 	<AwayAllChatsSwitch variant={rail ? 'rail' : 'drawer'} />
-	<DesktopUpdateButton {rail} panelBounds={rail && !layout.current.sidebarCollapsed ? panelPlane : null} bind:this={updater} bind:canCheck />
+	<DesktopUpdateButton {rail} panelBounds={rail && !layout.current.sidebarCollapsed ? panelPlane : null} onOpen={onOpenUpdates} bind:this={updater} bind:canCheck />
 	<NotificationCenter {rail} />
 {/snippet}
 

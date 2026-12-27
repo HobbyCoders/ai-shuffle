@@ -91,9 +91,9 @@
 	const chip = () => document.querySelector<HTMLElement>('[data-vault-chip]');
 	/**
 	 * Where focus goes back on close: the chip, or on a phone (no chip) the
-	 * Vault button on the composer's control row.
+	 * tool button that Vault went back into.
 	 */
-	const launcher = () => chip() ?? document.querySelector<HTMLElement>('[data-vault-action]');
+	const launcher = () => chip() ?? document.querySelector<HTMLElement>('[data-tools-toggle]');
 	// An open from outside the panel (the chip, the phone dock's Review) happens
 	// during that click, before the window click listener runs; this marks the
 	// event turn so the outside-click check does not close what was just opened

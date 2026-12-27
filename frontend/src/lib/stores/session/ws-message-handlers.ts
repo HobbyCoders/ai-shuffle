@@ -205,6 +205,7 @@ const ROW_PATCHABLE_FIELDS: ReadonlySet<string> = new Set([
 	'last_turn_stopped',
 	'work_ms',
 	'work_started_at',
+	'work_baseline_ms',
 	// A context-window pick made on another tab or device (#1895).
 	'context_window',
 	// An effort pick, or Auto (null), made on another tab or device (#1579).

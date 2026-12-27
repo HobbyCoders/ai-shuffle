@@ -450,7 +450,7 @@ async def test_runtime_pushes_work_fields_to_every_device(mock_db, monkeypatch):
     assert sent[0]["updates"]["work_started_at"]
     assert sent[0]["updates"]["last_turn_failed"] is False
     assert sent[1]["updates"] == {
-        "work_ms": _work(sid)[0], "work_started_at": None, "last_turn_failed": False,
+        "work_ms": _work(sid)[0], "work_started_at": None, "work_baseline_ms": 0, "last_turn_failed": False,
         "last_turn_stopped": False,
     }
     assert sent[1]["updates"]["work_ms"] >= 2_000

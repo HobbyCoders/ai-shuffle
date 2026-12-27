@@ -10,11 +10,20 @@
 //
 // Cases:
 //   type-and-send        focus, type, send in an open chat; reply settles
-//   setup-sheet          Setup opens from its word, fits the screen and closes with
+//   setup-sheet          Setup opens from the tools, fits the screen and closes with
 //                        Escape without moving the composer
-//   one-control-row      attach, the tools, Setup, the mic and one circle share one
-//                        row: 44px targets, nothing overlaps, down to 320 px, and
-//                        typing swaps the circle without moving anything
+//   one-control-row      attach, the tool button, the mic and one circle share the
+//                        text's row under the status line: 44px targets, nothing
+//                        overlaps, down to 320 px, and typing swaps the circle
+//                        without moving anything
+//   tools-pop-out        the tools come out over the status line and go back: the
+//                        button, Escape, Back and a tap elsewhere; a sideways swipe
+//                        scrolls them and opens no drawer; nothing else moves; a
+//                        quick double tap never starts a tool, and attach
+//                        answers while they move
+//   menus-low-screen     with the keyboard's height gone, every row of the slash and @
+//                        menus can be reached: a new chat and one under way, a long draft
+//   status-line          the model, the effort and usage each open what they name
 //   new-chat-needs-agent several agents, none picked: Send waits and a note under
 //                        the words says why before any tap; pick one, send, text kept
 import { fakeAiTag, runJourney } from './runner.mjs';
@@ -24,8 +33,11 @@ import {
 	countUserRows,
 	expect,
 	gotoApp,
+	openNewChat,
+	PROJECT,
 	seededChatId,
 	sendButton,
+	toolButton,
 	uniq,
 	waitChat,
 	waitChatOpen,
@@ -126,7 +138,8 @@ await runJourney({
 			async act({ page, mark, start }) {
 				const shown = page.locator('.mcp.shown');
 				await mark('open Setup');
-				await page.locator('.composer-context-line [data-controls-trigger]').tap();
+				await toolButton(page).tap();
+				await page.locator('.composer-line [data-controls-trigger]').tap();
 				const sheet = page.getByRole('dialog', { name: 'Setup', exact: true });
 				await sheet.waitFor({ timeout: 10_000 });
 				expect((await shown.count()) === 1, 'one sheet is open, not two');
@@ -157,21 +170,25 @@ await runJourney({
 				// Every control in the row, in reading order.
 				const rowOf = () => page.evaluate(() => {
 					const card = document.querySelector('.phone-composer .chat-island');
-					const targets = [...card.querySelectorAll('.composer-attach, .ccl-tool, .ccl-setup, .voice-btn, .send-btn, .call-circle, .stop-btn')]
+					const targets = [...card.querySelectorAll('.composer-attach, .composer-tools, .voice-btn, .send-btn, .call-circle, .stop-btn')]
 						.filter((el) => el.getClientRects().length > 0)
 						.map((el) => {
 							const r = el.getBoundingClientRect();
 							return { what: el.className.split(' ')[0], left: Math.round(r.left), right: Math.round(r.right), mid: Math.round((r.top + r.bottom) / 2), w: Math.round(r.width), h: Math.round(r.height) };
 						})
 						.sort((a, b) => a.left - b.left);
-					return { targets, vw: innerWidth, setup: card.querySelector('.ccl-setup')?.getAttribute('aria-label') ?? '' };
+					const text = card.querySelector('.ProseMirror').getBoundingClientRect();
+					const words = [...card.querySelectorAll('.composer-line .word')].map((el) => { const r = el.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), bottom: Math.round(r.bottom), w: Math.round(r.width), h: Math.round(r.height) }; });
+					return { targets, words, text: { left: Math.round(text.left), right: Math.round(text.right) }, vw: innerWidth };
 				});
-				const expectOneRow = ({ targets, vw, setup }, where) => {
+				const expectOneRow = ({ targets, words, text, vw }, where) => {
 					const seen = JSON.stringify(targets);
-					expect(targets[0]?.what === 'composer-attach', `${where}: attach leads the row (${seen})`);
+					expect(targets[0]?.what === 'composer-attach' && targets[1]?.what === 'composer-tools', `${where}: attach, then the tool button, lead the row (${seen})`);
 					expect(targets.at(-2)?.what === 'voice-btn', `${where}: the mic, then one circle, end the row (${seen})`);
 					expect(targets.filter((t) => ['send-btn', 'call-circle', 'stop-btn'].includes(t.what)).length === 1, `${where}: one circle (${seen})`);
-					expect(setup.includes('branch '), `${where}: Setup's name carries the branch (${JSON.stringify(setup)})`);
+					expect(text.left >= targets[1].right && text.right <= targets.at(-2).left, `${where}: the text sits between them (${JSON.stringify(text)})`);
+					expect(text.right - text.left >= 100, `${where}: the text keeps a usable width (${JSON.stringify(text)})`);
+					expect(words.length >= 2 && words.every((w) => w.w >= 44 && w.h >= 44 && w.left >= 0 && w.right <= vw && w.bottom <= targets[0].mid), `${where}: the status line is above them, in 44px targets (${JSON.stringify(words)})`);
 					expect(targets[0].left >= -1 && targets.at(-1).right <= vw + 1, `${where}: the row fits the screen (${seen})`);
 					for (const t of targets) {
 						expect(Math.abs(t.mid - targets[0].mid) <= 1, `${where}: ${t.what} is on the row (${seen})`);
@@ -202,6 +219,164 @@ await runJourney({
 			}
 		},
 		{
+			name: 'tools-pop-out',
+			viewports: ['phone'],
+			throttles: ['fast'],
+			setup: (ctx) => openSeededChat(ctx, 'worktree'),
+			async act({ page, mark, start }) {
+				const tray = page.locator('.composer-line [role="toolbar"]');
+				const attach = page.locator('.composer-attach');
+				const seat = JSON.stringify(await attach.boundingBox());
+				const gone = () => tray.waitFor({ state: 'detached', timeout: 5000 });
+				const expectStill = async (what) => {
+					expect(JSON.stringify(await attach.boundingBox()) === seat, `${what}: attach stayed where it was`);
+					expectSameBottom(start, await composerGeometry(page), what);
+				};
+				await mark('open the tools');
+				await toolButton(page).tap();
+				await tray.waitFor({ timeout: 5000 });
+				await page.waitForTimeout(700);
+				const names = await tray.getByRole('button').evaluateAll((all) => all.map((b) => b.getAttribute('aria-label')));
+				expect(names.some((n) => /^Permission mode: /.test(n)) && /^Setup: .*branch /.test(names.at(-1)), `the tools, Setup last (${JSON.stringify(names)})`);
+				expect(!names.some((n) => /attach/i.test(n)), 'attach has its own button and is not among them');
+				await expectStill('with the tools out');
+				await mark('put them back with the button');
+				await toolButton(page).tap();
+				await gone();
+				await expectStill('with the tools back');
+				for (const [how, act] of [
+					['Escape', () => page.keyboard.press('Escape')],
+					['Back', () => page.goBack()],
+					['a tap elsewhere', () => page.touchscreen.tap(120, 220)]
+				]) {
+					await mark(`close with ${how}`);
+					await toolButton(page).tap();
+					await tray.waitFor({ timeout: 5000 });
+					await page.waitForTimeout(500);
+					await act();
+					await gone();
+					expect(await page.locator('.composer-line [data-line="usage"]').isVisible(), `${how}: still in the chat, with its status line`);
+				}
+				await mark('double tap, faster than the tools leave the button');
+				const at = await toolButton(page).boundingBox();
+				const doubleTap = async (gap) => {
+					const tap = () => page.touchscreen.tap(at.x + at.width / 2, at.y + at.height / 2);
+					await tap();
+					await page.waitForTimeout(gap);
+					await tap();
+					await gone();
+				};
+				for (const gap of [0, 30, 60]) await doubleTap(gap);
+				await page.waitForTimeout(300);
+				expect((await page.locator('.mcp.shown').count()) === 0 && (await toolButton(page).getAttribute('aria-expanded')) === 'false', 'a double tap opened and closed them, and started none');
+				await mark('attach while the tools come out and go back');
+				const clip = await attach.boundingBox();
+				const tapAttach = () => Promise.all([page.waitForEvent('filechooser', { timeout: 5000 }), page.touchscreen.tap(clip.x + clip.width / 2, clip.y + clip.height / 2)]);
+				await toolButton(page).tap();
+				await page.waitForTimeout(40);
+				await tapAttach();
+				await gone();
+				await toolButton(page).tap();
+				await page.waitForTimeout(700);
+				await toolButton(page).tap();
+				await page.waitForTimeout(40);
+				await tapAttach();
+				await gone();
+				expect((await page.locator('.mcp.shown').count()) === 0, 'attach took the tap and no tool started');
+				await mark('swipe along them at 320 px');
+				const size = page.viewportSize();
+				await page.setViewportSize({ width: 320, height: size.height });
+				await toolButton(page).tap();
+				await page.waitForTimeout(700);
+				const box = await tray.getByRole('button').first().boundingBox();
+				const touch = await page.context().newCDPSession(page);
+				const swipe = async (from, to) => {
+					const y = box.y + box.height / 2;
+					await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from, y }] });
+					for (let i = 1; i <= 10; i++) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from + ((to - from) * i) / 10, y }] });
+					await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+					await page.waitForTimeout(400);
+				};
+				await swipe(260, 40);
+				const end = await tray.evaluate((el) => ({ at: el.scrollLeft, max: el.scrollWidth - el.clientWidth }));
+				expect(end.max > 0 && end.at >= end.max - 2, `the row scrolls to its end (${JSON.stringify(end)})`);
+				await swipe(40, 280);
+				expect((await tray.evaluate((el) => el.scrollLeft)) <= 2, 'and back');
+				const left = await page.locator('.phone-composer').evaluate((el) => el.getBoundingClientRect().left);
+				expect(left === 0 && await tray.isVisible(), `the swipe opened no drawer (${left})`);
+				await page.setViewportSize(size);
+			}
+		},
+		{
+			name: 'status-line',
+			viewports: ['phone'],
+			throttles: ['fast'],
+			setup: openSeededChat,
+			async act({ page, mark, start }) {
+				for (const [word, title] of [['model', 'Model'], ['usage', 'Usage']]) {
+					await mark(`open ${title}`);
+					await page.locator(`[data-line="${word}"]`).tap();
+					await page.getByRole('dialog', { name: title, exact: true }).waitFor({ timeout: 10_000 });
+					await page.keyboard.press('Escape');
+					await page.locator('.mcp.shown').waitFor({ state: 'hidden', timeout: 5000 });
+					await page.waitForTimeout(300);
+					expectSameBottom(start, await composerGeometry(page), `after ${title}`);
+				}
+			}
+		},
+		{
+			name: 'menus-low-screen',
+			viewports: ['phone'],
+			throttles: ['fast'],
+			setup: (ctx) => openNewChat(ctx, { project: PROJECT }),
+			async act({ page, status, mark }) {
+				const size = page.viewportSize();
+				// Every row, scrolled to within the menu alone, must take a tap.
+				const expectReachable = async (what) => {
+					await page.locator('.autocomplete-panel .autocomplete-item').first().waitFor({ timeout: 10_000 });
+					await page.waitForTimeout(500);
+					const seen = await page.evaluate(() => {
+						const panel = document.querySelector('.autocomplete-panel');
+						const list = panel.querySelector('.autocomplete-list');
+						const missed = [...panel.querySelectorAll('.autocomplete-item')].filter((row) => {
+							const box = list.getBoundingClientRect();
+							let r = row.getBoundingClientRect();
+							list.scrollTop += r.top < box.top ? r.top - box.top : Math.max(0, r.bottom - box.bottom);
+							r = row.getBoundingClientRect();
+							return !row.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+						}).map((row) => row.innerText);
+						const r = panel.getBoundingClientRect();
+						return { missed, top: Math.round(r.top), bottom: Math.round(r.bottom), vh: innerHeight };
+					});
+					expect(seen.missed.length === 0 && seen.top >= 0 && seen.bottom <= seen.vh, `${what}: every row can be reached (${JSON.stringify(seen)})`);
+				};
+				const clear = async () => {
+					await page.keyboard.press('Escape');
+					await composer(page).fill('');
+					await page.locator('.autocomplete-panel').waitFor({ state: 'detached', timeout: 5000 });
+				};
+				const menus = async (where) => {
+					await composer(page).tap();
+					// What a keyboard leaves of the screen.
+					await page.setViewportSize({ width: size.width, height: 390 });
+					for (const [what, lines] of [['/', ['/']], ['@', ['@']], ['@ after a long draft', ['one', 'two', 'three', 'four', 'five', '@']]]) {
+						await mark(`${where}: ${what}`);
+						for (const [i, text] of lines.entries()) {
+							if (i) await page.keyboard.press('Shift+Enter');
+							await page.keyboard.type(text);
+						}
+						await expectReachable(`${where}, ${what}`);
+						await clear();
+					}
+					await page.setViewportSize(size);
+				};
+				await menus('a new chat');
+				await gotoApp(page, status, `/?session=${encodeURIComponent(seededChatId(status, 'other_project'))}`);
+				await waitChatOpen(page, { messagesAtLeast: 2, hold: 500 });
+				await menus('a chat under way');
+			}
+		},
+		{
 			name: 'new-chat-needs-agent',
 			viewports: ['phone'],
 			throttles: ['fast'],
@@ -228,7 +403,7 @@ await runJourney({
 				// Readable, not just in the DOM: whole, on screen, clear of the card.
 				const fit = await reason.evaluate((button) => {
 					const r = button.getBoundingClientRect();
-					const row = document.querySelector('.composer-context-line').getBoundingClientRect();
+					const row = document.querySelector('.composer-line').getBoundingClientRect();
 					return { clipped: button.scrollWidth > button.clientWidth + 1, left: Math.round(r.left), right: Math.round(r.right), bottom: Math.round(r.bottom), vw: innerWidth, rowTop: Math.round(row.top) };
 				});
 				expect(!fit.clipped && fit.left >= -1 && fit.right <= fit.vw + 1 && fit.bottom <= fit.rowTop, `the reason is shown whole (${JSON.stringify(fit)})`);

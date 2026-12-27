@@ -570,7 +570,9 @@
 		/* The shared form's pinned action row paints this surface. */
 		--q-surface: var(--composer-surface, var(--muted));
 		box-sizing: border-box;
-		max-height: min(56dvh, 30rem);
+		/* What the title bar, the line above and the composer leave: with large text or a long draft that is less than its share. */
+		--room: calc(var(--app-viewport-height, 100dvh) - var(--composer-height, 120px) - env(safe-area-inset-top, 0px) - 84px);
+		max-height: min(56dvh, 30rem, max(180px, var(--room)));
 		padding: 18px 16px 10px;
 		overflow-y: auto;
 		overscroll-behavior: contain;
@@ -732,7 +734,7 @@
 	:global(.prompt-stack:has(+ .input-slot .ProseMirror-focused)) .prompt { --cmd-lines: 2; }
 	@media (max-height: 720px) {
 		.prompt { --cmd-lines: 3; }
-		.prompt:has(.q-form) { max-height: 64dvh; }
+		.prompt:has(.q-form) { max-height: min(64dvh, max(180px, var(--room))); }
 		.q-form { margin-top: 4px; }
 	}
 
@@ -747,7 +749,7 @@
 			/* 270px: a slider as wide as an upright 320px phone's. */
 			grid-template-columns: minmax(0, 1fr) minmax(270px, 1fr);
 			column-gap: 14px;
-			max-height: max(116px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 190px));
+			max-height: max(116px, var(--room));
 			padding-block: 8px 4px;
 		}
 		.p-decide { display: flex; flex-direction: column; align-self: start; top: 0; bottom: auto; margin: 0; padding: 0; }

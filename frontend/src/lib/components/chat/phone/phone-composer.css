@@ -1,9 +1,10 @@
 /*
  * The phone composer, in one place: the phone app and a web window at phone
  * width (ChatInput's `phone-composer`, from phone-layout.svelte.ts) are one
- * layout. One soft card: the text across its whole width, and under it one row
- * of controls: attach, the tools, Setup, the mic and one filled circle. There
- * is nothing under the card.
+ * layout. The status line stands on the page (ComposerLine). Under it one slim
+ * box: attach, the tool button, the text, the mic and one filled circle. Words
+ * that no longer fit between the buttons get lines of their own above them, and
+ * the buttons stay where they are. There is nothing under the box.
  */
 
 html:root :is(.phone-composer, .phone-composer .chat-island, .prompt-dock) {
@@ -16,11 +17,9 @@ html:root :is(.phone-composer, .phone-composer .chat-island, .prompt-dock) {
 /* The same step reads fainter on a dark page. */
 html:root.dark :is(.phone-composer, .phone-composer .chat-island, .prompt-dock) { --composer-surface: color-mix(in oklab, var(--foreground) 7%, var(--background)); }
 html:root .chat-input-wrapper.phone-composer {
-	padding: 8px 10px max(12px, env(safe-area-inset-bottom, 0px));
+	padding: 0 10px max(12px, env(safe-area-inset-bottom, 0px));
 	background: var(--background);
 }
-/* What waits on the person is the card's upper half: no gap between the two. */
-html:root .prompt-stack:has(> .prompt-dock:last-child) + .input-slot .phone-composer { padding-top: 0; }
 
 /* The card is painted by .composer-surface, so its edge can move alone. */
 html:root .phone-composer .chat-island {
@@ -30,39 +29,49 @@ html:root .phone-composer .chat-island {
 	box-shadow: none;
 }
 /* 720px is HEADROOM in card-motion.ts: the room above the card its edge can
-   travel. --card-lift is the height of the prompt the card holds, if any. */
+   travel. --card-lift is how far the card reaches past the island's top: the
+   prompt it holds, or minus the status line, which stands on the page. */
 html:root .phone-composer .composer-surface {
 	position: absolute;
 	inset: -720px 0 0;
-	clip-path: inset(calc(720px - var(--card-lift, 0px)) 0 0 0 round var(--composer-radius));
+	clip-path: inset(calc(720px - var(--card-lift, -52px)) 0 0 0 round var(--composer-radius));
 	background: var(--composer-surface);
 	pointer-events: none;
 }
 
-/* The text starts where the attach icon's cross starts. */
+/* The status line, the text's own lines (or the box's 6px top edge), the
+   buttons. The buttons are the last row in every state, so they never move. */
 html:root .phone-composer .input-area {
 	display: grid;
-	grid-template-columns: auto minmax(0, 1fr) auto;
-	grid-template-rows: auto 44px;
+	grid-template-columns: auto auto minmax(0, 1fr) auto;
+	grid-template-rows: auto minmax(6px, auto) 44px;
 	gap: 0;
 	min-height: 0;
 	padding: 0 6px 6px 4px;
 	align-items: center;
 	background: transparent;
 }
+html:root .phone-composer .composer-line { grid-row: -4; grid-column: 1 / -1; margin: 0 -6px 0 -4px; }
 html:root .phone-composer .textarea-wrapper {
-	grid-row: 1;
+	/* The slash and @ menus open over the whole box, not over the text alone. */
+	position: static;
+	grid-row: -3;
 	grid-column: 1 / -1;
-	padding: 15px 10px 5px 12px;
+	padding: 14px 10px 4px;
 }
+html:root .phone-composer.one-line .textarea-wrapper { grid-row: -2; grid-column: 3; padding: 0 4px 0 2px; }
+/* ChatInput reads how wide the words are from here, whatever holds them now. */
+html:root .phone-composer .words-fit { position: absolute; width: 0; height: 0; overflow: hidden; visibility: hidden; font-size: 17px; white-space: pre; }
+html:root .phone-composer .words-fit > span { display: inline-block; }
 /* An open question has its own place to type. With no draft in it, the message
    field steps aside for as long, so there is one place to write, not two. */
 html:root .prompt-stack:has(.prompt .q-body:not([hidden]) > .q-foot) + .input-slot .phone-composer:not(.has-draft):not(:has(.ProseMirror-focused)) .textarea-wrapper { display: none; }
-html:root .prompt-stack:has(.prompt .q-body:not([hidden]) > .q-foot) + .input-slot .phone-composer:not(.has-draft):not(:has(.ProseMirror-focused)) .input-area { grid-template-rows: 44px; }
 
 html:root .phone-composer .composer-attach { grid-row: -2; grid-column: 1; }
-html:root .phone-composer .composer-context-line { grid-row: -2; grid-column: 2; }
-html:root .phone-composer .send-cluster { grid-row: -2; grid-column: 3; align-self: center; gap: 0; }
+html:root .phone-composer .composer-tools { grid-row: -2; grid-column: 2; }
+/* Over the tools on their way past (.composer-line.out): what stands still gets the tap. */
+html:root .phone-composer :is(.composer-attach, .composer-tools) { z-index: 22; }
+html:root .phone-composer .send-cluster { grid-row: -2; grid-column: 4; align-self: center; gap: 0; }
 
 /* 17px is the chat's own reading size, and mobile browsers do not zoom into an
    editor whose text is at least 16px. The suggestion sits on the same line. */
@@ -114,7 +123,7 @@ html:root .phone-composer .composer-attach:hover:not(:disabled) { background: tr
 html:root .phone-composer .composer-attach:active:not(:disabled) { color: var(--foreground); }
 html:root .phone-composer .composer-attach:disabled { opacity: 0.4; cursor: not-allowed; }
 html:root .phone-composer .composer-attach:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-html:root .phone-composer .composer-attach svg { width: 22px; height: 22px; }
+html:root .phone-composer .composer-attach svg { width: 20px; height: 20px; }
 
 /* Its fill while listening is the circle's size, in the same 44px seat. */
 html:root .phone-composer .send-cluster .voice-btn { border: 2px solid transparent; background-clip: padding-box; }
@@ -163,19 +172,34 @@ html:root .phone-composer .send-cluster.mic-away .stop-btn {
 }
 
 /* The dock stays mounted for its state (usage polling, effort range, Away) but
-   shows nothing: its controls are in the row above and in the Setup sheet. */
+   shows nothing: its controls are on the status line, among the tools and in the sheet. */
 html:root .phone-composer .controls-dock { display: none; }
 
 /* A notice above the card keeps clear of it. */
 html:root .phone-composer .chat-input-container > .banner { margin-bottom: 8px; }
 
-/* The slash and @ menus are as wide as the card, right above it. */
-html:root .phone-composer .textarea-wrapper .autocomplete-panel { right: -6px; left: -4px; width: auto; }
+/* The slash and @ menus are as wide as the box, right above the composer, or on
+   the side with room, and never taller than that room (menu-room.ts). */
+html:root .phone-composer .textarea-wrapper .autocomplete-panel {
+	right: 0;
+	bottom: var(--menu-at, calc(100% + 8px));
+	left: 0;
+	width: auto;
+	max-height: min(20rem, var(--menu-room, 20rem));
+	margin: 0;
+}
+html:root .phone-composer [data-menu='below'] .textarea-wrapper .autocomplete-panel {
+	top: var(--menu-at);
+	bottom: auto;
+}
+/* Short of room, the rows matter more than the hints about a keyboard's keys. */
+html:root .phone-composer [data-menu-tight] .autocomplete-footer { display: none; }
 
 /* ── A new chat: written on the page ──────────────────────────────────────
-   The same editor and the same row. The text sits in the middle of the free
-   height in large type, NewChatStart under it, and the card is only the row at
-   the bottom until the first message goes. */
+   The same editor, line and buttons, and no box: what looks like a place to
+   type is where the text is. All of it is one group that rests on the buttons.
+   The words stand on their line and grow upwards from it, so the line, the
+   projects and the controls stay put while someone types. */
 html:root .chat-view.is-empty.phone-new .empty-hero { flex: none; padding: 0; }
 html:root .chat-view.is-empty.phone-new .empty-bottom-spacer { display: none; }
 html:root .chat-view.is-empty.phone-new .input-slot {
@@ -197,19 +221,19 @@ html:root .phone-composer.new-page .chat-island {
 }
 html:root .phone-composer.new-page .input-area {
 	flex: 1 0 auto;
-	grid-template-rows: minmax(16px, 1fr) auto auto minmax(20px, 1.3fr) 44px;
+	grid-template-rows: minmax(16px, 1fr) auto auto clamp(12px, 5dvh, 44px) auto 44px;
 }
-/* The row's 44px and its padding: CONTROL_ROW_PX in ChatInput. */
-html:root .phone-composer.new-page .input-area { padding-bottom: 6px; }
-html:root .phone-composer.new-page .composer-surface { clip-path: inset(calc(100% - 56px) 0 0 0 round var(--composer-radius)); }
+html:root .phone-composer.new-page .composer-surface { opacity: 0; }
+html:root .phone-composer.new-page { --mark-ring: var(--background); }
 
-html:root .phone-composer.new-page .textarea-wrapper { grid-row: 2; padding: 0 8px 0 10px; }
+html:root .phone-composer.new-page .composer-line { grid-row: -3; }
+html:root .phone-composer.new-page .textarea-wrapper { position: relative; grid-row: 2; padding: 0 8px 0 10px; }
 html:root .phone-composer.new-page .new-chat-start { grid-row: 3; grid-column: 1 / -1; padding: 0 8px 0 10px; }
 html:root .phone-composer.new-page .textarea-wrapper .tiptap-editor {
 	/* The question takes two lines, so it holds two: the first key moves nothing. */
 	min-height: 72px;
 	max-height: max(108px, calc(var(--app-viewport-height, 100dvh) - 330px));
-	justify-content: flex-start;
+	justify-content: flex-end;
 }
 html:root .phone-composer.new-page .tiptap-editor .ProseMirror {
 	font-size: 30px;
@@ -223,8 +247,11 @@ html:root .phone-composer.new-page.written-small .tiptap-editor .ProseMirror {
 	line-height: 25px;
 	letter-spacing: normal;
 }
+/* The question is drawn over the empty first line and takes two: hold both. */
+html:root .phone-composer.new-page .tiptap-editor .ProseMirror p.is-editor-empty:first-child { min-height: 72px; }
 html:root .phone-composer.new-page .tiptap-editor .ProseMirror p.is-editor-empty:first-child::before {
 	display: -webkit-box;
+	max-width: 10.4em;
 	overflow: hidden;
 	font-weight: inherit;
 	white-space: normal;
@@ -235,11 +262,10 @@ html:root .phone-composer.new-page .tiptap-editor .ProseMirror p.is-editor-empty
 	-webkit-line-clamp: 2;
 	line-clamp: 2;
 }
-/* The words are in the middle of the page: their menus open under them, where
-   the keyboard leaves more room than above. */
+/* Its menus may open over what stands under the words. */
 html:root .phone-composer.new-page .textarea-wrapper { z-index: 1; }
-html:root .phone-composer.new-page .textarea-wrapper .autocomplete-panel { top: 100%; bottom: auto; max-height: min(20rem, 36dvh); margin: 8px 0 0; }
-html:root .phone-composer.new-page .file-autocomplete-body { height: min(14rem, calc(36dvh - 44px)); }
+html:root .phone-composer.new-page [data-menu] .textarea-wrapper { z-index: 23; }
+html:root .phone-composer.new-page .textarea-wrapper .autocomplete-panel { right: -6px; left: -4px; }
 html:root .phone-composer.flying .tiptap-editor .ProseMirror p.is-editor-empty:first-child::before { opacity: 0; }
 
 @media (prefers-reduced-motion: reduce) {

@@ -70,7 +70,7 @@ function props() {
 		open: true, onClose: vi.fn(), onOpenChange: vi.fn(),
 		modelOptions: [], modelValue: 'opus', modelLabel: 'Opus', onModelSelect: vi.fn(),
 		contextChoice: 'standard' as const, onContextChoiceSelect: vi.fn(),
-		effortOptions: [], effortValue: null, onEffortSelect: vi.fn(),
+		effortValue: null,
 		permissionOptions: [{ value: 'default', label: 'Ask', description: '' }], permissionValue: 'default', onPermissionSelect: vi.fn(),
 		showSetup: true
 	};
@@ -93,7 +93,6 @@ function savedChat(row: Record<string, unknown> = {}) {
 async function openMoveMenu() {
 	render(MobileComposerControlsSheet, { props: props() });
 	const panel = document.querySelector<HTMLElement>('.mcp')!;
-	await fireEvent.click(within(panel).getByRole('button', { name: 'More' }));
 	const tile = await within(panel).findByRole('button', { name: /^Runner:/ });
 	// The row reads "Runs on" beside the worker, a label the panel draws.
 	expect(panel.querySelector('.mcp-setup .ctx-chip.runner')).toBe(tile);
@@ -144,7 +143,6 @@ describe('Move to another worker on the phone (#645)', () => {
 	it('offers Move for a chat started by an API-key user', async () => {
 		savedChat({ api_user_id: 'key-user' });
 		render(MobileComposerControlsSheet, { props: props() });
-		await fireEvent.click(within(document.querySelector<HTMLElement>('.mcp')!).getByRole('button', { name: 'More' }));
 		const setup = document.querySelector<HTMLElement>('.mcp .mcp-setup')!;
 		await waitFor(() => expect(setup.querySelector('.ctx-chip-sub')?.textContent).toBe('Move to another worker'));
 		expect(setup.querySelector('.ctx-chip.runner')).not.toBeNull();
@@ -155,7 +153,6 @@ describe('Move to another worker on the phone (#645)', () => {
 	])('names the worker read-only for %s', async (_label, arrange) => {
 		arrange();
 		render(MobileComposerControlsSheet, { props: props() });
-		await fireEvent.click(within(document.querySelector<HTMLElement>('.mcp')!).getByRole('button', { name: 'More' }));
 		const setup = document.querySelector<HTMLElement>('.mcp .mcp-setup')!;
 		await waitFor(() => expect(setup.querySelector('.ctx-chip.readonly .ctx-chip-label')?.textContent).toBe('DesktopWorker'));
 		expect(setup.querySelector('.ctx-chip.runner')).toBeNull();

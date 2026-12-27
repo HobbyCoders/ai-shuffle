@@ -81,7 +81,7 @@
 	<button type="button" style:--i={i} data-slide-to={place.id} aria-current={current === place.id || (current && place.members?.includes(current)) ? 'page' : undefined}
 		onpointerdown={() => preloadPanelForView(place.id)} onclick={(event) => go(place, event)}><span class="nm">{place.label}</span>{#if fact}{' '}<span class="fact">{fact}</span>{/if}</button>
 {/snippet}
-{#snippet heading()}<WorkerName worker={{ ...worker, onOpen: switchWorker }} slideTo />{/snippet}
+{#snippet heading()}<div class="worker"><WorkerName worker={{ ...worker, onOpen: switchWorker }} slideTo /></div>{/snippet}
 
 <PhoneSheet {open} title="Places" heading={worker.name ? heading : null} fromBar marker="placesSheet" initialFocus="[data-places] button" {onClose}>
 	<nav class="places" aria-label="Places" data-places>
@@ -115,6 +115,8 @@
 		animation: place-in var(--dur-move) var(--spring-move) calc(30ms + var(--i) * 14ms) backwards;
 	}
 	@keyframes place-in { from { opacity: 0; translate: 0 14px; } }
+	/* Centred on the sheet, under its handle: the left gives up what Close takes on the right. */
+	.worker { display: flex; justify-content: center; padding-left: 30px; }
 	/* Two columns with rows of one height, spread over the taller one: the first
 	   and the last places share a baseline however many there are. The small text
 	   sits lower by the difference of the two sizes. Large text puts one column

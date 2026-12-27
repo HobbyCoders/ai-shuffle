@@ -44,6 +44,8 @@ export interface ConnectionWorker {
 	baseUrl: string | null;
 	/** The app's id for it: connect by this. Then `id` is the same one. */
 	appId?: string;
+	/** What the account's other workers call it (application updates). */
+	deviceId?: string;
 	/** False: the app has to be signed in to it first. */
 	authorized?: boolean;
 }
@@ -89,7 +91,8 @@ export function connectionWorkers(
 				running: own.filter((s) => !needsYou.has(s.id) && sessionRunning(s, streaming)).length,
 				needs,
 				known: true,
-				baseUrl: install.base_url
+				baseUrl: install.base_url,
+				deviceId: install.device_id
 			}
 		};
 	});
@@ -138,6 +141,7 @@ export function mergeWorkers(directory: readonly ConnectionWorker[], app: readon
 			known: !!match,
 			baseUrl: match?.baseUrl ?? entry.origin,
 			appId: entry.id,
+			deviceId: match?.deviceId,
 			authorized: entry.authorized
 		};
 	});

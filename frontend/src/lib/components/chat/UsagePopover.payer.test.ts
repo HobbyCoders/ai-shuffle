@@ -158,20 +158,6 @@ describe('the worker a chat runs on', () => {
 		chat(sending);
 		await tick();
 		expect(hero()).toBe('Studio Not reported Depends on Studio’s default model');
-		cleanup();
-		expect(text(phone())).toContain('80% left');
-	});
-
-	it('leaves the phone page on this worker for an unsent or unlisted chat', async () => {
-		readings([], [SELF, STUDIO]);
-		mocks.sessions.set([]);
-		for (const over of [{ sessionId: null, deviceIntent: { id: 'studio', name: 'Studio' } }, { sessionId: 'just-sent', isRemote: true }]) {
-			chat(over);
-			const page = phone();
-			expect(text(page)).toContain('80% left');
-			expect(text(page)).not.toContain('5% left');
-			cleanup();
-		}
 	});
 });
 
@@ -236,14 +222,11 @@ describe('a chat for another worker with no model picked', () => {
 		expect(hero()).toContain('OpenAI Plus 60% left');
 	});
 
-	it('is a chat on this worker as before, and the phone page reads it as one', async () => {
+	it('is a chat on this worker as before', async () => {
 		readings([], [SELF, STUDIO]);
 		chat({ sessionId: null });
 		await open();
 		expect(hero()).toContain('80% left');
-		cleanup();
-		chat(draft);
-		expect(text(phone())).toContain('80% left');
 	});
 });
 
@@ -483,10 +466,54 @@ describe('a refused credential', () => {
 		readings([ACCOUNT, key(500)]);
 		await open();
 		expect(hero()).toBe('OpenRouter $99.00 left Account balance');
+	});
+
+	it('gives way to the dollars a limited key may still spend, until that limit starts over', async () => {
+		chat({ liveProvider: 'router' });
+		// As `_openrouter_windows_and_credits` reports a $5 or $0.40 rest of a $10 limit.
+		const key = (left: number, resets_at: string | null) => ({ ...KEY, status: 'fresh' as const, fetched_at: T0, last_error_kind: null,
+			credits: { limit: 10, limit_remaining: left }, windows: [{ type: 'credit_limit', utilization: 100 - left * 10, resets_at }] });
+		for (const providers of [[ACCOUNT, key(5, null)], [key(5, at(9))]]) {
+			readings(providers);
+			await open();
+			expect(hero()).toMatch(/\$5\.00 left On this key$/);
+			await press(line('provider:router'));
+			expect(text(popover())).toContain('50% left');
+			cleanup();
+		}
+		readings([key(0.4, at(9))]);
+		await open();
+		expect(hero()).toContain('$0.40 left');
+		expect(popover().querySelector('.danger')).not.toBeNull();
 		cleanup();
-		// The phone page reads the balance, as before.
-		readings([ACCOUNT, key(3)]);
-		expect(text(within(phone()).getByRole('button', { name: /^API keys/ }))).toContain('$99.00 left');
+		// A limit that started over since: the dollars are the last period's.
+		readings([key(0, at(-1))]);
+		await open();
+		expect(hero()).toContain('100% left');
+		// Its details say so too, here and on the phone's page.
+		await press(line('provider:router'));
+		expect(text(popover())).toContain('Credit limit reset, waiting for a new report 100% left');
+		expect(text(popover())).not.toMatch(/\$|key/);
+		expect(popover().querySelector('.danger')).toBeNull();
+		cleanup();
+		const page = phone();
+		await press(within(page).getByRole('button', { name: /^API keys/ }));
+		expect(text(page)).toContain('Credit limit reset · awaiting next report 100% left');
+		expect(text(page)).not.toMatch(/\$|this key/);
+		expect(page.querySelector('.danger')).toBeNull();
+	});
+
+	it('gives way to the balance by what a limit allows once it starts over, not by what the last period left', async () => {
+		chat({ liveProvider: 'router' });
+		const spent = (limit: number) => ({ ...KEY, status: 'fresh' as const, fetched_at: T0, last_error_kind: null,
+			credits: { limit, limit_remaining: 0 }, windows: [{ type: 'credit_limit', utilization: 100, resets_at: at(-1) }] });
+		readings([ACCOUNT, spent(500)]);
+		await open();
+		expect(hero()).toBe('OpenRouter $99.00 left Account balance');
+		cleanup();
+		readings([ACCOUNT, spent(10)]);
+		await open();
+		expect(hero()).toContain('100% left');
 	});
 
 	it('gives way to the dollars a limited key may still spend, until that limit starts over', async () => {

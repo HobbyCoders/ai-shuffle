@@ -10,7 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
 import type { ComposerSheetProps } from '../composer-shell';
 import type { PreferenceAdapter } from '$lib/services/preference-sync';
-import { EFFORT_OPTIONS } from '$lib/constants/model-effort';
 import { rateLimit } from '$lib/stores/rate-limit';
 import MobileComposerControlsSheet from './MobileComposerControlsSheet.svelte';
 import '$lib/test-stubs/composer-dom';
@@ -54,8 +53,7 @@ function props(): ComposerSheetProps {
 	return {
 		open: true, sheet: 'usage', onClose: vi.fn(), modelOptions: [], modelValue: 'sonnet', modelLabel: 'Sonnet', onModelSelect: vi.fn(),
 		contextChoice: 'standard', onContextChoiceSelect: vi.fn(),
-		effortOptions: EFFORT_OPTIONS.filter((o) => ['low', 'high'].includes(o.value)), effortValue: null,
-		effortKnown: true, effortDefaultValue: 'high', onEffortSelect: vi.fn(),
+		effortValue: null, effortKnown: true,
 		permissionOptions: [{ value: 'default', label: 'Ask', description: 'Ask first' }],
 		permissionValue: 'default', onPermissionSelect: vi.fn()
 	};
