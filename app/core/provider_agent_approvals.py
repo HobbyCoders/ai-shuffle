@@ -693,3 +693,68 @@ async def _close_cards(worker_session_id: str, parent_session_id: str, cancelled
             "ProviderAgent approvals: closing stopped worker %s's cards on %s failed",
             worker_session_id, parent_session_id, exc_info=True,
         )
+
+
+def prompts_asked_by(session_id: str) -> list:
+    """The pending prompts ``session_id`` has on OTHER chats: a Task worker's on
+    its parent, a started chat's on the assistant's conversation. Read by the
+    tag each row carries, so a chat snoozed, moved or unlinked since is still
+    found. Blocking."""
+    from app.core.permission_handler import PERMISSION_KIND
+    from app.db import interactions
+
+    return [row for row in interactions.get_all_pending(PERMISSION_KIND)
+            if worker_id_of(row) == session_id and row["session_id"] != session_id]
+
+
+def abandoned_prompts() -> list:
+    """The pending prompts whose asking call died with an earlier run of this
+    install, for :func:`close_prompts` at startup. Blocking.
+
+    A prompt's answer reaches only the call that waits on it, in this process.
+    Left alone:
+
+    * a prompt a turn of THIS process is waiting on already;
+    * one whose call was let go "not run yet" (``owner_confirm``): its answer
+      or expiry wakes the agent, across restarts too;
+    * a proxy for a Task child on another worker: that child may still wait,
+      and ``remote_task_approvals`` restores or withdraws it;
+    * a chat that another install runs.
+    """
+    from app.core.config import settings
+    from app.core.owner_confirm import is_released
+    from app.core.permission_handler import PERMISSION_KIND, permission_handler
+    from app.db import interactions, sessions
+    from app.network import control
+
+    dead = []
+    for row in interactions.get_all_pending(PERMISSION_KIND):
+        payload = row.get("payload") or {}
+        if (is_released(row) or (payload.get("provider_agent") or {}).get("remote_approval_id")
+                or permission_handler.is_waiting(row["session_id"], payload.get("request_id"))):
+            continue
+        chat = (sessions.get_session(worker_id_of(row) or row["session_id"])
+                or sessions.get_session(row["session_id"]))
+        if chat is None or (chat.get("instance_id") or settings.effective_instance_id) != settings.effective_instance_id:
+            continue
+        if control.owner_of(chat) is None:
+            dead.append(row)
+    return dead
+
+
+async def close_prompts(rows: list) -> int:
+    """Cancel these prompts and close their cards. It never answers one: a row
+    an answer won first is left alone. Returns how many closed."""
+    from app.core import interaction_wait
+    from app.db import interactions
+
+    closed: Dict[tuple, list] = {}
+    for row in rows:
+        if await asyncio.to_thread(interactions.cancel_interaction, row["id"]):
+            holder = row["session_id"]
+            closed.setdefault((worker_id_of(row) or holder, holder), []).append(
+                (row["id"], (row.get("payload") or {}).get("request_id")))
+    for (asker, holder), cancelled in closed.items():
+        interaction_wait.notify_changed(holder)
+        await _close_cards(asker, holder, cancelled)
+    return sum(len(cancelled) for cancelled in closed.values())

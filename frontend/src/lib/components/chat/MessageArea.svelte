@@ -69,6 +69,7 @@
 	import AssistantMessage from './AssistantMessage.svelte';
 	import TurnActivity from './TurnActivity.svelte';
 	import TurnNavigator from './TurnNavigator.svelte';
+	import { clearOfActions } from './clear-of-actions';
 	import { streamingAnchorId, shouldShowGapIndicator, shouldRenderAssistantText } from '$lib/stores/session/gap-indicator';
 	import { visibleTurnError } from '$lib/stores/session/turn-error-banner';
 	import {
@@ -3404,7 +3405,7 @@
 			</div>
 		</div>
 	{:else if showJumpToLatest}
-		<div class="jump-latest-layer">
+		<div class="jump-latest-layer" use:clearOfActions={containerRef}>
 			<button
 				type="button"
 				class="jump-latest"
@@ -3870,6 +3871,9 @@
 		animation: jump-latest-in 160ms ease-out both;
 		transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
 	}
+
+	/* Over an approval card's buttons (clear-of-actions.ts). */
+	.jump-latest-layer:global([data-aside]) { visibility: hidden; }
 
 	.jump-latest svg {
 		width: 17px;

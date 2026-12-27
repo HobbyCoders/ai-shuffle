@@ -713,16 +713,18 @@ async def test_a_policy_card_goes_with_the_call_send_now_cut(mock_db, way):
     assert _pending(sid) == []
 
 
-async def test_an_evicted_calls_card_stays_answerable(mock_db):
-    """Only a cut takes a card down: a restart must find it again."""
-    sid = "now-card-evicted"
+@pytest.mark.parametrize("asks", [None, "question"])
+async def test_an_evicted_calls_prompt_goes_and_its_question_stays(mock_db, asks):
+    """An answer starts a turn, so a question waits for one across a restart.
+    A permission's reaches only the call that asked, and that is gone (#2261)."""
+    sid = f"now-card-evicted-{asks}"
     _seed_session(sid)
-    adapter = _asking(sid)
+    adapter = _asking(sid, asks=asks)
     adapter._engine.step_cut = StepCut(ended=True)  # an earlier Send now, long over
     ask = asyncio.create_task(adapter._ask_owner("Bash", {"command": "ls"}))
     await _until(lambda: _pending(sid))
     await _end(ask)
-    assert len(_pending(sid)) == 1
+    assert len(_pending(sid)) == (1 if asks else 0)
 
 
 async def test_a_card_still_being_stored_when_the_call_is_cut_is_withdrawn(mock_db, monkeypatch):

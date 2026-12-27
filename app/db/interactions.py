@@ -485,6 +485,20 @@ def get_pending_interactions(session_id: str) -> List[Dict[str, Any]]:
     return [r for r in (_parse_row(row) for row in rows) if r is not None]
 
 
+def get_all_pending(kind: str) -> List[Dict[str, Any]]:
+    """Every chat's pending, unexpired interactions of ``kind``, oldest first."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM pending_interactions "
+            "WHERE state='pending' AND kind=%s AND (expires_at IS NULL OR expires_at >= NOW()) "
+            "ORDER BY created_at",
+            (kind,),
+        )
+        rows = rows_to_list(cursor.fetchall())
+    return [r for r in (_parse_row(row) for row in rows) if r is not None]
+
+
 def get_interaction(interaction_id: str) -> Optional[Dict[str, Any]]:
     """Fetch a single interaction by id, or None."""
     with get_db() as conn:

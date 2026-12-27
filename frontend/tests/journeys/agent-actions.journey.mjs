@@ -169,6 +169,42 @@ async function checkNarrowest(page, variant, where, also = null) {
 	await phoneWidth(page, variant, 412);
 }
 
+/**
+ * Scroll an older card's last button to the transcript's foot, where "Jump to
+ * latest" floats, then on past it: the button is off every card button at each
+ * stop, and is back once the card has moved on.
+ */
+async function checkJumpClear(page, id, where) {
+	const jump = page.locator('.jump-latest');
+	const last = cardOf(page, id).locator('.actions button').last();
+	const scrollBy = (px) => page.evaluate((px) => {
+		let el = document.querySelector('[data-agent-action]');
+		while (el && !(el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement;
+		el.dispatchEvent(new WheelEvent('wheel', { deltaY: px, bubbles: true }));
+		el.scrollTop += px;
+	}, px);
+	await last.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+	await scrollBy(-60);
+	await jump.waitFor({ state: 'attached', timeout: 5_000 });
+	let shown = 0;
+	for (let step = 0; step < 20; step++) {
+		await scrollBy(12);
+		await painted(page);
+		const covered = await page.evaluate(() => {
+			const button = document.querySelector('.jump-latest');
+			if (!button || getComputedStyle(button).visibility === 'hidden') return null;
+			const j = button.getBoundingClientRect();
+			return [...document.querySelectorAll('[data-agent-action] .actions button')].filter((b) => {
+				const r = b.getBoundingClientRect();
+				return r.left < j.right && r.right > j.left && r.top < j.bottom && r.bottom > j.top;
+			}).map((b) => b.textContent.trim());
+		});
+		if (covered) shown++;
+		expect(!covered?.length, `${where}: Jump to latest covers no card button, got ${JSON.stringify(covered)}`);
+	}
+	expect(shown > 0, `${where}: Jump to latest shows again past the card's buttons`);
+}
+
 /** The strip sits in the composer's column, edge to edge with it. */
 async function checkStripEdges(page, where) {
 	const edges = await page.evaluate(() => {
@@ -207,6 +243,8 @@ await runJourney({
 				await checkStripEdges(page, `${variant.viewport} waiting`);
 				// At 360 px as well, before going back to 412.
 				await checkNarrowest(page, variant, 'waiting', (where) => checkStripEdges(page, where));
+
+				await checkJumpClear(page, 'act-dana', `${variant.viewport} waiting`);
 
 				// The body is the agent's (maybe copied from mail): plain text only.
 				const body = cardOf(page, 'act-dana').getByTestId('action-body');

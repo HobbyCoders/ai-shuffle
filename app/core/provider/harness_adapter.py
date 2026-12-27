@@ -3733,7 +3733,7 @@ class HarnessAdapter:
 
         A "Send now" that ends the call takes its card down with it, and no
         answer revives it. Any other cancellation (an evicted session, a
-        shutdown) leaves the card open.
+        shutdown) takes down a permission prompt and leaves a question open.
         """
         from types import SimpleNamespace
 
