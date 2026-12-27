@@ -230,7 +230,7 @@ function same(a: VaultForm, b: VaultForm): boolean {
 
 const PREVIEW_TEXT = 'A preview sign-in cannot open the Vault.';
 export const INSECURE_TEXT =
-	"The Vault is not available on this connection. Open Settings in the desktop app window, or in the Android app signed in to the worker's HobbyCoders account. Docker without Android: use the desktop app on another computer in the worker network.";
+	"The Vault is not available on this connection. Open Settings in the desktop app window, in the Android app signed in to the worker's HobbyCoders account, or in any browser at this worker's remote access address (Settings > Devices > Shuffle account), signed in with that account.";
 
 /** HTTPS or loopback, the only connections the worker accepts a secret on. */
 function secureConnection(): boolean {

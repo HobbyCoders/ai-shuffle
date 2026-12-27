@@ -117,6 +117,26 @@ function show(item?: string, tab?: string) {
 }
 
 describe('Devices list', () => {
+	it.each([
+		[403, /Use the desktop app, a browser signed in with the owner password, or a phone or browser you already approved/],
+		[503, /Approval requests: worker says no/]
+	])('says in the list that requests could not load (%s) and retries', async (code, text) => {
+		let fail = true;
+		api.get.mockImplementation(async (path: string) => {
+			if (fail && path === '/mobile/hub/devices/confirmations')
+				throw Object.assign(new Error('worker says no'), { status: code });
+			return reads(path);
+		});
+		model.requests.devices = [];
+		await model.requests.refresh();
+		show();
+		expect(screen.getByText(text).closest('[role=alert]')).not.toBeNull();
+		fail = false;
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry requests' }));
+		await screen.findByText('Pixel 9 Pro');
+		expect(screen.queryByRole('button', { name: 'Retry requests' })).toBeNull();
+	});
+
 	function peerFailure(last_error: string, last_error_code: string | null) {
 		status.sync = { records: {}, ops: 0, holes: [], conflicts: 0, peers: [{ device_id: 'laptop', base_url: null,
 			endpoints: ['https://alias.example'], last_error, last_error_code, seconds_since_contact: null, online: false }] };
@@ -166,6 +186,42 @@ describe('Devices list', () => {
 		cleanup();
 		show('req:dev-approved:pc-approved');
 		expect(screen.getAllByText('Approved').length).toBeGreaterThan(0);
+	});
+
+	it.each([['Allow', 'Codes match?', true], ['Deny', 'Deny it?', false]] as const)(
+		'shows a waiting browser with its code and %ss it only after a second step (#2264)',
+		async (label, question, approved) => {
+			const waiting: WorkerDeviceConfirmation = {
+				...request, device_name: 'Safari on iPhone', platform: 'browser',
+				browser_sign_in: {
+					match_code: 'K7M-4PX', client_ip: '203.0.113.7',
+					created_at: '2099-01-01T00:00:00Z', expires_at: '2099-01-01T00:15:00Z'
+				}
+			};
+			confirmations = [waiting];
+			await model.requests.refresh();
+			show('req:dev-a:pc-a');
+			expect(screen.getAllByText('Wants to sign in, code K7M-4PX').length).toBeGreaterThan(0);
+			expect(screen.getByText('K7M-4PX')).toBeTruthy();
+			expect(screen.getAllByText('203.0.113.7').length).toBeGreaterThan(0);
+			await fireEvent.click(screen.getByRole('button', { name: label }));
+			expect(api.post).not.toHaveBeenCalled();
+			expect(screen.getByText(question)).toBeTruthy();
+			await fireEvent.click(screen.getByRole('button', { name: label }));
+			expect(api.post).toHaveBeenCalledWith('/mobile/hub/devices/dev-a/confirmation', {
+				paired_client_id: 'pc-a', mobile_record_id: 'k-a', approved
+			});
+		}
+	);
+
+	it('offers no Allow for a browser without a code', async () => {
+		confirmations = [{ ...request, device_name: 'Safari on iPhone', platform: 'browser' }];
+		await model.requests.refresh();
+		show('req:dev-a:pc-a');
+		expect(screen.getAllByText('Request ended').length).toBeGreaterThan(0);
+		expect(screen.queryByText('Wants to be approved')).toBeNull();
+		for (const name of ['Allow', 'Approve']) expect(screen.queryByRole('button', { name })).toBeNull();
+		expect(screen.getByRole('button', { name: 'Deny' })).toBeTruthy();
 	});
 
 	it('approves a request only after "IDs match?"', async () => {

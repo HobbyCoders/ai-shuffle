@@ -53,7 +53,9 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 ### Sign-in and security
 
-- A browser that cannot sign in at the remote access address now offers **Connect with a code**, and no longer points to a HobbyCoders account sign-in that browsers do not have. The Vault message and the [Remote access](/docs/getting-started/remote-access) page now say where the Vault works, including for a Docker worker.
+- Any browser can sign in as the owner at your worker's remote access address, Safari on an iPhone included. Choose **Sign in with HobbyCoders**, then allow that browser once under **Settings → Devices** where you are already signed in; both screens show the same code. The Vault works there, so a Docker worker no longer needs the desktop app or an Android phone for it. See [Remote access](/docs/getting-started/remote-access#use-a-browser-away-from-home).
+- Signing out of such a browser, or revoking it, ends its access at once, open chats and terminals included. Removing a paired phone now closes its open chats and terminals at once too.
+- A browser that cannot sign in where it is now offers **Connect with a code** and says where it can sign in.
 - Settings on a browser or phone paired with a code say that the device is not the owner, instead of asking for an approval that nothing can give.
 
 ### Git

@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "fingerprint": "42109810ad01af81e17e59da4e8e349b039e9d5003d9eb4e4f2ed689d4f8e638",
-  "bundle_sha256": "c5bbc9868bba8e23f64a83cf788c5664ebaee62cf335581ed8ba8ad62d636465",
+  "fingerprint": "1cedd3501ecbf453b41efbe1f4fd4be9f4d34f39a03a657911400787e6c4eac8",
+  "bundle_sha256": "0e3cd78992702b4349a04eb6b26bb7399f6cc8c1ae6325d070284073a6963af3",
   "minimum_node_major": 22,
   "canonical_sources": {
-    "app/api/events.py": "3a5494e87e216bed9b8fe307ace14193c46d7267fee8febc8a60fcb9d20b135c",
+    "app/api/events.py": "1adc55ce6a7975f6f0c5b9ccb6fda2f2ec2d56cd244e4442e99975ae0c31df92",
     "app/core/harness_reminders.py": "1bf6a910822617b611dc4ae05971c9094b672f1328b68ad6fc4bfb95860f72e9",
     "app/core/transcript_replay.py": "23af5359c20a185b2968f2ed6c8b44ece9142a3787eb3e92579ba13548884e2f",
     "app/core/transcript_views/preprocess.py": "488153378d7d27aa2fc71823268b4a5eaf7963c5208219694ebe4f3a7a76fefe",

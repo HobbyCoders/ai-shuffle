@@ -237,6 +237,23 @@
 				{/snippet}
 			</InlineBanner>
 		{/if}
+		{#if model.requests.error && !model.requests.byId(selected)}
+			<InlineBanner tone="warn">
+				<span role="alert">
+					{#if model.requests.refused}
+						This browser cannot show or answer approval requests. Use the desktop app, a browser signed in with the owner
+						password, or a phone or browser you already approved.
+					{:else}
+						Approval requests: {model.requests.error}
+					{/if}
+				</span>
+				{#snippet actions()}
+					<button type="button" class="st-btn sm" disabled={model.requests.loading} onclick={() => model.requests.refresh()}
+						>Retry requests</button
+					>
+				{/snippet}
+			</InlineBanner>
+		{/if}
 		{#if model.stale && model.status}
 			<InlineBanner tone="info">No answer from the worker. Showing saved data.</InlineBanner>
 		{/if}

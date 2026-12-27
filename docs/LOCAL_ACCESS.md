@@ -22,8 +22,9 @@ Paired devices and scoped integration API keys keep their own restricted roles.
 Public hostnames, public source addresses, forwarded proxy requests, and
 cross-site browser requests never get access without a password.
 
-The remote listener refuses the owner password, and browsers have no account
-sign-in. For phone access, sign in to your Shuffle account under **Settings →
+The remote listener refuses the owner password. A browser there signs in with
+the worker's Shuffle account and then waits for an approval by someone who is
+already the owner (see "Browser sign-in at the remote address"). For phone access, sign in to your Shuffle account under **Settings →
 Devices** and in the Android app; Shuffle configures its managed tunnel
 automatically. A phone signed in to the account that this worker is linked to is
 the owner there. A phone or browser paired with a code is not: it can start
@@ -48,6 +49,29 @@ The application identifies ingress using the actual server socket, with proxy
 header rewriting disabled. Headers cannot grant local authority. Use the normal
 desktop or Docker managed launcher so this boundary is installed;
 launching the bare ASGI app with a custom server does not grant local access.
+
+## Browser sign-in at the remote address
+
+`app/core/browser_signin.py` holds the flow, `app/api/browser_signin.py` its
+three public routes. This sign-in needs both of these:
+
+1. **The account that owns this worker.** The browser signs in on the account
+   service's own page, which hands it a one-time completion proof. The worker
+   redeems the proof over its own authenticated connection. The proof is useless
+   without the cookie of the browser that started the sign-in.
+2. **An approval on this worker.** The browser and Settings > Devices show the
+   same code. Each browser needs a decision by someone who is already the owner.
+
+Until the approved browser collects its session, no session exists. A waiting
+browser holds only the `__Host-` sign-in cookie, which no route, WebSocket or
+stream accepts. The worker stores its hash. The routes answer only when the
+request came through the managed tunnel's listener over HTTPS and its `Origin`
+is exactly the address the account service issued.
+
+The session belongs to a device record like a phone's, so the same live check
+with the account service, revocation and socket re-checks apply. Sign-out
+revokes the device and works while the account service is unreachable. While it
+is unreachable, no browser can start, be approved or collect a session.
 
 ## Agent-browser preview access
 

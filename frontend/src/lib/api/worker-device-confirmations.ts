@@ -11,6 +11,8 @@ export interface WorkerDeviceConfirmation {
 	confirmation: 'pending' | 'approved' | 'denied';
 	revoked_at: string | null;
 	api_key_expires_at: string | null;
+	/** A browser waiting at the remote access address: what it shows, to compare. */
+	browser_sign_in?: { match_code: string; client_ip: string; created_at: string; expires_at: string };
 }
 
 export function listWorkerDeviceConfirmations(): Promise<WorkerDeviceConfirmation[]> {
