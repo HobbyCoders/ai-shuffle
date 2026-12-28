@@ -63,7 +63,7 @@ import re
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, MutableMapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -863,13 +863,23 @@ async def _answer(
         # A server may start inside a native dispatch, but its caller is a
         # separate CLI process. No request belongs to the starter's step.
         token = current_step_view.set(None)
+        # The host's transient tool surface (the native loop's
+        # ``surface.accepts``). It judges the call before any hook or prompt
+        # and stays entered while the call runs.
+        surface = ctx.extra.get("primary_turn_surface")
+        enter = getattr(surface, "bridge_call", None)
+        scope = (enter(name, args, ctx.extra.get("agent_id")) if enter is not None
+                 else nullcontext())
         try:
-            outcome = await _gate_call(
-                registry, ctx, name, args,
-                permissions=permissions, hooks=hooks, on_stop=on_stop,
-                tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
-                on_input_required=on_input_required,
-            )
+            with scope as refusal:
+                if refusal:
+                    return _refusal(refusal)
+                outcome = await _gate_call(
+                    registry, ctx, name, args,
+                    permissions=permissions, hooks=hooks, on_stop=on_stop,
+                    tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
+                    on_input_required=on_input_required,
+                )
         finally:
             current_step_view.reset(token)
         # MRTR: the tool paused on input_required (an MCP server or a

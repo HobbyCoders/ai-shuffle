@@ -2558,7 +2558,10 @@ def create_computer_use_server(
         one now through the session's approver. With no approver attached
         there is nobody to ask, and the answer is no.
         """
-        if access.consume_first_use_confirmation(session_id):
+        from app.core import chat_control
+
+        # A direct-control yes stays on its turn; activate() spends it.
+        if chat_control.approved(session_id, args) or access.consume_first_use_confirmation(session_id):
             return True
         ask: Any = getattr(_live_adapter(), "ask_approver", None)
         if not callable(ask):
@@ -2566,7 +2569,8 @@ def create_computer_use_server(
         allowed = await ask("mcp__computer-use__request_access", dict(args))
         # The approver records the person's allow; require that record, so
         # an allow that did not come from a prompt cannot stand in for one.
-        return bool(allowed) and access.consume_first_use_confirmation(session_id)
+        return bool(allowed) and (chat_control.approved(session_id, args)
+                                  or access.consume_first_use_confirmation(session_id))
 
     async def _dedicated_desktop() -> bool:
         """True when only agents use this worker's desktop (Settings > Security).
@@ -2658,13 +2662,16 @@ def create_computer_use_server(
         return _granted(granted)
 
     def _granted(granted: dict) -> dict:
-        return _ok({
+        result = _ok({
             "granted_apps": granted["apps"], "denied_apps": [],
             "clipboard_read": granted["clipboard_read"],
             "clipboard_write": granted["clipboard_write"],
             "screenshot_filtering": False,
             "capabilities": capabilities(escape_available=safety.escape_available()),
         })
+        if granted.get("brief"):
+            result["content"].append({"type": "text", "text": granted["brief"]})
+        return result
     tools.append(request_access)
 
     @tool("list_granted_applications",

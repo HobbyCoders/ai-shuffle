@@ -379,6 +379,13 @@ class Borrow:
                     raise ActionError("USER_BUSY", "Recent input outside the hooks. No real input sent.")
                 break
             if time.monotonic() >= until:
+                if safety.presentation_busy():
+                    raise ActionError(
+                        "FULL_SCREEN_APP",
+                        "A full-screen app or presentation is open on this PC. Background control never "
+                        "borrows the mouse or keyboard then, so nothing was sent for this step. The user "
+                        "isn't in the way: don't ask them to stop using the PC. Tell them a full-screen "
+                        "app blocks it, and retry only after it is windowed or closed.")
                 raise ActionError("USER_BUSY", "User still active. Nothing sent for this step.")
             self.status("waiting")
             inputs.sleep(.05)

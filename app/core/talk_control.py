@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import sys
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import RLock
 
@@ -402,6 +403,26 @@ def current(session_id: str | None) -> Permit | None:
     from app.core.session_runtime import get_live_runtime
 
     return getattr(get_live_runtime(session_id), "talk_permit", None)
+
+
+@contextmanager
+def serving(session_id: str):
+    """Run a call from the chat's own CLI process in the turn that is live now.
+
+    The tool bridge starts in one turn and serves every later one, so its tasks
+    carry the first turn's slot. Only for a call known to be the main thread's.
+    """
+    from app.core.session_runtime import get_live_runtime
+
+    turn = getattr(get_live_runtime(session_id), "desktop_turn", None)
+    if turn is None:
+        yield
+        return
+    token = _context.set(turn)
+    try:
+        yield
+    finally:
+        _context.reset(token)
 
 
 def _typed_correction(permit, row_id, row):

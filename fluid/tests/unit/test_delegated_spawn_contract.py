@@ -181,6 +181,8 @@ def test_bundled_skills_about_claude_code_itself_leave_the_model_list() -> None:
         # From a signed-in claude.ai account. Keyed with the prefix: a
         # project's own android-widget-builder stays listed.
         "anthropic-skills:android-widget-builder", "anthropic-skills:iphone-widget-builder",
+        # Teaches the Claude desktop app's computer-use tools, not ours.
+        "anthropic-skills:computer-use",
     }
     assert _settings(loop)["skillOverrides"] == expected
     assert loop._setting_request("apply_flag_settings")["settings"]["skillOverrides"] == expected

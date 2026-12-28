@@ -1,0 +1,230 @@
+"""Direct control of a Claude chat, through the real CLI bridge and hook gate.
+
+The desktop devices are fake. The approval callback, the DelegatedLoop, its
+loopback bridge and the computer-use server are the real ones.
+"""
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+from fluid.engine.delegated import DelegatedLoop
+from fluid.hooks.bus import HookBus
+from fluid.store.base import MemoryStore
+from fluid.tools.mcp import bridge_child
+from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+
+from app.core import chat_control, pc_surface, session_runtime, talk_control, voice_stream
+from app.core.provider.fluid_tool_bridge import register_sdk_tools
+from app.core.provider.harness_adapter import HarnessAdapter
+from app.mcp.computer_use import abort, access, activity
+from tests.mcp.test_chat_control import ARGS, SID, approve
+from tests.mcp.test_chat_control import chat as chat
+from tests.mcp.test_computer_use_tools import desktop as desktop
+
+DESKTOP = "mcp__computer-use__"
+CLI = "mcp__fluid_bundled__"
+
+
+@pytest.fixture
+async def claude(chat, desktop, monkeypatch):
+    registry = ToolRegistry()
+    register_sdk_tools(registry, "computer-use", desktop.catalog.values(), default_risk="write")
+    ran = []
+
+    async def probe(args, ctx):
+        ran.append(args)
+        return ToolOutcome(text="ran")
+
+    registry.register_builtin(ToolSpec(name="Probe", description="test", input_schema={"type": "object"}), probe)
+    loop = DelegatedLoop(store=MemoryStore(), model="example", registry=registry, ctx=ToolCtx(), hooks=HookBus())
+    loop.cli_hooks_registered = True  # as after the CLI's initialize reply
+    surface = loop.ctx.extra["primary_turn_surface"] = pc_surface.ClaudeSurface(SID, loop)
+    monkeypatch.setattr(chat.runtime, "_live_adapter", lambda: SimpleNamespace(_engine=loop))
+    await loop._start_bundled_server()
+
+    async def call(name, args, *, tid="one", agent=None):
+        """What the CLI does: its PreToolUse hook first, then our tool server."""
+        bundled = loop._registry_spec(name) is not None
+        loop._remember_bridge_agent(tid, agent)
+        hook = await loop._cli_pre_tool_use({
+            "tool_name": (CLI if bundled else "") + name, "tool_input": args,
+            **({"agent_id": agent} if agent else {}),
+        }, tid)
+        denied = hook.get("hookSpecificOutput", {})
+        if denied.get("permissionDecision") == "deny":
+            return {"is_error": True, "text": denied["permissionDecisionReason"], "by": "hook"}
+        if not bundled:
+            return {"is_error": False, "text": "", "by": "cli"}
+
+        def ask():
+            with bridge_child.dial(loop._socket_path) as sock:
+                return bridge_child.exchange(sock, {
+                    "op": "call", "name": name, "arguments": args, "tool_use_id": tid,
+                }, loop._bridge_token)
+        return await asyncio.to_thread(ask)
+
+    try:
+        yield SimpleNamespace(loop=loop, surface=surface, call=call, ran=ran, chat=chat)
+    finally:
+        loop._socket_server.close()
+        await loop._socket_server.wait_closed()
+
+
+async def grant(claude, tmp_path, monkeypatch):
+    await approve(claude.chat, tmp_path, monkeypatch)
+    result = await claude.call(DESKTOP + "request_access", ARGS)
+    assert not result["is_error"], result
+    return result
+
+
+async def test_claude_gets_the_same_card_control_and_rules(claude, tmp_path, monkeypatch):
+    # approve() asserts the direct-control card's own scope text.
+    result = await grant(claude, tmp_path, monkeypatch)
+    permit = claude.surface.active()
+    assert permit.call.direct and not permit.paused and not access.is_granted(SID)
+    assert permit.call.feed is None and permit.call.task.recorder is None  # nothing could read live frames
+
+    # The rules and schemas are the ones the native projection sends.
+    assert pc_surface.RULE in result["text"] and pc_surface.BATCH_HELP in result["text"]
+    native = pc_surface.DesktopSurface(SID, SimpleNamespace(
+        registry=claude.loop.registry, _tool_wired=lambda name: True))
+    schemas = {t["name"]: t for t in native.schemas()}
+    assert set(schemas) == {DESKTOP + name for name in pc_surface.TOOLS}
+    assert all(CLI + name in result["text"] for name in schemas)
+    for name in ("computer_batch", "zoom"):
+        schema = schemas[DESKTOP + name]["input_schema"]
+        assert json.dumps(schema, separators=(",", ":")) in result["text"]
+    assert native.brief() is None  # an engine that projects them needs no copy
+
+    result = await claude.call(DESKTOP + "computer_batch", {
+        "app": "Notepad", "actions": [{"action": "key", "text": "a"}]}, tid="two")
+    assert not result["is_error"], result
+    assert result["images"]  # each action brings the view back
+
+
+@pytest.mark.parametrize("name", ["Bash", "Read", "Agent", "mcp__other__tool", "Probe",
+                                  DESKTOP + "left_click", DESKTOP + "request_access"])
+async def test_other_tools_are_refused_until_the_turn_ends(claude, tmp_path, monkeypatch, name):
+    assert claude.surface.cli_refusal(name, bridged=False, agent_id=None) is None
+    await grant(claude, tmp_path, monkeypatch)
+    for stopped in (False, True):
+        if stopped:  # a revoked grant must not fall back to other tools
+            abort.stop_active()
+        args = ARGS if name.endswith("request_access") else {}
+        result = await claude.call(name, args, tid=f"later-{stopped}")
+        assert result["is_error"] and not claude.ran
+        assert ("paused or ended" if stopped else "computer_batch") in result["text"]
+    assert not access.is_granted(SID)
+
+
+async def test_tool_schemas_can_still_be_loaded(claude, tmp_path, monkeypatch):
+    await grant(claude, tmp_path, monkeypatch)
+    assert (await claude.call("ToolSearch", {"query": "select:x"}))["by"] == "cli"
+
+
+async def test_takeover_pauses_until_a_typed_correction(claude, tmp_path, monkeypatch):
+    await grant(claude, tmp_path, monkeypatch)
+    permit = claude.surface.active()
+    permit.call.takeover(permit.revision)
+    batch = {"app": "Notepad", "actions": []}
+    assert (await claude.call(DESKTOP + "computer_batch", batch, tid="two"))["is_error"]
+    row = {"source": "user", "id": "fix", "prompt": "Use red", "payload": {"person_entered": True}}
+    talk_control.delivered(claude.chat.runtime, "fix", row=row)
+    result = await claude.call(DESKTOP + "computer_batch", batch, tid="three")
+    assert not result["is_error"], result
+
+
+async def test_a_later_turn_gets_its_own_grant(claude, tmp_path, monkeypatch):
+    """The bridge starts in one turn and serves the next ones too."""
+    chat = claude.chat
+    chat.runtime = session_runtime.SessionRuntime({"session_id": SID, "id": "later"})
+    monkeypatch.setattr(chat.runtime, "_live_adapter", lambda: SimpleNamespace(_engine=claude.loop))
+    monkeypatch.setitem(session_runtime._live_runtimes, SID, chat.runtime)
+    token = talk_control.bind(chat.runtime)
+    try:
+        await grant(claude, tmp_path, monkeypatch)
+        batch = {"app": "Notepad", "actions": []}
+        result = await claude.call(DESKTOP + "computer_batch", batch, tid="two")
+        assert not result["is_error"], result
+    finally:
+        talk_control.unbind(token)
+    assert (await claude.call(DESKTOP + "computer_batch", batch, tid="three"))["is_error"]
+    assert not access.is_granted(SID) and not activity.active_sessions()
+
+
+async def test_a_subagent_never_controls_the_desktop(claude, tmp_path, monkeypatch):
+    await approve(claude.chat, tmp_path, monkeypatch)
+    result = await claude.call(DESKTOP + "request_access", ARGS, agent="helper")
+    assert result["is_error"] and claude.surface.active() is None and not access.is_granted(SID)
+
+
+async def test_a_subagent_is_refused_during_the_main_chats_control(claude, tmp_path, monkeypatch):
+    await grant(claude, tmp_path, monkeypatch)
+    for name in ("Bash", DESKTOP + "computer_batch"):
+        result = await claude.call(name, {"actions": []}, tid="helper", agent="helper")
+        assert result["is_error"] and "main chat" in result["text"]
+
+
+async def test_the_yes_belongs_to_one_call(claude, tmp_path, monkeypatch):
+    """Equal arguments are not the same request."""
+    await approve(claude.chat, tmp_path, monkeypatch)
+    result = await claude.call(DESKTOP + "request_access", ARGS, tid="other")
+    assert result["is_error"] and "not approve" in result["text"]
+    assert claude.surface.active() is None and not access.is_granted(SID)
+
+
+@pytest.mark.parametrize("args,agent", [(ARGS, None), ({**ARGS, "apps": ["Paint"]}, None), (ARGS, "helper")])
+async def test_a_direct_yes_never_joins_another_requests_grant(claude, tmp_path, monkeypatch, args, agent):
+    """Request B gets its own ordinary grant before approved call A runs."""
+    await approve(claude.chat, tmp_path, monkeypatch)
+
+    async def prompt(**kwargs):
+        return SimpleNamespace(behavior="allow")
+
+    await chat_control.ask(prompt, first_use=True, session_id=SID, request_id="b",
+                           tool_input={"apps": ["Calculator"], "clipboardRead": True})
+    assert not chat_control.was_direct(SID, "b")
+    access.grant(SID, ["Calculator"], clipboard_read=True)
+    result = await claude.call(DESKTOP + "request_access", args, agent=agent)
+    assert access.info(SID)["apps"] == ["Calculator"]
+    allowed = args is ARGS and agent is None
+    assert result["is_error"] is not allowed and bool(claude.surface.active()) is allowed
+
+
+@pytest.mark.parametrize("call", ["voice", "delegated"])
+async def test_voice_work_keeps_the_ordinary_card(claude, monkeypatch, call):
+    asked = []
+
+    async def prompt(**kwargs):
+        asked.append(kwargs.get("title"))
+
+    if call == "voice":
+        monkeypatch.setitem(voice_stream.calls, SID, SimpleNamespace(
+            lease=None, connected=True, local_desktop_owner=True))
+    else:
+        claude.chat.runtime.turn["payload"] = {"voice_delegation": True}
+    await chat_control.ask(prompt, first_use=True, session_id=SID, request_id="r", tool_input=ARGS)
+    assert asked == [None]
+
+
+async def test_no_direct_card_when_the_cli_does_not_ask_first(claude, monkeypatch):
+    """Without its PreToolUse hook the CLI's own shell would stay open."""
+    asked = []
+
+    async def prompt(**kwargs):
+        asked.append(kwargs.get("title"))
+
+    claude.loop.cli_hooks_registered = False
+    await chat_control.ask(prompt, first_use=True, session_id=SID, request_id="r", tool_input=ARGS)
+    claude.loop.cli_hooks_registered = True
+    await chat_control.ask(prompt, first_use=True, session_id=SID, request_id="r", tool_input=ARGS)
+    assert asked == [None, chat_control.SCOPE]
+
+
+async def test_compaction_puts_the_rules_back_only_during_control(claude, tmp_path, monkeypatch):
+    adapter = HarnessAdapter()
+    adapter._engine = claude.loop
+    assert adapter._direct_control_note() is None
+    await grant(claude, tmp_path, monkeypatch)
+    assert pc_surface.RULE in adapter._direct_control_note()
