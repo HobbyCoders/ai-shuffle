@@ -969,8 +969,8 @@
 			text: () => (newPage ? null : editorDom()?.closest<HTMLElement>('.editor-shell') ?? null),
 			line: () => island.querySelector<HTMLElement>('.composer-line'),
 			onPage: () => newPage,
-			// The phone app's prompt dock holds the line itself.
-			lineOnTop: () => !platform.isMobile
+			// At phone width the card holds the line, under the prompt (desktop-composer.css does not apply).
+			lineOnTop: () => !phone
 		});
 	});
 

@@ -47,7 +47,7 @@ export interface CardParts {
 	line: () => HTMLElement | null;
 	/** A new chat is written on the page: there is no card yet. */
 	onPage: () => boolean;
-	/** The status line stays above the card while it holds a prompt (a desktop). */
+	/** The status line stays above the card while it holds a prompt (the desktop's layout). */
 	lineOnTop?: () => boolean;
 }
 
@@ -74,13 +74,15 @@ export function followCard({ island, surface, text, line, onPage, lineOnTop }: C
 		const above = line()?.offsetHeight ?? 0;
 		const held = prompt?.isConnected ? prompt.offsetHeight : 0;
 		// A line that keeps its place above the card is not in it.
-		const lift = !held ? 0 : lineOnTop?.() ? held : held + above;
+		const onTop = !!lineOnTop?.();
+		const lift = !held ? 0 : onTop ? held : held + above;
 		const own = island.offsetHeight - above;
 		if (own <= 0) return;
-		const view = lineOnTop?.() ? island.closest<HTMLElement>('.chat-view') : null;
-		view?.style.setProperty('--prompt-lift', `${held}px`);
-		view?.style.setProperty('--line-drop', `${held ? above : 0}px`);
-		island.toggleAttribute('data-holds-prompt', !!view && held > 0);
+		const view = island.closest<HTMLElement>('.chat-view');
+		// Back to nothing where the line stays under the prompt: a window can narrow while it holds one.
+		view?.style.setProperty('--prompt-lift', `${onTop ? held : 0}px`);
+		view?.style.setProperty('--line-drop', `${onTop && held ? above : 0}px`);
+		island.toggleAttribute('data-holds-prompt', !!view && onTop && held > 0);
 		const next = own + lift;
 		surface.style.setProperty('--card-lift', `${lift - above}px`);
 		// The first size, and a size read while hidden, is where it starts.
@@ -113,7 +115,6 @@ export function followCard({ island, surface, text, line, onPage, lineOnTop }: C
 		textLeft = left;
 		running = play(surface, [{ clipPath: clip(total - before, radius) }, { clipPath: clip(total - next, radius) }]);
 		const travel = next - before;
-		const onTop = !!lineOnTop?.();
 		if (running && answered instanceof HTMLElement && !lift) {
 			answered.style.translate = 'none';
 			leaveWith(surface, answered, onTop ? own : island.offsetHeight);
