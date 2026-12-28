@@ -146,6 +146,7 @@ class Lease:
         self.response_at = 0.0
         self.owns_desktop = False
         self.hold_revision = -1
+        self.taken = -1  # the instruction whose work a person's own input ended
         self.checkpoint = {}
         self.mark = None
         self.pointer = None
@@ -162,7 +163,7 @@ class Lease:
             if revision not in self.pending.values() and not (self.running and self.running.revision == revision):
                 return  # Idle guidance is for the caller to follow with their pointer.
             self.mark = self.pointer = None
-            self.hold_revision = revision
+            self.hold_revision = self.taken = revision
             self.need_view = True
             self.checkpoint.update(state="paused", reason="User took over; await directions.")
             self.response = ("Paused. Tell me what to do next in chat." if self.task else
@@ -224,8 +225,10 @@ class Lease:
             self.response = ""
             self.pc_audio = False
             release = self.running is not None or self.owns_desktop
+            taken = self.taken == self.revision
         if release:
-            abort.request_stop(self.session_id, reason="completed" if self.task else "call_ended")
+            abort.request_stop(self.session_id, reason="call_ended" if not self.task else
+                               "takeover" if taken else "completed")
         if self.task:
             self.task.close()
 
@@ -319,6 +322,12 @@ class Permit:
         with _lock:
             if revision == self.revision and not self.awaiting_speech:
                 self.heard_revision = revision
+
+    @property
+    def taken(self) -> bool:
+        """Whether this work is paused because a person used the mouse or keyboard."""
+        with _lock:
+            return self.call is _call and self.call.running is self and self.call.taken == self.revision
 
     @property
     def awaiting_speech(self) -> bool:
@@ -466,6 +475,7 @@ def delivered(runtime, row_id: str, *, row=None) -> None:
             permit.revision = revision
             if _call.task:
                 permit.heard(revision)
+                _call.task.watcher.hand_back()
 
 
 def continues(permit: Permit | None) -> bool:
@@ -482,6 +492,12 @@ def voice_activity(session_id: str | None) -> bool:
 def approved_task_active(session_id: str | None) -> bool:
     with _lock:
         return bool(_call and _call.session_id == session_id and _call.task and _call.owns_desktop)
+
+
+def taken_over(session_id: str | None) -> bool:
+    """Whether the owner's own input paused this chat's approved task."""
+    with _lock:
+        return bool(approved_task_active(session_id) and _call.taken == _call.revision)
 
 
 def overlay_state() -> dict | None:

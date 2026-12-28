@@ -17,7 +17,7 @@ from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 from app.core import chat_control, pc_surface, session_runtime, talk_control, voice_stream
 from app.core.provider.fluid_tool_bridge import register_sdk_tools
 from app.core.provider.harness_adapter import HarnessAdapter
-from app.mcp.computer_use import abort, access, activity
+from app.mcp.computer_use import abort, access, activity, safety
 from tests.mcp.test_chat_control import ARGS, SID, approve
 from tests.mcp.test_chat_control import chat as chat
 from tests.mcp.test_computer_use_tools import desktop as desktop
@@ -133,6 +133,53 @@ async def test_takeover_pauses_until_a_typed_correction(claude, tmp_path, monkey
     talk_control.delivered(claude.chat.runtime, "fix", row=row)
     result = await claude.call(DESKTOP + "computer_batch", batch, tid="three")
     assert not result["is_error"], result
+
+
+async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkeypatch):
+    """The owner clicks Approve, then lets go of the mouse. That must not end control."""
+    monkeypatch.setattr(safety, "_cursor", lambda: (100, 100))
+    monkeypatch.setattr(safety, "_HANDOFF_QUIET_S", .2)
+    monkeypatch.setattr(safety, "_HANDOFF_WAIT_S", .1)
+    await grant(claude, tmp_path, monkeypatch)
+    permit = claude.surface.active()
+    watcher = permit.call.task.watcher
+    monkeypatch.setattr(safety, "_watch", watcher)
+
+    def push():
+        watcher.pointer(0x200, SimpleNamespace(flags=0, pt=SimpleNamespace(x=160, y=100)))
+
+    batch = {"app": "Notepad", "actions": []}
+    push()
+    await asyncio.sleep(0)
+    busy = await claude.call(DESKTOP + "computer_batch", batch, tid="busy")
+    assert busy["is_error"] and "USER_BUSY" in busy["text"] and "approval still holds" in busy["text"]
+    assert not permit.paused
+
+    monkeypatch.setattr(safety, "_HANDOFF_WAIT_S", 5)
+    push()
+    result = await claude.call(DESKTOP + "computer_batch", batch, tid="two")  # waits for the hand
+    assert not result["is_error"], result
+
+    push()  # now it is the owner taking over
+    await asyncio.sleep(0)
+    assert permit.paused and talk_control.taken_over(SID)
+    for name in ("computer_batch", "screenshot"):
+        result = await claude.call(DESKTOP + name, batch, tid=name)
+        assert result["is_error"] and "The user took over" in result["text"]
+    result = await claude.call("Bash", {}, tid="shell")
+    assert result["is_error"] and "The user took over" in result["text"]
+
+    row = {"source": "user", "id": "go", "prompt": "Go on", "payload": {"person_entered": True}}
+    talk_control.delivered(claude.chat.runtime, "go", row=row)
+    push()  # the hand that sent the message
+    await asyncio.sleep(0)
+    result = await claude.call(DESKTOP + "computer_batch", batch, tid="again")
+    assert not result["is_error"] and not talk_control.taken_over(SID), result
+
+    push()
+    await asyncio.sleep(0)
+    permit.call.close()
+    assert abort.stop_reason(SID) == "takeover" and abort.user_caused("takeover")
 
 
 async def test_a_later_turn_gets_its_own_grant(claude, tmp_path, monkeypatch):

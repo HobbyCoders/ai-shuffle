@@ -153,7 +153,7 @@ class DesktopTask(DesktopPlayback):
         self.surface = offer.surface
         self.model = self.surface.engine.model
         self.started = time.monotonic()
-        self.watcher = safety.Takeover(lease, self.loop)
+        self.watcher = safety.Takeover(lease, self.loop, handoff=True)
         self.feed = DesktopFeed(self, profile_id)
         self.recorder = None
 

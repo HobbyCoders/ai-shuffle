@@ -58,14 +58,34 @@ def _x11() -> bool:
 # on an input lock here could deadlock with SendInput on the executor thread.
 _watch = None
 
+# A mouse with nobody pushing it still reports: sensor noise, a resting hand and
+# moves of zero pixels arrive many times a second. Only a push takes control.
+_PUSH_PX = 12
+_PUSH_WINDOW_S = .5
+# After an approval the owner's hand is still on the mouse or keyboard they
+# answered with. The task starts once it has been off them this long.
+_HANDOFF_QUIET_S = .6
+_HANDOFF_WAIT_S = 15.0
+
+
+def _cursor():
+    import ctypes
+    from ctypes import wintypes
+    point = wintypes.POINT()
+    return (point.x, point.y) if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)) else None
+
 
 class Takeover:
-    def __init__(self, call, loop):
+    def __init__(self, call, loop, *, handoff=False):
         self.call = call
         self.loop = loop
         self.pending = None
         self.mouse = None
-        self.placed = None
+        self.left = None  # where the pointer was before the agent moved it, and when
+        self.push = (0.0, 0, 0)  # window start, travel in it
+        self.handoff = handoff
+        self.touched = time.monotonic()
+        self._dpi = False
 
     def start(self):
         global _watch
@@ -88,12 +108,61 @@ class Takeover:
         # Ignore injected buttons/wheels and a SetCursorPos echo, not a
         # nearby physical move. No input contents leave the hook.
         if not data.flags & 1 and _watch is self:
-            if msg == 0x200 and self.placed:
-                point, when = self.placed
-                if time.monotonic() - when < .1 and point == (data.pt.x, data.pt.y):
-                    return True
-            self.signal()
+            if msg in (0x202, 0x205, 0x208, 0x20C):
+                return True  # Button up: its press already counted.
+            if msg != 0x200 or self._pushed((data.pt.x, data.pt.y)):
+                self.touch()
         return True
+
+    def _pushed(self, point):
+        """Whether a person is moving the mouse, from how far each event carries it.
+
+        The hook sees where the pointer will go while it is still where it was.
+        So a pointer placed by the agent or by the app itself adds nothing here.
+        """
+        if not self._dpi:
+            from app.mcp.computer_use.scaling import _ensure_dpi_awareness
+            _ensure_dpi_awareness()  # this hook's thread, to compare physical pixels
+            self._dpi = True
+        now = time.monotonic()
+        spots = [_cursor()]
+        if self.left and now - self.left[1] < .1:
+            spots.append(self.left[0])  # The event may predate the agent's move.
+        steps = [(point[0] - spot[0], point[1] - spot[1]) for spot in spots if spot]
+        if not steps:
+            return True  # Unreadable pointer: never assume that nobody is there.
+        x, y = min(steps, key=lambda step: max(abs(step[0]), abs(step[1])))
+        since, dx, dy = self.push
+        if now - since > _PUSH_WINDOW_S:
+            since, dx, dy = now, 0, 0
+        self.push = since, dx, dy = since, dx + x, dy + y
+        return max(abs(dx), abs(dy)) >= _PUSH_PX
+
+    def touch(self):
+        """A person used the mouse or keyboard."""
+        if self.handoff:
+            self.touched = time.monotonic()
+        else:
+            self.signal()
+
+    def hand_back(self):
+        """The owner answered by hand: wait for it to leave before the next action."""
+        self.touched = time.monotonic()
+        self.handoff = True
+
+    def settle(self, sleep):
+        deadline = time.monotonic() + _HANDOFF_WAIT_S
+        while self.handoff:
+            now = time.monotonic()
+            if now - self.touched >= _HANDOFF_QUIET_S:
+                self.push = (0.0, 0, 0)
+                self.handoff = False
+            elif now >= deadline:
+                from app.mcp.computer_use.errors import ActionError
+                raise ActionError("USER_BUSY", "The user is still using the mouse or keyboard, so control has "
+                                  "not started. Nothing was sent. The approval still holds: repeat this call.")
+            else:
+                sleep(.05)
 
     def signal(self):
         rev = self.call.revision
@@ -111,6 +180,13 @@ class Takeover:
             self.call.takeover(rev)
         if self.pending == rev:
             self.pending = None
+
+
+def settle(session_id, sleep):
+    """Before an approved task acts, wait until the owner's hands are off."""
+    watch = _watch
+    if watch and watch.call.session_id == session_id:
+        watch.settle(sleep)
 
 
 # Only timing, never keys, characters or pointer history. Start with a full
@@ -234,7 +310,7 @@ def _win32_event_filter(msg, data):
     elif msg in (0x100, 0x104) and not (data.flags & _LLKHF_INJECTED):
         watch = _watch
         if watch:
-            watch.signal()
+            watch.touch()
     return True  # Observe; never swallow the user's keys.
 
 
@@ -378,7 +454,7 @@ class SafeInput:
         with self._guard():
             watch = _watch
             if watch and watch.call.session_id == self.session_id:
-                watch.placed = (tuple(point), time.monotonic())
+                watch.left = (_cursor() if sys.platform == "win32" else None, time.monotonic())
             global _placement
             if self.borrow_stamp is not None:
                 _placement = (tuple(point), time.monotonic())

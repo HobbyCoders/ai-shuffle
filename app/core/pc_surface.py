@@ -92,10 +92,10 @@ class DesktopSurface:
         return None
 
     def denial(self):
-        from app.mcp.computer_use_sdk import CALL_PAUSED
+        from app.mcp.computer_use_sdk import call_paused
 
         permit = self.active()
-        return CALL_PAUSED if permit is not None and permit.paused else None
+        return call_paused(permit) if permit is not None and permit.paused else None
 
     def accepts(self, name, args):
         permit = self.active()

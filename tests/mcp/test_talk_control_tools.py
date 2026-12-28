@@ -389,6 +389,7 @@ async def test_human_input_preempts_and_requires_a_new_view(pc, direct, call, mo
     pc.keyboard.press.assert_called_once_with("shift")
     watcher = sdk.safety.Takeover(permit.call, asyncio.get_running_loop())
     monkeypatch.setattr(sdk.safety, "_watch", watcher)
+    monkeypatch.setattr(sdk.safety, "_cursor", lambda: (100, 100))
     keyboard = sdk.safety._win32_event_filter
     keyboard(0x100, SimpleNamespace(time=1, flags=16, vkCode=65))
     watcher.pointer(0x201, SimpleNamespace(flags=1))
@@ -397,7 +398,8 @@ async def test_human_input_preempts_and_requires_a_new_view(pc, direct, call, mo
     if event == "key":
         keyboard(0x100, SimpleNamespace(time=1, flags=0, vkCode=65))
     else:
-        watcher.pointer({"move": 0x200, "button": 0x201, "wheel": 0x20A}[event], SimpleNamespace(flags=0))
+        watcher.pointer({"move": 0x200, "button": 0x201, "wheel": 0x20A}[event],
+                        SimpleNamespace(flags=0, pt=SimpleNamespace(x=130, y=100)))
     assert watcher.pending == 0
     await asyncio.sleep(0)
     assert permit.paused and talk_control.overlay_state()["status"] == "Paused"
@@ -414,6 +416,42 @@ async def test_human_input_preempts_and_requires_a_new_view(pc, direct, call, mo
     assert after["screenshot_id"] != before["screenshot_id"]
     assert not (await direct(args)).get("isError")
     pc.keyboard.type.assert_called_once_with("a")
+
+
+async def test_only_a_push_of_the_mouse_takes_control(direct, call, monkeypatch):
+    """Noise, a resting hand and a pointer moved by software are not a person."""
+    import asyncio
+
+    safety = sdk.safety
+    at = [500, 500]
+    clock = [100.0]
+    monkeypatch.setattr(safety, "_cursor", lambda: tuple(at))
+    monkeypatch.setattr(safety, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    watcher = safety.Takeover(call.lease.call, asyncio.get_running_loop())
+    monkeypatch.setattr(safety, "_watch", watcher)
+
+    def move(dx, dy=0, *, came_from=None):
+        x, y = came_from or at
+        clock[0] += .008
+        watcher.pointer(0x200, SimpleNamespace(flags=0, pt=SimpleNamespace(x=x + dx, y=y + dy)))
+        at[:] = x + dx, y + dy
+
+    for _ in range(400):
+        move(0)
+        move(2)
+        move(-2, 1)
+        move(0, -1)
+    at[:] = 1500, 900  # an app, or the agent, placed the pointer elsewhere
+    move(0)
+    watcher.left = ((500, 500), clock[0])  # an event from just before the agent's own move
+    move(1, came_from=(500, 500))
+    watcher.pointer(0x202, SimpleNamespace(flags=0))
+    assert watcher.pending is None and not call.lease.paused
+    for _ in range(4):
+        move(4)
+    assert watcher.pending == call.lease.revision
+    await asyncio.sleep(0)
+    assert call.lease.paused and call.lease.taken
 
 
 async def test_wrong_search_text_never_presses_enter(pc, direct, monkeypatch):
@@ -452,13 +490,15 @@ async def test_reaching_for_idle_arrow_does_not_clear_it(pc, direct, call, monke
     assert arrow is not None
     watcher = sdk.safety.Takeover(lease, asyncio.get_running_loop())
     monkeypatch.setattr(sdk.safety, "_watch", watcher)
+    monkeypatch.setattr(sdk.safety, "_cursor", lambda: (100, 100))
+    moved = SimpleNamespace(flags=0, pt=SimpleNamespace(x=160, y=100))
     lease.running = None
-    watcher.pointer(0x200, SimpleNamespace(flags=0))
+    watcher.pointer(0x200, moved)
     await asyncio.sleep(0)
     assert talk_control.overlay_state()["mark"] is arrow
     lease.pending["old"] = 0
     lease.pause()
-    watcher.pointer(0x200, SimpleNamespace(flags=0))
+    watcher.pointer(0x200, moved)
     await asyncio.sleep(0)
     assert lease.hold_revision != lease.revision
 

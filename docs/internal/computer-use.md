@@ -270,6 +270,21 @@ Live also keeps foreground targeting. Only direct calls may pass `app` to a batc
 input hook fails at startup, chat actions report `mode=foreground` and use
 foreground control too.
 
+### When the owner takes over
+
+During direct control a click, a wheel turn, a key press or a push of the mouse
+pauses the task (`safety.Takeover`). A push is 12 pixels of travel in half a
+second. Less is noise: a mouse that nobody moves still reports steps of 0 to 2
+pixels. A pointer that the agent or an app placed adds no travel.
+
+The hand that answered the card is still on the mouse, so an approved task
+starts in a handoff. Its first action waits until the mouse and keyboard have
+been quiet for 0.6 seconds, and input before then only restarts that wait. After 15
+seconds the call fails with `USER_BUSY`; the approval holds and the agent can
+repeat the call. A typed or spoken follow-up starts a new handoff. Esc and Stop
+work throughout. After a takeover the tools say so, and if the turn ends that
+way the stop reason is `takeover`.
+
 ### Direct control in Claude chats
 
 Typed Claude turns get the same card, foreground control, takeover and tools
