@@ -89,7 +89,9 @@ describe('computerUse emergency stop', () => {
 	it('says when the owner took over, during the task and after it', async () => {
 		getStatus.mockResolvedValue({ ...status(true, true), active: true, voice_control: true,
 			approved_task: true, taken_over: true, host_session_id: 'chat' });
+		vi.mocked(notify).mockClear();
 		await computerUse.refresh();
+		expect(notify).not.toHaveBeenCalled();
 		expect(computerUse.modeText).toContain('You took over');
 		expect(stopNotice('takeover')?.detail).toContain('You took over');
 	});

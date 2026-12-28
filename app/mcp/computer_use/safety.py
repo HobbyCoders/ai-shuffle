@@ -6,6 +6,7 @@ import logging
 import sys
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 
 from app.mcp.computer_use import abort
@@ -82,7 +83,7 @@ class Takeover:
         self.pending = None
         self.mouse = None
         self.left = None  # where the pointer was before the agent moved it, and when
-        self.push = (0.0, 0, 0)  # window start, travel in it
+        self.steps = deque()  # (when, dx, dy) of the last half second
         self.handoff = handoff
         self.touched = time.monotonic()
         self._dpi = False
@@ -132,11 +133,11 @@ class Takeover:
         if not steps:
             return True  # Unreadable pointer: never assume that nobody is there.
         x, y = min(steps, key=lambda step: max(abs(step[0]), abs(step[1])))
-        since, dx, dy = self.push
-        if now - since > _PUSH_WINDOW_S:
-            since, dx, dy = now, 0, 0
-        self.push = since, dx, dy = since, dx + x, dy + y
-        return max(abs(dx), abs(dy)) >= _PUSH_PX
+        if x or y:
+            self.steps.append((now, x, y))
+        while self.steps and now - self.steps[0][0] > _PUSH_WINDOW_S:
+            self.steps.popleft()
+        return max(abs(sum(step[i] for step in self.steps)) for i in (1, 2)) >= _PUSH_PX
 
     def touch(self):
         """A person used the mouse or keyboard."""
@@ -154,8 +155,9 @@ class Takeover:
         deadline = time.monotonic() + _HANDOFF_WAIT_S
         while self.handoff:
             now = time.monotonic()
+            if physical_held():  # A drag or a held key makes no events while it rests.
+                self.touched = now
             if now - self.touched >= _HANDOFF_QUIET_S:
-                self.push = (0.0, 0, 0)
                 self.handoff = False
             elif now >= deadline:
                 from app.mcp.computer_use.errors import ActionError

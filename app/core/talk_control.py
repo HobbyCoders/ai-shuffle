@@ -211,6 +211,8 @@ class Lease:
                 self.running.revision = revision
                 if self.task:
                     self.running.heard(revision)
+                    if self.taken >= 0:  # A noise is not the owner's answer to a takeover.
+                        self.hold_revision = self.taken = revision
 
     def close(self) -> None:
         global _call
@@ -463,10 +465,14 @@ def delivered(runtime, row_id: str, *, row=None) -> None:
         if not permit or not _call or _call.running is not permit:
             return
         revision = _call.pending.pop(row_id, None)
+        if revision is not None and _call.taken >= 0:
+            if _call.task:  # an aside may have carried the hold to this revision
+                _call.hold_revision = -1
+            _call.taken = -1
         if revision is None and _typed_correction(permit, row_id, row):
             _call.revision += 1
             revision = _call.revision
-            _call.hold_revision = -1
+            _call.hold_revision = _call.taken = -1
             _call.mark = _call.pointer = None
             _call.need_view = True
             _call.response = ""

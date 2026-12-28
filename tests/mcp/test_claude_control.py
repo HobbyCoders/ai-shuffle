@@ -137,7 +137,9 @@ async def test_takeover_pauses_until_a_typed_correction(claude, tmp_path, monkey
 
 async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkeypatch):
     """The owner clicks Approve, then lets go of the mouse. That must not end control."""
+    held = []
     monkeypatch.setattr(safety, "_cursor", lambda: (100, 100))
+    monkeypatch.setattr(safety, "physical_held", lambda: bool(held))
     monkeypatch.setattr(safety, "_HANDOFF_QUIET_S", .2)
     monkeypatch.setattr(safety, "_HANDOFF_WAIT_S", .1)
     await grant(claude, tmp_path, monkeypatch)
@@ -155,6 +157,12 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
     assert busy["is_error"] and "USER_BUSY" in busy["text"] and "approval still holds" in busy["text"]
     assert not permit.paused
 
+    monkeypatch.setattr(safety, "_HANDOFF_WAIT_S", .4)
+    held.append("a drag, resting with the button down")
+    busy = await claude.call(DESKTOP + "computer_batch", batch, tid="drag")
+    assert busy["is_error"] and "USER_BUSY" in busy["text"]
+    held.clear()
+
     monkeypatch.setattr(safety, "_HANDOFF_WAIT_S", 5)
     push()
     result = await claude.call(DESKTOP + "computer_batch", batch, tid="two")  # waits for the hand
@@ -168,6 +176,18 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
         assert result["is_error"] and "The user took over" in result["text"]
     result = await claude.call("Bash", {}, tid="shell")
     assert result["is_error"] and "The user took over" in result["text"]
+
+    for revision in (1, 2):  # a noise in a call pauses and resumes, but answers nothing
+        permit.call.pause()
+        permit.call.continue_work(revision)
+        assert permit.paused and talk_control.taken_over(SID)
+    permit.call.submitted("spoken", 2)  # the instruction that the last sound turned out to be
+    talk_control.delivered(claude.chat.runtime, "spoken")
+    assert not permit.paused and not talk_control.taken_over(SID)
+    monkeypatch.setattr(watcher, "handoff", False)
+    push()
+    await asyncio.sleep(0)
+    assert permit.paused and talk_control.taken_over(SID)
 
     row = {"source": "user", "id": "go", "prompt": "Go on", "payload": {"person_entered": True}}
     talk_control.delivered(claude.chat.runtime, "go", row=row)

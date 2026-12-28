@@ -446,9 +446,13 @@ async def test_only_a_push_of_the_mouse_takes_control(direct, call, monkeypatch)
     watcher.left = ((500, 500), clock[0])  # an event from just before the agent's own move
     move(1, came_from=(500, 500))
     watcher.pointer(0x202, SimpleNamespace(flags=0))
+    clock[0] += 1
+    move(0)  # a push counts from its own start, not from the last noise
+    clock[0] += .48
+    move(6)
+    clock[0] += .02
     assert watcher.pending is None and not call.lease.paused
-    for _ in range(4):
-        move(4)
+    move(6)
     assert watcher.pending == call.lease.revision
     await asyncio.sleep(0)
     assert call.lease.paused and call.lease.taken

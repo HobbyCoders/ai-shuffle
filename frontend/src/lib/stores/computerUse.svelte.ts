@@ -299,7 +299,7 @@ class ComputerUseStore {
 				const remote = !!this.sessionId;
 				const active = this.hostOnly ? s.active : this.showControls;
 				const wasActive = remote ? this.#wasActive : ComputerUseStore.#hostActive;
-				if (active && !wasActive && !computerUse.panelOpen && s.mode !== 'paused') {
+				if (active && !wasActive && !computerUse.panelOpen && s.mode !== 'paused' && !s.taken_over) {
 					notify(`AI Shuffle is controlling ${s.display_label ?? 'your screen'}`, {
 						severity: 'info', duration_ms: 4000
 					});
