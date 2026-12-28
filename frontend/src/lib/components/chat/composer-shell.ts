@@ -95,8 +95,6 @@ export interface ComposerSpeedState {
 	ultrafastSupported: boolean;
 	/** The chat's Fast runs as Ultrafast. */
 	ultrafastEnabled: boolean;
-	/** How the model's Ultrafast is paid for (a ChatGPT plan or API pricing), for its cost line. */
-	ultrafastBilling: 'plan' | 'api';
 }
 
 /** What the phone composer's status line and tools say about the chat's run. */

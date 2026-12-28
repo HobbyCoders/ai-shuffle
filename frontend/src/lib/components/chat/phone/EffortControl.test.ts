@@ -16,7 +16,7 @@ const options = [
 interface Shown {
 	options: ComposerSetupState['effortOptions']; value: string | null; defaultValue?: string | null; onSelect: (value: string) => unknown;
 	fastSupported?: boolean; fastEnabled?: boolean; fastPending?: boolean; onToggleFast?: () => void;
-	ultrafastSupported?: boolean; ultrafastEnabled?: boolean; ultrafastBilling?: 'plan' | 'api'; onSelectSpeed?: (speed: ComposerSpeed) => void;
+	ultrafastSupported?: boolean; ultrafastEnabled?: boolean; onSelectSpeed?: (speed: ComposerSpeed) => void;
 }
 /** The chat's settings as ControlsDock hands them on (`setup`). */
 const shown = ({ options, value, defaultValue, onSelect, onToggleFast, onSelectSpeed, fastSupported, ...speed }: Shown) => ({
@@ -202,7 +202,6 @@ describe('EffortControl — Ultrafast through the corner bolt', () => {
 		expect(screen.getByRole('button', { name: 'Fast mode' })).toBe(bolt());
 		expect(bolts()).toBe(1);
 		expect(screen.queryByRole('radiogroup')).toBeNull();
-		expect(screen.queryByTestId('ultrafast-cost')).toBeNull();
 		await fireEvent.click(bolt());
 		expect(onToggleFast).toHaveBeenCalledOnce();
 		expect(onSelectSpeed).not.toHaveBeenCalled();
@@ -223,8 +222,6 @@ describe('EffortControl — Ultrafast through the corner bolt', () => {
 		expect(bolt().getAttribute('title')).toMatch(/Click for Fast/);
 		expect(bolts()).toBe(1);
 		expect(bolt().classList.contains('tiers')).toBe(true);
-		// Standard costs nothing extra, so nothing is said about it.
-		expect(screen.queryByTestId('ultrafast-cost')).toBeNull();
 		await fireEvent.click(bolt());
 		expect(onSelectSpeed).toHaveBeenLastCalledWith('fast');
 
@@ -235,8 +232,6 @@ describe('EffortControl — Ultrafast through the corner bolt', () => {
 		expect(bolts()).toBe(1);
 		expect(card.classList.contains('fast-active')).toBe(true);
 		expect(card.classList.contains('ultrafast-active')).toBe(false);
-		// The price is there before Ultrafast is picked.
-		expect(screen.getByTestId('ultrafast-cost')).toBeTruthy();
 		await fireEvent.click(bolt());
 		expect(onSelectSpeed).toHaveBeenLastCalledWith('ultrafast');
 
@@ -246,17 +241,13 @@ describe('EffortControl — Ultrafast through the corner bolt', () => {
 		expect(bolt().getAttribute('title')).toMatch(/back to Standard/);
 		expect(bolts()).toBe(2);
 		expect(card.classList.contains('ultrafast-active')).toBe(true);
-		expect(screen.getByTestId('ultrafast-cost')).toBeTruthy();
+		// No word about what a speed costs (owner, 2026-12-27).
+		expect(document.querySelector('.notes')?.textContent?.trim()).toBe('');
 		// One hit target in every tier (the width rule rides on this class).
 		expect(bolt().classList.contains('tiers')).toBe(true);
 		await fireEvent.click(bolt());
 		expect(onSelectSpeed).toHaveBeenLastCalledWith('standard');
 		expect(onSelectSpeed).toHaveBeenCalledTimes(3);
 		expect(onToggleFast).not.toHaveBeenCalled();
-
-		// A ChatGPT sign-in pays with its plan, not by the API's price.
-		await view.rerender(shown({ ...props, fastEnabled: true, ultrafastEnabled: true, ultrafastBilling: 'plan' }));
-		expect(bolts()).toBe(2);
-		expect(screen.getByTestId('ultrafast-cost').textContent).not.toMatch(/API|price/i);
 	});
 });

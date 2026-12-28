@@ -13,21 +13,6 @@ export const SPEED_NAMES: Record<ComposerSpeed, string> = {
 	ultrafast: 'Ultrafast'
 };
 
-/** How the picked model's Ultrafast is paid for: a ChatGPT plan's allowance or API pricing. */
-export type UltrafastBilling = 'plan' | 'api';
-
-/**
- * Inline cost note for the speed picker. Only the phone's effort bar (`short`)
- * shows a note for ChatGPT plans.
- */
-export function ultrafastCost(billing: UltrafastBilling, short = false): string {
-	if (billing === 'plan') {
-		return short ? 'Ultrafast uses about 8x the plan allowance' : '';
-	}
-	return short ? 'Ultrafast costs several times the Standard price'
-		: 'Ultrafast is the fastest tier. It costs several times the Standard API price.';
-}
-
 export const SPEED_OPTIONS: { value: ComposerSpeed; label: string; title: string }[] = [
 	{ value: 'standard', label: 'Standard', title: 'Standard: the normal speed and price.' },
 	{ value: 'fast', label: 'Fast', title: 'Fast: faster output at a higher price. Switching clears the prompt cache.' },

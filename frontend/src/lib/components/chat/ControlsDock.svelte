@@ -37,7 +37,6 @@
 		supportsAutoPermission,
 		isFastModeCapable,
 		isUltrafastCapable,
-		ultrafastBilling,
 		isRegistryHydrated,
 		isReroute
 	} from '$lib/constants/models';
@@ -198,7 +197,6 @@
 	// still runs the chat, offer Fast on/off: a cycle would ask it for Ultrafast
 	// forever and never come round to Standard. A handoff lifts it.
 	const ultrafastSupported = $derived(fastSupported && isUltrafastCapable(modelValue) && !ultrafastRefusedHere($activeSession));
-	const speedBilling = $derived(ultrafastBilling(modelValue));
 	// The same reset for the dearer tier: a model without it runs the chat on
 	// Fast (Standard where Fast is gone too, which the effect above handles).
 	// Not before the registry has answered, which would drop every pick on load.
@@ -464,7 +462,7 @@
 			// Whatever the model is called here: a send carries the speed even when only another worker can run the model.
 			speed: fastSupported ? {
 				fastEnabled: fastMode, fastPending, fastWaitsForNextMessage,
-				ultrafastSupported, ultrafastEnabled: ultrafastMode, ultrafastBilling: speedBilling
+				ultrafastSupported, ultrafastEnabled: ultrafastMode
 			} : null,
 			accessMode: permissionValue,
 			bypass: permissionValue === 'bypassPermissions',

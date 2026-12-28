@@ -94,7 +94,7 @@ describe('the status line', () => {
 });
 
 describe('the bolt on the effort bar', () => {
-	const fast = { fastEnabled: false, fastPending: false, fastWaitsForNextMessage: false, ultrafastSupported: false, ultrafastEnabled: false, ultrafastBilling: 'api' as const };
+	const fast = { fastEnabled: false, fastPending: false, fastWaitsForNextMessage: false, ultrafastSupported: false, ultrafastEnabled: false };
 	const tiers = { ...fast, ultrafastSupported: true };
 	const withSpeed = (speed: Record<string, unknown> | null, over: Record<string, unknown> = {}) => ({ setup: { ...setup, ...over, speed } });
 	const bolt = () => screen.getByTestId('speed-bolt') as HTMLButtonElement;
@@ -130,13 +130,11 @@ describe('the bolt on the effort bar', () => {
 		await fireEvent.click(bolt());
 		await view.rerender(withSpeed({ ...tiers, fastEnabled: true }) as any);
 		expect(bolt().getAttribute('aria-label')).toBe('Speed: Fast');
-		// Read before the tap that picks it.
-		expect(notes()).toEqual(['Ultrafast costs several times the Standard price']);
 		await fireEvent.click(bolt());
-		await view.rerender(withSpeed({ ...tiers, fastEnabled: true, ultrafastEnabled: true, ultrafastBilling: 'plan' }) as any);
+		await view.rerender(withSpeed({ ...tiers, fastEnabled: true, ultrafastEnabled: true }) as any);
 		expect(bolt().getAttribute('aria-label')).toBe('Speed: Ultrafast');
 		expect(bolt().querySelectorAll('svg')).toHaveLength(2);
-		expect(notes()).toEqual(['Ultrafast uses about 8x the plan allowance']);
+		expect(notes()).toEqual([]);
 		await fireEvent.click(bolt());
 		expect(onSelectSpeed.mock.calls).toEqual([['fast'], ['ultrafast'], ['standard']]);
 		expect(bar()).toBeTruthy();
@@ -182,7 +180,7 @@ describe('the bolt on the effort bar', () => {
 		line({ onEffort: vi.fn(), ...withSpeed({ ...fast, fastEnabled: true, fastWaitsForNextMessage: true }) });
 		expect(document.body.textContent).not.toContain('next message');
 		await fireEvent.click(word('effort')!);
-		expect(notes()).toEqual(['Fast costs more', 'Fast mode turns on with your next message. This turn finishes at its current speed.']);
+		expect(notes()).toEqual(['Fast mode turns on with your next message. This turn finishes at its current speed.']);
 		await fireEvent.keyDown(document.body, { key: 'Escape' });
 		await waitFor(() => expect(bar()).toBeNull());
 		expect(document.body.textContent).not.toContain('next message');

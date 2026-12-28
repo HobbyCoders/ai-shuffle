@@ -64,12 +64,10 @@ A tap on the effort word turns the line into a bar: the level's name, the bar (o
 
 **The word** shows the speed as the desktop's label does (`SpeedLabel.svelte`): a slow sheen for Fast, a quicker double one for Ultrafast; with reduced motion a tint and one or two bolts, in a slot that is always there. Nothing on the line moves when the speed changes. Its accessible name says it: "Effort: High, Fast".
 
-**What it costs and when it counts** is a note that floats over the bar, only while the bar is open and only when there is something to say. It takes no room and no taps:
+**When it counts** is a note that floats over the bar, only while the bar is open and only when there is something to say. It takes no room and no taps. What a speed costs is not said (owner, 2026-12-27):
 
 | When | The note says |
 | --- | --- |
-| Fast or Ultrafast is on and the route carries Ultrafast | What Ultrafast costs here: "Ultrafast uses about 8x the plan allowance", or "Ultrafast costs several times the Standard price" on an API key. So it is read before the tap that picks Ultrafast. |
-| Fast is on and the route has no Ultrafast | "Fast costs more" |
 | The running turn keeps its speed | That the change applies from the next message, as on the desktop |
 
 | The model | The word | The bar holds |
@@ -216,7 +214,7 @@ The task and watch list (`RunningTasksList`), one tap from the composer while so
 
 ## Wording
 
-Every label is one the app already uses, with these exceptions: "Tools", the tool button's name; "Speed", the word for a model with Fast and no levels; "Fast costs more" over the effort bar; "Context 62%", "Plan 6% left" and "Key $0.40 left" on the status line; the Permission line "Asks before every tool", and the sheet title "Watches" where the list holds watches only. The tools keep the desktop composer's accessible names ("Toggle live browser view", "Toggle terminal", "Vault: 1 waiting for you"). The jump in the Model sheet's search row reuses the heading it leads to, "Context limit", with a down arrow; its accessible name names the model, "Go to Context limit for Opus 5.5". The section's heading is "Context limit for" and the model's name, where today it is "Context limit"; in the one-window shapes the sentence under it is as short as the two windows' line: "Compacts near 262K", or "No known limit, so no usage percentage". The label over the first card is the model's name alone.
+Every label is one the app already uses, with these exceptions: "Tools", the tool button's name; "Speed", the word for a model with Fast and no levels; "Context 62%", "Plan 6% left" and "Key $0.40 left" on the status line; the Permission line "Asks before every tool", and the sheet title "Watches" where the list holds watches only. The tools keep the desktop composer's accessible names ("Toggle live browser view", "Toggle terminal", "Vault: 1 waiting for you"). The jump in the Model sheet's search row reuses the heading it leads to, "Context limit", with a down arrow; its accessible name names the model, "Go to Context limit for Opus 5.5". The section's heading is "Context limit for" and the model's name, where today it is "Context limit"; in the one-window shapes the sentence under it is as short as the two windows' line: "Compacts near 262K", or "No known limit, so no usage percentage". The label over the first card is the model's name alone.
 
 "Fixed for this chat" is in a fixed tile's accessible name. The setting that was "Tool access" is named "Permission". "Edits" is short for "Accept edits" on the tile; the page and the accessible names say it in full.
 

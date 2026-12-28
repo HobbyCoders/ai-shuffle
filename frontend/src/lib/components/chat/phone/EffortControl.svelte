@@ -3,13 +3,13 @@
 	 * EffortControl: the composer's one effort control. The reasoning-effort bar
 	 * with the level in words before it and the speed's bolt after it, on the
 	 * composer's status line (ComposerLine) and in a new chat's panel
-	 * (ComposerPanel). What a speed costs, and when a change counts, is said
-	 * only when there is something to say.
+	 * (ComposerPanel). When a change of speed counts only from the next message,
+	 * it says so.
 	 */
 	import { fastAppliesNotice, speedAppliesNotice } from '$lib/utils/fast-outcome';
 	import EffortBar from '../EffortBar.svelte';
 	import SpeedBolt from '../SpeedBolt.svelte';
-	import { SPEED_NAMES, pickedSpeed, shownSpeed, ultrafastCost, type ComposerSpeed } from '../speed-tier';
+	import { SPEED_NAMES, pickedSpeed, shownSpeed, type ComposerSpeed } from '../speed-tier';
 	import '../speed-energy.css';
 	import type { ComposerSetupState } from '../composer-shell';
 	import { phoneLayout } from './phone-layout.svelte';
@@ -40,9 +40,6 @@
 	const notes = $derived.by(() => {
 		if (!speed || !speedAdjusts || speed.fastPending) return [];
 		const all: { id: string; text: string }[] = [];
-		if (speedNow !== 'standard') {
-			all.push(speed.ultrafastSupported ? { id: 'ultrafast-cost', text: ultrafastCost(speed.ultrafastBilling, true) } : { id: 'fast-cost', text: 'Fast costs more' });
-		}
 		if (speed.fastWaitsForNextMessage) {
 			all.push({ id: 'fast-applies-notice', text: speed.ultrafastSupported ? speedAppliesNotice(pickedSpeed(speed)) : fastAppliesNotice(speed.fastEnabled) });
 		}
