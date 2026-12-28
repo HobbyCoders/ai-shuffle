@@ -18,6 +18,10 @@ html[data-platform='desktop'] .settings-shell .st-btn.dense { border-radius: 13p
 
 /* An open item's name, and a page without a list its own. */
 html[data-platform='desktop'] .settings-shell :is(.st-dhn h2, .st-page-title h1) { font-size: 31px; font-weight: 640; line-height: 38px; letter-spacing: -0.032em; }
+/* Beside its count and its button in a narrow window the name gives way in size, never mid-word. */
+@container st-list (max-width: 460px) {
+	html[data-platform='desktop'] .settings-shell .st-page-title h1 { font-size: 22px; line-height: 30px; letter-spacing: -0.024em; }
+}
 html[data-platform='desktop'] .view-shell[data-mode='page'] .st-dhn h2 { font-size: 40px; line-height: 50px; letter-spacing: -0.036em; }
 html[data-platform='desktop'] .settings-shell .st-dhs { font-size: 14.5px; line-height: 21px; }
 html[data-platform='desktop'] .settings-shell :is(.st-gt, .st-lg:not(.compact)) { font-size: 18px; font-weight: 620; line-height: 26px; letter-spacing: -0.016em; }
