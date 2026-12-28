@@ -245,6 +245,37 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
     assert abort.stop_reason(SID) == "takeover" and abort.user_caused("takeover")
 
 
+async def test_words_spoken_before_a_takeover_do_not_end_it(claude, tmp_path, monkeypatch):
+    """The transcript of a call arrives after the speech, and after a push of the mouse."""
+    from tests.test_talk_voice import stream
+
+    await grant(claude, tmp_path, monkeypatch)
+    permit = claude.surface.active()
+    lease = permit.call
+    voice = stream()
+    voice.lease = lease
+
+    def speak():
+        voice.count_mic(b"\x01\x00" * 50)
+        voice.count_mic(bytes(100))
+
+    async def hand_over(turn, *words):
+        for text in words:
+            await voice.caption("user", text)
+        lease.submitted(turn, lease.revision)
+        talk_control.delivered(claude.chat.runtime, turn)
+
+    speak()
+    lease.takeover(lease.revision)
+    await hand_over("before", "Use the other", " folder.")
+    assert permit.paused and talk_control.taken_over(SID)
+    speak()
+    await hand_over("after", "Go on", " with that.")
+    assert not permit.paused and not talk_control.taken_over(SID)
+
+    voice.revoke_control()
+
+
 async def test_a_later_turn_gets_its_own_grant(claude, tmp_path, monkeypatch):
     """The bridge starts in one turn and serves the next ones too."""
     chat = claude.chat

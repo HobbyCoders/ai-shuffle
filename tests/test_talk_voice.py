@@ -34,7 +34,7 @@ class Lease:
     def __init__(self):
         self.events = []
 
-    def pause(self):
+    def pause(self, *, began=True):
         self.revision += 1
 
     def continue_work(self, revision):

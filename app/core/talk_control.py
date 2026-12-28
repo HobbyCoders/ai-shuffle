@@ -201,10 +201,13 @@ class Lease:
         if resumed:
             abort.cancel_inflight(self.session_id, reason="correction pending")
 
-    def pause(self) -> None:
+    def pause(self, *, began: bool = True) -> None:
+        """A sound or message. ``began`` is false for the late words of one already heard."""
         with _lock:
             if self is not _call:
                 return
+            if not began and self.taken == self.revision:
+                self.taken += 1  # Those words were spoken before the owner took over.
             self.revision += 1
             self.mark = self.pointer = None
             self.need_view = self.direct and bool(self.apps)

@@ -799,7 +799,7 @@ class VoiceStream:
                 await self.websocket.send_json(event)
 
     def _control_pause(self, *, noise=False) -> None:
-        self.lease.pause()
+        self.lease.pause(began=noise)
         # Delegation advances delegated_seq before the storage write. Do not
         # mistake a command in that gap for an empty noise-only utterance.
         self._control_from_seq = self.delegated_seq
