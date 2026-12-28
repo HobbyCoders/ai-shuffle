@@ -58,6 +58,9 @@ export function followMenuRoom(area: HTMLElement, newPage: boolean): () => void 
 	const words = area.querySelector<HTMLElement>('.textarea-wrapper');
 	const chat = area.closest<HTMLElement>('.chat-view');
 	const island = area.closest<HTMLElement>('.chat-island');
+	// What stands over the chat's top: the desktop window's header bar, and a new page's notices.
+	const bar = chat?.closest('.main-content')?.querySelector<HTMLElement>('.edge-drag') ?? null;
+	const notices = newPage ? area.closest('.chat-input-container')?.querySelector<HTMLElement>('.page-notices') ?? null : null;
 	if (!words || !chat || !island || typeof ResizeObserver === 'undefined') return () => {};
 	const place = () => {
 		// A new chat's words may still be on their way up from the keyboard: measure where they come to rest.
@@ -70,7 +73,7 @@ export function followMenuRoom(area: HTMLElement, newPage: boolean): () => void 
 		const buttons = newPage ? area.querySelector('.send-cluster')?.getBoundingClientRect().top : undefined;
 		const line = newPage ? undefined : area.querySelector('.composer-line')?.getBoundingClientRect().top;
 		const { side, edge, room } = placeMenu({
-			top: Math.max(0, seen.top), bottom: buttons ?? seen.bottom, textTop: text.top, textBottom: text.bottom, lineTop: line, below: newPage
+			top: Math.max(0, seen.top, ...[bar, notices].map((node) => (node?.offsetHeight ? node.getBoundingClientRect().bottom : 0))), bottom: buttons ?? seen.bottom, textTop: text.top, textBottom: text.bottom, lineTop: line, below: newPage
 		});
 		// What the menu is positioned in: the words on a new chat's page, else the box.
 		const within = newPage ? box : island.getBoundingClientRect();
@@ -81,7 +84,7 @@ export function followMenuRoom(area: HTMLElement, newPage: boolean): () => void 
 	};
 	place();
 	const observer = new ResizeObserver(place);
-	for (const node of [chat, island, words, ...area.children]) observer.observe(node);
+	for (const node of [chat, island, words, bar, notices, ...area.children]) if (node) observer.observe(node);
 	return () => {
 		observer.disconnect();
 		delete area.dataset.menu;

@@ -226,8 +226,30 @@ await runJourney({
 				const words = await page.locator('.tiptap-editor').boundingBox(), over = await notices.boundingBox();
 				expect(words.y >= over.y + over.height && words.height > 40, `the words start under the notice (${JSON.stringify({ words, over })})`);
 				await dismiss.click();
-				await composer(page).press('ControlOrMeta+a');
-				await composer(page).press('Backspace');
+				const box = composer(page);
+				const write = async (lines) => {
+					await box.press('ControlOrMeta+a');
+					await box.press('Backspace');
+					for (const [at, line] of lines.entries()) {
+						if (at) await box.press('Shift+Enter');
+						await box.pressSequentially(line);
+					}
+				};
+				await mark('a file menu over a draft');
+				await write(['Short line', 'file @src/']);
+				await page.locator('.autocomplete-breadcrumb').getByRole('button', { name: '@' }).click({ trial: true });
+				await expectClearHeaderBar(page, 'file menu');
+				await page.keyboard.press('Escape');
+				await mark('a notice over a draft that just fitted');
+				await write(Array(6).fill('sixteen letters.'));
+				const hidden = () => page.locator('.tiptap-editor').evaluate((el) => el.scrollHeight > el.clientHeight + 4 && getComputedStyle(el).overflowY === 'hidden');
+				expect(!(await hidden()), 'the draft fits, or scrolls');
+				await page.locator('.chat-input-container input[type="file"]').first().setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('note') });
+				await notices.getByText('Upload failed').waitFor();
+				await page.waitForTimeout(300);
+				expect(!(await hidden()), 'with less room the draft scrolls');
+				await dismiss.click();
+				await write([]);
 				await page.setViewportSize(size);
 				await mark('put the list away');
 				await press(page, 'Hide sidebar');

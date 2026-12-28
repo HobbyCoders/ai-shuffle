@@ -1046,6 +1046,8 @@
 			});
 		});
 	});
+	// A notice that comes or goes gives the same words another room.
+	$effect(() => { void noticesHeight; void tick().then(fitWords); });
 	/** The branch list under a new chat's line is open. */
 	let branchListOpen = $state(false);
 	/**
