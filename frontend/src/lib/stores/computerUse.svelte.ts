@@ -123,15 +123,10 @@ class ComputerUseStore {
 		return this.escapeAvailable && !this.controlError ? 'Press Esc on that computer to stop.' : '';
 	}
 
-	/** Which safeguard is missing on that computer: the marker's absence takes more words. */
-	get unguarded(): '' | 'esc' | 'overlay' {
-		return !this.overlayAvailable ? 'overlay' : !this.escapeAvailable ? 'esc' : '';
-	}
-
-	/** How to stop it where Esc or the on-screen marker is missing. Shown at every width. */
+	/** Shown for the whole task, folded or not. Esc needs no such line: it is
+	    only armed while the agent uses the real mouse and keyboard. */
 	get warning(): string {
-		if (!this.active || this.connectionLost || !this.unguarded) return '';
-		return (this.escapeHint || 'Use Stop to end it.') + (this.overlayAvailable ? '' : ' Screen overlay unavailable.');
+		return this.active && !this.connectionLost && !this.overlayAvailable ? 'No screen overlay.' : '';
 	}
 
 	/** What is happening, in a few words, and what it means for the person there. */
@@ -152,10 +147,17 @@ class ComputerUseStore {
 		}
 	}
 
-	/** The app being worked in, where that says more than the state alone. */
+	/** What it does in {@link place}; together they replace the state's title. */
+	get verb(): string {
+		return this.status?.approved_task ? 'Using'
+			: ['borrowing', 'foreground'].includes(this.status?.mode ?? '') ? 'Using the mouse in' : 'Working in';
+	}
+
+	/** The app being worked in, where that is known. */
 	get place(): string {
 		if (!this.status || !this.active || this.connectionLost || this.status.taken_over) return '';
-		if (this.status.approved_task) return this.apps[0] ?? '';
+		// Several approved apps don't say which one is in use.
+		if (this.status.approved_task) return this.status.app || (this.apps.length === 1 ? this.apps[0] : '');
 		if (this.status.voice_control || ['paused', 'waiting'].includes(this.status.mode ?? '')) return '';
 		return this.status.app ?? '';
 	}

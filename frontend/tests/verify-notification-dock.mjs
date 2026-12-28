@@ -548,6 +548,63 @@ for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
 	}
 }
 
+// Two computers at once: nothing the upper one does may move the lower Stop.
+// Esc arms only while the agent borrows the mouse; a turn can end while folded.
+for (const [width, zoom] of [[412, 1], [412, 2], [860, 1], [1440, 1]]) {
+	const page = await browser.newPage({ viewport: { width: width / zoom, height: Math.floor(915 / zoom) }, deviceScaleFactor: zoom });
+	const status = { available: true, enabled: true, active: true, remote: true, mode: 'working', overlay_available: true };
+	const host = { ...status, remote: false, host_session_id: 'other', chat_title: 'Invoices' };
+	await page.route(url => url.pathname === '/api/v1/computer-use/status', route =>
+		route.fulfill({ json: new URL(route.request().url()).searchParams.has('session_id') ? status : host }));
+	await page.goto(`${base}?sidebar=0&computer=1`);
+	const upper = page.getByLabel('Computer use controls', { exact: true });
+	const lower = page.getByLabel('Computer use on this host').getByRole('button');
+	await lower.waitFor();
+	await page.evaluate(() => document.fonts.ready);
+	const at = `${width}px, ${zoom}x`;
+	const show = async changes => {
+		Object.assign(status, changes);
+		await page.evaluate(() => window.__dock.refresh());
+	};
+	const modes = async (where, own) => {
+		const box = await lower.boundingBox(), mine = own && await own.boundingBox();
+		for (const mode of ['waiting', 'borrowing', 'working', 'paused', 'foreground', 'working']) {
+			await show({ mode, escape_available: ['borrowing', 'foreground'].includes(mode), app: 'Long app name '.repeat(8) });
+			assert.deepEqual(await lower.boundingBox(), box, `${where}: ${mode} moved the lower Stop at ${at}`);
+			if (own) assert.deepEqual(await own.boundingBox(), mine, `${where}: ${mode} moved its own Stop at ${at}`);
+		}
+		return box;
+	};
+	await modes('banner', upper.getByRole('button', { name: /^Stop/ }));
+	await page.evaluate(() => window.__dock.setSound(true));
+	await page.waitForTimeout(50);
+	assert.deepEqual(await upper.evaluate(bar => {
+		const edge = bar.getBoundingClientRect();
+		return [...bar.querySelectorAll('button')].filter(b => {
+			const r = b.getBoundingClientRect();
+			return r.width && (r.left < edge.left || r.right > edge.right || r.bottom > edge.bottom);
+		}).map(b => b.ariaLabel);
+	}), [], `the sound button fits at ${at}`);
+	await page.evaluate(() => window.__dock.setSound(false));
+	// The narrowest bar drops its dots, and folding with them.
+	const fold = upper.getByRole('button', { name: 'Hide computer use message' });
+	if (await fold.isVisible()) await fold.click();
+	else assert.ok(width / zoom < 240, `the bar folds at ${at}`);
+	const folded = await modes('folded', upper.getByRole('button', { name: /^Stop/ }));
+	await show({ active: false, stop_reason: 'completed' });
+	await page.getByText('The turn ended').waitFor();
+	assert.deepEqual(await lower.boundingBox(), folded, `a folded bar's end moved the lower Stop at ${at}`);
+
+	await show({ active: true, stop_reason: null, mode: 'working' });
+	await page.evaluate(() => window.__dock.openPanel('computer'));
+	await page.getByRole('region', { name: 'Computer use', exact: true }).waitFor();
+	const inPanel = await modes('panel');
+	await show({ active: false, stop_reason: 'completed' });
+	assert.deepEqual(await lower.boundingBox(), inPanel, `the turn's end moved the panel's lower Stop at ${at}`);
+	await page.close();
+	console.log(`ok  computer use: two computers at ${at}`);
+}
+
 // Check actual hit targets (not just screenshots), including both banner slots.
 for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
 	const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });

@@ -220,7 +220,7 @@ describe('desktop panel', () => {
 		store.selectSession('another');
 		render(ComputerUseBanner);
 		expect(await screen.findByText(/Invoices/)).toBeTruthy();
-		expect(screen.getByText(/overlay unavailable/i)).toBeTruthy();
+		expect(screen.getByText(/no screen overlay/i)).toBeTruthy();
 		expect(screen.queryByText(/Esc\b/)).toBeNull();
 		expect(screen.queryByText('Show desktop')).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'Stop computer use' }));

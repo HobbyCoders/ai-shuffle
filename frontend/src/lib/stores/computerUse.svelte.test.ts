@@ -96,18 +96,19 @@ describe('computerUse emergency stop', () => {
 		expect(stopNotice('takeover')?.title).toBe('You took over');
 	});
 
-	it('names the approved app, and says which safeguard is missing', async () => {
+	it('names the app in use, and says when the screen overlay is missing', async () => {
 		const task = { ...status(true, true), active: true, voice_control: true, approved_task: true,
 			apps: ['Notepad'], host_session_id: 'chat', escape_available: true, overlay_available: true };
 		getStatus.mockResolvedValue(task);
 		await computerUse.refresh();
 		expect([computerUse.place, computerUse.warning]).toEqual(['Notepad', '']);
-		getStatus.mockResolvedValue({ ...task, escape_available: false });
+		getStatus.mockResolvedValue({ ...task, apps: ['Calculator', 'Notepad'], escape_available: false });
 		await computerUse.refresh();
-		expect(computerUse.warning).toBe('Use Stop to end it.');
-		getStatus.mockResolvedValue({ ...task, overlay_available: false });
+		expect([computerUse.place, computerUse.state.title, computerUse.warning]).toEqual(['', 'Using this computer', '']);
+		getStatus.mockResolvedValue({ ...task, apps: ['Calculator', 'Notepad'], app: 'Notepad', overlay_available: false });
 		await computerUse.refresh();
-		expect(computerUse.warning).toMatch(/Press Esc.*overlay unavailable/);
+		expect([computerUse.verb, computerUse.place]).toEqual(['Using', 'Notepad']);
+		expect(computerUse.warning).toBe('No screen overlay.');
 	});
 
 	it('updates display and cursor from the same status snapshot', async () => {

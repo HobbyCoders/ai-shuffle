@@ -59,16 +59,18 @@
 	<!-- A fixed room: the other computer's Stop sits right under these words. -->
 	<div class="summary">
 		<div class="mode" role="status">
-			<h2>{desktop.state.title}</h2>
+			{#if desktop.place}<h2 class="placed" title={desktop.place}>{desktop.verb} {desktop.place}</h2>
+			{:else}<h2>{desktop.state.title}</h2>{/if}
 			<p>{desktop.state.detail || desktop.escapeHint || (status?.active ? 'Use Stop to end it.' : '')}</p>
 		</div>
 		<div class="where">
 			<h3 class="worker-heading" aria-label={name} use:workerHeading={[name, desktop.hostName]}></h3>
-			<span class="app">{status?.active ? desktop.place || status.app || status.display_label || '' : ''}</span>
+			<span class="app">{status?.active ? (!desktop.place && status.app) || status.display_label || '' : ''}</span>
 		</div>
 		{@render desktop.hostBanner?.()}
 	</div>
 	<div class="body">
+		{#if desktop.warning}<p class="warning">{desktop.warning}</p>{/if}
 		{#if desktop.controlError}<p class="problem" role="alert">{desktop.controlError}</p>{/if}
 		{#if status?.active && !status.voice_control}
 			{#if status.image && !paused && !desktop.connectionLost}
@@ -149,6 +151,8 @@
 	.summary :global(.computer-stack) { padding-bottom: 14px; }
 	.summary :global(.cu-bar) { box-shadow: var(--float-edge); }
 	.mode { min-height: 52px; }
+	/* With another computer's Stop below, no wording may move it. */
+	.summary:has(:global(.computer-stack)) .mode { min-height: 80px; }
 	h2 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 640; letter-spacing: -0.03em; text-wrap: balance; overflow-wrap: anywhere; }
 	.mode p { margin: 2px 0 0; min-height: 20px; color: var(--muted-foreground); overflow-wrap: anywhere; }
 	.where { display: flex; gap: 8px; margin: 8px 0 14px; min-width: 0; font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
@@ -157,7 +161,10 @@
 
 	.body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 20px 16px; display: flex; flex-direction: column; gap: 16px; }
 	.body > * { flex: none; }
-	.problem { margin: 0; color: var(--destructive); }
+	.problem, .warning { margin: 0; }
+	.problem { color: var(--destructive); }
+	.warning { color: var(--muted-foreground); }
+	.placed { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	figure { margin: 0; }
 	.screen { position: relative; overflow: hidden; border-radius: var(--radius-card); background: var(--muted); box-shadow: var(--float-edge); }
 	.empty { display: grid; place-items: center; min-height: 168px; margin: 0; padding: 20px; text-align: center; color: var(--muted-foreground); box-shadow: none; }
@@ -192,6 +199,7 @@
 		.summary { padding-inline: 12px; }
 		.body { padding-inline: 12px; }
 		.mode { min-height: 86px; }
+		.summary:has(:global(.computer-stack)) .mode { min-height: 116px; }
 		h2 { font-size: 18px; line-height: 24px; }
 		.controls { padding-inline: 12px; gap: 6px; }
 		.controls button { gap: 6px; font-size: 13px; }

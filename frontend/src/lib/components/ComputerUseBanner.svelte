@@ -8,6 +8,7 @@
 			node.title = name;
 			node.textContent = name;
 			node.style.whiteSpace = 'nowrap';
+			node.style.overflow = 'hidden';
 			if (node.clientWidth && node.scrollWidth > node.clientWidth) {
 				const middle = (text: string[], n: number) => text.slice(0, n).join('') + '…' + text.slice(-n).join('');
 				let low = 0, high = Math.floor(chars.length / 2);
@@ -18,9 +19,12 @@
 					else low = n;
 				}
 				const short = middle(chars, low);
-				node.textContent = !low || short === middle(Array.from(other), low) ? name : short;
+				const whole = !low || short === middle(Array.from(other), low);
+				node.textContent = whole ? name : short;
+				// Only a name that can't be shortened may wrap. The rest hold one
+				// line, so a longer hint beside them can't push Stop down.
+				if (whole) node.style.whiteSpace = node.style.overflow = '';
 			}
-			node.style.whiteSpace = '';
 		}
 		fit();
 		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
@@ -71,16 +75,17 @@
 	const chat = $derived(computerUse.showControls);
 	const local = $derived(hasChat && localComputer.showControls);
 	const peerName = $derived(computerUse.status?.remote ? computerUse.peerName : computerUse.hostName);
-	type Ended = { name: string; title: string; detail: string; unguarded: typeof computerUse.unguarded };
+	type Ended = { name: string; title: string; detail: string; roomy: boolean };
 	let chatEnded = $state<Ended | null>(null);
 	let localEnded = $state<Ended | null>(null);
 	let localFirst = $state(false);
 	let lastSession: string | null = null;
 	let lastChat = '', lastHost = '';
 	// A finished bar keeps its size, so the other computer's Stop stays put.
-	let chatUnguarded: Ended['unguarded'] = '', hostUnguarded: Ended['unguarded'] = '';
-	function ended(name: string, reason: string | null, unguarded: Ended['unguarded']): Ended {
-		return { name, unguarded, ...(stopNotice(reason) ?? { title: 'Computer use ended', detail: 'You have control.' }) };
+	// Once a warning took a line, the line stays reserved for that whole task.
+	let chatRoomy = $state(false), hostRoomy = $state(false);
+	function ended(name: string, reason: string | null, roomy: boolean): Ended {
+		return { name, roomy, ...(stopNotice(reason) ?? { title: 'Computer use ended', detail: 'You have control.' }) };
 	}
 	$effect(() => {
 		if (lastSession !== computerUse.sessionId) {
@@ -90,19 +95,21 @@
 			collapsed = false;
 		}
 		if (chat) {
+			if (!lastChat) chatRoomy = false;
+			if (computerUse.warning) chatRoomy = true;
 			lastChat = peerName;
-			chatUnguarded = computerUse.unguarded;
 			chatEnded = null;
 		} else if (lastChat) {
-			if (!computerUse.active) chatEnded = ended(lastChat, computerUse.stopReason, chatUnguarded);
+			if (!computerUse.active) chatEnded = ended(lastChat, computerUse.stopReason, untrack(() => chatRoomy));
 			lastChat = '';
 		}
 		if (local) {
+			if (!lastHost) hostRoomy = false;
+			if (localComputer.warning) hostRoomy = true;
 			lastHost = computerUse.hostName;
-			hostUnguarded = localComputer.unguarded;
 			localEnded = null;
 		} else if (lastHost) {
-			if (hasChat && !localComputer.active) localEnded = ended(lastHost, localComputer.stopReason, hostUnguarded);
+			if (hasChat && !localComputer.active) localEnded = ended(lastHost, localComputer.stopReason, untrack(() => hostRoomy));
 			lastHost = '';
 		}
 		if (!hasChat) localEnded = null;
@@ -167,16 +174,20 @@
 	{@const store = host ? localComputer : computerUse}
 	{@const notice = host ? localEnded : chatEnded}
 	{@const name = notice?.name ?? (host ? computerUse.hostName : peerName)}
-	{@const hide = !host && collapsed && !notice}
+	{@const folded = !host && collapsed}
+	{@const hide = folded && !notice}
 	{@const dismiss = () => {
 		if (!computerUse.panelOpen && host === localFirst) (host ? computerUse : localComputer).guardStop();
 		if (host) localEnded = null; else chatEnded = null;
 	}}
 	{@const label = host ? 'Computer use on this host' : 'Computer use controls'}
 	{@const state = notice ?? (hasChat ? store.state : { title: doing, detail: '' })}
-	{@const warning = !notice && store.working ? store.warning : ''}
+	{@const warning = notice ? '' : store.warning}
+	{@const roomy = notice ? notice.roomy : !!warning || (host ? hostRoomy : chatRoomy)}
+	{@const placed = !notice && (hasChat || store.status?.approved_task) && store.place}
+	{@const sound = !notice && !host && $voiceCallState.status === 'live' && !!$voiceCallState.pcAudioTask}
 	{@const chatTitle = host ? store.status?.chat_title || 'Another chat' : hasChat ? '' : store.displayLabel}
-	<aside class="cu-bar control" class:host class:collapsed={hide} class:stopped={!!notice} class:lost={store.connectionLost} data-unguarded={(notice ?? store).unguarded || undefined}
+	<aside class="cu-bar control" class:host class:collapsed={folded} class:roomy class:stopped={!!notice} class:lost={store.connectionLost}
 		aria-label={notice?.title ?? label} data-testid={notice ? undefined : 'computer-use-banner'}>
 		{#if host || notice}
 			<span class="cu-mark"><DotMatrix pattern={notice || !store.working ? 'idle' : 'pulse'} /></span>
@@ -188,8 +199,8 @@
 		<div class="cu-copy" role={hide ? undefined : 'status'} use:expireNotice={notice ? dismiss : undefined}>
 			{#if !hide}
 				<p class="cu-title">
-					{#if !notice && hasChat && store.place}
-						<span class="cu-mode placed"><span class="cu-verb">{store.status?.approved_task ? 'Using' : store.status?.mode === 'borrowing' || store.status?.mode === 'foreground' ? 'Using the mouse in' : 'Working in'}&nbsp;</span><span class="cu-target">{store.place}</span></span>
+					{#if placed}
+						<span class="cu-mode placed"><span class="cu-verb">{store.verb}&nbsp;</span><span class="cu-target">{placed}</span></span>
 					{:else}
 						<span class="cu-mode">{state.title}{#if !notice && store.status?.mode === 'paused' && !store.status.voice_control}<span class="sr-only">. {state.detail}</span>{/if}</span>
 					{/if}
@@ -199,16 +210,16 @@
 				<h3 class="worker-heading" aria-label={name} use:workerHeading={[name, host ? computerUse.peerName : computerUse.hostName]}></h3>
 				{#if !hide}
 					{#if chatTitle && !notice}<span class="cu-target">{chatTitle}</span>{/if}
-					{#if !warning}<span class="cu-hint">{state.detail || store.escapeHint || 'Use Stop to end it.'}</span>{/if}
 				{/if}
+				<span class="cu-hint">{state.detail || store.escapeHint || 'Use Stop to end it.'}</span>
 			</div>
-			{#if warning && !hide}<p class="cu-warning">{warning}</p>{/if}
+			{#if warning}<p class="cu-warning">{warning}</p>{/if}
 		</div>
-		<div class="cu-actions">
+		<div class="cu-actions" class:sound>
 			{#if notice}
 				<button class="cu-icon" aria-label="Dismiss computer use status" onclick={dismiss}><X size={16} /></button>
 			{:else}
-				{#if !host && $voiceCallState.status === 'live' && $voiceCallState.pcAudioTask}
+				{#if sound}
 					<PcSoundButton />
 				{/if}
 				{#if !host && !hide && computerUse.sessionId}
@@ -257,7 +268,8 @@
 
 
 <style>
-	.computer-stack { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; width: 100%; gap: 8px; }
+	/* The dock clips at its top edge; the pad keeps the pill's outline inside. */
+	.computer-stack { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; width: 100%; gap: 8px; padding-top: 1px; box-sizing: border-box; }
 
 	/* The Git pill's surface. Its shadow fits the dock, which clips a wider one. */
 	.cu-bar {
@@ -286,8 +298,10 @@
 	.stopped, .lost {
 		--live-dot-off: color-mix(in oklab, var(--foreground) 12%, var(--popover));
 	}
-	.control.collapsed { width: auto; max-width: 100%; }
-	.control.collapsed .cu-copy { min-height: 0; }
+	/* Folded, it is one low row that also holds the words of its ending. */
+	.control.collapsed { --room: 39px; width: auto; max-width: 100%; }
+	.control.collapsed.roomy { --room: 58px; }
+	.collapsed .cu-mode { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 	.cu-mark { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; }
 	button.cu-mark:hover { background: var(--hover-overlay); }
@@ -305,9 +319,11 @@
 	.collapsed .worker-heading { max-width: 100%; }
 	.cu-hint { flex: none; max-width: 100%; }
 	/* A missing safeguard gets a line of its own, whatever the width. */
-	.control[data-unguarded] { --room: 58px; }
-	.control[data-unguarded='overlay'] { --room: 76px; }
+	.control:not(.collapsed).roomy { --room: 58px; }
 	.cu-warning { margin: 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
+
+	/* Folded, only a screen reader still gets the hint. */
+	.collapsed .cu-hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 	.cu-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
 	button { display: inline-flex; align-items: center; justify-content: center; flex: none; border: 0; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
@@ -325,11 +341,10 @@
 
 	/* Less room: the state and the computer stay, the rest is for a screen reader. */
 	@container (max-width: 560px) {
-		.control { --room: 59px; }
+		.control:not(.collapsed) { --room: 59px; }
 		.cu-open { width: 36px; padding: 0; }
 		.cu-open span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-		.control[data-unguarded] { --room: 78px; }
-		.control[data-unguarded='overlay'] { --room: 114px; }
+		.control:not(.collapsed).roomy { --room: 78px; }
 		.cu-line .cu-hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 		.worker-heading { max-width: 100%; }
 		.cu-line .cu-target { max-width: 60%; }
@@ -344,9 +359,9 @@
 		.control:not(.collapsed) { grid-template-columns: minmax(0, 1fr); }
 		.control:not(.collapsed) .cu-mark { display: none; }
 		.collapsed { gap: 0 6px; }
-		.control { --room: 99px; }
-		.control[data-unguarded] { --room: 135px; }
-		.control[data-unguarded='overlay'] { --room: 171px; }
+		.control:not(.collapsed) { --room: 99px; }
+		.control:not(.collapsed).roomy { --room: 136px; }
+		.control.collapsed.roomy { --room: 76px; }
 		.cu-mode { font-size: 13px; }
 		/* The app's name keeps one line of its own, so no name moves Stop. */
 		.cu-mode.placed { display: grid; grid-template-columns: minmax(0, 1fr); }
@@ -354,6 +369,9 @@
 		.cu-line { flex-wrap: wrap; }
 		.cu-line .cu-target { max-width: 100%; }
 		.cu-stop { padding: 0 12px; }
+		.sound { gap: 4px; }
+		.sound .cu-stop { min-width: 0; padding: 0; font-size: 13px; }
+		.sound .cu-stop :global(svg) { display: none; }
 	}
 	@media (pointer: coarse) {
 		.cu-stop, .cu-open, .cu-icon, .cu-mark { height: 44px; }

@@ -332,6 +332,13 @@ async def test_a_direct_yes_never_joins_another_requests_grant(claude, tmp_path,
     assert access.info(SID)["apps"] == ["Calculator"]
     allowed = args is ARGS and agent is None
     assert result["is_error"] is not allowed and bool(claude.surface.active()) is allowed
+    if allowed:  # the bar names the approved task's app, not the other grant's
+        from app.api import computer_use
+
+        monkeypatch.setattr(computer_use, "get_computer_use_input_mode", lambda: "shared_desktop")
+        activity.record(1, session_id=SID)
+        status = await computer_use._status(computer_use.PanelQuery(session_id=SID))
+        assert status.approved_task and status.apps == ["Notepad"]
 
 
 @pytest.mark.parametrize("call", ["voice", "delegated"])
