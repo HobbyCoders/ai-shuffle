@@ -140,6 +140,8 @@
 	.index .panel-filters { flex: 0 1 auto; min-width: 0; padding: 0; }
 	.index .panel-body { flex: 1 0 auto; display: block; overflow: visible; padding-top: 18px; padding-bottom: 56px; }
 	.index .panel-body:has(:global(.list-hero)) { display: flex; flex-direction: column; }
+	/* Search results stand in for the list: nothing of it is left to jump up the page. */
+	.index .panel-body:has(:global(> nav:empty)) { display: none; }
 	.index .panel-footer { padding-block: 0 32px; }
 	@container view-panel (max-width: 560px) { .page-name h1 { font-size: 32px; line-height: 40px; } }
 	/* The column beside an open item: its name leads back to the page. */

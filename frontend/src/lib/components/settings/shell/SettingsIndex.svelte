@@ -81,7 +81,7 @@
 		<ChevronLeft /><span>Back to chats</span>
 	</button>
 {/snippet}
-<ViewPanel title="Settings" listLabel="Settings categories" onkeydown={onPanelKeydown} footer={platform.isMobile || sidePanel.list ? undefined : footer}>
+<ViewPanel title="Settings" listLabel="Settings categories" onkeydown={onPanelKeydown} footer={platform.isMobile || sidePanel.list || searching ? undefined : footer}>
 	{#snippet search()}<SettingsSearch bind:query />{/snippet}
 	<nav class="settings-index" aria-label="Settings">
 	{#if !searching}
