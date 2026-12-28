@@ -1,6 +1,10 @@
 """Transient desktop tools for the primary model during approved Windows control."""
 from __future__ import annotations
 
+import json
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from app.core import talk_control
 
 PREFIX = "mcp__computer-use__"
@@ -58,6 +62,9 @@ def host_instructions(prompt, prefix, security, override):
 class DesktopSurface:
     """A per-request view; no changes to the pooled registry or chat's prompt."""
 
+    #: Whether the engine puts live frames into the model's requests.
+    live = True
+
     def __init__(self, session_id, engine, *, instructions=None):
         self.session_id = session_id
         self.instructions = instructions
@@ -71,6 +78,18 @@ class DesktopSurface:
     def wired(self, action):
         name = PREFIX + action
         return bool(self.engine.registry.get(name) and self.engine._tool_wired(name))
+
+    def main_caller(self):
+        """Whether the tool call running now is the chat's own."""
+        return True
+
+    def available(self):
+        """Whether an approval could switch this chat to direct control."""
+        return all(self.wired(name) for name in ("computer_batch", "screenshot"))
+
+    def brief(self):
+        """Rules the grant itself must carry, for an engine that cannot project them."""
+        return None
 
     def denial(self):
         from app.mcp.computer_use_sdk import CALL_PAUSED
@@ -153,6 +172,10 @@ class DesktopSurface:
                                        if s.kind != "tools" and not (
                                            s.kind == "extra" and s.text.startswith("# Code mode\n")))
             system = (system or "").replace(system_guidance(), "") + "\n\n" + RULE
+        return system, self.schemas()
+
+    def schemas(self):
+        """The direct controller's tools, as an API request lists them."""
         native = []
         for action in TOOLS:
             if not self.wired(action):
@@ -199,4 +222,92 @@ class DesktopSurface:
             # Responses otherwise makes every optional field mandatory, even
             # no-op marks on each click. The executor still validates every step.
             native.append({**schema, "strict": False})
-        return system, native
+        return native
+
+
+CLI_PREFIX = "mcp__fluid_bundled__"
+# Loads the schemas of deferred tools. It runs nothing itself.
+CLI_LOADER = "ToolSearch"
+CLI_ONLY = (
+    "Direct desktop control is on until this turn ends. Only these desktop tools work: "
+    + ", ".join(TOOLS) + ". Put clicks, keys and typing in computer_batch actions; to switch or "
+    "add an app, set app on computer_batch. Do not use code, a shell, files or subagents instead."
+)
+CLI_MAIN_ONLY = "Only the main chat can use tools during direct desktop control. Stop and report back."
+_subagent: ContextVar[str | None] = ContextVar("claude_desktop_subagent", default=None)
+
+
+class ClaudeSurface(DesktopSurface):
+    """The same direct control for a chat that Claude Code runs.
+
+    Claude Code owns its requests: the system prompt and tool list are fixed
+    for its process, and it keeps the history. So the rules and the exact input
+    schemas arrive with the grant, every call outside the surface is refused
+    where the CLI asks (its own tools) or at the bridge (ours), and the model
+    sees the desktop in each action's result, not in live frames.
+    """
+
+    live = False
+
+    def active(self):
+        # Hooks and bridge calls arrive on tasks that outlive the turn that
+        # started them. Read the live turn's slot, not the task's.
+        from app.core.session_runtime import get_live_runtime
+
+        permit = getattr(get_live_runtime(self.session_id), "talk_permit", None)
+        return permit if permit is not None and permit.call.direct else None
+
+    def wired(self, action):
+        name = PREFIX + action
+        return bool(self.engine.registry.get(name) and self.engine._bridge_tool_permitted(name))
+
+    def main_caller(self):
+        return _subagent.get() is None
+
+    def available(self):
+        # Without the CLI's hook its own shell would stay open during control.
+        return self.main_caller() and self.engine.tool_calls_gated and super().available()
+
+    def cli_refusal(self, name, *, bridged, agent_id):
+        """Judge a call before the CLI runs it or asks anyone about it."""
+        permit = self.active()
+        if permit is None:
+            return None
+        if agent_id:
+            return CLI_MAIN_ONLY
+        if bridged and name.startswith(PREFIX):
+            return None  # bridge_call answers, as this tool's own result
+        if permit.paused:
+            return self.denial()
+        return None if name == CLI_LOADER and not bridged else CLI_ONLY
+
+    @contextmanager
+    def bridge_call(self, name, args, agent_id):
+        """Run one bridged call as part of the live turn. Yields a refusal or None."""
+        token = _subagent.set(agent_id)
+        try:
+            if agent_id is not None:
+                yield CLI_MAIN_ONLY if self.active() is not None else None
+                return
+            with talk_control.serving(self.session_id):
+                yield None if self.accepts(name, args) else self.denial() or CLI_ONLY
+        finally:
+            _subagent.reset(token)
+
+    def brief(self):
+        tools = {schema["name"].removeprefix(PREFIX): schema for schema in self.schemas()}
+        load = ",".join(CLI_PREFIX + PREFIX + name for name in tools)
+        inputs = "\n".join(
+            f"{name}: {tools[name]['description']}\nInput schema: "
+            + json.dumps(tools[name]["input_schema"], separators=(",", ":"))
+            for name in ("computer_batch", "zoom") if name in tools
+        )
+        return (
+            "# Direct desktop control\n"
+            "The owner approved direct control for this turn. Until it ends, these rules replace the "
+            "\"Computer use\" section of your instructions: control is in the foreground, and it works in "
+            f"full-screen apps. {RULE}\n\n{CLI_ONLY}\n"
+            f"If a tool's schema is not loaded, call {CLI_LOADER} once with \"select:{load}\".\n\n"
+            "These two take the input below, whatever their loaded schema says.\n" + inputs + "\n\n"
+            "Control ends with this turn. In a later turn call request_access again."
+        )
