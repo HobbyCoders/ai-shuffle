@@ -59,35 +59,14 @@ def _x11() -> bool:
 # on an input lock here could deadlock with SendInput on the executor thread.
 _watch = None
 
-# A mouse with nobody pushing it still reports: sensor noise, a resting hand and
-# moves of zero pixels arrive many times a second. Only a push takes control.
-_PUSH_PX = 12
-_PUSH_WINDOW_S = .5
-# After an approval the owner's hand is still on the mouse or keyboard they
-# answered with. The task starts once it has been off them this long.
-_HANDOFF_QUIET_S = .6
-_HANDOFF_WAIT_S = 15.0
-
-
-def _cursor():
-    import ctypes
-    from ctypes import wintypes
-    point = wintypes.POINT()
-    return (point.x, point.y) if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)) else None
-
 
 class Takeover:
-    def __init__(self, call, loop, *, handoff=False):
+    def __init__(self, call, loop):
         self.call = call
         self.loop = loop
         self.pending = None
         self.mouse = None
-        self.left = None  # where the pointer was before the agent moved it, and when
-        self.steps = deque()  # (when, dx, dy) of the last half second
-        self.handoff = handoff
-        self.since = 0.0  # when the last handoff ended; earlier travel no longer counts
-        self.touched = time.monotonic()
-        self._dpi = False
+        self.placed = None
 
     def start(self):
         global _watch
@@ -110,11 +89,81 @@ class Takeover:
         # Ignore injected buttons/wheels and a SetCursorPos echo, not a
         # nearby physical move. No input contents leave the hook.
         if not data.flags & 1 and _watch is self:
+            if msg == 0x200 and self.placed:
+                point, when = self.placed
+                if time.monotonic() - when < .1 and point == (data.pt.x, data.pt.y):
+                    return True
+            self.signal()
+        return True
+
+    def signal(self):
+        rev = self.call.revision
+        if (self.pending == rev or self.call.hold_revision == rev or
+                not (self.call.running or self.call.pending)):
+            return
+        self.pending = rev
+        try:
+            self.loop.call_soon_threadsafe(self._deliver, rev)
+        except RuntimeError:  # loop closed during call teardown
+            self.pending = None
+
+    def _deliver(self, rev):
+        if self is _watch:
+            self.call.takeover(rev)
+        if self.pending == rev:
+            self.pending = None
+
+    def placed_at(self, point):
+        """The agent is about to put the pointer here."""
+        self.placed = (tuple(point), time.monotonic())
+
+    def hand_back(self):
+        """The owner's next instruction arrived."""
+
+    def settle(self, sleep):
+        """Wait, before an action, until the owner's hands are off."""
+
+
+# A mouse with nobody pushing it still reports: sensor noise, a resting hand and
+# moves of zero pixels arrive many times a second. Only a push takes control.
+_PUSH_PX = 12
+_PUSH_WINDOW_S = .5
+# After an approval the owner's hand is still on the mouse or keyboard they
+# answered with. The task starts once it has been off them this long.
+_HANDOFF_QUIET_S = .6
+_HANDOFF_WAIT_S = 15.0
+
+
+def _cursor():
+    import ctypes
+    from ctypes import wintypes
+    point = wintypes.POINT()
+    return (point.x, point.y) if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)) else None
+
+
+class TypedTakeover(Takeover):
+    """For a task in a typed chat, whose owner answers with the same mouse and keyboard.
+
+    Their hand letting go of the mouse is not a takeover, and only a message
+    sent after a takeover hands control back (`talk_control.Lease.take`).
+    """
+
+    def __init__(self, call, loop):
+        super().__init__(call, loop)
+        self.left = None  # where the pointer was before the agent moved it, and when
+        self.steps = deque()  # (when, dx, dy) of the last half second
+        self.handoff = True
+        self.since = 0.0  # when the last handoff ended; earlier travel no longer counts
+        self.touched = time.monotonic()
+        self._dpi = False
+
+    def pointer(self, msg, data):
+        if not data.flags & 1 and _watch is self:
             if msg in (0x202, 0x205, 0x208, 0x20C):
                 return True  # Button up: its press already counted.
             handoff = self.handoff  # An event that began in the handoff belongs to it.
             if msg != 0x200 or self._pushed((data.pt.x, data.pt.y)):
-                self.touch(handoff)
+                self.signal(handoff)
         return True
 
     def _pushed(self, point):
@@ -139,17 +188,32 @@ class Takeover:
             self.steps.append((now, x, y))
         while self.steps and (now - self.steps[0][0] > _PUSH_WINDOW_S or self.steps[0][0] < self.since):
             self.steps.popleft()
-        return max(abs(sum(step[i] for step in self.steps)) for i in (1, 2)) >= _PUSH_PX
+        pushed = max(abs(sum(step[i] for step in self.steps)) for i in (1, 2)) >= _PUSH_PX
+        if pushed:
+            self.steps.clear()  # Spent: noise right after a push is not another one.
+        return pushed
 
-    def touch(self, handoff=False):
-        """A person used the mouse or keyboard."""
+    def signal(self, handoff=False):
+        call, rev, at = self.call, self.call.revision, time.time()
         if handoff or self.handoff:
             self.touched = time.monotonic()
-        else:
-            self.signal()
+        elif not call.taken and self.pending != rev:
+            self.pending = rev
+            try:
+                self.loop.call_soon_threadsafe(self._deliver, rev, at)
+            except RuntimeError:  # loop closed during call teardown
+                self.pending = None
+
+    def _deliver(self, rev, at):
+        if self is _watch:
+            self.call.take(at)
+        if self.pending == rev:
+            self.pending = None
+
+    def placed_at(self, point):
+        self.left = (_cursor(), time.monotonic())
 
     def hand_back(self):
-        """The owner answered by hand: wait for it to leave before the next action."""
         self.touched = time.monotonic()
         self.handoff = True
 
@@ -169,26 +233,9 @@ class Takeover:
             else:
                 sleep(.05)
 
-    def signal(self):
-        rev = self.call.revision
-        held = self.call.taken if self.call.task else self.call.hold_revision
-        if self.pending == rev or held == rev or not (self.call.running or self.call.pending):
-            return
-        self.pending = rev
-        try:
-            self.loop.call_soon_threadsafe(self._deliver, rev)
-        except RuntimeError:  # loop closed during call teardown
-            self.pending = None
-
-    def _deliver(self, rev):
-        if self is _watch:
-            self.call.takeover(rev)
-        if self.pending == rev:
-            self.pending = None
-
 
 def settle(session_id, sleep):
-    """Before an approved task acts, wait until the owner's hands are off."""
+    """Before a direct action, wait until the owner's hands are off."""
     watch = _watch
     if watch and watch.call.session_id == session_id:
         watch.settle(sleep)
@@ -315,7 +362,7 @@ def _win32_event_filter(msg, data):
     elif msg in (0x100, 0x104) and not (data.flags & _LLKHF_INJECTED):
         watch = _watch
         if watch:
-            watch.touch()
+            watch.signal()
     return True  # Observe; never swallow the user's keys.
 
 
@@ -459,7 +506,7 @@ class SafeInput:
         with self._guard():
             watch = _watch
             if watch and watch.call.session_id == self.session_id:
-                watch.left = (_cursor() if sys.platform == "win32" else None, time.monotonic())
+                watch.placed_at(point)
             global _placement
             if self.borrow_stamp is not None:
                 _placement = (tuple(point), time.monotonic())

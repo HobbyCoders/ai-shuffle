@@ -272,8 +272,11 @@ foreground control too.
 
 ### When the owner takes over
 
-During direct control a click, a wheel turn, a key press or a push of the mouse
-pauses the task (`safety.Takeover`). A push is 12 pixels of travel in half a
+During direct control the owner's mouse or keyboard pauses the task
+(`safety.Takeover`). In a call and in a native chat any such input does. The
+rest of this section is about typed Claude chats (`safety.TypedTakeover`).
+
+There a click, a wheel turn, a key press or a push of the mouse takes over. A push is 12 pixels of travel in half a
 second. Less is noise: a mouse that nobody moves still reports steps of 0 to 2
 pixels. A pointer that the agent or an app placed adds no travel.
 
@@ -281,12 +284,14 @@ The hand that answered the card is still on the mouse, so an approved task
 starts in a handoff. Its first action waits until the mouse and keyboard have
 been quiet for 0.6 seconds, and input before then only restarts that wait. After 15
 seconds the call fails with `USER_BUSY`; the approval holds and the agent can
-repeat the call. A typed or spoken follow-up starts a new handoff. Esc and Stop
+repeat the call. A follow-up message starts a new handoff. Esc and Stop
 work throughout. After a takeover the tools say so, and if the turn ends that
 way the stop reason is `takeover`.
 
-Only a typed message, or speech that began after the owner's last push, click or
-key press, hands control back. A sound or an instruction said earlier doesn't.
+Only a message sent after the takeover began hands control back, however late it
+is delivered (`talk_control.Lease.take`). Input since then is the hand that typed
+it. A message counts from when the app got it, so one that waits for an upload,
+another worker or the queue keeps its place (`received_at`).
 
 ### Direct control in Claude chats
 

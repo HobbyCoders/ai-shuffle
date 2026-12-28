@@ -44,6 +44,10 @@ def test_acceptance_receipts_belong_only_to_human_inputs(mock_db, monkeypatch, s
     if stamped:
         assert turn["payload"]["owner_input_id"] == turn["id"]
         assert turn["payload"]["owner_message_at"] == 1234.0
+        # A message that waited for its upload or for the queue keeps its place.
+        for received, dated in ((1200.0, 1200.0), (1300.0, 1234.0)):
+            turn = turns.enqueue_turn("receipt-sources", source, payload=payload, received_at=received)
+            assert turn["payload"]["owner_message_at"] == dated
 
 
 def test_enqueue_assigns_increasing_positions_and_reads_back(mock_db):

@@ -389,7 +389,6 @@ async def test_human_input_preempts_and_requires_a_new_view(pc, direct, call, mo
     pc.keyboard.press.assert_called_once_with("shift")
     watcher = sdk.safety.Takeover(permit.call, asyncio.get_running_loop())
     monkeypatch.setattr(sdk.safety, "_watch", watcher)
-    monkeypatch.setattr(sdk.safety, "_cursor", lambda: (100, 100))
     keyboard = sdk.safety._win32_event_filter
     keyboard(0x100, SimpleNamespace(time=1, flags=16, vkCode=65))
     watcher.pointer(0x201, SimpleNamespace(flags=1))
@@ -398,8 +397,7 @@ async def test_human_input_preempts_and_requires_a_new_view(pc, direct, call, mo
     if event == "key":
         keyboard(0x100, SimpleNamespace(time=1, flags=0, vkCode=65))
     else:
-        watcher.pointer({"move": 0x200, "button": 0x201, "wheel": 0x20A}[event],
-                        SimpleNamespace(flags=0, pt=SimpleNamespace(x=130, y=100)))
+        watcher.pointer({"move": 0x200, "button": 0x201, "wheel": 0x20A}[event], SimpleNamespace(flags=0))
     assert watcher.pending == 0
     await asyncio.sleep(0)
     assert permit.paused and talk_control.overlay_state()["status"] == "Paused"
@@ -426,8 +424,9 @@ async def test_only_a_push_of_the_mouse_takes_control(direct, call, monkeypatch)
     at = [500, 500]
     clock = [100.0]
     monkeypatch.setattr(safety, "_cursor", lambda: tuple(at))
-    monkeypatch.setattr(safety, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    watcher = safety.Takeover(call.lease.call, asyncio.get_running_loop())
+    monkeypatch.setattr(safety, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
+    watcher = safety.TypedTakeover(call.lease.call, asyncio.get_running_loop())
+    watcher.handoff = False
     monkeypatch.setattr(safety, "_watch", watcher)
 
     def move(dx, dy=0, *, came_from=None):
@@ -465,8 +464,8 @@ async def test_travel_during_the_handoff_does_not_count_afterwards(direct, call,
     clock = [100.0]
     monkeypatch.setattr(safety, "_cursor", lambda: (100, 100))
     monkeypatch.setattr(safety, "physical_held", lambda: False)
-    monkeypatch.setattr(safety, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    watcher = safety.Takeover(call.lease.call, asyncio.get_running_loop(), handoff=True)
+    monkeypatch.setattr(safety, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
+    watcher = safety.TypedTakeover(call.lease.call, asyncio.get_running_loop())
     monkeypatch.setattr(safety, "_watch", watcher)
 
     def move(at, dx):
@@ -519,15 +518,13 @@ async def test_reaching_for_idle_arrow_does_not_clear_it(pc, direct, call, monke
     assert arrow is not None
     watcher = sdk.safety.Takeover(lease, asyncio.get_running_loop())
     monkeypatch.setattr(sdk.safety, "_watch", watcher)
-    monkeypatch.setattr(sdk.safety, "_cursor", lambda: (100, 100))
-    moved = SimpleNamespace(flags=0, pt=SimpleNamespace(x=160, y=100))
     lease.running = None
-    watcher.pointer(0x200, moved)
+    watcher.pointer(0x200, SimpleNamespace(flags=0))
     await asyncio.sleep(0)
     assert talk_control.overlay_state()["mark"] is arrow
     lease.pending["old"] = 0
     lease.pause()
-    watcher.pointer(0x200, moved)
+    watcher.pointer(0x200, SimpleNamespace(flags=0))
     await asyncio.sleep(0)
     assert lease.hold_revision != lease.revision
 

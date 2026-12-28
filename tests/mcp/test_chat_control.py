@@ -219,6 +219,7 @@ async def test_takeover_needs_person_entered_correction(chat, tmp_path, monkeypa
     await approve(chat, tmp_path, monkeypatch)
     await chat.tools["request_access"](ARGS)
     permit = chat.surface.active()
+    assert type(permit.call.task.watcher) is safety.Takeover  # any input pauses a native task at once
     permit.call.takeover(permit.revision)
     assert permit.paused and "chat" in talk_control.overlay_state()["response"]
     row = {"source": "user", "id": "correct", "prompt": "Use red instead"}

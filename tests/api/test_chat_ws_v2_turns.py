@@ -443,6 +443,37 @@ async def test_handle_queue_message_submits_queue_turn_and_broadcasts(mock_db):
     p.sync.broadcast_queue_updated.assert_awaited()
 
 
+@pytest.mark.parametrize("frame", [
+    {"type": "queue_message", "content": "Use red"}, {"type": "query", "prompt": "Use red"}])
+async def test_a_message_is_dated_when_its_frame_arrives(mock_db, monkeypatch, frame):
+    """Not when the queue admits it, and never by the client: a takeover of the
+    desktop in between must stay newer than the message."""
+    import time
+
+    from starlette.websockets import WebSocketDisconnect
+
+    _make_session("sess-1")
+    monkeypatch.setattr("app.core.turn_manager._kick", lambda sid: None)
+    monkeypatch.setattr("app.core.streaming_status.get_user_streaming_sessions", lambda _user_id: [])
+    clock = [1000.0]
+    monkeypatch.setattr(cwh, "time", MagicMock(wraps=time, time=lambda: clock[0]))
+    submit = cwh.turn_manager.submit_async
+
+    async def slow(*args, **kwargs):
+        clock[0] += 60  # an upload, or another message holding the session
+        return await submit(*args, **kwargs)
+
+    with _Patches() as p, patch.object(cwh.turn_manager, "submit_async", slow):
+        for name in ("register_user_device", "unregister_user_device"):
+            setattr(p.sync, name, AsyncMock())
+        handler = _make_handler()
+        handler.websocket.receive_json = AsyncMock(side_effect=[
+            {**frame, "session_id": "sess-1", "profile": "default", "_received_at": 5}, WebSocketDisconnect(1001)])
+        await handler.run()
+    queued = turns_db.get_queued_turns("sess-1")
+    assert [t["payload"]["owner_message_at"] for t in queued] == [1000.0]
+
+
 async def test_handle_queue_message_without_a_profile_runs_on_the_chats_agent(mock_db):
     """#1531: an omitted profile was written on the turn as none, and the turn
     was refused as it started ("Profile not found: None"). It now names the
