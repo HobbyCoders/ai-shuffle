@@ -102,6 +102,32 @@ it('gives a follow-up to the chat its message made after the composer went away'
 	expect(readDraft(null)).toBeNull();
 });
 
+it('gives a follow-up to the chat its message made, though the send was over long before', async () => {
+	openChat(null);
+	const { view, box } = await send('first');
+	box.editor.commands.insertContent('and then this');
+	view.unmount();
+	// The frame is out and the send has returned; the server has not answered yet.
+	await pause(20);
+	activeSession.setScrollTop(1);
+	expect(readDraft(null)).toContain('and then this');
+	Object.assign(activeSession.current, { sessionId: 'chat-b' });
+	activeSession.setScrollTop(2);
+	expect(readDraft('chat-b')).toContain('and then this');
+	expect(readDraft(null)).toBeNull();
+});
+
+it('never gives a New chat follow-up to a chat opened before its own was made', async () => {
+	openChat(null);
+	const { view, box } = await send('first');
+	box.editor.commands.insertContent('and then this');
+	view.unmount();
+	await pause(20);
+	openChat('chat-b');
+	activeSession.setScrollTop(1);
+	expect(readDraft('chat-b')).toBeNull();
+});
+
 it('leaves a follow-up with its own chat when another chat opens as the composer goes away', async () => {
 	const { view, box } = await send('first');
 	box.editor.commands.insertContent('and then this');

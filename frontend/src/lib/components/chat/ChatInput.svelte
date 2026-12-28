@@ -1754,7 +1754,11 @@
 		// navigation since. Its words belong there if refused (#1444).
 		let madeChat: string | null = null;
 		let away = false;
-		const stopWatchingReason = activeSession.subscribe(s => {
+		// A New chat send is over once its frame is out, before its chat exists.
+		// Only the chat it makes is still watched for then, until the view moves on.
+		let sendOver = false;
+		const stopWatching = activeSession.subscribe(s => {
+			if (sendOver && (!ownsComposer() || getInitGeneration() !== destination.navigation)) return stopWatching();
 			if (s.error !== reasonAtSend.error) reasonSet.error = true;
 			if (s.worktreeError !== reasonAtSend.worktreeError) reasonSet.worktreeError = true;
 			if (destination.chat === null && !madeChat && s.sessionId && getInitGeneration() === destination.navigation) {
@@ -1763,6 +1767,7 @@
 				// after Send leaves the New chat slot for the chat just made.
 				const typedSince = composerGone && ownsComposer() ? readDraft(null) : null;
 				if (typedSince) writeDraft(madeChat, typedSince);
+				if (sendOver) stopWatching();
 			}
 		});
 		const priorDraftJSON = getDraftJSON();
@@ -1883,6 +1888,7 @@
 			dropPendingSend(pendingNote);
 		};
 
+		let sentOut = false;
 		try {
 			let mayGoNow = true;
 			try {
@@ -1920,7 +1926,8 @@
 				// store sends there only for that chat (#1444).
 				stillAtDestination: () => stillAtDestination(destination, composerPlace(), { adoptedOwnChat: true }),
 			});
-			if (sent === false) restoreOnFailure();
+			sentOut = sent !== false;
+			if (!sentOut) restoreOnFailure();
 			else if (ownsComposer() && !mobileComposerDestroyed && getInitGeneration() === sendingNavigation) {
 				if (compactBeforeSend) coldNotice = null;
 				// A first send can adopt a new session id before it resolves (notably
@@ -1936,7 +1943,8 @@
 			// already at dispatch; the release is bound to this send, so a
 			// second call is a no-op and never frees a later send.
 			released?.();
-			stopWatchingReason();
+			sendOver = true;
+			if (!sentOut || destination.chat !== null || madeChat) stopWatching();
 		}
 	}
 
