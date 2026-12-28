@@ -1091,7 +1091,7 @@
 	a.gp-do:only-child { flex: 1; }
 
 	.gp-files { margin-top: 20px; }
-	.gp-files-head { display: flex; justify-content: space-between; margin-bottom: 4px; font-size: 13.5px; line-height: 20px; color: var(--muted-foreground); }
+	.gp-files-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; font-size: 13.5px; line-height: 20px; color: var(--muted-foreground); }
 	.gp-review { padding: 0; border: 0; border-radius: 6px; background: none; color: var(--foreground); font: inherit; font-size: 13.5px; font-weight: 560; cursor: pointer; }
 	.gp-review:hover { text-decoration: underline; text-underline-offset: 3px; }
 	.gp-row { box-sizing: border-box; display: flex; align-items: center; gap: 12px; width: calc(100% + 20px); min-height: 34px; margin: 0 -10px; padding: 6px 10px; border: 0; border-radius: 9px; background: none; color: var(--foreground); font: inherit; font-size: 14px; line-height: 20px; text-align: left; text-decoration: none; cursor: pointer; }
