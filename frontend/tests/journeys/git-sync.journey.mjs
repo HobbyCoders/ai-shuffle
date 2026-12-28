@@ -70,8 +70,8 @@ function setupFor(stage) {
 		await panel.waitFor({ timeout: 15_000 });
 		ctx.panel = panel;
 		const row = stage === 'push-rejected'
-			? panel.getByRole('button', { name: 'Push', exact: true })
-			: panel.getByRole('button', { name: 'Sync', exact: true });
+			? panel.getByRole('button', { name: /^Push \d+ commit/ })
+			: panel.getByRole('button', { name: /^Sync \d+ commit/ });
 		// The checkout's state arrives with the git poll; wait for the row to be live.
 		await row.and(page.locator(':not([disabled])')).waitFor({ timeout: 30_000 });
 		await page.waitForTimeout(800);

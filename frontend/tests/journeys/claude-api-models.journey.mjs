@@ -3,7 +3,7 @@
 // persistence across Settings reopen, real Chat model picker visibility,
 // and long-name wrapping.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, isPhone, openPopup, showSidebar, waitChat } from './lib/app.mjs';
+import { expect, gotoApp, isPhone, openModelPicker, openPlace, waitChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const DEV_CLAUDE_API_MODELS = [
@@ -76,8 +76,7 @@ async function closeModelPicker(page, picker) {
 // key it left open, Providers clicked again closes it onto the list, and the
 // address names each of those pages in turn.
 async function openAnthropicApiKey(page, variant, mark = async () => {}) {
-	if (isPhone(variant)) await showSidebar(page);
-	await page.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Settings', exact: true }).click();
+	await openPlace(page, 'Settings');
 	await mark('open the Providers list');
 	await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('button', { name: 'Providers', exact: true }).click();
 	await mark('open the Claude provider');
@@ -103,9 +102,7 @@ async function openChatModelPicker(page, variant) {
 	}
 	await page.getByRole('button', { name: 'Back to chats', exact: true }).click();
 	await waitChat(page, { surface: 'new' }, { timeout: 30_000 });
-	const picker = page.getByRole('dialog', { name: 'Choose model' });
-	await openPopup(page.getByRole('button', { name: /^Model:/ }).first(), picker);
-	return picker;
+	return openModelPicker(page);
 }
 
 await runJourney({

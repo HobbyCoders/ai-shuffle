@@ -2,7 +2,7 @@
 // Preview-cookie no-project chats intentionally use the restricted chat-uploads lane.
 import { readFileSync } from 'node:fs';
 import { runJourney } from './runner.mjs';
-import { chatState, composer, expect, gotoApp, noProjectPicked, pick, scriptTag, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { chatState, composer, expect, gotoApp, noProjectPicked, pickAgent, scriptTag, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 function cliLog(status) {
@@ -21,11 +21,7 @@ await runJourney({
 			expect(status.seed?.claude_cli?.agent_id, 'fake Claude Code is seeded');
 			await gotoApp(page, status);
 			await waitChat(page, { surface: 'new' });
-			const hero = page.getByRole('region', { name: 'New chat' });
-			const menu = page.getByRole('menu', { name: 'Agent selection' });
-			await pick(hero.getByRole('button', { name: /^Agent:/ }), menu,
-				menu.getByRole('button', { name: 'Dev (Claude Code)', exact: true }),
-				hero.getByRole('button', { name: 'Agent: Dev (Claude Code)' }));
+			await pickAgent(page, 'Dev (Claude Code)');
 			expect(await noProjectPicked(page).isVisible(), 'fresh chat has no project');
 			const retained = `retained-${uniq()}`;
 			const removed = `removed-${uniq()}`;
@@ -39,7 +35,7 @@ await runJourney({
 				// not a fixture that preselects the child's cwd or mode.
 				const parentTag = (await chatState(page)).session;
 				// gotoApp opens the desktop shell, also at a phone viewport.
-				await page.locator('button.title-trigger[aria-current="page"]').click();
+				await page.locator('button.title-trigger[aria-current="page"]').first().click();
 				const response = page.waitForResponse(r => r.url().endsWith('/fork') && r.request().method() === 'POST');
 				await page.getByRole('menuitem', { name: 'Fork chat', exact: true }).click();
 				const result = await (await response).json();

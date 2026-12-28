@@ -1,6 +1,6 @@
 // Real picker DOM with a controlled registry; no provider credentials or calls.
 import { runJourney } from './runner.mjs';
-import { composer, composerPanel, expect, gotoApp, openChatSetup, openPopup, showSidebar, startPhoneChat, toolButton } from './lib/app.mjs';
+import { composer, composerPanel, expect, gotoApp, openModelPicker, openPlace, openPopup, startPhoneChat, toolButton } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const opusProviders = [['Antigravity', 'antigravity'], ['Claude', 'claude'], ['Private Gateway', 'custom']];
@@ -70,11 +70,8 @@ function composerCase(native = false) {
 		setup: (ctx) => load(ctx, native),
 		async act({ page, mark, log }) {
 			await mark('open the composer model picker');
-			// A popover at desktop width; on a phone a new chat's Model is in the panel.
-			if (!(await picker(page).isVisible())) {
-				await openChatSetup(page);
-				await openPopup(page.getByRole('button', { name: /^Model: / }).filter({ visible: true }).first(), picker(page));
-			}
+			// A new chat's Model is in the panel; its list stands beside it, a sheet on a phone.
+			if (!(await picker(page).isVisible())) await openModelPicker(page);
 			await checkRows(page);
 			await mark('search for the same model on different providers');
 			await typeSearch(page, 'opus');
@@ -198,12 +195,7 @@ function phoneSheetCase(native = false) {
 	};
 }
 
-async function showAutomations(page) {
-	const nav = page.getByRole('navigation', { name: 'Workspace', exact: true });
-	if (!await nav.isVisible()) await showSidebar(page);
-	await nav.getByRole('button', { name: 'More', exact: true }).click();
-	await page.getByRole('menuitem', { name: 'Automations', exact: true }).click();
-}
+const showAutomations = (page) => openPlace(page, 'Automations');
 
 const automation = {
 	name: 'automation-reasoning-model',

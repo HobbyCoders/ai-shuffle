@@ -6,7 +6,7 @@
 // as the disposable dev instance's loopback owner (as settings-learned-behaviour
 // does). Adding a sign-in contacts nothing and grants nothing.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openRailPlace, settleServiceWorker, showSidebar, waitAddress } from './lib/app.mjs';
+import { expect, gotoApp, openPlace, settleServiceWorker, waitAddress } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -62,16 +62,15 @@ await runJourney({
 			const field = (name) => page.getByRole('textbox', { name, exact: true }).filter({ visible: true });
 			const row = page.getByRole('button', { name: new RegExp(`^${label}`) }).filter({ visible: true }).first();
 			const emptyDetail = page.getByText('Select a sign-in, or add one.').filter({ visible: true });
-			// The phone app's Back is in the bar at the thumb.
-			const bar = page.locator(mobileShell ? '.page-dock' : '.topbar');
+			// Back is in the bar at the thumb in the phone app, and above the title in a narrow window.
+			const bar = page.locator(mobileShell ? '.page-dock' : '.st-back-row').filter({ visible: true });
 			// Every step below ends on its address: a mark placed before the recorder
 			// read it puts two moves in one step, which reads as a flicker.
 			const list = '?settings=vault';
 			const synced = page.getByText(/Encrypted, and synced to your other workers\./).filter({ visible: true });
 
 			await mark('open Settings > Vault');
-			await showSidebar(page);
-			await openRailPlace(page, 'Settings');
+			await openPlace(page, 'Settings');
 			await page.getByRole('navigation', { name: 'Settings', exact: true })
 				.getByRole('button', { name: /^Vault\b/ }).filter({ visible: true }).first().click();
 			await button('Add sign-in').first().waitFor();
@@ -121,7 +120,7 @@ await runJourney({
 			await mark('Back again reaches the Settings index');
 			await bar.getByRole('button', { name: 'Back to Settings', exact: true }).click();
 			await page.getByRole('navigation', { name: 'Settings', exact: true }).waitFor();
-			expect(await bar.getByRole('button', { name: /^(Chats|Open menu)/ }).count() === 1, 'the menu is one Back away at the index');
+			expect(await page.locator(mobileShell ? '.page-dock' : '[data-panel-control]').getByRole('button', { name: 'Open menu', exact: true }).count() === 1, 'the menu is there at the index');
 		}
 	}]
 });

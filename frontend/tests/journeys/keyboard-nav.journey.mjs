@@ -13,7 +13,7 @@ import {
 	holdBootLoad,
 	isPhone,
 	openFromSidebar,
-	openRailPlace,
+	openPlace,
 	showSidebar,
 	waitAddress,
 	waitChat,
@@ -39,8 +39,7 @@ await runJourney({
 		throttles: ['fast'],
 		async setup({ page, status }) {
 			await gotoApp(page, status);
-			await showSidebar(page);
-			await openRailPlace(page, 'Settings');
+			await openPlace(page, 'Settings');
 			await page.getByRole('navigation', { name: 'Settings', exact: true }).waitFor();
 			await holdBootLoad(page, BOOT_HOLD.path, BOOT_HOLD.ms, { releaseOnSignal: true });
 			await page.reload({ waitUntil: 'domcontentloaded' });

@@ -25,13 +25,13 @@ import {
 	expect,
 	gotoApp,
 	isPhone,
-	newChatHero,
-	openPopup,
+	openModelPicker,
+	openPlace,
 	pick,
 	pickAccess,
+	pickAgent,
 	pickProject,
 	scriptTag,
-	showSidebar,
 	typeAndSend,
 	uniq,
 	waitChat,
@@ -58,8 +58,7 @@ async function expectReplyNames(page, log) {
 const cliLog = (status) => readFileSync(status.claude_cli.log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
 
 async function openClaudeModels(page, variant) {
-	if (isPhone(variant)) await showSidebar(page);
-	await page.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Settings', exact: true }).click();
+	await openPlace(page, 'Settings');
 	await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('button', { name: 'Providers', exact: true }).click();
 	await page.locator('[data-settings-item="provider:claude"]:visible').first().click();
 	// The subscription sign-in's own page (a saved sign-in has an id suffix).
@@ -87,16 +86,8 @@ async function openClaudeChat({ page, status }) {
 	}
 	await gotoApp(page, status);
 	await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
-	const hero = newChatHero(page);
-	await hero.waitFor();
-	const agentMenu = page.getByRole('menu', { name: 'Agent selection' });
-	await pick(
-		hero.getByRole('button', { name: /^Agent:/ }),
-		agentMenu,
-		agentMenu.getByRole('button', { name: CLAUDE_AGENT, exact: true }),
-		hero.getByRole('button', { name: `Agent: ${CLAUDE_AGENT}` })
-	);
-	await pickProject(page, hero, PROJECT);
+	await pickAgent(page, CLAUDE_AGENT);
+	await pickProject(page, PROJECT);
 	await pickAccess(page, 'Bypass');
 }
 
@@ -116,8 +107,7 @@ await runJourney({
 				const label = new RegExp(MYTHOS_LABEL.replace('.', '\\.'));
 				const logged = cliLog(status).length;
 				await mark(`pick ${MYTHOS_LABEL}`);
-				const models = page.getByRole('dialog', { name: 'Choose model' });
-				await openPopup(page.getByRole('button', { name: /^Model:/ }).first(), models);
+				const models = await openModelPicker(page);
 				await models.getByRole('textbox', { name: 'Search models' }).fill(MYTHOS_LABEL);
 				await models.getByRole('option', { name: new RegExp(`^${label.source}`) }).first().click();
 				await page.keyboard.press('Escape');
@@ -159,8 +149,7 @@ await runJourney({
 					await waitChat(page, { surface: 'active' }, { timeout: 30_000 });
 					await page.getByRole('button', { name: new RegExp(`^Model: .*${label.source}`) }).first().waitFor({ timeout: 10_000 });
 
-					const picker = page.getByRole('dialog', { name: 'Choose model' });
-					await openPopup(page.getByRole('button', { name: /^Model:/ }).first(), picker);
+					const picker = await openModelPicker(page);
 					await picker.getByRole('textbox', { name: 'Search models' }).fill(MYTHOS_LABEL);
 					expect(await picker.getByRole('option', { name: new RegExp(`^${label.source}`) }).count() === 0,
 						'hidden Mythos 5.1 must not appear in the model picker');

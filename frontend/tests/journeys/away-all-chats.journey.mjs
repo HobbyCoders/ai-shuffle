@@ -32,7 +32,7 @@ async function leavingItOff(page, body) {
 }
 
 /**
- * The switch lives in the sidebar: the rail from 768px, the drawer below that
+ * The switch lives in the side panel: beside the page from 768px, a drawer below that
  * (the phone bars do not carry it), the phone app's home. Open the drawer when
  * it is closed, run `body`, and close it again so the page is left the way it
  * was found.
@@ -41,7 +41,7 @@ async function withSwitch(page, body) {
 	const sidebar = page.getByRole('complementary', { name: 'Chats', exact: true });
 	// The phone-width bar's ☰; desktop and the phone app's home have none.
 	const opener = page.locator('header.topbar').getByRole('button', { name: /^Chats\b/ });
-	// Wait for the page to draw either the sidebar (the rail) or the way to the drawer.
+	// Wait for the page to draw either the side panel or the way to the drawer.
 	await sidebar.or(opener).first().waitFor({ timeout: TIMEOUT });
 	const opened = !(await sidebar.isVisible());
 	if (opened) {

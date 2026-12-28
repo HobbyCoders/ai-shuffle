@@ -36,12 +36,9 @@
 //                   after the name; the bound chat then shows a ~22-character
 //                   generated name whole
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { api, pick, projectPickerItem, withChatSetup } from './lib/app.mjs';
+import { PROJECT, api, openNewChat, openPopup, turnOnWorktree, worktreeBranch } from './lib/app.mjs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-
-const PROJECT = 'Dev sandbox';
-const AGENT = 'Dev agent';
 
 let counter = 0;
 const uniq = () => `${Date.now().toString(36)}${(counter++).toString(36)}`;
@@ -49,61 +46,7 @@ const uniq = () => `${Date.now().toString(36)}${(counter++).toString(36)}`;
  *  first one holding a digit, so a word that keeps it unique has none. */
 const uniqWord = () => uniq().replace(/\d/g, (d) => 'ghijklmnop'[d]);
 
-async function openNewChat({ page, status }, agent = AGENT) {
-	await page.goto(status.urls.ui);
-	await page.locator('[data-ui-state="chat"][data-ui-surface="new"]').waitFor({ timeout: 90_000 });
-	const hero = page.getByRole('region', { name: 'New chat' });
-	await hero.waitFor();
-	// Pick the engine explicitly; the default only exercises the native harness.
-	await page.getByRole('button', { name: /^Model: / }).waitFor({ timeout: 60_000 });
-	const agentMenu = page.getByRole('menu', { name: 'Agent selection' });
-	await pick(
-		hero.getByRole('button', { name: /^Agent:/ }),
-		agentMenu,
-		agentMenu.getByRole('button', { name: agent, exact: true }),
-		hero.getByRole('button', { name: `Agent: ${agent}` })
-	);
-	return hero;
-}
-
-/** Click a trigger until its popup shows (an early click can land before hydration). */
-async function openPopup(trigger, popup) {
-	for (let attempt = 0; attempt < 3; attempt++) {
-		if (await popup.isVisible()) return popup;
-		await trigger.click();
-		try {
-			await popup.waitFor({ timeout: 10_000 });
-			return popup;
-		} catch {
-			/* retry */
-		}
-	}
-	throw new Error('popup never opened');
-}
-
-async function pickProject(page, hero) {
-	const item = projectPickerItem(page, PROJECT);
-	await pick(hero.getByRole('button', { name: /^No project/ }), item, item, hero.getByRole('button', { name: `Workspace folders: ${PROJECT}` }));
-}
-
-async function worktreeOn(page, hero) {
-	await withChatSetup(page, async () => {
-		await hero.getByRole('button', { name: /Switch to a worktree$/ }).or(hero.locator('.wt-chip')).click();
-		await hero.getByRole('button', { name: /^Worktree branch:/ }).waitFor();
-	});
-}
-
-/** The worktree's branch reads `name` on the hero (`name` may be a pattern). */
-async function expectBranch(page, hero, name, options) {
-	await withChatSetup(page, () => hero.getByRole('button', { name }).waitFor(options));
-}
-
-async function openBranchMenu(page, hero) {
-	return openPopup(
-		hero.getByRole('button', { name: /^Worktree branch:/ }),
-		page.getByRole('dialog', { name: 'Worktree branch' }).or(hero.locator('.branch-dropdown'))
-	);
-}
+const openBranchMenu = (page) => openPopup(worktreeBranch(page), page.getByRole('dialog', { name: 'Worktree branch' }));
 
 /** Type the first message, send it and wait for the fake AI's reply to settle. */
 async function sendFirstMessage(ctx, label, words) {
@@ -260,10 +203,9 @@ await runJourney({
 			viewports: ['desktop'],
 			throttles: ['fast'],
 			setup: settled(async (ctx) => {
-				const hero = await openNewChat(ctx);
-				await pickProject(ctx.page, hero);
-				await worktreeOn(ctx.page, hero);
-				await expectBranch(ctx.page, hero, /^Worktree branch: (a new branch from|Auto from)/);
+				await openNewChat(ctx, { project: PROJECT });
+				await turnOnWorktree(ctx.page);
+				await worktreeBranch(ctx.page, /^Worktree branch: a new branch from/).waitFor();
 			}),
 			act: (ctx) => sendFirstMessage(ctx, 'auto')
 		},
@@ -273,18 +215,15 @@ await runJourney({
 			throttles: ['fast'],
 			setup: settled(async (ctx) => {
 				const { page } = ctx;
-				const hero = await openNewChat(ctx);
-				await pickProject(page, hero);
-				await worktreeOn(page, hero);
-				await withChatSetup(page, async () => {
-					const menu = await openBranchMenu(page, hero);
-					await menu.getByRole('button', { name: /New branch/ }).click();
-					const branch = `journey/${uniq()}`;
-					await page.getByPlaceholder('Enter a branch name').fill(branch);
-					await withoutCheckoutRefusal(page, async () => {
-						await page.getByRole('button', { name: 'Continue', exact: true }).click();
-						await expectBranch(page, hero, `Worktree branch: ${branch}`, { timeout: 20_000 });
-					});
+				await openNewChat(ctx, { project: PROJECT });
+				await turnOnWorktree(page);
+				const menu = await openBranchMenu(page);
+				await menu.getByRole('button', { name: /New branch/ }).click();
+				const branch = `journey/${uniq()}`;
+				await page.getByPlaceholder('Enter a branch name').fill(branch);
+				await withoutCheckoutRefusal(page, async () => {
+					await page.getByRole('button', { name: 'Continue', exact: true }).click();
+					await worktreeBranch(page, `Worktree branch: ${branch}`).waitFor({ timeout: 20_000 });
 				});
 			}),
 			act: (ctx) => sendFirstMessage(ctx, 'new-branch')
@@ -294,10 +233,9 @@ await runJourney({
 			viewports: ['desktop'],
 			throttles: ['fast'],
 			setup: settled(async (ctx) => {
-				const hero = await openNewChat(ctx);
-				await pickProject(ctx.page, hero);
-				await worktreeOn(ctx.page, hero);
-				await expectBranch(ctx.page, hero, /^Worktree branch: (a new branch from|Auto from)/);
+				await openNewChat(ctx, { project: PROJECT });
+				await turnOnWorktree(ctx.page);
+				await worktreeBranch(ctx.page, /^Worktree branch: a new branch from/).waitFor();
 			}),
 			act: (ctx) => sendWithAttachmentThenRewind(ctx, 'auto-attachment')
 		},
@@ -306,8 +244,7 @@ await runJourney({
 			viewports: ['desktop'],
 			throttles: ['fast'],
 			setup: settled(async (ctx) => {
-				const hero = await openNewChat(ctx);
-				await pickProject(ctx.page, hero);
+				await openNewChat(ctx, { project: PROJECT });
 			}),
 			act: (ctx) => sendFirstMessage(ctx, 'main-checkout')
 		}

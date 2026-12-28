@@ -177,6 +177,16 @@ describe('the settings', () => {
 });
 
 describe('in and out', () => {
+	// Left to the size observer's first report, the words beside the panel were
+	// resized while they were being watched: a ResizeObserver loop error.
+	it('gives its height to the page as it opens, before any observer reports', () => {
+		vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+		const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(252);
+		open({ newChat: true });
+		expect(panel()!.parentElement!.style.getPropertyValue('--panel-height')).toBe('252px');
+		height.mockRestore();
+		vi.unstubAllGlobals();
+	});
 	it.each([
 		['Escape', () => fireEvent.keyDown(document.body, { key: 'Escape' })],
 		['a tap elsewhere', () => fireEvent.pointerDown(document.body)],

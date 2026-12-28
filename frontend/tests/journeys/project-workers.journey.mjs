@@ -34,7 +34,7 @@
 //                       callout shows, Send reads "Set up & send", the setup
 //                       fails and the reason shows with the draft kept.
 import { runJourney } from './runner.mjs';
-import { PROJECT, expect, gotoApp, isPhone, openNewChat, showSidebar, uniq, waitChat } from './lib/app.mjs';
+import { PROJECT, expect, gotoApp, isPhone, openNewChat, openPlace, uniq, waitChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 /**
@@ -203,10 +203,9 @@ async function simulateWorkers(page, { overview404 = false, failOn = {}, holdOve
 	);
 }
 
-/** Open the Projects page from the workspace rail (the drawer on a phone). */
-async function openProjects(page, variant) {
-	if (isPhone(variant)) await showSidebar(page);
-	await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Projects', exact: true }).click();
+/** Open the Projects page from the menu. */
+async function openProjects(page) {
+	await openPlace(page, 'Projects');
 	// K1 moves the phone title/create action into the top bar, without a list heading.
 	await page.locator('[data-view-shell="Projects"]').filter({ visible: true }).waitFor({ timeout: 30_000 });
 	await page.getByRole('button', { name: 'New project', exact: true }).filter({ visible: true }).waitFor();
@@ -224,7 +223,7 @@ await runJourney({
 			async setup(ctx) { await gotoApp(ctx.page, ctx.status); },
 			async act({ page, mark, variant }) {
 				await mark('open Projects master/detail');
-				await openProjects(page, variant);
+				await openProjects(page);
 				if (isPhone(variant)) {
 					expect(await projectRow(page, PROJECT).isVisible(), 'phone starts on the project list');
 				} else {
@@ -256,7 +255,7 @@ await runJourney({
 				}
 				await mark('New project launches the shared modal');
 				await page.getByRole('button', { name: 'New project', exact: true }).click();
-				await page.getByRole('dialog').waitFor();
+				await page.getByRole('dialog', { name: /project/i }).waitFor();
 				await page.keyboard.press('Escape');
 			}
 		},
@@ -270,10 +269,11 @@ await runJourney({
 			},
 			async act({ page, mark, variant }) {
 				await mark('open Projects');
-				await openProjects(page, variant);
+				await openProjects(page);
 				await page.locator('[data-ui-projects="overview"]').waitFor({ timeout: 30_000 });
 				if (!isPhone(variant)) expect(await page.getByRole('group', { name: 'Show projects' }).isVisible(), 'the All workers / On this worker filter shows');
 				await projectRow(page, PROJECT).click();
+				await page.getByRole('tab', { name: /^Workers/ }).click();
 				const item = (id) => page.locator('.pw-item').filter({ has: page.locator(`[id="pw-row-${id}"]`) });
 				await item('studio').waitFor({ timeout: 20_000 });
 				expect((await item('Desktop').getAttribute('data-worker-state')) === 'missing', 'Desktop starts without the project');
@@ -333,8 +333,9 @@ await runJourney({
 				if (code === 'git_auth') {
 					await page.getByText('On Desktop, open Settings → Integrations → Git.', { exact: true }).waitFor();
 					await mark('check the same failed setup in Workers');
-					await openProjects(page, variant);
+					await openProjects(page);
 					await projectRow(page, PROJECT).click();
+					await page.getByRole('tab', { name: /^Workers/ }).click();
 					await page.locator('#pw-row-Desktop').click();
 					const card = page.locator('#pw-card-Desktop');
 					await card.getByRole('button', { name: 'Set up Git access on Desktop' }).click();

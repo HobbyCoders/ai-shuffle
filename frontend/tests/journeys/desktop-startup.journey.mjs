@@ -1,15 +1,11 @@
 // The real Settings UI with a test-only preload stand-in. Never writes OS settings.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, showSidebar } from './lib/app.mjs';
+import { expect, gotoApp, openPlace } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const name = 'Start AI Shuffle at sign-in';
 const startup = (page) => page.getByRole('switch', { name });
-const openSettings = async (page, variant) => {
-	if (variant.viewport === 'phone') await showSidebar(page);
-	await page.getByRole('navigation', { name: 'Workspace', exact: true })
-		.getByRole('button', { name: 'Settings', exact: true }).click();
-};
+const openSettings = (page) => openPlace(page, 'Settings');
 const search = (page) => page.getByRole('combobox', { name: 'Search settings' });
 const result = (page) => page.getByRole('option', { name: new RegExp(name) });
 
@@ -45,7 +41,7 @@ await runJourney({ name: 'desktop-startup', allow: DEV_INSTANCE_NOISE, cases: [
 				};
 			});
 			await gotoApp(page, status);
-			await openSettings(page, variant);
+			await openSettings(page);
 		},
 		async act({ page, mark }) {
 			await mark('Search Settings for startup');

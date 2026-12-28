@@ -4,7 +4,7 @@
 // Settings onto the app. `--mobile-shell` runs the phone cases in the built
 // /mobile/ bundle.
 import { runJourney } from './runner.mjs';
-import { CHAT, expect, gotoApp, openRailPlace, settleServiceWorker, showSidebar, waitApp } from './lib/app.mjs';
+import { CHAT, expect, gotoApp, openPlace, settleServiceWorker, waitApp } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -149,10 +149,7 @@ async function back(page, origin, log, what) {
 }
 
 async function openSettings(page) {
-	// At phone width the places are in the drawer.
-	const rail = visible(page.getByRole('navigation', { name: 'Workspace', exact: true }));
-	if (!(await rail.isVisible().catch(() => false))) await showSidebar(page);
-	await openRailPlace(page, 'Settings');
+	await openPlace(page, 'Settings');
 	await visible(settingsNav(page)).waitFor({ timeout: 10_000 });
 	await page.waitForTimeout(400);
 }

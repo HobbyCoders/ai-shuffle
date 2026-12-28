@@ -20,58 +20,25 @@
 //                   message box, and the same keys switch or clear a picked
 //                   project. Inside a saved chat the keys are left alone.
 import { runJourney } from './runner.mjs';
-import { PROJECT, SEEDED, composer, expect, openFromSidebar, openNewChat, settleServiceWorker, showSidebar, uniq, waitChat, waitChatOpen, withChatSetup } from './lib/app.mjs';
+import { PROJECT, SEEDED, composer, expect, openFromSidebar, openNewChat, settleServiceWorker, startNewChat, uniq, waitChat, waitChatOpen } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
-const hero = (page) => page.getByRole('region', { name: 'New chat' });
-const projectWord = (page, project) => hero(page).getByRole('button', { name: `Workspace folders: ${project}` });
-const noProjectWord = (page) => hero(page).getByRole('button', { name: /^No project/ });
+/** The project picked among the names along the top of the new chat; null for none. */
+const pickedProject = (page) => page.locator('.project-names [aria-pressed="true"]').getAttribute('data-name').then((name) => (name === 'No project' ? null : name));
 
 /** Press the sidebar's New session (opening the drawer first on a phone). */
 async function pressNewSession(page) {
-	await showSidebar(page);
-	await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'New chat', exact: true }).click();
+	await startNewChat(page);
 	await waitChat(page, { surface: 'new' });
 }
 
 /** The screen shows `project` (or no project for null), and still does a moment later. */
 async function expectProject(page, project, log) {
-	const want = project ? projectWord(page, project) : noProjectWord(page);
-	const other = project ? noProjectWord(page) : hero(page).getByRole('button', { name: /^Workspace folders: / });
-	await withChatSetup(page, async () => {
-		await want.waitFor({ timeout: 30_000 });
-		// Keep the same observation window, but retain the model/capability and
-		// group geometry when a late load moves the phone sheet (#1193). A final
-		// screenshot cannot show which row appeared or disappeared mid-window.
-		const changes = await page.evaluate(() => new Promise(resolve => {
-			const samples = [];
-			const start = performance.now();
-			let last = '', frame;
-			const sample = () => {
-				const sheet = document.querySelector('.mcp.shown');
-				const state = sheet ? {
-					model: sheet.querySelector('button[aria-label^="Model: "]')?.getAttribute('aria-label'),
-					effort: sheet.querySelector('[data-row="effort"]')?.textContent,
-					groups: [...sheet.querySelectorAll('.phone-menu > *')].map(node => {
-						const rect = node.getBoundingClientRect();
-						return { top: Math.round((rect.top - sheet.getBoundingClientRect().top) * 10) / 10, height: Math.round(rect.height * 10) / 10 };
-					})
-				} : null;
-				const signature = JSON.stringify(state);
-				if (signature !== last && samples.length < 40) {
-					samples.push({ at: Math.round(performance.now() - start), ...state });
-					last = signature;
-				}
-				frame = requestAnimationFrame(sample);
-			};
-			sample();
-			setTimeout(() => { cancelAnimationFrame(frame); resolve(samples); }, 1500);
-		}));
-		log?.(`controls-geometry ${JSON.stringify(changes)}`);
-		if (!(await want.isVisible()) || (await other.isVisible())) {
-			throw new Error(`expected the new-session screen to show ${project ? `project "${project}"` : 'no project'}`);
-		}
-	});
+	await page.locator(`.project-names [data-name="${project ?? 'No project'}"][aria-pressed="true"]`).waitFor({ timeout: 30_000 });
+	await page.waitForTimeout(1500);
+	const picked = await pickedProject(page);
+	log?.(`picked: ${picked}`);
+	expect(picked === project, `the new chat shows ${project ? `project "${project}"` : 'no project'} (got ${picked})`);
 }
 
 /** Reload; a new step once the old page is gone, so the reload itself is not judged as going back. */

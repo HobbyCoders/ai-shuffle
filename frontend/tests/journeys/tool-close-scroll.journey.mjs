@@ -22,8 +22,8 @@ import { PROJECT, SEEDED, expect, homeBar, openFromSidebar, openNewChat, pickAcc
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const LOG = '[role="log"][aria-label="Conversation messages"]';
-/** Where a resting chat puts the latest prompt: 16px under the top, a little more right after a send. */
-const PROMPT_REST = 34;
+/** Where a resting chat puts the latest prompt: 16px under the title's strip (56px), a little more right after a send. */
+const PROMPT_REST = 90;
 
 /** What the reader sees, in px from the top of the transcript's view. */
 const read = (page) => page.evaluate((selector) => {

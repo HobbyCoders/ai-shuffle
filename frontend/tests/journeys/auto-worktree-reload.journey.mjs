@@ -2,7 +2,7 @@ import { runJourney } from "./runner.mjs";
 import {
   api,
   openNewChat,
-  withChatSetup,
+  turnOnWorktree,
   pickAccess,
   expect,
   composer,
@@ -19,15 +19,9 @@ function reloadCase(outcome) {
     allow: outcome === "live-loss" ? [{ kind: "failed_requests", url: /^\/api\/v1\/sessions\/with-worktree$/, reason: "the case resets this one POST after verifying origin admission" }] : [],
     async setup(ctx) {
       const { page } = ctx;
-      const hero = await openNewChat(ctx, { project: "Dev sandbox" });
+      await openNewChat(ctx, { project: "Dev sandbox" });
       await pickAccess(page, "Bypass");
-      await withChatSetup(page, async () => {
-        await hero
-          .getByRole("button", { name: /Switch to a worktree$/ })
-          .or(hero.locator(".wt-chip"))
-          .click();
-        await hero.getByRole("button", { name: /^Worktree branch:/ }).waitFor();
-      });
+      await turnOnWorktree(page);
       // Letters only: the name stops at the first word holding a digit.
       const stamp = Date.now().toString(36).replace(/\d/g, (d) => "ghijklmnop"[d]);
       ctx.words = "Keep this worktree message " + stamp;

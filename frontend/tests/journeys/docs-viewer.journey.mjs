@@ -5,22 +5,11 @@
 // another word; and a page holding the query's words together ranks first in
 // the Docs panel and in Spotlight, whose rows read as text, not Markdown.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp } from './lib/app.mjs';
+import { expect, gotoApp, openPlace } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
-const workspace = (page) => page.getByRole('navigation', { name: 'Workspace', exact: true });
 const docsList = (page) => page.getByRole('navigation', { name: 'Documentation', exact: true });
 const docTitle = (page) => page.locator('.docs-content h1').first();
-
-async function openDestination(page, label) {
-	if (!await workspace(page).isVisible()) await page.getByRole('button', { name: /^Chats(?: \(|$)|Show sidebar/ }).first().click();
-	const entry = workspace(page).getByRole('button', { name: label, exact: true });
-	if (await entry.count()) await entry.click();
-	else {
-		await workspace(page).getByRole('button', { name: 'More', exact: true }).click();
-		await page.getByRole('menuitem', { name: label, exact: true }).click();
-	}
-}
 
 /** The marked search hit as one string, and whether its first part is inside the visible pane. */
 async function hit(page) {
@@ -46,7 +35,7 @@ await runJourney({
 		throttles: ['fast'],
 		async setup({ page, status }) {
 			await gotoApp(page, status);
-			await openDestination(page, 'Docs');
+			await openPlace(page, 'Docs');
 			await docsList(page).waitFor();
 		},
 		async act({ page, mark }) {

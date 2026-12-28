@@ -5,7 +5,7 @@
 import { fakeAiTag, runJourney, VIEWPORTS } from './runner.mjs';
 import {
 	PROJECT, composer, countUserRows, expect, holdBootLoad, openNewChat, sendButton,
-	settleServiceWorker, showSidebar, typeAndSend, uniq, waitChat, waitTurnSettled, withChatSetup
+	settleServiceWorker, startNewChat, typeAndSend, uniq, waitChat, waitTurnSettled, withChatSetup
 } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 import { waitForBootReconciled, waitForCreatedChat } from './lib/boot.mjs';
@@ -104,8 +104,7 @@ await runJourney({
 					await page.waitForFunction(() => performance.getEntriesByName('shuffle:boot.init.end').length > 0
 						&& typeof window.__journeyLateTags?.release === 'function', null, { timeout: BOOT_HOLD.ms });
 					await mark('explicit New chat after init while tags remain held');
-					await showSidebar(page);
-					await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'New chat', exact: true }).click();
+					await startNewChat(page);
 				}
 				await waitChat(page, { surface: 'new', session: 'none', loading: 'false' });
 				const reset = await page.evaluate(() => ({
@@ -233,7 +232,7 @@ await runJourney({
 			await page.waitForFunction(() => JSON.parse(localStorage.getItem('ai-shuffle-layout') || 'null')?.activeView != null,
 				null, { timeout: BOOT_HOLD.ms + 30_000 });
 			const picked = page.getByRole('button', { name: `Workspace folders: ${PROJECT}` });
-			// In place on a wide screen, in the panel on a phone.
+			// In the panel behind the tool button.
 			expect(await withChatSetup(page, () => picked.isVisible()), 'the picked project is still on the new-session screen after boot reconciled');
 			await mark('send');
 			await typeAndSend(page, `picked during init tok-${uniq()} ${fakeAiTag(variant)}`.trim());

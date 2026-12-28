@@ -1,7 +1,7 @@
 // Drive the real Settings surface without opening a bar, taking a screenshot
 // of anyone's desktop or sending a prompt to a subscription.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, showSidebar } from './lib/app.mjs';
+import { expect, gotoApp, openPlace } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 await runJourney({
@@ -41,9 +41,7 @@ await runJourney({
 				available: true, reason: 'ok', enabled: true, active: false, display: null, display_label: null, input_mode: 'shared_desktop'
 			} }));
 			await gotoApp(page, status);
-			if (variant.viewport === 'phone') await showSidebar(page);
-			await page.getByRole('navigation', { name: 'Workspace', exact: true })
-				.getByRole('button', { name: 'Settings', exact: true }).click();
+			await openPlace(page, 'Settings');
 			ctx.fixture = { live, commands };
 		},
 		async act({ page, mark, fixture }) {

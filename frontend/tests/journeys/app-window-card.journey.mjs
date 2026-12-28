@@ -1,10 +1,13 @@
-// Journey: the page is one card beside the sidebar, its own top bar included,
-// in the desktop app's window (a test-only preload stand-in) and in a browser.
-// The card's left edge has to stay in sight with the list open and away: under
-// the icon rail only its corners were left. On a page without a top bar the
-// card's blank strip drags the window, never the list's own controls.
+// Journey: the page is one card beside the sidebar in the desktop app's window
+// (a test-only preload stand-in) and in a browser. A chat has no bar across the
+// top: its title lies in the transcript and small on its edge, and the empty
+// strip there moves the window.
+// The card's left edge has to stay in sight with the list open; with the list
+// away the page fills the window, and the control that brings it back floats on
+// it. On a page the card's blank strip drags the window too, never the list's
+// own controls.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, seededChatId, waitChatOpen } from './lib/app.mjs';
+import { expect, gotoApp, openPlace, seededChatId, waitChatOpen } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const card = (page) => page.evaluate(() => {
@@ -15,22 +18,22 @@ const card = (page) => page.evaluate(() => {
 		ctx.fillRect(0, 0, 1, 1);
 		return `#${[...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 	};
-	const panel = document.querySelector('.main-panel'), bar = panel.querySelector(':scope > .topbar');
+	const panel = document.querySelector('.main-panel'), content = panel.querySelector(':scope > .main-content');
 	return {
-		panel: box(panel), bar: box(bar), slot: box(document.querySelector('.sidebar-slot')),
-		surface: hex(getComputedStyle(panel).backgroundColor), barSurface: hex(getComputedStyle(bar).backgroundColor),
+		panel: box(panel), content: box(content), bars: panel.querySelectorAll(':scope > .topbar').length, slot: box(document.querySelector('.sidebar-slot')),
+		surface: hex(getComputedStyle(panel).backgroundColor),
 		buttons: window.__titleBar?.background ?? null,
 		corner: parseFloat(getComputedStyle(panel).borderTopLeftRadius),
-		inner: parseFloat(getComputedStyle(panel.querySelector(':scope > .main-content')).borderTopLeftRadius),
+		inner: parseFloat(getComputedStyle(content).borderTopLeftRadius),
 		width: window.innerWidth, height: window.innerHeight
 	};
 });
 
 function expectOneCard(now, what) {
 	const seen = `${what}: ${JSON.stringify(now)}`;
-	expect(now.bar.top === now.panel.top && now.bar.left === now.panel.left, `the top bar is the head of the card (${seen})`);
-	expect(now.surface === now.barSurface && now.inner === 0, `no second card starts under the top bar (${seen})`);
-	expect(now.panel.left >= now.slot.right + 1, `the card's hairline is clear of the sidebar (${seen})`);
+	expect(now.bars === 0 && now.content.top - now.panel.top <= 1, `the chat starts at the card's top edge, without a bar (${seen})`);
+	expect(now.inner === 0, `no second card inside it (${seen})`);
+	if (now.slot.right > 0) expect(now.panel.left >= now.slot.right + 1, `the card's hairline is clear of the sidebar (${seen})`);
 }
 
 /** What a press at a point does in the app's frameless window:
@@ -92,11 +95,18 @@ await runJourney({
 				expect(open.corner > 0, `the card has its corner beside the list (${open.corner})`);
 				expect(open.panel.top === 0 && open.panel.right >= open.width && open.panel.bottom === open.height, `the card runs to the window's edges (${JSON.stringify(open.panel)})`);
 				expect(open.buttons === open.surface, `the window buttons take the card's colour (${open.buttons}, ${open.surface})`);
+				// Opened at its end, so the small title lies on the top edge.
+				const title = page.locator('.edge-title').getByRole('button').first();
+				await title.waitFor();
+				expect(await pressOn(page, title) === 'no-drag', 'the small title takes its press');
+				const blank = () => pressRegion(page, { x: open.panel.left + 60, y: 6 });
+				expect(await blank() === 'drag', "the chat's empty top strip drags the window");
 				await mark('put the list away');
 				await press(page, 'Hide sidebar');
+				expect(await pressOn(page, page.getByRole('button', { name: 'Show sidebar', exact: true }).filter({ visible: true }).first()) === 'no-drag', 'the button that brings the list back takes its press');
 				const away = await card(page);
 				expectOneCard(away, 'list away');
-				expect(away.corner === 0, `the rail meets the page in one straight edge (${away.corner})`);
+				expect(away.corner === 0, `the page meets the window in one straight edge (${away.corner})`);
 				await mark('bring the list back');
 				await press(page, 'Show sidebar');
 				expectOneCard(await card(page), 'list back');
@@ -109,14 +119,15 @@ await runJourney({
 				await openLong(ctx);
 			},
 			async act({ page, mark }) {
-				const card = page.locator('.main-panel.no-bar'), reopen = page.locator('.reopen-panel');
-				const header = page.locator('.view-panel > .panel-header').filter({ visible: true });
+				const card = page.locator('.main-panel.no-bar'), reopen = page.locator('[data-show-panel]');
+				// The page's own list, in the panel.
+				const header = page.getByRole('complementary', { name: 'Chats' }).locator('.view-panel > .panel-header').filter({ visible: true });
 				const blankStrip = async () => {
 					const { x, width } = await card.boundingBox();
 					return pressRegion(page, { x: x + width / 2, y: 20 });
 				};
 				await mark('open Files');
-				await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Files', exact: true }).click();
+				await openPlace(page, 'Files');
 				await header.waitFor();
 				expect(await blankStrip() === 'drag', 'the blank strip drags the window');
 				await mark('put the list away');
@@ -127,7 +138,8 @@ await runJourney({
 				await mark('bring the list back in a narrow window');
 				await page.setViewportSize({ width: 780, height: 700 });
 				await reopen.click();
-				const control = header.getByRole('button').last();
+				// A window without room for it floats the chats; the page keeps its list.
+				const control = page.getByRole('complementary', { name: 'Chats' }).locator('.p-head').getByRole('button').last();
 				await control.waitFor();
 				// The list slides in over the page.
 				await page.waitForFunction(([el, card]) => el.getBoundingClientRect().left > card.getBoundingClientRect().left,
