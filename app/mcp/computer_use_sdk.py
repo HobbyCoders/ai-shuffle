@@ -374,6 +374,13 @@ _TRUNCATED = {
 # ---------------------------------------------------------------------------
 
 CALL_PAUSED = "Computer control paused or ended. Stop and wait for the user's next instruction."
+CALL_TAKEN = ("The user took over: they moved the mouse, clicked or typed on this computer, so desktop control "
+              "is paused. Nothing more was sent. Stop, tell them that, and wait for their next message.")
+
+
+def call_paused(lease: Any) -> str:
+    """Why a direct call refuses input, as far as it is known."""
+    return CALL_TAKEN if getattr(lease, "taken", False) is True else CALL_PAUSED
 
 
 def _direct_call(lease: Any) -> bool:
@@ -406,7 +413,7 @@ async def talk_denial(
 
     token = abort.generation(session_id)
     if lease.paused or is_stopped(session_id):
-        return CALL_PAUSED
+        return call_paused(lease)
     if action == "computer_batch" and _direct_call(lease):
         args = call_guidance.normalize(args)
     notice = action == "computer_batch" and _direct_call(lease) and call_guidance.notice(args)
@@ -464,7 +471,7 @@ async def talk_denial(
         return "Could not check saved permissions."
     if (talk_control.current(session_id) is not lease or lease.paused or is_stopped(session_id)
             or token != abort.generation(session_id)):
-        return CALL_PAUSED
+        return call_paused(lease)
     return reason
 
 
@@ -545,7 +552,8 @@ def create_computer_use_server(
         if lease is not None:
             denial = await talk_denial(lease, session_id, profile_id, action, args)
             if denial:
-                return _err(denial, code="PERMISSION_REQUIRED", outcome="rejected")
+                return _err(denial, code="USER_INTERRUPTED" if denial == CALL_TAKEN else
+                            "PERMISSION_REQUIRED", outcome="rejected")
             return None
         if activity.paused(session_id):
             return _fail(_paused())
@@ -2292,6 +2300,7 @@ def create_computer_use_server(
                     return _ok({"waiting_for_caller": lease.paused, "completed_actions": []})
                 if lease is not None:
                     _grant_info()
+                    safety.settle(session_id, inputs.sleep)
                 result = fn()
                 if lease is not None:
                     inputs.check()
@@ -2316,6 +2325,10 @@ def create_computer_use_server(
             return _paused(outcome)
         if is_stopped(session_id):
             return _halt_payload(session_id, outcome)
+        if getattr(talk_control.current(session_id), "taken", False) is True:
+            return {"error": CALL_TAKEN if outcome == "rejected" else
+                    CALL_TAKEN.replace("Nothing more was sent", "Some input had already been sent"),
+                    "code": "USER_INTERRUPTED", "outcome": outcome}
         return {"error": "The action was cancelled before it finished. Take a screenshot "
                          "before doing anything else.",
                 "code": "EXECUTION_OUTCOME_UNKNOWN", "outcome": "unknown"}

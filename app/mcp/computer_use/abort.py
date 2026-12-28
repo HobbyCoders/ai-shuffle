@@ -72,6 +72,7 @@ _CAUSES = {
     # A turn interrupt whose source was not recorded (an older peer, a caller
     # that names none): neither the user nor the app is claimed.
     "stopped": "this chat's turn was stopped",
+    "takeover": "the user moved the mouse, clicked or typed on the host computer",
     "disabled": "computer use was turned off in Settings",
     "completed": "the turn that held control ended",
     "call_ended": "the computer call ended",
@@ -102,7 +103,7 @@ def kind(reason: str | None) -> str:
     ``completed``. Only ``user`` may be reported as the user's doing."""
     if reason and reason.startswith("interrupt:"):
         return "user" if reason.split(":", 1)[1] in _USER_SOURCES else "app"
-    if reason in ("escape", "user"):
+    if reason in ("escape", "user", "takeover"):
         return "user"
     if reason in ("disabled", "completed"):
         return reason

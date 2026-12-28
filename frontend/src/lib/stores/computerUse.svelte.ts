@@ -67,6 +67,7 @@ export function stopNotice(reason: string | null | undefined): StopNotice | null
 	const ended = 'Computer use ended';
 	if (reason === 'escape') return { title: stopped, detail: 'Stopped from the host keyboard. You have control.' };
 	if (reason === 'user') return { title: stopped, detail: 'Stopped with Stop computer use. You have control.' };
+	if (reason === 'takeover') return { title: ended, detail: 'You took over with the mouse or keyboard.' };
 	if (reason === 'disabled') return { title: stopped, detail: 'Computer use was turned off in Settings.' };
 	if (reason === 'completed') return { title: ended, detail: 'The turn finished. You have control.' };
 	if (reason.startsWith('interrupt:')) {
@@ -130,6 +131,7 @@ class ComputerUseStore {
 		if (!this.status) return 'Checking the desktop…';
 		if (!this.active) return this.stopReason === 'completed' ? 'The turn ended. You have control.' : 'Computer use stopped.';
 		if (!this.sessionId && !this.status.host_session_id) return 'Computer use is active on this host.';
+		if (this.status.taken_over) return 'You took over. Reply in the chat to continue.';
 		if (this.status.approved_task) return 'An approved task controls this computer.';
 		if (this.status.voice_control) return 'The call controls this computer.';
 		switch (this.status.mode) {
@@ -297,7 +299,7 @@ class ComputerUseStore {
 				const remote = !!this.sessionId;
 				const active = this.hostOnly ? s.active : this.showControls;
 				const wasActive = remote ? this.#wasActive : ComputerUseStore.#hostActive;
-				if (active && !wasActive && !computerUse.panelOpen && s.mode !== 'paused') {
+				if (active && !wasActive && !computerUse.panelOpen && s.mode !== 'paused' && !s.taken_over) {
 					notify(`AI Shuffle is controlling ${s.display_label ?? 'your screen'}`, {
 						severity: 'info', duration_ms: 4000
 					});

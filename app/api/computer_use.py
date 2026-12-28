@@ -62,6 +62,7 @@ class StatusResponse(BaseModel):
     active: bool = False               # desktop control is owned by a chat
     voice_control: bool = False
     approved_task: bool = False
+    taken_over: bool = False  # the owner's own mouse or keyboard paused the approved task
     display: Optional[int] = None      # which monitor it's acting on (when active)
     display_label: Optional[str] = None  # human label, e.g. "Display 1 · 3440×1440 (primary)"
     action: Optional[str] = None
@@ -217,6 +218,7 @@ async def _status(query: PanelQuery | None = None, *, host_request=None) -> Stat
         active=bool(snap["active"]),
         voice_control=voice,
         approved_task=voice and talk_control.approved_task_active(snap["session_id"]),
+        taken_over=voice and talk_control.taken_over(snap["session_id"]),
         chat_title=title,
         host_session_id=snap["session_id"] if host_request is not None else None,
         control_id=snap.get("control_id") if panel else None,

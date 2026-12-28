@@ -26,6 +26,8 @@ export interface ComputerUseStatus {
 	/** Activity belongs to the host's PC control call, not an ordinary agent. */
 	voice_control?: boolean;
 	approved_task?: boolean;
+	/** The owner's own mouse or keyboard paused the approved task. */
+	taken_over?: boolean;
 	control_id?: string | null;
 	mode?: string | null;
 	app?: string | null;

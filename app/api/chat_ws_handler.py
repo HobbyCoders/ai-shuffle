@@ -822,6 +822,7 @@ class ChatWebSocketHandler:
                             continue
 
                         msg_type = data.get("type")
+                        data["_received_at"] = time.time()  # Ours, never the client's.
 
                         # Every frame (including the 30 s pong) re-checks an
                         # API key: disabling, deleting or rotating it ends
@@ -2041,6 +2042,7 @@ class ChatWebSocketHandler:
                     project_id=project_id, overrides=overrides or None, payload=payload or None,
                     owner_send=True, command_id=client_message_id, caller=self._caller,
                     person_entered=self._person_entry,  # a composer send
+                    received_at=data.get("_received_at"),
                 )
             except control.RunnerUnreachable as exc:  # maybe-applied: _forward_unreachable flags it
                 await self._forward_unreachable(session_id, exc)
@@ -2076,6 +2078,7 @@ class ChatWebSocketHandler:
             # A composer send (sent, or steering a running turn): one of the
             # three places a person-entered row is admitted, for the owner only.
             person_entered=self._person_entry,
+            received_at=data.get("_received_at"),
         )
 
         if str(turn_id or "").startswith(session_handoff.HELD_PREFIX):
@@ -3063,6 +3066,7 @@ class ChatWebSocketHandler:
                     project_id=project_id, payload=payload or None, owner_send=True,
                     command_id=client_message_id, caller=self._caller,
                     person_entered=self._person_entry,  # a composer queue
+                    received_at=data.get("_received_at"),
                 )
             except control.RunnerUnreachable as exc:  # maybe-applied: _forward_unreachable flags it
                 await self._forward_unreachable(session_id, exc)
@@ -3084,6 +3088,7 @@ class ChatWebSocketHandler:
             no_kick=placed_remote,
             caller=self._caller,
             person_entered=self._person_entry,  # a composer queue
+            received_at=data.get("_received_at"),
         )
         if placed_remote:
             from app.core import turn_claim
