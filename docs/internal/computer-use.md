@@ -285,6 +285,9 @@ repeat the call. A typed or spoken follow-up starts a new handoff. Esc and Stop
 work throughout. After a takeover the tools say so, and if the turn ends that
 way the stop reason is `takeover`.
 
+Only a typed message, or speech that began after the owner's last push, click or
+key press, hands control back. A sound or an instruction said earlier doesn't.
+
 ### Direct control in Claude chats
 
 Typed Claude turns get the same card, foreground control, takeover and tools

@@ -211,13 +211,20 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
     await asyncio.sleep(0)
     permit.call.continue_work(permit.call.revision)
     assert permit.paused and talk_control.taken_over(SID)
+    permit.call.submitted("before", permit.call.revision)  # said before the push, handed over after it
+    talk_control.delivered(claude.chat.runtime, "before")
+    assert permit.paused and talk_control.taken_over(SID)
+    permit.call.pause()
     permit.call.submitted("next", permit.call.revision)
     talk_control.delivered(claude.chat.runtime, "next")
     assert not permit.paused
 
     await act("next")
-    push()  # taken over, then an instruction, then the mouse again before it is delivered
+    permit.guide({"question": "Which document?"})
+    push()  # reaching for the chat to answer
     await asyncio.sleep(0)
+    assert permit.paused and talk_control.overlay_state()["response"] == "Which document?"
+    permit.call.pause()  # taken over, then an instruction, then the mouse again before it is delivered
     permit.call.submitted("late", permit.call.revision)
     push()
     await asyncio.sleep(0)
