@@ -21,6 +21,7 @@
 	import { createConnectionBannerGrace } from '$lib/stores/session/connection-banner-grace';
 	import { connectionNoticeTier, RECONNECT_BANNER_ESCALATE_MS } from './connection-notice';
 	import Banner from '$lib/components/Banner.svelte';
+	import NotificationSlot from '$lib/components/NotificationSlot.svelte';
 	import ConnectionNotice from './ConnectionNotice.svelte';
 	import { isDesktop } from '$lib/services/desktop';
 	import { workerInstalls } from '$lib/stores/worker-presence';
@@ -254,6 +255,7 @@
 
 	// Keep the editor mounted through call transitions so drafts and file chips survive.
 	const showComposer = true;
+	const errorWithComposer = $derived(showNewSessionHero && !platform.isMobile);
 	// What the flight recorder reads off this view each frame (ui-signature.ts).
 	// Derived from the same inputs as chatSurface; nothing reads them back.
 	// The surface and message count are what is on screen: a mirrored chat's
@@ -515,6 +517,11 @@
 		$activeSession.project === $recoveringOpening.note.project && $activeSession.projectV2Id === $recoveringOpening.note.shared))) ? $recoveringOpening : null);
 </script>
 
+{#snippet sessionError()}
+	<Banner severity="error" message={$activeSession.error ?? ''} dismissible onDismiss={() => activeSession.clearError()}
+		action={$activeSession.forkOfferSessionId ? { label: 'Fork here', onClick: () => forkOfferedSessionHere($activeSession.forkOfferSessionId!) } : undefined} />
+{/snippet}
+
 <div class="chat-view" bind:this={viewEl} bind:clientHeight={surfaceHeight} style:--chat-surface-height={surfaceHeight ? `${surfaceHeight}px` : undefined}
 	style:--call-dock-room={callRoom.room ? `${callRoom.room}px` : undefined} style:--call-dock-height={voiceCallActive && callDockHeight ? `${callDockHeight}px` : undefined} class:transitioning-from-empty={transitioningFromEmpty} class:glide={!platform.isMobile} class:is-empty={showEmptyHero} class:phone-new={showNewSessionHero}
 	data-ui-state={UI_STATE_CHAT}
@@ -530,8 +537,8 @@
 		<OpeningRecovery {...recovery} />
 	{:else}
 		{#if $activeSession.sessionId && attachRefusals.has($activeSession.sessionId)}
-			<Banner severity="error" message={attachRefusals.get($activeSession.sessionId)!} dismissible
-				onDismiss={() => attachRefusals.delete($activeSession.sessionId!)} />
+			<NotificationSlot><Banner severity="error" variant="page" message={attachRefusals.get($activeSession.sessionId)!} dismissible
+				onDismiss={() => attachRefusals.delete($activeSession.sessionId!)} /></NotificationSlot>
 		{/if}
 	{#if showEmptyHero}
 		<!-- Empty state hero: workspace selector / cleared hint. The ChatInput is
@@ -540,11 +547,9 @@
 		     dropdowns) survives the empty → active flip instead of being destroyed
 		     and remounted (#665). -->
 		<div class="empty-hero" class:hero-only={!showComposer}>
-			{#if $activeSession.error}
-				<div class="empty-error-overlay">
-					<Banner severity="error" message={$activeSession.error} dismissible onDismiss={() => activeSession.clearError()}
-						action={$activeSession.forkOfferSessionId ? { label: 'Fork here', onClick: () => forkOfferedSessionHere($activeSession.forkOfferSessionId!) } : undefined} />
-				</div>
+			<!-- The desktop's new page lists it with the composer's own notices. -->
+			{#if $activeSession.error && !errorWithComposer}
+				<div class="empty-error-overlay">{@render sessionError()}</div>
 			{/if}
 
 			<div class="empty-hero-content">
@@ -685,7 +690,7 @@
 	{#if showComposer}
 		<div class="input-slot" inert={!!recovery?.adopt} class:checking-opening={!!recovery?.adopt} bind:this={inputSlot} bind:clientHeight={composerHeight} class:composer-overflow={surfaceHeight > 0 && composerHeight > surfaceHeight} class:input-wrapper={!showEmptyHero} class:empty-input-layout={showEmptyHero}>
 				{#key $sessionOwnerBoundary}
-					<ChatInput compact={!showEmptyHero} newSession={showNewSessionHero} {onBrowserToggle} {onBrowserPreload} {browserOpen} {terminal} />
+					<ChatInput compact={!showEmptyHero} newSession={showNewSessionHero} pageNotice={errorWithComposer && $activeSession.error ? sessionError : undefined} {onBrowserToggle} {onBrowserPreload} {browserOpen} {terminal} />
 				{/key}
 		</div>
 	{/if}

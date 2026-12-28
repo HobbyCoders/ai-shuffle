@@ -184,7 +184,8 @@ await runJourney({
 			name: 'desktop-app-new-chat',
 			allow: [
 				{ kind: 'failed_requests', status: 507, url: /\/upload(\?|$)/, reason: 'the case refuses the upload itself, to get its notice' },
-				{ kind: 'errors', message: /Upload failed: .*No room left/, reason: 'the same refused upload, logged' }
+				{ kind: 'errors', message: /(Upload|paste).*No room left/i, reason: 'the same refused upload, logged' },
+				{ kind: 'failed_requests', status: 503, url: /\/api\/v1\/sessions(\?|$)/, reason: 'the case refuses the new chat itself, to get its error' }
 			],
 			async setup(ctx) {
 				await inDesktopApp(ctx.page);
@@ -204,6 +205,30 @@ await runJourney({
 				await expectNames('list open');
 				await mark('pick a project');
 				await pickProject(page);
+				await mark('a call that cannot start, in the smallest window');
+				const size = page.viewportSize(), notices = page.locator('.page-notices');
+				const dismiss = notices.getByRole('button', { name: 'Dismiss' });
+				await page.setViewportSize({ width: 900, height: 700 });
+				await page.route(/\/api\/v1\/sessions(\?|$)/, (route) => route.request().method() === 'POST' ? route.fulfill({ status: 503, json: { detail: 'No worker for it' } }) : route.fallback());
+				await page.getByRole('button', { name: /^(Start a call|Talk to)/ }).click();
+				await notices.getByText('No worker for it').waitFor();
+				await expectNames('with the chat\'s error');
+				await dismiss.click();
+				await notices.getByText('No worker for it').waitFor({ state: 'detached' });
+				await mark('a long paste that cannot be attached');
+				await page.route(/\/upload(\?|$)/, (route) => route.fulfill({ status: 507, json: { detail: 'No room left' } }));
+				await composer(page).evaluate((box) => {
+					const clipboardData = new DataTransfer();
+					clipboardData.setData('text/plain', 'a line of a long log\n'.repeat(2000));
+					box.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+				});
+				await notices.getByText('pasted inline').waitFor();
+				const words = await page.locator('.tiptap-editor').boundingBox(), over = await notices.boundingBox();
+				expect(words.y >= over.y + over.height && words.height > 40, `the words start under the notice (${JSON.stringify({ words, over })})`);
+				await dismiss.click();
+				await composer(page).press('ControlOrMeta+a');
+				await composer(page).press('Backspace');
+				await page.setViewportSize(size);
 				await mark('put the list away');
 				await press(page, 'Hide sidebar');
 				await expectNames('list away');
@@ -211,7 +236,6 @@ await runJourney({
 				await page.setViewportSize({ width: 900, height: 700 });
 				await expectNames('smallest window');
 				await mark('a file that cannot be attached');
-				await page.route(/\/upload(\?|$)/, (route) => route.fulfill({ status: 507, json: { detail: 'No room left' } }));
 				await page.locator('.chat-input-container input[type="file"]').first().setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('note') });
 				const notice = page.locator('.page-notices .banner').first();
 				await notice.getByRole('button', { name: /dismiss/i }).click({ trial: true });
