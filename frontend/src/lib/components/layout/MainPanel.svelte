@@ -1146,6 +1146,10 @@
 		-->
 		{#if showChatSurface}
 			<div class="chat-row">
+				<!-- The desktop window drags by the chat's top strip. Before the chat and
+				     its edge: of two window regions the later one wins (app.css), so a
+				     control up there takes its press by being no-drag itself. -->
+				{#if framed}<div class="edge-drag" aria-hidden="true"></div>{/if}
 				<div class="chat-browser-underlay">
 				<ChatView
 					{navigationOverlayOpen}
@@ -1279,6 +1283,10 @@
 	.chat-corner { --pill-top: 14px; position: absolute; top: var(--pill-top); z-index: 15; -webkit-app-region: no-drag; app-region: no-drag; }
 	.chat-corner:has(:global(.git-panel)) { z-index: 160; }
 	:global(html:is(.desktop-win32, .desktop-linux):not(.desktop-fullscreen)) .chat-corner { --pill-top: calc(var(--titlebar-height) + 4px); }
+	.edge-drag { display: none; }
+	:global(html.desktop) .edge-drag { display: block; position: absolute; inset: 0 0 auto; height: var(--titlebar-height); pointer-events: none; -webkit-app-region: drag; app-region: drag; }
+	/* A floating chat list lies over it but comes before it in the document (app.css). */
+	:global(html.desktop .app-body:has(> .sidebar-slot.floating:not(.tucked))) .edge-drag { display: none; }
 	/* What lies on the chat's top edge keeps its line. */
 	.main-content.framed { --dock-top: var(--chat-top-room); }
 	.tasks-view { height: 100%; overflow-y: auto; }
