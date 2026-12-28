@@ -657,7 +657,7 @@
 		><span class="ctl-switch" aria-hidden="true"></span><span>Worktree</span></button>
 	{/if}
 	{#if worktreeOn}
-		<span class="where-branch" bind:this={dropdownRef}><button bind:this={branchTriggerRef} type="button" class="where-tok" onclick={toggleDropdown} data-pending={branchPending || undefined}
+		<span class="where-branch" bind:this={dropdownRef}><button bind:this={branchTriggerRef} type="button" class="where-tok" onclick={toggleDropdown} data-pending={branchPending || undefined} title={branchPending ? undefined : isAutoMode ? baseBranch : currentBranch}
 			aria-label={branchPending ? 'Worktree branch: loading' : `Worktree branch: ${isAutoMode ? `a new branch from ${baseBranch}` : currentBranch}`}
 			aria-haspopup="dialog" aria-expanded={showBranchDropdown}
 		>{#if branchPending}<span class="branch-pending" aria-hidden="true"></span>{:else}<span>{isAutoMode ? `From ${baseBranch}` : `On ${currentBranch}`}</span>{/if}<ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" /></button>{#if showBranchDropdown}<div

@@ -113,9 +113,7 @@
 	import SessionCard from './SessionCard.svelte';
 	import SessionContextMenu from './SessionContextMenu.svelte';
 	import AskBar from './sidebar/AskBar.svelte';
-	import { draftWords } from './sidebar/ask-words';
 	import { openChatLine } from './sidebar/open-chat-line';
-	import { onDraftWritten, readDraft } from '$lib/stores/session/draft-persistence';
 	import type { PanelBadge } from './PanelControl.svelte';
 	import PanelToggle from './view/PanelToggle.svelte';
 	import SidebarSheet from './sidebar/SidebarSheet.svelte';
@@ -970,11 +968,6 @@
 		if (askIn) startChatIn(startNew, askIn.place);
 		else startNew();
 	}
-
-	// Words kept for a new chat stand in the bar while another chat or a page is open.
-	let keptDraft = $state(readDraft(null));
-	onDestroy(onDraftWritten(() => { keptDraft = readDraft(null); }));
-	const keptWords = $derived(openChatId || viewOwnsPanel($activeView?.type) ? draftWords(keptDraft) : null);
 
 	// Dealt with a chat (approved, answered, retried): the bar offers the next one
 	// that needs the owner, for as long as he stays on the chat he dealt with.
@@ -2031,7 +2024,7 @@
 		<p class="sr-only" aria-live="polite">{moveSaid}</p>
 		<div class="dock">
 			<div class="dock-bar" inert={selecting}>
-				<AskBar words={keptWords ?? askLabel} draft={!!keptWords} onAsk={ask} onSearch={onOpenSpotlight} {menuOpen} {onMenu} {onMenuClose} {next} />
+				<AskBar words={askLabel} onAsk={ask} onSearch={onOpenSpotlight} {menuOpen} {onMenu} {onMenuClose} {next} />
 			</div>
 			{@render selectionBar()}
 		</div>

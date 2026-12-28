@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { openChatLine, type OpenChatState } from './open-chat-line';
-import { draftWords } from './ask-words';
 
 const running = (toolName: string, toolInput: Record<string, unknown>) =>
 	({ role: 'assistant', type: 'tool_use', toolStatus: 'running', toolName, toolInput });
@@ -18,14 +17,5 @@ describe('the open chat’s line in its row', () => {
 		expect(openChatLine(state({ messages }), 'working')).toBe('Reading query.ts');
 		expect(openChatLine(state({ messages: [...messages, { role: 'user' }] }), 'working')).toBeNull();
 		expect(openChatLine(state({ messages }), 'done')).toBeNull();
-	});
-});
-
-describe('a kept draft as one line', () => {
-	it('reads the words out of an editor document', () => {
-		const doc = (text: string) => JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: text ? [{ type: 'text', text }] : [] }] });
-		expect(draftWords(doc('Fix the  footer'))).toBe('Fix the footer');
-		expect(draftWords(doc(''))).toBeNull();
-		expect(draftWords(null)).toBeNull();
 	});
 });

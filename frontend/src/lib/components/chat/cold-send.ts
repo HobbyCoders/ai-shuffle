@@ -4,7 +4,8 @@
  * When a chat's context is large and its provider cache has gone cold
  * (`GET /sessions/{id}/cache-state` says `warn`), the next message makes the
  * provider read the whole conversation again at full price. The composer says
- * so in plain words and offers "Compact first" beside "Send anyway". Thresholds
+ * so in plain words and offers "Compact first" beside "Send anyway", each with
+ * its price (ColdSendCard). Thresholds
  * live on the backend (app/core/send_cost.py): at least 150k tokens and a
  * per-route idle policy. ChatGPT subscriptions have no idle expiry; Claude Code
  * normally gets one hour, or five minutes when the last real call used credits.
@@ -19,47 +20,72 @@ const ACK_KEY = 'aishuffle.coldSendAck';
 export const MATERIAL_TOKENS = 50_000;
 export const MATERIAL_RATIO = 0.25;
 
-/** "410k tokens", "1.2M tokens". */
+/** "410k tokens", "1.2M tokens", "400 tokens". */
 export function tokensInWords(tokens: number): string {
+	if (tokens < 1000) return `${tokens} tokens`;
 	if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M tokens`;
 	return `${Math.round(tokens / 1000)}k tokens`;
 }
 
-/** "2 h", "45 min". */
+/** "3 days", "2 hours", "45 minutes". */
 export function idleInWords(seconds: number): string {
-	const minutes = Math.round(seconds / 60);
-	if (minutes < 60) return `${Math.max(1, minutes)} min`;
-	const hours = Math.round(minutes / 6) / 10;
-	return `${hours.toString().replace(/\.0$/, '')} h`;
+	const words = (count: number, unit: string) => `${count} ${unit}${count === 1 ? '' : 's'}`;
+	const minutes = Math.max(1, Math.round(seconds / 60));
+	if (minutes < 60) return words(minutes, 'minute');
+	const hours = Math.round(minutes / 60);
+	return hours < 48 ? words(hours, 'hour') : words(Math.round(hours / 24), 'day');
 }
 
-/** The notice text, or null when there is nothing to say. */
-export function coldSendText(state: CacheState): string | null {
+/** One of the two ways on: what it costs, and what it does. */
+export interface ColdSendWay { price: string | null; note: string }
+export interface ColdSendNotice {
+	/** Why it asks. */
+	why: string;
+	compact: ColdSendWay;
+	send: ColdSendWay;
+	/** The lower total for this message; null when the model has no price. */
+	cheaper: 'compact' | 'send' | null;
+	/** How the prices were worked out, or why there are none. */
+	estimate: string;
+}
+
+/** What to ask, or null when there is nothing to say. */
+export function coldSendNotice(state: CacheState): ColdSendNotice | null {
 	if (!state.warn || !state.context_tokens) return null;
-	const idle = state.idle_seconds ? ` after ${idleInWords(state.idle_seconds)} idle` : '';
-	const intro = `This chat holds about ${tokensInWords(state.context_tokens)} and its cache has likely expired${idle}. `;
+	const size = tokensInWords(state.context_tokens);
+	const why = state.idle_seconds
+		? `This chat has been idle for ${idleInWords(state.idle_seconds)}, so sending will likely re-read all ${size} of it.`
+		: `Sending will likely re-read all ${size} of this chat.`;
 	const cost = state.cost_comparison;
-	if (!cost) return intro + 'Sending now re-reads all of it. Cost comparison unavailable: model pricing is missing. Compact first to reduce context, or Send anyway.';
+	if (!cost) return {
+		why, cheaper: null,
+		compact: { price: null, note: 'Shrinks the history' },
+		send: { price: null, note: 'Re-reads everything' },
+		estimate: 'This model has no known price, so the two costs cannot be compared.'
+	};
 	const usd = (value: number) => `$${value.toFixed(2)}`;
 	// Round the two parts to cents first and print their sum as the total, so
 	// the printed parts always add up to the printed total (#1500).
 	const cents = (value: number) => Math.round(value * 100);
 	const compactionCents = cents(cost.compaction_usd);
 	const continuedCents = cents(cost.continued_usd);
-	const summary = cost.summary_tokens
-		? ` and an assumed ${tokensInWords(cost.summary_tokens).replace(' tokens', '-token')} summary` : '';
-	const cacheWrite = state.leg === 'delegated' && state.cache_write_ttl
-		? ` Includes ${state.cache_write_ttl === '5m' ? '5-minute' : '1-hour'} cache writes; no cache hits assumed.`
-		: ' No cache hits assumed.';
-	const recommendation = cost.recommendation === 'compact'
-		? 'Recommendation: Compact first for the lower estimated total.'
-		: 'Recommendation: Send anyway for this one call; compacting may save on later calls.';
-	return intro +
-		`Cold resume total: ~${usd(cost.cold_resume_usd)}. ` +
-		`Compact and continue total: ~${usd((compactionCents + continuedCents) / 100)} ` +
-		`(${usd(compactionCents / 100)} compaction + ${usd(continuedCents / 100)} continuation). ` +
-		`API-price estimates for ${cost.model}, assuming ~${tokensInWords(cost.compacted_context_tokens)} retained${summary} ` +
-		`and a ${tokensInWords(cost.reply_tokens).replace(' tokens', '-token')} reply. Later calls are extra.` + cacheWrite + ' ' + recommendation;
+	const kept = tokensInWords(cost.compacted_context_tokens);
+	const writes = state.leg === 'delegated' && state.cache_write_ttl
+		? `Includes ${state.cache_write_ttl === '5m' ? '5-minute' : '1-hour'} cache writes and assumes no cache hits.`
+		: 'Assumes no cache hits.';
+	const compactWins = cost.recommendation === 'compact';
+	return {
+		why,
+		cheaper: compactWins ? 'compact' : 'send',
+		compact: {
+			price: usd((compactionCents + continuedCents) / 100),
+			note: compactWins ? `Cheaper, and shrinks it to about ${kept}` : `Shrinks it to about ${kept}`
+		},
+		send: { price: usd(cost.cold_resume_usd), note: compactWins ? 'Re-reads everything' : 'Cheaper for this message' },
+		estimate: `Compact first is ${usd(compactionCents / 100)} to compact and ${usd(continuedCents / 100)} for your message. ` +
+			`Prices are for ${cost.model}, assuming ${cost.summary_tokens ? `a summary of ${tokensInWords(cost.summary_tokens)} and ` : ''}a reply of ${tokensInWords(cost.reply_tokens)}. ` +
+			`${writes} Later messages are extra${compactWins ? '.' : ', and compacting may save on those.'}`
+	};
 }
 
 export function materiallyChanged(acknowledged: number, current: number): boolean {

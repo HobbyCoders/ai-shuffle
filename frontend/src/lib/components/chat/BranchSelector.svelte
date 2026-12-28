@@ -184,7 +184,7 @@
 		title={isStreaming ? 'Branch locked during streaming' : currentBranch ? `Branch: ${currentBranch}` : 'Select branch'}
 	><GitBranch size={14} strokeWidth={1.75} aria-hidden="true" /><span class="sentence-tok-label">{displayBranch ?? 'Current branch'}</span></button>
 	{:else if line}
-	<button type="button" class="where-tok" onclick={toggleDropdown} disabled={branchLocked} aria-label={displayBranch ? `Branch: ${displayBranch}` : 'Select branch'}
+	<button type="button" class="where-tok" onclick={toggleDropdown} disabled={branchLocked} aria-label={displayBranch ? `Branch: ${displayBranch}` : 'Select branch'} title={displayBranch || undefined}
 		aria-haspopup="menu" aria-expanded={showDropdown}
 	><span>{displayBranch ? `On ${displayBranch}` : 'Current branch'}</span>{#if !branchLocked}<ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" />{/if}</button>
 	{:else}

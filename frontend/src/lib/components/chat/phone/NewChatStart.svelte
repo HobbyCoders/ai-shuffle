@@ -155,7 +155,7 @@
 					{#if showCheckoutBranch && !$newChatSetupNeed}
 						<BranchSelector variant="line" menuHost={listHost} onClickNewBranch={() => (creatingBranch = true)} />
 					{:else if checkoutBranchName}
-						<span class="where-tok still">On {checkoutBranchName}</span>
+						<span class="where-tok still" title={checkoutBranchName}><span>On {checkoutBranchName}</span></span>
 					{/if}
 				{/snippet}
 			</ExecutionModeBar>

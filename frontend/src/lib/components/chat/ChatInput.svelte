@@ -70,7 +70,7 @@
 	import { getCacheState, type CacheState } from '$lib/api/limit-resume';
 	import LimitResumeBanner from './LimitResumeBanner.svelte';
 	import { isAdmin } from '$lib/stores/auth.svelte';
-	import { acknowledge, acknowledgedTokens, coldSendText, shouldWarn } from './cold-send';
+	import { acknowledge, acknowledgedTokens, coldSendNotice, shouldWarn, type ColdSendNotice } from './cold-send';
 	import { notify, type NotificationSeverity } from '$lib/stores/notifications';
 	import { agentRequirement, DICTATING_NOTICE, evaluateSubmitGuards, gateBlocksComposer, projectRulesLane, sendButtonState, NO_CREDENTIAL_REASON } from './submit-guards';
 	import { attachmentBlockReason, composerUploadTarget, UPLOAD_CHAT_CHANGED, UPLOAD_OWNER_UNKNOWN } from './attach-disable';
@@ -94,6 +94,7 @@
 	import './phone/desktop-composer.css';
 	import { platform } from '$lib/stores/platform.svelte';
 	import Banner from '$lib/components/Banner.svelte';
+	import ColdSendCard from './ColdSendCard.svelte';
 	import CommandAutocomplete from '$lib/components/CommandAutocomplete.svelte';
 	import FileAutocomplete, { type FileItem } from '$lib/components/FileAutocomplete.svelte';
 	import { notesGoAsReferences } from './runs-elsewhere';
@@ -264,7 +265,7 @@
 	// Before a send into a large chat whose provider cache went cold: say what
 	// it costs and offer to compact first (#1831). The check is bounded so a
 	// slow answer never holds a send.
-	let coldNotice = $state<{ sessionId: string; tokens: number; text: string } | null>(null);
+	let coldNotice = $state<{ sessionId: string; tokens: number; notice: ColdSendNotice } | null>(null);
 	let coldCheckWaived = false;
 	let compacting = $state(false);
 	const COLD_CHECK_MS = 1500;
@@ -290,9 +291,9 @@
 			clearTimeout(timer);
 		}
 		if (!state || !shouldWarn(state, acknowledgedTokens(sessionId))) return false;
-		const text = coldSendText(state);
-		if (!text || !ownsComposer() || get(activeSession).sessionId !== sessionId) return false;
-		coldNotice = { sessionId, tokens: state.context_tokens ?? 0, text };
+		const notice = coldSendNotice(state);
+		if (!notice || !ownsComposer() || get(activeSession).sessionId !== sessionId) return false;
+		coldNotice = { sessionId, tokens: state.context_tokens ?? 0, notice };
 		return true;
 	}
 
@@ -2373,14 +2374,7 @@
 		/>
 
 		{#if coldNotice && coldNotice.sessionId === $activeSession.sessionId}
-			<Banner
-				severity="warning"
-				message={compacting ? 'Starting compaction. Queuing your message to send next…' : coldNotice.text}
-				action={compacting ? undefined : { label: 'Compact first', onClick: compactFirst }}
-				secondaryAction={compacting ? undefined : { label: 'Send anyway', onClick: sendAnyway }}
-				dismissible={!compacting}
-				onDismiss={() => (coldNotice = null)}
-			/>
+			<ColdSendCard notice={coldNotice.notice} {compacting} onCompact={() => void compactFirst()} onSend={sendAnyway} onDismiss={() => (coldNotice = null)} />
 		{/if}
 
 		<form

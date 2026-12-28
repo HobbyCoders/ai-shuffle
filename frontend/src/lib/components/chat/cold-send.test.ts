@@ -3,7 +3,8 @@ import type { CacheState } from '$lib/api/limit-resume';
 import {
 	acknowledge,
 	acknowledgedTokens,
-	coldSendText,
+	coldSendNotice,
+	idleInWords,
 	shouldWarn
 } from './cold-send';
 
@@ -48,28 +49,44 @@ describe('when to warn', () => {
 
 describe('the words', () => {
 	it('prints a compact total equal to the sum of the printed parts (#1500)', () => {
-		const text = coldSendText(state({ cost_comparison: {
+		const notice = coldSendNotice(state({ cost_comparison: {
 			model: 'claude-sonnet-5', cold_resume_usd: 3.1, compaction_usd: 2.04624,
 			continued_usd: 0.486655, compact_continue_usd: 2.04624 + 0.486655,
 			compacted_context_tokens: 82_400, reply_tokens: 4_000, summary_tokens: 8_000,
 			recommendation: 'compact'
 		} }))!;
-		expect(text).toContain('Compact and continue total: ~$2.54 ($2.05 compaction + $0.49 continuation)');
+		expect(notice).toMatchObject({ cheaper: 'compact', compact: { price: '$2.54' }, send: { price: '$3.10' } });
+		expect(notice.estimate).toContain('$2.05 to compact and $0.49 for your message');
+	});
+
+	it('says how long in one unit, and a short reply in tokens', () => {
+		expect([90, 5400, 172_800, 267_480].map(idleInWords)).toEqual(['2 minutes', '2 hours', '2 days', '3 days']);
+		const notice = coldSendNotice(state({ idle_seconds: 267_480, cost_comparison: {
+			model: 'fixture', cold_resume_usd: 1.45, compaction_usd: 1.6, continued_usd: 0.38, compact_continue_usd: 1.98,
+			compacted_context_tokens: 47_000, reply_tokens: 400, summary_tokens: 8_000, recommendation: 'send'
+		} }))!;
+		expect(notice.why).toContain('idle for 3 days');
+		expect(notice.estimate).toContain('a summary of 8k tokens and a reply of 400 tokens');
+		expect(notice).toMatchObject({ cheaper: 'send', send: { note: 'Cheaper for this message' }, compact: { note: 'Shrinks it to about 47k tokens' } });
+	});
+
+	it('names no price and no cheaper way for a model without one', () => {
+		expect(coldSendNotice(state({ cost_comparison: null }))).toMatchObject({ cheaper: null, compact: { price: null }, send: { price: null } });
 	});
 
 	it('never warns on an idle-only Codex chat', () => {
-		expect(coldSendText(state({ leg: 'openai_responses', cache_ttl_seconds: null,
+		expect(coldSendNotice(state({ leg: 'openai_responses', cache_ttl_seconds: null,
 			cache_write_ttl: null, idle_seconds: 36_000, cold: false, warn: false }))).toBeNull();
 	});
 
 	it('does not invent a model call or a cache-write charge for native compaction', () => {
-		const text = coldSendText(state({ leg: 'openrouter', cost_comparison: {
+		const text = coldSendNotice(state({ leg: 'openrouter', cost_comparison: {
 			model: 'fixture', cold_resume_usd: 0.84, compaction_usd: 0,
 			continued_usd: 0.2, compact_continue_usd: 0.2,
 			compacted_context_tokens: 80_000, reply_tokens: 4_000, summary_tokens: 0,
 			recommendation: 'compact'
-		} }))!;
-		expect(text).toContain('$0.00 compaction + $0.20 continuation');
+		} }))!.estimate;
+		expect(text).toContain('$0.00 to compact and $0.20 for your message');
 		expect(text).not.toContain('summary');
 		expect(text).not.toContain('cache writes');
 	});
