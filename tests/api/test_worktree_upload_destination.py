@@ -8,8 +8,10 @@ from fastapi.testclient import TestClient
 
 from app.api import projects, chat_ws_handler, shared_files, sessions_uploads, sessions_worktree
 from app.api.auth import require_auth
-from app.core import config, project_resolver, upload_transfer
+from app.core import config, project_resolver, query_options, upload_transfer
 from app.db import database, checkouts
+from app.db.base import get_db
+from tests.core.helpers import query_profile
 from tests.shared_fixtures import pin_runner  # noqa: F401
 
 
@@ -62,14 +64,17 @@ def test_v2_branch_upload_uses_the_registered_checkout(branch_upload):
 
 
 @pytest.mark.parametrize("route", ["session", "project"])
-@pytest.mark.parametrize("state", ["missing", "wrong-branch"])
-def test_shared_project_upload_refuses_unavailable_registered_checkout(branch_upload, route, state):
+@pytest.mark.parametrize("state", ["leftover", "wrong-branch"])
+def test_shared_project_upload_refuses_unusable_registered_checkout(branch_upload, route, state):
     client, _, base, checkout = branch_upload
     pv2 = database.get_session("upload-session")["project_v2_id"]
     database.create_session("shared-session", "default", project_v2_id=pv2, mode="code")
     database.set_session_branch("shared-session", "fix/attachments", pv2)
-    if state == "missing":
+    if state == "leftover":
+        # Files without their own .git: Send never touches or replaces these.
         checkout.rename(checkout.with_name("moved-checkout"))
+        checkout.mkdir()
+        (checkout / "kept.txt").write_text("not ours to replace")
     else:
         subprocess.run(["git", "-C", str(checkout), "switch", "-c", "other"], check=True, capture_output=True)
     endpoint = ("/api/v1/sessions/shared-session/upload" if route == "session"
@@ -83,6 +88,51 @@ def test_shared_project_upload_refuses_unavailable_registered_checkout(branch_up
     assert not upload_transfer.session_upload_dir("shared-session").exists()
     assert not (base / "uploads").exists()
     assert not (checkout / "uploads").exists()
+
+
+@pytest.mark.parametrize("route", ["session", "project"])
+@pytest.mark.parametrize("gone", ["removed", "empty-remnant"])
+def test_settled_chat_takes_an_attachment_and_send_restores_its_checkout(branch_upload, route, gone):
+    """Settling removes the worktree and keeps its registration and branch."""
+    client, _, base, checkout = branch_upload
+    session = database.get_session("upload-session")
+
+    def remove(path):
+        subprocess.run(["git", "-C", str(base), "worktree", "remove", "--force", str(path)], check=True, capture_output=True)
+
+    remove(checkout)
+    with get_db() as conn:  # an app-made worktree is registered once, at its own path
+        conn.cursor().execute("DELETE FROM checkouts WHERE path = %s", (str(checkout),))
+    checkout = Path(project_resolver.resolve_cwd(session))
+    remove(checkout)
+    if gone == "empty-remnant":
+        checkout.mkdir()  # what a Windows folder lock leaves behind
+    endpoint = ("/api/v1/sessions/upload-session/upload" if route == "session"
+                else "/api/v1/projects/upload-project/upload")
+    response = client.post(endpoint,
+        files={"file": ("shot.png", b"image bytes", "image/png")},
+        data={} if route == "session" else {"session_id": session["id"]})
+    assert response.status_code == 200, response.text
+    staged = Path(response.json()["full_path"])
+    assert staged.parent == upload_transfer.session_upload_dir(session["id"])
+    # Attaching alone brings nothing back: the message may never be sent.
+    assert not checkout.exists() or not any(checkout.iterdir())
+    assert not (base / "uploads").exists()
+
+    # What a turn start does: check the attachment, then build the options.
+    upload_transfer.admit_turn_uploads({"upload_paths": [str(staged)]}, session)
+    options, _ = query_options.build_options_from_profile(profile=query_profile({}), session_id=session["id"])
+    assert Path(options.cwd) == checkout
+    assert project_resolver.resolve_existing_cwd(session) == str(checkout)
+    # The file is outside that folder, so the turn may read its folder too.
+    assert str(staged.parent) in [str(d) for d in options.add_dirs]
+    assert staged.read_bytes() == b"image bytes"
+
+
+def test_only_a_session_with_staged_files_reads_a_staging_folder(branch_upload):
+    upload_transfer.stage_session_upload("another-session", "shot.png", b"image bytes")
+    options, _ = query_options.build_options_from_profile(profile=query_profile({}), session_id="upload-session")
+    assert not [d for d in options.add_dirs or [] if "session-uploads" in str(d)]
 
 
 @pytest.mark.parametrize("route", ["session", "project"])
@@ -111,7 +161,7 @@ def test_no_placement_checks_registered_checkout_before_staging(branch_upload, m
     response = client.post(endpoint,
         files={"file": ("degraded-proof.txt", b"degraded placement", "text/plain")},
         data={} if route == "session" else {"session_id": session["id"]})
-    if state in {"missing", "wrong-branch"}:
+    if state == "wrong-branch":
         assert response.status_code == 409, response.text
         assert response.json()["detail"]["reason"] == "worktree_unavailable"
         assert not upload_transfer.session_upload_dir(session["id"]).exists()
@@ -155,16 +205,12 @@ def test_registered_checkout_with_pending_operation_stages(branch_upload, monkey
     response = client.post(endpoint,
         files={"file": ("pending-proof.txt", b"pending placement", "text/plain")},
         data={} if route == "session" else {"session_id": session["id"]})
-    if status == "error":
-        assert response.status_code == 409, response.text
-        assert response.json()["detail"]["reason"] == "worktree_unavailable"
-        assert not upload_transfer.session_upload_dir(session["id"]).exists()
-    else:
-        assert response.status_code == 200, response.text
-        assert upload_transfer.resolve_upload_target(session) == (None, True)
-        target = Path(response.json()["full_path"])
-        assert target.parent == upload_transfer.session_upload_dir(session["id"])
-        assert target.read_bytes() == b"pending placement"
+    # A failed operation too: Send tries the checkout again and reports what fails.
+    assert response.status_code == 200, response.text
+    assert upload_transfer.resolve_upload_target(session) == (None, True)
+    target = Path(response.json()["full_path"])
+    assert target.parent == upload_transfer.session_upload_dir(session["id"])
+    assert target.read_bytes() == b"pending placement"
     assert git_ops.get_op(op["id"])["status"] == status
     assert not (base / "uploads").exists()
     assert not (checkout / "uploads").exists()
@@ -297,18 +343,18 @@ def test_compose_source_is_copied_not_deleted(branch_upload):
 
 
 @pytest.mark.parametrize("route", ["session", "project"])
-def test_checkout_disappearing_during_body_read_refuses_staging(branch_upload, monkeypatch, route):
+def test_checkout_switched_during_body_read_refuses_staging(branch_upload, monkeypatch, route):
     client, _, base, checkout = branch_upload
     pv2 = database.get_session("upload-session")["project_v2_id"]
     database.create_session("shared-session", "default", project_v2_id=pv2, mode="code")
     database.set_session_branch("shared-session", "fix/attachments", pv2)
     from app.api import projects
     original = projects._read_upload_within_limit
-    async def move_checkout(file):
+    async def switch_checkout(file):
         content = await original(file)
-        checkout.rename(checkout.with_name("moved-during-read"))
+        subprocess.run(["git", "-C", str(checkout), "switch", "-c", "other"], check=True, capture_output=True)
         return content
-    monkeypatch.setattr(projects, "_read_upload_within_limit", move_checkout)
+    monkeypatch.setattr(projects, "_read_upload_within_limit", switch_checkout)
     endpoint = ("/api/v1/sessions/shared-session/upload" if route == "session"
                 else "/api/v1/projects/upload-project/upload")
     response = client.post(endpoint,

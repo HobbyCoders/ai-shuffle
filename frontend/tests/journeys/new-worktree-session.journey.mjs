@@ -22,6 +22,9 @@
 //                   attached to the first message: it sends, the agent
 //                   answers, and rewinding it brings the file back as a chip
 //                   (#1084 review S1, S2)
+//   settled-attachment  a settled worktree chat whose folder was cleaned up:
+//                   a file attaches at once, and sending brings the worktree
+//                   back and hands the agent the file
 //   main-checkout   control: the plain new-chat send in the main checkout
 //                   → WebSocket query path
 //   narrow-chips-*  Auto with long names in a 480/600px desktop chat column:
@@ -36,9 +39,13 @@
 //                   after the name; the bound chat then shows a ~22-character
 //                   generated name whole
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { PROJECT, api, openNewChat, openPopup, turnOnWorktree, worktreeBranch } from './lib/app.mjs';
-import { readFile } from 'node:fs/promises';
+import { PROJECT, api, gotoApp, openNewChat, openPopup, turnOnWorktree, waitChatOpen, waitTurnSettled, worktreeBranch } from './lib/app.mjs';
+import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
 
 let counter = 0;
 const uniq = () => `${Date.now().toString(36)}${(counter++).toString(36)}`;
@@ -180,6 +187,48 @@ async function sendWithAttachmentThenRewind(ctx, label) {
 	if (/@\/\S*uploads\//.test(text)) throw new Error(`the upload path came back as text: ${JSON.stringify(text)}`);
 }
 
+const onDisk = (path) => access(path).then(() => true, () => false);
+
+/** Make a worktree chat, settle it and remove its worktree, then open it again. */
+async function openSettledWorktreeChat(ctx) {
+	const { page, status } = ctx;
+	const word = uniqWord();
+	await openNewChat(ctx, { project: PROJECT });
+	await turnOnWorktree(page);
+	await worktreeBranch(page, /^Worktree branch: a new branch from/).waitFor();
+	const createdResponse = page.waitForResponse((r) => r.url().includes('/sessions/with-worktree') && r.request().method() === 'POST');
+	await sendFirstMessage(ctx, 'settled', `settled ${word}`);
+	const { session_id: id, worktree_path: worktreePath } = await (await createdResponse).json();
+	await api(page, 'PATCH', `/sessions/${id}/active`, { is_active: false });
+	// The app's own cleanup route is refused to the preview cookie; it ends in this command.
+	await run('git', ['-C', status.seed.projects['dev-sandbox'], 'worktree', 'remove', '--force', worktreePath]);
+	ctx.worktreePath = worktreePath;
+	await gotoApp(page, status, `/?session=${encodeURIComponent(id)}`);
+	await waitChatOpen(page, { messagesAtLeast: 2 });
+}
+
+async function attachAndSendToSettledChat(ctx) {
+	const { page, variant, mark } = ctx;
+	const file = `late-${uniq()}.txt`;
+	const box = page.getByRole('textbox', { name: 'Message' });
+	await mark('attach a file');
+	const uploaded = page.waitForResponse((r) => /\/upload$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST');
+	await page.locator('input[type="file"]').first().setInputFiles({ name: file, mimeType: 'text/plain', buffer: Buffer.from('late attachment\n') });
+	const response = await uploaded;
+	if (!response.ok()) throw new Error(`the attachment was refused: ${response.status()} ${await response.text()}`);
+	const { full_path: path } = await response.json();
+	await box.locator('[data-file-chip]').first().waitFor({ timeout: 20_000 });
+	if (await onDisk(ctx.worktreePath)) throw new Error('attaching a file brought the worktree back before Send');
+	await mark('send');
+	await box.click();
+	await box.pressSequentially(` read this ${fakeAiTag(variant)}`.trimEnd());
+	await page.getByRole('button', { name: 'Send', exact: true }).click();
+	await waitTurnSettled(page, { messagesAtLeast: 4 });
+	if (!(await onDisk(join(ctx.worktreePath, '.git')))) throw new Error('sending did not bring the worktree back');
+	if (await readFile(path, 'utf8') !== 'late attachment\n') throw new Error('the attached bytes differ');
+	await expectAttachmentRequest(ctx, path);
+}
+
 /** Assert the actual provider request, not a raw path hidden by sent-file chips. */
 async function expectAttachmentRequest(ctx, path) {
 	const entries = (await readFile(ctx.status.fake_ai.request_log, 'utf8')).trim().split('\n');
@@ -238,6 +287,21 @@ await runJourney({
 				await worktreeBranch(ctx.page, /^Worktree branch: a new branch from/).waitFor();
 			}),
 			act: (ctx) => sendWithAttachmentThenRewind(ctx, 'auto-attachment')
+		},
+		{
+			name: 'settled-attachment',
+			viewports: ['desktop'],
+			throttles: ['fast'],
+			setup: settled(openSettledWorktreeChat),
+			act: attachAndSendToSettledChat,
+			// Until Send restores the worktree there is no Git status to read: a 409,
+			// or a 503 while the app still remembers the folder this case removed.
+			allow: [409, 503].map((status) => ({
+				kind: 'failed_requests',
+				status,
+				url: /\/git\/status(\?|$)/,
+				reason: 'the settled chat has no worktree until its message restores it'
+			}))
 		},
 		{
 			name: 'main-checkout',

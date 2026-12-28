@@ -405,9 +405,11 @@
 				]
 			},
 		{
-				"why": "a worktree chat's first message with an attachment: the prompt keeps the words and the chip apart, and the branch and chat title come from the typed words only (#1654)",
+				"why": "a worktree chat's first message with an attachment: the prompt keeps the words and the chip apart, and the branch and chat title come from the typed words only (#1654); a settled worktree chat takes an attachment and Send restores its worktree",
 				"journeys": ["new-worktree-session"],
 				"globs": [
+					"app/core/upload_transfer.py",
+					"app/api/sessions_uploads.py",
 					"app/core/session_title.py",
 					"frontend/src/lib/components/chat/tiptap/serialization.ts",
 					"frontend/src/lib/utils/message-presentation.ts",
