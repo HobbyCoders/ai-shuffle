@@ -218,7 +218,10 @@
 		-webkit-tap-highlight-color: transparent;
 	}
 	.where :global(.where-tok > span) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.where :global(.where-branch) { flex: 0 1 auto; min-width: 0; display: flex; }
+	/* One row: it breaks only where large text leaves no room for these widths.
+	   Each name then grows to its own length, or ends in an ellipsis. */
+	.where :global(.where-branch) { display: flex; }
+	.where :global(:is(.where-branch, .where-tok.still)) { flex: 1 1 4.5rem; min-width: 0; max-width: max-content; }
 	.where :global(.where-tok:active:not(:disabled)) { opacity: 0.55; }
 	.where :global(.where-tok:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 8px; }
 	.where :global(.where-tok > svg) { flex: none; color: var(--muted-foreground); transition: transform var(--dur-quick) ease; }
@@ -226,7 +229,20 @@
 	.where :global(.where-tok.still), .where :global(.where-tok:disabled) { cursor: default; }
 	.where :global(.where-fork) { flex: none; gap: 10px; }
 	.where :global(.where-fork > .ctl-switch) { --w: 38px; --h: 22px; }
-	.where :global(.runs-on-wrap) { flex: 0 1 auto; min-width: 0; }
+	.where :global(.runs-on-wrap) { flex: 1 1 4rem; min-width: 0; max-width: max-content; }
+	/* A phone: held upright from 360px, a ten-letter worker, the worktree and "From main"
+	   stand side by side, uncut, out to the edge the circle under them keeps. */
+	@media (max-width: 440px), (orientation: landscape) and (max-height: 520px) {
+		.where { column-gap: 10px; margin-right: -6px; }
+		.where :global(.where-tok) { gap: 2px; font-size: 0.9375rem; }
+		.where :global(.where-tok > svg) { width: 14px; height: 14px; }
+		.where :global(.where-fork) { gap: 6px; }
+		.where :global(.where-fork > .ctl-switch) { --w: 32px; --h: 18px; }
+	}
+	/* On its side the panel takes half of the page (phone-composer.css). */
+	@media (orientation: landscape) and (max-height: 520px) {
+		.where :global(:is(.runs-on-wrap, .where-branch, .where-tok.still)) { flex-basis: 3.25rem; }
+	}
 
 	/* ── The plain list a tap on the branch opens ── */
 	.list { flex: 0 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; }
@@ -242,6 +258,8 @@
 	.list :global(:is(.branch-item, .dropdown-item)::before) { content: ''; flex: none; width: 30px; height: 2px; border-radius: 1px; background: currentColor; opacity: 0.5; }
 	.list :global(:is(.branch-item, .dropdown-item).active::before) { opacity: 1; }
 	.list :global(:is(.branch-item, .dropdown-item) > svg) { display: none; }
+	/* In full: the row above may have cut it. */
+	.list :global(:is(.branch-item-name, .dropdown-item-name)) { overflow-wrap: anywhere; white-space: normal; }
 	.list :global(:is(.branch-section-label, .dropdown-section-label)) { padding: 8px 0 2px; font-size: 0.8125rem; font-weight: 400; letter-spacing: normal; text-transform: none; color: var(--muted-foreground); }
 	.list :global(:is(.branch-divider, .dropdown-divider)) { display: none; }
 	.list :global(:is(.branch-loading, .branch-empty, .dropdown-empty)) { padding: 12px 0; font-size: 1rem; text-align: left; justify-content: flex-start; }

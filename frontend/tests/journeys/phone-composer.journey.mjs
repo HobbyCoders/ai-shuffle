@@ -34,6 +34,10 @@
 //                        panel and the keyboard; the worktree by switch and by pull; no
 //                        model, effort or usage; Back closes the panel, the list, the page;
 //                        and the chat starts on the picked branch in its worktree
+//   new-chat-fit         the worker, the worktree and the branch stay on one row down to
+//                        320 px and beside the panel on a phone on its side, long names too,
+//                        and break only for 200% text; the list says a long name in full; no
+//                        scrollbar comes or goes as the words grow, also in an older browser
 //   new-chat-needs-agent several agents, none picked: Send waits and a note under
 //                        the words says why before any tap; pick one, send, text kept
 import { fakeAiTag, runJourney } from './runner.mjs';
@@ -49,10 +53,12 @@ import {
 	gotoApp,
 	openChatSetup,
 	openNewChat,
+	pickProject,
 	PROJECT,
 	scriptTag,
 	seededChatId,
 	sendButton,
+	startPhoneChat,
 	stopButton,
 	toolButton,
 	typeAndSend,
@@ -629,6 +635,126 @@ await runJourney({
 				const stored = await api(page, 'GET', `/sessions/${await chatIdByToken(page, token)}`);
 				const branch = stored.branch;
 				expect(branch && !['main', 'feature/second'].includes(branch), `the chat is on a new branch (${branch})`);
+			}
+		},
+		{
+			name: 'new-chat-fit',
+			viewports: ['phone'],
+			throttles: ['fast'],
+			async setup(ctx) {
+				if (!mobileShell) return openNewChat(ctx, { project: PROJECT });
+				await gotoApp(ctx.page, ctx.status, '/mobile/');
+				await startPhoneChat(ctx.page);
+				await pickProject(ctx.page, PROJECT);
+			},
+			async act({ page, mark }) {
+				const size = page.viewportSize();
+				const fork = page.getByRole('switch', { name: 'Worktree' });
+				await fork.waitFor({ timeout: 10_000 });
+				if ((await fork.getAttribute('aria-checked')) !== 'true') await fork.tap();
+				const from = page.locator('.where .where-branch .where-tok > span:not(.branch-pending)');
+				await from.waitFor({ timeout: 10_000 });
+				const row = (worker, branch) => page.evaluate(([worker, branch]) => {
+					const name = document.querySelector('.where-worker > span');
+					const from = document.querySelector('.where .where-branch .where-tok > span');
+					// The text nodes themselves: Svelte keeps updating them.
+					name.firstChild.data = worker;
+					from.firstChild.data = branch;
+					const all = [...document.querySelectorAll('.where .where-tok')].map((el) => { const r = el.getBoundingClientRect(); return { top: Math.round(r.top), left: Math.round(r.left), right: Math.round(r.right), h: Math.round(r.height) }; });
+					return { all, cut: [name, from].map((el) => el.scrollWidth > el.clientWidth), vw: innerWidth };
+				}, [worker, branch]);
+				const expectOneRow = (seen, where) => expect(seen.all.length === 3 && seen.all.every((t, i) => t.top === seen.all[0].top && t.h >= 44 && t.right <= seen.vw && (!i || t.left >= seen.all[i - 1].right + 8)), `${where}: worker, worktree and branch on one row (${JSON.stringify(seen)})`);
+				await mark('where it works, on one row');
+				for (const width of [412, 390, 360, 320]) {
+					await page.setViewportSize({ width, height: size.height });
+					await page.waitForTimeout(300);
+					const usual = await row('Sandbox-PC', 'From main');
+					expectOneRow(usual, `${width} px`);
+					if (width >= 360) expect(!usual.cut.includes(true), `${width} px: neither name is cut (${JSON.stringify(usual)})`);
+					expectOneRow(await row('workshop-desktop-two', 'From feature/a-long-branch-name'), `${width} px, long names`);
+				}
+				// A web window this wide is the desktop's page.
+				if (mobileShell) {
+					await mark('beside the panel, on its side');
+					await openChatSetup(page);
+					// In a lower one the panel covers the words, and its last setting can be reached.
+					for (const [width, height, text] of [[412, 254, ''], [412, 280, ''], [412, 320, ''], [412, 380, ''], [320, 390, '200%']]) {
+						await page.setViewportSize({ width, height });
+						await page.evaluate((text) => { document.documentElement.style.fontSize = text; }, text);
+						await row('workshop-desktop-two', 'From feature/a-long-branch-name');
+						await page.waitForTimeout(700);
+						const seen = await composerPanel(page).evaluate((panel) => {
+							const inner = panel.querySelector('.inner');
+							const takesTap = (setting, scroll) => {
+								inner.scrollTop = scroll;
+								const el = panel.querySelector(`[data-setting="${setting}"]`);
+								const r = el.getBoundingClientRect();
+								return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+							};
+							const { top, height } = panel.getBoundingClientRect();
+							const page = panel.closest('.chat-island').getBoundingClientRect();
+							return { panel: Math.round(height), above: Math.round(page.top - top), first: takesTap('model', 0), last: takesTap('away', inner.scrollHeight) };
+						});
+						expect(seen.panel >= 120 && seen.above <= 0 && seen.first && seen.last, `${width}×${height} ${text}: the panel is open and its settings take a tap (${JSON.stringify(seen)})`);
+					}
+					await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+					// The second is a split screen: wider than high, and too narrow for two halves.
+					for (const [width, height] of [[568, 320], [412, 420]]) {
+						await page.setViewportSize({ width, height });
+						await page.waitForTimeout(700);
+						expectOneRow(await row('workshop-desktop-two', 'From feature/a-long-branch-name'), `${width}×${height} with the panel`);
+						const [where, panel, buttons] = await page.evaluate(() => ['.where', '.composer-panel', '.send-cluster'].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) }; }));
+						expect((panel.right <= where.left || panel.top >= where.bottom - 8) && panel.bottom <= buttons.top + 8 && panel.bottom - panel.top >= 88, `${width}×${height}: the panel is clear of the row and the buttons (${JSON.stringify({ where, panel, buttons })})`);
+					}
+					await page.setViewportSize({ width: 360, height: size.height });
+					await closeChatSetup(page, true);
+				}
+				await page.setViewportSize({ width: 360, height: size.height });
+				await mark('a long name in the list');
+				await page.getByRole('button', { name: /^Worktree branch:/ }).tap();
+				const listed = page.getByRole('dialog', { name: 'Worktree branch' }).getByRole('button', { name: /^feature\/second local/ }).locator('.branch-item-name');
+				await listed.waitFor({ timeout: 5000 });
+				const whole = await listed.evaluate((el) => { el.firstChild.data = 'feature/checkout-permissions-for-every-worker-v2'; return el.scrollWidth <= el.clientWidth && getComputedStyle(el).whiteSpace !== 'nowrap'; });
+				expect(whole, 'the list says a long branch name in full');
+				await page.goBack();
+				await page.getByRole('dialog', { name: 'Worktree branch' }).waitFor({ state: 'detached', timeout: 5000 });
+				await mark('200% text');
+				await page.setViewportSize({ width: 360, height: size.height });
+				await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+				await page.waitForTimeout(300);
+				const large = await row('Sandbox', 'From main');
+				expect(large.all.at(-1).top > large.all[0].top && large.all.every((t) => t.right <= large.vw) && !large.cut[1], `200% text: the branch has a row of its own, uncut (${JSON.stringify(large)})`);
+				await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+
+				// This browser hides every bar, so the test reads what would draw one: a box
+				// that scrolls, and the bar app.css styles for browsers without `scrollbar-width`.
+				await mark('no scrollbar while the words grow');
+				const seen = [];
+				// Around the height where the fourth large line misses by a pixel or two.
+				const measure = async (height) => {
+					await page.waitForTimeout(60);
+					seen.push(await page.locator('.new-page .tiptap-editor').evaluate((el, height) => ({ height, over: el.scrollHeight - el.clientHeight, bar: getComputedStyle(el, '::-webkit-scrollbar').display !== 'none', fades: el.hasAttribute('data-more'), scrolls: getComputedStyle(el).overflowY === 'auto' }), height));
+				};
+				await composer(page).tap();
+				for (let height = mobileShell ? 459 : 500; height <= 580; height += 8) {
+					await page.setViewportSize({ width: 360, height });
+					await page.keyboard.press('ControlOrMeta+A');
+					await page.keyboard.press('Backspace');
+					await page.waitForTimeout(700);
+					for (const more of ['I would like to know how the page wraps on a phone', ' and', ' what', ' we', ' can do about it when there is']) {
+						await page.keyboard.type(more);
+						await measure(height);
+					}
+				}
+				await page.keyboard.type(' much more to say than fits in the room there is above the line,'.repeat(4));
+				await measure(580);
+				expect(!seen.some((s) => s.bar), 'an older browser draws no bar beside the words');
+				const missed = seen.filter((s) => s.over > 0 && s.over <= 4);
+				expect(missed.length > 0 && missed.every((s) => !s.scrolls), `a line that misses by a few pixels is nothing to scroll to (${JSON.stringify(missed)})`);
+				expect(seen.filter((s) => s.over > 4).length > 0 && seen.filter((s) => s.over > 4).every((s) => s.fades && s.scrolls), 'words past their room still scroll');
+				await page.setViewportSize(size);
+				await page.keyboard.press('ControlOrMeta+A');
+				await page.keyboard.press('Backspace');
 			}
 		},
 		{

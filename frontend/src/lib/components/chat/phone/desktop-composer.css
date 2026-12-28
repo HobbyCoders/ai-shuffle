@@ -132,8 +132,6 @@ html:root .desktop-composer.new-page.tools-open .input-area {
 html:root .desktop-composer.new-page .textarea-wrapper { padding: 0; }
 html:root .desktop-composer.new-page .tiptap-editor .ProseMirror { font-size: 46px; line-height: 54px; letter-spacing: -0.036em; }
 html:root .desktop-composer.new-page .textarea-wrapper .tiptap-editor { min-height: 54px; max-height: 100%; }
-/* A tall font reaches past its own line box; that is nothing to scroll to. */
-html:root .desktop-composer.new-page .tiptap-editor:not([data-more]) { overflow-y: hidden; }
 html:root .desktop-composer.new-page.written-small .tiptap-editor .ProseMirror { font-size: 27px; line-height: 36px; letter-spacing: -0.02em; }
 /* Its parts take places of their own among the buttons. */
 html:root .desktop-composer.new-page .new-chat-start { display: contents; }
