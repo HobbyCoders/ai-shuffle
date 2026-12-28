@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import { writable, get } from 'svelte/store';
 import type { Component } from 'svelte';
 
@@ -76,6 +76,11 @@ function deferred() {
 function navigate(path: string) { router.page.url = new URL(path, 'http://localhost'); }
 function resume() { document.dispatchEvent(new Event('visibilitychange')); }
 
+// The first load compiles the app's root, which a busy machine takes longer over than one test may last.
+beforeAll(async () => {
+	await import('$lib/test-stubs/AuthRouteHarness.svelte');
+	await import('$lib/test-stubs/MobileAuthHarness.svelte');
+}, 60_000);
 beforeEach(async () => {
 	vi.resetModules(); vi.clearAllMocks();
 	({ render, cleanup, fireEvent, waitFor } = await import('@testing-library/svelte'));
