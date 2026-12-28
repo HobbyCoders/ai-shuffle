@@ -1,13 +1,14 @@
 // Journey: the page is one card beside the sidebar in the desktop app's window
 // (a test-only preload stand-in) and in a browser. A chat has no bar across the
-// top: its title lies in the transcript and small on its edge, and the empty
-// strip there moves the window.
+// top: its title lies in the transcript and small on its edge. In the desktop app
+// the window's header bar over it is empty but for the window's own buttons, and
+// moves the window: what a page or a side panel has starts under it.
 // The card's left edge has to stay in sight with the list open; with the list
 // away the page fills the window, and the control that brings it back floats on
 // it. On a page the card's blank strip drags the window too, never the list's
 // own controls.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openNewChat, openPlace, pickProject, seededChatId, waitChatOpen } from './lib/app.mjs';
+import { expect, gotoApp, openNewChat, openPlace, pickProject, seededChatId, useTool, waitChatOpen } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const card = (page) => page.evaluate(() => {
@@ -58,6 +59,29 @@ const pressOn = async (page, locator) => {
 	return pressRegion(page, { x: x + width / 2, y: y + height / 2 });
 };
 
+/** The window's header bar over the page holds the window's own buttons and nothing
+ *  of the page (text scrolls under it), and it drags the window along its whole length. */
+async function expectClearHeaderBar(page, what) {
+	const bar = await page.evaluate(() => {
+		const main = document.querySelector('.main-panel'), { left, right } = main.getBoundingClientRect();
+		const height = document.querySelector('.edge-drag').getBoundingClientRect().height;
+		const inIt = [...main.querySelectorAll('button, a[href], input, textarea, select, [role="button"], h1, h2, h3')].filter((el) => {
+			const box = el.getBoundingClientRect();
+			if (!box.height || !box.width || box.top >= height || box.bottom <= 0 || el.closest('.msg-scroll') || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+			// Not one its own list has scrolled out of view (the turn rail's).
+			const seen = document.elementFromPoint(box.left + box.width / 2, (Math.max(0, box.top) + Math.min(height, box.bottom)) / 2);
+			return el.contains(seen);
+		});
+		return { left, right, height, inIt: inIt.map((el) => el.getAttribute('aria-label') || el.textContent.trim()) };
+	});
+	expect(bar.height > 0 && bar.inIt.length === 0, `the header bar holds nothing of the page (${what}: ${JSON.stringify(bar)})`);
+	// From past the hidden list's control, which stands at its start.
+	for (const at of [0.35, 0.6, 0.95]) {
+		const x = bar.left + (bar.right - bar.left) * at;
+		expect(await pressRegion(page, { x, y: 20 }) === 'drag', `the header bar drags the window at ${Math.round(x)} (${what})`);
+	}
+}
+
 /** The desktop app's window, as far as a page can tell. */
 const inDesktopApp = (page) => page.addInitScript(() => {
 	const none = () => () => {};
@@ -99,6 +123,7 @@ await runJourney({
 				const title = page.locator('.edge-title').getByRole('button').first();
 				await title.waitFor();
 				expect(await pressOn(page, title) === 'no-drag', 'the small title takes its press');
+				await expectClearHeaderBar(page, 'a chat scrolled to its end');
 				const blank = () => pressRegion(page, { x: open.panel.left + 60, y: 6 });
 				expect(await blank() === 'drag', "the chat's empty top strip drags the window");
 				await mark('put the list away');
@@ -113,8 +138,8 @@ await runJourney({
 			}
 		},
 		{
-			// The project names lie in the strip the window is dragged by: a press
-			// on one has to reach it, at any width and with the list away.
+			// The names of the projects start under the header bar, at any width and
+			// with the list away, and every one takes its press.
 			name: 'desktop-app-new-chat',
 			async setup(ctx) {
 				await inDesktopApp(ctx.page);
@@ -122,34 +147,55 @@ await runJourney({
 			},
 			async act({ page, mark }) {
 				const names = page.locator('.project-names');
-				const expectNamesTakePresses = async (what) => {
+				const expectNames = async (what) => {
 					await names.locator('[aria-pressed="true"]').waitFor();
-					const band = await page.locator('.edge-drag').boundingBox();
-					const box = await names.boundingBox();
-					expect(box.y < band.y + band.height, `the names lie in the window's strip (${what})`);
-					const controls = names.getByRole('button').filter({ visible: true });
-					expect(await controls.count() >= 3, `the projects and More are there (${what})`);
-					for (const control of await controls.all()) {
+					await names.getByRole('button', { name: 'More projects', exact: true }).waitFor();
+					await expectClearHeaderBar(page, what);
+					for (const control of await names.getByRole('button').filter({ visible: true }).all()) {
 						const region = await pressOn(page, control);
 						expect(region === 'no-drag', `"${await control.innerText()}" takes its press (${what}: ${region})`);
 					}
-					expect(await pressRegion(page, { x: band.x + band.width - 40, y: 20 }) === 'drag', `the strip beside the names still drags the window (${what})`);
 				};
-				await expectNamesTakePresses('list open');
+				await expectNames('list open');
 				await mark('pick a project');
 				await pickProject(page);
 				await mark('put the list away');
 				await press(page, 'Hide sidebar');
-				await expectNamesTakePresses('list away');
-				await mark('the smallest window, with its own buttons over the corner');
-				// Chromium reports their width only in a frameless window; Windows draws 138px.
-				await page.evaluate(() => document.documentElement.style.setProperty('--titlebar-right', '138px'));
+				await expectNames('list away');
+				await mark('the smallest window');
 				await page.setViewportSize({ width: 900, height: 700 });
-				// Without a project there is no Git pill, whose room would do for both.
-				await pickProject(page, 'No project');
-				await expectNamesTakePresses('smallest window');
-				const row = await names.boundingBox();
-				expect(row.x + row.width <= 900 - 138, `the row ends before the window's own buttons (${row.x + row.width})`);
+				await expectNames('smallest window');
+			}
+		},
+		{
+			// A panel's Close beside the window's own closes the app by mistake.
+			name: 'desktop-app-side-panel',
+			async setup(ctx) {
+				await inDesktopApp(ctx.page);
+				await gotoApp(ctx.page, ctx.status, `/?session=${encodeURIComponent(seededChatId(ctx.status, 'worktree'))}`);
+				await waitChatOpen(ctx.page, { hold: 800 });
+			},
+			async act({ page, mark }) {
+				const panel = page.getByRole('complementary', { name: 'Session side panel' });
+				const button = (name) => panel.getByRole('button', { name, exact: true });
+				// In place and not on its way in: a press would land on it.
+				const settled = (name) => button(name).click({ trial: true });
+				await mark('open the browser panel');
+				await useTool(page, 'browser');
+				await settled('Close side panel');
+				await expectClearHeaderBar(page, 'panel beside the chat');
+				await mark('full width');
+				await button('Expand side panel').click();
+				await settled('Restore side panel');
+				await expectClearHeaderBar(page, 'panel over the chat');
+				for (const name of ['Restore side panel', 'Close side panel']) expect(await pressOn(page, button(name)) === 'no-drag', `"${name}" takes its press`);
+				await mark('beside the chat again');
+				// The width is remembered on the device.
+				await button('Restore side panel').click();
+				await button('Expand side panel').waitFor();
+				await mark('close it');
+				await button('Close side panel').click();
+				await panel.waitFor({ state: 'detached' });
 			}
 		},
 		{

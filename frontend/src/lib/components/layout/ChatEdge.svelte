@@ -49,7 +49,9 @@
 	.edge-parent:hover { color: var(--foreground); }
 	.edge-parent:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
-	/* The desktop app: the strip under it moves the window (MainPanel); its controls do not. */
+	/* The desktop app: under the window's header bar (MainPanel), on the Git pill's line and
+	   clear of the hidden side panel's control, which is up there. */
+	:global(html.desktop:not(.desktop-fullscreen)) .edge-title { --shell-lead: 24px; top: calc(var(--desktop-overlay-top) + 4px); }
 	:global(html.desktop) .edge-title.on > :global(*) { -webkit-app-region: no-drag; app-region: no-drag; }
 
 	@media (prefers-reduced-motion: reduce) { .edge-fade, .edge-title { transition: none; } }

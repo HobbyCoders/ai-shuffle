@@ -35,6 +35,8 @@ export interface ChatFrame {
 export const EDGE_ROOM = 56;
 /** The reading column (--column-width) and the air between it and the pill. */
 const COLUMN = 740;
+/** The pill's top edge where no window header bar is above it. */
+const PILL_TOP = 14;
 const PILL_EDGE = 16;
 const PILL_HEIGHT = 40;
 /** The most the pill takes where it meets the text; it shortens its words there. */
@@ -53,8 +55,10 @@ export function cornerGeometry(input: { width: number; git: boolean; pillTop: nu
 	const { width, git, pillTop } = input;
 	const beside = Math.max(0, (width - COLUMN) / 2);
 	const reach = git ? PILL_REACH : 0;
-	if (!width || beside >= reach) return { topRoom: EDGE_ROOM, cornerRoom: 0, tight: false };
-	return { topRoom: Math.max(EDGE_ROOM, pillTop + PILL_HEIGHT + 4), cornerRoom: Math.ceil(reach - beside), tight: width - reach < 360 };
+	// The small title is on the pill's line, which the desktop window's header bar moves down.
+	const edge = EDGE_ROOM + Math.max(0, pillTop - PILL_TOP);
+	if (!width || beside >= reach) return { topRoom: edge, cornerRoom: 0, tight: false };
+	return { topRoom: Math.max(edge, pillTop + PILL_HEIGHT + 4), cornerRoom: Math.ceil(reach - beside), tight: width - reach < 360 };
 }
 
 /** The line's words: "Storefront, feat/search, on worker-b". */

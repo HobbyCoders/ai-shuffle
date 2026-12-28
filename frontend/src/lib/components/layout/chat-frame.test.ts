@@ -15,6 +15,11 @@ describe('the Git pill never covers a message', () => {
 		expect(cornerGeometry({ width: 800, git: true, pillTop: 56 }).topRoom).toBe(over.topRoom + 42);
 	});
 
+	it('keeps the small title\'s line under the desktop window\'s header bar too', () => {
+		const browser = cornerGeometry({ width: 1400, git: true, pillTop: 14 });
+		expect(cornerGeometry({ width: 1400, git: true, pillTop: 56 }).topRoom).toBe(browser.topRoom + 42);
+	});
+
 	it('puts the title under it in a narrow chat, and asks for nothing where there is no Git', () => {
 		expect(cornerGeometry({ width: 400, git: true, pillTop: 14 }).tight).toBe(true);
 		expect(cornerGeometry({ width: 400, git: false, pillTop: 14 })).toMatchObject({ cornerRoom: 0, tight: false });

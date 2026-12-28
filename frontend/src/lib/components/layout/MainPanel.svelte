@@ -1137,6 +1137,11 @@
 	{/if}
 
 	<div class="main-content" class:framed bind:this={contentEl} style:--chat-top-room={framed ? `${corner.topRoom}px` : undefined}>
+		<!-- The desktop window's header bar over the chat and what opens beside it: it
+		     drags the window and holds nothing but the window's own buttons. Controls
+		     start below it, so none is mistaken for closing the app. First, because
+		     of two window regions the later one wins (app.css). -->
+		{#if framed}<div class="edge-drag" aria-hidden="true"></div>{/if}
 		<div class="main-surface" inert={!!activeSidePanel.active && (activeSidePanel.expanded || panelOverlay)} bind:clientWidth={chatColumnWidth}>
 		<!--
 			One mount site for the chat, whether it is the default landing (no
@@ -1146,10 +1151,6 @@
 		-->
 		{#if showChatSurface}
 			<div class="chat-row">
-				<!-- The desktop window drags by the chat's top strip. Before the chat and
-				     its edge: of two window regions the later one wins (app.css), so a
-				     control up there takes its press by being no-drag itself. -->
-				{#if framed}<div class="edge-drag" aria-hidden="true"></div>{/if}
 				<div class="chat-browser-underlay">
 				<ChatView
 					{navigationOverlayOpen}
@@ -1278,11 +1279,11 @@
 		background: var(--background);
 	}
 
-	/* The Git pill, over the chat's top right. In the desktop app it sits under
-	   the window's own buttons, which the system paints over this corner. */
+	/* The Git pill, over the chat's top right; in the desktop app under the window's
+	   header bar, on one line with the small title and the project names. */
 	.chat-corner { --pill-top: 14px; position: absolute; top: var(--pill-top); z-index: 15; -webkit-app-region: no-drag; app-region: no-drag; }
 	.chat-corner:has(:global(.git-panel)) { z-index: 160; }
-	:global(html:is(.desktop-win32, .desktop-linux):not(.desktop-fullscreen)) .chat-corner { --pill-top: calc(var(--titlebar-height) + 4px); }
+	:global(html.desktop:not(.desktop-fullscreen)) .chat-corner { --pill-top: calc(var(--desktop-overlay-top) + 4px); }
 	.edge-drag { display: none; }
 	:global(html.desktop) .edge-drag { display: block; position: absolute; inset: 0 0 auto; height: var(--titlebar-height); pointer-events: none; -webkit-app-region: drag; app-region: drag; }
 	/* A floating chat list lies over it but comes before it in the document (app.css). */
