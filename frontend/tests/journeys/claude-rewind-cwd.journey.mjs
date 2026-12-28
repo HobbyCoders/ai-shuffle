@@ -35,7 +35,7 @@ await runJourney({
 				// not a fixture that preselects the child's cwd or mode.
 				const parentTag = (await chatState(page)).session;
 				// gotoApp opens the desktop shell, also at a phone viewport.
-				await page.locator('button.title-trigger[aria-current="page"]').click();
+				await page.locator('button.title-trigger[aria-current="page"]').first().click();
 				const response = page.waitForResponse(r => r.url().endsWith('/fork') && r.request().method() === 'POST');
 				await page.getByRole('menuitem', { name: 'Fork chat', exact: true }).click();
 				const result = await (await response).json();
