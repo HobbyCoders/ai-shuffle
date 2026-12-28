@@ -1,11 +1,14 @@
 <script lang="ts">
-	import '$lib/components/ui/surfaces.css';
-	import { growFromField, shrinkToField } from '$lib/components/layout/search-motion';
+ /**
+  * Search over everything. On the desktop it takes the side panel in place of the
+  * chats (stores/view-panel), so the card keeps what is open; on the phone it is
+  * a screen of its own. Both start with the chats that wait and the recent ones.
+  */
  import '$lib/components/ui/phone-sheet.css';
  import { onDestroy, tick, untrack } from 'svelte';
  import {
   Search, SlidersHorizontal, BarChart3, BookOpen, Bot, Cable, CalendarClock, CircleX, Files, Folder,
-  GitPullRequest, Import, Megaphone, Notebook, Puzzle, Settings, SquarePen, SquareTerminal, Tag, Webhook
+  GitPullRequest, Import, Megaphone, Notebook, Puzzle, Settings, SquarePen, SquareTerminal, Tag, Webhook, X
  } from 'lucide-svelte';
  import type { Session } from '$lib/api/client';
  import type { ViewType } from '$lib/stores/layout.svelte';
@@ -13,8 +16,11 @@
  import type { SearchItem as SettingsSearchItem, SettingsTarget } from '$lib/settings/types';
  import { terminals } from '$lib/stores/terminals.svelte';
  import { terminalAccess } from '$lib/terminal/gating';
+ import StateLine from '$lib/components/ui/StateLine.svelte';
  import { focusTrap } from '$lib/components/ui/focus-trap';
  import { platform } from '$lib/stores/platform.svelte';
+ import { sidePanel } from '$lib/stores/view-panel.svelte';
+ import { streamingSessions } from '$lib/stores/streaming-sessions';
  import { needsYou } from '$lib/stores/needs-you.svelte';
  import { projects } from '$lib/stores/app-data.svelte';
  import { activeSession } from '$lib/stores/active-session';
@@ -57,16 +63,16 @@
  let settingsQuery = $state.raw<SettingsQuery | null>(null);
  const trimmed = $derived(query.trim());
 
- // The phone app's search is a screen of its own: chats first, no keyboard
- // hints, and Android Back closes it onto the drawer it was opened from.
+ // The phone app's search is a screen of its own: Android Back closes it onto
+ // the drawer it was opened from.
  const phone = $derived(platform.isMobile);
  const RECENT_CHATS = 5;
  const TITLE_MATCHES = 8;
  let openedAt = $state(0);
  /** Only for how much of the placeholder fits. */
  let windowWidth = $state(390);
- /** The chat search answered (or failed) for this text. Until then the phone
-  *  shows chats alone, so no row below them moves when the rest arrives. */
+ /** The chat search answered (or failed) for this text. Until then the chats
+  *  stand alone, so no row below them moves when the rest arrives. */
  let chatsAnswered = $state(false);
  const entry = untrack(() => platform.isMobile) ? overlayEntry('spotlight', () => { if (visible) onClose(); }) : null;
  $effect(() => {
@@ -75,16 +81,33 @@
  });
  onDestroy(() => { if (visible) entry?.dismissed(); entry?.release(); });
 
- // The desktop dialog grows out of the sidebar's field and shrinks back into it.
- let overlay = $state<HTMLElement>();
- let picked = false;
+ // In the side panel: it says so, and hands the caret back where it was.
+ let desk = $state<HTMLElement>();
+ let from: HTMLElement | null = null;
  $effect.pre(() => {
-  if (!visible) untrack(() => { if (overlay) shrinkToField(overlay, picked); });
+  const open = visible && !phone;
+  untrack(() => {
+   if (open) from = document.activeElement as HTMLElement | null;
+   sidePanel.searching = open;
+   sidePanel.closeSearch = open ? cancel : null;
+  });
  });
+ onDestroy(() => { sidePanel.searching = false; sidePanel.closeSearch = null; });
+ /** Closed without a pick. */
+ function cancel() {
+  const held = desk?.contains(document.activeElement);
+  onClose();
+  if (held) void tick().then(() => { if (from?.isConnected) from.focus({ preventScroll: true }); });
+ }
+ function into(node: HTMLElement, host: HTMLElement | null) {
+  const place = (to: HTMLElement | null) => { if (to && node.parentElement !== to) { to.append(node); input?.focus(); } };
+  place(host);
+  return { update: place, destroy: () => node.remove() };
+ }
 
  const chatItem = (session: Session): SearchItem => ({ id: session.id, label: chatTitle(session), session });
- const phoneStart = $derived.by<SearchGroup[]>(() => {
-  if (!phone || !visible || trimmed) return [];
+ const startGroups = $derived.by<SearchGroup[]>(() => {
+  if (!visible || trimmed) return [];
   const { waiting, rest } = splitWaiting($recentChats, needsYou.ids, $activeSession.sessionId);
   return [
    { id: 'needs', label: 'Needs you', items: waiting.map(chatItem) },
@@ -92,8 +115,8 @@
   ];
  });
  /** Title matches from the list already here, then what the search found. */
- const phoneChats = $derived.by<SearchGroup[]>(() => {
-  if (!phone || !trimmed) return [];
+ const chatMatches = $derived.by<SearchGroup[]>(() => {
+  if (!trimmed) return [];
   const found = results.find(group => group.id === 'sessions');
   const local = $recentChats.map(chatItem).filter(item => matches({ id: '', label: item.label }, trimmed)).slice(0, TITLE_MATCHES);
   const answered = new Map(found?.items.map(item => [item.id, item]));
@@ -117,20 +140,20 @@
  ]);
  // The worker's terminal probe is the only gate for the Terminal page.
  const pages = $derived(terminalAccess(terminals.capability).kind === 'ready' ? [...searchPages, terminalPage] : searchPages);
- // Local groups come first: they are instant, so slower sources arriving
- // later add rows below instead of moving the one Enter would open, or
- // anything else on screen (#1600).
+ // The chats come first, from the list already here, and the rest waits for the
+ // chat search: slower sources add rows below instead of moving the one Enter
+ // would open, or anything else on screen (#1600).
  const settingsItems = $derived(onOpenSetting && settingsQuery ? settingsResults(trimmed, settingsIndex, settingsQuery, onOpenSetting) : []);
  // A row opening the same place under the same name as one above it (the
  // Hooks page and Settings > Hooks) is shown once, where it first appears.
  const groups = $derived<SearchGroup[]>(mergeSameTargets([
-  ...phoneStart,
-  ...phoneChats,
-  ...(phone && trimmed && !chatsAnswered ? [] : [
+  ...startGroups,
+  ...chatMatches,
+  ...(trimmed && !chatsAnswered ? [] : [
   { id: 'settings', label: 'Settings', items: settingsItems },
   ...(trimmed && onOpenFeature ? [{ id: 'pages', label: 'App pages', items: pages.filter(item => matches(item, trimmed)) }] : []),
   { id: 'actions', label: 'Quick actions', items: actions.filter(item => !trimmed || matches(item, trimmed)) },
-  ...(phone ? results.filter(group => group.id !== 'sessions') : results)
+  ...results.filter(group => group.id !== 'sessions')
   ])
  ]).filter(group => group.items.length || group.hasMore));
  const items = $derived(groups.flatMap(group => group.items));
@@ -139,7 +162,6 @@
   if (!visible) return;
   // Untracked: the probe's answer must not reset the query.
   untrack(() => void terminals.ensureCapability());
-  picked = false;
   sources = createSearchSources(currentProjectId);
   if (onOpenSetting) {
    void import('$lib/settings/search').then(module => {
@@ -169,17 +191,15 @@
   const currentSources = sources;
   const timer = setTimeout(async () => {
    const loads = currentSources.map(source => source.load(text));
-   if (phone) {
-    const chats = currentSources.findIndex(source => source.id === 'sessions');
-    void loads[chats].then(items => {
-     const { id, label, total, hasMore, nextOffset } = currentSources[chats];
-     if (!cancelled) results = [{ id, label, items, total, hasMore, nextOffset }];
-    }, () => {}).finally(() => { if (!cancelled) chatsAnswered = true; });
-   }
+   const chats = currentSources.findIndex(source => source.id === 'sessions');
+   void loads[chats].then(items => {
+    const { id, label, total, hasMore, nextOffset } = currentSources[chats];
+    if (!cancelled) results = [{ id, label, items, total, hasMore, nextOffset }];
+   }, () => {}).finally(() => { if (!cancelled) chatsAnswered = true; });
    const settled = await Promise.allSettled(loads);
    if (cancelled) return;
-   // The phone's chats are up already, maybe with a further page added.
-   const shown = phone ? results.find(group => group.id === 'sessions') : undefined;
+   // The chats are up already, maybe with a further page added.
+   const shown = results.find(group => group.id === 'sessions');
    results = settled.flatMap((result, index) => result.status === 'fulfilled'
     ? [shown?.id === currentSources[index].id ? shown : { id: currentSources[index].id, label: currentSources[index].label, items: result.value, total: currentSources[index].total, hasMore: currentSources[index].hasMore, nextOffset: currentSources[index].nextOffset }] : []);
    failures = settled.flatMap((result, index) => result.status === 'rejected' ? [currentSources[index].label] : []);
@@ -212,7 +232,6 @@
  function select(item: SearchItem) {
   // Off the history first, so what the pick opens is stacked on the page below.
   entry?.dismissed();
-  picked = true;
   onPicked?.();
   if (item.session) onSelectSession(item.session);
   else if (item.action) item.action();
@@ -222,7 +241,9 @@
  }
  async function handleKeyDown(event: KeyboardEvent) {
   if (!visible) return;
-  if (event.key === 'Escape') { event.preventDefault(); onClose(); }
+  // Beside the open chat it owns only the keys pressed in it.
+  if (!phone && !(event.target instanceof Node && desk?.contains(event.target))) return;
+  if (event.key === 'Escape') { event.preventDefault(); if (phone) onClose(); else cancel(); }
   else if (event.key === 'Enter') {
    // A Tab-focused result button opens itself; only Enter from the search
    // field (or the dialog) opens the arrow-key selection.
@@ -289,69 +310,66 @@
   </div>
  </div>
 {:else if visible}
- <div class="ui-overlay ui-surface spotlight-overlay" role="dialog" aria-modal="true" aria-label="Search everything" tabindex="-1" bind:this={overlay} use:growFromField use:focusTrap={{ initial: 'input' }}>
-  <button class="ui-scrim" onclick={onClose} tabindex="-1" aria-label="Close search"></button>
-  <div class="ui-dialog">
-   <div class="spotlight-search flex items-center gap-3 px-5 py-4">
-    <Search size={20} class="text-muted-foreground shrink-0" />
-    <input bind:this={input} bind:value={query} aria-label="Search everything" placeholder="Search everything" class="min-w-0 flex-1 bg-transparent text-foreground placeholder-muted-foreground focus:outline-hidden" />
-    <kbd class="text-xs text-muted-foreground">esc</kbd>
-   </div>
-   <div bind:this={list} class="spotlight-results max-h-[65vh] overflow-y-auto" aria-busy={searching}>
-    {#if !trimmed}<p class="px-5 pb-3 text-sm text-muted-foreground">Find settings, chats, agents, MCP servers, plugins, notes and docs.</p>{/if}
-    {#each groups as group, groupIndex (group.id)}
-     <section aria-label={group.label}>
-      <h3 class="px-5 pt-3 pb-1 text-xs font-medium text-muted-foreground">{group.label} <span class="opacity-60">{group.total ?? group.items.length}{group.hasMore ? '+' : ''}</span></h3>
-      {#each group.items as item, index (item.id)}
-       {@const globalIndex = indexOf(groupIndex, index)}
-       {@const Icon = item.session ? null : iconOf(group, item)}
-       <button type="button" data-index={globalIndex} class="spotlight-item px-3 py-2.5 flex items-start gap-3 text-left transition-colors {selectedIndex === globalIndex ? 'selected' : ''}" onmouseenter={() => selectedIndex = globalIndex} onclick={() => select(item)}>
-        <span class="mt-0.5 w-4 shrink-0 text-muted-foreground">{#if Icon}<Icon size={16} />{/if}</span>
-        <span class="flex-1 min-w-0">
-         <span class="block text-sm text-foreground truncate">{item.label}</span>
-         {#if item.description}<span class="block text-xs text-muted-foreground line-clamp-2 mt-0.5">{item.description}</span>{/if}
-        </span>
-       </button>
-      {/each}
-      {#if group.hasMore}
-       <button type="button" class="spotlight-item px-3 py-2.5 text-left text-sm text-muted-foreground" disabled={loadingMore} onclick={() => moreChats(group)}>{loadingMore ? 'Loading chats…' : 'More chat results'}</button>
-      {/if}
-     </section>
-    {/each}
-    <!-- Below the rows, so the results replacing it move nothing above (#1600). -->
-    {#if searching}<p role="status" class="px-4 py-3 text-sm text-muted-foreground">Searching…</p>{/if}
-    {#if trimmed && !searching && !items.length && !failures.length}<p class="px-4 py-8 text-center text-muted-foreground">No results found.</p>{/if}
-    {#if failures.length}<p role="status" class="px-4 py-3 text-sm text-muted-foreground">Could not search: {failures.join(', ')}. Try again.</p>{/if}
-   </div>
-   <div class="px-5 pt-2 pb-3 text-xs text-muted-foreground">↑ ↓ to move, Enter to open</div>
+ <section class="desk-search" role="search" aria-label="Search everything" bind:this={desk} use:into={sidePanel.search}>
+  <div class="find">
+   <input bind:this={input} bind:value={query} aria-label="Search everything" placeholder="Search" autocomplete="off" spellcheck="false" />
+   {#if query}<button type="button" class="clear" aria-label="Clear search" title="Clear" onclick={() => { query = ''; input?.focus(); }}><X size={18} strokeWidth={1.8} aria-hidden="true" /></button>{/if}
   </div>
- </div>
+  <div bind:this={list} class="found" aria-busy={searching}>
+   {#each groups as group, groupIndex (group.id)}
+    <section aria-label={group.label}>
+     <h3>{group.label}{#if trimmed && group.id === 'sessions' && chatsAnswered}{' '}<span>{group.total ?? group.items.length}{group.hasMore ? '+' : ''}</span>{/if}</h3>
+     {#each group.items as item, index (item.id)}
+      {@const globalIndex = indexOf(groupIndex, index)}
+      {@const Icon = item.session ? null : iconOf(group, item)}
+      {@const waits = needsYou.ids.includes(item.id)}
+      {@const failed = needsYou.failed.includes(item.id)}
+      <button type="button" data-index={globalIndex} class="hit" class:selected={selectedIndex === globalIndex} onmousemove={() => selectedIndex = globalIndex} onclick={() => select(item)}>
+       <span class="mark" aria-hidden="true">{#if Icon}<Icon size={18} strokeWidth={1.7} />{:else}<StateLine state={failed ? 'failed' : waits ? 'needs' : $streamingSessions.has(item.id) ? 'working' : 'done'} />{/if}</span>
+       <span class="words">
+        <span class="name">{item.label}</span>
+        {#if item.session}<span class="sub">{#if waits}<b class:failed>{failed ? 'Failed' : 'Needs you'}</b>{', '}{/if}{chatPlace(item.session, $projects, openedAt)}</span>{/if}
+        {#if item.description}<span class="sub snippet">{item.description}</span>{/if}
+       </span>
+      </button>
+     {/each}
+     {#if group.hasMore}
+      <button type="button" class="hit more" disabled={loadingMore} onclick={() => moreChats(group)}><span class="mark"></span>{loadingMore ? 'Loading chats…' : 'More chat results'}</button>
+     {/if}
+    </section>
+   {/each}
+   <!-- Below the rows, so the results replacing it move nothing above (#1600). -->
+   {#if searching}<p role="status">Searching…</p>{/if}
+   {#if trimmed && !searching && !items.length && !failures.length}<p>No results found.</p>{/if}
+   {#if failures.length}<p role="status">Could not search: {failures.join(', ')}. Try again.</p>{/if}
+  </div>
+ </section>
 {/if}
 
 <style>
- .spotlight-search input { font-size: 1.1875rem; letter-spacing: -0.01em; }
- .spotlight-item { width: calc(100% - 16px); margin: 0 8px; border-radius: var(--radius); }
- .spotlight-search input, .spotlight-search input:focus, .spotlight-search input:focus-visible { border: 0; outline: none; box-shadow: none; }
- .spotlight-overlay { align-items: start; padding-top: 10dvh; }
- /* The phone sheet is bottom-anchored, so a sheet that grew with its results
-    moved its top edge (and the search field) each time a search answered
-    (#1600). A fixed height keeps it still; the results scroll inside. */
- @media (max-width: 600px) {
-  .spotlight-overlay { padding: 0; align-items: end; }
-  .spotlight-overlay .ui-dialog { height: 85dvh; }
-  .spotlight-results { flex: 1 1 auto; min-height: 0; max-height: none; }
-  .spotlight-item { min-height: 44px; }
- }
-  .spotlight-item:hover {
-    background: var(--hover-overlay);
-  }
-
-  .spotlight-item.selected {
-    background: var(--row-selected);
-  }
-
-  .spotlight-item:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: -2px;
-  }
+ /* Set like the chats it stands in for: the field is the headline, the results are its rows. */
+ .desk-search { display: flex; flex-direction: column; height: 100%; color: var(--foreground); }
+ .find { display: flex; flex: none; align-items: center; gap: 4px; margin: 20px 0 8px; padding: 0 12px 0 24px; }
+ .find input, .find input:focus, .find input:focus-visible { flex: 1; min-width: 0; height: 40px; padding: 0; border: 0; outline: none; background: none; box-shadow: none; color: inherit; font: inherit; font-size: 28px; font-weight: 600; letter-spacing: -0.03em; }
+ .find input::placeholder { color: color-mix(in oklab, var(--muted-foreground) 70%, transparent); opacity: 1; }
+ button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+ .clear { display: grid; flex: none; place-items: center; width: 36px; height: 36px; padding: 0; border-radius: 50%; color: var(--muted-foreground); }
+ .clear:hover { background: var(--row-hover); color: var(--foreground); }
+ /* Clear of the bar at the foot (Sidebar .dock), under which the rows fade out. */
+ .found { flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 92px; scroll-padding: 8px 0 88px; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+ h3 { display: flex; gap: 6px; margin: 0; padding: 14px 12px 6px; font-size: 13px; font-weight: 500; line-height: 18px; color: var(--muted-foreground); }
+ h3 span { opacity: 0.7; font-variant-numeric: tabular-nums; }
+ .hit { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 8px 12px; border-radius: 12px; text-align: left; }
+ .hit.selected { background: var(--row-selected); }
+ .hit:focus-visible, .clear:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+ .mark { display: grid; flex: none; place-items: center; width: 26px; height: 20px; color: var(--muted-foreground); }
+ .words { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+ .name { overflow: hidden; font-size: 15px; font-weight: 500; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+ .sub { overflow: hidden; font-size: 13px; line-height: 18px; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; }
+ .sub b { font-weight: 600; color: var(--warning); }
+ .sub b.failed { color: var(--destructive); }
+ .snippet { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+ .more { align-items: center; font-size: 14px; color: var(--muted-foreground); }
+ .more:hover { color: var(--foreground); }
+ .found p { margin: 0; padding: 12px; font-size: 14px; color: var(--muted-foreground); }
 </style>

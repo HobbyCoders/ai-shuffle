@@ -12,6 +12,7 @@
 	import { settingsNav } from '$lib/settings/navigation.svelte';
 	import { backToChats } from '$lib/services/session-navigation';
 	import { platform } from '$lib/stores/platform.svelte';
+	import { sidePanel } from '$lib/stores/view-panel.svelte';
 	import type { Attention, CategoryId } from '$lib/settings/types';
 	import StatusDot from '../rows/StatusDot.svelte';
 	import SettingsSearch from './SettingsSearch.svelte';
@@ -80,7 +81,7 @@
 		<ChevronLeft /><span>Back to chats</span>
 	</button>
 {/snippet}
-<ViewPanel title="Settings" listLabel="Settings categories" onkeydown={onPanelKeydown} footer={platform.isMobile ? undefined : footer}>
+<ViewPanel title="Settings" listLabel="Settings categories" onkeydown={onPanelKeydown} footer={platform.isMobile || sidePanel.list ? undefined : footer}>
 	{#snippet search()}<SettingsSearch bind:query />{/snippet}
 	<nav class="settings-index" aria-label="Settings">
 	{#if !searching}

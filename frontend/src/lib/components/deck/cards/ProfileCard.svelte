@@ -29,6 +29,7 @@
 	import { groups as groupsStore } from '$lib/stores/groups.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
+	import { lastOpen } from '$lib/stores/view-panel.svelte';
 	import { isAdmin as isAdminStore } from '$lib/stores/auth.svelte';
 	import { EMPTY_TOOL_SURFACE, fetchToolSurface, type ToolSurface, type ToolSurfaceGroup } from '$lib/api/toolSurface';
 	import {
@@ -467,6 +468,15 @@
 		viewMode = 'form';
 		markFormClean();
 	}
+
+	/** A link to one agent opens that one. */
+	const deepLinked = $derived(!!initialSelectedId && profiles.some((p) => p.id === initialSelectedId) && viewMode !== 'form');
+	/** The agent last open, else the first one. */
+	function openFirst() {
+		const listed = [...sections.yours, ...sections.builtin];
+		void selectProfile(listed.find((p) => p.id === lastOpen.agent) ?? listed[0]);
+	}
+	$effect(() => { if (editingProfile) lastOpen.agent = editingProfile.id; });
 
 	/** Close the open agent (after a delete), saving pending edits first. */
 	function clearSelection() {
@@ -1022,7 +1032,7 @@
 	data-stacked={stacked || undefined}
 	data-view={stacked ? (pane === 'detail' ? 'detail' : 'page') : undefined}
 >
-	<ViewShell label="Agents" inheritScope bind:stacked detailOpen={pane === 'detail'} onBack={() => pane = 'list'}>
+	<ViewShell label="Agents" inheritScope first={deepLinked || !(sections.yours.length + sections.builtin.length) ? null : openFirst} bind:stacked detailOpen={pane === 'detail'} onBack={() => pane = 'list'}>
 		{#snippet panel()}
 		<ViewPanel title="Agents" count={loading && profiles.length === 0 ? undefined : profiles.length}
 			main={{ label: 'New agent', icon: Plus, onclick: () => (showNewDialog = true) }}

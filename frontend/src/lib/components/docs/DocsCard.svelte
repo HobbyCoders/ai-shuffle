@@ -59,6 +59,12 @@
   find = query ? { query, key } : null;
   remember(`${category}/${slug}`);
  }
+ /** The guide last open, else the first one. */
+ function openFirst() {
+  const category = categories.find((cat) => docsByCategory[cat.id]?.length);
+  const [cat, slug] = lastOpen() ?? (category ? [category.id, docsByCategory[category.id][0].slug] : []);
+  if (cat && slug) selectDoc(cat, slug);
+ }
  function backToList() {
   detailOpen = false;
   remember('');
@@ -76,7 +82,7 @@
   }
  });
 </script>
-<ViewShell label="Docs" {detailOpen} detailKey={selectionKey} onBack={backToList}>
+<ViewShell label="Docs" first={initialItemId ? null : openFirst} {detailOpen} detailKey={selectionKey} onBack={backToList}>
  {#snippet panel()}
   <ViewPanel title="Docs" facts={`${docs.length} guides`}>
    {#snippet search()}<DocsSearch {searchEngine} onSelectResult={handleSearchResult} />{/snippet}

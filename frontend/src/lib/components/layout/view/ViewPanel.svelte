@@ -7,8 +7,8 @@
 	/**
 	 * A page's list (ViewShell's panel), with its own Settings token scope. On the
 	 * desktop it is the page while nothing is open: a large name, one quiet line of
-	 * facts, the page's main action as the one filled button, then the rows. Beside
-	 * an open item it is a slim column whose name goes back to that page.
+	 * facts, the page's main action as the one filled button, then the rows. In the
+	 * app's side panel it reads like the chats there: the name, then its rows.
 	 */
 	import { getAllContexts, getContext, onMount, type Snippet } from 'svelte';
 	import { FEATURE_PANEL_CONTEXT, type FeaturePanelContext } from '../feature-panel-context';
@@ -42,6 +42,7 @@
 	const feature = getContext<FeaturePanelContext | undefined>(FEATURE_PANEL_CONTEXT);
 	const layout = getContext<ViewLayout | undefined>(VIEW_LAYOUT_CONTEXT);
 	const index = $derived(layout?.mode === 'index');
+	const docked = $derived(layout?.mode === 'docked');
 	const owner = Symbol('phone-panel-actions');
 	let element: HTMLElement | undefined = $state();
 	let visible = $state(false);
@@ -73,7 +74,7 @@
 {#snippet nativeActions()}<PanelContext {contexts}><div class="settings-shell native-panel-actions">{@render actions?.()}{@render mainIcon()}</div></PanelContext>{/snippet}
 {#snippet mainIcon()}{#if main}<PanelIconButton label={main.label} icon={main.icon} onclick={main.onclick} disabled={main.disabled} />{/if}{/snippet}
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<section bind:this={element} class="settings-shell view-panel" class:native={platform.isMobile} class:index class:slim={layout?.mode === 'split'} aria-label={title} aria-busy={loading || undefined} {onkeydown}>
+<section bind:this={element} class="settings-shell view-panel" class:native={platform.isMobile} class:index class:docked class:slim={docked || layout?.mode === 'split'} aria-label={title} aria-busy={loading || undefined} {onkeydown}>
 	<header class="panel-header">
 		{#if index}
 			<div class="page-name"><h1 data-page-title>{title}</h1>{#if facts !== undefined}<p>{facts}</p>{/if}</div>
@@ -144,6 +145,17 @@
 	/* The column beside an open item: its name leads back to the page. */
 	.view-panel.slim .panel-header { padding-left: 8px; height: 60px; }
 	.slim .panel-header h1:not(:has(button)) { padding-left: 12px; }
+	/* In the side panel, on its plane: set like the chats' headline, clear of the
+	   bar at the foot (Sidebar .dock), under which the rows fade out. */
+	.view-panel.docked { background: none; }
+	.view-panel.docked .panel-header { height: auto; min-height: 32px; margin: 20px 0 12px; padding: 0 12px 0 24px; }
+	.view-panel.docked .panel-header h1:not(:has(button)) { padding: 0; font-size: 28px; line-height: 1.15; letter-spacing: -0.03em; }
+	.docked .panel-count { align-self: flex-end; margin-left: 2px; font-size: 15px; line-height: 26px; }
+	.docked .panel-search { padding: 0 12px 10px; }
+	.docked .panel-filters { padding: 0 12px 10px; }
+	.docked .panel-body { padding: 0 12px 92px; scroll-padding: 8px 0 88px; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+	.docked:has(> .panel-footer) .panel-body { padding-bottom: 12px; }
+	.docked .panel-footer { padding: 8px 12px 76px; }
 	.to-list { display: flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px 0 8px; border: 0; border-radius: 18px; background: none; color: inherit; font: inherit; }
 	.to-list :global(svg) { color: var(--st-mfg); }
 	.to-list:hover { background: var(--st-hover); }

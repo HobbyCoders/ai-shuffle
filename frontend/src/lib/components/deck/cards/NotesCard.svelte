@@ -35,6 +35,7 @@
 		type NoteAttachment
 	} from '$lib/api/client';
 	import { onMount, untrack } from 'svelte';
+	import { lastOpen } from '$lib/stores/view-panel.svelte';
 	import { registerReloadBlocker } from '$lib/services/app-update';
 	import { sanitizeHtml } from '$lib/utils/sanitize';
 	import { escapeHtml } from '$lib/utils/escape-html';
@@ -419,6 +420,12 @@
 		if (editingNote?.id === note.id) return;
 		void changeEditor(() => selectNote(notes.find((n) => n.id === note.id) ?? note));
 	}
+
+	/** The note last open, else the one on top of the list. */
+	function openFirst() {
+		openNote(notes.find((n) => n.id === lastOpen.note) ?? pinnedNotes[0] ?? recentNotes[0]);
+	}
+	$effect(() => { if (editingNote) lastOpen.note = editingNote.id; });
 
 	function selectNote(note: Note) {
 		editingNote = note;
@@ -839,7 +846,7 @@
 
 <svelte:window onclick={(event) => { if (!(event.target as Element)?.closest?.('.note-more')) closeMore(); }} onkeydown={(event) => { if (moreOpen && event.key === 'Escape') { event.preventDefault(); closeMore(true); } }} />
 
-<ViewShell label="Notes" detailOpen={!!(editingNote || isCreatingNew)} detailKey={editorSession} onBack={closeEditor}>
+<ViewShell label="Notes" first={loading || !notes.length ? null : openFirst} detailOpen={!!(editingNote || isCreatingNew)} detailKey={editorSession} onBack={closeEditor}>
 	{#snippet panel()}
 		<ViewPanel title="Notes" count={loading ? undefined : notes.length} {loading} listLabel="Notes list"
 			facts={noteFacts} main={{ label: 'New note', icon: Plus, onclick: startNewNote }}>

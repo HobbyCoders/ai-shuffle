@@ -1,6 +1,7 @@
 <script lang="ts">
 	/** Analytics with shared panel navigation and token-coloured charts. */
 	import { platform } from '$lib/stores/platform.svelte';
+	import { sidePanel } from '$lib/stores/view-panel.svelte';
 	import { onMount } from 'svelte';
 	import {
 		getAnalyticsSummary,
@@ -209,6 +210,8 @@
 
  let detailOpen = $state(false);
  let stacked = $state(false);
+ /** The side panel holds the range, the sections and the actions; hidden, they come back onto the page. */
+ const inPanel = $derived(platform.isDesktop && !!sidePanel.list && sidePanel.open);
  let contentEl = $state<HTMLDivElement>();
  const sections = [{id:'providers', label:'Usage by provider'}, {id:'spend',label:'Estimated spend over time'}, {id:'profiles',label:'Cost by profile'}, {id:'chats',label:'Top chats by cost'}];
  async function jump(id: string) {
@@ -243,9 +246,9 @@
    <button type="button" class="st-btn icon" title="Export usage by provider as CSV" aria-label="Export usage by provider as CSV" onclick={handleExport} disabled={exportLoading}>{#if exportLoading}<Loader2 size={16} class="stats-spin" />{:else}<Download size={16} />{/if}</button>
    <button type="button" class="st-btn icon" title="Refresh" aria-label="Refresh" onclick={handleRefresh} disabled={refreshing || loading}><RefreshCw size={16} class={refreshing ? 'stats-spin' : ''} /></button>
   {/snippet}
-  <DetailPane width="data" contentFirst primary={platform.isDesktop ? pageActions : undefined} name={platform.isDesktop ? 'Stats' : `Last ${parseInt(selectedPreset)} days`} subtitle={platform.isDesktop ? `${formatDisplayDate(startDate)} to ${formatDisplayDate(endDate)}` : `${formatDisplayDate(startDate)} — ${formatDisplayDate(endDate)} · Usage, estimated spend and activity`}>
-   {#snippet heading()}<h2 class="stats-title">{#if platform.isDesktop}Stats{:else}Last {parseInt(selectedPreset)} days{/if}</h2>{/snippet}
-   {#if stacked || platform.isDesktop}
+  <DetailPane width="data" contentFirst primary={platform.isDesktop && !inPanel ? pageActions : undefined} name={platform.isDesktop && !inPanel ? 'Stats' : `Last ${parseInt(selectedPreset)} days`} subtitle={platform.isDesktop ? `${formatDisplayDate(startDate)} to ${formatDisplayDate(endDate)}` : `${formatDisplayDate(startDate)} — ${formatDisplayDate(endDate)} · Usage, estimated spend and activity`}>
+   {#snippet heading()}<h2 class="stats-title">{#if platform.isDesktop && !inPanel}Stats{:else}Last {parseInt(selectedPreset)} days{/if}</h2>{/snippet}
+   {#if stacked || (platform.isDesktop && !inPanel)}
     <div class="stats-controls">
      <Segmented label="Date range" options={PRESETS.map(p => ({value: p.id, label: p.label}))} value={selectedPreset} onchange={selectPreset} />
      {#if platform.isDesktop && !loading && !allEmpty}<nav class="stats-jump" aria-label="Jump to">{#each sections as section}<button type="button" onclick={() => jump(section.id)}>{section.label}</button>{/each}</nav>{/if}

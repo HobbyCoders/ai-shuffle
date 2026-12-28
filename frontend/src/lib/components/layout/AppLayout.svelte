@@ -5,8 +5,9 @@
 	 * The worker-served web UI renders this shell in every browser, at any
 	 * window width: one base plane (`--sidebar`) carries the inbox (Sidebar), and
 	 * the main panel is a card lying on it (from 768px; below that the page is
-	 * full-bleed). The inbox is there on every page; pages open from the menu in
-	 * its Ask bar (DeskMenu) and keep their own lists inside the card (ViewShell).
+	 * full-bleed). Pages open from the menu in its Ask bar (DeskMenu). The side
+	 * panel then holds the page's own list in place of the chats, search takes the
+	 * same place, and the bar stays at the foot with a way back.
 	 *
 	 * The side panel hides (Ctrl+B or its own button) and its collapsed state
 	 * persists via the layout store. The card then fills the window, and one small
@@ -18,9 +19,10 @@
 	 * wraps the same MainPanel. See docs/mobile-desktop-ui-split.md.
 	 */
 	import { onMount, onDestroy, tick, untrack } from 'svelte';
-	import { activeView, layout, sidebarCollapsed, viewOwnsPanel } from '$lib/stores/layout.svelte';
+	import { activeView, layout, sidebarCollapsed, viewOwnsPanel, VIEW_TITLES } from '$lib/stores/layout.svelte';
 	import type { ViewType } from '$lib/stores/layout.svelte';
-	import { pageRoom } from '$lib/stores/view-panel.svelte';
+	import { pageRoom, sidePanel } from '$lib/stores/view-panel.svelte';
+	import { backToChats } from '$lib/services/session-navigation';
 	import { activeSession } from '$lib/stores/active-session';
 	import { showResult } from '$lib/stores/session/unread-results';
 	import MainPanel from './MainPanel.svelte';
@@ -132,10 +134,22 @@
 
 	/** A full page (Settings, Notes…) is in the card, not a chat. */
 	const onPage = $derived(viewOwnsPanel($activeView?.type));
-	const showSidebar = $derived(carded || !$sidebarCollapsed);
+	/** Search brings a hidden panel out for as long as it is open. */
+	const panelHidden = $derived($sidebarCollapsed && !sidePanel.searching);
+	const showSidebar = $derived(carded || !panelHidden);
+	/** What the panel holds. A window without room for it keeps a page's list in the card. */
+	const panelView = $derived(sidePanel.searching ? 'search' : onPage && !narrow ? 'page' : 'chats');
+	$effect.pre(() => { sidePanel.open = !$sidebarCollapsed && !narrow; });
+	// Hiding the panel hides search with it.
+	let wasCollapsed = untrack(() => $sidebarCollapsed);
+	$effect(() => {
+		const now = $sidebarCollapsed, was = wasCollapsed;
+		wasCollapsed = now;
+		if (now && !was) untrack(() => sidePanel.closeSearch?.());
+	});
 	/** Narrow window: the open sidebar floats over the main panel. */
-	const sidebarFloating = $derived(!$sidebarCollapsed && narrow);
-	const slotWidth = $derived($sidebarCollapsed || narrow ? 0 : sidebarWidth);
+	const sidebarFloating = $derived(!panelHidden && narrow);
+	const slotWidth = $derived(panelHidden || narrow ? 0 : sidebarWidth);
 	$effect(() => { if (viewportWidth) pageRoom.width = viewportWidth - slotWidth; });
 
 	// --- the page menu ---------------------------------------------------------
@@ -161,7 +175,7 @@
 	let cardBefore: CardSpot | null = null;
 	let listMove = 0;
 	$effect.pre(() => {
-		const now = { collapsed: $sidebarCollapsed, narrow, carded };
+		const now = { collapsed: panelHidden, narrow, carded };
 		untrack(() => {
 			const was = listWas;
 			listWas = now;
@@ -176,6 +190,8 @@
 	/** The button that hid or showed the panel goes with it: its counterpart takes the focus. */
 	function keepFocus(hiding: boolean) {
 		const held = document.activeElement;
+		// Search brought the panel out, and takes the caret itself.
+		if (!hiding && sidePanel.searching) return;
 		if (!held || !bodyEl?.querySelector(hiding ? '.sidebar-slot' : '[data-panel-control]')?.contains(held)) return;
 		void tick().then(() => bodyEl?.querySelector<HTMLElement>(hiding ? '[data-show-panel]' : '[data-hide-panel]')?.focus({ preventScroll: true }));
 	}
@@ -191,6 +207,7 @@
 	}
 
 	function closeFloatingSidebar() {
+		sidePanel.closeSearch?.();
 		if (sidebarFloating) layout.setSidebarCollapsed(true);
 	}
 
@@ -235,13 +252,13 @@
 		onSettledOpenSession: () => { onSettledOpenSession(); closeFloatingSidebar(); },
 		onOpenSession: (id: string) => { onOpenSession(id); closeFloatingSidebar(); },
 		onOpenFeature: (type: ViewType, itemId?: string | null) => { onOpenFeature(type, itemId); closeFloatingSidebar(); },
-		onOpenSpotlight: onOpenSpotlight ? () => { onOpenSpotlight?.(); closeFloatingSidebar(); } : undefined
+		onOpenSpotlight: onOpenSpotlight ? () => { if (sidePanel.searching) sidePanel.closeSearch?.(); else onOpenSpotlight?.(); } : undefined
 	});
 </script>
 
 <svelte:document onvisibilitychange={() => (docVisible = document.visibilityState === 'visible')} />
 
-<div class="app-shell" class:narrow class:carded class:panel-hidden={!sidebarFloating && $sidebarCollapsed}>
+<div class="app-shell" class:narrow class:carded class:panel-hidden={!sidebarFloating && panelHidden}>
 	<a class="skip-link" href="#main-content" onclick={skipToMain}>Skip to main content</a>
 	<CredentialStorageBanner />
 	<ClaudeReloginBanner />
@@ -258,7 +275,7 @@
 			<div
 				class="sidebar-slot"
 				class:floating={narrow}
-				class:tucked={$sidebarCollapsed}
+				class:tucked={panelHidden}
 				class:leaving={listLeaving}
 				style:--panel-width={`${sidebarWidth}px`}
 				style:width={`${slotWidth}px`}
@@ -275,8 +292,11 @@
 					menuOpen={menuAnchor !== null}
 					onMenu={openMenu}
 					onMenuClose={closeMenu}
+					view={panelView}
+					holdsLists={carded && !narrow}
+					onBack={() => (sidePanel.searching ? sidePanel.closeSearch?.() : backToChats())}
 				/>
-				{#if !sidebarFloating && !$sidebarCollapsed}
+				{#if !sidebarFloating && !panelHidden}
 					<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 					<div
 						class="resize-handle"
@@ -299,10 +319,12 @@
 			<div class="drag-strip" aria-hidden="true" style:left={`${slotWidth + 1}px`}></div>
 		{/if}
 		<MainPanel {onOpenSession} hideTopBar={onPage} />
-		{#if $sidebarCollapsed}
+		{#if panelHidden}
 			<!-- After the main panel: its top bar drags the desktop window, and the later region wins. -->
 			<PanelControl
 				badge={carded ? badge : null}
+				page={onPage && !narrow ? VIEW_TITLES[$activeView!.type] ?? null : null}
+				onBack={backToChats}
 				menuOpen={menuAnchor !== null}
 				onShow={() => layout.setSidebarCollapsed(false)}
 				onMenu={openMenu}

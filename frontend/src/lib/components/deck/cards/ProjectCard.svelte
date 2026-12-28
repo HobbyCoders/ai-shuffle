@@ -4,6 +4,7 @@
 	import { ViewShell, ViewPanel, ViewMain, PanelSearch, DetailPane, EmptyDetail, ListItem, Segmented, InlineBanner } from '$lib/components/layout/view';
 	import { groups as groupsStore } from '$lib/stores/groups.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
+	import { lastOpen } from '$lib/stores/view-panel.svelte';
 	import { projects } from '$lib/stores/app-data.svelte';
 	import { loadProjectsOverview, projectsOverview, projectsOverviewSupported } from '$lib/stores/projects-overview';
 	import { Plus, FolderOpen, FolderGit2 } from 'lucide-svelte';
@@ -287,6 +288,13 @@
 		askSelfRemoval = false;
 	}
 
+	/** The project last open, else the one at the top: whichever needs the owner most. */
+	function openFirst() {
+		const { row } = listedRows.find(({ row }) => row.key === lastOpen.project) ?? listedRows[0];
+		handleRowClick(row);
+	}
+	$effect(() => { if (selectedKey) lastOpen.project = selectedKey; });
+
 	function handleBack() {
 		selectedKey = null;
 		selectedInstallId = null;
@@ -332,7 +340,7 @@
 
 </script>
 
-<ViewShell label="Projects" detailOpen={!!selectedRow} detailKey={selectedKey} onBack={handleBack}>
+<ViewShell label="Projects" first={listPending || !listedRows.length ? null : openFirst} detailOpen={!!selectedRow} detailKey={selectedKey} onBack={handleBack}>
 	{#snippet panel()}
 		<ViewPanel title="Projects" count={allRows.length} loading={listPending} main={{ label: 'New project', icon: Plus, onclick: () => (showAddModal = true) }}
 			facts={listPending ? '' : `${allRows.length} ${allRows.length === 1 ? 'project' : 'projects'}`}>

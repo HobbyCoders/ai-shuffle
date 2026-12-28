@@ -7,7 +7,9 @@ export type ViewMode =
 	/** An item has a narrow card to itself. */
 	| 'item'
 	/** A page without a list. */
-	| 'page';
+	| 'page'
+	/** The list stands in the app's side panel, and the card is the open item's alone. */
+	| 'docked';
 
 export interface ViewLayout {
 	/** Null on the phone. */

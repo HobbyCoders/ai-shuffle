@@ -11,6 +11,7 @@
 	 */
 	import { onMount, tick } from 'svelte';
 	import { platform } from '$lib/stores/platform.svelte';
+	import { lastOpen } from '$lib/stores/view-panel.svelte';
 	import { ViewShell, ViewMain, DetailPane, EmptyDetail, InlineBanner } from '$lib/components/layout/view';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import type {
@@ -231,6 +232,12 @@
 		selectedAutomation = null;
 	}
 
+	/** The automation last open, else the first one. */
+	function openFirst() {
+		void openDetail(automations.find((a) => a.id === lastOpen.automation) ?? automations[0]);
+	}
+	$effect(() => { if (selectedAutomation) lastOpen.automation = selectedAutomation.id; });
+
 	function openCreate() {
 		formSession++;
 		selectedAutomation = null;
@@ -444,6 +451,7 @@
 		if (!id) return;
 		try {
 			await deleteAutomation(id);
+			automations = automations.filter((a) => a.id !== id);
 			if (currentView === 'detail') currentView = 'list';
 			await loadData();
 		} catch (e: any) {
@@ -577,7 +585,7 @@
 		else { currentView = 'list'; selectedAutomation = null; remoteChange = 'This item was deleted elsewhere.'; }
 	});
 </script>
-<ViewShell label="Automations" detailOpen={currentView !== 'list'} {detailKey} onBack={backToList}>
+<ViewShell label="Automations" first={loading || !automations.length ? null : openFirst} detailOpen={currentView !== 'list'} {detailKey} onBack={backToList}>
  {#snippet panel()}
   <AutomationsStudio {automations} {pendingApprovals} {loading} error={currentView === 'list' ? error : ''}
    notice={platform.isDesktop && currentView === 'list' ? remoteChange : ''}

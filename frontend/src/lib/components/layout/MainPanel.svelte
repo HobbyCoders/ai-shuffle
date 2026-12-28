@@ -9,7 +9,7 @@
 	import { onDestroy, setContext, tick, untrack, type Snippet } from 'svelte';
 	import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 	import { MediaQuery } from 'svelte/reactivity';
-	import { activeView, settingsTargetForView } from '$lib/stores/layout.svelte';
+	import { activeView, settingsTargetForView, VIEW_TITLES } from '$lib/stores/layout.svelte';
 	import { projects, sessions } from '$lib/stores/app-data.svelte';
 	import { pendingDeepLink } from '$lib/stores/pending-deep-link';
 	import { activeSession } from '$lib/stores/active-session';
@@ -138,22 +138,6 @@
 	const narrowPanel = new MediaQuery('(max-width: 700px)');
 	const panelOverlay = $derived(isMobile || narrowPanel.current);
 
-	// View type → page title mapping
-	const viewTitles: Record<string, string> = {
-		'settings': 'Settings',
-		'profile': 'Agents',
-		'project': 'Projects',
-		'file-browser': 'Files',
-		'plugins': 'Plugins',
-		'mcp': 'MCP Servers',
-		'notes': 'Notes',
-		'automations': 'Automations',
-		'hooks': 'Hooks',
-		'prs': 'Pull requests',
-		'stats': 'Stats',
-		'docs': 'Docs',
-		'terminal': 'Terminal',
-	};
 
 	// Feature pages that provide their own header.
 	// These don't need the generic PageHeader
@@ -268,7 +252,7 @@
 				listTitle: activeSessionRow?.title
 			});
 		}
-		return viewTitles[$activeView.type] || '';
+		return VIEW_TITLES[$activeView.type] || '';
 	});
 
 	// Project name for header context
@@ -299,7 +283,7 @@
 		if (type === 'board') return 'Chats';
 		if (isBuildView) return 'Agents';
 		if (type === 'settings' || type === 'plugins' || type === 'mcp' || type === 'hooks') return 'Settings';
-		return viewTitles[type] || '';
+		return VIEW_TITLES[type] || '';
 	});
 
 	// Worktree branch for the GitHeaderActions context (passed through to its

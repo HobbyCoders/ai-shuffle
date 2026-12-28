@@ -24,11 +24,10 @@ Usage (all kit components export from $lib/components/layout/view):
 </ViewShell>
 Pass main's `back` to DetailPane's onBack (or your detail's back control).
 Keep detailOpen true when an item is selected; Shell owns phone push/pop history.
-The desktop page has three looks (`mode`): with nothing open the list is the page
-(ViewPanel draws the large name and the wide rows); an open item takes the page and
-the list stays as a slim column at its left; in a narrow card (stores/view-panel)
-the item takes it all. `beside` keeps the column for good (a tree, Settings) and
-`contentFirst` pages have no list at all. On the phone the two take turns.
+On the desktop the list stands in the app's side panel, in place of the chats, and
+the card belongs to the open item (mode `docked`). Pass `first` so the page opens on
+an item instead of an empty card. In a window too narrow for the side panel the
+list comes back into the card and the two take turns, as on the phone.
 -->
 <script lang="ts" module>
 	// Retained destinations share the browser stack: retire the old step before
@@ -40,7 +39,9 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 	import { page } from '$app/state';
 	import { platform } from '$lib/stores/platform.svelte';
 	import { appHistory, holdEntry } from '$lib/navigation/app-history.svelte';
-	import { panesStack } from '$lib/stores/view-panel.svelte';
+	import { panesStack, sidePanel } from '$lib/stores/view-panel.svelte';
+	import { play } from '$lib/motion/move';
+	import { springs } from '$lib/motion/spring';
 	import { FEATURE_PANEL_CONTEXT, type FeaturePanelContext } from '../feature-panel-context';
 	import { VIEW_LAYOUT_CONTEXT, type ViewLayout, type ViewMode } from './view-layout';
 	import { listPlace, openFromList, returnToList } from './page-motion';
@@ -70,9 +71,12 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 		/** Identity of the open item. The detail keeps scrolling on its own beside the
 		 *  list, so when this changes the new item opens at its top. */
 		detailKey?: unknown;
+		/** Opens the item a page starts on (the last one open, else the first); null while there is none.
+		 *  Called while the list is in the side panel and the card has nothing in it. */
+		first?: (() => void) | null;
 	}
 	let { panel, main, label, detailOpen = false, onBack, manageHistory = true, inheritScope = false, nestedPanes = false, contentFirst = false, beside = false, itemOpen = false,
-		stacked = $bindable(false), detailKey }: Props = $props();
+		stacked = $bindable(false), detailKey, first = null }: Props = $props();
 	const feature = getContext<FeaturePanelContext | undefined>(FEATURE_PANEL_CONTEXT);
 	const active = $derived(feature?.active ?? true);
 	const historyKey = $props.id();
@@ -82,7 +86,10 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 	let keyed = false;
 	$effect(() => {
 		const key = detailKey;
-		if (keyed && key !== lastKey) mainSlot?.scrollTo?.({ top: 0 });
+		if (keyed && key !== lastKey) {
+			mainSlot?.scrollTo?.({ top: 0 });
+			if (untrack(() => docks)) play(mainSlot, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { spring: springs.quick });
+		}
 		lastKey = key;
 		keyed = true;
 	});
@@ -92,17 +99,32 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 		window.addEventListener('resize', measure);
 		return () => window.removeEventListener('resize', measure);
 	});
-	$effect(() => { stacked = panesStack(width); });
+	const docks = $derived(!platform.isMobile && !!sidePanel.list);
+	$effect(() => { stacked = !docks && panesStack(width); });
 
 	let shell: HTMLElement | undefined = $state();
+	let listEl: HTMLElement | undefined = $state();
+	// The list goes to the side panel and stays there while the page is kept
+	// alive: moving it back and forth would lose where it was scrolled.
+	$effect.pre(() => {
+		const host = sidePanel.list, list = listEl, home = shell;
+		if (platform.isMobile || !host || !list || !home) return;
+		host.append(list);
+		return () => home.prepend(list);
+	});
+	$effect(() => {
+		const open = first;
+		if (docks && active && !detailOpen && open) untrack(open);
+	});
 	/** How the desktop page is laid out; null on the phone, whose two panes take turns. */
 	const mode = $derived<ViewMode | null>(platform.isMobile ? null
+		: docks ? 'docked'
 		: contentFirst ? 'page'
 		: stacked ? (detailOpen ? 'item' : 'index')
 		: detailOpen || beside ? 'split' : 'index');
 	setContext<ViewLayout>(VIEW_LAYOUT_CONTEXT, {
 		get mode() { return mode; },
-		get back() { return beside ? null : back; }
+		get back() { return beside || docks ? null : back; }
 	});
 
 	// Opening an item: its name flies from the row to the title and the list
@@ -121,7 +143,7 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 		untrack(() => {
 			const was = lastMode;
 			lastMode = now;
-			if (!shell || !was || !now || was === now || !active) return;
+			if (!shell || !was || !now || was === now || !active || was === 'docked' || now === 'docked') return;
 			const place = listPlace(shell);
 			if (was === 'index') {
 				listTop = place.top;
@@ -142,7 +164,7 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 	});
 
 	/** An open item is a step of its own, and Back returns to the list: not where the list is there all the time. */
-	const steps = $derived(!contentFirst && ((detailOpen && (stacked || !beside)) || itemOpen));
+	const steps = $derived(!contentFirst && ((detailOpen && (stacked || !(beside || docks))) || itemOpen));
 	let pushed = false;
 	/** Releases this detail's entry from the navigations that must leave it first. */
 	let releaseEntry: (() => void) | null = null;
@@ -210,7 +232,7 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 			}
 		});
 	});
-	const noList = $derived(mode === 'page' || (stacked && (contentFirst || detailOpen)));
+	const noList = $derived(docks ? !active : mode === 'page' || (stacked && (contentFirst || detailOpen)));
 	const noDetail = $derived(mode === 'index' || (stacked && !contentFirst && !detailOpen));
 	function back() {
 		if (manageHistory && pushed) {
@@ -225,7 +247,7 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 	data-content-first={contentFirst || undefined}
 	data-pane={stacked ? (contentFirst || detailOpen ? 'detail' : 'panel') : undefined}>
 	<!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-	<div class="inline-panel" hidden={noList} inert={noList} onclickcapture={notePress}>
+	<div class="inline-panel" class:docked={docks} bind:this={listEl} hidden={noList} inert={noList} onclickcapture={notePress}>
 		{@render panel()}
 	</div>
 	<section class="view-main-slot st-scroll" class:settings-viewport={nestedPanes} class:st-dpane={!nestedPanes} aria-label="Details" tabindex="-1" bind:this={mainSlot} hidden={noDetail} inert={noDetail}>
@@ -236,9 +258,10 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 
 <style>
 	.view-shell { display: grid; grid-template-columns: clamp(248px, 28%, 300px) minmax(0, 1fr); height: 100%; min-height: 0; min-width: 0; }
-	.view-shell[data-stacked], .view-shell:is([data-mode='index'], [data-mode='page']) { grid-template-columns: minmax(0, 1fr); }
+	.view-shell[data-stacked], .view-shell:is([data-mode='index'], [data-mode='page'], [data-mode='docked']) { grid-template-columns: minmax(0, 1fr); }
 	/* --shell-top: the hidden side panel's control floats over the page's top left. */
 	.inline-panel { box-sizing: border-box; min-height: 0; min-width: 0; padding-top: var(--shell-top, 0px); border-right: 1px solid var(--border); }
+	.inline-panel.docked { height: 100%; padding-top: 0; border-right: 0; }
 	.view-main-slot { outline: none; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; container: st-detail / inline-size; }
 	/* One stable, invisible window-drag band, including when no object is
 	   selected. Sticky so it stays at the top while the detail scrolls; the
@@ -249,6 +272,6 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 	.inline-panel[hidden], .view-main-slot[hidden] { display: none; }
 	.view-shell:is([data-stacked], [data-mode='index']) .inline-panel { border-right-width: 0; /* Its colour stays, or the line would fade in from the text's. */ }
 	.view-shell[data-stacked] .view-main-slot { box-sizing: border-box; padding-top: var(--shell-top, 0px); scrollbar-gutter: auto; }
-	.view-shell[data-mode='page'] .view-main-slot { box-sizing: border-box; padding-top: var(--shell-top, 0px); }
+	.view-shell:is([data-mode='page'], [data-mode='docked']) .view-main-slot { box-sizing: border-box; padding-top: var(--shell-top, 0px); }
 	.view-shell[data-stacked][data-content-first] :global(.st-dtop .st-back) { display: none; }
 </style>

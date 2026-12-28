@@ -11,6 +11,7 @@
 	import StateIcon from '$lib/components/ui/StateIcon.svelte';
 	import StateLine from '$lib/components/ui/StateLine.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
+	import { sidePanel } from '$lib/stores/view-panel.svelte';
 	import { onMount } from 'svelte';
 	import { GitPullRequest, GitPullRequestDraft, GitMerge, GitPullRequestClosed, RefreshCw, ListFilter, Check, X, MessageSquare, ExternalLink, Eye } from 'lucide-svelte';
 	import { prWatches, watchKey, watchSummary } from '$lib/stores/pr-watches.svelte';
@@ -57,6 +58,8 @@
  let filtersOpen = $state(false);
  closeOnPhoneBack('prFilters', () => filtersOpen, () => { filtersOpen = false; });
  let stacked = $state(false);
+ /** The side panel holds the states and the refresh; hidden, they come back onto the page. */
+ const inPanel = $derived(platform.isDesktop && !!sidePanel.list && sidePanel.open);
 
 	/** The desktop's filters open at their button. */
 	let surface = $state<HTMLElement>();
@@ -158,13 +161,13 @@
 		{/if}
   {/snippet}
   {#snippet refresh()}<button type="button" class="st-btn icon" title="Refresh pull requests" aria-label="Refresh pull requests" onclick={load} disabled={loading}><RefreshCw size={16} class={loading ? 'spin' : ''} /></button>{/snippet}
-  <DetailPane width="data" contentFirst primary={platform.isDesktop ? refresh : undefined} name={platform.isDesktop ? 'Pull requests' : `${STATE_OPTIONS.find(o => o.value === serverState)?.label} pull requests`} subtitle={platform.isDesktop ? facts : `${shown.length} ${shown.length === 1 ? 'pull request' : 'pull requests'}`}>
+  <DetailPane width="data" contentFirst primary={platform.isDesktop && !inPanel ? refresh : undefined} name={platform.isDesktop && !inPanel ? 'Pull requests' : `${STATE_OPTIONS.find(o => o.value === serverState)?.label} pull requests`} subtitle={platform.isDesktop ? facts : `${shown.length} ${shown.length === 1 ? 'pull request' : 'pull requests'}`}>
    {#snippet heading()}
-    {#if platform.isDesktop}<h2>Pull requests</h2>{:else}<div class="pri-heading"><h2>{STATE_OPTIONS.find(o => o.value === serverState)?.label} pull requests</h2>
+    {#if platform.isDesktop && !inPanel}<h2>Pull requests</h2>{:else}<div class="pri-heading"><h2>{STATE_OPTIONS.find(o => o.value === serverState)?.label} pull requests</h2>
     {@render filterButton()}
     </div>{/if}
    {/snippet}
-   {#if stacked || platform.isDesktop}<div class="pri-toolbar"><Segmented label="Pull request state" options={STATE_OPTIONS} value={serverState} onchange={setServerState} />{#if platform.isDesktop}{@render filterButton()}{/if}</div>{/if}
+   {#if stacked || (platform.isDesktop && !inPanel)}<div class="pri-toolbar"><Segmented label="Pull request state" options={STATE_OPTIONS} value={serverState} onchange={setServerState} />{#if platform.isDesktop}{@render filterButton()}{/if}</div>{/if}
    {#if error}<div role="alert"><InlineBanner tone="warn">{error}</InlineBanner></div>
    {:else if loading && !inbox}<EmptyDetail title="Loading pull requests" message="Fetching repository status…" />
    {:else if inbox}

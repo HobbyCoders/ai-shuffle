@@ -38,6 +38,24 @@ export function viewOwnsPanel(type: ViewType | null | undefined): boolean {
 	return !!type && type !== 'session' && type !== 'board';
 }
 
+/** What a page is called wherever the app names it. */
+export const VIEW_TITLES: Partial<Record<ViewType, string>> = {
+	settings: 'Settings',
+	build: 'Agents',
+	profile: 'Agents',
+	project: 'Projects',
+	'file-browser': 'Files',
+	plugins: 'Plugins',
+	mcp: 'MCP Servers',
+	notes: 'Notes',
+	automations: 'Automations',
+	hooks: 'Hooks',
+	prs: 'Pull requests',
+	stats: 'Stats',
+	docs: 'Docs',
+	terminal: 'Terminal'
+};
+
 export interface ActiveView {
 	type: ViewType;
 	/** Session ID for the conversation panel, null for a new session */

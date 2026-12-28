@@ -123,7 +123,9 @@
 	import BroadcastDialog, { type BroadcastCandidate } from './sidebar/BroadcastDialog.svelte';
 	import { broadcastDialog, hostBroadcastDialog, openBroadcastDialog, closeBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import type { SheetAnchor } from './sidebar/sheet-anchor';
-	import { reducedMotion } from '$lib/motion/spring';
+	import { reducedMotion, springs } from '$lib/motion/spring';
+	import { play } from '$lib/motion/move';
+	import { sidePanel } from '$lib/stores/view-panel.svelte';
 	import { byPlace, placeRows } from './sidebar/lanes';
 	import { movedPlaces } from './sidebar/chat-order';
 	import { glideRows, reordered, RowMove } from './sidebar/row-move.svelte';
@@ -182,6 +184,11 @@
 		onMenuClose?: () => void;
 		/** Out: what the chats are doing, for the control that stands in for a hidden panel. */
 		badge?: PanelBadge | null;
+		/** Desktop: what stands over the bar. The chats stay mounted under a page's list and search. */
+		view?: 'chats' | 'page' | 'search';
+		/** The panel has room beside the card, so pages keep their lists here. */
+		holdsLists?: boolean;
+		onBack?: () => void;
 		/** Out: whether the menu may offer a manual update check. */
 		canCheck?: boolean;
 	}
@@ -200,6 +207,9 @@
 		onMenu = () => {},
 		onMenuClose = () => {},
 		badge = $bindable(null),
+		view = 'chats',
+		holdsLists = false,
+		onBack = () => {},
 		canCheck = $bindable(false)
 	}: Props = $props();
 
@@ -834,6 +844,23 @@
 			fresh: workload.fresh > 0,
 			summary: workloadSummary(workload) ?? ''
 		};
+	});
+
+	// --- one panel, one thing at a time -----------------------------------------
+	let listHost = $state<HTMLElement | null>(null);
+	let searchHost = $state<HTMLElement | null>(null);
+	$effect.pre(() => { sidePanel.list = holdsLists ? listHost : null; });
+	$effect.pre(() => { sidePanel.search = searchHost; });
+	onDestroy(() => { sidePanel.list = null; sidePanel.search = null; });
+	let lastView = untrack(() => view);
+	$effect(() => {
+		const now = view, was = lastView;
+		lastView = now;
+		if (now === was) return;
+		untrack(() => { sheet = null; cancelSelection(); });
+		// Out from the chats comes in from the right; the way back from the left.
+		const x = now === 'chats' || (now === 'page' && was === 'search') ? -20 : 20;
+		play(now === 'chats' ? listRef : now === 'page' ? listHost : searchHost, [{ opacity: 0, transform: `translateX(${x}px)` }, { opacity: 1, transform: 'none' }], { spring: springs.quick });
 	});
 
 	/** The row an event happened in, if any. */
@@ -1960,13 +1987,13 @@
 		<div class="p-top">
 			<header class="p-head">
 				<PanelToggle />
-				<button class="scope" class:set={filtersSet} type="button" aria-label={`Filter: ${filterWords}`} title={filterWords} aria-haspopup="dialog" aria-expanded={sheet === 'filter'} onclick={() => toggleSheet('filter')}>
+				{#if view === 'chats'}<button class="scope" class:set={filtersSet} type="button" aria-label={`Filter: ${filterWords}`} title={filterWords} aria-haspopup="dialog" aria-expanded={sheet === 'filter'} onclick={() => toggleSheet('filter')}>
 					<span>{filterWords}</span><ChevronDown size={14} strokeWidth={2} aria-hidden="true" />
-				</button>
+				</button>{/if}
 				<div class="p-acts">{@render globalControls()}</div>
 			</header>
 
-			{#if agent && agentChatId && agentRow}
+			{#if view === 'chats' && agent && agentChatId && agentRow}
 				<AgentRow
 					name={agent.name}
 					state={agentRow}
@@ -1984,6 +2011,7 @@
 		<div
 			class="list"
 			class:next-shown={!!next}
+			hidden={view !== 'chats'}
 			bind:this={listRef}
 			onscroll={() => (scrolledAt = Date.now())}
 			onclickcapture={dropStrayClick}
@@ -2023,10 +2051,16 @@
 			<div class="quiet">{@render quietLanes()}</div>
 		</div>
 
+		<!-- The open page's list (ViewShell), and search (SpotlightSearch), put themselves here. -->
+		<div class="lent" bind:this={listHost} hidden={view !== 'page'}></div>
+		<div class="lent" bind:this={searchHost} hidden={view !== 'search'}></div>
+
 		<p class="sr-only" aria-live="polite">{moveSaid}</p>
 		<div class="dock">
 			<div class="dock-bar" inert={selecting}>
-				<AskBar words={askLabel} onAsk={ask} onSearch={onOpenSpotlight} {menuOpen} {onMenu} {onMenuClose} {next} />
+				<AskBar words={askLabel} onAsk={ask} onSearch={onOpenSpotlight} {menuOpen} {onMenu} {onMenuClose} searching={view === 'search'}
+					back={view === 'chats' ? null : { label: view === 'page' ? 'Back to chats' : 'Close search', go: onBack, badge: view === 'page' ? badge : null }}
+					next={view === 'chats' ? next : null} />
 			</div>
 			{@render selectionBar()}
 		</div>
@@ -2122,6 +2156,8 @@
 	.list.next-shown { padding-bottom: 132px; scroll-padding-bottom: 128px; }
 	/* Nothing in the list gives up height to fit: a long list scrolls. */
 	.list > * { flex: none; }
+	.list[hidden], .lent[hidden] { display: none; }
+	.lent { position: relative; flex: 1; min-height: 0; }
 	.headline-row { display: flex; align-items: flex-start; gap: 8px; margin: 20px 0 12px 12px; }
 	.headline-row .icon-btn { margin-block: -4px; }
 	.headline { flex: 1; min-width: 0; margin: 0; font-size: 28px; font-weight: 600; line-height: 1.15; letter-spacing: -0.03em; color: var(--foreground); text-wrap: balance; }
