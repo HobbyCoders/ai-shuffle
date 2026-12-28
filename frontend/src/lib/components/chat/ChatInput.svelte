@@ -2528,7 +2528,7 @@
 							listening={isRecording}
 							level={() => levelFromBands(get(globalSttAudio).bands)}
 							onOpenSheet={openMobileSheet}
-							onOpenSetting={(setting) => { void composerPanelRef?.openSetting(setting); }}
+							onOpenAgent={() => { void composerPanelRef?.openAgent(); }}
 						/>
 					{/if}
 

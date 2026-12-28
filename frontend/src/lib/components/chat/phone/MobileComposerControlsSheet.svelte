@@ -79,7 +79,7 @@
 		permissions: `${PANEL} [data-setting="permissions"]`,
 		tasks: TOOLS,
 		agent: `${PANEL} .context-selector-btn`,
-		runner: `${PANEL} :is(.ctx-chip.runner, .mode-trigger)`,
+		runner: `.new-chat-start .where-worker, ${PANEL} :is(.ctx-chip.runner, .mode-trigger)`,
 		project: TOOLS
 	};
 	/** What the list belongs to: where a floating one stands, and where focus returns. */

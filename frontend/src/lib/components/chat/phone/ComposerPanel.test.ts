@@ -21,7 +21,6 @@ vi.mock('$lib/stores/app-data.svelte', () => ({ projects: writable([{ id: 'shop'
 vi.mock('../ContextPillBar.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 vi.mock('../ProfileSelector.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 vi.mock('../WorkspaceFolderSelector.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
-vi.mock('$lib/components/layout/RunsOnPicker.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 
 const session = activeSession as unknown as ReturnType<typeof writable<any>>;
 const levels = ['low', 'medium', 'high'].map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1), description: '' }));

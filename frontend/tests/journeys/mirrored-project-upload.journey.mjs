@@ -40,7 +40,7 @@
 // the created chat's rows and /live then say the peer runs it. What the page
 // does between the pick and the upload is the real path.
 import { runJourney } from './runner.mjs';
-import { PROJECT, expect, openNewChat, sendButton, uniq, waitChat, withChatSetup } from './lib/app.mjs';
+import { PROJECT, expect, openNewChat, sendButton, uniq, waitChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const PEER = 'Peer worker';
@@ -161,13 +161,11 @@ await runJourney({
 			async act({ page, mark }) {
 				const hero = page.getByRole('region', { name: 'New chat' });
 				await mark('set Runs on to the other worker');
-				await withChatSetup(page, async () => {
-					await hero.getByRole('button', { name: /^(Runs on |Runner: )/ }).click();
-					const menu = page.getByRole('menu', { name: /^(Where this session runs|Runner selection)$/ });
-					const item = menu.getByRole('menuitemradio', { name: new RegExp(`^${PEER}`) });
-					await item.waitFor({ timeout: 20_000 });
-					await item.click();
-				});
+				await hero.getByRole('button', { name: /^(Runs on |Runner: )/ }).click();
+				const menu = page.getByRole('menu', { name: /^(Where this session runs|Runner selection)$/ });
+				const item = menu.getByRole('menuitemradio', { name: new RegExp(`^${PEER}`) });
+				await item.waitFor({ timeout: 20_000 });
+				await item.click();
 				await mark('send');
 				const box = page.getByRole('textbox', { name: 'Message' });
 				await box.click();

@@ -8,7 +8,7 @@
 	const setup = { model: 'Opus', effort: '', effortOptions: [], effortValue: null, effortDefault: null, accessMode: 'default', bypass: false, away: false } as any;
 	let panel = $state<ComposerPanel | null>(null);
 	/** What a new chat's note does. */
-	export const openSetting = (setting: 'agent' | 'worker') => panel!.openSetting(setting);
+	export const openAgent = () => panel!.openAgent();
 </script>
 
 <div class="phone-composer">

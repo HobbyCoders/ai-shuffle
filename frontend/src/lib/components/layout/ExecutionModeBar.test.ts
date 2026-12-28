@@ -461,12 +461,12 @@ describe('flat worker list (matches the active session runner menu)', () => {
 });
 
 describe("the words under the line of the phone's New chat page", () => {
-	const fork = () => screen.getByRole('checkbox', { name: /^Use .*worktree$/ });
+	const fork = () => screen.getByRole('switch', { name: 'Worktree' });
 	it('says whether the worktree is there already or is made for the chat', async () => {
 		mocks.worktrees.set([{ id: 'checkout-1', resource_kind: 'checkout', branch_name: 'feature', exists: true }]);
 		mocks.branches.set([{ name: 'main', current: true, remote: false }, { name: 'topic', current: false, remote: false }]);
 		render(ExecutionModeBar, { variant: 'line' });
-		expect(fork().textContent).toBe('Use a new worktree');
+		expect(fork().title).toBe('Use a new worktree');
 		const pick = async (name: string) => {
 			await fireEvent.click(screen.getByRole('button', { name: /^Worktree branch:/ }));
 			await fireEvent.click((await screen.findByText(name)).closest('button')!);
@@ -475,24 +475,24 @@ describe("the words under the line of the phone's New chat page", () => {
 		said(['feature']);
 		await pick('feature');
 		expect(screen.getByRole('button', { name: 'Worktree branch: feature' })).toBeTruthy();
-		await vi.waitFor(() => expect(fork().textContent).toBe('Use its worktree'));
+		await vi.waitFor(() => expect(fork().title).toBe('Use its worktree'));
 		// Another worker has none of it; back here it is the same worktree again.
 		activeSession.setDeviceIntent({ id: 'runner-1', name: 'ServerWorker' });
-		await vi.waitFor(() => expect(fork().textContent).toBe('Use a worktree'));
+		await vi.waitFor(() => expect(fork().title).toBe('Use a worktree'));
 		said([]);
 		await loadWorkerWorktrees(activeSession.current);
-		await vi.waitFor(() => expect(fork().textContent).toBe('Use a new worktree'));
+		await vi.waitFor(() => expect(fork().title).toBe('Use a new worktree'));
 		activeSession.setDeviceIntent(null);
-		await vi.waitFor(() => expect(fork().textContent).toBe('Use its worktree'));
+		await vi.waitFor(() => expect(fork().title).toBe('Use its worktree'));
 		said(['feature']);
 		await pick('topic');
-		expect(fork().textContent).toBe('Use a new worktree');
+		expect(fork().title).toBe('Use a new worktree');
 		// A worker that cannot say: neither is promised.
 		said(undefined);
 		await loadWorkerWorktrees(activeSession.current);
-		await vi.waitFor(() => expect(fork().textContent).toBe('Use a worktree'));
+		await vi.waitFor(() => expect(fork().title).toBe('Use a worktree'));
 		await fireEvent.click(fork());
-		expect(fork().textContent).toBe('Use a new worktree');
+		expect(fork().title).toBe('Use a new worktree');
 		expect(activeSession.current.worktreeBranch).toBe('');
 	});
 });

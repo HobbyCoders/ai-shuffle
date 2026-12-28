@@ -113,11 +113,11 @@ function wanted(last: Kind, step: Step): Place {
 /** What the page says. */
 async function said(): Promise<Place & { from?: string }> {
 	const view = ui.render(Bar, { variant: 'line' });
-	const fork = view.getByRole('checkbox', { name: /^Use .*worktree$/ });
+	const fork = view.getByRole('switch', { name: 'Worktree' });
 	if (fork.getAttribute('aria-checked') !== 'true') return { worktree: false };
 	const label = view.getByRole('button', { name: /^Worktree branch: / }).getAttribute('aria-label')!.replace('Worktree branch: ', '');
 	const from = /^a new branch from (.+)$/.exec(label)?.[1];
-	return { worktree: true, branch: from ? 'new' : label, words: fork.textContent!.trim(), ...(from ? { from } : {}) };
+	return { worktree: true, branch: from ? 'new' : label, words: fork.title, ...(from ? { from } : {}) };
 }
 
 /** What the request carries, in the page's words; its worker and base besides. */

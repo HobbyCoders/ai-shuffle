@@ -8,7 +8,7 @@
 	 * under them every setting with its current value. The model, the effort and
 	 * the usage stay on the status line (ComposerLine). On the New chat page,
 	 * which has no such line and no tools yet: the model with what is left of its
-	 * plan, the effort bar, then permission, agent, worker and Away.
+	 * plan, the effort bar, then permission, agent and Away; the worker is on the page.
 	 *
 	 * A setting opens its own picker: a sheet, or the shared selector's menu on a
 	 * page of that sheet (picker-hosts). The panel stays under it, so a pick shows
@@ -23,7 +23,6 @@
 	import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 	import { vaultSummary } from '$lib/stores/vault';
 	import { clusterProjects, projects } from '$lib/stores/app-data.svelte';
-	import RunsOnPicker from '$lib/components/layout/RunsOnPicker.svelte';
 	import ContextPillBar from '../ContextPillBar.svelte';
 	import ProfileSelector from '../ProfileSelector.svelte';
 	import WorkspaceFolderSelector from '../WorkspaceFolderSelector.svelte';
@@ -202,14 +201,14 @@
 		open = !open;
 	}
 
-	/** A new chat's note asks for one setting: show the panel with that setting's own list open. */
-	export async function openSetting(setting: 'agent' | 'worker'): Promise<void> {
+	/** A new chat's note asks for an agent: show the panel with the agents' list open. */
+	export async function openAgent(): Promise<void> {
 		open = true;
 		// After the panel has asked for its own Back step (show), so the list's
 		// stands on it, and after this tap, which the list would take for one outside.
 		await tick();
 		await new Promise((done) => setTimeout(done));
-		panel?.querySelector<HTMLElement>(setting === 'agent' ? '.context-selector-btn' : '.runs-on-wrap button')?.click();
+		panel?.querySelector<HTMLElement>('.context-selector-btn')?.click();
 	}
 
 	const entry = overlayEntry('composerPanel', () => { open = false; });
@@ -309,7 +308,6 @@
 				{#if newChat}
 					<ProfileSelector sheetMode menuHost={pickerHosts.agent} />
 					{#if agentNeeded}<p class="note needed" role="status" data-agent-requirement>{agentNeeded}</p>{/if}
-					<RunsOnPicker sheetMode menuHost={pickerHosts.runner} />
 				{:else}
 					<ContextPillBar sheetMode {floating} menuHosts={pickerHosts} />
 					{#if setup?.compact && onCompact}
@@ -377,7 +375,7 @@
 	/* ── Settings: a name and its value ── */
 	/* em: with large text the tiles take the full width before their words are cut. */
 	.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(7.4em, 34%)), 1fr)); grid-auto-flow: dense; gap: 8px; font-size: 16px; }
-	.tile, .tiles :global(.sheet-mode .ctx-chip), .tiles :global(.runs-on-wrap .ctx-chip) {
+	.tile, .tiles :global(.sheet-mode .ctx-chip) {
 		position: relative;
 		box-sizing: border-box;
 		display: flex;
@@ -422,7 +420,7 @@
 	   give way to the grid. A name is generated over the value, so the selectors
 	   stay the shared components; their own aria-labels already say it. */
 	.tiles :global(.sheet-mode:not(button, .ctx-chip)),
-	.tiles :global(:is(.selector-wrapper, .runs-on-wrap, .execution-mode-bar, .mode-bar-row, .branch-wt-row, .mode-selector, .branch-selector, .workspace-selector)) { display: contents; }
+	.tiles :global(:is(.selector-wrapper, .execution-mode-bar, .mode-bar-row, .branch-wt-row, .mode-selector, .branch-selector, .workspace-selector)) { display: contents; }
 	.tiles :global(.runner-badge-wrap) { position: relative; display: flex; gap: 4px; align-items: center; width: auto; min-width: 0; margin: 0; padding: 0; }
 	.tiles :global(.runner-badge-wrap > .ctx-chip) { flex: 1; }
 	.tiles :global(.ctx-chip::before) { position: absolute; top: calc(50% - 18px); left: 44px; right: 13px; overflow: hidden; font-size: 13px; font-weight: 400; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); }
@@ -446,8 +444,8 @@
 	/* "Fixed for this chat", "Move to another worker": heard, not shown. */
 	.tiles :global(.ctx-chip > .ctx-chip-sub) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 	.tiles :global(.queued-cancel) { flex: none; width: 44px; height: 44px; margin: 0; border-radius: 50%; }
-	/* The New chat page names the project at its top: this one is for more folders beside it. */
-	.new-chat .tiles :global(.workspace-selector .repo-chip) { grid-column: 1 / -1; }
+	/* Three tiles: the last one takes the row. The New chat page names the project at its top: Folders is for more beside it. */
+	.new-chat .tile[data-setting='away']:is(:last-child, :has(+ .note:last-child)) { grid-column: 1 / -1; }
 	.new-chat .tiles :global(.repo-chip::before) { content: 'Folders'; }
 	/* A selector that opens in place (folders, branch) takes a full row. */
 	.tiles :global(:is(.branch-dropdown, .workspace-dropdown)) { position: static; grid-column: 1 / -1; width: auto; min-width: 0; max-width: none; max-height: none; margin: 0; box-shadow: none; animation: none; }

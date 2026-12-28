@@ -554,7 +554,7 @@ await runJourney({
 			setup: (ctx) => openNewChat(ctx, { project: PROJECT }),
 			async act({ page, mark, variant }) {
 				const size = page.viewportSize();
-				const fork = page.getByRole('checkbox', { name: /^Use .*worktree$/ });
+				const fork = page.getByRole('switch', { name: 'Worktree' });
 				const forked = () => fork.getAttribute('aria-checked').then((on) => on === 'true');
 				const picked = () => page.locator('.project-names [aria-pressed="true"]').getAttribute('data-name');
 				const touch = await page.context().newCDPSession(page);
@@ -594,7 +594,7 @@ await runJourney({
 				await drag({ x: 60, y: middle }, { x: size.width - 60, y: middle });
 				expect((await picked()) === PROJECT, 'and a swipe right goes back');
 
-				await mark('the worktree by pull and by checkbox');
+				await mark('the worktree by pull and by switch');
 				await fork.waitFor({ timeout: 10_000 });
 				const line = await place('.fork-line');
 				const grip = { x: line.left + 200, y: line.top + 14 };

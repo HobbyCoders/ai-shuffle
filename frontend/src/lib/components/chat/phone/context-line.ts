@@ -6,13 +6,11 @@ export interface NewChatFacts {
 	agentNeeded?: string | null;
 	/** The plan the chosen model spends, once it is nearly or fully used up. */
 	plan?: ComposerPlanLow | null;
-	/** The worker picked for this chat, when it is not the usual one. */
-	pickedWorkerName?: string | null;
 }
 
 /** One quiet note under a new chat's line; a tap on it opens what it is about. */
 export interface NewChatNote {
-	about: 'agent' | 'usage' | 'worker';
+	about: 'agent' | 'usage';
 	text: string;
 	tone?: 'warning' | 'danger';
 }
@@ -22,7 +20,6 @@ export function newChatNotes(facts: NewChatFacts): NewChatNote[] {
 	const notes: NewChatNote[] = [];
 	if (facts.agentNeeded) notes.push({ about: 'agent', text: facts.agentNeeded, tone: 'warning' });
 	if (facts.plan) notes.push({ about: 'usage', text: facts.plan.text, tone: facts.plan.over ? 'danger' : 'warning' });
-	if (facts.pickedWorkerName) notes.push({ about: 'worker', text: `Runs on ${facts.pickedWorkerName}` });
 	return notes;
 }
 

@@ -137,8 +137,8 @@ html:root .desktop-composer.new-page.written-small .tiptap-editor .ProseMirror {
 html:root .desktop-composer.new-page .new-chat-start { display: contents; }
 html:root .desktop-composer.new-page .new-chat-start > .fork-line { grid-row: 2; grid-column: 1 / -1; width: 100%; }
 html:root .desktop-composer.new-page .new-chat-start > .where { grid-row: 3; grid-column: 3; justify-content: flex-start; gap: 0 26px; min-height: 40px; margin: 0 0 0 12px; }
-html:root .desktop-composer.new-page .new-chat-start > .where .where-fork { order: -1; gap: 8px; margin-left: 0; }
-html:root .desktop-composer.new-page .new-chat-start > .where .where-fork > .ctl-box { --box: 16px; }
+html:root .desktop-composer.new-page .new-chat-start > .where .where-fork { gap: 8px; }
+html:root .desktop-composer.new-page .new-chat-start > .where .where-fork > .ctl-switch { --w: 32px; --h: 18px; }
 html:root .desktop-composer.new-page .new-chat-start > .where .where-tok { min-height: 40px; }
 @media (hover: hover) {
 	html:root .desktop-composer.new-page .new-chat-start > .where .where-tok:not(.still, :disabled):hover { color: var(--foreground); }

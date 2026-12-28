@@ -652,6 +652,10 @@
 {/snippet}
 
 {#if line}
+	{#if isGitRepo}
+		<button type="button" role="switch" class="where-tok where-fork" aria-checked={worktreeOn} title={worktreeWords} onclick={toggleWorktree}
+		><span class="ctl-switch" aria-hidden="true"></span><span>Worktree</span></button>
+	{/if}
 	{#if worktreeOn}
 		<span class="where-branch" bind:this={dropdownRef}><button bind:this={branchTriggerRef} type="button" class="where-tok" onclick={toggleDropdown} data-pending={branchPending || undefined}
 			aria-label={branchPending ? 'Worktree branch: loading' : `Worktree branch: ${isAutoMode ? `a new branch from ${baseBranch}` : currentBranch}`}
@@ -660,10 +664,6 @@
 			class="branch-dropdown" role="dialog" aria-label="Worktree branch" bind:this={branchMenuRef} use:menuHost={branchMenuHost}>{@render branchMenu()}</div>{/if}</span>
 	{:else}
 		{@render checkoutBranch?.()}
-	{/if}
-	{#if isGitRepo}
-		<button type="button" role="checkbox" class="where-tok where-fork" aria-checked={worktreeOn} onclick={toggleWorktree}
-		><span class="ctl-box" class:on={worktreeOn} aria-hidden="true"></span><span>{worktreeWords}</span></button>
 	{/if}
 {:else if sentence}
 <!-- The new-session row: the parent supplies the project as `between`. The

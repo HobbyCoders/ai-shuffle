@@ -107,7 +107,7 @@ function mountPage() {
 	page.className = 'chat-input-wrapper';
 	page.innerHTML = '<button type="button" data-project-control>More</button><div></div>';
 	document.body.append(page);
-	return render(NewChatStart, { target: page.lastElementChild as HTMLElement, props: { sheetOpen: false, onOpenSheet: vi.fn(), onOpenSetting: vi.fn() } });
+	return render(NewChatStart, { target: page.lastElementChild as HTMLElement, props: { sheetOpen: false, onOpenSheet: vi.fn(), onOpenAgent: vi.fn() } });
 }
 
 beforeEach(() => {
@@ -151,7 +151,7 @@ describe('NewChatStart on a desktop', () => {
 			mountPage();
 			await tick();
 			words.focus();
-			const fork = screen.getByRole('checkbox', { name: /^Use .*worktree$/ });
+			const fork = screen.getByRole('switch', { name: 'Worktree' });
 			// A press takes no focus of its own here.
 			expect(await fireEvent.mouseDown(fork)).toBe(false);
 			fork.focus();
@@ -161,10 +161,10 @@ describe('NewChatStart on a desktop', () => {
 			expect(document.activeElement).toBe(words);
 		});
 
-		it('the keyboard stays on the checkbox it used', async () => {
+		it('the keyboard stays on the switch it used', async () => {
 			mountPage();
 			await tick();
-			const fork = screen.getByRole('checkbox', { name: /^Use .*worktree$/ });
+			const fork = screen.getByRole('switch', { name: 'Worktree' });
 			fork.focus();
 			await fireEvent.click(fork, { detail: 0 });
 			await tick();

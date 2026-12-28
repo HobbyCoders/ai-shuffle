@@ -2,13 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { newChatNotes, projectSwipe, writtenLarge } from './context-line';
 
 describe('a new chat on the phone', () => {
-	it('says nothing about where it runs until that differs from the usual', () => {
+	it('says nothing until something is out of the ordinary', () => {
 		expect(newChatNotes({})).toEqual([]);
-		expect(newChatNotes({ pickedWorkerName: 'Worker B' })).toEqual([{ about: 'worker', text: 'Runs on Worker B' }]);
 	});
 
 	it('leads with why Send waits', () => {
-		const [first] = newChatNotes({ agentNeeded: 'Choose an agent to send', pickedWorkerName: 'Worker B' });
+		const [first] = newChatNotes({ agentNeeded: 'Choose an agent to send', plan: { text: 'Plan 6% left', over: false } });
 		expect(first).toEqual({ about: 'agent', text: 'Choose an agent to send', tone: 'warning' });
 	});
 
