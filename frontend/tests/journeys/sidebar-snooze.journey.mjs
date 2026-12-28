@@ -399,7 +399,7 @@ await runJourney({
 				await mark('unsnooze');
 				await rowAction(page, id, 'Unsnooze chat and move it to Active');
 				await waitLane(page, id, 'active');
-				expect(!WAKES.test(await page.locator(CARD(id)).innerText()), 'an active row shows no wake time');
+				expect(!(await page.locator(`${CARD(id)} .say`).allInnerTexts()).some((say) => WAKES.test(say.trim())), 'an active row shows no wake time');
 				await waitSaved(page, id, (row) => row.is_active && !row.snoozed_until, 'unsnooze never cleared the wake time');
 				// Hold: a late push or reload must not put it back in Snoozed.
 				await page.waitForTimeout(1500);

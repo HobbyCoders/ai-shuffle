@@ -38,6 +38,7 @@ async function expectProject(page, project, log) {
 	await page.waitForTimeout(1500);
 	const picked = await pickedProject(page);
 	log?.(`picked: ${picked}`);
+	expect(await page.locator('.project-names [aria-pressed="true"]').isVisible(), 'the picked project is still on screen');
 	expect(picked === project, `the new chat shows ${project ? `project "${project}"` : 'no project'} (got ${picked})`);
 }
 

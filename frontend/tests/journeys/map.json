@@ -137,7 +137,7 @@
 		{
 			"why": "a Settings collection too narrow for list and detail shows one pane, keeps a way back and shows list actions' results",
 			"journeys": ["settings-narrow-collection"],
-			"globs": ["frontend/tests/journeys/settings-narrow-collection.journey.mjs", "frontend/src/lib/components/settings/shell/CollectionPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/settings/shell/settings.css", "frontend/src/lib/components/settings/shell/EmptyDetail.svelte", "frontend/src/lib/components/settings/shell/DetailPane.svelte", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/settings/list-width.ts", "frontend/src/lib/components/settings/logs/LogsCollection.svelte"]
+			"globs": ["frontend/src/lib/components/layout/view/page.css", "frontend/tests/journeys/settings-narrow-collection.journey.mjs", "frontend/src/lib/components/settings/shell/CollectionPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/settings/shell/settings.css", "frontend/src/lib/components/settings/shell/EmptyDetail.svelte", "frontend/src/lib/components/settings/shell/DetailPane.svelte", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/settings/list-width.ts", "frontend/src/lib/components/settings/logs/LogsCollection.svelte"]
 		},
 		{
 			"why": "a Settings item added from a draft form takes the draft's phone Back step, so Back returns to its list",
@@ -162,7 +162,7 @@
 		{
 			"why": "The page is one card beside the sidebar, top bar included, in the desktop app's window and in a browser",
 			"journeys": ["app-window-card"],
-			"globs": ["frontend/tests/journeys/app-window-card.journey.mjs", "frontend/src/app.css", "frontend/src/lib/components/layout/AppLayout.svelte", "frontend/src/lib/components/layout/StudioTopBar.svelte", "frontend/src/lib/components/layout/shell-motion.ts", "frontend/src/lib/services/desktop.ts"]
+			"globs": ["frontend/src/lib/components/layout/ChatEdge.svelte", "frontend/tests/journeys/app-window-card.journey.mjs", "frontend/src/app.css", "frontend/src/lib/components/layout/AppLayout.svelte", "frontend/src/lib/components/layout/StudioTopBar.svelte", "frontend/src/lib/components/layout/shell-motion.ts", "frontend/src/lib/services/desktop.ts"]
 		},
 		{
 			"why": "Desktop startup is discoverable in Settings only with a capable native shell",
@@ -212,7 +212,7 @@
 		{
 			"why": "note writing, autosave, Preview and moved actions remain reachable in responsive and native shells",
 			"journeys": ["notes-writing"],
-			"globs": ["frontend/src/lib/components/deck/cards/NotesCard.svelte", "frontend/tests/journeys/notes-writing.journey.mjs"]
+			"globs": ["frontend/src/lib/components/layout/view/page.css", "frontend/src/lib/components/deck/cards/NotesCard.svelte", "frontend/tests/journeys/notes-writing.journey.mjs"]
 		},
 		{
 			"why": "every history entry the app writes (chats, Settings, the sidebar drawer, the phone sheet, feature details) goes through one history service, so every journey that presses Back depends on it",
@@ -586,6 +586,7 @@
 			"why": "the approval prompt: it says in plain words what will run, shows the exact input, and Approve and Deny work",
 			"journeys": ["approval-prompt"],
 			"globs": [
+				"frontend/src/lib/components/chat/phone/card-motion*",
 				"frontend/src/lib/components/PermissionRequest.svelte",
 				"frontend/src/lib/components/PermissionQueue.svelte",
 				"frontend/src/lib/components/permission-summary.ts",
@@ -597,6 +598,7 @@
 			"why": "asking a chat for a watch: the app's checked scope heads the prompt whole at desktop and phone widths, the agent's words after it; Approve creates the watch with its next check, Deny creates none; Allow All skips a queued watch and leaves it for its own card; on a call the voice sends the caller to the card, which comes up after the call",
 			"journeys": ["watch-confirm"],
 			"globs": [
+				"frontend/src/lib/components/chat/phone/card-motion*",
 				"app/core/watches.py",
 				"app/core/watch_sources.py",
 				"app/core/voice_approval.py",
@@ -661,7 +663,7 @@
 		{
 			"why": "the composer's action row holds no empty seat for Send or Stop, a double tap on Send never lands on the Stop that takes its place, a late tap never lands on a button that slid into a freed seat, and the phone slot keeps its height on the first send",
 			"journeys": ["composer-no-empty-seat"],
-			"globs": ["frontend/tests/journeys/composer-no-empty-seat.journey.mjs", "frontend/src/lib/components/chat/composer-wrap*", "frontend/src/lib/components/chat/phone/phone-composer.css", "frontend/src/lib/components/chat/ChatInput.svelte", "frontend/src/lib/components/chat/VoiceCallButton.svelte", "frontend/src/lib/components/chat/VoiceRecorder.svelte"]
+			"globs": ["frontend/src/lib/components/chat/phone/desktop-composer.css", "frontend/tests/journeys/composer-no-empty-seat.journey.mjs", "frontend/src/lib/components/chat/composer-wrap*", "frontend/src/lib/components/chat/phone/phone-composer.css", "frontend/src/lib/components/chat/ChatInput.svelte", "frontend/src/lib/components/chat/VoiceCallButton.svelte", "frontend/src/lib/components/chat/VoiceRecorder.svelte"]
 		},
 		{
 			"why": "a message sent mid-turn: read before the agent starts its next step, or at once with Send now, in the same turn; skipped and stopped calls never read as failures",

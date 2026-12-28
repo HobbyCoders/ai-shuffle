@@ -243,8 +243,11 @@ await runJourney({
 
 				await mark('the open conversation offers no move or delete');
 				// Pinned to its worker: the runner chip is read-only, not the Move menu.
-				expect((await page.getByRole('button', { name: /^Runner: / }).count()) === 0,
-					'the agent conversation has no Move to another worker menu');
+				await withChatSetup(page, async () => {
+					await page.locator('.ctx-chip.readonly[title^="Runs on"]').waitFor({ timeout: 10_000 });
+					expect((await page.getByRole('button', { name: /^Runner: / }).count()) === 0,
+						'the agent conversation has no Move to another worker menu');
+				});
 				await page.locator('button.title-trigger[aria-haspopup="menu"]').first().click();
 				const actions = page.getByRole('menu', { name: 'Chat actions' });
 				await actions.getByRole('menuitem', { name: 'Copy session ID' }).waitFor({ timeout: 10_000 });
