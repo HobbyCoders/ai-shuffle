@@ -986,6 +986,14 @@
 		const message = editorRef?.getMessage() ?? '';
 		written = { text, plain: uploadedFiles.length === 0 && !/[\r\n]/.test(text) && message.trim() === text.trim() };
 	});
+	/** Work asked for from a size report, done once in the next frame. */
+	function nextFrame(work: () => void) {
+		let frame = 0;
+		return {
+			run: () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(work); },
+			cancel: () => cancelAnimationFrame(frame)
+		};
+	}
 	/** The words and the buttons share one line while the words fit between them (phoneTextBeside). */
 	let textBeside = $state(true);
 	/** The chat whose words that is about: another chat's draft takes the place it fits. */
@@ -1001,16 +1009,20 @@
 		const words = fitRef;
 		const cluster = sendClusterRef;
 		if (!area || !words || !cluster || typeof ResizeObserver === 'undefined') return;
-		// Reports once at the start too, so also when the words changed and no width did.
-		const observer = new ResizeObserver(() => {
+		const place = () => {
 			textBeside = phoneTextBeside({
 				area: area.clientWidth, buttons: cluster.offsetWidth, words: words.offsetWidth, plain,
 				beside: textBeside || placedChat !== chat, draft: !!text || !plain
 			});
 			placedChat = chat;
-		});
+		};
+		// At once when the words change, and a frame after a width does: placed from
+		// the observer's own report, the area would change its height while it is watched.
+		untrack(place);
+		const later = nextFrame(place);
+		const observer = new ResizeObserver(later.run);
 		for (const part of [area, words, cluster]) observer.observe(part);
-		return () => observer.disconnect();
+		return () => { observer.disconnect(); later.cancel(); };
 	});
 
 	/** A new chat's words are large until they are a message to read back. */
@@ -1040,23 +1052,33 @@
 	$effect(() => {
 		const area = areaRef;
 		if (!newPage || !area || typeof ResizeObserver === 'undefined') return;
+		const startLine = () => {
+			const line = area.querySelector<HTMLElement>('.new-chat-start');
+			return line?.offsetParent ? line : null;
+		};
+		// The line and its branch, on however many rows large text needs, stay clear of the panel.
+		const room = () => {
+			const line = startLine();
+			const where = line?.querySelector('.where, .fork-line:only-of-type');
+			if (line && where) area.style.setProperty('--branch-height', `${where.getBoundingClientRect().bottom - line.getBoundingClientRect().top + 14}px`);
+		};
+		// What gives the words and the line another size waits for the next frame: they are being watched here.
+		const later = nextFrame(() => { room(); fitWords(); });
+		untrack(room);
 		let at: number | null = null;
 		const observer = new ResizeObserver(() => {
-			const line = area.querySelector<HTMLElement>('.new-chat-start');
-			if (!line?.offsetParent) return;
+			const line = startLine();
+			if (!line) return;
 			const words = editorDom()?.closest<HTMLElement>('.textarea-wrapper');
 			const now = line.offsetTop;
-			// The line and its branch, on however many rows large text needs, stay clear of the panel.
-			const where = line.querySelector('.where, .fork-line:only-of-type');
-			if (where) area.style.setProperty('--branch-height', `${where.getBoundingClientRect().bottom - line.getBoundingClientRect().top + 14}px`);
 			const from = at === null ? 0 : at - now;
 			at = now;
 			if (Math.abs(from) > 2) for (const part of [words, line]) play(part, [{ transform: `translateY(${from}px)` }, { transform: 'none' }], { spring: springs.move });
-			fitWords();
+			later.run();
 		});
 		observer.observe(area);
 		for (const part of area.children) observer.observe(part);
-		return () => observer.disconnect();
+		return () => { observer.disconnect(); later.cancel(); };
 	});
 	// The panel and the list need the room the phone's keyboard takes.
 	$effect(() => {
