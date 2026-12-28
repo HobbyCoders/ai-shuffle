@@ -620,11 +620,20 @@ for (const names of [{}, { worker: 'Office-A-Desktop-Upstairs', host: 'Laptop' }
 		await page.evaluate(() => window.__dock.setSound(true));
 		await page.setViewportSize({ width: 190, height: 915 });
 		await page.waitForTimeout(50);
-		const edges = await upper.evaluate(bar => [...bar.querySelectorAll('button, .worker-heading')]
-			.map(b => b.getBoundingClientRect()).filter(r => r.width).map(r => [r.left, r.right])
-			.sort((a, b) => a[0] - b[0]));
-		assert.ok(edges.length === 3 && edges.every(([left], i) => !i || left >= edges[i - 1][1]), `squeezed: ${edges}`);
+		const boxes = () => upper.evaluate(bar => [bar, ...bar.querySelectorAll('button, .worker-heading')].map(b => {
+			const r = b.getBoundingClientRect();
+			return [r.left, r.top, r.right, r.bottom].map(Math.round);
+		}));
+		const [bar, ...parts] = await boxes();
+		assert.equal(parts.length, 4, 'the fold control, name, PC sound and Stop');
+		parts.forEach(([l, t, r, b], i) => {
+			assert.ok(r - l > 20 && b - t > 10 && l >= bar[0] && r <= bar[2] && b <= bar[3], `squeezed: part ${i} fits`);
+			parts.slice(i + 1).forEach(([l2, t2, r2, b2]) =>
+				assert.ok(r <= l2 || r2 <= l || b <= t2 || b2 <= t, `squeezed: part ${i} is covered`));
+		});
 		await page.evaluate(() => window.__dock.setSound(false));
+		await page.waitForTimeout(50);
+		assert.deepEqual((await boxes()).at(-1), parts.at(-1), 'squeezed: the sound button leaving moved Stop');
 		await page.setViewportSize({ width, height: 915 });
 		await page.waitForTimeout(50);
 	}

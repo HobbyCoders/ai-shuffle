@@ -362,7 +362,11 @@
 	@container (max-width: 240px) {
 		.control:not(.collapsed) { grid-template-columns: minmax(0, 1fr); }
 		.control:not(.collapsed) .cu-mark { display: none; }
-		.collapsed { gap: 0 6px; }
+		/* Folded while it was wider. The buttons get their own row here too: this
+		   can be the only PC sound switch, so it always stays in view. */
+		.control.collapsed { grid-template-columns: 36px minmax(0, 1fr); gap: 4px 6px; }
+		.collapsed .cu-actions { grid-column: 1 / -1; }
+		.control.collapsed .cu-stop { width: calc(100% - var(--slot) - 4px); padding: 0; font-size: 13px; }
 		.control:not(.collapsed) { --room: 99px; }
 		.control:not(.collapsed).roomy { --room: 136px; }
 		.control.collapsed.roomy { --room: 76px; }
@@ -375,10 +379,6 @@
 		.cu-actions { gap: 4px; }
 		.control:not(.collapsed) .cu-stop { width: calc(100% - 2 * var(--slot) - 8px); gap: 5px; padding: 0; font-size: 13px; }
 		.cu-stop :global(svg) { display: none; }
-		/* Folded while it was wider: only the computer and Stop fit. The call's own
-		   controls still have PC sound. */
-		.collapsed .cu-actions :global(button[aria-pressed]) { display: none; }
-		.collapsed .cu-stop { padding: 0 10px; font-size: 13px; }
 	}
 	@media (pointer: coarse) {
 		.cu-stop, .cu-open, .cu-icon, .cu-mark { height: 44px; }
