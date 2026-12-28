@@ -63,7 +63,7 @@ const inDesktopApp = (page) => page.addInitScript(() => {
 	const none = () => () => {};
 	window.shuffleDesktop = {
 		platform: 'win32', version: 'test',
-		window: { getState: async () => ({ focused: true }), onStateChange: none, setTitleBarTheme(theme) { window.__titleBar = theme; } },
+		window: { getState: async () => ({ maximized: false, fullscreen: false, focused: true }), onStateChange: none, setTitleBarTheme(theme) { window.__titleBar = theme; } },
 		shell: { onCommand: none },
 		updates: { getState: async () => ({ phase: 'idle' }), onState: none }
 	};
@@ -145,6 +145,8 @@ await runJourney({
 				// Chromium reports their width only in a frameless window; Windows draws 138px.
 				await page.evaluate(() => document.documentElement.style.setProperty('--titlebar-right', '138px'));
 				await page.setViewportSize({ width: 900, height: 700 });
+				// Without a project there is no Git pill, whose room would do for both.
+				await pickProject(page, 'No project');
 				await expectNamesTakePresses('smallest window');
 				const row = await names.boundingBox();
 				expect(row.x + row.width <= 900 - 138, `the row ends before the window's own buttons (${row.x + row.width})`);
