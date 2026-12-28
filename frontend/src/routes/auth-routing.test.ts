@@ -77,7 +77,9 @@ function navigate(path: string) { router.page.url = new URL(path, 'http://localh
 function resume() { document.dispatchEvent(new Event('visibilitychange')); }
 
 // The first load compiles the app's root, which a busy machine takes longer over than one test may last.
+// All that beforeEach loads again is here: its own first load would have only the 10 seconds of a hook.
 beforeAll(async () => {
+	await import('@testing-library/svelte');
 	await import('$lib/test-stubs/AuthRouteHarness.svelte');
 	await import('$lib/test-stubs/MobileAuthHarness.svelte');
 }, 60_000);
