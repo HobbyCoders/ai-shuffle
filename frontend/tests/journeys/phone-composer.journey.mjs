@@ -34,6 +34,9 @@
 //                        panel and the keyboard; the worktree by switch and by pull; no
 //                        model, effort or usage; Back closes the panel, the list, the page;
 //                        and the chat starts on the picked branch in its worktree
+//   new-chat-fit         the worker, the worktree and the branch stay on one row down to
+//                        320 px, long names too, and break only for 200% text; no scrollbar
+//                        comes or goes as the words grow, also in an older phone's browser
 //   new-chat-needs-agent several agents, none picked: Send waits and a note under
 //                        the words says why before any tap; pick one, send, text kept
 import { fakeAiTag, runJourney } from './runner.mjs';
@@ -629,6 +632,76 @@ await runJourney({
 				const stored = await api(page, 'GET', `/sessions/${await chatIdByToken(page, token)}`);
 				const branch = stored.branch;
 				expect(branch && !['main', 'feature/second'].includes(branch), `the chat is on a new branch (${branch})`);
+			}
+		},
+		{
+			name: 'new-chat-fit',
+			viewports: ['phone'],
+			throttles: ['fast'],
+			setup: (ctx) => openNewChat(ctx, { project: PROJECT }),
+			async act({ page, mark }) {
+				const size = page.viewportSize();
+				const fork = page.getByRole('switch', { name: 'Worktree' });
+				await fork.waitFor({ timeout: 10_000 });
+				if ((await fork.getAttribute('aria-checked')) !== 'true') await fork.tap();
+				const from = page.locator('.where .where-branch .where-tok > span:not(.branch-pending)');
+				await from.waitFor({ timeout: 10_000 });
+				const row = (worker, branch) => page.evaluate(([worker, branch]) => {
+					const name = document.querySelector('.where-worker > span');
+					const from = document.querySelector('.where .where-branch .where-tok > span');
+					// The text nodes themselves: Svelte keeps updating them.
+					name.firstChild.data = worker;
+					from.firstChild.data = branch;
+					const all = [...document.querySelectorAll('.where .where-tok')].map((el) => { const r = el.getBoundingClientRect(); return { top: Math.round(r.top), left: Math.round(r.left), right: Math.round(r.right), h: Math.round(r.height) }; });
+					return { all, cut: [name, from].map((el) => el.scrollWidth > el.clientWidth), vw: innerWidth };
+				}, [worker, branch]);
+				const expectOneRow = (seen, where) => expect(seen.all.length === 3 && seen.all.every((t, i) => t.top === seen.all[0].top && t.h >= 44 && t.right <= seen.vw && (!i || t.left >= seen.all[i - 1].right + 8)), `${where}: worker, worktree and branch on one row (${JSON.stringify(seen)})`);
+				await mark('where it works, on one row');
+				for (const width of [412, 390, 360, 320]) {
+					await page.setViewportSize({ width, height: size.height });
+					await page.waitForTimeout(300);
+					const usual = await row('Sandbox-PC', 'From main');
+					expectOneRow(usual, `${width} px`);
+					if (width >= 360) expect(!usual.cut.includes(true), `${width} px: neither name is cut (${JSON.stringify(usual)})`);
+					expectOneRow(await row('workshop-desktop-two', 'From feature/a-long-branch-name'), `${width} px, long names`);
+				}
+				await mark('200% text');
+				await page.setViewportSize({ width: 360, height: size.height });
+				await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+				await page.waitForTimeout(300);
+				const large = await row('Sandbox', 'From main');
+				expect(large.all.at(-1).top > large.all[0].top && large.all.every((t) => t.right <= large.vw) && !large.cut[1], `200% text: the branch has a row of its own, uncut (${JSON.stringify(large)})`);
+				await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+
+				// This browser hides every bar, so the test reads what would draw one: a box
+				// that scrolls, and the bar app.css styles for browsers without `scrollbar-width`.
+				await mark('no scrollbar while the words grow');
+				const seen = [];
+				// Around the height where the fourth large line misses by a pixel or two.
+				const measure = async (height) => {
+					await page.waitForTimeout(60);
+					seen.push(await page.locator('.new-page .tiptap-editor').evaluate((el, height) => ({ height, over: el.scrollHeight - el.clientHeight, bar: getComputedStyle(el, '::-webkit-scrollbar').display !== 'none', fades: el.hasAttribute('data-more'), scrolls: getComputedStyle(el).overflowY === 'auto' }), height));
+				};
+				await composer(page).tap();
+				for (let height = 500; height <= 580; height += 8) {
+					await page.setViewportSize({ width: 360, height });
+					await page.keyboard.press('ControlOrMeta+A');
+					await page.keyboard.press('Backspace');
+					await page.waitForTimeout(700);
+					for (const more of ['I would like to know how the page wraps on a phone', ' and', ' what', ' we', ' can do about it when there is']) {
+						await page.keyboard.type(more);
+						await measure(height);
+					}
+				}
+				await page.keyboard.type(' much more to say than fits in the room there is above the line,'.repeat(4));
+				await measure(580);
+				expect(!seen.some((s) => s.bar), 'an older browser draws no bar beside the words');
+				const missed = seen.filter((s) => s.over > 0 && s.over <= 4);
+				expect(missed.length > 0 && missed.every((s) => !s.scrolls), `a line that misses by a few pixels is nothing to scroll to (${JSON.stringify(missed)})`);
+				expect(seen.filter((s) => s.over > 4).length > 0 && seen.filter((s) => s.over > 4).every((s) => s.fades && s.scrolls), 'words past their room still scroll');
+				await page.setViewportSize(size);
+				await page.keyboard.press('ControlOrMeta+A');
+				await page.keyboard.press('Backspace');
 			}
 		},
 		{

@@ -88,6 +88,8 @@ html:root .phone-composer .textarea-wrapper .tiptap-editor {
 	overscroll-behavior: contain;
 	scrollbar-width: none;
 }
+/* An older phone's browser knows only this one, and its bar takes width from the words. */
+html:root .phone-composer .textarea-wrapper .tiptap-editor::-webkit-scrollbar { display: none; }
 html:root .phone-composer .tiptap-editor .ProseMirror p.is-editor-empty:first-child::before { color: var(--muted-foreground); }
 
 /* Attach and dictate: bare quiet icons on a 44px target. The one filled thing
@@ -241,6 +243,8 @@ html:root .phone-composer.new-page .textarea-wrapper .tiptap-editor {
 	min-height: 40px;
 	max-height: 100%;
 }
+/* A tall font reaches past its own line box; that is nothing to scroll to. */
+html:root .phone-composer.new-page .tiptap-editor:not([data-more]) { overflow-y: hidden; }
 /* Words that scroll fade out under the project names. */
 html:root .phone-composer.new-page .tiptap-editor[data-more] { mask-image: linear-gradient(to bottom, transparent, black 26px); }
 html:root .phone-composer.new-page .tiptap-editor .ProseMirror {
