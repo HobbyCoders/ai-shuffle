@@ -604,10 +604,11 @@
 	// The desktop chat has no bar: see chat-frame.svelte.ts. The phone width, and
 	// pages that still want one, keep theirs.
 	const framed = $derived(!header && !phoneLayout.active && showChatSurface);
-	let cornerEl = $state<HTMLElement>();
+	/** Height of the desktop window's header bar over the chat; 0 in a browser and in fullscreen. */
+	let headerBar = $state(0);
 	let titleInView = $state(false);
 	let transcriptScrolled = $state(false);
-	const corner = $derived(cornerGeometry({ width: chatColumnWidth, pillTop: cornerEl?.offsetTop || 14,
+	const corner = $derived(cornerGeometry({ width: chatColumnWidth, bar: headerBar,
 		git: !!activeProject && !activeIsSubagent && $gitStatus?.is_git_repo !== false }));
 	const place = $derived<ChatPlace>({
 		sessionId: activeSessionId,
@@ -1141,7 +1142,7 @@
 		     drags the window and holds nothing but the window's own buttons. Controls
 		     start below it, so none is mistaken for closing the app. First, because
 		     of two window regions the later one wins (app.css). -->
-		{#if framed}<div class="edge-drag" aria-hidden="true"></div>{/if}
+		{#if framed}<div class="edge-drag" aria-hidden="true" bind:clientHeight={headerBar}></div>{/if}
 		<div class="main-surface" inert={!!activeSidePanel.active && (activeSidePanel.expanded || panelOverlay)} bind:clientWidth={chatColumnWidth}>
 		<!--
 			One mount site for the chat, whether it is the default landing (no
@@ -1216,7 +1217,7 @@
 		{#if framed}
 			<!-- Not in the chat's own column: its panel may be wider than that is
 			     beside an open side view. -->
-			<div class="chat-corner" bind:this={cornerEl} inert={!!shownPanel && (activeSidePanel.expanded || panelOverlay)}
+			<div class="chat-corner" inert={!!shownPanel && (activeSidePanel.expanded || panelOverlay)}
 				style:right={`calc(100% - ${chatColumnWidth}px + 16px)`} style:--git-shift={`${Math.max(0, 432 - chatColumnWidth)}px`} style:--pill-room={corner.cornerRoom ? `${PILL_ROOM}px` : undefined}>
 				{@render headerActions()}
 			</div>
@@ -1285,9 +1286,9 @@
 	.chat-corner:has(:global(.git-panel)) { z-index: 160; }
 	:global(html.desktop:not(.desktop-fullscreen)) .chat-corner { --pill-top: calc(var(--desktop-overlay-top) + 4px); }
 	.edge-drag { display: none; }
-	:global(html.desktop) .edge-drag { display: block; position: absolute; inset: 0 0 auto; height: var(--titlebar-height); pointer-events: none; -webkit-app-region: drag; app-region: drag; }
+	:global(html.desktop:not(.desktop-fullscreen)) .edge-drag { display: block; position: absolute; inset: 0 0 auto; height: var(--desktop-overlay-top); pointer-events: none; -webkit-app-region: drag; app-region: drag; }
 	/* A floating chat list lies over it but comes before it in the document (app.css). */
-	:global(html.desktop .app-body:has(> .sidebar-slot.floating:not(.tucked))) .edge-drag { display: none; }
+	:global(html.desktop .app-body:has(> .sidebar-slot.floating:not(.tucked))) .edge-drag { -webkit-app-region: no-drag; app-region: no-drag; }
 	/* What lies on the chat's top edge keeps its line. */
 	.main-content.framed { --dock-top: var(--chat-top-room); }
 	.tasks-view { height: 100%; overflow-y: auto; }

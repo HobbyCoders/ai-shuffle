@@ -874,7 +874,8 @@
 	/* Overlay the error so it doesn't shift the vertically-centered content. */
 	.empty-error-overlay {
 		position: absolute;
-		top: 1rem;
+		/* Under what lies on the chat's top edge, the desktop window's own buttons included. */
+		top: calc(0.5rem + var(--chat-top-room, 0.5rem));
 		left: 1rem;
 		right: 1rem;
 		z-index: 5;

@@ -2374,6 +2374,7 @@
 			accept="*/*"
 		/>
 
+		{#snippet notices()}
 		<!-- Error Message (upload errors, voice recording errors) -->
 		{#if errorMessage}
 			<Banner severity="error" message={errorMessage} dismissible onDismiss={() => (errorMessage = '')} />
@@ -2404,6 +2405,9 @@
 		{#if coldNotice && coldNotice.sessionId === $activeSession.sessionId}
 			<ColdSendCard notice={coldNotice.notice} {compacting} onCompact={() => void compactFirst()} onSend={sendAnyway} onDismiss={() => (coldNotice = null)} />
 		{/if}
+		{/snippet}
+		<!-- On a new chat they lie under the project names, clear of the desktop window's own buttons. -->
+		{#if newPage && !platform.isMobile}<div class="page-notices">{@render notices()}</div>{:else}{@render notices()}{/if}
 
 		<form
 			onsubmit={(e) => {

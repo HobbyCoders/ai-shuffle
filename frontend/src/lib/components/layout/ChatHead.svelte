@@ -10,7 +10,7 @@
 	import { openSessionLink, sessionHref } from '$lib/services/session-navigation';
 	import SessionTitleMenu from './SessionTitleMenu.svelte';
 	import { parentChat } from './parent-chat.svelte';
-	import { placeWords, type ChatFrame, type ChatPlace } from './chat-frame.svelte';
+	import { placeWords, solidEdge, type ChatFrame, type ChatPlace } from './chat-frame.svelte';
 
 	let { frame, sessionId, title, atStart, element = $bindable(null) }: {
 		frame: ChatFrame;
@@ -35,20 +35,20 @@
 	let titleEl = $state<HTMLElement>();
 	let onScreen = $state(true);
 	let atTop = $state(true);
-	$effect(() => {
-		const head = element, name = titleEl;
-		if (!head || !name || typeof IntersectionObserver === 'undefined') return;
-		const observer = new IntersectionObserver((entries) => {
-			for (const entry of entries) {
-				if (entry.target === name) onScreen = entry.isIntersecting;
-				else atTop = entry.boundingClientRect.top >= (entry.rootBounds?.top ?? 0) - EDGE_CUT - 4;
-			}
-		// The title counts as gone once only its lower edge still shows.
-		}, { root: head.closest('.msg-scroll'), rootMargin: `-${EDGE_CUT}px 0px 0px 0px`, threshold: [0, 0.5, 0.6, 0.64, 0.66, 0.68] });
-		observer.observe(head);
-		observer.observe(name);
+	/** Observe `target` from `cut` px under the transcript's top edge down. */
+	function watch(target: HTMLElement | null | undefined, cut: number, threshold: number[], tell: (entry: IntersectionObserverEntry) => void) {
+		if (!target || typeof IntersectionObserver === 'undefined') return;
+		const observer = new IntersectionObserver((entries) => entries.forEach(tell), { root: target.closest('.msg-scroll'), rootMargin: `-${cut}px 0px 0px 0px`, threshold });
+		observer.observe(target);
 		return () => observer.disconnect();
-	});
+	}
+	// The title is gone once only the air under its last line is below the solid
+	// part of the fade, wherever that ends.
+	const cut = $derived(solidEdge(frame) + 6);
+	$effect(() => watch(titleEl, cut, [0], (entry) => { onScreen = entry.isIntersecting; }));
+	$effect(() => watch(element, EDGE_CUT, [0, 0.5, 0.6, 0.64, 0.66, 0.68], (entry) => {
+		atTop = entry.boundingClientRect.top >= (entry.rootBounds?.top ?? 0) - EDGE_CUT - 4;
+	}));
 	const EDGE_CUT = 40;
 	$effect(() => {
 		frame.titleInView = atStart && onScreen;

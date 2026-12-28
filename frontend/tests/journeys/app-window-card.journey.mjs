@@ -8,7 +8,7 @@
 // it. On a page the card's blank strip drags the window too, never the list's
 // own controls.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openNewChat, openPlace, pickProject, seededChatId, useTool, waitChatOpen } from './lib/app.mjs';
+import { composer, expect, gotoApp, openNewChat, openPlace, pickProject, seededChatId, uniq, useTool, waitChatOpen } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const card = (page) => page.evaluate(() => {
@@ -76,9 +76,9 @@ async function expectClearHeaderBar(page, what) {
 	});
 	expect(bar.height > 0 && bar.inIt.length === 0, `the header bar holds nothing of the page (${what}: ${JSON.stringify(bar)})`);
 	// From past the hidden list's control, which stands at its start.
-	for (const at of [0.35, 0.6, 0.95]) {
+	for (const at of [0.35, 0.6, 0.95]) for (const y of [20, bar.height - 2]) {
 		const x = bar.left + (bar.right - bar.left) * at;
-		expect(await pressRegion(page, { x, y: 20 }) === 'drag', `the header bar drags the window at ${Math.round(x)} (${what})`);
+		expect(await pressRegion(page, { x, y }) === 'drag', `the header bar drags the window at ${Math.round(x)}, ${y} (${what})`);
 	}
 }
 
@@ -87,7 +87,7 @@ const inDesktopApp = (page) => page.addInitScript(() => {
 	const none = () => () => {};
 	window.shuffleDesktop = {
 		platform: 'win32', version: 'test',
-		window: { getState: async () => ({ maximized: false, fullscreen: false, focused: true }), onStateChange: none, setTitleBarTheme(theme) { window.__titleBar = theme; } },
+		window: { getState: async () => ({ maximized: false, fullscreen: false, focused: true }), onStateChange(tell) { window.__windowState = tell; return () => {}; }, setTitleBarTheme(theme) { window.__titleBar = theme; } },
 		shell: { onCommand: none },
 		updates: { getState: async () => ({ phase: 'idle' }), onState: none }
 	};
@@ -138,9 +138,54 @@ await runJourney({
 			}
 		},
 		{
+			// The title changes hands on its way under the top edge, and that edge
+			// follows the window in and out of fullscreen, where there is no header bar.
+			name: 'desktop-app-title',
+			async setup(ctx) {
+				await inDesktopApp(ctx.page);
+				await openLong(ctx);
+				await press(ctx.page, 'Hide sidebar');
+			},
+			async act({ page, mark }) {
+				const edge = () => page.evaluate(() => {
+					const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+					const room = parseFloat(getComputedStyle(document.querySelector('.main-content')).getPropertyValue('--chat-top-room'));
+					return { room, solid: room - 16, large: box('.chat-head-title').bottom, small: document.querySelector('.edge-title').classList.contains('on'), smallBottom: box('.edge-title').bottom };
+				});
+				const settled = async (fullscreen) => {
+					await page.evaluate((fullscreen) => window.__windowState({ maximized: !fullscreen, fullscreen, focused: true }), fullscreen);
+					await page.waitForTimeout(400);
+					return edge();
+				};
+				await mark('fullscreen and back, at one width');
+				const windowed = await edge(), full = await settled(true), back = await settled(false);
+				expect(full.room < windowed.room && back.room === windowed.room, `the top edge follows the header bar (${JSON.stringify({ windowed, full, back })})`);
+				expect(back.smallBottom <= back.room, `the small title lies on the solid edge (${JSON.stringify(back)})`);
+				await mark('from the first message down');
+				const log = page.getByRole('log', { name: 'Conversation messages' });
+				await log.hover();
+				await page.waitForFunction(() => {
+					const view = document.querySelector('.msg-scroll');
+					view.scrollTop = 0;
+					return !document.querySelector('.chat-head').classList.contains('unseen') && !document.querySelector('.edge-title').classList.contains('on');
+				}, null, { polling: 200, timeout: 30_000 });
+				for (let at = 0; at < 180; at += 12) {
+					await page.mouse.wheel(0, 12);
+					await page.waitForTimeout(120);
+					const now = await edge();
+					expect(now.small || now.large > now.solid, `a title is on screen ${at + 12}px down (${JSON.stringify(now)})`);
+				}
+				expect((await edge()).small, 'the small title has taken over');
+			}
+		},
+		{
 			// The names of the projects start under the header bar, at any width and
 			// with the list away, and every one takes its press.
 			name: 'desktop-app-new-chat',
+			allow: [
+				{ kind: 'failed_requests', status: 507, url: /\/upload(\?|$)/, reason: 'the case refuses the upload itself, to get its notice' },
+				{ kind: 'errors', message: /Upload failed: .*No room left/, reason: 'the same refused upload, logged' }
+			],
 			async setup(ctx) {
 				await inDesktopApp(ctx.page);
 				await openNewChat(ctx);
@@ -165,6 +210,16 @@ await runJourney({
 				await mark('the smallest window');
 				await page.setViewportSize({ width: 900, height: 700 });
 				await expectNames('smallest window');
+				await mark('a file that cannot be attached');
+				await page.route(/\/upload(\?|$)/, (route) => route.fulfill({ status: 507, json: { detail: 'No room left' } }));
+				await page.locator('.chat-input-container input[type="file"]').first().setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('note') });
+				const notice = page.locator('.page-notices .banner').first();
+				await notice.getByRole('button', { name: /dismiss/i }).click({ trial: true });
+				await expectNames('with a notice');
+				const { y } = await notice.boundingBox(), row = await names.boundingBox();
+				expect(y >= row.y + row.height, `the notice lies under the names (${y}, ${JSON.stringify(row)})`);
+				await notice.getByRole('button', { name: /dismiss/i }).click();
+				await notice.waitFor({ state: 'detached' });
 			}
 		},
 		{
@@ -184,9 +239,18 @@ await runJourney({
 				await useTool(page, 'browser');
 				await settled('Close side panel');
 				await expectClearHeaderBar(page, 'panel beside the chat');
-				await mark('full width');
+				await mark('an alert, then full width');
+				const file = `note-${uniq()}.txt`;
+				await page.locator('.chat-input-container input[type="file"]').first().setInputFiles({ name: file, mimeType: 'text/plain', buffer: Buffer.from('note') });
+				const box = composer(page);
+				await box.getByText(file).waitFor();
+				await box.press('End');
+				const alert = page.getByRole('region', { name: 'Alerts' }).getByText(/^Removed /);
+				for (let i = 0; i < 3 && !(await alert.isVisible()); i++) { await box.press('Backspace'); await page.waitForTimeout(150); }
 				await button('Expand side panel').click();
 				await settled('Restore side panel');
+				const top = (await page.locator('.notification-dock .dock-entry').first().boundingBox()).y, close = await button('Close side panel').boundingBox();
+				expect(top >= close.y + close.height, `an alert leaves the panel's Close free (${top}, ${JSON.stringify(close)})`);
 				await expectClearHeaderBar(page, 'panel over the chat');
 				for (const name of ['Restore side panel', 'Close side panel']) expect(await pressOn(page, button(name)) === 'no-drag', `"${name}" takes its press`);
 				await mark('beside the chat again');
