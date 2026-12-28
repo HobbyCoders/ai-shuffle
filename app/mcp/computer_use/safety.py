@@ -139,7 +139,10 @@ class Takeover:
             self.steps.append((now, x, y))
         while self.steps and (now - self.steps[0][0] > _PUSH_WINDOW_S or self.steps[0][0] < self.since):
             self.steps.popleft()
-        return max(abs(sum(step[i] for step in self.steps)) for i in (1, 2)) >= _PUSH_PX
+        pushed = max(abs(sum(step[i] for step in self.steps)) for i in (1, 2)) >= _PUSH_PX
+        if pushed:
+            self.steps.clear()  # Spent: noise right after a push is not another one.
+        return pushed
 
     def touch(self, handoff=False):
         """A person used the mouse or keyboard."""

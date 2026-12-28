@@ -224,6 +224,13 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
         assert permit.paused is expected and talk_control.taken_over(SID) is expected
 
     await act("queued")
+    push()
+    await asyncio.sleep(0)
+    assert permit.paused
+    await say("noise", then=lambda: watcher.pointer(  # the sensor's, right after the push
+        0x200, SimpleNamespace(flags=0, pt=SimpleNamespace(x=101, y=100))))
+    assert not permit.paused
+    await act("noise")
     permit.call.pause()  # a push while a sound is still being judged
     push()
     await asyncio.sleep(0)
