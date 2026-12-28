@@ -43,9 +43,8 @@
 	</span>
 	{#if mark}
 		<span class="mark {mark}" data-mark={mark} aria-hidden="true">
-			{#if mark === 'away'}<Moon size={11} strokeWidth={2.4} />
-			{:else if mark === 'vault-error'}!
-			{:else}{($vaultSummary?.pending ?? 0) > 9 ? '9+' : $vaultSummary?.pending}{/if}
+			{#if mark === 'away'}<Moon size={9} strokeWidth={2.6} />
+			{:else if mark === 'vault-waiting'}{($vaultSummary?.pending ?? 0) > 9 ? '9+' : $vaultSummary?.pending}{/if}
 		</span>
 	{/if}
 </button>
@@ -77,28 +76,30 @@
 	.glyph.open > :global(svg:first-child) { transform: rotate(90deg) scale(0.4); opacity: 0; }
 	.glyph.open > :global(svg:last-child) { transform: none; opacity: 1; }
 
-	/* The ring in the surface's own colour keeps the mark legible on the icon. */
+	/* On the icon's corner, and small enough to leave the icon readable. The ring
+	   in the surface's own colour keeps the two apart. */
 	.mark {
 		position: absolute;
-		top: 5px;
-		right: 4px;
+		top: 6px;
+		right: 5px;
 		display: grid;
 		place-items: center;
 		box-sizing: border-box;
-		min-width: 17px;
-		height: 17px;
+		min-width: 14px;
+		height: 14px;
 		padding: 0 3px;
 		border-radius: 999px;
 		background: var(--foreground);
 		color: var(--background);
 		box-shadow: 0 0 0 2px var(--mark-ring, var(--composer-surface, var(--background)));
-		font-size: 11px;
+		font-size: 9.5px;
 		font-weight: 700;
-		line-height: 17px;
+		line-height: 14px;
 		font-variant-numeric: tabular-nums;
 	}
 	.mark.vault-waiting { background: var(--warning); color: var(--warning-foreground); }
-	.mark.vault-error { background: var(--destructive); color: var(--destructive-foreground); }
+	/* A problem is a dot: its words are in the button's name and in the panel. */
+	.mark.vault-error { top: 8px; right: 8px; min-width: 0; width: 8px; height: 8px; padding: 0; background: var(--destructive); }
 
 	@media (prefers-reduced-motion: reduce) {
 		.glyph > :global(svg) { transition: none; }

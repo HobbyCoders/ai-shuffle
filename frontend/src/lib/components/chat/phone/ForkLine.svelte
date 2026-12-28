@@ -4,7 +4,7 @@
 	 *
 	 * On the project's own checkout it is one line with a dot at its start. In a
 	 * worktree a second line leaves it: pull the line up (or tap it) to fork,
-	 * push it down (or tap) to undo. The worktree switch under it says the same in
+	 * push it down (or tap) to undo. The worktree checkbox under it says the same in
 	 * words, so this one is for the finger only. A sideways swipe across it is the
 	 * page's: it changes the project.
 	 *

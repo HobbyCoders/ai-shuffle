@@ -22,7 +22,7 @@
 </script>
 
 <div class="chat-edge" style:--chat-top-room={`${frame.topRoom}px`}>
-	<div class="edge-fade" class:on={titled && frame.scrolled} aria-hidden="true"></div>
+	<div class="edge-fade" class:on={titled && frame.scrolled} class:under-pill={frame.cornerRoom > 0} aria-hidden="true"></div>
 	<!-- Before the controls: of two window regions the later one wins (app.css). -->
 	<div class="edge-drag" aria-hidden="true"></div>
 	<div class="edge-title" class:on={small} inert={!small} style:padding-right={frame.cornerRoom ? `${frame.cornerRoom + 24}px` : undefined}>
@@ -41,6 +41,8 @@
 	   scrollbar stays clear of it. */
 	.edge-fade { position: absolute; inset: 0 10px auto 0; height: calc(var(--chat-top-room) + 20px); background: linear-gradient(to bottom, var(--background) calc(100% - 36px), transparent); opacity: 0; transition: opacity 160ms ease; }
 	.edge-fade.on { opacity: 1; }
+	/* Where the text would pass behind the Git pill, it is gone before it gets there. */
+	.edge-fade.under-pill { background: linear-gradient(to bottom, var(--background) calc(100% - 20px), transparent); }
 	.edge-drag { display: none; }
 	.edge-title { box-sizing: border-box; position: absolute; top: 8px; left: 0; right: 0; height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 24px 0 max(var(--shell-lead, 24px), calc((100% - var(--column-width) - 48px) / 2 + 24px)); opacity: 0; transform: translateY(6px); transition: opacity 140ms ease, transform var(--dur-move, 260ms) var(--spring-move, ease); }
 	.edge-title.on { opacity: 1; transform: none; }

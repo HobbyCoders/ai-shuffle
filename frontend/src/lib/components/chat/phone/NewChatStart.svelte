@@ -226,8 +226,9 @@
 	.where :global(.where-tok > svg) { flex: none; color: var(--muted-foreground); transition: transform var(--dur-quick) ease; }
 	.where :global(.where-tok[aria-expanded='true'] > svg) { transform: rotate(180deg); }
 	.where :global(.where-tok.still), .where :global(.where-tok:disabled) { cursor: default; }
-	.where :global(.where-fork) { flex: none; margin-left: auto; color: var(--muted-foreground); }
-	.where :global(.where-fork[aria-checked='true']) { color: var(--primary); }
+	.where :global(.where-fork) { flex: none; gap: 10px; margin-left: auto; }
+	.where :global(.where-fork > .ctl-box) { --box: 20px; vertical-align: 0; }
+	@media (hover: hover) { .where :global(.where-fork:hover:not(:disabled) > .ctl-box:not(.on)) { background: color-mix(in oklab, var(--foreground) 30%, transparent); } }
 
 	/* ── The plain list a tap on the branch opens ── */
 	.list { flex: 0 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; }

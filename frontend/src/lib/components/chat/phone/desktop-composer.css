@@ -20,6 +20,8 @@ html:root .desktop-composer .textarea-wrapper .tiptap-editor { max-height: min(3
 html:root .desktop-composer :is(.composer-attach, .composer-tools, .send-cluster .voice-btn) { width: 38px; height: 38px; }
 html:root .desktop-composer :is(.composer-attach, .send-cluster .voice-btn) svg { width: 17px; height: 17px; }
 html:root .desktop-composer .composer-tools .glyph { scale: 0.82; }
+html:root .desktop-composer .composer-tools .mark { top: 4px; right: 3px; }
+html:root .desktop-composer .composer-tools .mark.vault-error { top: 6px; right: 6px; width: 7px; height: 7px; }
 html:root .desktop-composer .composer-tools[aria-expanded='true'] { background: color-mix(in oklab, var(--foreground) 9%, transparent); }
 html:root .desktop-composer .send-cluster { gap: 2px; }
 html:root .desktop-composer :is(.send-btn, .send-cluster .stop-btn, .send-cluster .call-circle) { width: 36px; height: 36px; }
@@ -107,13 +109,13 @@ html:root :is(.branch-dropdown, .workspace-dropdown)[data-composer-owned-overlay
 html:root .chat-view.is-empty.phone-new .input-slot.empty-input-layout { max-width: none; }
 html:root .chat-input-wrapper.phone-composer.desktop-composer.new-page { padding: 0; }
 html:root .desktop-composer.new-page { --new-column: min(760px, 100cqw - 56px); }
-html:root .desktop-composer.new-page .page-projects { width: var(--new-column); height: 66px; margin: 0 auto; padding: 0; }
+html:root .desktop-composer.new-page .page-projects { width: var(--new-column); height: max(66px, calc(var(--chat-top-room, 0px) + 8px)); margin: 0 auto; padding: 0; }
 /* Clear of the hidden side panel's control and on its line (AppLayout), where the column lies under it. */
-html:root .desktop-composer.new-page .page-projects .project-names { gap: 10px; top: calc(var(--shell-line, 33px) - 33px); margin: 0 -9px 0 calc(max(0px, var(--shell-lead, 0px) - (100cqw - var(--new-column)) / 2) - 9px); }
-html:root .desktop-composer.new-page .page-projects button { max-width: 260px; }
-html:root .desktop-composer.new-page .page-projects button.more { position: sticky; right: 0; margin-left: auto; background: var(--background); }
-@media (hover: hover) { html:root .desktop-composer.new-page .page-projects button:hover { color: var(--foreground); } }
-html:root .desktop-composer.new-page .page-projects .project-names { padding-right: 0; mask-image: none; }
+html:root .desktop-composer.new-page .page-projects .project-names { height: 66px; top: calc(var(--shell-line, 33px) - 33px); margin: 0 calc(max(0px, var(--pill-reach, 0px) - (100cqw - var(--new-column)) / 2) - 9px) 0 calc(max(0px, var(--shell-lead, 0px) - (100cqw - var(--new-column)) / 2) - 9px); }
+html:root .desktop-composer.new-page .page-projects .row { gap: 10px; }
+html:root .desktop-composer.new-page .page-projects .name { max-width: 260px; }
+html:root .desktop-composer.new-page .page-projects .more { margin-left: 10px; }
+@media (hover: hover) { html:root .desktop-composer.new-page .page-projects .name:hover { color: var(--foreground); } }
 
 html:root .desktop-composer.new-page .input-area,
 html:root .desktop-composer.new-page:is(.list-open, :has(.ncs)) .input-area,
@@ -135,10 +137,11 @@ html:root .desktop-composer.new-page.written-small .tiptap-editor .ProseMirror {
 html:root .desktop-composer.new-page .new-chat-start { display: contents; }
 html:root .desktop-composer.new-page .new-chat-start > .fork-line { grid-row: 2; grid-column: 1 / -1; width: 100%; }
 html:root .desktop-composer.new-page .new-chat-start > .where { grid-row: 3; grid-column: 3; justify-content: flex-start; gap: 0 26px; min-height: 40px; margin: 0 0 0 12px; }
-html:root .desktop-composer.new-page .new-chat-start > .where .where-fork { margin-left: 0; }
+html:root .desktop-composer.new-page .new-chat-start > .where .where-fork { order: -1; gap: 8px; margin-left: 0; }
+html:root .desktop-composer.new-page .new-chat-start > .where .where-fork > .ctl-box { --box: 16px; }
 html:root .desktop-composer.new-page .new-chat-start > .where .where-tok { min-height: 40px; }
 @media (hover: hover) {
-	html:root .desktop-composer.new-page .new-chat-start > .where .where-tok:not(.still, :disabled, [aria-checked='true']):hover { color: var(--foreground); }
+	html:root .desktop-composer.new-page .new-chat-start > .where .where-tok:not(.still, :disabled):hover { color: var(--foreground); }
 }
 html:root .desktop-composer.new-page .new-chat-start > .list { grid-row: 4; grid-column: 1 / -1; align-self: start; max-height: 100%; padding-left: 88px; }
 html:root .desktop-composer.new-page .new-chat-start > .under { grid-row: 4; grid-column: 1 / -1; align-self: start; max-height: 100%; }

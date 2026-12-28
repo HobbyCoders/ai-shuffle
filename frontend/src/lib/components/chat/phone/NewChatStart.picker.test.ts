@@ -151,7 +151,7 @@ describe('NewChatStart on a desktop', () => {
 			mountPage();
 			await tick();
 			words.focus();
-			const fork = screen.getByRole('switch', { name: 'Use a worktree' });
+			const fork = screen.getByRole('checkbox', { name: /^Use .*worktree$/ });
 			// A press takes no focus of its own here.
 			expect(await fireEvent.mouseDown(fork)).toBe(false);
 			fork.focus();
@@ -161,10 +161,10 @@ describe('NewChatStart on a desktop', () => {
 			expect(document.activeElement).toBe(words);
 		});
 
-		it('the keyboard stays on the switch it used', async () => {
+		it('the keyboard stays on the checkbox it used', async () => {
 			mountPage();
 			await tick();
-			const fork = screen.getByRole('switch', { name: 'Use a worktree' });
+			const fork = screen.getByRole('checkbox', { name: /^Use .*worktree$/ });
 			fork.focus();
 			await fireEvent.click(fork, { detail: 0 });
 			await tick();

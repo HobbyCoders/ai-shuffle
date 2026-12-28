@@ -216,9 +216,9 @@
 	 *  Its worker has not said which, or cannot: neither is promised. */
 	const worktreeWords = $derived.by(() => {
 		const checkout = draftCheckout($activeSession, $workerWorktrees);
-		if (checkout.in === 'project') return 'Use a worktree';
+		if (checkout.in === 'project') return 'Use a new worktree';
 		const exists = checkout.in === 'row' ? true : checkout.in === 'new-branch' ? false : checkout.in === 'branch' ? checkout.exists : null;
-		return exists === null ? 'In a worktree' : exists ? 'In its worktree' : 'In a new worktree';
+		return exists === null ? 'Use a worktree' : exists ? 'Use its worktree' : 'Use a new worktree';
 	});
 	const isAutoMode = $derived(!$activeSession.selectedWorktreeBranch && !$activeSession.worktreeBranch && !$activeSession.worktreeId);
 
@@ -662,8 +662,8 @@
 		{@render checkoutBranch?.()}
 	{/if}
 	{#if isGitRepo}
-		<button type="button" role="switch" class="where-tok where-fork" aria-checked={worktreeOn} aria-label="Use a worktree" onclick={toggleWorktree}
-		>{worktreeWords}</button>
+		<button type="button" role="checkbox" class="where-tok where-fork" aria-checked={worktreeOn} onclick={toggleWorktree}
+		><span class="ctl-box" class:on={worktreeOn} aria-hidden="true"></span><span>{worktreeWords}</span></button>
 	{/if}
 {:else if sentence}
 <!-- The new-session row: the parent supplies the project as `between`. The

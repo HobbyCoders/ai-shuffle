@@ -39,6 +39,8 @@ const PILL_EDGE = 16;
 const PILL_HEIGHT = 40;
 /** The most the pill takes where it meets the text; it shortens its words there. */
 export const PILL_ROOM = 208;
+/** From the chat's right edge to where a line beside the pill has to end. */
+export const PILL_REACH = PILL_ROOM + PILL_EDGE + 12;
 
 /**
  * Where the pill meets the text. Wide windows have it beside the column and
@@ -50,7 +52,7 @@ export const PILL_ROOM = 208;
 export function cornerGeometry(input: { width: number; git: boolean; pillTop: number }): { topRoom: number; cornerRoom: number; tight: boolean } {
 	const { width, git, pillTop } = input;
 	const beside = Math.max(0, (width - COLUMN) / 2);
-	const reach = git ? PILL_ROOM + PILL_EDGE + 12 : 0;
+	const reach = git ? PILL_REACH : 0;
 	if (!width || beside >= reach) return { topRoom: EDGE_ROOM, cornerRoom: 0, tight: false };
 	return { topRoom: Math.max(EDGE_ROOM, pillTop + PILL_HEIGHT + 4), cornerRoom: Math.ceil(reach - beside), tight: width - reach < 360 };
 }

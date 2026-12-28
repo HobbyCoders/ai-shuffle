@@ -98,22 +98,22 @@ const onBranch = (branch: string, words: string): Place => ({ worktree: true, br
 /** What must be picked now, told from the picks alone. */
 function wanted(last: Kind, step: Step): Place {
 	const moved = step.startsWith('worker');
-	if (step.startsWith('off')) return onBranch('new', 'In a new worktree');
+	if (step.startsWith('off')) return onBranch('new', 'Use a new worktree');
 	switch (last) {
 		case 'off': return { worktree: false };
-		case 'auto': return onBranch('new', 'In a new worktree');
-		case 'new branch': return onBranch('topic/new', 'In a new worktree');
-		case 'existing branch': return onBranch('feature', 'In a worktree');
+		case 'auto': return onBranch('new', 'Use a new worktree');
+		case 'new branch': return onBranch('topic/new', 'Use a new worktree');
+		case 'existing branch': return onBranch('feature', 'Use a worktree');
 		// Another worker does not have the row: the branch it is on goes along.
-		case 'row': return onBranch(ROW.branch, moved ? 'In a worktree' : 'In its worktree');
-		default: return onBranch('old/theirs', moved ? 'In a worktree' : 'nowhere');
+		case 'row': return onBranch(ROW.branch, moved ? 'Use a worktree' : 'Use its worktree');
+		default: return onBranch('old/theirs', moved ? 'Use a worktree' : 'nowhere');
 	}
 }
 
 /** What the page says. */
 async function said(): Promise<Place & { from?: string }> {
 	const view = ui.render(Bar, { variant: 'line' });
-	const fork = view.getByRole('switch', { name: 'Use a worktree' });
+	const fork = view.getByRole('checkbox', { name: /^Use .*worktree$/ });
 	if (fork.getAttribute('aria-checked') !== 'true') return { worktree: false };
 	const label = view.getByRole('button', { name: /^Worktree branch: / }).getAttribute('aria-label')!.replace('Worktree branch: ', '');
 	const from = /^a new branch from (.+)$/.exec(label)?.[1];
@@ -137,12 +137,12 @@ async function sent() {
 		const { url, branch_name, create_new_branch, base_branch } = requests[0];
 		expect(url).toContain('/sessions/with-worktree');
 		const named = !String(branch_name).startsWith('made/');
-		return { worker, base: base_branch, place: onBranch(named ? String(branch_name) : 'new', create_new_branch ? 'In a new worktree' : 'In a worktree') };
+		return { worker, base: base_branch, place: onBranch(named ? String(branch_name) : 'new', create_new_branch ? 'Use a new worktree' : 'Use a worktree') };
 	}
 	if (!frames.length) return { worker, place: null };
 	const row = frames[0].run_in_worktree;
 	expect([undefined, ROW.id]).toContain(row);
-	return { worker, place: row ? onBranch(ROW.branch, 'In its worktree') : { worktree: false } as Place };
+	return { worker, place: row ? onBranch(ROW.branch, 'Use its worktree') : { worktree: false } as Place };
 }
 
 async function check(last: Kind, step: Step) {
@@ -153,7 +153,7 @@ async function check(last: Kind, step: Step) {
 	const request = await sent();
 	if (want.worktree && want.words === 'nowhere') {
 		// Not here: the page names it and promises nothing, and nothing goes out.
-		expect(place).toEqual({ ...want, words: 'In a worktree' });
+		expect(place).toEqual({ ...want, words: 'Use a worktree' });
 		expect(request.place).toBeNull();
 		expect(active.current.worktreeError).toBeTruthy();
 		return;
