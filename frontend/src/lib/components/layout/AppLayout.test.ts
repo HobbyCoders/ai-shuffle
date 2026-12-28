@@ -63,3 +63,29 @@ describe('the way back to the chats in a narrow window', () => {
 		expect(within(control()).getByRole('button', { name: 'Show the Notes list' })).toBeTruthy();
 	});
 });
+
+describe('Check for updates in the page menu', () => {
+	const check = async () => {
+		await waitFor(() => expect(screen.getByRole('button', { name: /Check for updates/ })).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: /Check for updates/ }));
+		await waitFor(() => expect(posts).toEqual([{ action: 'check' }]));
+	};
+	it.each([[1280, false], [1280, true], [800, true], [700, true]])('checks at %i px, panel hidden: %s', async (width, hidden) => {
+		await open(width);
+		layout.setSidebarCollapsed(hidden);
+		await tick();
+		const menu = hidden ? within(control()).getByRole('button', { name: 'Open menu' }) : document.querySelector<HTMLElement>('[data-ask-bar] .menu-button')!;
+		await fireEvent.click(menu);
+		await check();
+	});
+
+	it('still checks once a shown panel is hidden again', async () => {
+		await open(700);
+		layout.setSidebarCollapsed(false);
+		await new Promise((done) => setTimeout(done, 20));
+		layout.setSidebarCollapsed(true);
+		await tick();
+		await fireEvent.click(within(control()).getByRole('button', { name: 'Open menu' }));
+		await check();
+	});
+});
