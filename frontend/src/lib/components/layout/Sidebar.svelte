@@ -2033,6 +2033,7 @@
 		<div
 			class="list"
 			class:next-shown={!!next}
+			class:foot-shown={settledLaneShown}
 			hidden={view !== 'chats'}
 			bind:this={listRef}
 			onscroll={() => (scrolledAt = Date.now())}
@@ -2179,6 +2180,9 @@
 		scrollbar-color: var(--border-strong) transparent;
 	}
 	.list.next-shown { padding-bottom: 132px; scroll-padding-bottom: 128px; }
+	/* And the Settled line held above it, where the rows fade out behind it. */
+	.desk .list.foot-shown { scroll-padding-bottom: 144px; }
+	.desk .list.foot-shown.next-shown { scroll-padding-bottom: 184px; }
 	/* Nothing in the list gives up height to fit: a long list scrolls. */
 	.list > * { flex: none; }
 	.list[hidden], .lent[hidden] { display: none; }

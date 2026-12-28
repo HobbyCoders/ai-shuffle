@@ -770,6 +770,18 @@ describe('Sidebar Needs you lane', () => {
 		expect(lane()).toBeNull();
 	});
 
+	// The Settled line is held over the foot of the list, so a row brought into
+	// view (Alt+Arrow, the open chat) has to stop above it.
+	it('keeps scroll room for the Settled line while it is shown', async () => {
+		render(Sidebar, { props: sidebarProps });
+		const list = document.querySelector('.list')!;
+		expect(document.querySelector('.settled-foot')).not.toBeNull();
+		expect(list.classList).toContain('foot-shown');
+		mocks.sessions.set([session('active', 'Active chat', 'visible-project', true)]);
+		await tick();
+		expect(list.classList).not.toContain('foot-shown');
+	});
+
 	// #2324: settling is the user saying "not now" — a settled row never sits
 	// under Needs you, even while the server still reports a wait.
 	it('keeps a settled row that still reports a wait under Settled', () => {
