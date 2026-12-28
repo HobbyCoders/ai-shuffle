@@ -7,13 +7,16 @@
 	 * With a mouse the wheel moves the row, and an arrow stands at each end that
 	 * has more. "More" keeps its place after them, and all of it ends before the
 	 * Git pill.
+	 *
+	 * "More" is always there: the picker, and its shortcut, work whatever became
+	 * of the project catalog. The names wait until it has answered, or failed.
 	 */
-	import { getContext, tick } from 'svelte';
+	import { getContext, onMount, tick } from 'svelte';
 	import { ChevronLeft, ChevronRight } from 'lucide-svelte';
 	import { CHAT_FRAME, PILL_REACH, type ChatFrame } from '$lib/components/layout/chat-frame.svelte';
 	import { reducedMotion } from '$lib/motion/spring';
 	import { activeSession } from '$lib/stores/active-session';
-	import { clusterProjects, projectCatalogReady, projects, sessions } from '$lib/stores/app-data.svelte';
+	import { appData, clusterProjects, projectCatalogReady, projects, sessions } from '$lib/stores/app-data.svelte';
 	import { pickProject, projectNames, projectPicker } from './new-chat-projects.svelte';
 	import { phoneLayout } from './phone-layout.svelte';
 
@@ -21,6 +24,11 @@
 	const ARROW = 48;
 	const frame = getContext<ChatFrame | undefined>(CHAT_FRAME);
 	const phone = $derived(phoneLayout.active);
+
+	/** Both halves of the catalog have answered. After a failure the names known so far are all there is. */
+	let answered = $state(appData.projectCatalogLoaded);
+	onMount(() => { void appData.whenProjectCatalogLoaded().then(() => { answered = true; }); });
+	const known = $derived(answered || $projectCatalogReady);
 
 	const list = $derived(projectNames({
 		projects: $projects, clusterProjects: $clusterProjects, sessions: $sessions, project: $activeSession.project, projectV2Id: $activeSession.projectV2Id
@@ -32,6 +40,7 @@
 	$effect(() => {
 		void list.picked;
 		void list.names.length;
+		void known;
 		void tick().then(() => {
 			const name = row?.querySelector<HTMLElement>('[aria-pressed="true"]');
 			if (!row || !name) return;
@@ -53,6 +62,7 @@
 	}
 	$effect(() => {
 		void list.names;
+		void known;
 		const host = row;
 		if (phone || !host || typeof ResizeObserver === 'undefined') return;
 		const observer = new ResizeObserver(readEnds);
@@ -82,24 +92,24 @@
 	{#if projectPicker.open}<button type="button" class="name more" data-name="More" data-project-control aria-haspopup="dialog" aria-label="More projects" onclick={(event) => { event.stopPropagation(); projectPicker.open?.(); }}>More</button>{/if}
 {/snippet}
 
-{#if $projectCatalogReady}
-	<div class="project-names" class:phone role="group" aria-label="Project" data-no-drawer-swipe style:--pill-reach={frame?.cornerRoom ? `${PILL_REACH}px` : undefined}>
-		<div class="view">
-			<div class="row" class:before={!phone && before} class:after={!phone && after} bind:this={row} onscroll={phone ? undefined : readEnds}>
+<div class="project-names" class:phone class:waiting={!known} role="group" aria-label="Project" data-no-drawer-swipe style:--pill-reach={frame?.cornerRoom ? `${PILL_REACH}px` : undefined}>
+	<div class="view">
+		<div class="row" class:before={!phone && before} class:after={!phone && after} bind:this={row} onscroll={phone ? undefined : readEnds}>
+			{#if known}
 				{#each list.names as name (name.id)}
 					<button type="button" class="name" data-name={name.name} aria-pressed={name.id === list.picked} onmousedown={keepFocus} onclick={() => { if (name.id !== list.picked) pickProject(name); }}>{name.name}</button>
 				{/each}
-				{#if phone}{@render more()}{/if}
-			</div>
-			{#if !phone}
-				<!-- For the mouse only: the keyboard reaches every name, which brings it into view. -->
-				<button type="button" class="arrow left" class:on={before} tabindex="-1" aria-hidden="true" onmousedown={keepFocus} onclick={() => step(-1)}><ChevronLeft size={18} strokeWidth={2} /></button>
-				<button type="button" class="arrow right" class:on={after} tabindex="-1" aria-hidden="true" onmousedown={keepFocus} onclick={() => step(1)}><ChevronRight size={18} strokeWidth={2} /></button>
 			{/if}
+			{#if phone}{@render more()}{/if}
 		</div>
-		{#if !phone}{@render more()}{/if}
+		{#if !phone}
+			<!-- For the mouse only: the keyboard reaches every name, which brings it into view. -->
+			<button type="button" class="arrow left" class:on={before} tabindex="-1" aria-hidden="true" onmousedown={keepFocus} onclick={() => step(-1)}><ChevronLeft size={18} strokeWidth={2} /></button>
+			<button type="button" class="arrow right" class:on={after} tabindex="-1" aria-hidden="true" onmousedown={keepFocus} onclick={() => step(1)}><ChevronRight size={18} strokeWidth={2} /></button>
+		{/if}
 	</div>
-{/if}
+	{#if !phone}{@render more()}{/if}
+</div>
 
 <style>
 	.project-names { position: relative; display: flex; flex: 1; align-items: center; min-width: 0; height: 100%; }
@@ -163,5 +173,9 @@
 	.name[aria-pressed='true'] { color: var(--foreground); font-weight: 620; }
 	/* Holds the bold width, so a pick never shifts the names beside it. */
 	.name::after { content: attr(data-name); height: 0; overflow: hidden; visibility: hidden; font-weight: 620; }
+	/* The names push it along as they come in, so it shows alone only when they
+	   take long. Unseen, it still holds the shortcut's picker. */
+	.waiting .more { visibility: hidden; animation: more-alone 0s 1.5s forwards; }
+	@keyframes more-alone { to { visibility: visible; } }
 	.name:focus-visible { outline: 2px solid var(--ring); outline-offset: -4px; border-radius: 12px; }
 </style>

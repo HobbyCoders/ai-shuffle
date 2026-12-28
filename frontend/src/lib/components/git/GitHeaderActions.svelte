@@ -527,7 +527,7 @@
 	// popover. Never fires when actions are busy.
 	function toggleActionDropdown(id: GitActionDropdownId) {
 		if (actionsBusy) return;
-		phoneMessage = '';
+		if (phone) delete messages[messageKey];
 		if ($openHeaderDropdown === id) closeActionDropdown(id);
 		else openDropdown(id);
 	}
@@ -625,12 +625,12 @@
 	const MAX_FILES = 6;
 
 	// ── The desktop panel's overview ────────────────────────────────────────
-	/** The commit message being typed, kept per chat until it has been used. */
+	/** The commit message being typed, kept until it has been used: a chat's with
+	 *  the chat, a new chat's with the checkout on screen (project, worktree, worker).
+	 *  The phone app's commit settings start empty each time. */
 	let messages = $state<Record<string, string>>({});
-	const messageKey = $derived(sessionId ?? 'draft');
+	const messageKey = $derived(sessionId ?? snapshot.checkoutKey);
 	const message = $derived(messages[messageKey] ?? '');
-	/** The phone app has no such field: its commit settings start empty each time. */
-	let phoneMessage = $state('');
 	let committing: string | null = null;
 	function commitNow(opts?: CommitOptions) {
 		if (actionsBusy) return;
@@ -700,7 +700,7 @@
 					: snapshotPending ? 'Checking the latest Git state…' : null}
 				prPendingNote={lastKnownPr ? pendingPrNotice(lastKnownPr) : null}
 				titled={phone}
-				bind:message={() => phone ? phoneMessage : message, (text) => { if (phone) phoneMessage = text; else messages[messageKey] = text; }}
+				bind:message={() => message, (text) => { messages[messageKey] = text; }}
 				onClose={() => leaveEditor(`git-${activeEditor}` as GitActionDropdownId)}
 				onCommit={(o) => { committing = messageKey; submitEditor('git-commit', onClickCommit, o); }} onPush={(o) => submitEditor('git-push', onClickPush, o)}
 				onPull={(o) => submitEditor('git-pull', onClickPull, o)} onCreatePR={(o) => submitEditor('git-pr', onClickCreatePR, o)}

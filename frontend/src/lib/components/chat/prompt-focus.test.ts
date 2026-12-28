@@ -87,6 +87,26 @@ describe('an approval that arrives while the message box is in use', () => {
 		expect(document.activeElement).toBe(rename);
 	});
 
+	it('leaves a control the person went to by keyboard, and takes the focus from one they clicked', async () => {
+		const button = document.body.appendChild(document.createElement('button'));
+		// What Chromium answers for the two: jsdom has no keyboard to tell them apart.
+		const visible = vi.spyOn(button, 'matches').mockImplementation((query) => query === ':focus-visible');
+		button.focus();
+		const view = queue();
+		vi.advanceTimersByTime(5000);
+		expect(document.activeElement).toBe(button);
+		// Back in the empty message box, the prompt may have it.
+		composer.focus();
+		vi.advanceTimersByTime(300);
+		expect(document.activeElement).toBe(panel());
+		view.unmount();
+
+		visible.mockReturnValue(false);
+		button.focus();
+		queue();
+		expect(document.activeElement).toBe(panel());
+	});
+
 	it('holds to the same rule when the next request comes up', async () => {
 		const view = queue([approval, { ...approval, request_id: 'req-2' }]);
 		expect(document.activeElement).toBe(panel());

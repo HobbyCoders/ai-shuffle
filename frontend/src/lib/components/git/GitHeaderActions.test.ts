@@ -146,8 +146,9 @@ import { vaultSummary } from '$lib/stores/vault';
 // ── Scenario setup ──────────────────────────────────────────────────────────
 
 /** Dirty tree on a feature branch → Commit + Ship It enable. */
-function dirtyFeatureBranch() {
+function dirtyFeatureBranch(checkoutKey = 'p1') {
 	setSnapshot({
+		checkoutKey,
 		status: {
 			current_branch: 'feature/x',
 			default_branch: 'main',
@@ -996,6 +997,25 @@ describe('GitHeaderActions in the phone app', () => {
 		expect(within(sheet()).getByText('Git actions wait until this reply finishes.')).toBeTruthy();
 	});
 
+	it("starts a commit's settings empty, and carries no message into another project", async () => {
+		dirtyFeatureBranch('p1');
+		platform.set('mobile');
+		renderHeader({ sessionId: null });
+		const message = () => screen.getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement;
+		await fireEvent.click(trigger());
+		await fireEvent.click(step('More'));
+		await fireEvent.click(step('Commit with options'));
+		await fireEvent.input(message(), { target: { value: 'Search names' } });
+		dirtyFeatureBranch('p2');
+		await tick();
+		expect(message().value).toBe('');
+		dirtyFeatureBranch('p1');
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await waitFor(() => expect(sheet()).toBeTruthy());
+		await fireEvent.click(step('Commit with options'));
+		expect(message().value).toBe('');
+	});
+
 	it("shows an action's settings as a page: Escape goes back to Git, then closes", async () => {
 		dirtyFeatureBranch();
 		platform.set('mobile');
@@ -1070,6 +1090,23 @@ describe('GitHeaderActions commit message', () => {
 		mocks.gitOperationState.set({ active: true, status: 'done', title: 'Commit', steps: [{ id: 'commit', label: 'Commit changes', status: 'done' }] });
 		await tick();
 		expect(field().value).toBe('');
+	});
+
+	it("keeps a new chat's message with its checkout", async () => {
+		const [first, second] = ['p1', 'p2'];
+		dirtyFeatureBranch(first);
+		const { handlers } = renderHeader({ sessionId: null });
+		await openPanel();
+		const field = () => within(panel()).getByRole('textbox', { name: 'Commit message' }) as HTMLInputElement;
+		await fireEvent.input(field(), { target: { value: 'Search names' } });
+		dirtyFeatureBranch(second);
+		await tick();
+		expect(field().value).toBe('');
+		await fireEvent.click(row(COMMIT));
+		expect(handlers.onClickCommit).toHaveBeenCalledWith();
+		dirtyFeatureBranch(first);
+		await tick();
+		expect(field().value).toBe('Search names');
 	});
 
 	it('hands the typed message to the commit options', async () => {

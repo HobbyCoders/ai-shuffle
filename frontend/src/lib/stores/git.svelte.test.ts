@@ -187,6 +187,32 @@ describe('git store — repository capability changes', () => {
 });
 
 describe('git store — selected worker without a session', () => {
+	it('names the checkout by project, worker and worktree, whatever branch it is on', async () => {
+		const key = () => get(gitSnapshot).checkoutKey;
+		mocks.getGitStatus.mockResolvedValue(status({ current_branch: 'main' }));
+		git.setWorkerTarget(null);
+		await git.loadRepository('project-a');
+		const first = key();
+		mocks.getGitStatus.mockResolvedValue(status({ current_branch: 'feat/new' }));
+		await git.refreshStatus();
+		expect(get(gitSnapshot).contextKey).toBe('project-a#br:feat/new');
+		expect(key()).toBe(first);
+		git.setWorkerTarget({ workerId: 'local', branch: null });
+		expect(key()).toBe(first);
+
+		const others = [];
+		git.setWorkerTarget({ workerId: 'worker-b', branch: null });
+		others.push(key());
+		git.setWorkerTarget({ workerId: 'local', branch: 'feat/x' });
+		others.push(key());
+		git.setWorkerTarget(null);
+		await git.loadForWorktree('project-a', 'wt-1');
+		others.push(key());
+		await git.loadRepository('project-b');
+		others.push(key());
+		expect(new Set([first, ...others]).size).toBe(5);
+	});
+
 	it('targets both status and pull, isolating same-branch caches by worker', async () => {
 		const a = { workerId: 'worker-a', branch: 'main' };
 		const b = { workerId: 'worker-b', branch: 'main' };

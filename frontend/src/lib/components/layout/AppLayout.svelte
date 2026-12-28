@@ -32,7 +32,6 @@
 	import './menu-motion.css';
 	import { cardSpot, slideCard, type CardSpot } from './shell-motion';
 	import { play, settled } from '$lib/motion/move';
-	import { broadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import CredentialStorageBanner from '../CredentialStorageBanner.svelte';
 	import ClaudeReloginBanner from '../ClaudeReloginBanner.svelte';
 	import FirstCopyBanner from '../FirstCopyBanner.svelte';
@@ -124,8 +123,7 @@
 	});
 
 	// A chat on screen is read, however the user got to it (Back, the palette)
-	// and whether or not the list is mounted to notice: a narrow window
-	// unmounts the list when it closes.
+	// and whether or not the list is on screen to notice.
 	let docVisible = $state(typeof document === 'undefined' || document.visibilityState === 'visible');
 	$effect(() => {
 		const id = $activeSession.sessionId;
@@ -136,7 +134,6 @@
 	const onPage = $derived(viewOwnsPanel($activeView?.type));
 	/** Search brings a hidden panel out for as long as it is open. */
 	const panelHidden = $derived($sidebarCollapsed && !sidePanel.searching);
-	const showSidebar = $derived(carded || !panelHidden);
 	/** What the panel holds. A window without room for it keeps a page's list in the card. */
 	const panelView = $derived(sidePanel.searching ? 'search' : onPage && !narrow ? 'page' : 'chats');
 	$effect.pre(() => { sidePanel.open = !$sidebarCollapsed && !narrow; });
@@ -159,12 +156,6 @@
 	let badge = $state<PanelBadge | null>(null);
 	const openMenu = (button: HTMLElement) => { menuAnchor = button; };
 	const closeMenu = () => { menuAnchor = null; };
-
-	// "Message all active chats" lives in the sidebar: show it when the
-	// command palette asks for the dialog while the sidebar is collapsed.
-	$effect(() => {
-		if (broadcastDialog.open && broadcastDialog.hosts === 0) layout.setSidebarCollapsed(false);
-	});
 
 	// --- opening and closing the list ------------------------------------------
 	// Docked: the card's edge slides over the list. Narrow window: the list
@@ -271,46 +262,44 @@
 			<!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
 			<div class="sidebar-scrim" onclick={closeFloatingSidebar}></div>
 		{/if}
-		{#if showSidebar}
-			<div
-				class="sidebar-slot"
-				class:floating={narrow}
-				class:tucked={panelHidden}
-				class:leaving={listLeaving}
-				style:--panel-width={`${sidebarWidth}px`}
-				style:width={`${slotWidth}px`}
-			>
-				<Sidebar
-					bind:this={sidebar}
-					bind:badge
-					bind:canCheck
-					{isAdmin}
-					onNewSession={sidebarNav.onNewSession}
-					onSettledOpenSession={sidebarNav.onSettledOpenSession}
-					onOpenSession={sidebarNav.onOpenSession}
-					onOpenSpotlight={sidebarNav.onOpenSpotlight}
-					menuOpen={menuAnchor !== null}
-					onMenu={openMenu}
-					onMenuClose={closeMenu}
-					view={panelView}
-					holdsLists={carded && !narrow}
-					onBack={() => (sidePanel.searching ? sidePanel.closeSearch?.() : backToChats())}
-				/>
-				{#if !sidebarFloating && !panelHidden}
-					<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-					<div
-						class="resize-handle"
-						class:active={resizing}
-						role="separator"
-						aria-orientation="vertical"
-						aria-label="Resize sidebar"
-						title="Drag to resize · double-click to reset"
-						onpointerdown={startResize}
-						ondblclick={resetWidth}
-					></div>
-				{/if}
-			</div>
-		{/if}
+		<div
+			class="sidebar-slot"
+			class:floating={narrow}
+			class:tucked={panelHidden}
+			class:leaving={listLeaving}
+			style:--panel-width={`${sidebarWidth}px`}
+			style:width={`${slotWidth}px`}
+		>
+			<Sidebar
+				bind:this={sidebar}
+				bind:badge
+				bind:canCheck
+				{isAdmin}
+				onNewSession={sidebarNav.onNewSession}
+				onSettledOpenSession={sidebarNav.onSettledOpenSession}
+				onOpenSession={sidebarNav.onOpenSession}
+				onOpenSpotlight={sidebarNav.onOpenSpotlight}
+				menuOpen={menuAnchor !== null}
+				onMenu={openMenu}
+				onMenuClose={closeMenu}
+				view={panelView}
+				holdsLists={carded && !narrow}
+				onBack={() => (sidePanel.searching ? sidePanel.closeSearch?.() : backToChats())}
+			/>
+			{#if !sidebarFloating && !panelHidden}
+				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+				<div
+					class="resize-handle"
+					class:active={resizing}
+					role="separator"
+					aria-orientation="vertical"
+					aria-label="Resize sidebar"
+					title="Drag to resize · double-click to reset"
+					onpointerdown={startResize}
+					ondblclick={resetWidth}
+				></div>
+			{/if}
+		</div>
 
 		{#if onPage && !sidebarFloating}
 			<!-- A page without a top bar: the desktop window drags by its blank strip. Before
@@ -320,11 +309,12 @@
 		{/if}
 		<MainPanel {onOpenSession} hideTopBar={onPage} />
 		{#if panelHidden}
-			<!-- After the main panel: its top bar drags the desktop window, and the later region wins. -->
+			<!-- After the main panel: its top bar drags the desktop window, and the later region wins.
+			     Without room for its index beside the card, Settings has its own way back there. -->
 			<PanelControl
 				badge={carded ? badge : null}
 				page={onPage && !narrow ? VIEW_TITLES[$activeView!.type] ?? null : null}
-				onBack={backToChats}
+				onBack={onPage && !(narrow && $activeView?.type === 'settings') ? backToChats : null}
 				menuOpen={menuAnchor !== null}
 				onShow={() => layout.setSidebarCollapsed(false)}
 				onMenu={openMenu}
@@ -438,6 +428,8 @@
 	.sidebar-slot.tucked { border-right: 0; }
 	.sidebar-slot.tucked:not(.leaving) > :global(.sidebar) { width: 0; }
 	.sidebar-slot.tucked:not(.leaving) :global(.panel-plane > .col) { display: none; }
+	/* A page over the whole window: nothing of the panel is left, and what it runs (an update check) goes on. */
+	.app-shell:not(.carded) .sidebar-slot.tucked { display: none; }
 
 	/* Narrow window: the panel floats over the main panel instead of squeezing it. */
 	.sidebar-slot.floating {

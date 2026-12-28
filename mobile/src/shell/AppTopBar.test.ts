@@ -19,7 +19,8 @@ vi.mock('$lib/stores/active-session', async () => {
 });
 vi.mock('$lib/stores/app-data.svelte', async () => {
 	const { writable } = await import('svelte/store');
-	return { projects: writable([{ id: 'shop', name: 'Storefront' }]), clusterProjects: writable([]), sessions: writable([]), projectCatalogReady: writable(true) };
+	return { projects: writable([{ id: 'shop', name: 'Storefront' }]), clusterProjects: writable([]), sessions: writable([]), projectCatalogReady: writable(true),
+		appData: { projectCatalogLoaded: true, whenProjectCatalogLoaded: async () => {} } };
 });
 vi.mock('$lib/stores/hotkeyPreferences.svelte', async () => {
 	const { writable } = await import('svelte/store');

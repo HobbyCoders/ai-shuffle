@@ -3,8 +3,9 @@
 	 * PanelControl: all that is left of the side panel while it is hidden. It
 	 * brings the panel back, says when a chat behind it needs the owner or works, and keeps
 	 * the menu, a new chat and search one step away. On a page the panel behind it
-	 * is that page's list, so its button says the page's name, and the way back to
-	 * the chats, with what waits there, stands before it. It floats at the card's top
+	 * is that page's list, so its button says the page's name; without room for that
+	 * list it holds the chats, as always. Either way the way back to the chats, with
+	 * what waits there, stands before it. It floats at the card's top
 	 * left; `--shell-lead` (AppLayout) keeps the page's own header clear of it.
 	 */
 	import { ChevronLeft, PanelLeft, Search, SquarePen } from 'lucide-svelte';
@@ -16,7 +17,8 @@
 		badge?: PanelBadge | null;
 		/** The page on screen, when its list is what the panel holds. */
 		page?: string | null;
-		onBack?: () => void;
+		/** A page is on screen: back to the chats. */
+		onBack?: (() => void) | null;
 		menuOpen: boolean;
 		onShow: () => void;
 		onMenu: (button: HTMLElement) => void;
@@ -24,7 +26,7 @@
 		onNew: () => void;
 		onSearch?: () => void;
 	}
-	let { badge = null, page = null, onBack, menuOpen, onShow, onMenu, onMenuClose, onNew, onSearch }: Props = $props();
+	let { badge = null, page = null, onBack = null, menuOpen, onShow, onMenu, onMenuClose, onNew, onSearch }: Props = $props();
 </script>
 
 {#snippet waiting(one = false)}
@@ -35,16 +37,18 @@
 {/snippet}
 
 <div class="panel-control" role="group" aria-label="Side panel hidden" data-panel-control>
-	{#if page}
+	{#if onBack}
 		<button type="button" class="marked" data-panel-back aria-label={badge?.summary ? `Back to chats, ${badge.summary}` : 'Back to chats'} title="Back to chats" onclick={onBack}>
 			<ChevronLeft size={18} strokeWidth={1.8} aria-hidden="true" />{@render waiting(true)}
 		</button>
+	{/if}
+	{#if page}
 		<button type="button" class="named" data-show-panel aria-label={`Show the ${page} list`} title={`Show the ${page} list`} onclick={onShow}>
 			<PanelLeft size={17} strokeWidth={1.8} aria-hidden="true" /><span>{page}</span>
 		</button>
 	{:else}
-		<button type="button" class="marked" data-show-panel aria-label={badge?.summary ? `Show sidebar, ${badge.summary}` : 'Show sidebar'} title="Show sidebar" onclick={onShow}>
-			<PanelLeft size={17} strokeWidth={1.8} aria-hidden="true" />{@render waiting()}
+		<button type="button" class="marked" data-show-panel aria-label={badge?.summary && !onBack ? `Show sidebar, ${badge.summary}` : 'Show sidebar'} title="Show sidebar" onclick={onShow}>
+			<PanelLeft size={17} strokeWidth={1.8} aria-hidden="true" />{#if !onBack}{@render waiting()}{/if}
 		</button>
 	{/if}
 	<MenuButton open={menuOpen} size={32} onOpen={onMenu} onClose={onMenuClose} />
