@@ -616,6 +616,18 @@ for (const names of [{}, { worker: 'Office-A-Desktop-Upstairs', host: 'Laptop' }
 	if (await fold.isVisible()) await fold.click();
 	else assert.ok(width / zoom < 240, `the bar folds at ${at}`);
 	const folded = await modes('folded', upper.getByRole('button', { name: /^Stop/ }));
+	if (width === 860) { // folded while wide, then squeezed by the sidebar and a panel
+		await page.evaluate(() => window.__dock.setSound(true));
+		await page.setViewportSize({ width: 190, height: 915 });
+		await page.waitForTimeout(50);
+		const edges = await upper.evaluate(bar => [...bar.querySelectorAll('button, .worker-heading')]
+			.map(b => b.getBoundingClientRect()).filter(r => r.width).map(r => [r.left, r.right])
+			.sort((a, b) => a[0] - b[0]));
+		assert.ok(edges.length === 3 && edges.every(([left], i) => !i || left >= edges[i - 1][1]), `squeezed: ${edges}`);
+		await page.evaluate(() => window.__dock.setSound(false));
+		await page.setViewportSize({ width, height: 915 });
+		await page.waitForTimeout(50);
+	}
 	await show({ active: false, stop_reason: 'completed' });
 	await page.getByText('The turn ended').waitFor();
 	assert.deepEqual(await lower.boundingBox(), folded, `a folded bar's end moved the lower Stop at ${at}`);

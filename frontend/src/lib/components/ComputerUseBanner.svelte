@@ -375,6 +375,10 @@
 		.cu-actions { gap: 4px; }
 		.control:not(.collapsed) .cu-stop { width: calc(100% - 2 * var(--slot) - 8px); gap: 5px; padding: 0; font-size: 13px; }
 		.cu-stop :global(svg) { display: none; }
+		/* Folded while it was wider: only the computer and Stop fit. The call's own
+		   controls still have PC sound. */
+		.collapsed .cu-actions :global(button[aria-pressed]) { display: none; }
+		.collapsed .cu-stop { padding: 0 10px; font-size: 13px; }
 	}
 	@media (pointer: coarse) {
 		.cu-stop, .cu-open, .cu-icon, .cu-mark { height: 44px; }
