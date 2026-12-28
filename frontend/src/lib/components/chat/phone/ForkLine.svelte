@@ -14,6 +14,7 @@
 	 */
 	import { onDestroy, untrack } from 'svelte';
 	import { reducedMotion } from '$lib/motion/spring';
+	import { phoneLayout } from './phone-layout.svelte';
 
 	interface Props {
 		/** The chat will run in a worktree. */
@@ -95,8 +96,8 @@
 		let d = '';
 		for (let i = 0; i <= steps; i++) {
 			const x = start + ((width - start) * i) / steps;
-			// Still where it meets the dot or the fork; it runs off the screen's edge at the other end.
-			const held = Math.min(1, i / 8);
+			// Still where it meets the dot or the fork, and at its own end; a phone's runs off the screen's edge there.
+			const held = Math.min(1, i / 8, phoneLayout.active ? 1 : (steps - i) / 8);
 			let y = REST;
 			for (const r of ripples) {
 				const q = (Math.abs(x - r.x) - r.age * 330) / 20;

@@ -1029,7 +1029,10 @@
 			large = next;
 			if (!newPage) return;
 			const from = next ? 0.7 : 1.35;
-			void tick().then(() => play(editorDom(), [{ transform: `scale(${from})`, opacity: 0.4, transformOrigin: '0 100%' }, { transform: 'none', opacity: 1, transformOrigin: '0 100%' }], { spring: springs.quick }));
+			void tick().then(() => {
+				fitWords();
+				play(editorDom(), [{ transform: `scale(${from})`, opacity: 0.4, transformOrigin: '0 100%' }, { transform: 'none', opacity: 1, transformOrigin: '0 100%' }], { spring: springs.quick });
+			});
 		});
 	});
 	/** The branch list under a new chat's line is open. */
