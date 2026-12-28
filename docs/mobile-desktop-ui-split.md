@@ -576,7 +576,8 @@ gesture, mobile CSS) lives in `mobile/src/shell/*.test.ts`, calls
 | Top bar | None in a chat (its frame, above) | None in a chat; StudioTopBar at phone width | AppTopBar in a chat or page; home has none. ThumbBar at the bottom of home and of every page |
 | Sidebar | Docked, resizable, collapse persisted | Overlay, starts collapsed, not persisted | The home screen itself, full size, under every chat and page |
 | Dismiss | Toggle in the list; once hidden, at the chat's top edge | Scrim click or any navigation | Opening a chat or page; Back or a right swipe returns |
-| Places | Icon rail, Settings at its foot | Same | `PlacesSheet`, from the menu in ThumbBar |
+| Places | `DeskMenu`, from the menu in the Ask anything bar at the panel's foot | Same | `PlacesSheet`, from the menu in ThumbBar |
+| A page's list, and search | In the side panel, in place of the chats; Back is in the Ask anything bar | Same | The page itself, over home |
 | Chat rows | `StateLine` (one line that weaves, opens, breaks or lies flat), title and clock, then facts | Same | The same line, a large title and the time, then one plain sentence |
 | More, Filter, Snooze, Notifications | Popovers | Same | `PhoneSheet` |
 
