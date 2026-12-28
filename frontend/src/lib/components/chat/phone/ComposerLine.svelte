@@ -215,7 +215,7 @@
 	.track i.warning { background: var(--warning); }
 	.track i.danger { background: var(--destructive); }
 
-	/* The bar is 14px from the screen's edges; the glow (speed-energy.css) reaches past it. */
+	/* The bar is 14px from the screen's edges; the streaks (speed-energy.css) reach past it. */
 	.bar { position: absolute; inset: auto 6px 4px; animation: line-in var(--dur-move) var(--spring-move); }
 	@keyframes line-in { from { opacity: 0; transform: translateX(-10px) scaleX(0.96); } }
 

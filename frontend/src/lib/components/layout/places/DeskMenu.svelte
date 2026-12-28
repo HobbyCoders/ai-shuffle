@@ -8,10 +8,7 @@
 	import { RefreshCw } from 'lucide-svelte';
 	import type { ViewType } from '$lib/stores/layout.svelte';
 	import { play, settled } from '$lib/motion/move';
-	import { workerDisplayName } from '$lib/components/ui/worker-name';
-	import { refreshWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 	import PlacesNav from './PlacesNav.svelte';
-	import WorkerName from './WorkerName.svelte';
 
 	interface Props {
 		/** The button it came out of; null: closed. */
@@ -19,11 +16,9 @@
 		isAdmin?: boolean;
 		onClose: () => void;
 		onOpen: (type: ViewType) => void;
-		/** Where the workers are kept. */
-		onWorkers: () => void;
 		onCheckUpdates?: (() => void) | null;
 	}
-	let { anchor, isAdmin = false, onClose, onOpen, onWorkers, onCheckUpdates = null }: Props = $props();
+	let { anchor, isAdmin = false, onClose, onOpen, onCheckUpdates = null }: Props = $props();
 
 	const MARGIN = 12;
 	const open = $derived(anchor !== null);
@@ -31,9 +26,6 @@
 	let place = $state<{ left: number; width: number; top?: number; bottom?: number; origin: string } | null>(null);
 	let menu = $state<HTMLDivElement>();
 	let turn = 0;
-
-	const self = $derived($workerInstalls?.find((i) => i.is_self) ?? null);
-	const name = $derived(self ? workerDisplayName(self.device_name, 'This worker') : null);
 
 	const small = { opacity: 0, transform: 'scale(.82)' }, full = { opacity: 1, transform: 'none' };
 
@@ -51,7 +43,6 @@
 			place = above
 				? { left, width, bottom: window.innerHeight - bar.top + 8, origin: `${x}px calc(100% + 30px)` }
 				: { left, width, top: at.bottom + 10, origin: `${x}px -30px` };
-			if (isAdmin) void refreshWorkerPresence().catch(() => {});
 			void tick().then(() => {
 				play(menu, [small, full]);
 				menu?.querySelector<HTMLElement>('[data-places] button')?.focus({ preventScroll: true });
@@ -96,9 +87,6 @@
 		style:left={`${place.left}px`} style:width={`${place.width}px`}
 		style:top={place.top === undefined ? undefined : `${place.top}px`} style:bottom={place.bottom === undefined ? undefined : `${place.bottom}px`}
 		style:transform-origin={place.origin}>
-		{#if isAdmin && name}
-			<div class="worker"><WorkerName worker={{ name, trouble: null, label: name, onOpen: leaveFor(onWorkers) }} action="Open Workers" slideTo /></div>
-		{/if}
 		<PlacesNav {open} {isAdmin} {onClose} onOpen={(type) => onOpen(type)} />
 		{#if onCheckUpdates}
 			<button type="button" class="updates" data-slide-to="updates" onclick={leaveFor(onCheckUpdates)}><RefreshCw size={14} strokeWidth={1.8} aria-hidden="true" />Check for updates</button>
@@ -113,7 +101,7 @@
 		z-index: 49;
 		box-sizing: border-box;
 		max-height: calc(100dvh - 96px);
-		padding: 8px 24px 14px;
+		padding: 18px 24px 14px;
 		overflow-y: auto;
 		border-radius: var(--float-radius);
 		background: var(--popover);
@@ -121,7 +109,6 @@
 		box-shadow: var(--float-edge), var(--float-shadow);
 		outline: none;
 	}
-	.worker { display: flex; justify-content: center; margin-bottom: 4px; }
 	.updates {
 		display: flex;
 		align-items: center;

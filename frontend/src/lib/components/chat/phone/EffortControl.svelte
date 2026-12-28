@@ -51,6 +51,7 @@
 
 <div class="effort speed-energy" class:in-flow={notesInFlow} role="group" aria-label={effortAdjusts ? 'Reasoning effort' : 'Speed'}
 	class:fast-active={speedAdjusts && !!speed?.fastEnabled && !speed.fastPending} class:ultrafast-active={speedAdjusts && lineSpeed === 'ultrafast'}>
+	<span class="speed-flow" aria-hidden="true"></span>
 	{#if effortAdjusts && setup.effortOptions && onEffort}
 		<span class="level" aria-hidden="true">{level?.text}</span>
 		<EffortBar options={setup.effortOptions} value={setup.effortValue} defaultValue={setup.effortDefault} {deferred} names={false} bind:level onSelect={onEffort} />

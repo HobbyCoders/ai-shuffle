@@ -6,13 +6,11 @@
 		worker: { name: string | null; trouble: string | null; label: string; onOpen: () => void };
 		/** A finger sliding over the menu can let go here (menu-slide). */
 		slideTo?: boolean;
-		/** What pressing it does, for a screen reader. */
-		action?: string;
 	}
-	let { worker, slideTo = false, action = 'Switch worker' }: Props = $props();
+	let { worker, slideTo = false }: Props = $props();
 </script>
 
-<button type="button" class="worker-name" data-slide-to={slideTo ? 'worker' : undefined} aria-haspopup="dialog" aria-label="{worker.label}. {action}" onclick={worker.onOpen}>
+<button type="button" class="worker-name" data-slide-to={slideTo ? 'worker' : undefined} aria-haspopup="dialog" aria-label="{worker.label}. Switch worker" onclick={worker.onOpen}>
 	<span class="nm">{worker.name}</span>
 	{#if worker.trouble}<span class="trouble">{worker.trouble}</span>{/if}
 	<ChevronDown size={16} strokeWidth={2} aria-hidden="true" />
@@ -40,7 +38,7 @@
 	}
 	.worker-name:active { opacity: 0.45; }
 	.worker-name:global([data-under]) { translate: 8px 0; }
-	:global(:is(.phone-sheet, .desk-menu):has([data-under])) .worker-name:not(:global([data-under])) { opacity: 0.35; }
+	:global(.phone-sheet:has([data-under])) .worker-name:not(:global([data-under])) { opacity: 0.35; }
 	.worker-name:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 10px; }
 	.nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.trouble { flex: none; font-weight: 400; color: var(--muted-foreground); }

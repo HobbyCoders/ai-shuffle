@@ -21,7 +21,6 @@
 	import { activeView, layout, sidebarCollapsed, viewOwnsPanel } from '$lib/stores/layout.svelte';
 	import type { ViewType } from '$lib/stores/layout.svelte';
 	import { pageRoom } from '$lib/stores/view-panel.svelte';
-	import { encodeTarget } from '$lib/settings/navigation.svelte';
 	import { activeSession } from '$lib/stores/active-session';
 	import { showResult } from '$lib/stores/session/unread-results';
 	import MainPanel from './MainPanel.svelte';
@@ -317,7 +316,6 @@
 			{isAdmin}
 			onClose={closeMenu}
 			onOpen={(type) => sidebarNav.onOpenFeature(type)}
-			onWorkers={() => sidebarNav.onOpenFeature('settings', encodeTarget({ category: 'devices' }))}
 			onCheckUpdates={isAdmin && canCheck ? () => sidebar?.checkForUpdates() : null}
 		/>
 	</div>

@@ -8,16 +8,12 @@ vi.mock('$lib/api/pr-watches', () => ({ listPrWatches: vi.fn().mockResolvedValue
 vi.mock('$lib/stores/terminals.svelte', () => ({ terminals: { ensureCapability: mocks.ensure, capability: null } }));
 vi.mock('$lib/terminal/gating', () => ({ terminalAccess: () => ({ kind: 'hidden' }) }));
 vi.mock('$lib/components/deck/lazy/panels', () => ({ preloadPanelForView: vi.fn() }));
-vi.mock('$lib/stores/worker-presence', async () => {
-	const { readable } = await import('svelte/store');
-	return { workerInstalls: readable([{ id: 'a', is_self: true, device_name: 'Desk' }]), refreshWorkerPresence: vi.fn().mockResolvedValue(undefined) };
-});
 
 import DeskMenu from './DeskMenu.svelte';
 
 let button: HTMLButtonElement;
 function show(props: Record<string, unknown> = {}) {
-	const all = { anchor: button, isAdmin: true, onClose: vi.fn(), onOpen: vi.fn(), onWorkers: vi.fn(), ...props };
+	const all = { anchor: button, isAdmin: true, onClose: vi.fn(), onOpen: vi.fn(), ...props };
 	return { ...all, view: render(DeskMenu, { props: all as never }) };
 }
 const places = () => within(screen.getByRole('navigation', { name: 'Places' })).getAllByRole('button').map((b) => b.textContent);
@@ -53,14 +49,10 @@ describe('the page menu', () => {
 		show({ isAdmin: false });
 		expect(places()).toEqual(['Projects', 'Agents', 'Files', 'Notes', 'Pull requests', 'Stats', 'Docs']);
 		expect(mocks.ensure).not.toHaveBeenCalled();
-		expect(screen.queryByRole('button', { name: /Desk/ })).toBeNull();
 	});
 
-	it('opens the workers from its title, and checks for updates only when that is allowed', async () => {
-		const { onWorkers, onClose, view } = show();
-		await fireEvent.click(screen.getByRole('button', { name: /Desk/ }));
-		await waitFor(() => expect(onWorkers).toHaveBeenCalledOnce());
-		expect(onClose).toHaveBeenCalled();
+	it('checks for updates only when that is allowed', async () => {
+		const { view } = show();
 		expect(screen.queryByRole('button', { name: 'Check for updates' })).toBeNull();
 		const onCheckUpdates = vi.fn();
 		await view.rerender({ onCheckUpdates });

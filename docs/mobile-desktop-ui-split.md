@@ -287,7 +287,7 @@ The rules for changing the contract:
 
 ### Switching workers and the worker bar
 
-The connected worker's name is the first line of the menu
+The connected worker's name is the first line of the phone's menu (the desktop's has none)
 (`frontend/src/lib/components/layout/places/WorkerName.svelte`). Home does not repeat it (owner,
 2026-12-26): a line under its headline appears only while that worker is out of
 reach, offline or being switched. A tap on it opens the

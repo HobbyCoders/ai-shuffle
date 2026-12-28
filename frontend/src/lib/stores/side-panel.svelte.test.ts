@@ -57,7 +57,7 @@ describe('shared right-side panel', () => {
 		sidePanel.open(sessionPanelKey(other), 'changes');
 		expect(sidePanel.forScope(sessionPanelKey(other)).expanded).toBe(false);
 	});
-	it('does not remember room taken for a moment, nor cover the chat when the agent opens its browser', () => {
+	it('does not remember room taken for a moment, and opens the agent’s browser at the size last chosen', () => {
 		const id = session(), other = session();
 		browserPanel.setAutoOpen(true);
 		browserPanel.openPanel(id);
@@ -67,9 +67,7 @@ describe('shared right-side panel', () => {
 		expect(browserPanel.forSession(id).expanded).toBe(false);
 		browserPanel.setExpanded(id, true);
 		browserPanel.autoOpenFor(other);
-		expect(browserPanel.forSession(other)).toMatchObject({ open: true, expanded: false });
-		sidePanel.open(sessionPanelKey(other), 'changes');
-		expect(sidePanel.forScope(sessionPanelKey(other)).expanded).toBe(true);
+		expect(browserPanel.forSession(other)).toMatchObject({ open: true, expanded: true });
 	});
 	it('ignores stale browser closes and isolates project and session scopes', () => {
 		const id = session(), key = sessionPanelKey(id);
