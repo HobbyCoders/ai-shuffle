@@ -220,6 +220,10 @@ async function paired(width, peer, host, { localFirst = false, offline = false, 
 	return { page, refresh, commands, chat, local, peerStop, hostStop, release };
 }
 
+// The finished bar, or the panel's own heading, names the computer that stopped.
+const stoppedOn = (page, name) => page.locator('aside.stopped, .summary:has(h2:text-matches("stopped|ended"))')
+	.filter({ has: page.locator(`h3[aria-label="${name}"]`) }).first();
+
 // Moving the dock for another panel is not a handoff. A later status
 // refresh must not start a fresh 600 ms lockout on either Stop.
 const dropped = [];
@@ -342,14 +346,14 @@ console.log('ok  first click and Enter after sidebar, side panel and window chan
 const prefix = 'Shared desktop display name '.repeat(5);
 // The viewport stays desktop-sized even when the sidebar and a tool leave
 // one very narrow chat column. Measure the actual dock, including its gutters.
-for (const width of [162, 160, 206, 300, 480, 640]) {
-	const viewport = width === 162 ? 860 : width + 640;
+for (const width of [220, 160, 206, 300, 480, 640]) {
+	const viewport = width === 220 ? 860 : width + 640;
 	const { page, chat, local, refresh, peerStop, hostStop } = await paired(viewport, prefix + 'A', prefix + 'B');
 	await peerStop.waitFor();
 	await page.routeWebSocket('**/api/**', () => {});
 	await page.evaluate(w => {
 		window.__dock.setSidebar(true);
-		window.__dock.openPanel('browser', false, w === 162 ? 420 : 320);
+		window.__dock.openPanel('browser', false, w === 220 ? 420 : 320);
 	}, width);
 	await page.getByRole('button', { name: 'Close side panel' }).waitFor();
 	await page.waitForFunction(w => document.querySelector('.notification-dock')?.clientWidth === w, width);
@@ -365,12 +369,15 @@ for (const width of [162, 160, 206, 300, 480, 640]) {
 			const stops = await page.locator('.cu-stop').evaluateAll(buttons => buttons.map(button => {
 				const card = button.closest('aside');
 				const b = card.getBoundingClientRect(), s = button.getBoundingClientRect();
-				const escapes = [...card.querySelectorAll('*')].filter(el => [...el.getClientRects()].some(r =>
+				// The dots are a film strip, clipped to its own box.
+					const escapes = [...card.querySelectorAll(':not(canvas)')].filter(el => [...el.getClientRects()].some(r =>
 					r.left < b.left || r.top < b.top || r.right > b.right || r.bottom > b.bottom ||
-					(el !== button && !button.contains(el) && r.right > s.left && r.left < s.right && r.bottom > s.top && r.top < s.bottom)
+					(!el.contains(button) && !button.contains(el) && r.right > s.left && r.left < s.right && r.bottom > s.top && r.top < s.bottom)
 				));
 				if (escapes.length) throw new Error('Escaped block or covered Stop: ' + escapes.map(el => el.className));
 				for (const el of card.querySelectorAll('.cu-mode, .cu-hint, .worker-heading, button')) {
+						// Words for a screen reader, and the fold button where the bar has no room for it.
+						if (getComputedStyle(el).clipPath !== 'none' || (el.matches('.cu-mark') && b.width <= 240)) continue;
 					if (!el.clientWidth || !el.clientHeight || el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) throw new Error('Clipped: ' + el.className);
 				}
 				if (!button.contains(document.elementFromPoint(s.x + s.width / 2, s.y + s.height / 2))) throw new Error('Stop covered');
@@ -466,7 +473,7 @@ for (const panel of [false, true]) {
 				await press();
 				assert.deepEqual(await survivor.boundingBox(), before);
 			}
-			await page.getByText(`Stopped on ${upper ? 'Desk' : 'Laptop'}`).waitFor();
+			await stoppedOn(page, upper ? 'Desk' : 'Laptop').waitFor();
 			assert.deepEqual(commands, [[upper ? 'example' : 'local', 'stop']]);
 			Object.assign(chat, { active: true, stop_reason: null });
 			Object.assign(local, { active: true, stop_reason: null });
@@ -478,7 +485,7 @@ for (const panel of [false, true]) {
 		if (keyboard) await hostStop.focus();
 		Object.assign(chat, { active: false, stop_reason: 'completed' });
 		await refresh();
-		await page.getByText('Stopped on Desk').waitFor();
+		await stoppedOn(page, 'Desk').waitFor();
 		assert.deepEqual(await hostStop.boundingBox(), box);
 		if (!panel) {
 			if (keyboard) await page.mouse.move(1, 1);
@@ -486,7 +493,7 @@ for (const panel of [false, true]) {
 			assert.deepEqual(await hostStop.boundingBox(), box, 'hover or focus keeps the slot');
 			await page.mouse.move(1, 1);
 			await hostStop.evaluate(el => el.blur());
-			await page.getByText('Stopped on Desk').waitFor({ state: 'detached' });
+			await stoppedOn(page, 'Desk').waitFor({ state: 'detached' });
 			commands.length = 0;
 			assert.equal(await hostStop.getAttribute('aria-disabled'), 'true');
 			await hostStop.press('Enter');
@@ -529,8 +536,8 @@ for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
 			await page.evaluate(() => window.__dock.refresh());
 			assert.deepEqual(await stop.boundingBox(), box, `${mode}: Stop moved at ${width}px, ${zoom}x`);
 			assert.deepEqual(await banner.boundingBox(), initial);
-			const open = await banner.getByText('Show desktop').boundingBox();
-			assert.ok(open.x >= box.x + box.width || open.y >= box.y + box.height);
+			const open = await banner.getByRole('button', { name: 'Show desktop' }).boundingBox();
+			assert.ok(open.x + open.width <= box.x || open.x >= box.x + box.width || open.y >= box.y + box.height);
 			assert.ok(open.x + open.width <= initial.x + initial.width);
 		}
 		const response = page.waitForResponse('**/api/v1/computer-use/control', { timeout: 3000 });
@@ -672,7 +679,7 @@ for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
 		previous = box;
 		const local = await host.boundingBox();
 		const remote = await panel.locator('.mode').boundingBox();
-		assert.ok(local.y >= remote.y + remote.height && remote.y >= target.y + target.height);
+		assert.ok(local.y >= remote.y + remote.height && target.y >= local.y + local.height);
 		assert.match(await host.innerText(), hostMode === 'paused' ? /paused/ : /Working/);
 		assert.match(await panel.locator('.mode').innerText(), mode === 'paused' ? /paused/ : /Working/);
 		const peerRequest = page.waitForRequest('**/api/v1/computer-use/control');

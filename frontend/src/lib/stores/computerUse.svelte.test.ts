@@ -92,8 +92,22 @@ describe('computerUse emergency stop', () => {
 		vi.mocked(notify).mockClear();
 		await computerUse.refresh();
 		expect(notify).not.toHaveBeenCalled();
-		expect(computerUse.modeText).toContain('You took over');
-		expect(stopNotice('takeover')?.detail).toContain('You took over');
+		expect(computerUse.state.title).toBe('You took over');
+		expect(stopNotice('takeover')?.title).toBe('You took over');
+	});
+
+	it('names the approved app, and says which safeguard is missing', async () => {
+		const task = { ...status(true, true), active: true, voice_control: true, approved_task: true,
+			apps: ['Notepad'], host_session_id: 'chat', escape_available: true, overlay_available: true };
+		getStatus.mockResolvedValue(task);
+		await computerUse.refresh();
+		expect([computerUse.place, computerUse.warning]).toEqual(['Notepad', '']);
+		getStatus.mockResolvedValue({ ...task, escape_available: false });
+		await computerUse.refresh();
+		expect(computerUse.warning).toBe('Use Stop to end it.');
+		getStatus.mockResolvedValue({ ...task, overlay_available: false });
+		await computerUse.refresh();
+		expect(computerUse.warning).toMatch(/Press Esc.*overlay unavailable/);
 	});
 
 	it('updates display and cursor from the same status snapshot', async () => {

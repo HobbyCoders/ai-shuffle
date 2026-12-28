@@ -510,6 +510,12 @@ def approved_task_active(session_id: str | None) -> bool:
         return bool(_call and _call.session_id == session_id and _call.task and _call.owns_desktop)
 
 
+def approved_apps(session_id: str | None) -> list[str]:
+    """The apps an approved task was given, for the status."""
+    with _lock:
+        return sorted(_call.apps) if approved_task_active(session_id) else []
+
+
 def taken_over(session_id: str | None) -> bool:
     """Whether the owner's own input paused this chat's approved task."""
     with _lock:

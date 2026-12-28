@@ -251,6 +251,7 @@ async def test_words_spoken_before_a_takeover_do_not_end_it(claude, tmp_path, mo
 
     await grant(claude, tmp_path, monkeypatch)
     permit = claude.surface.active()
+    assert talk_control.approved_apps(SID) == ["Notepad"]
     lease = permit.call
     voice = stream()
     voice.lease = lease
