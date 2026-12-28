@@ -22,7 +22,7 @@ describe('ComputerUseBanner', () => {
 		render(ComputerUseBanner);
 		expect(screen.getByText(/Display 2/)).toBeTruthy();
 		expect(screen.getByText('Typing')).toBeTruthy();
-		expect(screen.getByText(/Esc on host/)).toBeTruthy();
+		expect(screen.getByText(/Press Esc/)).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Stop computer use' }));
 		expect(halt).toHaveBeenCalledTimes(1);
 	});

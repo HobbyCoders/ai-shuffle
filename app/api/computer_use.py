@@ -205,6 +205,7 @@ async def _status(query: PanelQuery | None = None, *, host_request=None) -> Stat
     panel = query and not voice
     label = None
     apps = list(access.info(snap["session_id"])["apps"]) if snap["session_id"] else []
+    apps = talk_control.approved_apps(snap["session_id"]) or apps
     if snap["active"] and snap["display"] is not None:
         geo = snap.get("geometry")
         label = (f"Display {snap['display']} · {geo['width']}×{geo['height']}"

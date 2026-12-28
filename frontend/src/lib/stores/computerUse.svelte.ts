@@ -40,15 +40,15 @@ const USER_STOP_SOURCES = new Set(['user_stop', 'user_stopped', 'user_stopped_al
 
 /** What the app was doing when it interrupted the turn (backend abort._APP_SOURCES). */
 const APP_STOP_SOURCES: Record<string, string> = {
-	server_shutdown: 'The app is shutting down.',
-	worker_update: 'This worker is updating.',
-	session_handoff: 'The chat is moving to another worker.',
-	app_stop: 'The app stopped the chat.',
-	checkout_cleanup: "The chat's checkout was removed.",
-	assistant: 'An assistant limit stopped the run.',
-	automation_timeout: 'The automation hit its time limit.',
-	lease_lost: 'This worker lost ownership of the turn.',
-	fence_superseded: 'Another worker took over the turn.'
+	server_shutdown: 'The app is shutting down',
+	worker_update: 'This worker is updating',
+	session_handoff: 'The chat is moving to another worker',
+	app_stop: 'The app stopped the chat',
+	checkout_cleanup: "The chat's checkout was removed",
+	assistant: 'An assistant limit stopped the run',
+	automation_timeout: 'The automation hit its time limit',
+	lease_lost: 'This worker lost ownership of the turn',
+	fence_superseded: 'Another worker took over the turn'
 };
 
 export interface StopNotice {
@@ -63,22 +63,19 @@ export interface StopNotice {
  */
 export function stopNotice(reason: string | null | undefined): StopNotice | null {
 	if (!reason || reason === 'call_ended') return null;
-	const stopped = 'Computer use stopped';
-	const ended = 'Computer use ended';
-	if (reason === 'escape') return { title: stopped, detail: 'Stopped from the host keyboard. You have control.' };
-	if (reason === 'user') return { title: stopped, detail: 'Stopped with Stop computer use. You have control.' };
-	if (reason === 'takeover') return { title: ended, detail: 'You took over with the mouse or keyboard.' };
-	if (reason === 'disabled') return { title: stopped, detail: 'Computer use was turned off in Settings.' };
-	if (reason === 'completed') return { title: ended, detail: 'The turn finished. You have control.' };
+	const detail = 'You have control.';
+	if (reason === 'escape') return { title: 'Stopped with Esc', detail };
+	if (reason === 'user') return { title: 'Computer use stopped', detail };
+	if (reason === 'takeover') return { title: 'You took over', detail: 'Reply in the chat to continue.' };
+	if (reason === 'disabled') return { title: 'Turned off in Settings', detail };
+	if (reason === 'completed') return { title: 'The turn ended', detail };
 	if (reason.startsWith('interrupt:')) {
 		const source = reason.slice('interrupt:'.length);
-		if (USER_STOP_SOURCES.has(source)) {
-			return { title: stopped, detail: 'Stopped with Stop in the chat. You have control.' };
-		}
-		return { title: ended, detail: `${APP_STOP_SOURCES[source] ?? 'The app interrupted the turn.'} You have control.` };
+		if (USER_STOP_SOURCES.has(source)) return { title: 'Stopped from the chat', detail };
+		return { title: APP_STOP_SOURCES[source] ?? 'The app interrupted the turn', detail };
 	}
 	// "stopped": a turn interrupt whose source was not recorded.
-	return { title: ended, detail: 'The chat turn was stopped. You have control.' };
+	return { title: 'The turn was stopped', detail };
 }
 
 function pageHidden(): boolean {
@@ -123,23 +120,51 @@ class ComputerUseStore {
 	#acknowledged = false;
 
 	get escapeHint(): string {
-		return this.escapeAvailable && !this.controlError ? 'Esc on host to stop' : '';
+		return this.escapeAvailable && !this.controlError ? 'Press Esc on that computer to stop.' : '';
 	}
 
-	get modeText(): string {
-		if (this.connectionLost) return 'Connection lost. Desktop status is unknown.';
-		if (!this.status) return 'Checking the desktop…';
-		if (!this.active) return this.stopReason === 'completed' ? 'The turn ended. You have control.' : 'Computer use stopped.';
-		if (!this.sessionId && !this.status.host_session_id) return 'Computer use is active on this host.';
-		if (this.status.taken_over) return 'You took over. Reply in the chat to continue.';
-		if (this.status.approved_task) return 'An approved task controls this computer.';
-		if (this.status.voice_control) return 'The call controls this computer.';
+	/** Shown for the whole task, folded or not. Esc needs no such line: it is
+	    only armed while the agent uses the real mouse and keyboard. */
+	get warning(): string {
+		return this.active && !this.connectionLost && !this.overlayAvailable ? 'No screen overlay.' : '';
+	}
+
+	/** What is happening, in a few words, and what it means for the person there. */
+	get state(): StopNotice {
+		const say = (title: string, detail = '') => ({ title, detail });
+		if (this.connectionLost) return say('Connection lost', 'Desktop status is unknown.');
+		if (!this.status) return say('Checking the desktop');
+		if (!this.active) return stopNotice(this.stopReason) ?? say('Computer use stopped', 'You have control.');
+		if (!this.sessionId && !this.status.host_session_id) return say('Computer use is active on this host');
+		if (this.status.taken_over) return say('You took over', 'Reply in the chat to continue.');
+		if (this.status.approved_task) return say('Using this computer');
+		if (this.status.voice_control) return say('The call controls this computer');
 		switch (this.status.mode) {
-			case 'paused': return 'You have control. The agent is paused.';
-			case 'waiting': return 'Waiting for a quiet moment to use the mouse.';
-			case 'borrowing': case 'foreground': return 'The agent is using the mouse.';
-			default: return 'Working in the background. Your mouse and keyboard are free.';
+			case 'paused': return say('You have control', 'The agent is paused.');
+			case 'waiting': return say('Waiting for the mouse', 'It starts at the next quiet moment.');
+			case 'borrowing': case 'foreground': return say('Using the mouse');
+			default: return say('Working in the background', 'Your mouse and keyboard are free.');
 		}
+	}
+
+	/** What it does in {@link place}; together they replace the state's title. */
+	get verb(): string {
+		return this.status?.approved_task ? 'Using'
+			: ['borrowing', 'foreground'].includes(this.status?.mode ?? '') ? 'Using the mouse in' : 'Working in';
+	}
+
+	/** The app being worked in, where that is known. */
+	get place(): string {
+		if (!this.status || !this.active || this.connectionLost || this.status.taken_over) return '';
+		// Several approved apps don't say which one is in use.
+		if (this.status.approved_task) return this.status.app || (this.apps.length === 1 ? this.apps[0] : '');
+		if (this.status.voice_control || ['paused', 'waiting'].includes(this.status.mode ?? '')) return '';
+		return this.status.app ?? '';
+	}
+
+	/** Whether the agent is doing something now, rather than held or unknown. */
+	get working(): boolean {
+		return this.active && !this.connectionLost && this.status?.mode !== 'paused' && !this.status?.taken_over;
 	}
 
 	// The floating dock can overlap a narrow or expanded panel. While open,

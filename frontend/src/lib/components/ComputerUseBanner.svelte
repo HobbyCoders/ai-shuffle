@@ -1,26 +1,26 @@
 <script module lang="ts">
-	// Keep the distinguishing suffix. If the abbreviated names collide, wrap
-	// both from the start, even while only one worker is active.
+	// A long name keeps its start and end, on one line: nothing here may change
+	// the bar's height. If the other computer's name would read the same, it
+	// starts where the two differ, even while only one of them is active.
 	export function workerHeading(node: HTMLElement, names: string[]) {
 		function fit() {
 			const [name, other = ''] = names;
-			const chars = Array.from(name);
+			const chars = Array.from(name), theirs = Array.from(other);
 			node.title = name;
 			node.textContent = name;
-			node.style.whiteSpace = 'nowrap';
-			if (node.clientWidth && node.scrollWidth > node.clientWidth) {
-				const middle = (text: string[], n: number) => text.slice(0, n).join('') + '…' + text.slice(-n).join('');
-				let low = 0, high = Math.floor(chars.length / 2);
-				while (low < high) {
-					const n = Math.ceil((low + high) / 2);
-					node.textContent = middle(chars, n);
-					if (node.scrollWidth > node.clientWidth) high = n - 1;
-					else low = n;
-				}
-				const short = middle(chars, low);
-				node.textContent = !low || short === middle(Array.from(other), low) ? name : short;
+			if (!node.clientWidth || node.scrollWidth <= node.clientWidth) return;
+			const middle = (text: string[], n: number) => text.slice(0, n).join('') + '…' + text.slice(-n).join('');
+			let low = 1, high = Math.max(1, Math.floor(chars.length / 2));
+			while (low < high) {
+				const n = Math.ceil((low + high) / 2);
+				node.textContent = middle(chars, n);
+				if (node.scrollWidth > node.clientWidth) high = n - 1;
+				else low = n;
 			}
-			node.style.whiteSpace = '';
+			node.textContent = middle(chars, low);
+			if (name === other || middle(theirs, low) !== node.textContent) return;
+			const at = chars.findIndex((c, i) => c !== theirs[i]);
+			node.textContent = '…' + chars.slice(at < 0 ? -2 : at).join('');
 		}
 		fit();
 		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
@@ -32,17 +32,17 @@
 
 <script lang="ts">
 	/**
-	 * Computer-use status bar: a compact bar shown while an agent controls the
-	 * host desktop. It draws in the shared notification dock (#1823), under the
-	 * page header and centred on the chat column, so it never lands under the
-	 * desktop app's window controls or over the composer. Hiding it shrinks it
-	 * in place to a chip that keeps Stop within reach; it does not move.
+	 * The computer-use pill: shown while an agent controls a desktop. One plain
+	 * sentence says what is happening, the line under it on which computer, and
+	 * Stop is always at its right end. It draws in the shared notification dock
+	 * (#1823), over the chat column. Its dots fold it to the name and Stop.
 	 */
 	import { onMount, untrack } from 'svelte';
-	import { ChevronDown, ChevronUp, Monitor, Square, X } from 'lucide-svelte';
+	import { Monitor, Square, X } from 'lucide-svelte';
 	import { sidePanel, sessionPanelKey } from '$lib/stores/side-panel.svelte';
 	import { computerUse, localComputer, stopNotice } from '$lib/stores/computerUse.svelte';
 	import { voiceCallState } from '$lib/services/voiceCall';
+	import DotMatrix from './chat/DotMatrix.svelte';
 	import PcSoundButton from './voice/PcSoundButton.svelte';
 	import NotificationSlot from './NotificationSlot.svelte';
 	import { DOCK_ORDER } from '$lib/stores/notification-dock.svelte';
@@ -71,14 +71,17 @@
 	const chat = $derived(computerUse.showControls);
 	const local = $derived(hasChat && localComputer.showControls);
 	const peerName = $derived(computerUse.status?.remote ? computerUse.peerName : computerUse.hostName);
-	type Ended = { name: string; title: string; detail: string };
+	type Ended = { name: string; title: string; detail: string; roomy: boolean };
 	let chatEnded = $state<Ended | null>(null);
 	let localEnded = $state<Ended | null>(null);
 	let localFirst = $state(false);
 	let lastSession: string | null = null;
 	let lastChat = '', lastHost = '';
-	function ended(name: string, reason: string | null): Ended {
-		return { name, ...(stopNotice(reason) ?? { title: 'Computer use ended', detail: 'You have control.' }) };
+	// A finished bar keeps its size, so the other computer's Stop stays put.
+	// Once a warning took a line, the line stays reserved for that whole task.
+	let chatRoomy = $state(false), hostRoomy = $state(false);
+	function ended(name: string, reason: string | null, roomy: boolean): Ended {
+		return { name, roomy, ...(stopNotice(reason) ?? { title: 'Computer use ended', detail: 'You have control.' }) };
 	}
 	$effect(() => {
 		if (lastSession !== computerUse.sessionId) {
@@ -88,17 +91,21 @@
 			collapsed = false;
 		}
 		if (chat) {
+			if (!lastChat) chatRoomy = false;
+			if (computerUse.warning) chatRoomy = true;
 			lastChat = peerName;
 			chatEnded = null;
 		} else if (lastChat) {
-			if (!computerUse.active) chatEnded = ended(lastChat, computerUse.stopReason);
+			if (!computerUse.active) chatEnded = ended(lastChat, computerUse.stopReason, untrack(() => chatRoomy));
 			lastChat = '';
 		}
 		if (local) {
+			if (!lastHost) hostRoomy = false;
+			if (localComputer.warning) hostRoomy = true;
 			lastHost = computerUse.hostName;
 			localEnded = null;
 		} else if (lastHost) {
-			if (hasChat && !localComputer.active) localEnded = ended(lastHost, localComputer.stopReason);
+			if (hasChat && !localComputer.active) localEnded = ended(lastHost, localComputer.stopReason, untrack(() => hostRoomy));
 			lastHost = '';
 		}
 		if (!hasChat) localEnded = null;
@@ -110,6 +117,20 @@
 		if (!local && !localEnded) localFirst = false;
 		else if (showHost && !chat && !chatEnded) localFirst = true;
 	});
+	/** A finished task's words leave by themselves; a running one's stay. */
+	function expireNotice(node: HTMLElement, dismiss: (() => void) | undefined) {
+		let timer = dismiss ? expire(node, dismiss) : undefined;
+		let armed = !!dismiss;
+		return {
+			update(next: (() => void) | undefined) {
+				if (!!next === armed) return;
+				armed = !!next;
+				timer?.destroy();
+				timer = next ? expire(node, next) : undefined;
+			},
+			destroy() { timer?.destroy(); }
+		};
+	}
 	function expire(node: HTMLElement, dismiss: () => void) {
 		const dock = node.closest('.notification-dock, section') ?? node;
 		function check() {
@@ -138,10 +159,10 @@
 		ui_tree: 'Reading controls', click_element: 'Clicking', set_value: 'Filling a field',
 		read_clipboard: 'Reading clipboard', write_clipboard: 'Writing clipboard'
 	};
-	const detail = $derived(computerUse.connectionLost ? 'Connection lost — status may be out of date'
-		: computerUse.status?.mode === 'paused' || computerUse.status?.voice_control ? computerUse.modeText
-		: !computerUse.busy && (computerUse.secondsSince ?? 0) > 2 ? 'Thinking · computer control is still active'
-		: actions[computerUse.action ?? ''] ?? 'Using computer');
+	const doing = $derived(computerUse.connectionLost || !computerUse.active || computerUse.status?.mode === 'paused'
+		|| computerUse.status?.voice_control ? computerUse.state.title
+		: !computerUse.busy && (computerUse.secondsSince ?? 0) > 2 ? 'Thinking'
+		: actions[computerUse.action ?? ''] ?? 'Using this computer');
 
 </script>
 
@@ -149,53 +170,67 @@
 	{@const store = host ? localComputer : computerUse}
 	{@const notice = host ? localEnded : chatEnded}
 	{@const name = notice?.name ?? (host ? computerUse.hostName : peerName)}
-	{@const hide = !host && collapsed}
+	{@const folded = !host && collapsed}
+	{@const hide = folded && !notice}
 	{@const dismiss = () => {
 		if (!computerUse.panelOpen && host === localFirst) (host ? computerUse : localComputer).guardStop();
 		if (host) localEnded = null; else chatEnded = null;
 	}}
 	{@const label = host ? 'Computer use on this host' : 'Computer use controls'}
-	{@const target = store.status?.chat_title || store.status?.app || (host ? 'Another chat' : store.displayLabel)}
-	<aside class="cu-bar control" class:host class:collapsed={hide} class:stopped={!!notice}
+	{@const state = notice ?? (hasChat ? store.state : { title: doing, detail: '' })}
+	{@const hint = state.detail || store.escapeHint || 'Use Stop to end it.'}
+	{@const warning = notice ? '' : store.warning}
+	{@const roomy = notice ? notice.roomy : !!warning || (host ? hostRoomy : chatRoomy)}
+	{@const placed = !notice && (hasChat || store.status?.approved_task) && store.place}
+	{@const sound = !notice && !host && $voiceCallState.status === 'live' && !!$voiceCallState.pcAudioTask}
+	{@const chatTitle = host ? store.status?.chat_title || 'Another chat' : hasChat ? '' : store.displayLabel}
+	<aside class="cu-bar control" class:host class:collapsed={folded} class:roomy class:stopped={!!notice} class:lost={store.connectionLost}
 		aria-label={notice?.title ?? label} data-testid={notice ? undefined : 'computer-use-banner'}>
-		<h3 class="worker-heading" aria-label={name} use:workerHeading={[name, host ? computerUse.peerName : computerUse.hostName]}></h3>
-		{#if notice}
-			<div class="reason" role="status" use:expire={dismiss}>
-				<strong>Stopped on {name}</strong>
-				<small>{notice.detail}</small>
-			</div>
-			<button class="cu-icon" aria-label="Dismiss computer use status" onclick={dismiss}><X size={15} /></button>
+		{#if host || notice}
+			<span class="cu-mark"><DotMatrix pattern={notice || !store.working ? 'idle' : 'pulse'} /></span>
 		{:else}
-			<button class="cu-stop" aria-disabled={store.stopGuarded} onkeydown={store.stopKey}
-				aria-label={store.workerName || (host && chatEnded) ? `Stop on ${name}` : 'Stop computer use'}
-				onclick={() => !store.stopGuarded && store.halt()} disabled={store.stopping || store.pending === 'stop'}>
-				<Square size={10} fill="currentColor" aria-hidden="true" />Stop
-			</button>
-			{#if !host}
-				{#if $voiceCallState.status === 'live' && $voiceCallState.pcAudioTask}
+			<button class="cu-mark" aria-label={hide ? 'Show computer use details' : 'Hide computer use message'}
+				title={hide ? 'Show details' : 'Hide details (computer use continues)'} aria-expanded={!hide}
+				onclick={() => collapsed = !collapsed}><DotMatrix pattern={hasChat && !store.working ? 'idle' : 'pulse'} /></button>
+		{/if}
+		<div class="cu-copy" role={hide ? undefined : 'status'} use:expireNotice={notice ? dismiss : undefined}>
+			{#if !hide}
+				<p class="cu-title">
+					{#if placed}
+						<span class="cu-mode placed"><span class="cu-verb">{store.verb}&nbsp;</span><span class="cu-target">{placed}</span></span>
+					{:else}
+						<span class="cu-mode">{state.title}{#if !notice && store.status?.mode === 'paused' && !store.status.voice_control}<span class="sr-only">. {state.detail}</span>{/if}</span>
+					{/if}
+				</p>
+			{/if}
+			<div class="cu-line">
+				<h3 class="worker-heading" aria-label={name} use:workerHeading={[name, host ? computerUse.peerName : computerUse.hostName]}></h3>
+				{#if !hide}
+					{#if chatTitle && !notice}<span class="cu-target">{chatTitle}</span>{/if}
+				{/if}
+				<span class="cu-hint" title={hint}>{hint}</span>
+			</div>
+			{#if warning}<p class="cu-warning">{warning}</p>{/if}
+		</div>
+		<div class="cu-actions">
+			{#if notice}
+				<button class="cu-icon" aria-label="Dismiss computer use status" onclick={dismiss}><X size={16} /></button>
+			{:else}
+				{#if sound}
 					<PcSoundButton />
 				{/if}
-				{#if computerUse.sessionId}
-					<button class="cu-open" onclick={() => sidePanel.open(sessionPanelKey(computerUse.sessionId!), 'computer')}>
-						<Monitor size={15} aria-hidden="true" /> Show desktop
+				{#if !host && !hide && computerUse.sessionId}
+					<button class="cu-open" aria-label="Show desktop" title="Show desktop" onclick={() => sidePanel.open(sessionPanelKey(computerUse.sessionId!), 'computer')}>
+						<Monitor size={16} aria-hidden="true" /><span>Show desktop</span>
 					</button>
 				{/if}
-				<button class="cu-icon" aria-label={hide ? 'Show computer use details' : 'Hide computer use message'} title={hide ? 'Show details' : 'Hide details (computer use continues)'} aria-expanded={!hide} onclick={() => collapsed = !collapsed}>
-					{#if hide}<ChevronDown size={15} aria-hidden="true" />{:else}<ChevronUp size={15} aria-hidden="true" />{/if}
+				<button class="cu-stop" aria-disabled={store.stopGuarded} onkeydown={store.stopKey}
+					aria-label={store.workerName || (host && chatEnded) ? `Stop on ${name}` : 'Stop computer use'}
+					onclick={() => !store.stopGuarded && store.halt()} disabled={store.stopping || store.pending === 'stop'}>
+					<Square size={11} fill="currentColor" aria-hidden="true" />Stop
 				</button>
 			{/if}
-			{#if !hide}
-				<div class="cu-copy" role="status">
-					<span class="cu-mode">{hasChat ? store.modeText : detail}</span>
-					<div class="cu-line">
-						<span class="cu-dot" class:lost={store.connectionLost} aria-hidden="true"></span>
-						<strong class="cu-title">Computer use</strong>
-						<span class="cu-target">{target}</span>
-					</div>
-					<small class="cu-hint">{store.escapeHint || 'Use Stop'}{store.overlayAvailable ? '' : ' · Screen overlay unavailable'}</small>
-				</div>
-			{/if}
-		{/if}
+		</div>
 	</aside>
 {/snippet}
 
@@ -222,91 +257,134 @@
 {/if}
 
 {#snippet error(message: string, dismiss: () => void)}
-	<div class="cu-bar" role="alert">
-		{message}
-		<button class="cu-icon" aria-label="Dismiss error" onclick={dismiss}><X size={15} /></button>
+	<div class="cu-bar cu-error" role="alert">
+		<p>{message}</p>
+		<button class="cu-icon" aria-label="Dismiss error" onclick={dismiss}><X size={16} /></button>
 	</div>
 {/snippet}
 
 
 <style>
-	/* Agent-control accent, shared with the on-screen overlay and agent cursor. */
+	/* The dock clips at its top edge; the pad keeps the pill's outline inside. */
+	.computer-stack { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; width: 100%; gap: 8px; padding-top: 1px; box-sizing: border-box; }
+
+	/* The Git pill's surface. Its shadow fits the dock, which clips a wider one. */
 	.cu-bar {
-		--cu-accent: #8b6cff;
-		/* Placed by the notification dock; no position of its own. */
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		width: max-content;
-		max-width: 100%;
-		padding: 6px 6px 6px 12px;
-		border: 1px solid color-mix(in oklab, var(--cu-accent) 55%, var(--border-strong, #444));
-		border-radius: 12px;
-		background: var(--popover, #18181b);
-		color: var(--popover-foreground, #f4f4f5);
-		box-shadow: var(--shadow-l, 0 8px 24px #0005);
-		font-size: 12px;
-		line-height: 1.3;
+		--live-dot-off: color-mix(in oklab, var(--primary) 18%, var(--popover));
+		--live-dot-lit: var(--primary);
+		--live-dot-hot: color-mix(in oklab, var(--primary) 45%, var(--foreground));
+		box-sizing: border-box;
+		width: min(600px, 100%);
+		border-radius: var(--float-radius);
+		background: var(--popover);
+		color: var(--foreground);
+		box-shadow: var(--float-edge), var(--shadow-m);
+		font-size: 13px;
+		line-height: 18px;
 	}
-
-	.cu-bar.stopped { border-color: var(--border-strong, #444); }
-
-	.cu-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--cu-accent); box-shadow: 0 0 0 0 color-mix(in oklab, var(--cu-accent) 60%, transparent); animation: cu-pulse 1.8s ease-out infinite; }
-	.cu-dot.lost { background: var(--muted-foreground, #999); animation: none; }
-
-	@keyframes cu-pulse { 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
-	@media (prefers-reduced-motion: reduce) { .cu-dot { animation: none; } }
-
-	.cu-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-	.cu-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
-	.cu-title { font-weight: 600; font-size: 12.5px; white-space: nowrap; }
-	.cu-target { flex: 1; min-width: 0; color: var(--muted-foreground, #a1a1aa); overflow: hidden; text-overflow: ellipsis; }
-
-	.cu-hint { color: var(--muted-foreground, #a1a1aa); font-size: 11px; overflow-wrap: anywhere; }
-
-	button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; border-radius: 8px; }
-	button:focus-visible { outline: 2px solid var(--cu-accent, #8b6cff); outline-offset: 2px; }
-	.cu-stop { gap: 6px; height: 28px; padding: 0 10px; background: #7c3aed; color: #fff; font-size: 12px; font-weight: 600; }
-	.cu-stop:hover { background: #6d28d9; }
-	.cu-open { gap: 6px; padding: 6px 8px; background: var(--secondary); color: var(--secondary-foreground); }
-	.cu-open:hover { background: var(--accent); }
-	.computer-stack { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; gap: 8px; }
+	/* Every size gives the words a fixed room, so Stop never moves under a
+	   pointer when the state changes. */
 	.control {
+		--room: 39px;
 		display: grid;
-		width: 100%;
-		grid-template-columns: 88px minmax(0, 1fr) auto 28px;
-		/* Keep the next Stop fixed while the mode wraps above it. */
-		--copy: calc(3lh + 4px);
-		grid-template-rows: auto 36px var(--copy);
-		gap: 3px;
-		padding: 6px 10px;
+		grid-template-columns: 36px minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 0 10px;
+		padding: 10px 10px 10px 12px;
 	}
-	.control.collapsed { grid-template-rows: auto 36px; }
-	.worker-heading { grid-area: 1 / 1 / 2 / -1; overflow-wrap: anywhere; font-weight: 600; }
-	.cu-stop { grid-area: 2 / 1; width: 100%; min-height: 32px; white-space: nowrap; }
-	.cu-open { grid-area: 2 / 2; justify-self: start; min-height: 32px; }
-	.cu-icon { grid-area: 2 / 4; width: 28px; height: 28px; color: var(--muted-foreground); }
-	.cu-icon:hover { background: var(--accent); }
-	.cu-copy { grid-area: 3 / 1 / 4 / -1; }
-	.cu-mode { overflow-wrap: anywhere; }
-	.cu-stop:disabled, .cu-stop[aria-disabled="true"] { opacity: 0.65; cursor: wait; }
-	.reason { grid-area: 2 / 1 / -1 / -2; min-width: 0; max-height: 100%; overflow: auto; overflow-wrap: anywhere; }
-	.reason small { display: block; }
-	@container (max-width: 420px) {
-		.cu-open { font-size: 11px; padding-inline: 3px; }
-		.control { --copy: calc(5lh + 4px); grid-template-columns: 76px minmax(0, 1fr) auto 28px; padding-inline: 6px; }
-		.cu-stop { padding-inline: 4px; font-size: 11px; }
+	.stopped, .lost {
+		--live-dot-off: color-mix(in oklab, var(--foreground) 12%, var(--popover));
 	}
-	@container (max-width: 260px) {
-		.control { --copy: calc(6lh + 4px); grid-template-columns: minmax(0, 1fr) auto 28px; }
-		.control:not(.host) { grid-template-rows: auto 36px 36px var(--copy); }
-		.control.collapsed { grid-template-rows: auto 36px 36px; }
-		.cu-title { display: none; }
-		.cu-icon { grid-area: 2 / 3; }
-		.cu-open { grid-area: 3 / 1 / 4 / -1; }
-		.control:not(.host) .cu-copy { grid-area: 4 / 1 / 5 / -1; }
+	/* Folded, it is one low row that also holds the words of its ending. Its
+	   width is fixed: it is centred, so any change would move Stop sideways. */
+	.control.collapsed { --room: 39px; width: min(320px, 100%); }
+	.control.collapsed.roomy { --room: 58px; }
+	.collapsed .cu-mode { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+	.cu-mark { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; }
+	button.cu-mark:hover { background: var(--hover-overlay); }
+
+	.cu-copy { display: grid; align-content: center; gap: 1px; min-width: 0; min-height: var(--room); }
+	.cu-title { min-width: 0; margin: 0; }
+	.cu-mode { display: block; }
+	.cu-mode { font-size: 14px; line-height: 20px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+	.cu-mode.placed { display: flex; min-width: 0; white-space: nowrap; }
+	.cu-verb { flex: none; }
+	.cu-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.cu-line { display: flex; gap: 0 7px; min-width: 0; color: var(--muted-foreground); }
+	.cu-line .cu-target { flex: 0 1 auto; max-width: 40%; }
+	/* The hint gives way to the name. */
+	.worker-heading { flex: none; min-width: 0; max-width: 45%; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 18px; font-weight: 560; color: var(--foreground); }
+	.collapsed .worker-heading { max-width: 100%; }
+	.cu-hint { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	/* A missing safeguard gets a line of its own, whatever the width. */
+	.control:not(.collapsed).roomy { --room: 58px; }
+	.cu-warning { margin: 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
+
+	/* Folded, only a screen reader still gets the hint. */
+	.collapsed .cu-hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+	.cu-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+	button { display: inline-flex; align-items: center; justify-content: center; flex: none; border: 0; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
+	button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+	.cu-stop { gap: 7px; height: 36px; padding: 0 16px; border-radius: 18px; background: var(--action); color: var(--action-foreground); font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+	.cu-stop:hover { background: var(--action-hover); }
+	.cu-stop:disabled, .cu-stop[aria-disabled='true'] { opacity: 0.6; cursor: wait; }
+	.cu-open { gap: 7px; height: 36px; padding: 0 12px; border-radius: 18px; font-size: 14px; font-weight: 560; letter-spacing: -0.01em; }
+	.cu-open :global(svg) { color: var(--muted-foreground); }
+	.cu-icon { width: 36px; height: 36px; border-radius: 50%; color: var(--muted-foreground); }
+	/* The PC sound button, in this row's shape. */
+	.cu-actions :global(button[aria-pressed]) { width: 36px; height: 36px; border-radius: 50%; }
+	:is(.cu-open, .cu-icon):hover { background: var(--hover-overlay); color: var(--foreground); }
+
+	.cu-error { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 18px; }
+	.cu-error p { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--destructive); }
+
+	/* Less room: the state and the computer stay, the rest is for a screen reader. */
+	@container (max-width: 560px) {
+		.control:not(.collapsed) { --room: 59px; }
+		.cu-open { width: 36px; padding: 0; }
+		.cu-open span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+		.control:not(.collapsed).roomy { --room: 78px; }
+		.cu-line .cu-hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+		.worker-heading { max-width: 100%; }
+		.cu-line .cu-target { max-width: 60%; }
 	}
-	@container (max-width: 180px) {
-		.control { --copy: calc(8lh + 4px); }
+	@container (max-width: 320px) {
+		/* Under the words, the buttons get a row with a slot each, so Stop keeps
+		   its place and width when the PC sound button comes or goes. */
+		.control { --slot: 36px; padding: 10px; }
+		.control:not(.collapsed) { grid-template-columns: 36px minmax(0, 1fr); gap: 8px 10px; }
+		.control:not(.collapsed) .cu-actions { grid-column: 1 / -1; }
+		.control:not(.collapsed) .cu-open { order: -1; margin-right: auto; }
+		.control:not(.collapsed) .cu-stop { width: calc(100% - 2 * var(--slot) - 12px); }
+	}
+	@container (max-width: 240px) {
+		.control:not(.collapsed) { grid-template-columns: minmax(0, 1fr); }
+		.control:not(.collapsed) .cu-mark { display: none; }
+		/* Folded while it was wider. The buttons get their own row here too: this
+		   can be the only PC sound switch, so it always stays in view. */
+		.control.collapsed { grid-template-columns: 36px minmax(0, 1fr); gap: 4px 6px; }
+		.collapsed .cu-actions { grid-column: 1 / -1; }
+		.control.collapsed .cu-stop { width: calc(100% - var(--slot) - 4px); padding: 0; font-size: 13px; }
+		.control:not(.collapsed) { --room: 99px; }
+		.control:not(.collapsed).roomy { --room: 136px; }
+		.control.collapsed.roomy { --room: 76px; }
+		.cu-mode { font-size: 13px; }
+		/* The app's name keeps one line of its own, so no name moves Stop. */
+		.cu-mode.placed { display: grid; grid-template-columns: minmax(0, 1fr); }
+		.cu-verb { white-space: normal; }
+		.cu-line { flex-wrap: wrap; }
+		.cu-line .cu-target { max-width: 100%; }
+		.cu-actions { gap: 4px; }
+		.control:not(.collapsed) .cu-stop { width: calc(100% - 2 * var(--slot) - 8px); gap: 5px; padding: 0; font-size: 13px; }
+		.cu-stop :global(svg) { display: none; }
+	}
+	@media (pointer: coarse) {
+		.cu-stop, .cu-open, .cu-icon, .cu-mark { height: 44px; }
+		.cu-stop, .cu-open { border-radius: 22px; }
+		.cu-icon, .cu-mark { width: 44px; }
+		.cu-actions :global(button[aria-pressed]) { width: 44px; height: 44px; }
+		.control { --slot: 44px; }
 	}
 </style>
