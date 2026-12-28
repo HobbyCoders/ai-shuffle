@@ -118,6 +118,13 @@ html[data-platform='desktop'] .settings-shell[data-stacked] .st-nav-item > svg:f
 /* An item in a narrow card starts on the page's own text edge, its way back too, with no rule under it. */
 html[data-platform='desktop'] .settings-shell[data-stacked] .st-dwrap { padding-inline: var(--st-gutter); }
 html[data-platform='desktop'] .settings-shell[data-stacked] .st-back-row { margin-bottom: 4px; padding-inline: calc(var(--st-gutter) - 8px); border-bottom: 0; }
+/* At phone width the name is smaller and its way back stands close under the
+   panel's control, so an item's own content starts high in the window. */
+@media (max-width: 600px) {
+	html[data-platform='desktop'] .settings-shell[data-stacked] :is(.st-dhn h2, .note-title) { font-size: 22px; line-height: 30px; letter-spacing: -0.024em; }
+	html[data-platform='desktop'] .settings-shell[data-stacked] .st-dwrap:has(> .st-back-row) { padding-top: 0; }
+	html[data-platform='desktop'] .settings-shell[data-stacked] .st-back-row { min-height: 48px; margin-bottom: 0; }
+}
 /* A Settings item that takes the page has its way back above its name. */
 html[data-platform='desktop'] .settings-shell:not([data-stacked]) .st-coll[data-replace='detail'] .st-dwrap { padding-top: 58px; }
 html[data-platform='desktop'] .settings-shell .st-vbtn { justify-content: space-between; }
