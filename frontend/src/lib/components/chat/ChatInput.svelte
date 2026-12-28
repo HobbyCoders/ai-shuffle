@@ -245,9 +245,6 @@
 	let uploadedFiles = $state<FileUploadResponse[]>([]);
 	const hasMessageContent = $derived(hasComposerDraft(inputValue) || uploadedFiles.length > 0);
 	let draftSaveTimeout: ReturnType<typeof setTimeout> | null = null;
-	// Flag to prevent onDestroy from overwriting draft after we've already cleared it.
-	// Using plain variable (not $state) to avoid reactivity issues with onDestroy capture.
-	let messageSent = false;
 	// A new chat's remembered project and branch resolve against the project
 	// catalog. A send before it answers is held with the text in place (#1636).
 	let heldForCatalog = $state(false);
@@ -332,17 +329,14 @@
 	function saveDraftImmediately(value?: string) {
 		if (!ownsComposer()) return;
 		const state = get(activeSession);
-		// A linked editor owns its chat before the store adopts it. Persist that
-		// owner's edits, but leave the unrelated New Chat store/slot alone.
-		const bootRestoring = state.sessionId === null && state.isRestoringSession
-			&& prevSessionId !== null && prevSessionId === composerBootSessionId;
-		if (state.sessionId !== prevSessionId && !bootRestoring) return;
 		if (draftSaveTimeout) {
 			clearTimeout(draftSaveTimeout);
 			draftSaveTimeout = null;
 		}
 		const val = value ?? getDraftJSON();
-		if (bootRestoring) activeSession.saveDraftForSession(prevSessionId, val);
+		// The editor's words are its own chat's, also while the store has another
+		// open: a linked chat it has yet to adopt, or one just switched to.
+		if (state.sessionId !== prevSessionId) activeSession.saveDraftForSession(prevSessionId, val);
 		else if (val !== state.draft) activeSession.setDraft(val);
 		// New Chat's slot may hold an unrelated draft by now. Only a New Chat that
 		// becomes a chat empties it (below).
@@ -351,10 +345,12 @@
 
 	// Save draft to store when input changes (debounced)
 	// Captures session ID to prevent writing stale drafts to the wrong session after switch
+	// Derived, so the store's other changes (a streaming reply) never put the save off.
+	const openSessionId = $derived($activeSession.sessionId);
 	$effect(() => {
 		// Track inputValue for reactivity (triggers on any text change)
 		const _trigger = inputValue;
-		const capturedSessionId = $activeSession.sessionId;
+		const capturedSessionId = openSessionId;
 		const capturedEditorOwner = prevSessionId;
 
 		// Debounce draft saves to avoid excessive updates
@@ -385,15 +381,15 @@
 		};
 	});
 
-	// Save draft immediately when component unmounts (critical for mode switches)
-	// BUT skip if we just sent a message or a session switch happened - the draft
-	// was already cleared and we don't want to overwrite it with stale text.
+	// Save draft immediately when component unmounts (critical for mode switches).
+	// Send clears the editor, so it holds only what was written since.
 	// Check the store imperatively (get()) since $effects don't run during teardown.
 	onDestroy(() => {
 		detachComposerDictation(editorRef?.getEditor());
 		if (!ownsComposer()) return;
-		if (messageSent) return;
-		saveDraftImmediately();
+		const open = get(activeSession).sessionId;
+		if (open && madeByNewChat()) adoptOwnChat(open);
+		else saveDraftImmediately();
 	});
 	// A remounted composer (a chat archived and restored, a layout change)
 	// puts back the caret its chat had, once the editor is bound (#864).
@@ -411,8 +407,7 @@
 		teardownDraft = JSON.stringify(editor.getJSON());
 	}
 	/** Keep a chat's caret with its draft; an empty composer (sent or cleared)
-	 *  forgets it so a later draft never gets a stale offset. Not gated on
-	 *  messageSent, which stays set after a send while this composer lives. */
+	 *  forgets it so a later draft never gets a stale offset. */
 	function rememberComposerSelection(sessionId: string | null, editor: Editor | null | undefined) {
 		if (!editor || editor.isEmpty) { composerSelections.delete(sessionId); return; }
 		const { from, to } = editor.state.selection;
@@ -498,6 +493,16 @@
 		editor.commands.setTextSelection({ from: Math.min(saved.from, end), to: Math.min(saved.to, end) });
 	}
 
+	/** The chat now open is the one this New chat's own send created, with no navigation since. */
+	const madeByNewChat = () => prevSessionId === null && newChatSendNavigation === getInitGeneration();
+	/** What was typed after Send becomes that chat's draft, moved out of the New chat slot the send emptied (#1361). */
+	function adoptOwnChat(sessionId: string) {
+		composeAdoptions.set(getInitGeneration(), sessionId);
+		prevSessionId = sessionId;
+		saveDraftImmediately();
+		writeDraft(null, '');
+	}
+
 	// Sync editor content when session changes (ChatInput is NOT keyed by sessionId).
 	// Because this single component is reused across sessions, it is solely
 	// responsible for moving draft text between the editor and the correct
@@ -507,18 +512,13 @@
 		if (!ownsComposer()) return;
 		// Adoption is not a navigation away from the draft we already painted.
 		if (!newSessionId && $activeSession.isRestoringSession && prevSessionId === composerBootSessionId) return;
-		if (newSessionId !== prevSessionId && editorRef && prevSessionId === null
-			&& newChatSendNavigation === getInitGeneration()) {
-			// New chat taking the id its own send created, with no navigation since,
-			// is not a leave: what was typed after Send stays in the editor (caret
-			// included) and becomes the adopted chat's draft, moved out of the New
-			// chat slot the send emptied (#1361). A dictation in it moves by itself.
-			// That chat is this compose's now: a paste or attachment started on the
-			// New chat lands there too (originChat), even after leaving it.
-			if (newSessionId) composeAdoptions.set(getInitGeneration(), newSessionId);
-			prevSessionId = newSessionId;
-			saveDraftImmediately();
-			writeDraft(null, '');
+		if (newSessionId && editorRef && madeByNewChat()) {
+			// New chat taking the id its own send created is not a leave: what was
+			// typed after Send stays in the editor, caret included. A dictation in
+			// it moves by itself. That chat is this compose's now: a paste or
+			// attachment started on the New chat lands there too (originChat),
+			// even after leaving it.
+			adoptOwnChat(newSessionId);
 		} else if (newSessionId !== prevSessionId) {
 			// Move capture off the shared editor before replacing its document.
 			detachComposerDictation(editorRef?.getEditor());
@@ -1723,9 +1723,6 @@
 			activeSession.setWorktreeIntent('local', { persist: false });
 		}
 		composerSuggestion.invalidate();
-		// Mark that we're sending - prevents onDestroy from overwriting the cleared draft
-		// This is critical for the first message when the component gets destroyed/recreated
-		messageSent = true;
 		newChatSendNavigation = destination.chat === null ? destination.navigation : null;
 
 		// Collect the staged upload paths this message references, BEFORE the
@@ -1825,7 +1822,6 @@
 				const chat = destination.chat ?? madeChat;
 				if (moved) refuseSend(chat ? SEND_MOVED_MESSAGE : KEPT_UNSENT_MESSAGE, 'warning');
 				else nameRefusal(held);
-				if (held) messageSent = false;
 				if (moved && !chat) pendingQueue.keepWords({ doc: words, at: destination.order, away });
 				else keepRefusedSend(destination, chat, words);
 				return;
@@ -1839,7 +1835,6 @@
 			editorRef?.addToContent(restored);
 			inputValue = editorRef?.getMessage() ?? priorInputValue;
 			saveDraftImmediately(restored);
-			messageSent = false;
 		};
 
 		const collapseMobileComposer = () => {
