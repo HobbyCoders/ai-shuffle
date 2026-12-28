@@ -115,6 +115,13 @@ it('gives a follow-up to the chat its message made, though the send was over lon
 	activeSession.setScrollTop(2);
 	expect(readDraft('chat-b')).toContain('and then this');
 	expect(readDraft(null)).toBeNull();
+	const made = mount();
+	await waitFor(() => expect(made.box.textContent).toBe('and then this'));
+	made.view.unmount();
+	activeSession.newChat();
+	const fresh = mount();
+	await pause(150);
+	expect(fresh.box.textContent).toBe('');
 });
 
 it('never gives a New chat follow-up to a chat opened before its own was made', async () => {
