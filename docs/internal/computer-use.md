@@ -284,7 +284,8 @@ The hand that answered the card is still on the mouse, so an approved task
 starts in a handoff. Its first action waits until the mouse and keyboard have
 been quiet for 0.6 seconds, and input before then only restarts that wait. After 15
 seconds the call fails with `USER_BUSY`; the approval holds and the agent can
-repeat the call. A follow-up message starts a new handoff. Esc and Stop
+repeat the call. Until the first action the owner may switch to the app that Claude
+is about to use; that isn't a takeover. A follow-up message starts a new handoff. Esc and Stop
 work throughout. After a takeover the tools say so, and if the turn ends that
 way the stop reason is `takeover`.
 
