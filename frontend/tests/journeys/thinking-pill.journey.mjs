@@ -15,7 +15,7 @@
 //               arrive: the chat follows its end through every switch
 //   ungrouped   tool calls not grouped: the pill still opens the thought
 import { runJourney } from './runner.mjs';
-import { PROJECT, SEEDED, api, chatIdByToken, expect, gotoApp, openFromSidebar, openNewChat, pickAccess, showSidebar, stopButton, typeAndSend, uniq, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, SEEDED, api, chatIdByToken, expect, gotoApp, openFromSidebar, openNewChat, pickAccess, startNewChat, stopButton, typeAndSend, uniq, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 import { deliverAgentPost, simulateOwnerAgent } from './lib/owner-agent.mjs';
 
@@ -147,7 +147,7 @@ await runJourney({
 			await says(page, 'Thinking');
 			// The new-chat page has no transcript at all.
 			await mark('new chat');
-			await (await showSidebar(page)).getByRole('button', { name: 'New chat', exact: true }).click();
+			await startNewChat(page);
 			await page.getByRole('region', { name: 'New chat' }).waitFor();
 			await openThought(page).waitFor({ state: 'detached' });
 			await mark('and back again');

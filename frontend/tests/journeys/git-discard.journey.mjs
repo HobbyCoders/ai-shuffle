@@ -97,6 +97,8 @@ runJourney({
 					expect(await row('experiment/').isVisible(), 'the kept checkout is still listed');
 					expect(asked[0].includes('.fluid/?') && asked[1].includes('experiment/?'), `each question names its folder (${asked.join(' | ')})`);
 				} finally {
+					// The panel reads the list on a timer: no answer of ours may outlive the page.
+					await page.unrouteAll({ behavior: 'ignoreErrors' });
 					log(`on disk after: skill=${existsSync(join(repo, SKILL))} ${CHECKOUTS.map((rel) => `${rel}=${work(rel)}`).join(' ')}`);
 					try { restore(status); } catch (error) { log(`restore failed: ${error.message}`); }
 				}

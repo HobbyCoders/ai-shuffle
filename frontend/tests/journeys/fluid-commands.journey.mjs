@@ -99,7 +99,7 @@ await runJourney({
 			seed(ctx.status, name);
 			await openNewChat(ctx, { project: PROJECT });
 			if (runtime === 'delegated') {
-				await pickAgent(page, 'Dev (Claude Code)');
+				await pickAgent(ctx.page, 'Dev (Claude Code)');
 			}
 			ctx.state = { name };
 		},

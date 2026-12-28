@@ -23,7 +23,8 @@ const weekly = (page, left) => panel(page).getByText(new RegExp(`^${left}% left$
 async function openPlan(page) {
 	await page.locator('.composer-line [data-line="usage"]').click();
 	await panel(page).getByRole('button', { name: /^All accounts/ }).click();
-	await panel(page).getByRole('button', { name: /^Claude/ }).click();
+	// Not by its name: a Claude API key can be listed beside the plan.
+	await panel(page).locator('.account[data-pane="plan"]').click();
 	await panel(page).getByRole('meter', { name: 'Weekly (all models)' }).waitFor();
 }
 

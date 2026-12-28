@@ -441,7 +441,7 @@ await runJourney({
 
 				await mark('two panes in, and Back out of each');
 				await enter('Usage', '[data-pane="all"]', 'All accounts');
-				await enter('All accounts', '.account', /^Claude/);
+				await enter('All accounts', '.account:has-text("Claude")', /^Claude/);
 				for (const left of ['All accounts', 'Usage']) {
 					await page.goBack();
 					await sheet(left).waitFor({ timeout: 5000 });

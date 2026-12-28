@@ -45,15 +45,13 @@ async function openAgentModels(page, variant) {
 	await page.getByRole('radiogroup', { name: 'Model for this agent' }).waitFor();
 }
 
-/** After a reload the app is back on the Agents list or on this agent: reach its Models tab either way. */
+/** After a reload the app is back on Agents: its list, or beside the list the first agent. Open this agent and its Models tab. */
 async function reopenAgentModels(page, variant) {
 	const models = page.getByRole('tab', { name: /^Models/ });
 	const row = page.locator('[data-settings-item]').filter({ hasText: 'Dev agent' }).first();
 	await models.or(row).first().waitFor({ timeout: 90_000 });
-	if (!(await models.isVisible())) {
-		if (isPhone(variant) && !(await row.isVisible())) await showSidebar(page);
-		await row.click();
-	}
+	if (isPhone(variant) && !(await models.isVisible()) && !(await row.isVisible())) await showSidebar(page);
+	if (await row.isVisible()) await row.click();
 	await models.click();
 	await page.getByRole('radiogroup', { name: 'Model for this agent' }).waitFor();
 }
