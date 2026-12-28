@@ -27,6 +27,7 @@
 	import { appHistory, leaveReloadedCovers, loadedOnCover } from '$lib/navigation/app-history.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
+	import { sidePanel } from '$lib/stores/view-panel.svelte';
 	import { FEATURE_PANEL_CONTEXT, type FeaturePanelContext } from '$lib/components/layout/feature-panel-context';
 	import { settingsNav, decodeTarget, type SettingsHistoryState } from '$lib/settings/navigation.svelte';
 	import { setSettingsAccess, settingsAccess } from '$lib/settings/access.svelte';
@@ -171,6 +172,15 @@
 	$effect(() => {
 		if (!active) return;
 		return settingsNav.claimSearchShortcut();
+	});
+
+	// The search is in the index, which the side panel may hold hidden: bring that out.
+	let seenSearch = settingsNav.searchFocusRequest;
+	$effect(() => {
+		const n = settingsNav.searchFocusRequest;
+		if (n === seenSearch) return;
+		seenSearch = n;
+		if (active && sidePanel.list) untrack(() => layout.setSidebarCollapsed(false));
 	});
 
 	function onkeydown(event: KeyboardEvent) {
