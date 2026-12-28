@@ -43,17 +43,11 @@ beforeEach(() => { localStorage.clear(); posts.length = 0; });
 afterEach(cleanup);
 
 describe('the way back to the chats in a narrow window', () => {
-	it.each([[700, 'notes'], [700, 'docs'], [390, 'notes'], [800, 'docs']] as const)('at %i px %s has it, beside the button that shows the panel', async (width, page) => {
+	it.each([[700, 'notes'], [700, 'docs'], [390, 'notes'], [800, 'docs'], [390, 'settings'], [700, 'settings']] as const)('at %i px %s has it, beside the button that shows the panel', async (width, page) => {
 		await open(width, page);
 		expect(within(control()).getByRole('button', { name: /^Show sidebar/ })).toBeTruthy();
 		await fireEvent.click(back()!);
 		await waitFor(() => expect(layout.current.activeView?.type).toBe('session'));
-		expect(back()).toBeNull();
-	});
-
-	it('leaves it to Settings, which has its own', async () => {
-		await open(700, 'settings');
-		expect(within(control()).getByRole('button', { name: /^Show sidebar/ })).toBeTruthy();
 		expect(back()).toBeNull();
 	});
 

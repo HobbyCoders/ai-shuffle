@@ -5,14 +5,11 @@
 	 * module's `attention()`). Up/Down move between categories. Inside the phone
 	 * app a last group, "This phone", opens the app's own pages.
 	 */
-	import { ChevronLeft, ChevronRight, MonitorSmartphone, Smartphone, UserRound, Wrench } from 'lucide-svelte';
+	import { ChevronRight, MonitorSmartphone, Smartphone, UserRound, Wrench } from 'lucide-svelte';
 	import { addNativeWorker, hasShellBridge, hasWorkerList, nativeAppSettingsRoute, openNativeAppSettings, openPhoneSection } from '$lib/api/native-shell';
 	import { CATEGORIES, CATEGORY_GROUPS } from '$lib/settings/categories';
 	import { MODULES } from '$lib/settings/registry';
 	import { settingsNav } from '$lib/settings/navigation.svelte';
-	import { backToChats } from '$lib/services/session-navigation';
-	import { platform } from '$lib/stores/platform.svelte';
-	import { sidePanel } from '$lib/stores/view-panel.svelte';
 	import type { Attention, CategoryId } from '$lib/settings/types';
 	import StatusDot from '../rows/StatusDot.svelte';
 	import SettingsSearch from './SettingsSearch.svelte';
@@ -76,12 +73,7 @@
 	}
 </script>
 
-{#snippet footer()}
-	<button type="button" class="st-chats" onclick={backToChats}>
-		<ChevronLeft /><span>Back to chats</span>
-	</button>
-{/snippet}
-<ViewPanel title="Settings" listLabel="Settings categories" onkeydown={onPanelKeydown} footer={platform.isMobile || sidePanel.list || searching ? undefined : footer}>
+<ViewPanel title="Settings" listLabel="Settings categories" onkeydown={onPanelKeydown}>
 	{#snippet search()}<SettingsSearch bind:query />{/snippet}
 	<nav class="settings-index" aria-label="Settings">
 	{#if !searching}
@@ -136,25 +128,6 @@
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
-	}
-	.st-chats {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		flex: none;
-		height: 36px;
-		padding: 0 12px;
-		width: 100%;
-		border: 0;
-		border-radius: var(--st-radius-md);
-		background: none;
-		color: var(--st-mfg);
-		font-size: 13px;
-		text-align: left;
-	}
-	.st-chats:hover {
-		background: var(--st-hover);
-		color: var(--st-fg);
 	}
 	.st-nav-g {
 		display: flex;

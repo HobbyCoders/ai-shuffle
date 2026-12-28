@@ -114,6 +114,8 @@ html[data-platform='desktop'] .settings-shell[data-stacked] .st-search .st-searc
 html[data-platform='desktop'] .settings-shell[data-stacked] .st-nav-g { padding: 20px 0 4px; }
 html[data-platform='desktop'] .settings-shell[data-stacked] .st-nav-item { width: calc(100% + 24px); height: 44px; gap: 12px; margin-inline: -12px; padding: 0 12px; color: var(--st-fg); font-weight: 500; }
 html[data-platform='desktop'] .settings-shell[data-stacked] .st-nav-item > svg:first-child { color: var(--st-mfg); }
+/* There each group is a card (SettingsIndex), which would clip rows reaching past their text. */
+@media (max-width: 480px) { html[data-platform='desktop'] .settings-shell[data-stacked] .st-nav-item { width: 100%; margin-inline: 0; padding: 0 14px; border-radius: 0; } }
 
 /* An item in a narrow card starts on the page's own text edge, its way back too, with no rule under it. */
 html[data-platform='desktop'] .settings-shell[data-stacked] .st-dwrap { padding-inline: var(--st-gutter); }

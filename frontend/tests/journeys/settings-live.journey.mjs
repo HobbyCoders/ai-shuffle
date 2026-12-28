@@ -1,7 +1,7 @@
 // Drive the real Settings surface without opening a bar, taking a screenshot
 // of anyone's desktop or sending a prompt to a subscription.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openPlace } from './lib/app.mjs';
+import { expect, gotoApp, openPlace, waitChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 await runJourney({
@@ -84,6 +84,30 @@ await runJourney({
 			expect(commands.map(c => c.action).join() === 'open,ask,clear,close', 'only explicit requests');
 			expect(commands[1].session === 'pinned' && commands[1].revision === 2 && commands[1].mode === 'assist', 'ask uses the pinned revision');
 			expect(commands[2].revision === 3, 'decline addresses the pending action');
+		}
+	}, {
+		// Results replace the section list; the one way back to the chats stays where it was.
+		name: 'back-to-chats-while-searching',
+		viewports: ['phone'],
+		throttles: ['fast'],
+		async setup({ page, status }) {
+			await gotoApp(page, status);
+			await openPlace(page, 'Settings');
+			await page.getByRole('navigation', { name: 'Settings', exact: true }).waitFor();
+		},
+		async act({ page, mark }) {
+			const back = page.getByRole('button', { name: 'Back to chats', exact: true }).filter({ visible: true });
+			await back.waitFor();
+			const before = await back.boundingBox();
+			await mark('search');
+			await page.getByRole('combobox', { name: 'Search settings' }).fill('Computer use');
+			await page.getByRole('option', { name: /Computer use/ }).first().waitFor();
+			expect(await back.count() === 1, 'one Back to chats while searching');
+			const after = await back.boundingBox();
+			expect(after.x === before.x && after.y === before.y, `Back to chats stays put, was ${JSON.stringify(before)}, is ${JSON.stringify(after)}`);
+			await mark('back to the chats with the search still typed');
+			await back.click();
+			await waitChat(page, { surface: 'new' }, { timeout: 30_000 });
 		}
 	}]
 });
