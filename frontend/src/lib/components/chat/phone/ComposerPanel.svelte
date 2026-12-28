@@ -364,7 +364,7 @@
 	.composer-panel { --tile: color-mix(in oklab, var(--foreground) 7%, var(--popover)); }
 	.engine { margin-bottom: 8px; padding: 2px 6px 8px; border-radius: 18px; background: var(--tile); }
 	/* Fast and Ultrafast stream behind the whole card, not in a box of their own (speed-energy.css). */
-	.engine { position: relative; isolation: isolate; }
+	.engine { --under: var(--tile); --flow-inset: 0; --bar-y: 68px; position: relative; isolation: isolate; }
 	.engine :global(.effort) { position: static; isolation: auto; }
 	.engine-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
 	.engine-head button { min-height: 44px; max-width: 100%; padding: 0 9px; border-radius: 12px; }

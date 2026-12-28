@@ -77,6 +77,10 @@
 		border-radius: 14px;
 		isolation: isolate;
 	}
+	/* The controls' own grey, made solid: the light behind them must not show through. */
+	@media (forced-colors: none) {
+		.effort { --ctl-track: color-mix(in srgb, var(--foreground) 16%, var(--under, var(--background))); }
+	}
 	.level { flex: none; min-width: 4.4em; font-size: 15px; font-weight: 550; color: var(--foreground); }
 	.effort :global(.effort-bar) { flex: 1; min-width: 0; }
 	.level.alone { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

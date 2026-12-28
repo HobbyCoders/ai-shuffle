@@ -159,7 +159,7 @@ html:root .desktop-composer.new-page .composer-attach { margin-left: -10px; }
 
 html:root .desktop-composer.new-page .composer-panel { position: relative; inset: auto; grid-row: var(--below-row); grid-column: 1 / -1; align-self: start; margin-top: 8px; max-height: calc(100% - 20px); }
 html:root .desktop-composer.new-page .composer-panel .inner { display: grid; gap: 8px; }
-html:root .desktop-composer.new-page .composer-panel .engine { display: flex; align-items: center; gap: 6px; margin: 0; padding: 4px 6px; border-radius: 16px; }
+html:root .desktop-composer.new-page .composer-panel .engine { --bar-y: 26px; display: flex; align-items: center; gap: 6px; margin: 0; padding: 4px 6px; border-radius: 16px; }
 html:root .desktop-composer.new-page .composer-panel .engine-head { display: contents; }
 html:root .desktop-composer.new-page .composer-panel .engine-head button { flex: none; }
 html:root .desktop-composer.new-page .composer-panel .engine-head .model { max-width: 34%; font-size: 15.5px; }
@@ -171,7 +171,7 @@ html:root .desktop-composer.new-page .composer-panel .tiles:has(.repo-chip) { gr
 html:root .desktop-composer.new-page .composer-panel .tiles .tile[data-setting='away'] { grid-column: auto; }
 html:root .desktop-composer.new-page .composer-panel .tiles .ctx-chip::before { left: 12px; }
 @container (max-width: 540px) {
-	html:root .desktop-composer.new-page .composer-panel .engine { flex-wrap: wrap; justify-content: space-between; gap: 0; }
+	html:root .desktop-composer.new-page .composer-panel .engine { --bar-y: 70px; flex-wrap: wrap; justify-content: space-between; gap: 0; }
 	html:root .desktop-composer.new-page .composer-panel .engine-head .model { max-width: 60%; }
 	html:root .desktop-composer.new-page .composer-panel .engine-head .left { order: 0; }
 	html:root .desktop-composer.new-page .composer-panel .engine > :is(.effort, .note) { flex: 1 0 100%; }
