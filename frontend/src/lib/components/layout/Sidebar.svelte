@@ -320,8 +320,16 @@
 
 	// User-wide run and task updates own sidebar state, not transcript replay.
 	// A cached turn/task can be out of date when a session is selected. Only a
-	// local send bridges the wait for the server's run-start broadcast.
-	const activeStreamingId = $derived($activeSession.optimisticStreaming ? $activeSession.sessionId : null);
+	// local send bridges the wait for the server's run-start broadcast. The open
+	// chat's own feed can confirm the turn first: the bridge holds until the
+	// broadcast is here, or the row would leave Working and come straight back.
+	let sentTo: string | null = null;
+	const activeStreamingId = $derived.by(() => {
+		const { sessionId, optimisticStreaming, isStreaming: running } = $activeSession;
+		if (optimisticStreaming) sentTo = sessionId;
+		else if (sentTo !== sessionId || !running || (sentTo && $streamingSessions.has(sentTo))) sentTo = null;
+		return sentTo;
+	});
 	// The open session's own prompts and prose question (spec §5). The answer
 	// object is reference-stable, so a streaming fold that changes none of it
 	// leaves the rows be.

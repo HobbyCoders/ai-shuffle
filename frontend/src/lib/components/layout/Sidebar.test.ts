@@ -1164,6 +1164,38 @@ describe('A row the user is on keeps its section', () => {
 		expect(document.querySelector('[data-headline]')?.textContent).toBe('1 needs you');
 	});
 
+	it('keeps a chat just sent to in Working until the broadcast is here, and no longer', async () => {
+		mocks.sessions.set([chat('one', 1), chat('two', 2)]);
+		const state = (extra: Record<string, unknown>) => mocks.activeSession.set({ sessionId: 'two', isStreaming: true, activeTasks: [], ...extra } as never);
+		open('two');
+		render(Sidebar, { props: sidebarProps });
+		state({ optimisticStreaming: true });
+		await tick();
+		expect(ids('working')).toEqual(['two']);
+		// The chat's own feed confirms the turn before the user-wide list has it.
+		state({ optimisticStreaming: false });
+		await tick();
+		expect(ids('working')).toEqual(['two']);
+		mocks.streamingSessions.set(new Set(['two']));
+		await tick();
+		mocks.streamingSessions.set(new Set());
+		await tick();
+		expect(ids('working')).toEqual([]);
+	});
+
+	it('gives a row that moves while it has the focus its focus back', async () => {
+		mocks.sessions.set([chat('one', 1), chat('two', 2)]);
+		open('two');
+		render(Sidebar, { props: sidebarProps });
+		const card = () => cardFrame('Chat two').querySelector<HTMLElement>('.scard')!;
+		card().focus();
+		mocks.activeSession.set({ sessionId: 'two', isStreaming: false, activeTasks: [], pendingQuestions: [{ request_id: 'q1' }] } as never);
+		await tick();
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(ids('needs-you')).toEqual(['two']);
+		expect(document.activeElement).toBe(card());
+	});
+
 	it('puts a new reply after the working chats and keeps it there while it is open', async () => {
 		const rows = [chat('one', 1), chat('two', 2, { parked_task_kind: 'agent' }), chat('three', 3, { parked_task_kind: 'agent' })];
 		mocks.sessions.set(rows);
