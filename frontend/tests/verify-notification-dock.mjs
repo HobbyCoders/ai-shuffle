@@ -378,7 +378,9 @@ for (const width of [220, 160, 206, 300, 480, 640]) {
 				for (const el of card.querySelectorAll('.cu-mode, .cu-hint, .worker-heading, button')) {
 						// Words for a screen reader, and the fold button where the bar has no room for it.
 						if (getComputedStyle(el).clipPath !== 'none' || (el.matches('.cu-mark') && b.width <= 240)) continue;
-					if (!el.clientWidth || !el.clientHeight || el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) throw new Error('Clipped: ' + el.className);
+					// Beside a very long name the hint ends in an ellipsis; its title has it all.
+					const cut = el.scrollWidth > el.clientWidth && !(el.matches('.cu-hint') && el.title === el.textContent);
+					if (!el.clientWidth || !el.clientHeight || el.scrollHeight > el.clientHeight || cut) throw new Error('Clipped: ' + el.className);
 				}
 				if (!button.contains(document.elementFromPoint(s.x + s.width / 2, s.y + s.height / 2))) throw new Error('Stop covered');
 				return s.toJSON();
@@ -550,28 +552,51 @@ for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
 
 // Two computers at once: nothing the upper one does may move the lower Stop.
 // Esc arms only while the agent borrows the mouse; a turn can end while folded.
-for (const [width, zoom] of [[412, 1], [412, 2], [860, 1], [1440, 1]]) {
+// Names: short, too long but unlike each other, and alike once shortened.
+for (const [width, zoom] of [[412, 1], [412, 2], [600, 2], [860, 1], [1440, 1]])
+for (const names of [{}, { worker: 'Office-A-Desktop-Upstairs', host: 'Laptop' },
+	{ worker: 'Shared desktop display A in the office', host: 'Shared desktop display B in the office' }]) {
 	const page = await browser.newPage({ viewport: { width: width / zoom, height: Math.floor(915 / zoom) }, deviceScaleFactor: zoom });
-	const status = { available: true, enabled: true, active: true, remote: true, mode: 'working', overlay_available: true };
-	const host = { ...status, remote: false, host_session_id: 'other', chat_title: 'Invoices' };
+	const status = { available: true, enabled: true, active: true, remote: true, mode: 'working', overlay_available: false };
+	const host = { ...status, remote: false, overlay_available: true, host_session_id: 'other', chat_title: 'Invoices' };
+	let fail = false;
 	await page.route(url => url.pathname === '/api/v1/computer-use/status', route =>
-		route.fulfill({ json: new URL(route.request().url()).searchParams.has('session_id') ? status : host }));
-	await page.goto(`${base}?sidebar=0&computer=1`);
+		fail ? route.fulfill({ status: 503, json: {} })
+			: route.fulfill({ json: new URL(route.request().url()).searchParams.has('session_id') ? status : host }));
+	await page.goto(`${base}?sidebar=0&computer=1&${new URLSearchParams(names)}`);
 	const upper = page.getByLabel('Computer use controls', { exact: true });
 	const lower = page.getByLabel('Computer use on this host').getByRole('button');
 	await lower.waitFor();
 	await page.evaluate(() => document.fonts.ready);
-	const at = `${width}px, ${zoom}x`;
+	const at = `${width}px, ${zoom}x, ${names.worker || 'Desk'}`;
 	const show = async changes => {
 		Object.assign(status, changes);
 		await page.evaluate(() => window.__dock.refresh());
 	};
 	const modes = async (where, own) => {
+		await show({ overlay_available: false });
 		const box = await lower.boundingBox(), mine = own && await own.boundingBox();
+		const still = async what => {
+			assert.deepEqual(await lower.boundingBox(), box, `${where}: ${what} moved the lower Stop at ${at}`);
+			if (own) assert.deepEqual(await own.boundingBox(), mine, `${where}: ${what} moved its own Stop at ${at}`);
+		};
 		for (const mode of ['waiting', 'borrowing', 'working', 'paused', 'foreground', 'working']) {
 			await show({ mode, escape_available: ['borrowing', 'foreground'].includes(mode), app: 'Long app name '.repeat(8) });
-			assert.deepEqual(await lower.boundingBox(), box, `${where}: ${mode} moved the lower Stop at ${at}`);
-			if (own) assert.deepEqual(await own.boundingBox(), mine, `${where}: ${mode} moved its own Stop at ${at}`);
+			await still(mode);
+		}
+		await show({ overlay_available: true });
+		await still('the overlay coming back');
+		for (const on of [true, false]) {
+			await page.evaluate(on => window.__dock.setSound(on), on);
+			await page.waitForTimeout(50);
+			await still(`the sound button ${on ? 'appearing' : 'leaving'}`);
+		}
+		if (own) {
+			fail = true;
+			for (let i = 0; i < 4; i++) await show({});
+			await still('a lost connection');
+			fail = false;
+			await show({});
 		}
 		return box;
 	};

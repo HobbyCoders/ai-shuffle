@@ -1,30 +1,26 @@
 <script module lang="ts">
-	// Keep the distinguishing suffix. If the abbreviated names collide, wrap
-	// both from the start, even while only one worker is active.
+	// A long name keeps its start and end, on one line: nothing here may change
+	// the bar's height. If the other computer's name would read the same, it
+	// starts where the two differ, even while only one of them is active.
 	export function workerHeading(node: HTMLElement, names: string[]) {
 		function fit() {
 			const [name, other = ''] = names;
-			const chars = Array.from(name);
+			const chars = Array.from(name), theirs = Array.from(other);
 			node.title = name;
 			node.textContent = name;
-			node.style.whiteSpace = 'nowrap';
-			node.style.overflow = 'hidden';
-			if (node.clientWidth && node.scrollWidth > node.clientWidth) {
-				const middle = (text: string[], n: number) => text.slice(0, n).join('') + '…' + text.slice(-n).join('');
-				let low = 0, high = Math.floor(chars.length / 2);
-				while (low < high) {
-					const n = Math.ceil((low + high) / 2);
-					node.textContent = middle(chars, n);
-					if (node.scrollWidth > node.clientWidth) high = n - 1;
-					else low = n;
-				}
-				const short = middle(chars, low);
-				const whole = !low || short === middle(Array.from(other), low);
-				node.textContent = whole ? name : short;
-				// Only a name that can't be shortened may wrap. The rest hold one
-				// line, so a longer hint beside them can't push Stop down.
-				if (whole) node.style.whiteSpace = node.style.overflow = '';
+			if (!node.clientWidth || node.scrollWidth <= node.clientWidth) return;
+			const middle = (text: string[], n: number) => text.slice(0, n).join('') + '…' + text.slice(-n).join('');
+			let low = 1, high = Math.max(1, Math.floor(chars.length / 2));
+			while (low < high) {
+				const n = Math.ceil((low + high) / 2);
+				node.textContent = middle(chars, n);
+				if (node.scrollWidth > node.clientWidth) high = n - 1;
+				else low = n;
 			}
+			node.textContent = middle(chars, low);
+			if (name === other || middle(theirs, low) !== node.textContent) return;
+			const at = chars.findIndex((c, i) => c !== theirs[i]);
+			node.textContent = '…' + chars.slice(at < 0 ? -2 : at).join('');
 		}
 		fit();
 		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
@@ -182,6 +178,7 @@
 	}}
 	{@const label = host ? 'Computer use on this host' : 'Computer use controls'}
 	{@const state = notice ?? (hasChat ? store.state : { title: doing, detail: '' })}
+	{@const hint = state.detail || store.escapeHint || 'Use Stop to end it.'}
 	{@const warning = notice ? '' : store.warning}
 	{@const roomy = notice ? notice.roomy : !!warning || (host ? hostRoomy : chatRoomy)}
 	{@const placed = !notice && (hasChat || store.status?.approved_task) && store.place}
@@ -211,11 +208,11 @@
 				{#if !hide}
 					{#if chatTitle && !notice}<span class="cu-target">{chatTitle}</span>{/if}
 				{/if}
-				<span class="cu-hint">{state.detail || store.escapeHint || 'Use Stop to end it.'}</span>
+				<span class="cu-hint" title={hint}>{hint}</span>
 			</div>
 			{#if warning}<p class="cu-warning">{warning}</p>{/if}
 		</div>
-		<div class="cu-actions" class:sound>
+		<div class="cu-actions">
 			{#if notice}
 				<button class="cu-icon" aria-label="Dismiss computer use status" onclick={dismiss}><X size={16} /></button>
 			{:else}
@@ -298,8 +295,9 @@
 	.stopped, .lost {
 		--live-dot-off: color-mix(in oklab, var(--foreground) 12%, var(--popover));
 	}
-	/* Folded, it is one low row that also holds the words of its ending. */
-	.control.collapsed { --room: 39px; width: auto; max-width: 100%; }
+	/* Folded, it is one low row that also holds the words of its ending. Its
+	   width is fixed: it is centred, so any change would move Stop sideways. */
+	.control.collapsed { --room: 39px; width: min(320px, 100%); }
 	.control.collapsed.roomy { --room: 58px; }
 	.collapsed .cu-mode { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -315,9 +313,10 @@
 	.cu-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.cu-line { display: flex; gap: 0 7px; min-width: 0; color: var(--muted-foreground); }
 	.cu-line .cu-target { flex: 0 1 auto; max-width: 40%; }
-	.worker-heading { flex: 0 1 auto; min-width: 0; max-width: 45%; margin: 0; font-size: 13px; line-height: 18px; font-weight: 560; color: var(--foreground); overflow-wrap: anywhere; }
+	/* The hint gives way to the name. */
+	.worker-heading { flex: none; min-width: 0; max-width: 45%; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 18px; font-weight: 560; color: var(--foreground); }
 	.collapsed .worker-heading { max-width: 100%; }
-	.cu-hint { flex: none; max-width: 100%; }
+	.cu-hint { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	/* A missing safeguard gets a line of its own, whatever the width. */
 	.control:not(.collapsed).roomy { --room: 58px; }
 	.cu-warning { margin: 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
@@ -334,6 +333,8 @@
 	.cu-open { gap: 7px; height: 36px; padding: 0 12px; border-radius: 18px; font-size: 14px; font-weight: 560; letter-spacing: -0.01em; }
 	.cu-open :global(svg) { color: var(--muted-foreground); }
 	.cu-icon { width: 36px; height: 36px; border-radius: 50%; color: var(--muted-foreground); }
+	/* The PC sound button, in this row's shape. */
+	.cu-actions :global(button[aria-pressed]) { width: 36px; height: 36px; border-radius: 50%; }
 	:is(.cu-open, .cu-icon):hover { background: var(--hover-overlay); color: var(--foreground); }
 
 	.cu-error { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 18px; }
@@ -350,10 +351,13 @@
 		.cu-line .cu-target { max-width: 60%; }
 	}
 	@container (max-width: 320px) {
-		.control { padding: 10px; }
+		/* Under the words, the buttons get a row with a slot each, so Stop keeps
+		   its place and width when the PC sound button comes or goes. */
+		.control { --slot: 36px; padding: 10px; }
 		.control:not(.collapsed) { grid-template-columns: 36px minmax(0, 1fr); gap: 8px 10px; }
 		.control:not(.collapsed) .cu-actions { grid-column: 1 / -1; }
-		.control:not(.collapsed) .cu-stop { flex: 1; }
+		.control:not(.collapsed) .cu-open { order: -1; margin-right: auto; }
+		.control:not(.collapsed) .cu-stop { width: calc(100% - 2 * var(--slot) - 12px); }
 	}
 	@container (max-width: 240px) {
 		.control:not(.collapsed) { grid-template-columns: minmax(0, 1fr); }
@@ -368,14 +372,15 @@
 		.cu-verb { white-space: normal; }
 		.cu-line { flex-wrap: wrap; }
 		.cu-line .cu-target { max-width: 100%; }
-		.cu-stop { padding: 0 12px; }
-		.sound { gap: 4px; }
-		.sound .cu-stop { min-width: 0; padding: 0; font-size: 13px; }
-		.sound .cu-stop :global(svg) { display: none; }
+		.cu-actions { gap: 4px; }
+		.control:not(.collapsed) .cu-stop { width: calc(100% - 2 * var(--slot) - 8px); gap: 5px; padding: 0; font-size: 13px; }
+		.cu-stop :global(svg) { display: none; }
 	}
 	@media (pointer: coarse) {
 		.cu-stop, .cu-open, .cu-icon, .cu-mark { height: 44px; }
 		.cu-stop, .cu-open { border-radius: 22px; }
 		.cu-icon, .cu-mark { width: 44px; }
+		.cu-actions :global(button[aria-pressed]) { width: 44px; height: 44px; }
+		.control { --slot: 44px; }
 	}
 </style>

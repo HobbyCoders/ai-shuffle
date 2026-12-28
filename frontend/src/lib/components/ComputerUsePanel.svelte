@@ -156,7 +156,7 @@
 	h2 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 640; letter-spacing: -0.03em; text-wrap: balance; overflow-wrap: anywhere; }
 	.mode p { margin: 2px 0 0; min-height: 20px; color: var(--muted-foreground); overflow-wrap: anywhere; }
 	.where { display: flex; gap: 8px; margin: 8px 0 14px; min-width: 0; font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
-	.worker-heading { flex: 0 1 auto; min-width: 0; max-width: 60%; margin: 0; font: inherit; font-weight: 560; color: var(--foreground); overflow-wrap: anywhere; }
+	.worker-heading { flex: 0 1 auto; min-width: 0; max-width: 60%; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: inherit; font-weight: 560; color: var(--foreground); }
 	.app { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 	.body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 20px 16px; display: flex; flex-direction: column; gap: 16px; }
