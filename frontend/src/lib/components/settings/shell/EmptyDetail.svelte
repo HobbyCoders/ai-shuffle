@@ -12,6 +12,7 @@
 	 */
 	import { getContext, onMount, type Snippet } from 'svelte';
 	import type { SettingsIcon } from '$lib/settings/categories';
+	import { VIEW_LAYOUT_CONTEXT, type ViewLayout } from '../../layout/view/view-layout';
 	import { platform } from '$lib/stores/platform.svelte';
 
 	interface Props {
@@ -30,6 +31,7 @@
 	}
 
 	let { title, message = 'Select an item.', icon: Icon, children, actionLabel, onAction, idle = false, full = false }: Props = $props();
+	const layout = getContext<ViewLayout | undefined>(VIEW_LAYOUT_CONTEXT);
 	const inList = getContext<boolean>('view-panel-empty') ?? false;
 
 	/** Same test as ViewShell's stacked layout: the phone shell, or a phone-width window. */
@@ -43,7 +45,7 @@
 		return () => query?.removeEventListener('change', update);
 	});
 	/** The list is the whole screen and genuinely empty: show the detail's empty state here. */
-	const listHero = $derived(inList && (full || phone || platform.isMobile) && !!children && !actionLabel);
+	const listHero = $derived(inList && (full || phone || platform.isMobile || layout?.mode === 'index') && !!children && !actionLabel);
 	const quiet = $derived(inList && !listHero);
 </script>
 
@@ -101,5 +103,7 @@
 	/* The phone list's full-screen state: centred in the space under the search field. */
 	.list-hero { min-height: 0; padding: 24px 16px 64px; font-size: 14px; }
 	.list-hero h2 { font-size: 16px; }
+	:global(.view-panel.index) .st-empty-detail { padding-inline: 0; font-size: 15px; }
+	:global(.view-panel.index) .list-hero h2 { font-size: 20px; letter-spacing: -0.02em; }
 	.list-hero .acts { justify-content: center; }
 </style>

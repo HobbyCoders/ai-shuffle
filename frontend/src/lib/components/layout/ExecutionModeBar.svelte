@@ -48,6 +48,7 @@
 	import WorktreeGlyph from '$lib/components/ui/WorktreeGlyph.svelte';
 	import { onDestroy, untrack, type Snippet } from 'svelte';
 	import { menuHost } from '$lib/components/ui/menu-host';
+	import { pickerHoldsFocus } from '$lib/components/settings/model-picker-focus';
 	import { openHeaderDropdown, openDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
 	import { floatingMenu } from '$lib/components/ui/floating-menu';
 	import { draftIsGitRepo } from '$lib/components/chat/contextPills';
@@ -215,9 +216,9 @@
 	 *  Its worker has not said which, or cannot: neither is promised. */
 	const worktreeWords = $derived.by(() => {
 		const checkout = draftCheckout($activeSession, $workerWorktrees);
-		if (checkout.in === 'project') return 'Use a worktree';
+		if (checkout.in === 'project') return 'Use a new worktree';
 		const exists = checkout.in === 'row' ? true : checkout.in === 'new-branch' ? false : checkout.in === 'branch' ? checkout.exists : null;
-		return exists === null ? 'In a worktree' : exists ? 'In its worktree' : 'In a new worktree';
+		return exists === null ? 'Use a worktree' : exists ? 'Use its worktree' : 'Use a new worktree';
 	});
 	const isAutoMode = $derived(!$activeSession.selectedWorktreeBranch && !$activeSession.worktreeBranch && !$activeSession.worktreeId);
 
@@ -503,8 +504,9 @@
 	function handleKeydown(e: KeyboardEvent) {
 		if (e.key !== 'Escape' || !showBranchDropdown) return;
 		e.preventDefault();
+		const held = pickerHoldsFocus(branchMenuRef, dropdownRef);
 		showBranchDropdown = false;
-		if (sentence || line) branchTriggerRef?.focus();
+		if ((sentence || line) && held) branchTriggerRef?.focus();
 	}
 
 	// --- New Branch modal ---
@@ -650,18 +652,18 @@
 {/snippet}
 
 {#if line}
+	{#if isGitRepo}
+		<button type="button" role="switch" class="where-tok where-fork" aria-checked={worktreeOn} title={worktreeWords} onclick={toggleWorktree}
+		><span class="ctl-switch" aria-hidden="true"></span><span>Worktree</span></button>
+	{/if}
 	{#if worktreeOn}
-		<span class="where-branch" bind:this={dropdownRef}><button bind:this={branchTriggerRef} type="button" class="where-tok" onclick={toggleDropdown} data-pending={branchPending || undefined}
+		<span class="where-branch" bind:this={dropdownRef}><button bind:this={branchTriggerRef} type="button" class="where-tok" onclick={toggleDropdown} data-pending={branchPending || undefined} title={branchPending ? undefined : isAutoMode ? baseBranch : currentBranch}
 			aria-label={branchPending ? 'Worktree branch: loading' : `Worktree branch: ${isAutoMode ? `a new branch from ${baseBranch}` : currentBranch}`}
 			aria-haspopup="dialog" aria-expanded={showBranchDropdown}
 		>{#if branchPending}<span class="branch-pending" aria-hidden="true"></span>{:else}<span>{isAutoMode ? `From ${baseBranch}` : `On ${currentBranch}`}</span>{/if}<ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" /></button>{#if showBranchDropdown}<div
 			class="branch-dropdown" role="dialog" aria-label="Worktree branch" bind:this={branchMenuRef} use:menuHost={branchMenuHost}>{@render branchMenu()}</div>{/if}</span>
 	{:else}
 		{@render checkoutBranch?.()}
-	{/if}
-	{#if isGitRepo}
-		<button type="button" role="switch" class="where-tok where-fork" aria-checked={worktreeOn} aria-label="Use a worktree" onclick={toggleWorktree}
-		>{worktreeWords}</button>
 	{/if}
 {:else if sentence}
 <!-- The new-session row: the parent supplies the project as `between`. The

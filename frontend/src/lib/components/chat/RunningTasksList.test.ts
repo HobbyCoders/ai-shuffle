@@ -87,6 +87,7 @@ vi.mock('$lib/utils/platform', async (importOriginal) => ({ ...(await importOrig
 
 import RunningTasksList from './RunningTasksList.svelte';
 import { runningTasksOpen } from '$lib/stores/expansion-preferences';
+import { sessionPanelKey, sidePanel } from '$lib/stores/side-panel.svelte';
 
 function task(id: string, over: Partial<Task> = {}): Task {
 	return {
@@ -150,6 +151,18 @@ function startSession(id: string, sessionId: string, title: string) {
 		toolResult: JSON.stringify({ session_id: sessionId, status: 'queued' }), timestamp: new Date(Date.now() - 90_000).toISOString()
 	};
 }
+
+describe('RunningTasksList beside the chat', () => {
+	it('opens there from its own header, and does not offer it where it already is', async () => {
+		setTasks([task('a', { subject: 'Fix login' })]);
+		const view = render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Open running tasks beside the chat' }));
+		expect(sidePanel.forScope(sessionPanelKey('s1')).active).toBe('tasks');
+		view.unmount();
+		render(RunningTasksList, { sessionId: 's1', variant: 'page', beside: true });
+		expect(screen.queryByRole('button', { name: 'Open running tasks beside the chat' })).toBeNull();
+	});
+});
 
 describe('RunningTasksList chats this one started', () => {
 	it('lists a working started chat in Agents with its own icon, opens it, and stops it', async () => {

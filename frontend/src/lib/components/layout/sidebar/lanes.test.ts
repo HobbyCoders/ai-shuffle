@@ -59,6 +59,15 @@ describe('placeRows', () => {
 });
 
 describe('holdLanes', () => {
+	it('holds the open chat between the quiet lanes only, even when it is held otherwise', () => {
+		const lane = (before: Lane, now: Lane) =>
+			holdLanes(new Map([['a', now]]), new Set(['a']), new Map([['a', before]]), undefined, 'a').get('a');
+		expect(lane('fresh', 'active')).toBe('fresh');
+		expect(lane('active', 'fresh')).toBe('active');
+		for (const now of ['needs', 'working', 'snoozed', 'settled'] as const) expect(lane('active', now)).toBe(now);
+		for (const before of ['needs', 'working'] as const) expect(lane(before, 'active')).toBe('active');
+	});
+
 	it('only holds rows it is told are held', () => {
 		const out = holdLanes(
 			new Map<string, Lane>([['a', 'needs'], ['b', 'needs']]),

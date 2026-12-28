@@ -8,7 +8,7 @@ order: 6
 
 An agent is a saved setup for the AI: its instructions, the tools it may use, the other agents it can call, its plugins and its memory. Switch agents to get different behavior from the same install. A coding assistant, a code reviewer and a plain chatbot can each be their own agent.
 
-Manage agents on the **Agents** page in the sidebar. Click an agent to edit it.
+Manage agents on the **Agents** page. Open it from the menu at the foot of the side panel. Click an agent to edit it.
 
 An agent does not fix the model. You pick the model, reasoning effort and permission mode in the composer for each chat, and you can change them mid-conversation. The same agent can run on a cheap model in one chat and a powerful one in the next.
 
@@ -66,7 +66,7 @@ A read-only reviewer, for example, uses **Allow** with only the read and search 
 
 ## Permission modes
 
-The permission mode decides when the agent asks you before using a tool. Pick it in the composer under **Tool access**. You can change it while the agent is working, and it applies at once.
+The permission mode decides when the agent asks you before using a tool. Pick it under **Permission** behind the button with the wrench beside the message box. You can change it while the agent is working, and it applies at once.
 
 | Mode | What happens |
 | --- | --- |
@@ -87,7 +87,7 @@ Subagents, Swarm tasks and chats an agent starts begin in the starting chat's cu
 
 **Answering a prompt:**
 
-- Choose **Approve** or **Deny**. On a keyboard, Enter approves and Escape denies.
+- Choose **Approve** or **Deny**. On a keyboard, Enter approves and Escape denies while the request has the focus. It never takes the focus from a message you are typing.
 - A prompt nobody answers within 5 minutes is denied, and the agent carries on.
 - Above the buttons, pick how long your answer lasts. It applies to Approve and to Deny, and covers every call of that tool, not only the one on screen:
   - **Just this once** (the default): the agent asks again next time.
@@ -111,7 +111,7 @@ On a computer nobody works at, such as a virtual machine set aside for agents, y
 
 On models that support it, pick how hard the model thinks in the composer: **low**, **medium**, **high**, and on some models **xhigh** and **max**. Higher effort is slower and uses more tokens.
 
-Until you pick a level, the composer shows the one the model runs at by default. Drag the bar, or use the arrow keys, to change it.
+Until you pick a level, the composer shows the one the model runs at by default. Click the level on the line above the message box, then drag the bar, or use the arrow keys and press Enter, to change it.
 
 ## Text the app writes for you
 

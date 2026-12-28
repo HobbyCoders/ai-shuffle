@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeHeaderSummary, computeOperationLabel, computePipeline, computeUncommittedChanges, type HeaderSummaryInput } from './git-header-summary';
+import { computeHeaderSummary, computeOperationLabel, computePill, computePipeline, computePrPhase, computeUncommittedChanges, type HeaderSummaryInput } from './git-header-summary';
 
 const base: HeaderSummaryInput = {
 	mergeBlocked: false,
@@ -103,5 +103,33 @@ describe('computeOperationLabel', () => {
 	it('says what failed, and gives the button back when nothing runs', () => {
 		expect(op('error', steps('done', 'error'))).toEqual({ state: 'failed', label: 'Commit failed' });
 		expect(op('idle', [])).toBeNull();
+	});
+});
+
+describe('the desktop pill', () => {
+	const input = { prPhase: null, prSign: '#', prNumber: null, canCreatePr: false, merged: false, request: 'Pull request' };
+	const say = (summary: Partial<HeaderSummaryInput>, more: Partial<Parameters<typeof computePill>[1]> = {}) => {
+		const pill = computePill(computeHeaderSummary({ ...base, ...summary }), { ...input, ...more });
+		return pill && [pill.label, pill.detail].filter(Boolean).join(' ');
+	};
+
+	it('says the most useful true thing, and nothing when there is nothing to do', () => {
+		expect(say({ hasChanges: true, filesChanged: 3 })).toBe('3 files');
+		expect(say({ canPush: true, commitsAheadUpstream: 2, prNumber: 7 }, { prPhase: 'open', prNumber: 7 })).toBe('2 to push');
+		expect(say({ prNumber: 7 }, { prPhase: 'checks running', prNumber: 7 })).toBe('#7 checks running');
+		expect(say({ prNumber: 7 }, { prPhase: 'ready to merge', prNumber: 7, prSign: '!' })).toBe('!7 ready to merge');
+		expect(say({}, { canCreatePr: true })).toBe('Open a pull request');
+		expect(say({}, { merged: true })).toBe('Merged');
+		expect(say({})).toBeNull();
+	});
+
+	it('calls a pull request ready only when checks passed, it merges cleanly and no review is missing', () => {
+		const row = { state: 'open', checks: 'passing', review: 'approved' };
+		expect(computePrPhase({ mergeable: true }, row)).toBe('ready to merge');
+		expect(computePrPhase({ mergeable: null }, row)).toBe('open');
+		expect(computePrPhase({ mergeable: true }, { ...row, review: 'changes_requested' })).toBe('open');
+		expect(computePrPhase({ mergeable: true }, { ...row, checks: 'failing' })).toBe('checks failed');
+		expect(computePrPhase({ mergeable: true, draft: true }, row)).toBe('draft');
+		expect(computePrPhase({ mergeable: true }, null)).toBe('open');
 	});
 });

@@ -163,7 +163,7 @@
 		--composer-shadow: var(--shadow-s);
 		--composer-shadow-phone: var(--shadow-m);
 
-		/* Sidebar plane. The rail shares it. Row fills derive from the plane so a
+		/* Sidebar plane. Row fills derive from the plane so a
 		   theme preset's sidebar keeps working. */
 		--row-hover: color-mix(in oklab, var(--sidebar-foreground) 5%, var(--sidebar));
 		--row-selected: color-mix(in oklab, var(--sidebar-foreground) 14%, var(--sidebar));
@@ -174,8 +174,6 @@
 		--sidebar-accent: oklch(1 0 0 / 0.05);
 		--sidebar-accent-active: oklch(1 0 0 / 0.085);
 		--sidebar-muted: oklch(0.715 0.008 265);
-		/* Rail, list panel and canvas read as three layers: a hairline between rail and panel. */
-		--rail-seam: color-mix(in oklab, var(--sidebar-foreground) 8%, transparent);
 
 		/* Surface effects */
 		--code-bg: oklch(0.195 0.004 265);
@@ -298,7 +296,7 @@
 		--switch-on: var(--primary);
 		--switch-thumb: oklch(1 0 0);
 		--switch-thumb-edge: oklch(0 0 0 / 0.18);
-		/* A selected segment rises above its track, like a selected rail item. */
+		/* A selected segment rises above its track, like a selected row. */
 		--segment-selected: color-mix(in oklch, var(--foreground) 30%, var(--card));
 	}
 
@@ -377,7 +375,7 @@
 		--composer-shadow: 0 1px 2px oklch(0 0 0 / 0.04), 0 6px 20px oklch(0 0 0 / 0.06);
 		--composer-shadow-phone: var(--composer-shadow);
 
-		/* Sidebar plane. The rail shares it. */
+		/* Sidebar plane. */
 		--row-hover: color-mix(in oklab, var(--sidebar-foreground) 2.5%, var(--sidebar));
 		--row-selected: color-mix(in oklab, var(--sidebar-foreground) 4.5%, var(--sidebar));
 		--rail-selected: color-mix(in oklab, var(--sidebar-foreground) 11%, var(--sidebar));
@@ -387,7 +385,6 @@
 		--sidebar-accent: oklch(0.21 0.01 250 / 0.045);
 		--sidebar-accent-active: oklch(0.21 0.01 250 / 0.085);
 		--sidebar-muted: oklch(0.488 0.008 90);
-		--rail-seam: transparent;
 
 		/* Surface effects */
 		--code-bg: oklch(0.975 0.002 250);
@@ -742,6 +739,20 @@ select {
 	--menu-pad: 4px;
 	--menu-border: var(--border);
 	--menu-shadow: var(--shadow-l);
+}
+
+/* One floating surface: the desktop panels, menus and popovers that sit over
+   the page. Paint them with --popover and
+   `box-shadow: var(--float-edge), var(--float-shadow)`. The edge is the main
+   card's hairline, drawn as a shadow so it never takes layout. Tiles inside
+   use --radius-card. */
+:root {
+	--float-radius: 20px;
+	--float-edge: 0 0 0 1px color-mix(in oklab, var(--foreground) 11%, transparent);
+	--float-shadow: 0 2px 4px oklch(0 0 0 / 0.05), 0 20px 56px oklch(0 0 0 / 0.18);
+}
+:root:not(.light) {
+	--float-shadow: 0 2px 4px oklch(0 0 0 / 0.16), 0 20px 56px oklch(0 0 0 / 0.44);
 }
 
 /* One phone action size: the buttons that are a phone screen's main actions
@@ -1214,22 +1225,15 @@ html.desktop:not(.desktop-fullscreen) {
 /* `.view-panel > .panel-header`, not every `.panel-header`: the Browser and
    Changed files panels use that class name below the title band, and a drag
    region there swallowed every click on their address bar and buttons. */
-html.desktop :is(.sb-head, .topbar, .rail-titlebar, .view-panel > .panel-header, .p-head, .view-titlebar, .st-dtop, .page-terminal > .bar) {
+html.desktop :is(.sb-head, .topbar, .view-panel > .panel-header, .p-head, .view-titlebar, .st-dtop, .page-terminal > .bar) {
 	-webkit-app-region: drag;
 	app-region: drag;
 	user-select: none;
 }
-/* Electron applies window regions in document order. The header comes after
-   the selection bar, so its drag region would steal every toolbar click even
-   though the selection bar stacks above it. */
-html.desktop .sidebar .col.selecting .p-head {
-	-webkit-app-region: no-drag;
-	app-region: no-drag;
-}
 /* All shared-shell controls, including nested More menus and the collapsed
    panel launcher, must remain clickable inside the native title-bar band. */
-html.desktop :is(.sidebar, .view-shell, .reopen-panel) :is(button, a, input, textarea, select, summary, [role='button'], [role='menu'], [role='menuitem']),
-html.desktop .reopen-panel {
+html.desktop :is(.sidebar, .view-shell, .panel-control, .desk-menu) :is(button, a, input, textarea, select, summary, [role='button'], [role='menu'], [role='menuitem']),
+html.desktop .panel-control {
 	-webkit-app-region: no-drag;
 	app-region: no-drag;
 }
@@ -1243,9 +1247,13 @@ html.desktop .st-dtop {
 html.desktop .page-terminal > .bar {
 	padding-right: calc(var(--titlebar-right) + 12px);
 }
-/* macOS traffic lights occupy the leading edge of the rail. */
-html.desktop-darwin:not(.desktop-fullscreen) .rail:not(.phone) {
-	padding-top: calc(var(--titlebar-height) + 8px);
+/* macOS traffic lights occupy the leading edge of the side panel, or of the
+   card while the panel is hidden. */
+html.desktop-darwin:not(.desktop-fullscreen) .p-head {
+	padding-left: var(--titlebar-left);
+}
+html.desktop-darwin:not(.desktop-fullscreen) .app-shell {
+	--shell-left: calc(var(--titlebar-left) + 4px);
 }
 html.desktop .sb-head :is(button, a, input, [role='button'], [role='menu'], [role='menuitem'], .tb-right),
 html.desktop .topbar :is(button, a, input, [role='button'], [role='menu'], [role='menuitem'], .tb-right) {
@@ -1262,7 +1270,7 @@ html.desktop .topbar :is(button, a, input, [role='button'], [role='menu'], [role
      but comes before it in the document, so its header buttons (bell, update)
      lost their clicks to the strip. While it floats, the strip stops dragging;
      its scrim covers the page anyway. */
-html.desktop .app-body:has(> .sidebar-slot:is(.floating, .panel-overlay:not(.rail-only))) :is(.topbar, .view-titlebar, .st-dtop, .page-terminal > .bar) {
+html.desktop .app-body:has(> .sidebar-slot.floating:not(.tucked)) :is(.topbar, .view-titlebar, .st-dtop, .page-terminal > .bar) {
 	-webkit-app-region: no-drag;
 	app-region: no-drag;
 }
@@ -1327,10 +1335,10 @@ html.desktop .topbar:not(.no-rule) {
 }
 /* A page without a top bar starts under an empty strip of the card's own, so
    its actions need not step aside for the window buttons. */
-html.desktop .with-rail .main-panel .st-dtop {
+html.desktop .carded .main-panel .st-dtop {
 	inset-inline-end: var(--st-gutter);
 }
-html.desktop .with-rail .page-terminal > .bar {
+html.desktop .carded .page-terminal > .bar {
 	padding-right: 14px;
 }
 /* Page actions lent to the strip keep their own button styles; only the

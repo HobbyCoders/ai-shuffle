@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { runJourney } from './runner.mjs';
-import { api, chatIdByToken, expect, gotoApp, settleServiceWorker, showSidebar, typeAndSend, waitTurnSettled } from './lib/app.mjs';
+import { api, chatIdByToken, expect, gotoApp, openPlace, settleServiceWorker, typeAndSend, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const peer = process.env.PROJECT_FOLDER_PEER === '1';
@@ -51,8 +51,7 @@ await runJourney({
 				expect(!existsSync(join(status.workspace_dir, nextName)), 'relative destination exists on B, not on A');
 			}
 			fixtures.set(page, { id, identity, name, local, worker, old, next, nextName });
-			if (variant.viewport !== 'desktop') await showSidebar(page);
-			await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Projects', exact: true }).click();
+			await openPlace(page, 'Projects');
 			await page.getByRole('button', { name: `Open ${name}`, exact: true }).click();
 			await page.getByRole('tab', { name: /^Workers/ }).click();
 			// A worker's row opens its details under it.

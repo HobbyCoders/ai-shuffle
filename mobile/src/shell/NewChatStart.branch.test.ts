@@ -33,7 +33,7 @@ it('says the default branch until the picked worker has the project', async () =
 	activeSession.newChat();
 	Object.assign(activeSession.current, { mode: 'code', project: 'repo', projectV2Id: null, worktreeIntent: 'local' });
 	gitState.store.set(status('repo', 'main'));
-	render(NewChatStart, { sheetOpen: false, onOpenSheet: () => {}, onOpenSetting: () => {} });
+	render(NewChatStart, { sheetOpen: false, onOpenSheet: () => {}, onOpenAgent: () => {} });
 	const words = () => document.querySelector('.where .still')?.textContent;
 	expect(words()).toBe('On main');
 	need.store.set({ projectV2Id: 'pv2', projectName: 'Repo', installId: 'b', workerName: 'Worker B', kind: 'clone' });
@@ -47,7 +47,7 @@ it("names the picked worker's branch for a project only that worker has, once it
 	Object.assign(activeSession.current, { mode: 'code', project: '', projectV2Id: 'pv2', deviceIntent: { id: 'b', name: 'Worker B' }, worktreeIntent: 'local' });
 	// Still what this worker said of the project shown before.
 	gitState.store.set(status('repo', 'main'));
-	render(NewChatStart, { sheetOpen: false, onOpenSheet: () => {}, onOpenSetting: () => {} });
+	render(NewChatStart, { sheetOpen: false, onOpenSheet: () => {}, onOpenAgent: () => {} });
 	const words = () => document.querySelector('.where .still')?.textContent;
 	expect(words()).toBeUndefined();
 	gitState.store.set(status('pv2', 'release/9', false));

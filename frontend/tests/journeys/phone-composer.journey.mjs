@@ -441,7 +441,7 @@ await runJourney({
 
 				await mark('two panes in, and Back out of each');
 				await enter('Usage', '[data-pane="all"]', 'All accounts');
-				await enter('All accounts', '.account', /^Claude/);
+				await enter('All accounts', '.account:has-text("Claude")', /^Claude/);
 				for (const left of ['All accounts', 'Usage']) {
 					await page.goBack();
 					await sheet(left).waitFor({ timeout: 5000 });
@@ -554,7 +554,7 @@ await runJourney({
 			setup: (ctx) => openNewChat(ctx, { project: PROJECT }),
 			async act({ page, mark, variant }) {
 				const size = page.viewportSize();
-				const fork = page.getByRole('switch', { name: 'Use a worktree' });
+				const fork = page.getByRole('switch', { name: 'Worktree' });
 				const forked = () => fork.getAttribute('aria-checked').then((on) => on === 'true');
 				const picked = () => page.locator('.project-names [aria-pressed="true"]').getAttribute('data-name');
 				const touch = await page.context().newCDPSession(page);

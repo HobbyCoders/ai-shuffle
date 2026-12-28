@@ -132,6 +132,14 @@ function createRun(editor: Editor, startedIn: string | null) {
 	return controller;
 }
 
+/** Words are being spoken into the composer on screen, or are on their way to it.
+ *  The hotkey's go where the cursor is, so they count wherever it was pressed. */
+export function dictatingIntoComposer(): boolean {
+	const stt = get(globalSttState);
+	return (stt.isPreparing || stt.isRecording || stt.isTranscribing)
+		&& (stt.source === 'global' || get(composerDictation)?.attached !== false);
+}
+
 export function startComposerDictation(editor: Editor, sessionId: string | null) {
 	const state = get(globalSttState);
 	if (editor.isDestroyed || state.isPreparing || state.isRecording || state.isTranscribing) return;

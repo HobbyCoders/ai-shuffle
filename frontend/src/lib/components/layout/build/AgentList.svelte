@@ -8,6 +8,12 @@
 	 * passes the sections in.
 	 */
 	import type { Profile } from '$lib/api/client';
+	import type { Snippet } from 'svelte';
+	import { getContext } from 'svelte';
+	import { platform } from '$lib/stores/platform.svelte';
+	import { formatAgo } from '$lib/components/layout/session-card-data';
+	import { parseUTC } from '$lib/utils/dateFormatting';
+	import { VIEW_LAYOUT_CONTEXT, type ViewLayout } from '$lib/components/layout/view/view-layout';
 	import ListItem from '$lib/components/settings/rows/ListItem.svelte';
 	import ListGroupLabel from '$lib/components/settings/rows/ListGroupLabel.svelte';
  import EmptyDetail from '$lib/components/settings/shell/EmptyDetail.svelte';
@@ -31,6 +37,8 @@
 		onSelect: (p: Profile) => void;
 		onSelectDraft: () => void;
 		onClear: () => void;
+		/** Desktop: what the page shows while there is no agent at all. */
+		empty?: Snippet;
 	}
 
 	let {
@@ -45,9 +53,18 @@
 		metaOf,
 		onSelect,
 		onSelectDraft,
-		onClear
+		onClear,
+		empty
 	}: Props = $props();
 
+	const layout = getContext<ViewLayout | undefined>(VIEW_LAYOUT_CONTEXT);
+	const desk = platform.isDesktop;
+	/** On the page itself nothing is open. */
+	const openId = $derived(layout?.mode === 'index' ? null : selectedId);
+	function updatedAgo(p: Profile): string | undefined {
+		const at = p.updated_at ? parseUTC(p.updated_at).getTime() : NaN;
+		return Number.isFinite(at) ? formatAgo(Date.now() - at) : undefined;
+	}
 	const yoursCount = $derived(sections.yours.length + (draft ? 1 : 0));
 	const total = $derived(sections.yours.length + sections.builtin.length);
 </script>
@@ -56,9 +73,10 @@
 	<ListItem
 		id={p.id}
 		name={p.name}
-		summary={p.description || 'No description'}
-		meta={metaOf(p)}
-		selected={selectedId === p.id}
+		summary={desk ? metaOf(p) : p.description || 'No description'}
+		note={p.description || 'No description'}
+		meta={desk ? (layout?.mode === 'index' ? updatedAgo(p) : undefined) : metaOf(p)}
+		selected={openId === p.id}
 		onselect={() => onSelect(p)}
 	>
 		{#snippet badges()}
@@ -81,16 +99,16 @@
 	</div>
 	<p class="st-vh" role="status">Loading agents</p>
 {:else}
-	{#if showYours}
+	{#if empty && !draft}{@render empty()}{:else if showYours}
 		{#if yoursCount}
-			<ListGroupLabel compact label="Yours"><span class="c">{yoursCount}</span></ListGroupLabel>
+			{#if !desk || sections.builtin.length}<ListGroupLabel compact label="Yours"><span class="c">{yoursCount}</span></ListGroupLabel>{/if}
 			<div class="list-group agent-rows">
 			{#if draft}
 				<ListItem
 					id="__draft"
 					name={draft.name.trim() || 'New agent'}
 					summary="Name it to save"
-					selected={selectedId === ''}
+					selected={openId === ''}
 					onselect={onSelectDraft}
 				>
 					{#snippet badges()}<span class="chip">Draft</span>{/snippet}

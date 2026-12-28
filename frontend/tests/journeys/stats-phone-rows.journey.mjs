@@ -5,7 +5,7 @@
 // The analytics answers are made up here (the dev instance has almost no usage),
 // so this proves the page's side only. `--mobile-shell` opens the built /mobile/.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, inPhoneApp, openRailPlace, showSidebar } from './lib/app.mjs';
+import { expect, gotoApp, inPhoneApp, openPlace, showSidebar } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 const mobileShell = process.argv.includes('--mobile-shell');
 
@@ -91,7 +91,7 @@ await runJourney({
 		},
 		async act({ page, mark }) {
 			await mark('open Stats');
-			await openRailPlace(page, 'Stats');
+			await openPlace(page, 'Stats');
 			await page.locator('.brk-row').first().waitFor({ timeout: 15_000 });
 			for (const width of [390, 384, 360, 320]) {
 				await mark(`measure the rows at ${width}px`);

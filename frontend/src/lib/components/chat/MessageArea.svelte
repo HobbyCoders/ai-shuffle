@@ -84,6 +84,7 @@
 		isScrollUpKey,
 		isUserScrollUpGesture,
 		nextStickToBottom,
+		promptRestOffset,
 		readingAnchorOf,
 		resolveAnchoredRevealDelta,
 		resolveAnchoredTailReserve,
@@ -107,6 +108,8 @@
 	import { HANDOFF_PROGRESS_POLL_MS, progressForEpisode } from '$lib/utils/handoff-progress';
 	import WorkLogGroup from './WorkLogGroup.svelte';
 	import TurnSpeaker from './TurnSpeaker.svelte';
+	import ChatHead from '$lib/components/layout/ChatHead.svelte';
+	import { CHAT_FRAME, type ChatFrame } from '$lib/components/layout/chat-frame.svelte';
 	import {
 		createTranscriptModelBuilder,
 		createLatestTurnKeyTracker,
@@ -179,6 +182,10 @@
 	// persistence still address the real incoming session below.
 	const activeSession = getContext<TranscriptPresentation>(TRANSCRIPT_PRESENTATION) ?? liveActiveSession;
 	const transcriptActions = getContext<TranscriptActions>(TRANSCRIPT_ACTIONS);
+	/** The desktop chat has no bar: its title starts the transcript, and small
+	 *  things lie over the transcript's top edge (chat-frame.svelte.ts). */
+	const chatFrame = getContext<ChatFrame | undefined>(CHAT_FRAME);
+	const framed = $derived(!!chatFrame?.active);
 
 	/** Exhaustive keyed identity for every presentation-model variant. */
 	function displayItemKey(item: DisplayItem): string {
@@ -944,6 +951,19 @@
 	let leadingGap = $state(0);
 	let earlierRowRef = $state<HTMLDivElement | null>(null);
 
+	/** The large title's box. Its height never changes with what it says, and it
+	 *  keeps its room while there are turns above the first mounted row, so
+	 *  neither a new title nor a page of older turns moves the reader. */
+	let headRef = $state<HTMLElement | null>(null);
+	const headHeight = () => headRef?.offsetHeight ?? 0;
+	/** Where a prompt at this place in the transcript rests below the view's top. */
+	function restOffset(anchorTop: number): number {
+		if (!framed) return promptRestOffset(anchorTop);
+		const head = earlierShown ? 0 : headHeight();
+		// The first row follows it after the column's gap.
+		return promptRestOffset(anchorTop, chatFrame!.topRoom, head && head + 32);
+	}
+
 	/** Bring in the page of turns before the ones this chat holds. True once they
 	 *  are in and the same chat is still on screen. */
 	async function bringOlderTurns(automatic = false): Promise<boolean> {
@@ -1392,14 +1412,16 @@
 			const contentEnd = transcriptContentEnd();
 			const desired = resolveAnchoredTailReserve({
 				clientHeight: containerRef.clientHeight - roomUnderReserve(),
-				contentAfterAnchor: Math.max(0, contentEnd - anchorTop)
+				contentAfterAnchor: Math.max(0, contentEnd - anchorTop),
+				anchorOffset: restOffset(anchorTop)
 			}) + tailControlsExtent();
 			if (desired > Math.max(tailReservePx, latestTurnTailPx)) {
 				latestTurnTailPx = desired;
 				needsNewestTickRoom = true;
 			}
 		}
-		const top = containerRef.scrollTop + anchorBox.top - containerBox.top - 24;
+		const turnTop = containerRef.scrollTop + anchorBox.top - containerBox.top;
+		const top = turnTop - (framed ? restOffset(turnTop) : 24);
 		const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 		const applyScroll = () => {
 			containerRef?.scrollTo({ top: Math.max(0, top), behavior: reduceMotion ? 'auto' : 'smooth' });
@@ -1796,7 +1818,8 @@
 		if (clamped) lastScrollMetrics = clamped;
 		tailReservePx = Math.max(readingFloorReserve(), resolveAnchoredTailReserve({
 			clientHeight: containerRef.clientHeight - roomUnderReserve(),
-			contentAfterAnchor
+			contentAfterAnchor,
+			anchorOffset: restOffset(anchorTop)
 		}) + tailControlsExtent());
 		// Once this anchor has measured, a passive reserve measured before it (a
 		// taller queue, say) has no owner left to shrink it.
@@ -1806,7 +1829,7 @@
 			|| maintainedWindowVersion !== windowShiftVersion || windowShifting) return;
 
 		if (initial) {
-			setProgrammaticScrollTop(resolveCurrentTurnAnchorScrollTop(anchorTop));
+			setProgrammaticScrollTop(resolveCurrentTurnAnchorScrollTop(anchorTop, restOffset(anchorTop)));
 		} else {
 			// A tail control can leave before its replacement arrives (queue,
 			// error, Stop). Give back its room and undo any browser clamp in this
@@ -1915,7 +1938,8 @@
 		}
 		return Math.max(readingFloorReserve(), resolveAnchoredTailReserve({
 			clientHeight: containerRef.clientHeight - roomUnderReserve(),
-			contentAfterAnchor: Math.max(0, contentEnd - anchorTop - removedHeight)
+			contentAfterAnchor: Math.max(0, contentEnd - anchorTop - removedHeight),
+			anchorOffset: restOffset(anchorTop)
 		}) + tailControlsExtent());
 	}
 
@@ -2197,7 +2221,7 @@
 	// Retained space is outside the mounted history. Reader paging approaches
 	// that content edge, not document zero; use it for scroll and intent fallbacks.
 	function olderEdgeDistance(scrollTop: number) {
-		return scrollTop - leadingGap;
+		return scrollTop - leadingGap - headHeight();
 	}
 
 	// Scrollbar drags, scroll keys and middle-click autoscroll emit no wheel or
@@ -2521,7 +2545,7 @@
 		const noted = readerDisclosure = {
 			toggle, log: toggle.closest<HTMLElement>('.worklog'), wasOpen: disclosureOpen(toggle),
 			edge, edgeAt: edge() ?? 0,
-			pastPrompt: promptTop !== null && containerRef.scrollTop >= resolveCurrentTurnAnchorScrollTop(promptTop) - 1,
+			pastPrompt: promptTop !== null && containerRef.scrollTop >= resolveCurrentTurnAnchorScrollTop(promptTop, restOffset(promptTop)) - 1,
 			sessionId, version: windowShiftVersion
 		};
 		// The running-tasks row below the transcript is a control: opening it
@@ -2568,14 +2592,16 @@
 
 	async function placeAfterDisclosure(noted: NonNullable<typeof readerDisclosure>) {
 		if (!containerRef) return;
+		const promptTop = latestPromptTop();
 		const top = resolveDisclosureScrollTop({
 			scrollTop: containerRef.scrollTop,
 			edgeShift: (noted.edge() ?? noted.edgeAt) - noted.edgeAt,
 			closed: noted.wasOpen,
 			clientHeight: containerRef.clientHeight,
 			contentEnd: proseFollowEnd(),
-			promptTop: latestPromptTop(),
-			pastPrompt: noted.pastPrompt
+			promptTop,
+			pastPrompt: noted.pastPrompt,
+			anchorOffset: promptTop === null ? undefined : restOffset(promptTop)
 		});
 		// The reserve owes a reader their view, so move them off the closed row's
 		// room before it is measured.
@@ -2651,7 +2677,7 @@
 			pillReveal = { sessionId, id, followed: shouldAutoScroll };
 			if (shouldAutoScroll) followedBeforeDisclosure = { sessionId };
 			disengageAutoScroll();
-			setProgrammaticScrollTop(containerRef.scrollTop + box.top - view.top - 16);
+			setProgrammaticScrollTop(containerRef.scrollTop + box.top - view.top - 16 - (framed ? chatFrame!.topRoom : 0));
 			saveOwnMove();
 		});
 	}
@@ -3474,7 +3500,20 @@
 			if (wasPending) {
 				// Session switch: use aggressive scroll that retries until DOM is stable.
 				// Large content (tables, code blocks) may take multiple frames to render.
-				tick().then(() => scrollToBottomUntilStable());
+				tick().then(async () => {
+					// A desktop prompt can shrink the pane before this row lands and
+					// before the pane's own resize is seen. The room below is still the
+					// taller pane's then, and its bottom is blank: fit it first.
+					if (!platform.isMobile && containerRef) {
+						followPaneHeight();
+						// It misses a shrink that a scroll event measured before it.
+						followedViewportEnd = Math.min(followedViewportEnd, containerRef.scrollTop + containerRef.clientHeight);
+						if (currentTurnAnchorId) await maintainCurrentTurnAnchor();
+						else refreshLatestTurnTailReserve();
+						await tick();
+					}
+					scrollToBottomUntilStable();
+				});
 			} else if (newUserMessage) {
 				// The newly-sent prompt owns a stable top anchor. Its responsive tail
 				// reserve leaves the response room to grow beneath it.
@@ -3555,6 +3594,7 @@
 	aria-label="Conversation messages"
 	aria-busy={$activeSession.isStreaming}
 	class="msg-scroll flex-1 overflow-y-auto overscroll-contain"
+	class:framed
 	style:overflow-anchor={shouldAutoScroll ? 'none' : 'auto'}
 >
 	{#if transcriptRender === 'skeleton'}
@@ -3603,6 +3643,10 @@
 			style:--transcript-tail-reserve={`calc(${Math.max(tailReservePx, latestTurnTailPx)}px + env(safe-area-inset-bottom, 0px) + var(--call-dock-reserve, 0px))`}
 			style:padding-bottom="var(--transcript-tail-reserve)"
 		>
+			{#if framed}
+				<ChatHead frame={chatFrame!} sessionId={$activeSession.sessionId ?? null} title={$activeSession.title}
+					atStart={!earlierShown} bind:element={headRef} />
+			{/if}
 			<!-- Measure out of flow before the first eviction; expose the same paging
 			     control once older rows exist, without changing the retained origin. -->
 			<div class="earlier-row" class:earlier-measure={!earlierShown} bind:this={earlierRowRef}
@@ -4050,11 +4094,15 @@
 		overflow-anchor: auto;
 		scroll-padding-block: 24px;
 	}
+	/* What takes the focus must not stop under the chat's top edge. */
+	.msg-scroll.framed { scroll-padding-top: calc(var(--chat-top-room, 0px) + 16px); }
 
 	/* The reading column, shared with the composer. A fixed measure keeps prose
 	   at a comfortable line length no matter how wide the window gets, and every
 	   transcript element (bubbles, work-log rows, subagent cards) aligns to it.
-	   The cap includes the 24px gutters, so the content is the column's width. */
+	   The cap includes the 24px gutters, so the content is the column's width.
+	   The composer has the same ones, so the two share their edges at every
+	   width; the turn rail stands in the left one (TurnNavigator). */
 	.chat-column {
 		max-width: calc(var(--column-width) + 48px);
 		margin: 0 auto;
@@ -4070,17 +4118,8 @@
 			gap: 24px;
 		}
 	}
-
-	/* Reserve the rail lane from the first turn, not when the second queued
-	   prompt creates its ticks. Changing this width reflows already-read prose
-	   at handoff (a 14px horizontal shift in the real mobile shell). */
-	@media (min-width: 640px) and (pointer: fine) {
-		.chat-column {
-			width: calc(100% - 40px);
-			margin-left: max(40px, calc((100% - var(--column-width) - 48px) / 2));
-			padding-left: 24px;
-		}
-	}
+	/* The large title brings its own room above it. */
+	.framed > .chat-column { padding-top: 0; }
 
 	/* A touch tablet keeps the text clear of TurnNavigator's narrower rail, and
 	   reserves that lane from the first turn so prose never reflows when the

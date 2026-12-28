@@ -48,15 +48,13 @@
 </div>
 
 <style>
-	/* The card's text edge (17px from its outside, 16px on the phone), then the
-	   glyph column. Accounts have no glyph, so they start on that edge. */
+	/* The cards of Settings > Usage: text starts 20px in, 8px of it outside the
+	   row so a hovered row is a pill in its card. Then the glyph column;
+	   accounts have no glyph, so they start on the text edge. */
 	.pl {
 		--pv-glyph: 28px;
-		--pv-glyph-gap: 10px;
-		--pv-row-inset: 16px;
-	}
-	:global(.settings-shell[data-stacked]) .pl {
-		--pv-row-inset: 15px;
+		--pv-glyph-gap: 12px;
+		--pv-row-inset: 12px;
 	}
 	/* With the list header's 12px, 24px under the filter. */
 	.pl > :global(.st-lg:first-child) {
@@ -64,6 +62,11 @@
 	}
 	.pg {
 		position: relative;
+		margin-inline: 0 !important; /* the page's row outdent (page.css) */
+		padding: 8px;
+		border: 0 !important;
+		border-radius: 20px !important;
+		background: color-mix(in oklab, var(--st-fg) 4%, transparent) !important;
 	}
 	.pg + .pg {
 		margin-top: 16px;
@@ -71,8 +74,16 @@
 	.pl > :global(.st-lg:not(:first-child)) {
 		padding-top: 32px;
 	}
-	/* Hairline between every row; the card's own edge ends the list. */
-	.pg > :global(* + *) {
-		border-top: 1px solid var(--st-border);
+	.pl .pg.st-card > :global(*) {
+		position: relative;
+		border-radius: 12px;
+	}
+	/* Hairline between every row, as wide as the text. */
+	.pg > :global(* + *)::before {
+		content: '';
+		position: absolute;
+		inset: 0 var(--pv-row-inset) auto;
+		height: 1px;
+		background: var(--st-border);
 	}
 </style>

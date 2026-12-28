@@ -7,7 +7,7 @@
 // starts its pane at the top. API users, logs and hooks are route stubs, so the
 // worker's real data never decides the result.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, showSidebar, waitAddress } from './lib/app.mjs';
+import { expect, gotoApp, openPlace, waitAddress } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const user = { id: 'u1', name: 'Build bot', description: '', project_id: null, profile_id: null, model: null, effort: null, permission_mode: null, allowed_agents: [], is_active: true, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z', last_used_at: null };
@@ -34,8 +34,7 @@ async function stub(page, { users = [] } = {}) {
 async function openSettings(page, status, width) {
  await page.setViewportSize({ width, height: 800 });
  await gotoApp(page, status);
- const nav = page.getByRole('navigation', { name: 'Workspace', exact: true });
- await nav.getByRole('button', { name: 'Settings', exact: true }).click();
+ await openPlace(page, 'Settings');
  await settingsNav(page).waitFor();
 }
 
@@ -72,13 +71,13 @@ const hookTitle = page => page.locator('[data-settings-heading="detail"]').filte
 await runJourney({ name: 'settings-narrow-collection', browser: async () => ({ context: { serviceWorkers: 'block' } }), allow: DEV_INSTANCE_NOISE, cases: [
  {
   // #1582: on a phone the detail replaces the list in one scroller. It opens at
-  // its top with the title below the top bar, Back returns to where the list
+  // its top with the title below the bar that holds Back, Back returns to where the list
   // was, and reopening the same item starts its own scrolled pane at the top.
   name: 'phone-detail-opens-at-top', viewports: ['phone'], throttles: ['fast'],
   async setup({ page, status }) {
    await page.route(/\/api\/v1\/hooks\/app(\?.*)?$/, route => (route.request().method() === 'GET' ? route.fulfill({ json: HOOKS }) : route.fallback()));
    await gotoApp(page, status);
-   await (await showSidebar(page)).getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Settings', exact: true }).click();
+   await openPlace(page, 'Settings');
    await settingsNav(page).waitFor();
    await category(page, 'Hooks');
    await hookRow(page).waitFor();
@@ -95,9 +94,9 @@ await runJourney({ name: 'settings-narrow-collection', browser: async () => ({ c
    await waitAddress(page, '?settings=hooks&item=hk12');
    let s = await waitScroll(page, { page: 0 });
    const titleTop = await hookTitle(page).evaluate(el => el.getBoundingClientRect().top);
-   const barBottom = await page.getByRole('banner').filter({ visible: true }).first().evaluate(el => el.getBoundingClientRect().bottom);
+   const barBottom = await page.locator('.st-back-row').filter({ visible: true }).first().evaluate(el => el.getBoundingClientRect().bottom);
    expect(s.page === 0, `the detail opens at its top (${s.page})`);
-   expect(titleTop >= barBottom, `the title is below the top bar (title ${Math.round(titleTop)}, bar ${Math.round(barBottom)})`);
+   expect(titleTop >= barBottom, `the title is below the bar with Back (title ${Math.round(titleTop)}, bar ${Math.round(barBottom)})`);
 
    await mark('scroll the detail, Back returns to the list where it was');
    await page.evaluate(() => { document.querySelector('.settings-viewport').scrollTo({ top: 200 }); document.querySelector('.settings-shell .st-dpane').scrollTo({ top: 200 }); });

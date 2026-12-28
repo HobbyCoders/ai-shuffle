@@ -9,7 +9,6 @@ import '$lib/stores/modelFavorites.svelte';
 import '$lib/stores/files.svelte';
 import '$lib/stores/groups.svelte';
 import '$lib/stores/layout.svelte';
-import '$lib/stores/sidebar-prefs.svelte';
 import '$lib/stores/expansion-preferences';
 import '$lib/stores/install-prompt-preference.svelte';
 import '$lib/stores/sessionMode.svelte';

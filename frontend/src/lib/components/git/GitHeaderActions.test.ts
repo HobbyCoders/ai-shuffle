@@ -6,7 +6,8 @@
  * header-dropdowns and gitActionPreferences singletons) so we can drive the
  * panel and its option popovers end-to-end. Covered:
  *  - the header button's label follows the priority ladder (conflicts,
- *    behind, uncommitted changes, to push, open PR, up to date)
+ *    behind, uncommitted changes, to push, open PR), and the button is absent
+ *    when there is nothing to say or do
  *  - the row-visibility matrix inside the panel (Commit / Create PR / Ship It /
  *    Push / Pull enable for the right repo state)
  *  - the panel opens from the button; Escape and outside-click close it; a
@@ -145,8 +146,9 @@ import { vaultSummary } from '$lib/stores/vault';
 // ── Scenario setup ──────────────────────────────────────────────────────────
 
 /** Dirty tree on a feature branch → Commit + Ship It enable. */
-function dirtyFeatureBranch() {
+function dirtyFeatureBranch(checkoutKey = 'p1') {
 	setSnapshot({
+		checkoutKey,
 		status: {
 			current_branch: 'feature/x',
 			default_branch: 'main',
@@ -228,11 +230,15 @@ const queryPanel = () => screen.queryByRole('dialog', { name: 'Git actions' });
 /** An action's option popover (GitActionOptionsDropdown labels itself "<action> options"). */
 const popover = (action: string) => screen.getByRole('region', { name: `${action} options` });
 const queryPopover = (action: string) => screen.queryByRole('region', { name: `${action} options` });
-const row = (name: string) => within(panel()).getByRole('button', { name }) as HTMLButtonElement;
-const queryRow = (name: string) => within(panel()).queryByRole('button', { name }) as HTMLButtonElement | null;
+/** The panel's one large next step, and its other names for a next step. */
+const COMMIT = /^Commit \d+ files?/, PUSH = /^Push \d+ commits?/, PULL = /^Pull \d+ commits?/, OPEN_PR = 'Open a pull request';
+const row = (name: string | RegExp) => within(panel()).getByRole('button', { name }) as HTMLButtonElement;
+const queryRow = (name: string | RegExp) => within(panel()).queryByRole('button', { name }) as HTMLButtonElement | null;
 
 async function openPanel() {
 	await fireEvent.click(trigger());
+	const more = queryRow('More');
+	if (more?.getAttribute('aria-expanded') === 'false') await fireEvent.click(more);
 	return panel();
 }
 
@@ -304,13 +310,12 @@ describe('GitHeaderActions untracked-only changes', () => {
 		const { handlers } = renderHeader();
 		await openPanel();
 		expect(panel().textContent).not.toContain('Working tree is clean');
-		expect(panel().textContent).toContain('Changed files · 1');
+		expect(panel().textContent).toContain('1 file changed');
 		expect(panel().textContent).toContain('lt1005-red-square.png');
-		const commit = row('Commit');
+		const commit = row(COMMIT);
 		expect(commit.disabled).toBe(false);
-		expect(commit.textContent).toContain('1 file');
-		expect(commit.textContent).not.toContain('nothing new');
-		expect(row('Push').textContent).toContain('commit first');
+		expect(commit.textContent).toBe('Commit 1 file and push');
+		expect(queryRow(PUSH)).toBeNull();
 		await fireEvent.click(commit);
 		expect(handlers.onClickCommit).toHaveBeenCalledWith();
 	});
@@ -359,7 +364,7 @@ describe('GitHeaderActions panel rows', () => {
 		dirtyFeatureBranch();
 		const { rerender } = renderHeader({ worktreeBranch: null });
 		await openPanel();
-		expect(row('Commit').disabled).toBe(false);
+		expect(row(COMMIT).disabled).toBe(false);
 
 		// A status poll reports "not a repository" (an unreadable checkout) while
 		// the earlier diff stats stay in the store.
@@ -376,7 +381,7 @@ describe('GitHeaderActions panel rows', () => {
 		await rerender({ isGitRepo: true });
 		expect(trigger().textContent).toContain('+5');
 		await openPanel();
-		expect(row('Commit').disabled).toBe(false);
+		expect(row(COMMIT).disabled).toBe(false);
 	});
 
 	it('does not conceal a failed revalidation behind earlier plain-folder status', () => {
@@ -460,10 +465,10 @@ describe('GitHeaderActions panel rows', () => {
 		gitActionPreferences.setCleanupAfterMerge(false);
 		const { handlers } = renderHeader();
 		await openPanel();
-		const button = row('Ship It');
+		const button = row('Merge #42');
 		expect(button.title).toBe('Merge PR #42');
-		expect(row('Commit').disabled).toBe(true);
-		expect(queryRow('Create PR')).toBeNull();
+		expect(queryRow(COMMIT)).toBeNull();
+		expect(queryRow(OPEN_PR)).toBeNull();
 		await fireEvent.click(button);
 		expect(handlers.onClickShipIt).toHaveBeenCalledOnce();
 		// Operation feedback stays in this workspace: the panel is still open, so
@@ -501,18 +506,19 @@ describe('GitHeaderActions panel rows', () => {
 		};
 		setSnapshot(snapshot);
 		renderHeader();
+		expect(trigger().textContent).toContain('Merged');
 		await openPanel();
-		expect(row('Create PR').disabled).toBe(true);
+		expect(queryRow(OPEN_PR)).toBeNull();
 		expect(queryRow('Ship It')).toBeNull();
 
 		setSnapshot({ ...snapshot, diffStats: { additions: 1, deletions: 0, files_changed: 1 } });
 		await tick();
-		expect(row('Commit').disabled).toBe(false);
+		expect(row(COMMIT).disabled).toBe(false);
 		expect(row('Ship It')).toBeTruthy();
 
 		setSnapshot({ ...snapshot, status: { ...snapshot.status, head_commit: 'b'.repeat(12) } });
 		await tick();
-		expect(row('Create PR').disabled).toBe(false);
+		expect(row(OPEN_PR).disabled).toBe(false);
 		expect(row('Ship It')).toBeTruthy();
 	});
 
@@ -520,13 +526,13 @@ describe('GitHeaderActions panel rows', () => {
 		// The header itself no longer requires GitHub auth — local git has to keep
 		// working when `gh` is down. That means the gh-BACKED actions now need
 		// their own gate, or they would render as rows guaranteed to fail.
-		it('disables Create PR and hides Ship It when GitHub is unavailable', async () => {
+		it('hides Create PR and Ship It when GitHub is unavailable', async () => {
 			cleanAheadBranch();
 			renderHeader({ githubAvailable: false });
 			await openPanel();
-			expect(row('Create PR').disabled).toBe(true);
+			expect(queryRow(OPEN_PR)).toBeNull();
 			expect(queryRow('Ship It')).toBeNull();
-			expect(within(panel()).getByText('Needs GitHub or GitLab')).toBeTruthy();
+			expect(within(panel()).getByText('Pull requests need GitHub or GitLab.')).toBeTruthy();
 		});
 
 		it('still offers the LOCAL actions when GitHub is unavailable', async () => {
@@ -534,7 +540,7 @@ describe('GitHeaderActions panel rows', () => {
 			renderHeader({ githubAvailable: false });
 			await openPanel();
 			// Push is plain git — losing gh must not take it away.
-			expect(row('Push').disabled).toBe(false);
+			expect(row(PUSH).disabled).toBe(false);
 		});
 	});
 
@@ -542,9 +548,9 @@ describe('GitHeaderActions panel rows', () => {
 		cleanAheadBranch();
 		renderHeader();
 		await openPanel();
-		expect(row('Push').disabled).toBe(false);
+		expect(row(PUSH).disabled).toBe(false);
 		expect(row('Push options')).toBeTruthy();
-		expect(row('Create PR').disabled).toBe(false);
+		expect(row(OPEN_PR).disabled).toBe(false);
 		expect(row('Pull request options')).toBeTruthy();
 	});
 
@@ -552,7 +558,7 @@ describe('GitHeaderActions panel rows', () => {
 		behindBranch();
 		renderHeader();
 		await openPanel();
-		expect(row('Pull').disabled).toBe(false);
+		expect(row(PULL).disabled).toBe(false);
 		expect(row('Pull options')).toBeTruthy();
 	});
 
@@ -565,7 +571,7 @@ describe('GitHeaderActions panel rows', () => {
 		const shipBtn = row('Ship It');
 		expect(shipBtn.disabled).toBe(true);
 		expect(shipBtn.title).toContain('merge conflicts');
-		expect(shipBtn.textContent).toContain('Fix conflicts first');
+		expect(within(panel()).getByText(/PR #42 has merge conflicts/)).toBeTruthy();
 	});
 
 	it('keeps Ship It enabled when mergeability is unknown (null)', async () => {
@@ -584,7 +590,7 @@ describe('GitHeaderActions panel rows', () => {
 		await openPanel();
 		const link = within(panel()).getByRole('link', { name: 'Open MR !7 on GitLab' }) as HTMLAnchorElement;
 		expect(link.href).toBe('http://gl/acme/app/-/merge_requests/7');
-		expect(within(panel()).getByText('Open merge request')).toBeTruthy();
+		expect(within(panel()).getByText('Merge request !7')).toBeTruthy();
 		expect(within(panel()).queryByText(/Merge when green/)).toBeNull();
 	});
 
@@ -607,7 +613,7 @@ describe('GitHeaderActions panel rows', () => {
 		});
 		renderHeader();
 		await openPanel();
-		expect(row('Create PR').disabled).toBe(false);
+		expect(row(OPEN_PR).disabled).toBe(false);
 	});
 });
 
@@ -633,10 +639,8 @@ describe('GitHeaderActions default branch', () => {
 			]
 		});
 		renderHeader();
-		expect(trigger().title).toBe('Up to date with master');
-		await openPanel();
-		expect(row('Create PR').disabled).toBe(true);
-		expect(queryRow('Ship It')).toBeNull();
+		// Nothing to say and nothing to do: no button at all.
+		expect(screen.queryByRole('button', { name: /^Git actions:/ })).toBeNull();
 	});
 });
 
@@ -653,7 +657,7 @@ describe('GitHeaderActions quick commit on the default branch (#1659)', () => {
 		dirtyMain();
 		const { handlers } = renderHeader();
 		await openPanel();
-		await fireEvent.click(row('Commit'));
+		await fireEvent.click(row(COMMIT));
 		expect(handlers.onClickCommit).not.toHaveBeenCalled();
 		expect(popover('commit')).toBeTruthy();
 	});
@@ -663,7 +667,7 @@ describe('GitHeaderActions quick commit on the default branch (#1659)', () => {
 		dirtyMain();
 		const { handlers } = renderHeader();
 		await openPanel();
-		await fireEvent.click(row('Commit'));
+		await fireEvent.click(row(COMMIT));
 		expect(handlers.onClickCommit).toHaveBeenCalledWith();
 	});
 });
@@ -731,7 +735,7 @@ describe('GitHeaderActions failed PR lookup', () => {
 		expect(trigger().title).toContain('last known state');
 		await openPanel();
 		// NEVER "Create PR" because a lookup blipped.
-		expect(queryRow('Create PR')).toBeNull();
+		expect(queryRow(OPEN_PR)).toBeNull();
 		expect(within(panel()).getByRole('link', { name: 'Open PR #12 on GitHub' })).toBeTruthy();
 		expect(row('Ship It')).toBeTruthy();
 		expect(row('Ship It').title).toContain('last known state');
@@ -760,14 +764,13 @@ describe('GitHeaderActions failed PR lookup', () => {
 		await openPanel();
 		expect(within(panel()).getByRole('link', { name: 'Open PR #7 on GitHub (last known)' })).toBeTruthy();
 		// Neither Create PR nor Ship It, and none of the open-PR writes.
-		for (const name of ['Create PR', 'Ship It', 'Ship It options', 'Pull request options']) {
+		for (const name of [OPEN_PR, 'Ship It', 'Ship It options', 'Pull request options']) {
 			expect(queryRow(name)).toBeNull();
 		}
 		expect(within(panel()).queryAllByRole('switch')).toEqual([]);
 		const enabled = within(panel()).queryAllByRole('button').filter((b) => !(b as HTMLButtonElement).disabled);
 		expect(enabled.map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim()).filter((n) => !/^Close Git panel/.test(n ?? ''))).toEqual([]);
-		// Ship It says why it is off rather than "Nothing to ship".
-		expect(within(panel()).getByText('Waiting for GitHub')).toBeTruthy();
+		expect(within(panel()).getByText(/GitHub cannot be reached/)).toBeTruthy();
 	});
 
 	it('names GitLab for a remembered merge request even when the lookup carried no provider', async () => {
@@ -847,7 +850,7 @@ describe('GitHeaderActions panel and popover open/close', () => {
 		await openPanel();
 		await fireEvent.click(row('Commit options'));
 		await nextFrame();
-		await fireEvent.click(within(panel()).getByText('1 file changed'));
+		await fireEvent.click(within(panel()).getByText('Commit changes'));
 		expect(popover('commit')).toBeTruthy();
 		expect(screen.getAllByRole('dialog')).toHaveLength(1);
 		await fireEvent.click(screen.getByRole('button', { name: 'Back to Git actions' }));
@@ -994,6 +997,25 @@ describe('GitHeaderActions in the phone app', () => {
 		expect(within(sheet()).getByText('Git actions wait until this reply finishes.')).toBeTruthy();
 	});
 
+	it("starts a commit's settings empty, and carries no message into another project", async () => {
+		dirtyFeatureBranch('p1');
+		platform.set('mobile');
+		renderHeader({ sessionId: null });
+		const message = () => screen.getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement;
+		await fireEvent.click(trigger());
+		await fireEvent.click(step('More'));
+		await fireEvent.click(step('Commit with options'));
+		await fireEvent.input(message(), { target: { value: 'Search names' } });
+		dirtyFeatureBranch('p2');
+		await tick();
+		expect(message().value).toBe('');
+		dirtyFeatureBranch('p1');
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await waitFor(() => expect(sheet()).toBeTruthy());
+		await fireEvent.click(step('Commit with options'));
+		expect(message().value).toBe('');
+	});
+
 	it("shows an action's settings as a page: Escape goes back to Git, then closes", async () => {
 		dirtyFeatureBranch();
 		platform.set('mobile');
@@ -1030,7 +1052,7 @@ describe('GitHeaderActions handler wiring', () => {
 		});
 		// Submitting leaves the editor and returns to the panel overview.
 		expect(queryPopover('commit')).toBeNull();
-		expect(panel().querySelector('.gp-rows')).toBeTruthy();
+		expect(panel().querySelector('.steps')).toBeTruthy();
 	});
 });
 
@@ -1053,12 +1075,56 @@ describe('GitHeaderActions option persistence', () => {
 
 // ── Busy gating ─────────────────────────────────────────────────────────────
 
+describe('GitHeaderActions commit message', () => {
+	it('commits with the typed message, and keeps it until a commit used it', async () => {
+		dirtyFeatureBranch();
+		const { handlers } = renderHeader({ sessionId: 's1' });
+		await openPanel();
+		const field = () => within(panel()).getByRole('textbox', { name: 'Commit message' }) as HTMLInputElement;
+		await fireEvent.input(field(), { target: { value: ' Search names ' } });
+		await fireEvent.click(row(COMMIT));
+		expect(handlers.onClickCommit).toHaveBeenCalledWith({ message: 'Search names' });
+		mocks.gitOperationState.set({ active: true, status: 'error', title: 'Commit', steps: [{ id: 'commit', label: 'Commit changes', status: 'error', error: 'x' }] });
+		await tick();
+		expect(field().value).toBe(' Search names ');
+		mocks.gitOperationState.set({ active: true, status: 'done', title: 'Commit', steps: [{ id: 'commit', label: 'Commit changes', status: 'done' }] });
+		await tick();
+		expect(field().value).toBe('');
+	});
+
+	it("keeps a new chat's message with its checkout", async () => {
+		const [first, second] = ['p1', 'p2'];
+		dirtyFeatureBranch(first);
+		const { handlers } = renderHeader({ sessionId: null });
+		await openPanel();
+		const field = () => within(panel()).getByRole('textbox', { name: 'Commit message' }) as HTMLInputElement;
+		await fireEvent.input(field(), { target: { value: 'Search names' } });
+		dirtyFeatureBranch(second);
+		await tick();
+		expect(field().value).toBe('');
+		await fireEvent.click(row(COMMIT));
+		expect(handlers.onClickCommit).toHaveBeenCalledWith();
+		dirtyFeatureBranch(first);
+		await tick();
+		expect(field().value).toBe('Search names');
+	});
+
+	it('hands the typed message to the commit options', async () => {
+		dirtyFeatureBranch();
+		renderHeader();
+		await openPanel();
+		await fireEvent.input(within(panel()).getByRole('textbox', { name: 'Commit message' }), { target: { value: 'Search names' } });
+		await fireEvent.click(row('Commit options'));
+		expect((within(popover('commit')).getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement).value).toBe('Search names');
+	});
+});
+
 describe('GitHeaderActions busy gating', () => {
 	it('disables the row and its chevron while streaming', async () => {
 		dirtyFeatureBranch();
 		renderHeader({ isStreaming: true });
 		await openPanel();
-		expect(row('Commit').disabled).toBe(true);
+		expect(row(COMMIT).disabled).toBe(true);
 		expect(row('Commit options').disabled).toBe(true);
 	});
 

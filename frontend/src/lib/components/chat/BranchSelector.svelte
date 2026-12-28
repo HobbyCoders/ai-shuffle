@@ -29,6 +29,8 @@
 		onClickNewBranch?: () => void;
 		/** Use a stacked, full-width row and inline menu inside the mobile sheet. */
 		sheetMode?: boolean;
+		/** With `sheetMode`: the menu floats next to its tile (a desktop) instead of opening in place. */
+		floating?: boolean;
 		/**
 		 * `sentence`: the new-session hero's branch word ("on main"). The same
 		 * menu drops down centred under it. `line`: plain words under the line of
@@ -38,7 +40,7 @@
 		menuHost?: HTMLElement | null;
 	}
 
-	let { projectName = null, onClickNewBranch, sheetMode = false, variant = 'chip', menuHost = null }: Props = $props();
+	let { projectName = null, onClickNewBranch, sheetMode = false, floating = false, variant = 'chip', menuHost = null }: Props = $props();
 	const line = $derived(variant === 'line');
 	const sentence = $derived(variant === 'sentence' && !sheetMode);
 	let sentenceTrigger = $state<HTMLButtonElement | null>(null);
@@ -182,11 +184,12 @@
 		title={isStreaming ? 'Branch locked during streaming' : currentBranch ? `Branch: ${currentBranch}` : 'Select branch'}
 	><GitBranch size={14} strokeWidth={1.75} aria-hidden="true" /><span class="sentence-tok-label">{displayBranch ?? 'Current branch'}</span></button>
 	{:else if line}
-	<button type="button" class="where-tok" onclick={toggleDropdown} disabled={branchLocked} aria-label={displayBranch ? `Branch: ${displayBranch}` : 'Select branch'}
+	<button type="button" class="where-tok" onclick={toggleDropdown} disabled={branchLocked} aria-label={displayBranch ? `Branch: ${displayBranch}` : 'Select branch'} title={displayBranch || undefined}
 		aria-haspopup="menu" aria-expanded={showDropdown}
 	><span>{displayBranch ? `On ${displayBranch}` : 'Current branch'}</span>{#if !branchLocked}<ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" />{/if}</button>
 	{:else}
 	<button
+		bind:this={sentenceTrigger}
 		type="button"
 		class="ctx-chip pill branch-btn"
 		class:locked={branchLocked}
@@ -224,8 +227,8 @@
 	{/if}
 
 	{#if showDropdown}
-		<div class="branch-dropdown" class:floating={sentence} role="menu" aria-label="Branch selection"
-			bind:this={menuRef} use:hostMenu={line ? menuHost : null} use:floatingMenu={{ anchor: sentenceTrigger, align: 'start', enabled: sentence }}>
+		<div class="branch-dropdown" class:floating={sentence || floating} role="menu" aria-label="Branch selection" data-composer-owned-overlay={floating ? 'true' : undefined}
+			bind:this={menuRef} use:hostMenu={line ? menuHost : null} use:floatingMenu={{ anchor: sentenceTrigger, align: 'start', enabled: sentence || floating }}>
 			{#if showSearch}
 				<div class="dropdown-search">
 					<input

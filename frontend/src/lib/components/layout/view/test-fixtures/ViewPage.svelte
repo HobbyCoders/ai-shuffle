@@ -6,7 +6,7 @@
 	import ViewShell from '../ViewShell.svelte';
 	import ViewPanel from '../ViewPanel.svelte';
 	import PanelProbe from './PanelProbe.svelte';
-	let { active = true, contentFirst = false, readOnly = true }: { active?: boolean; contentFirst?: boolean; readOnly?: boolean } = $props();
+	let { active = true, contentFirst = false, beside = false, readOnly = true }: { active?: boolean; contentFirst?: boolean; beside?: boolean; readOnly?: boolean } = $props();
 	setContext(FEATURE_PANEL_CONTEXT, { get active() { return active; } });
 	setSettingsAccess({ get readOnly() { return readOnly; } });
 	setRowContext({ id: 'probe', label: 'Bridged switch', labelId: 'probe-label', hintId: undefined, expansionId: 'probe-expand' });
@@ -14,7 +14,7 @@
 	let item = $state('a');
 </script>
 <span id="probe-label">Bridged switch</span>
-<ViewShell label="Probe" {contentFirst} detailOpen={detail} detailKey={item} onBack={() => detail = false}>
+<ViewShell label="Probe" {contentFirst} {beside} detailOpen={detail} detailKey={item} onBack={() => detail = false}>
 	{#snippet panel()}
 		<ViewPanel title="Probe"><PanelProbe /><button onclick={() => detail = true}>Open detail</button><button onclick={() => { detail = true; item = 'b'; }}>Open item B</button></ViewPanel>
 	{/snippet}

@@ -10,7 +10,7 @@ import { get } from 'svelte/store';
 import { composerPreferences } from '$lib/stores/composer-preferences';
 import { activeSession } from '$lib/stores/active-session';
 import { hydrateModelRegistry } from '$lib/constants/models';
-import ControlsDock from '$lib/components/chat/ControlsDock.svelte';
+import ComposerControls from '$lib/test-stubs/ComposerControls.svelte';
 import '$lib/test-stubs/composer-dom';
 import { effortRegistryFixture } from '$lib/test-stubs/effort-registry';
 import { installMobileShell } from './register';
@@ -51,11 +51,11 @@ afterEach(() => {
 	document.querySelectorAll('.mcp-portal').forEach((n) => n.remove());
 });
 
-const effortButton = () => document.querySelector<HTMLButtonElement>('.effort-btn')!;
+const effortButton = () => document.querySelector<HTMLButtonElement>('[data-line="effort"]')!;
 
 describe('the effort label shows the speed tier', () => {
 	it('drops the tier as soon as the model falls back, and restores the pick per model', async () => {
-		render(ControlsDock, { props: {} });
+		render(ComposerControls);
 		await tick();
 		await fireEvent.click(screen.getByRole('button', { name: /^Effort:/ }));
 		// The corner bolt cycles Standard -> Fast -> Ultrafast.

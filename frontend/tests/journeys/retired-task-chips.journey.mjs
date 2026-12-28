@@ -24,6 +24,7 @@ import {
 	pickAccess,
 	scriptTag,
 	showSidebar,
+	startNewChat,
 	typeAndSend,
 	uniq,
 	waitChat
@@ -114,10 +115,9 @@ async function expectNoChips(page, called, { title = TITLE } = {}) {
 	expect(called.length === 0, `no call to the old endpoints: ${called.join(', ')}`);
 }
 
-/** Leave the open chat for a new one, from the sidebar's New chat. */
+/** Leave the open chat for a new one, from the sidebar's Ask anything. */
 async function leaveChat(page) {
-	await showSidebar(page);
-	await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'New chat', exact: true }).click();
+	await startNewChat(page);
 	await waitChat(page, { surface: 'new' });
 }
 

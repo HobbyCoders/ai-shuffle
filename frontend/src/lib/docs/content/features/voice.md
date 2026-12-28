@@ -100,7 +100,7 @@ You can call any of your chats at any time, even while its agent is busy. A call
 
 ## Calling a chat another worker runs
 
-You can call a chat that runs on another of your workers, or pick another worker in the "Runs on" sentence of a new chat and press **Talk**. The call runs on the worker you are connected to, with that worker's voice settings and voice login. What you ask for goes to the chat on the worker that runs it, as a typed message would, and that worker records it. Replies, finished jobs and approval questions reach the call as that worker's chat updates arrive.
+You can call a chat that runs on another of your workers, or pick another worker in a new chat (tap the worker's name under your words) and press **Talk**. The call runs on the worker you are connected to, with that worker's voice settings and voice login. What you ask for goes to the chat on the worker that runs it, as a typed message would, and that worker records it. Replies, finished jobs and approval questions reach the call as that worker's chat updates arrive.
 
 - The spoken back-and-forth is not saved in that chat. Only your requests and the agent's replies are.
 - Spoken yes and no answers are sent to the worker that runs the chat.

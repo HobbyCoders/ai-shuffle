@@ -19,10 +19,9 @@ import {
 	composer,
 	countText,
 	expect,
-	newChatHero,
-	noProjectPicked,
 	gotoApp,
-	pick,
+	noProjectPicked,
+	pickAgent,
 	scriptTag,
 	startPhoneChat,
 	typeAndSend,
@@ -47,14 +46,7 @@ async function startClaudeChat({ page, status, variant }) {
 		await gotoApp(page, status);
 	}
 	await waitChat(page, { surface: 'new' });
-	const hero = newChatHero(page);
-	const menu = page.getByRole('menu', { name: 'Agent selection' });
-	await pick(
-		hero.getByRole('button', { name: /^Agent:/ }),
-		menu,
-		menu.getByRole('button', { name: 'Dev (Claude Code)', exact: true }),
-		hero.getByRole('button', { name: 'Agent: Dev (Claude Code)' })
-	);
+	await pickAgent(page, 'Dev (Claude Code)');
 	expect(await noProjectPicked(page).isVisible(), 'fresh chat has no project');
 }
 

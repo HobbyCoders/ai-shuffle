@@ -10,11 +10,12 @@ The **Files** page lets you browse your workspace and manage its files without l
 
 ## Use the file browser
 
-Open **Files** in the sidebar. From there you can:
+Open **Files** from the menu at the foot of the side panel. From there you can:
 
 - move between folders with the path at the top;
 - show or hide hidden files;
 - upload files by dragging them in or with the upload button;
+- open a text file or a picture to read it on the page, then go back to its folder;
 - download a file;
 - create, rename and delete files and folders.
 - select several files or folders and delete them together. In the folder list, point at a folder and tick its box, or use **Ctrl** (**Cmd** on a Mac) and **Shift** clicks. On a phone, tap **Select** or hold a folder. A large folder can take a while to delete: the page says what is being deleted, and greys it out, until it is gone.

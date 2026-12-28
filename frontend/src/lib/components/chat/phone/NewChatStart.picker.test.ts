@@ -1,12 +1,10 @@
 /**
- * The new-session sentence: "Runs on <worker> in <project> on <branch> in
- * <a worktree>." / "Runs on <worker> with <no project>." Each part is a real
- * button that opens its menu; branch and worktree only for a git project; the
- * worker's online dot never shows in the sentence. Cmd/Ctrl+P (AppPage's
- * shortcut, through `openProjectPicker`) opens its project picker.
+ * A new chat's page on a desktop: branch and worktree only for a git project,
+ * and Cmd/Ctrl+P (AppPage's shortcut, through `openProjectPicker`) opens the
+ * project picker on "More", with the caret back in the words afterwards.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
 const m = vi.hoisted(() => ({
@@ -19,11 +17,12 @@ const m = vi.hoisted(() => ({
 const stores = vi.hoisted(() => ({}) as Record<string, import('svelte/store').Writable<unknown>>);
 
 vi.mock('$lib/stores/active-session', async () => {
-	const { writable } = await import('svelte/store');
-	stores.session = writable({});
+	const { get, writable } = await import('svelte/store');
+	stores.session = writable({ sessionId: null });
 	return {
 		activeSession: {
 			subscribe: stores.session.subscribe,
+			get current() { return get(stores.session); },
 			setWorktreeIntent: (intent: string) => {
 				m.setWorktreeIntent(intent);
 				stores.session.update((s) => ({ ...(s as object), worktreeIntent: intent }));
@@ -43,9 +42,10 @@ vi.mock('$lib/stores/app-data.svelte', async () => {
 	return {
 		projects: stores.projects,
 		clusterProjects: writable([]),
+		projectCatalogReady: writable(true),
 		profiles: writable([]),
 		profilesLoaded: writable(true),
-		sessions: writable([]),
+		sessions: Object.assign(writable([]), { current: [] }),
 		appData: { loadClusterProjects: vi.fn(), current: { projects: [], clusterProjects: [] } }
 	};
 });
@@ -82,7 +82,7 @@ vi.mock('$lib/api/installs', () => ({
 
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 
-import NewSessionSentence from './NewSessionSentence.svelte';
+import NewChatStart from './NewChatStart.svelte';
 import { openProjectPicker } from '$lib/services/project-picker';
 import { resetWorkerPresence } from '$lib/stores/worker-presence';
 import TiptapEditor from '$lib/components/chat/TiptapEditor.svelte';
@@ -101,12 +101,14 @@ function session(over: Record<string, unknown> = {}) {
 	});
 }
 
-/**
- * The sentence's words. Whitespace inside each word's wrapper is markup only
- * (the wrappers are inline-flex, so it never renders), hence the " ." fold.
- */
-const text = () => (screen.getByRole('group', { name: 'Where this session runs' }).textContent ?? '')
-	.replace(/\s+/g, ' ').replace(/ \./g, '.').trim();
+/** The page as ChatInput mounts it on a desktop: "More" is the picker's anchor. */
+function mountPage() {
+	const page = document.createElement('div');
+	page.className = 'chat-input-wrapper';
+	page.innerHTML = '<button type="button" data-project-control>More</button><div></div>';
+	document.body.append(page);
+	return render(NewChatStart, { target: page.lastElementChild as HTMLElement, props: { sheetOpen: false, onOpenSheet: vi.fn(), onOpenAgent: vi.fn() } });
+}
 
 beforeEach(() => {
 	resetWorkerPresence();
@@ -118,29 +120,67 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	document.body.replaceChildren();
 	vi.clearAllMocks();
 	resetWorkerPresence();
 });
 
-describe('NewSessionSentence', () => {
+describe('NewChatStart on a desktop', () => {
 	it('drops branch and worktree for a folder that is not a git repository', async () => {
 		session({ worktreeIntent: 'local' });
 		stores.git.set({ hydrated: true, projectId: 'p1', sessionId: null, worktreeId: null, status: { is_git_repo: false } });
-		render(NewSessionSentence);
-		await waitFor(() => expect(text()).toBe('office-pc ai-shuffle'));
+		mountPage();
+		await tick();
+		expect(screen.queryByRole('group', { name: 'Branch and worktree' })).toBeNull();
 	});
 
-	it('opens the worker list from the worker word, offline workers disabled', async () => {
-		render(NewSessionSentence);
-		await fireEvent.click(await screen.findByRole('button', { name: /^Runs on office-pc$/ }));
-		await waitFor(() => expect(screen.getAllByRole('menuitemradio')).toHaveLength(2));
-		const rows = screen.getAllByRole('menuitemradio') as HTMLButtonElement[];
-		expect(rows[0].textContent).toContain('office-pc');
-		expect(rows[0].getAttribute('aria-checked')).toBe('true');
-		expect(rows[1].textContent).toContain('laptop');
-		expect(rows[1].disabled || rows[1].getAttribute('aria-disabled') === 'true').toBe(true);
-		// The menu hangs from <body>, centred under the word.
-		expect(screen.getByRole('menu').parentElement).toBe(document.body);
+	describe('the branch and the worktree', () => {
+		let words: HTMLElement;
+		beforeEach(() => {
+			vi.stubGlobal('matchMedia', () => ({ matches: true }));
+			stores.git.set({ hydrated: true, projectId: 'p1', sessionId: null, worktreeId: null, status: { is_git_repo: true, current_branch: 'main' } });
+			words = document.createElement('div');
+			words.dataset.composerEditor = '';
+			words.tabIndex = 0;
+			document.body.append(words);
+		});
+		afterEach(() => { vi.stubGlobal('matchMedia', undefined); });
+
+		it('a press gives the caret back to the words, so Enter sends', async () => {
+			session({ worktreeIntent: 'local' });
+			mountPage();
+			await tick();
+			words.focus();
+			const fork = screen.getByRole('switch', { name: 'Worktree' });
+			// A press takes no focus of its own here.
+			expect(await fireEvent.mouseDown(fork)).toBe(false);
+			fork.focus();
+			await fireEvent.click(fork, { detail: 1 });
+			await tick();
+			expect(m.setWorktreeIntent).toHaveBeenCalledWith('worktree');
+			expect(document.activeElement).toBe(words);
+		});
+
+		it('the keyboard stays on the switch it used', async () => {
+			mountPage();
+			await tick();
+			const fork = screen.getByRole('switch', { name: 'Worktree' });
+			fork.focus();
+			await fireEvent.click(fork, { detail: 0 });
+			await tick();
+			expect(document.activeElement).toBe(fork);
+		});
+
+		it('so does a branch picked from the list', async () => {
+			mountPage();
+			await tick();
+			await fireEvent.click(screen.getByRole('button', { name: /^Worktree branch/ }), { detail: 1 });
+			const auto = await screen.findByRole('button', { name: /^Auto/ });
+			auto.focus();
+			await fireEvent.click(auto, { detail: 1 });
+			await tick();
+			expect(document.activeElement).toBe(words);
+		});
 	});
 
 	describe('Cmd/Ctrl+P', () => {
@@ -173,7 +213,7 @@ describe('NewSessionSentence', () => {
 		}
 		async function noProjectScreen() {
 			session({ project: '', projectV2Id: null });
-			render(NewSessionSentence);
+			mountPage();
 			await tick();
 		}
 		async function openThenEscape() {
@@ -185,13 +225,13 @@ describe('NewSessionSentence', () => {
 		}
 		beforeEach(async () => { await mountComposer(); });
 
-		it('declines with no new-session row on screen, so the browser keeps the key', () => {
+		it('declines with no new chat on screen, so the browser keeps the key', () => {
 			expect(openProjectPicker()).toBe(false);
 		});
 
 		it('declines once the chat is a saved session', async () => {
 			session({ sessionId: 'chat-1' });
-			render(NewSessionSentence);
+			mountPage();
 			await tick();
 			expect(openProjectPicker()).toBe(false);
 			expect(screen.queryByRole('dialog')).toBeNull();
@@ -203,7 +243,6 @@ describe('NewSessionSentence', () => {
 			expect(openProjectPicker()).toBe(true);
 			await tick();
 			expect(document.activeElement).toBe(searchBox());
-			expect(screen.getByRole('button', { name: /^No project\. Add a project/ }).getAttribute('aria-expanded')).toBe('true');
 			await fireEvent.keyDown(searchBox(), { key: 'Escape' });
 			expect(screen.queryByRole('textbox', { name: 'Search projects' })).toBeNull();
 			expect(document.activeElement).toBe(editor);
@@ -274,10 +313,8 @@ describe('NewSessionSentence', () => {
 			});
 		});
 
-		it('switches a picked project from the project word, "No project" clearing it', async () => {
-			render(NewSessionSentence);
-			const word = await screen.findByRole('button', { name: /^Workspace folders: ai-shuffle$/ });
-			expect(word.getAttribute('aria-keyshortcuts')).toMatch(/^(Control|Meta)\+P$/);
+		it('switches a picked project from the same picker, "No project" clearing it', async () => {
+			mountPage();
 			composer.view.focus();
 			expect(openProjectPicker()).toBe(true);
 			await tick();

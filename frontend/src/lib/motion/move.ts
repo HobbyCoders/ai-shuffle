@@ -14,6 +14,8 @@ export interface PlayOptions {
 	fill?: FillMode;
 	/** flyText: what the source says where the page draws it itself (a placeholder). */
 	text?: string;
+	/** flyText: up first, then sideways, for a title that has text under it. */
+	rise?: boolean;
 }
 
 const FALLBACK_EASING = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
@@ -57,40 +59,142 @@ export function typeOf(style: CSSStyleDeclaration) {
 	return { fontFamily, fontSize, fontWeight, fontStyle, fontFeatureSettings, letterSpacing, lineHeight };
 }
 
+interface TextPlace {
+	/** Where its first line starts, and the middle of that line. */
+	left: number;
+	mid: number;
+	/** The right edge its words may reach. */
+	right: number;
+	oneLine: boolean;
+	/** Cut short with an ellipsis. */
+	cut: boolean;
+	style: CSSStyleDeclaration;
+}
+
+const lineOf = (style: CSSStyleDeclaration) => parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+
+/** Where an element draws its text: the words themselves, whatever box and line height they stand in. */
+function textPlace(el: HTMLElement): TextPlace {
+	const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+	let node = words.nextNode() as Text | null;
+	while (node && !node.data.trim()) node = words.nextNode() as Text | null;
+	const parent = node?.parentElement;
+	if (node && parent) {
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		const lines = [...(range.getClientRects?.() ?? [])];
+		if (lines[0]?.width) {
+			return {
+				left: lines[0].left, mid: (lines[0].top + lines[0].bottom) / 2, right: parent.getBoundingClientRect().right,
+				oneLine: lines.every((line) => Math.abs(line.top - lines[0].top) < 2),
+				cut: parent.scrollWidth > parent.clientWidth + 1 && getComputedStyle(parent).textOverflow === 'ellipsis',
+				style: getComputedStyle(parent)
+			};
+		}
+	}
+	// Drawn by the page itself: the value of a field, or an empty editor's placeholder.
+	const host = el.querySelector<HTMLElement>('.is-editor-empty') ?? el;
+	const placeholder = getComputedStyle(host, '::before');
+	const style = placeholder.content && !['none', 'normal'].includes(placeholder.content) ? placeholder : getComputedStyle(host);
+	const inset = getComputedStyle(host);
+	const box = host.getBoundingClientRect();
+	const line = lineOf(style);
+	const top = box.top + (parseFloat(inset.borderTopWidth) || 0) + (parseFloat(inset.paddingTop) || 0);
+	return {
+		left: box.left + (parseFloat(inset.borderLeftWidth) || 0) + (parseFloat(inset.paddingLeft) || 0),
+		mid: host instanceof HTMLInputElement ? box.top + box.height / 2 : top + line / 2,
+		right: box.right, oneLine: host instanceof HTMLInputElement || box.height < line * 1.9, cut: false, style
+	};
+}
+
 /**
  * Fly a copy of some text from one place to another over a view change, then
  * show the real target. The copy sits on <body>, so the screens under it can
- * swap freely. `target` is asked for on the next frame, after the new view is
- * in the DOM; when it answers null the copy just goes away.
+ * swap freely. `target` is asked for once the new view is in the DOM; when it
+ * answers null the copy just goes away.
+ *
+ * One line turns into the other on its way: size, weight, spacing and colour.
+ * It is set in the target's own type and only starts out scaled, so its last
+ * frame is the target. What starts on several lines keeps its own type.
  */
 export async function flyText(source: HTMLElement, target: () => HTMLElement | null, options: PlayOptions = {}): Promise<void> {
 	if (reducedMotion() || typeof source.animate !== 'function') return;
-	const from = source.getBoundingClientRect();
-	if (!from.width) return;
-	const style = getComputedStyle(source);
+	if (!source.getBoundingClientRect().width) return;
+	const { text, rise = false, ...timing } = options;
+	const from = textPlace(source);
+	// Live styles change with the page: what is needed later is read now.
+	const was = { ...typeOf(from.style), color: from.style.color };
+	const line = lineOf(from.style);
 	const ghost = document.createElement('div');
-	ghost.textContent = options.text ?? source.textContent;
+	ghost.textContent = text ?? (source.textContent ?? '').trim();
 	ghost.setAttribute('aria-hidden', 'true');
 	Object.assign(ghost.style, {
-		position: 'fixed', left: `${from.left}px`, top: `${from.top}px`, width: `${Math.ceil(from.width) + 1}px`, zIndex: '400',
-		...typeOf(style), color: style.color,
-		whiteSpace: style.whiteSpace, overflow: 'hidden', textOverflow: 'ellipsis', pointerEvents: 'none', transformOrigin: '0 0'
+		position: 'fixed', left: `${from.left}px`, top: `${from.mid - line / 2}px`, width: `${Math.ceil(from.right - from.left) + 1}px`, zIndex: '400',
+		...was, lineHeight: `${line}px`,
+		whiteSpace: from.oneLine ? 'nowrap' : from.style.whiteSpace, overflow: 'hidden', textOverflow: 'ellipsis', pointerEvents: 'none', transformOrigin: '0 0'
 	});
 	document.body.append(ghost);
+	const frame = () => new Promise((done) => requestAnimationFrame(done));
+	// An animation, not a style: two flights to one target cannot leave it hidden.
+	const hide = (el: HTMLElement | null) => el?.animate([{ opacity: 0 }, { opacity: 0 }], { duration: 10_000 });
+	let veil: Animation | undefined;
 	try {
-		await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+		await frame();
+		const first = target();
+		veil = hide(first);
+		await frame();
 		const to = target();
 		if (!to) return;
-		const spot = to.getBoundingClientRect();
-		const scale = parseFloat(getComputedStyle(to).fontSize) / parseFloat(style.fontSize) || 1;
-		// An animation, not a style: two flights to one target cannot leave it hidden.
-		const veil = to.animate([{ opacity: 0 }, { opacity: 0 }], { duration: 10_000 });
-		await settled(play(ghost, [
-			{ transform: 'none' },
-			{ transform: `translate(${spot.left - from.left}px, ${spot.top - from.top}px) scale(${scale})` }
-		], { spring: springs.move, fill: 'both', ...options }));
-		veil.cancel();
+		if (to !== first) {
+			veil?.cancel();
+			veil = hide(to);
+		}
+		const spot = textPlace(to);
+		const scale = parseFloat(was.fontSize) / parseFloat(spot.style.fontSize) || 1;
+		const x = from.left - spot.left;
+		const y = from.mid - spot.mid;
+		const rides = { spring: springs.move, fill: 'both' as const, ...timing };
+		if (!from.oneLine) {
+			await settled(play(ghost, [
+				{ transform: 'none' },
+				{ transform: `translate(${-x}px, ${spot.mid - line / scale / 2 - (from.mid - line / 2)}px) scale(${1 / scale})` }
+			], rides));
+			return;
+		}
+		const height = lineOf(spot.style);
+		const type = typeOf(spot.style);
+		Object.assign(ghost.style, type, { left: `${spot.left}px`, top: `${spot.mid - height / 2}px`, width: 'max-content', lineHeight: `${height}px`, color: spot.style.color, overflow: 'visible', transformOrigin: `0 ${height / 2}px` });
+		// More lines than it had: wrapped as they will be, they open under the first.
+		if (!spot.oneLine) {
+			Object.assign(ghost.style, { width: `${spot.right - spot.left}px`, whiteSpace: spot.style.whiteSpace, overflowWrap: spot.style.overflowWrap, overflowX: 'visible', overflowY: 'clip' });
+			ghost.style.setProperty('text-wrap', spot.style.getPropertyValue('text-wrap'));
+			play(ghost, [{ height: `${height}px` }, { height: `${ghost.offsetHeight}px` }], rides);
+		}
+		// Half a pixel of rounding is a visible step on landing.
+		ghost.style.top = `${spot.mid * 2 - height / 2 - textPlace(ghost).mid}px`;
+		// The ellipsis opens or closes on the way.
+		if (spot.oneLine && (from.cut || spot.cut)) {
+			const whole = ghost.getBoundingClientRect().width + 1;
+			const widths = [from.cut ? (from.right - from.left) / scale : whole, spot.cut ? spot.right - spot.left : whole];
+			Object.assign(ghost.style, { overflowX: 'clip', overflowY: 'visible', width: `${widths[1]}px` });
+			play(ghost, [{ width: `${widths[0]}px` }, { width: `${widths[1]}px` }], rides);
+		}
+		const spacing = (parseFloat(was.letterSpacing) || 0) / scale;
+		play(ghost, [{ color: was.color }, { color: spot.style.color }], rides);
+		// Other widths would wrap other words.
+		if (spot.oneLine) play(ghost, [
+			{ fontWeight: was.fontWeight, letterSpacing: `${spacing}px` },
+			{ fontWeight: type.fontWeight, letterSpacing: `${parseFloat(type.letterSpacing) || 0}px` }
+		], rides);
+		if (rise) {
+			// Up first, then over: past what stands under its new place.
+			play(ghost, [{ transform: `translateY(${y}px) scale(${scale})` }, { transform: 'none' }], { ...rides, spring: springs.quick });
+			await settled(play(ghost, [{ translate: `${x}px 0` }, { translate: '0 0' }], rides));
+		} else {
+			await settled(play(ghost, [{ transform: `translate(${x}px, ${y}px) scale(${scale})` }, { transform: 'none' }], rides));
+		}
 	} finally {
+		veil?.cancel();
 		ghost.remove();
 	}
 }

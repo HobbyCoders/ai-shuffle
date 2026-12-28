@@ -32,8 +32,8 @@
 // entry (Runs on menu) and a real agent are checked by hand on a dev instance.
 import { runJourney } from './runner.mjs';
 import {
-	AGENT, PROJECT, chatIdByToken, pick, composer, expect, expectAccess, gotoApp, openNewChat, pickAccess, scriptTag, seededChatId, showSidebar, typeAndSend, uniq,
-	waitChat, waitTurnSettled
+	AGENT, PROJECT, chatIdByToken, composer, expect, expectAccess, gotoApp, openChatSetup, openNewChat, pickAccess, pickAgent, scriptTag, seededChatId, showSidebar, typeAndSend, uniq,
+	waitChat, waitTurnSettled, withChatSetup
 } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 import { AGENT_NAME, agentRow, setSimulatedAgent, simulateOwnerAgent } from './lib/owner-agent.mjs';
@@ -55,10 +55,10 @@ async function expectTitleCount(page, want, what) {
 	expect(got === want, `${what}: the tab title counts ${want}, got ${got}`);
 }
 
-/** The chats that need the owner, as the Chats badge tells a screen reader (the drawn one stops at 9+). */
+/** The chats that need the owner, as the panel's headline counts them. */
 const badgeCount = async (page) => {
 	await showSidebar(page);
-	const told = await page.evaluate(() => document.getElementById('rail-chats-workload')?.textContent ?? '');
+	const told = await page.locator('[data-headline]').innerText();
 	return Number(told.match(/(\d+) needs? you/)?.[1] ?? 0);
 };
 
@@ -72,8 +72,8 @@ async function closeDrawer(page) {
 }
 
 /**
- * The agent row's name for a screen reader becomes `want`, and stays. The Chats
- * badge counts the agent once while that name says Needs you: `idleBadge` is
+ * The agent row's name for a screen reader becomes `want`, and stays. The
+ * headline counts the agent once while that name says Needs you: `idleBadge` is
  * its count without the agent.
  */
 async function expectRow(page, want, what, idleBadge = null) {
@@ -87,7 +87,7 @@ async function expectRow(page, want, what, idleBadge = null) {
 	if (idleBadge !== null) {
 		const badge = idleBadge + (want.includes('Needs you') ? 1 : 0);
 		const counted = await badgeCount(page);
-		expect(counted === badge, `${what}: the Chats badge counts ${badge}, got ${counted}`);
+		expect(counted === badge, `${what}: the headline counts ${badge}, got ${counted}`);
 	}
 	return row;
 }
@@ -183,21 +183,21 @@ const pickedAgentStays = {
 		await waitTurnSettled(page);
 	},
 	async act({ page, mark, variant }) {
-		const menu = page.getByRole('menu', { name: 'Agent selection' });
 		await mark('pick another agent');
-		await agentChip(page, AGENT).waitFor({ timeout: 30_000 });
-		await pick(agentChip(page, AGENT), menu, menu.getByRole('button', { name: OTHER_AGENT, exact: true }), agentChip(page, OTHER_AGENT));
+		await withChatSetup(page, () => agentChip(page, AGENT).waitFor({ timeout: 30_000 }));
+		await pickAgent(page, OTHER_AGENT);
 
 		await mark('send with it');
 		await typeAndSend(page, `again ${scriptTag(variant, 'default')}`);
 		await waitTurnSettled(page, { messagesAtLeast: 4 });
-		expect(await agentChip(page, OTHER_AGENT).isVisible(), 'the picked agent is shown after the send');
+		await withChatSetup(page, async () => expect(await agentChip(page, OTHER_AGENT).isVisible(), 'the picked agent is shown after the send'));
 	},
 	async verify({ page, status, conversation }) {
 		// Read the chat again as a device that never opened it: the tab's own copy of the chat would hide what the worker saved.
 		await page.evaluate(() => sessionStorage.clear());
 		await gotoApp(page, status, `/?session=${encodeURIComponent(conversation)}`);
 		await waitTurnSettled(page, { messagesAtLeast: 4 });
+		await openChatSetup(page);
 		await agentChip(page, OTHER_AGENT).waitFor({ timeout: 10_000 }).catch(() => {});
 		const shown = await page.getByRole('button', { name: /^Agent: / }).first().getAttribute('aria-label');
 		expect(shown === `Agent: ${OTHER_AGENT}`, `the picked agent stays after a reload, got ${JSON.stringify(shown)}`);
@@ -243,8 +243,11 @@ await runJourney({
 
 				await mark('the open conversation offers no move or delete');
 				// Pinned to its worker: the runner chip is read-only, not the Move menu.
-				expect((await page.getByRole('button', { name: /^Runner: / }).count()) === 0,
-					'the agent conversation has no Move to another worker menu');
+				await withChatSetup(page, async () => {
+					await page.locator('.ctx-chip.readonly[title^="Runs on"]').waitFor({ timeout: 10_000 });
+					expect((await page.getByRole('button', { name: /^Runner: / }).count()) === 0,
+						'the agent conversation has no Move to another worker menu');
+				});
 				await page.locator('button.title-trigger[aria-haspopup="menu"]').first().click();
 				const actions = page.getByRole('menu', { name: 'Chat actions' });
 				await actions.getByRole('menuitem', { name: 'Copy session ID' }).waitFor({ timeout: 10_000 });

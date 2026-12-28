@@ -1,17 +1,18 @@
 <script lang="ts">
 	/**
-	 * EffortControl: the phone's one effort control. The reasoning-effort bar
+	 * EffortControl: the composer's one effort control. The reasoning-effort bar
 	 * with the level in words before it and the speed's bolt after it, on the
 	 * composer's status line (ComposerLine) and in a new chat's panel
-	 * (ComposerPanel). What a speed costs, and when a change counts, is said
-	 * only when there is something to say.
+	 * (ComposerPanel). When a change of speed counts only from the next message,
+	 * it says so.
 	 */
 	import { fastAppliesNotice, speedAppliesNotice } from '$lib/utils/fast-outcome';
 	import EffortBar from '../EffortBar.svelte';
 	import SpeedBolt from '../SpeedBolt.svelte';
-	import { SPEED_NAMES, pickedSpeed, shownSpeed, ultrafastCost, type ComposerSpeed } from '../speed-tier';
+	import { SPEED_NAMES, pickedSpeed, shownSpeed, type ComposerSpeed } from '../speed-tier';
 	import '../speed-energy.css';
 	import type { ComposerSetupState } from '../composer-shell';
+	import { phoneLayout } from './phone-layout.svelte';
 
 	interface Props {
 		setup: ComposerSetupState;
@@ -29,6 +30,8 @@
 	const effortAdjusts = $derived(!!onEffort && !setup.modelLocked && (setup.effortOptions?.length ?? 0) > 0);
 	const speed = $derived(setup.speed ?? null);
 	const speedAdjusts = $derived(!!speed && !setup.modelLocked);
+	/** The status line closes on a pick, so its arrow keys wait for Enter. A desktop's panel stays open. */
+	const deferred = $derived(phoneLayout.active || !notesInFlow);
 	/** The speed the next turn asks for. */
 	const lineSpeed = $derived(speed ? shownSpeed({ ...speed, fastSupported: true }) : 'standard');
 	/** The speed the bolt shows: the newest one asked for. */
@@ -37,9 +40,6 @@
 	const notes = $derived.by(() => {
 		if (!speed || !speedAdjusts || speed.fastPending) return [];
 		const all: { id: string; text: string }[] = [];
-		if (speedNow !== 'standard') {
-			all.push(speed.ultrafastSupported ? { id: 'ultrafast-cost', text: ultrafastCost(speed.ultrafastBilling, true) } : { id: 'fast-cost', text: 'Fast costs more' });
-		}
 		if (speed.fastWaitsForNextMessage) {
 			all.push({ id: 'fast-applies-notice', text: speed.ultrafastSupported ? speedAppliesNotice(pickedSpeed(speed)) : fastAppliesNotice(speed.fastEnabled) });
 		}
@@ -51,9 +51,10 @@
 
 <div class="effort speed-energy" class:in-flow={notesInFlow} role="group" aria-label={effortAdjusts ? 'Reasoning effort' : 'Speed'}
 	class:fast-active={speedAdjusts && !!speed?.fastEnabled && !speed.fastPending} class:ultrafast-active={speedAdjusts && lineSpeed === 'ultrafast'}>
+	<span class="speed-flow" aria-hidden="true"></span>
 	{#if effortAdjusts && setup.effortOptions && onEffort}
 		<span class="level" aria-hidden="true">{level?.text}</span>
-		<EffortBar options={setup.effortOptions} value={setup.effortValue} defaultValue={setup.effortDefault} deferred names={false} bind:level onSelect={onEffort} />
+		<EffortBar options={setup.effortOptions} value={setup.effortValue} defaultValue={setup.effortDefault} {deferred} names={false} bind:level onSelect={onEffort} />
 	{:else}
 		<span class="level alone">{[setup.effort, speed?.fastPending ? 'Speed' : SPEED_NAMES[speedNow]].filter(Boolean).join(', ')}</span>
 	{/if}
@@ -75,6 +76,10 @@
 		padding: 5px 8px;
 		border-radius: 14px;
 		isolation: isolate;
+	}
+	/* The controls' own grey, made solid: the light behind them must not show through. */
+	@media (forced-colors: none) {
+		.effort { --ctl-track: color-mix(in srgb, var(--foreground) 16%, var(--under, var(--background))); }
 	}
 	.level { flex: none; min-width: 4.4em; font-size: 15px; font-weight: 550; color: var(--foreground); }
 	.effort :global(.effort-bar) { flex: 1; min-width: 0; }

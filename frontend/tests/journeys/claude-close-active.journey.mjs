@@ -1,7 +1,7 @@
 // Real delegated close through the UI rewind, with the free scripted CLI.
 import { readFileSync } from 'node:fs';
 import { runJourney } from './runner.mjs';
-import { composer, expect, gotoApp, pick, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { composer, expect, gotoApp, pickAgent, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 function cliLog(status) {
@@ -21,11 +21,7 @@ await runJourney({
 			const { page, status } = ctx;
 			await gotoApp(page, status);
 			await waitChat(page, { surface: 'new' });
-			const hero = page.getByRole('region', { name: 'New chat' });
-			const menu = page.getByRole('menu', { name: 'Agent selection' });
-			await pick(hero.getByRole('button', { name: /^Agent:/ }), menu,
-				menu.getByRole('button', { name: 'Dev (Claude Code)', exact: true }),
-				hero.getByRole('button', { name: 'Agent: Dev (Claude Code)' }));
+			await pickAgent(page, 'Dev (Claude Code)');
 			await typeAndSend(page, `retain-${uniq()} [script:default]`);
 			await waitTurnSettled(page, { messagesAtLeast: 2 });
 			const offset = cliLog(status).length;

@@ -24,7 +24,6 @@ vi.mock('$lib/stores/modelFavorites.svelte',()=>({}));
 vi.mock('$lib/stores/files.svelte',()=>({}));
 vi.mock('$lib/stores/groups.svelte',()=>({}));
 vi.mock('$lib/stores/layout.svelte',()=>({}));
-vi.mock('$lib/stores/sidebar-prefs.svelte',()=>({}));
 vi.mock('$lib/stores/sessionMode.svelte',()=>({}));
 vi.mock('$lib/stores/browser-panel.svelte',()=>({}));
 const access = vi.hoisted(() => ({get: vi.fn()}));

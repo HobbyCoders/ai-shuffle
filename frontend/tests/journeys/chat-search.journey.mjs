@@ -1,15 +1,16 @@
-// Journey: find a chat with the search box ("Search everything"). Typing on ends
+// Journey: find a chat with the search in the side panel ("Search everything"). Typing on ends
 // the search for the shorter text, or replaces its answer; "More chat results"
 // adds the rest without repeating a chat; an emptied box is back at its start; and
 // a chat found by what was said in it opens.
 import { fakeAiTag, runJourney } from './runner.mjs';
 import {
-	api, expect, gotoApp, isPhone, openNewChat, settleServiceWorker, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled
+	api, expect, gotoApp, isPhone, openNewChat, settleServiceWorker, showSidebar, startNewChat, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled
 } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const CHATS = 23; // more than the 20 of a page
-const box = (page) => page.getByRole('dialog', { name: 'Search everything' });
+/** Search takes the side panel over from the chats. */
+const box = (page) => page.getByRole('complementary', { name: 'Chats' }).getByRole('search', { name: 'Search everything' });
 const input = (page) => box(page).getByRole('textbox', { name: 'Search everything' });
 const found = (page) => box(page).getByRole('region', { name: 'Chats', exact: true });
 const queryOf = (request) => {
@@ -42,7 +43,7 @@ await runJourney({
 			expect(await page.evaluate(() => !window.isSecureContext || !!navigator.serviceWorker.controller), 'the service worker controls the page');
 			await typeAndSend(page, `${fakeAiTag(variant)} ${'Please keep this in mind for the walk home tonight. '.repeat(4)}Bring the ${ctx.word}.`);
 			await waitTurnSettled(page);
-			await (await showSidebar(page)).getByRole('button', { name: 'New chat', exact: true }).click();
+			await startNewChat(page);
 			await waitChat(page, { surface: 'new' });
 			ctx.token = `crosswalk${uniq()}`;
 			for (let i = 0; i < CHATS; i++) {

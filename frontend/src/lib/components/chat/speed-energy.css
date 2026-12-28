@@ -1,47 +1,70 @@
 /*
- * The glow and sweep behind the speed bolt while a chat is on Fast or Ultrafast:
- * the desktop's effort card and the phone's effort bar (ComposerLine). Put
- * `speed-energy` on a positioned, isolated surface, with `fast-active` and
- * `ultrafast-active` for the tier in force. It takes the surface's corners.
+ * What Fast and Ultrafast look like behind the effort bar: a soft light and thin
+ * streaks that run along it, toward the bolt, for as long as the speed is on.
+ * Ultrafast adds a second, quicker layer. There is no box: everything fades out
+ * before its edges. Nothing shows over or through a control: the bar and the bolt
+ * are solid (EffortControl), and the streaks keep above and below them, clear of
+ * the words (owner, 2026-12-27). `.speed-flow` fills the nearest positioned
+ * surface: the effort bar on the status line, with a little room around it, and
+ * the whole model card in a new chat's panel. `--bar-y` is the bar's middle in it.
+ * `fast-active` and `ultrafast-active` are on `.speed-energy` around it.
+ * Only transforms and opacity move, so a running streak is never drawn again.
  */
-
-/* Decorative energy stays behind the controls and never catches a click.
-   Three short passes celebrate activation, then settle to a quiet glow. */
-.speed-energy::before,
-.speed-energy::after {
-	content: '';
+.speed-flow {
+	--streak: color-mix(in oklch, var(--primary) 62%, transparent);
+	--light: color-mix(in oklch, var(--primary) 26%, transparent);
+	--run: 520px;
+	--mid: var(--bar-y, calc(50% + 2px));
 	position: absolute;
-	inset: 0;
+	inset: var(--flow-inset, -9px 0 -5px);
 	z-index: -1;
-	border-radius: inherit;
+	overflow: hidden;
 	pointer-events: none;
 	opacity: 0;
+	transition: opacity 0.45s ease;
+	background: linear-gradient(90deg, transparent, color-mix(in oklch, var(--primary) 9%, transparent) 45%, color-mix(in oklch, var(--primary) 17%, transparent) 88%, transparent);
+	mask-image: linear-gradient(90deg, transparent, black 16%, black 90%, transparent), linear-gradient(transparent, black 5px, black calc(100% - 5px), transparent);
+	mask-composite: intersect;
+}
+.fast-active > .speed-flow { opacity: 1; }
+
+/* One tile of streaks, repeated; it moves by exactly one tile, so the loop has no seam. */
+.speed-flow::before,
+.speed-flow::after {
+	content: '';
+	position: absolute;
+	inset: 0 0 0 calc(-1 * var(--run));
+	background-repeat: repeat-x;
+	background-size: var(--run) 100%;
+	animation: speed-flow 5.2s linear infinite paused;
+}
+.speed-flow::before {
+	background-image:
+		radial-gradient(ellipse 84px 1.5px at 96px calc(var(--mid) - 20px), var(--streak), transparent),
+		radial-gradient(ellipse 60px 1.5px at 372px calc(var(--mid) - 22px), var(--streak), transparent),
+		radial-gradient(ellipse 70px 1.5px at 236px calc(var(--mid) + 20px), var(--streak), transparent),
+		radial-gradient(ellipse 92px 1.5px at 440px calc(var(--mid) + 21px), var(--streak), transparent),
+		radial-gradient(ellipse 130px 34px at 300px var(--mid), var(--light), transparent);
+}
+.speed-flow::after {
+	opacity: 0;
+	background-image:
+		radial-gradient(ellipse 120px 2px at 190px calc(var(--mid) - 21px), var(--streak), transparent),
+		radial-gradient(ellipse 130px 2px at 400px calc(var(--mid) + 20px), var(--streak), transparent),
+		radial-gradient(ellipse 110px 34px at 120px var(--mid), var(--light), transparent);
+	animation-duration: 1.5s;
+}
+.fast-active > .speed-flow::before { animation-play-state: running; }
+.ultrafast-active > .speed-flow::before { animation-duration: 2.8s; }
+.ultrafast-active > .speed-flow::after { opacity: 1; animation-play-state: running; }
+
+@keyframes speed-flow {
+	to { transform: translateX(var(--run)); }
 }
 
-.speed-energy.fast-active::before {
-	background: radial-gradient(ellipse at top right, color-mix(in oklch, var(--primary) 13%, transparent), transparent 75%);
-	box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--primary) 28%, transparent);
-	opacity: 1;
-}
-
-.speed-energy.fast-active::after {
-	background: linear-gradient(110deg, transparent 35%, color-mix(in oklch, var(--primary) 12%, transparent) 49%, color-mix(in oklch, var(--primary) 24%, transparent) 50%, transparent 65%);
-	background-size: 300% 100%;
-	animation: fast-energy-sweep 1.6s ease-out 3;
-}
-
-/* Ultrafast: the same sweep, quicker. */
-.speed-energy.ultrafast-active::after {
-	animation-duration: 1s;
-}
-
-@keyframes fast-energy-sweep {
-	0% { background-position: 100% 0; opacity: 0; }
-	15% { opacity: 1; }
-	70% { background-position: 0% 0; opacity: 0; }
-	100% { background-position: 0% 0; opacity: 0; }
-}
-
+/* Without motion the tint alone says it. */
 @media (prefers-reduced-motion: reduce) {
-	.speed-energy.fast-active::after { animation: none; }
+	.speed-flow { transition: none; }
+	.speed-flow::before,
+	.speed-flow::after { display: none; }
 }

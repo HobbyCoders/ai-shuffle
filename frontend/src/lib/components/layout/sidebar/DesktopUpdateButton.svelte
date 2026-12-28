@@ -28,11 +28,11 @@
 	 *  `onOpen`: the phone, where a finger has no hover to read first. The button
 	 *  is a signal there and opens the Workers sheet, which shows the state and
 	 *  its choices (update-control). */
-	let { canCheck = $bindable(false), rail = false, panelBounds = null, onOpen }: {
-		canCheck?: boolean; rail?: boolean; panelBounds?: HTMLElement | null; onOpen?: () => void
+	let { canCheck = $bindable(false), bar = false, panelBounds = null, onOpen }: {
+		canCheck?: boolean; bar?: boolean; panelBounds?: HTMLElement | null; onOpen?: () => void
 	} = $props();
-	const iconSize = $derived(rail ? 18 : 16);
-	const iconStroke = $derived(rail ? 1.75 : 1.85);
+	const iconSize = $derived(bar ? 18 : 16);
+	const iconStroke = $derived(bar ? 1.75 : 1.85);
 	const tooltipId = $props.id();
 	const completionKey = 'application-update-completed';
 	// Poll quickly only while something is moving: a request just sent, a
@@ -285,8 +285,7 @@
 		}
 	}
 
-	// A narrow expanded panel can extend past the rail's aside. Use its actual
-	// bounds when open, and the space beside the rail when collapsed.
+	// In the side panel it keeps to the column's own bounds.
 	$effect(() => {
 		if (!tipOpen) return;
 		if (!visible || !buttonEl) {
@@ -296,16 +295,15 @@
 		}
 		const button = buttonEl;
 		const sidebar = button.closest('aside');
-		const host = rail ? panelBounds : sidebar;
-		const railEdge = rail && !host ? button.closest('nav') : null;
+		const host = panelBounds ?? sidebar;
 		const place = () => {
 			const rect = button.getBoundingClientRect();
 			const bounds = host?.getBoundingClientRect();
 			const sidebarRect = sidebar?.getBoundingClientRect();
-			const leftBound = Math.max(0, bounds?.left ?? railEdge?.getBoundingClientRect().right ?? sidebarRect?.right ?? rect.right);
+			const leftBound = Math.max(0, bounds?.left ?? sidebarRect?.right ?? rect.right);
 			const rightBound = Math.min(window.innerWidth, bounds?.right ?? window.innerWidth);
 			const width = Math.max(0, Math.min(280, rightBound - leftBound - 16));
-			const left = rail ? leftBound + 8 : Math.max(leftBound + 8, Math.min(rect.right - width, rightBound - width - 8));
+			const left = Math.max(leftBound + 8, Math.min(rect.right - width, rightBound - width - 8));
 			const top = Math.max(0, sidebarRect?.top ?? 0) + 8;
 			const bottom = Math.min(window.innerHeight, sidebarRect?.bottom ?? window.innerHeight) - 8;
 			const aboveEdge = Math.min(bottom, rect.top - 8);
@@ -822,7 +820,7 @@
 {/snippet}
 
 {#if visible}
-	<div class="update-slot" class:rail class:complete={celebrating} class:leaving={celebration === 'leaving'}>
+	<div class="update-slot" class:bar class:complete={celebrating} class:leaving={celebration === 'leaving'}>
 		<button class="update-button" class:ready class:failed={!!error && !waiting && !celebrating && !deferred}
 			class:held={(blocked || deferred) && !error && !waiting && !celebrating} class:attention={outcomeOnly}
 			type="button" onclick={clicked} aria-disabled={busy && !opensPanel && !onOpen} aria-busy={busy && !celebrating} bind:this={buttonEl}
@@ -964,15 +962,15 @@
 	.update-button[aria-disabled='true'] { cursor: wait; }
 	.update-button.ready { box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--primary) 35%, transparent); }
 	.update-button.failed { color: var(--destructive); background: color-mix(in oklch, var(--destructive) 12%, transparent); }
-	.update-slot.rail { width: 36px; height: 36px; }
-	.rail .update-button { border-radius: var(--radius-control); background: transparent; }
-	.rail .update-button:not(.failed) { color: var(--sidebar-muted); }
-	.rail .update-button:hover { color: var(--foreground); background: var(--row-hover); }
-	.rail .update-button:active { transform: scale(.95); }
-	.rail .update-button:focus-visible { outline-offset: -2px; }
-	/* A finger apart on a narrow or touch rail, as SidebarRail's own (#1528). */
+	.update-slot.bar { width: 36px; height: 36px; }
+	.bar .update-button { border-radius: var(--radius-control); background: transparent; }
+	.bar .update-button:not(.failed) { color: var(--sidebar-muted); }
+	.bar .update-button:hover { color: var(--foreground); background: var(--row-hover); }
+	.bar .update-button:active { transform: scale(.95); }
+	.bar .update-button:focus-visible { outline-offset: -2px; }
+	/* A finger apart on a narrow or touch window (#1528). */
 	@media (max-width: 600px), (pointer: coarse) {
-		.rail .update-button::before { content: ''; position: absolute; inset: -4px; }
+		.bar .update-button::before { content: ''; position: absolute; inset: -4px; }
 	}
 	.update-button :global(.update-spinner), .completion-ring { animation: update-spin 1s linear infinite; }
 	.completion-ring, .completion-check { position: absolute; }
@@ -1053,7 +1051,7 @@
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 	@media (max-width: 639px), (pointer: coarse) { .panel-actions button, .panel-actions a { min-height: 44px; } }
 	@media (hover: none) { .update-slot { width: 40px; height: 40px; } .update-button { border-radius: 11px; } }
-	@media (hover: none) { .update-slot:not(.rail) .update-button::before { content: ''; position: absolute; inset: -2px; } }
+	@media (hover: none) { .update-slot:not(.bar) .update-button::before { content: ''; position: absolute; inset: -2px; } }
 	@media (prefers-reduced-motion: reduce) {
 		.update-button :global(.update-spinner), .completion-ring, .complete .update-button, .leaving { animation: none; }
 		.complete .completion-ring { animation: none; opacity: 0; }

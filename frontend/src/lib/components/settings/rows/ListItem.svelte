@@ -33,6 +33,7 @@
 	import { ChevronRight, Pin } from 'lucide-svelte';
 	import StatusDot from './StatusDot.svelte';
 	import Tile from './Tile.svelte';
+	import StateLine, { type LineState } from '$lib/components/ui/StateLine.svelte';
 
 	interface Props {
 		id: string;
@@ -41,6 +42,12 @@
 		ariaLabel?: string;
 		summary?: string;
 		meta?: string;
+		/** Desktop pages: how the item stands, as the chats' own mark. */
+		mark?: LineState;
+		/** Desktop pages: one true line about it, in the page's middle column. */
+		note?: string;
+		/** The note is the news: it is written in full ink. */
+		noteStrong?: boolean;
 		icon?: SettingsIcon;
 		/** Opt in only when the icon carries information; custom marks use lead. Pinned notes keep their mark automatically. */
 		showIcon?: boolean;
@@ -65,6 +72,9 @@
 		ariaLabel,
 		summary,
 		meta,
+		mark,
+		note,
+		noteStrong = false,
 		icon,
 		showIcon = false,
 		status,
@@ -78,7 +88,8 @@
 	}: Props = $props();
 
 	const meaningfulIcon = $derived(showIcon || icon === Pin);
-	const hasLead = $derived(!!lead || variant === 'log' || (variant !== 'plain' && (meaningfulIcon || !!status)));
+	const desk = platform.isDesktop;
+	const hasLead = $derived((desk && !!mark) || !!lead || variant === 'log' || (variant !== 'plain' && (meaningfulIcon || !!status)));
 	const cat = $derived(category ?? settingsNav.category);
 	const isSelected = $derived(selected ?? settingsNav.selectedItem(cat) === id);
 
@@ -98,6 +109,7 @@
 	class:plain={variant === 'plain'}
 	class:navigation={variant === 'plain'}
 	class:has-lead={hasLead}
+	class:marked={desk && !!mark}
 	aria-current={isSelected ? 'true' : undefined}
 	aria-label={ariaLabel}
 	data-settings-item={id}
@@ -112,7 +124,9 @@
 	{:else}
 	{#if hasLead}
 		<span class="lead">
-			{#if lead}
+			{#if desk && mark}
+				<StateLine state={mark} />
+			{:else if lead}
 				{@render lead()}
 			{:else if variant === 'log'}
 				<StatusDot tone={status ?? 'off'} />
@@ -131,6 +145,7 @@
 		{/if}
 		{#if summary}<span class="sm">{summary}</span>{/if}
 	</span>
+	{#if desk && note}<span class="note" class:strong={noteStrong}>{note}</span>{/if}
 	<span class="trailing">{#if meta}<span class="meta">{meta}</span>{/if}{#if variant === 'card'}<ChevronRight class="chev" aria-hidden="true" />{/if}</span>
 	<!-- Drawn only in a grouped page list (mobile.css, .list-group). -->
 	{#if platform.isMobile && variant !== 'card'}<ChevronRight class="go" aria-hidden="true" />{/if}
@@ -251,6 +266,45 @@
 	.st-it.pinned .meta {
 		color: var(--st-mfg);
 	}
+	/* ---- desktop pages (ViewPanel .index): a mark, a name with its detail, how it stands, when ---- */
+	.note { display: none; }
+	:global(.view-panel.index) .st-it:not(.value):not(.card):not(.navigation) {
+		box-sizing: border-box;
+		grid-template-columns: minmax(180px, 34%) minmax(0, 1fr) auto;
+		column-gap: 28px;
+		width: calc(100% + 32px);
+		min-height: 66px;
+		margin-inline: -16px;
+		padding: 8px 16px;
+		border-radius: var(--radius-card, 12px);
+	}
+	:global(.view-panel.index) .st-it.has-lead:not(.value):not(.card):not(.navigation) { grid-template-columns: 26px minmax(180px, 34%) minmax(0, 1fr) auto; column-gap: 14px; }
+	:global(.view-panel.index) .st-it:not(.value):not(.card):not(.navigation) > :is(.lead, .tx, .trailing) { grid-column: auto; margin-left: 0; }
+	:global(.view-panel.index) .st-it.has-lead > .note { padding-left: 14px; }
+	:global(.view-panel.index) .st-it .lead { width: 26px; justify-content: flex-start; }
+	:global(.view-panel.index) .st-it > .trailing { grid-column: -2; }
+	:global(.view-panel.index) .st-it > .tx:nth-last-child(2) { grid-column-end: -2; }
+	:global(.view-panel.index) .st-it:not(.navigation) .nm { font-size: 17px; font-weight: 600; line-height: 24px; letter-spacing: -0.014em; }
+	:global(.view-panel.index) .st-it:not(.navigation) .sm { font-size: 14px; line-height: 20px; }
+	:global(.view-panel.index) .note { display: block; font-size: 15px; line-height: 22px; color: var(--st-mfg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	:global(.view-panel.index) .note.strong { color: var(--st-fg); }
+	:global(.view-panel.index) .st-it .meta { font-size: 14px; color: var(--st-mfg); }
+	@container view-panel (max-width: 640px) {
+		:global(.view-panel.index) .st-it:not(.value):not(.card):not(.navigation) { grid-template-columns: minmax(0, 1fr) auto; }
+		:global(.view-panel.index) .st-it.has-lead:not(.value):not(.card):not(.navigation) { grid-template-columns: 26px minmax(0, 1fr) auto; }
+		/* The note takes the detail's place under the name. */
+		:global(.view-panel.index) .st-it > .note { grid-row: 2; grid-column: 1 / -2; }
+		:global(.view-panel.index) .st-it.has-lead > .note { grid-column: 2 / -2; padding-left: 0; }
+		:global(.view-panel.index) .st-it:has(> .note) .sm { display: none; }
+	}
+	/* The slim column beside an open item. */
+	:global(.view-panel.slim) .st-it:not(.value):not(.card):not(.navigation) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; min-height: 54px; padding: 7px 12px; border-radius: 12px; }
+	:global(.view-panel.slim) .st-it.has-lead:not(.value):not(.card):not(.navigation) { grid-template-columns: 26px minmax(0, 1fr) auto; }
+	:global(.view-panel.slim) .st-it:not(.value):not(.card) > .tx { grid-column: auto; }
+	:global(.view-panel.slim) .st-it.navigation:not(.value):not(.card) { grid-template-columns: minmax(0, 1fr) auto; padding-inline: 12px; border-radius: 10px; }
+	:global(.view-panel.slim) .st-it .lead { width: 26px; justify-content: flex-start; }
+	:global(.view-panel.slim) .st-it:not(.navigation) .nm { font-size: 14px; line-height: 20px; }
+	:global(.view-panel.slim) .st-it:not(.navigation) .sm { font-size: 13px; line-height: 18px; }
 	.st-it :global(.go) { display: none; }
 	.nml {
 		display: flex;

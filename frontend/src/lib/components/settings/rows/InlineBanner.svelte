@@ -30,6 +30,8 @@
 <style>
 	.st-banner {
 		display: flex;
+		/* In a slim column the buttons go under the words. */
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 10px;
 		font-size: 13px;
@@ -61,7 +63,7 @@
 		color: var(--st-mfg);
 	}
 	.st-banner > :global(svg) { width: 16px; height: 16px; flex: 0 0 16px; align-self: flex-start; margin-top: 2px; }
-	.msg { min-width: 0; flex: 1; line-height: 1.5; overflow-wrap: anywhere; }
+	.msg { min-width: 0; flex: 1 1 180px; line-height: 1.5; overflow-wrap: anywhere; }
 	@media (max-width: 600px) {
 		.st-banner { flex-wrap: wrap; align-items: flex-start; }
 		.msg { flex-basis: calc(100% - 28px); }

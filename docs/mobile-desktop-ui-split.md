@@ -111,10 +111,34 @@ Unknown activity fails closed. PR merges check their head/base before writing,
 including a fresh check at the queued merge stage.
 
 Git uses a draggable bottom sheet in the mobile build at every width (including
-unfolded phones). Narrow or coarse-pointer web screens also use that sheet;
-wide fine-pointer web screens retain the anchored popover. Drag the handle down
+unfolded phones). A web window at phone width also uses that sheet; a wider one
+has the pill and its panel. Drag the handle down
 to dismiss, or tap/activate it; a short/cancelled drag snaps back. The panel
 content scrolls normally, independently of the handle.
+
+### The desktop chat's frame
+
+Wider than phone width, a chat has no bar across the top (`chat-frame.svelte.ts`;
+`MainPanel` owns it and hands it to `MessageArea` as a context):
+
+- `ChatHead` is the first thing in the transcript: the title with its menu
+  (`SessionTitleMenu`), and one line with a parent chat's link, project, branch
+  and, when the chat runs elsewhere, the worker. Its height never depends on what
+  it says and it keeps its room while older turns wait above the first row, so it
+  cannot move the reader.
+- `ChatEdge` lies over the transcript's top: a fade, and the small title once the
+  large one is out of sight. It also has the button that brings the side panel
+  back and, in the desktop app, the strip the window is dragged by.
+- `GitHeaderActions` is a pill in the top right corner that grows into its panel
+  (`pill-motion.ts`). It is absent when there is nothing to say and nothing to do.
+  Where it would reach over the text column, `cornerGeometry` leaves it room. In
+  the desktop app it sits below the window's buttons.
+- `SessionSidePanel` frames everything beside the chat with its name, full width,
+  close and a drag edge. The view inside brings only its own controls. In a narrow
+  window it covers the chat.
+
+At phone width the web UI keeps `StudioTopBar` and the Git sheet. The phone app
+has none of this frame.
 
 ### Mobile CSS
 
@@ -263,8 +287,8 @@ The rules for changing the contract:
 
 ### Switching workers and the worker bar
 
-The connected worker's name is the first line of the menu
-(`mobile/src/shell/WorkerName.svelte`). Home does not repeat it (owner,
+The connected worker's name is the first line of the phone's menu (the desktop's has none)
+(`frontend/src/lib/components/layout/places/WorkerName.svelte`). Home does not repeat it (owner,
 2026-12-26): a line under its headline appears only while that worker is out of
 reach, offline or being switched. A tap on it opens the
 Workers sheet, and a tap on a worker there switches
@@ -549,10 +573,11 @@ gesture, mobile CSS) lives in `mobile/src/shell/*.test.ts`, calls
 
 | | Desktop, wide | Desktop, narrow (≤1080px) | Mobile |
 |---|---|---|---|
-| Top bar | StudioTopBar in the main panel | StudioTopBar | AppTopBar in a chat or page; home has none. ThumbBar at the bottom of home and of every page |
+| Top bar | None in a chat (its frame, above) | None in a chat; StudioTopBar at phone width | AppTopBar in a chat or page; home has none. ThumbBar at the bottom of home and of every page |
 | Sidebar | Docked, resizable, collapse persisted | Overlay, starts collapsed, not persisted | The home screen itself, full size, under every chat and page |
-| Dismiss | Toggle in StudioTopBar | Scrim click or any navigation | Opening a chat or page; Back or a right swipe returns |
-| Places | Icon rail, Settings at its foot | Same | `PlacesSheet`, from the menu in ThumbBar |
+| Dismiss | Toggle in the list; once hidden, at the chat's top edge | Scrim click or any navigation | Opening a chat or page; Back or a right swipe returns |
+| Places | `DeskMenu`, from the menu in the Ask anything bar at the panel's foot | Same | `PlacesSheet`, from the menu in ThumbBar |
+| A page's list, and search | In the side panel, in place of the chats; Back is in the Ask anything bar | Same | The page itself, over home |
 | Chat rows | `StateLine` (one line that weaves, opens, breaks or lies flat), title and clock, then facts | Same | The same line, a large title and the time, then one plain sentence |
 | More, Filter, Snooze, Notifications | Popovers | Same | `PhoneSheet` |
 

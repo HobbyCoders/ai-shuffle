@@ -71,7 +71,7 @@ export interface ComposerModelOption extends ComposerControlOption {
 	groupSubtext: string | null;
 }
 
-/** The phone's sheets, one per question (docs/specs/phone-chat-controls.md). */
+/** The composer's lists, one per question (docs/specs/phone-chat-controls.md). */
 export type ComposerSheetKind = 'model' | 'permissions' | 'usage' | 'tasks' | 'agent' | 'runner' | 'project';
 
 /** What Tasks among the phone composer's tools needs to know. */
@@ -95,8 +95,6 @@ export interface ComposerSpeedState {
 	ultrafastSupported: boolean;
 	/** The chat's Fast runs as Ultrafast. */
 	ultrafastEnabled: boolean;
-	/** How the model's Ultrafast is paid for (a ChatGPT plan or API pricing), for its cost line. */
-	ultrafastBilling: 'plan' | 'api';
 }
 
 /** What the phone composer's status line and tools say about the chat's run. */
@@ -105,6 +103,8 @@ export interface ComposerSetupState {
 	model: string;
 	/** The model cannot be changed in this chat. */
 	modelLocked?: boolean;
+	/** Another model than the picked one runs, and why (a desktop's tooltip on the name). */
+	modelWarn?: string;
 	/** The effort it runs at, or empty for a model without levels. */
 	effort?: string;
 	/** The levels the effort bar offers; empty when the effort cannot be changed. */
@@ -124,8 +124,8 @@ export interface ComposerSetupState {
 	awayGlobal?: boolean;
 	/** The chat's Away is being saved. */
 	awayBusy?: boolean;
-	/** The model's adjustable context window ("200K", "1M"), or empty where it has none. */
-	contextWindow?: string;
+	/** Whether this chat can be compacted now (`turn`: not while a turn runs), or null where it never can. */
+	compact?: 'ready' | 'turn' | 'compacting' | null;
 	/** Said while the model's levels are not known: the pinned level, or that there is none to show. */
 	effortNote?: string;
 }
@@ -154,6 +154,8 @@ export interface ComposerPlanLow {
 /** Props `ControlsDock` hands the mobile controls sheet. */
 export interface ComposerSheetProps {
 	open: boolean;
+	/** A desktop window: it floats next to what opened it instead of rising from the bottom. */
+	floating?: boolean;
 	/** The sheet the composer's line, tools or settings asked for. */
 	sheet?: ComposerSheetKind | null;
 	/** The task list gained or lost its rows, or the running count changed. */

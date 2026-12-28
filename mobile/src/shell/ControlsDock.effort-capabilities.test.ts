@@ -5,7 +5,7 @@ import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import { activeSession } from '$lib/stores/active-session';
 import { hydrateModelRegistry } from '$lib/constants/models';
-import ControlsDock from '$lib/components/chat/ControlsDock.svelte';
+import ComposerControls from '$lib/test-stubs/ComposerControls.svelte';
 import '$lib/test-stubs/composer-dom';
 import type { ComposerSetupState } from '$lib/components/chat/composer-shell';
 import { installMobileShell } from './register';
@@ -25,10 +25,10 @@ beforeEach(() => composerPreferences.set('modelEfforts', {}));
 import { effortRegistryFixture as payload } from '$lib/test-stubs/effort-registry';
 type DockHandle = { setEffort(value: string): void; toggleFast(): void };
 let dock: { component: DockHandle } | null = null;
-/** What the phone's status line draws its effort word and bar from. */
+/** What the status line draws its effort word and bar from. */
 let setup: ComposerSetupState | null = null;
 const renderDock = () => {
- const view = render(ControlsDock, { props: { onSetupChange: (state: ComposerSetupState) => { setup = state; } } });
+ const view = render(ComposerControls, { props: { onSetupChange: (state: ComposerSetupState) => { setup = state; } } });
  dock = view;
  return view;
 };
@@ -37,6 +37,15 @@ const lineLevels = () => setup?.effortOptions?.length ?? 0;
 const shownEffort = () => setup?.effortOptions?.find((o) => o.value === (setup?.effortValue ?? setup?.effortDefault))?.label;
 /** What the panel says where there is no level to pick. */
 const effortNote = () => setup?.effortNote;
+const effortWord = () => document.querySelector<HTMLElement>('[data-line="effort"]')!;
+/** Pick a level on the bar as the keyboard does: move, then Enter. The bar may have closed after the last pick. */
+const slide = async (value: string) => {
+ if (!document.querySelector('.composer-line [type="range"]')) await fireEvent.click(effortWord());
+ const slider = screen.getByRole('slider');
+ await fireEvent.input(slider, { target: { value } });
+ await fireEvent.keyDown(slider, { key: 'Enter' });
+ await tick();
+};
 /** Pick a level on the line's bar. */
 const pickLevel = async (index: number) => {
  dock!.component.setEffort(setup!.effortOptions![index].value);
@@ -102,13 +111,13 @@ describe('ControlsDock dynamic effort', () => {
   activeSession.newChat();
   activeSession.setModelOverride('prov:codex:gpt-5.6-sol');
   activeSession.setEffortLevelOverride('none');
-  const { container } = renderDock();
+  renderDock();
   await tick();
   expect(get(activeSession).effortLevelOverride).toBe('low');
   if (surface === 'desktop') {
    await fireEvent.click(screen.getByRole('button', { name: /^Effort: Low(,|$)/ }));
    expect(screen.getByRole('slider').getAttribute('max')).toBe('5');
-   await fireEvent.input(screen.getByRole('slider'), { target: { value: '5' } });
+   await slide('5');
   } else {
    expect(lineLevels()).toBe(6);
    await pickLevel(5);
@@ -139,15 +148,15 @@ describe('ControlsDock dynamic effort', () => {
   activeSession.setModelOverride('opus');
   renderDock();
   if (surface === 'desktop') {
-   await fireEvent.click(screen.getByRole('button', { name: /^Effort:/ }));
-   await fireEvent.input(screen.getByRole('slider'), { target: { value: '0' } });
+   { await tick(); await fireEvent.click(effortWord()); }
+   await slide('0');
   } else {
    await pickLevel(0);
   }
   expect(get(activeSession).effortLevelOverride).toBe('low');
   activeSession.setModelOverride('prov:codex:gpt-5.6-sol'); await tick();
   expect(get(activeSession).effortLevelOverride).toBe('low');
-  if (surface === 'desktop') await fireEvent.input(screen.getByRole('slider'), { target: { value: '3' } });
+  if (surface === 'desktop') await slide('3');
   else await pickLevel(3);
   activeSession.setModelOverride('opus'); await tick();
   expect(get(activeSession).effortLevelOverride).toBe('low');
@@ -172,9 +181,8 @@ describe('ControlsDock dynamic effort', () => {
   activeSession.setEffortLevelOverride(null, false);
   renderDock();
   await tick();
-  const chip = () => screen.getByRole('button', { name: /^Effort:/ }).textContent?.trim();
-  const shown = () => surface === 'desktop' ? chip() : shownEffort();
-  if (surface === 'desktop') await fireEvent.click(screen.getByRole('button', { name: /^Effort:/ }));
+  const shown = () => surface === 'desktop' ? screen.getByRole('slider').getAttribute('aria-valuetext') : shownEffort();
+  if (surface === 'desktop') { await tick(); await fireEvent.click(effortWord()); }
   expect(shown()).toBe('High');
   expect(composerPreferences.effortForModel('opus')).toBeNull();
 
@@ -183,7 +191,7 @@ describe('ControlsDock dynamic effort', () => {
   expect(get(activeSession).effortLevelOverride).toBeNull();
   expect(shown()).toBe('Medium');
 
-  if (surface === 'desktop') await fireEvent.input(screen.getByRole('slider'), { target: { value: '0' } });
+  if (surface === 'desktop') await slide('0');
   else await pickLevel(0);
   await tick();
   expect(get(activeSession).effortLevelOverride).toBe('none');
@@ -209,8 +217,9 @@ describe('ControlsDock dynamic effort', () => {
   activeSession.newChat();
   activeSession.setModelOverride('opus');
   activeSession.setEffortLevelOverride('xhigh');
-  const { container } = renderDock();
-  await fireEvent.click(screen.getByRole('button', { name: /^Effort: XHigh(,|$)/ }));
+  renderDock();
+  await tick();
+  await fireEvent.click(effortWord());
   activeSession.setModelOverride('prov:or:z-ai/glm-5.3-flash');
   await tick();
   // High and Max are equally close; the shared policy prefers the lower level.
@@ -239,12 +248,14 @@ describe('ControlsDock dynamic effort', () => {
   activeSession.newChat();
   activeSession.setModelOverride('prov:or:unknown');
   activeSession.setEffortLevelOverride('minimal');
-  const { container } = renderDock();
+  renderDock();
+  await tick();
   await fireEvent.click(screen.getByRole('button', { name: /^Effort: minimal(,|$)/ }));
   expect(screen.queryByRole('slider')).toBeNull();
-  expect(screen.getAllByText(/Reasoning effort capabilities are not known yet/)).toHaveLength(1);
+  // There is no bar to open: the panel says the level that is pinned.
+  expect(screen.getByText('Effort: minimal')).toBeTruthy();
   expect(get(activeSession).effortLevelOverride).toBe('minimal');
-  // The phone keeps the unknown pin visible and offers no levels to pick.
+  // The unknown pin stays visible, with no levels to pick.
   expect(effortNote()).toBe('Effort: minimal');
   expect(lineLevels()).toBe(0);
   expect(get(activeSession).effortLevelOverride).toBe('minimal');

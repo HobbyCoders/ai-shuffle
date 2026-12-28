@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { selfWorkerName, workerDisplayName } from '$lib/components/ui/worker-name';
-	import { Monitor } from 'lucide-svelte';
+	import { ChevronDown, Monitor } from 'lucide-svelte';
 	import WorkerStatusDot from '$lib/components/ui/WorkerStatusDot.svelte';
 	/**
 	 * RunsOnPicker — the worker control in the new-session row ("Runs on
-	 * <worker> in …", NewSessionSentence). The trigger is the worker's name as
+	 * <worker> in …", NewChatStart). The trigger is the worker's name as
 	 * a quiet label led by its status dot, as in the row under a running chat,
 	 * and the menu drops down centred under it.
 	 *
@@ -46,8 +46,13 @@
 		/** The phone sheet's stacked row, with its menu on the sheet's own page. */
 		sheetMode?: boolean;
 		menuHost?: HTMLElement | null;
+		/** The New chat page: the worker's name alone, beside the branch and the worktree. Its menu opens as in `sheetMode`. */
+		line?: boolean;
+		/** A worker was picked. */
+		onPicked?: () => void;
 	}
-	let { sheetMode = false, menuHost = null }: Props = $props();
+	let { sheetMode: sheetRow = false, menuHost = null, line = false, onPicked }: Props = $props();
+	const sheetMode = $derived(sheetRow || line);
 
 	let open = $state(false);
 	let triggerRef = $state<HTMLButtonElement | null>(null);
@@ -244,6 +249,7 @@
 			activeSession.setDeviceIntent({ id: install.id, name: install.device_name });
 		}
 		closeMenu(false);
+		onPicked?.();
 	}
 
 	function onWindowClick(e: MouseEvent) {
@@ -261,14 +267,14 @@
 	<button
 		bind:this={triggerRef}
 		type="button"
-		class={sheetMode ? 'ctx-chip runner' : 'sentence-tok'}
+		class={line ? 'where-tok where-worker' : sheetMode ? 'ctx-chip runner' : 'sentence-tok'}
 		class:open
 		onclick={toggle}
 		aria-haspopup="menu"
 		aria-expanded={open}
 		aria-label="Runs on {label}{online === false ? ' (offline)' : ''}"
 		title={intent ? `This session will run on ${intent.name}` : 'This session will run on this worker'}
-	>{#if sheetMode || online === null}<Monitor size={sheetMode ? 16 : 14} strokeWidth={1.75} aria-hidden="true" />{:else}<WorkerStatusDot {online} />{/if}<span class={sheetMode ? 'ctx-chip-label' : 'sentence-tok-label'}>{label}</span></button>
+	>{#if line}{#if online === false}<WorkerStatusDot {online} />{/if}<span>{label}</span><ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" />{:else}{#if sheetMode || online === null}<Monitor size={sheetMode ? 16 : 14} strokeWidth={1.75} aria-hidden="true" />{:else}<WorkerStatusDot {online} />{/if}<span class={sheetMode ? 'ctx-chip-label' : 'sentence-tok-label'}>{label}</span>{/if}</button>
 	{#if open}
 		<!-- Floats to <body>: the hero is its own stacking context, so an
 		     in-place menu painted under the composer below it. -->

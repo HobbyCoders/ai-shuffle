@@ -206,13 +206,14 @@ await runJourney({
 			setup: (ctx) => setupChats(ctx, 24),
 			async act({ page, mark }) {
 				const first = page.__chats[0];
-				/** The row is whole, clear of the sticky lane header and the list's end. */
+				/** The row is whole: below the list's top and clear of the Settled line held at its foot. */
 				const expectSeen = async (what) => {
 					await expectRest(page);
 					const seen = await page.evaluate((selector) => {
 						const row = document.querySelector(selector).getBoundingClientRect();
 						const list = document.querySelector('.sidebar .list').getBoundingClientRect();
-						return { above: row.top - (list.top + 30), below: list.bottom - row.bottom };
+						const foot = document.querySelector('.sidebar .settled-foot').getBoundingClientRect();
+						return { above: row.top - list.top, below: foot.top - row.bottom };
 					}, CARD(first));
 					expect(seen.above >= 0 && seen.below >= 0, `${what}: ${JSON.stringify(seen)}`);
 				};

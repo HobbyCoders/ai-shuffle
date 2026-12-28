@@ -84,6 +84,7 @@ import { composerInsert } from '$lib/stores/composer-insert';
 import TerminalPage from './TerminalPage.svelte';
 import { TerminalApiError, type TerminalInfo, type TerminalTargets } from '$lib/api/terminals';
 import { terminals, WORKER_TERMINALS } from '$lib/stores/terminals.svelte';
+import { sidePanel as viewPanel } from '$lib/stores/view-panel.svelte';
 import { peerTerminals } from '$lib/stores/peer-terminals.svelte';
 import { resourceSync } from '$lib/services/resource-sync';
 import { sidePanel, sessionPanelKey } from '$lib/stores/side-panel.svelte';
@@ -376,7 +377,18 @@ describe('send selection to chat', () => {
 	});
 });
 
+/** The desktop's side panel, which holds the page's list; the card has the shell or the picker. */
+let sidePanelList: HTMLElement;
+function withSidePanel() {
+	beforeEach(() => {
+		sidePanelList = document.body.appendChild(document.createElement('div'));
+		viewPanel.list = sidePanelList;
+	});
+	afterEach(() => { cleanup(); viewPanel.list = null; sidePanelList.remove(); });
+}
+
 describe('Terminal page (no chat)', () => {
+	withSidePanel();
 	const workspace = { ...targets, default_folder: { path: '/workspace', source: 'workspace' } };
 
 	async function mountPage(listed: TerminalInfo[] = []) {
@@ -397,14 +409,14 @@ describe('Terminal page (no chat)', () => {
 		await fireEvent.click(view.getByRole('button', { name: 'Open terminal' }));
 		await waitFor(() => expect(api.create).toHaveBeenCalledTimes(1));
 		expect(api.create.mock.calls[0][0]).toMatchObject({ session_id: null, cwd: null, shell: 'bash' });
-		await waitFor(() => expect(view.container.querySelector('.view-panel [data-settings-item]')).toBeTruthy());
+		await waitFor(() => expect(sidePanelList.querySelector('.view-panel [data-settings-item]')).toBeTruthy());
 		expect(view.queryByRole('tablist')).toBeNull();
 		expect(fx.terms).toHaveLength(1);
 	});
 
 	it("reattaches the worker's chatless shells and leaves a chat's alone", async () => {
 		const view = await mountPage([info('own', { session_id: null, cwd: '/workspace' }), info('chat', { session_id: 's1' })]);
-		const rows = view.container.querySelectorAll('.view-panel [data-settings-item]');
+		const rows = sidePanelList.querySelectorAll('.view-panel [data-settings-item]');
 		expect(rows).toHaveLength(1);
 		expect(rows[0].getAttribute('data-settings-item')).toBe('own');
 		expect(view.queryByRole('tablist')).toBeNull();
@@ -428,6 +440,7 @@ describe('Terminal page (no chat)', () => {
 });
 
 describe('peer workers', () => {
+	withSidePanel();
 	const local = { kind: 'worker', worker_id: 'w', name: 'ServerWorker', available: true };
 	const peerRow = { kind: 'worker', worker_id: 'peer', name: 'Acceptance Windows B', available: false,
 		reason_code: 'recipient_approval_required', reason: 'Approve a shell on Acceptance Windows B.' };

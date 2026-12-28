@@ -24,9 +24,10 @@ import {
 	chatState,
 	expect,
 	gotoApp,
+	openModelPicker,
 	openPopup,
-	pick,
 	pickAccess,
+	pickAgent,
 	pickProject,
 	scriptTag,
 	typeAndSend,
@@ -55,19 +56,10 @@ async function openClaudeOpusChat({ page, status }) {
 	}
 	await gotoApp(page, status);
 	await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
-	const hero = page.getByRole('region', { name: 'New chat' });
-	await hero.waitFor();
-	const agentMenu = page.getByRole('menu', { name: 'Agent selection' });
-	await pick(
-		hero.getByRole('button', { name: /^Agent:/ }),
-		agentMenu,
-		agentMenu.getByRole('button', { name: CLAUDE_AGENT, exact: true }),
-		hero.getByRole('button', { name: `Agent: ${CLAUDE_AGENT}` })
-	);
-	await pickProject(page, hero, PROJECT);
+	await pickAgent(page, CLAUDE_AGENT);
+	await pickProject(page, PROJECT);
 	await pickAccess(page, 'Bypass');
-	const models = page.getByRole('dialog', { name: 'Choose model' });
-	await openPopup(page.getByRole('button', { name: /^Model:/ }).first(), models);
+	const models = await openModelPicker(page);
 	await models.getByRole('textbox', { name: 'Search models' }).fill('Opus');
 	await models.getByRole('option', { name: /^Opus/ }).first().click();
 	await page.keyboard.press('Escape');

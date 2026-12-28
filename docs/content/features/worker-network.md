@@ -41,7 +41,7 @@ Saving or clearing a preference asks the network to publish the committed change
 
 ## Use a chat on another worker
 
-The composer's worker picker lists every online worker. Pick one, and the chat runs there.
+The worker's name under your words in a new chat opens **Runs on**, which lists every online worker. Pick one, and the chat runs there.
 
 Deferred history indexing is experimental and **off by default**: load tests
 still showed live-write latency outliers. On a disposable candidate only, an

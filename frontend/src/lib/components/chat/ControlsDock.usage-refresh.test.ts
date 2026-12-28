@@ -1,16 +1,15 @@
 /**
- * ControlsDock — the usage popover re-reads the cached usage rows when the
- * session's own turn ends while it is open (provider quotas such as Codex
+ * ControlsDock — the cached usage rows are re-read when the session's own
+ * turn ends while the usage panel is open (provider quotas such as Codex
  * headers are captured from that turn's responses and are not broadcast), and
- * on the phone, whose status line warns about the plan with the sheet closed.
+ * with it closed too, for the status line warns about the plan.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render } from '@testing-library/svelte';
+import { cleanup, render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import ControlsDock from './ControlsDock.svelte';
 import ComposerLine from './phone/ComposerLine.svelte';
-import MobileComposerControlsSheet from './phone/MobileComposerControlsSheet.svelte';
-import { registerComposerShell, type ComposerUsageState } from './composer-shell';
+import type { ComposerUsageState } from './composer-shell';
 import '../../test-stubs/composer-dom';
 import { api, getUsageLimits } from '$lib/api/client';
 import { getModels, hydrateModelRegistry } from '$lib/constants/models';
@@ -89,10 +88,10 @@ async function settle() {
 }
 
 describe('ControlsDock usage refresh at turn end', () => {
-	it('re-reads the cached rows (no forced refresh) when a turn ends with the popover open', async () => {
+	it('re-reads the cached rows (no forced refresh) when a turn ends with the panel open', async () => {
 		const view = render(ControlsDock, { props: {} });
 		await settle();
-		await fireEvent.click(view.container.querySelector('.usage-indicator')!);
+		view.component.setMobileSheet('usage');
 		await settle();
 		const before = vi.mocked(getUsageLimits).mock.calls.length;
 		streaming.set(true);
@@ -105,7 +104,7 @@ describe('ControlsDock usage refresh at turn end', () => {
 	});
 });
 
-describe('the phone’s line at turn end, with the Usage sheet closed', () => {
+describe('the status line at turn end, with the usage panel closed', () => {
 	const PLAN = { id: 'codex', name: 'ChatGPT', provider_type: 'chatgpt', auth_mode: 'codex-oauth', auth_kind: 'subscription', plan_type: 'plus',
 		models: [{ id: 'gpt-6-sample', label: 'GPT Sample' }], default_model: 'gpt-6-sample' };
 	/** What the worker has saved for the plan, and every request for it. */
@@ -113,7 +112,6 @@ describe('the phone’s line at turn end, with the Usage sheet closed', () => {
 	let asked: string[] = [];
 
 	beforeEach(async () => {
-		registerComposerShell({ ControlsSheet: MobileComposerControlsSheet });
 		rateLimit.__resetForTests();
 		const actual = await vi.importActual<typeof import('$lib/api/client')>('$lib/api/client');
 		vi.mocked(getUsageLimits).mockImplementation(actual.getUsageLimits);
@@ -134,7 +132,6 @@ describe('the phone’s line at turn end, with the Usage sheet closed', () => {
 	});
 	afterEach(() => {
 		cleanup();
-		registerComposerShell({ ControlsSheet: null });
 		activeSession.setModelOverride(null);
 	});
 
@@ -169,15 +166,9 @@ describe('the phone’s line at turn end, with the Usage sheet closed', () => {
 		expect(asked.slice(before)).toEqual(['/usage/limits', '/usage/limits']);
 	});
 
-	it('asks for nothing on Claude, whose readings the worker sends, or on the desktop', async () => {
+	it('asks for nothing on Claude, whose readings the worker sends', async () => {
 		await open('opus');
-		let before = asked.length;
-		await turn(9);
-		expect(asked).toHaveLength(before);
-		cleanup();
-		registerComposerShell({ ControlsSheet: null });
-		await open('prov:codex:gpt-6-sample');
-		before = asked.length;
+		const before = asked.length;
 		await turn(9);
 		expect(asked).toHaveLength(before);
 	});

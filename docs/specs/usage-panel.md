@@ -1,10 +1,10 @@
 # Usage panel: behavior spec
 
-The usage panel is the popover behind the composer's context ring on the
-desktop and the **Usage** sheet on the phone. Both show one component,
-`frontend/src/lib/components/chat/UsagePanel.svelte`: `UsagePopover.svelte` is
-only the desktop's frame, and `ContextUsageBar.svelte` owns the ring and builds
-the accounts. About 12 past
+The usage panel is behind the **Context** word on the composer's status line: a
+floating panel on the desktop, the **Usage** sheet on the phone. Both show one
+component, `frontend/src/lib/components/chat/UsagePanel.svelte`, in
+`phone/MobileComposerControlsSheet.svelte`'s frame, and `ContextUsageBar.svelte`
+builds the accounts. Its ring and `UsagePopover.svelte` are on no page any more. About 12 past
 sessions changed it one detail at a time with no written target. This file is
 that target. **Where each figure comes from** (endpoints, credentials, polling
 intervals, failure caching) is specified in
@@ -119,13 +119,13 @@ remaining.
 
 | Control | Desktop | Phone |
 | --- | --- | --- |
-| Open panel | Click the ring | Tap the usage word on the status line |
+| Open panel | Click the usage word on the status line | Tap the usage word on the status line |
 | Move around | Click a line to open its pane, the pane's title to go back. Focus follows, and returns to the line | Same, with the arrow in the sheet's header. Android Back and Escape go back one pane too. A second tap of a double tap does nothing |
-| Close | Escape (focus returns to the ring), or click outside | As every phone sheet: from the main screen Android Back or Escape; Close, a tap outside or the handle pulled down from anywhere |
+| Close | Escape from the main screen (focus returns to the word; from a pane it goes back one), a click outside, or the word again | As every phone sheet: from the main screen Android Back or Escape; Close, a tap outside or the handle pulled down from anywhere |
 | Hide an account | **Hide** in its details | Same |
 | Restore a hidden account | "Show <name>" at the end of All accounts | Same |
 | Refresh | Opening the panel requests a refresh, rate-limited by the cooldowns in the sources doc. While it is open, the end of a turn reads the worker's saved figures again. Both stop when it closes, also when the window crosses phone width and the panel goes with it | Same. The end of each turn on a provider's account reads them once, open or not, for the status line |
-| Motion | The panel grows from the ring, a pane slides in and the height follows; none with reduced motion | The sheet rises, then the same |
+| Motion | The panel grows from the word, a pane slides in and the height follows; none with reduced motion | The sheet rises, then the same |
 
 Hidden accounts are an account-synced preference (`expansion-preferences`), so
 every device shows the same set.

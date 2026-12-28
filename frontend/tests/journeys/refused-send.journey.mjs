@@ -24,7 +24,7 @@
 //               the streaming frame never depends on the slow reply's length.
 
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { PROJECT, chatState, composer, countUserRows, expect, openNewChat, pickAccess, stopButton, typeAndSend, uniq, withChatSetup } from './lib/app.mjs';
+import { PROJECT, chatState, composer, countUserRows, expect, openNewChat, pickAccess, stopButton, turnOnWorktree, typeAndSend, uniq, worktreeBranch } from './lib/app.mjs';
 import { STOP_SELECTOR, markTime, spans } from './lib/timeline.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
@@ -109,13 +109,10 @@ const worktreeFallbackRefused = {
 				return response;
 			};
 		});
-		const hero = await openNewChat(ctx, { project: PROJECT });
+		await openNewChat(ctx, { project: PROJECT });
 		await pickAccess(page, 'Bypass');
-		await withChatSetup(page, async () => {
-			await hero.getByRole('button', { name: /Switch to a worktree$/ }).or(hero.locator('.wt-chip')).click();
-			await hero.getByRole('button', { name: /^Worktree branch:/ }).waitFor();
-		});
-		await withChatSetup(page, () => hero.getByRole('button', { name: /^Worktree branch: (a new branch from|Auto from)/ }).waitFor());
+		await turnOnWorktree(page);
+		await worktreeBranch(page, /^Worktree branch: a new branch from/).waitFor();
 	},
 	async act(ctx) {
 		const { page, mark, variant, hook, log } = ctx;

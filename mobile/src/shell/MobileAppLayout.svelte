@@ -35,7 +35,7 @@
 	import AppTopBar from './AppTopBar.svelte';
 	import PlacesSheet from './PlacesSheet.svelte';
 	import ThumbBar from './ThumbBar.svelte';
-	import WorkerName from './WorkerName.svelte';
+	import WorkerName from '$lib/components/layout/places/WorkerName.svelte';
 	import WorkerSwitcher from './WorkerSwitcher.svelte';
 	import { canStartSwipe, completes, dragOffset, lockAxis } from './home-swipe';
 
@@ -327,7 +327,6 @@
 				onNewSession={newChat}
 				{onSettledOpenSession}
 				{onOpenSession}
-				{onOpenFeature}
 				onOpenUpdates={worker.onOpen}
 			>
 				{#snippet homeBar({ ask: start, askLabel }: { ask: () => void; askLabel: string })}

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import type { Editor } from '@tiptap/core';
 import type { SttStreamHandlers } from '$lib/services/sttStream';
 import '$lib/test-stubs/composer-fetch';
@@ -41,6 +42,7 @@ import { ARRIVAL_GUARD_MS } from './composer-wrap';
 import { LARGE_PASTE_BYTES } from './tiptap/large-paste';
 import { activeSession } from '$lib/stores/active-session';
 import { auth } from '$lib/stores/auth.svelte';
+import { writeDraft } from '$lib/stores/session/draft-persistence';
 import { cancelVoiceInput, dropUndelivered } from '$lib/services/globalStt';
 
 let handlers: SttStreamHandlers;
@@ -308,6 +310,67 @@ it("does not send on a new chat's page on a tap aimed at Call when an upload bri
 	vi.spyOn(performance, 'now').mockReturnValue(now);
 	await tap(button);
 	await waitFor(() => expect(send).toHaveBeenCalledOnce());
+});
+
+// Another place gives the box another height. In a size report that is a ResizeObserver loop error.
+it('moves the words at once when they change, and in the next frame when the buttons do', async () => {
+	const reports = new Map<Element, () => void>();
+	globalThis.ResizeObserver = class {
+		constructor(private report: () => void) {}
+		observe(part: Element) { reports.set(part, this.report); }
+		unobserve() {}
+		disconnect() { for (const [part, report] of reports) if (report === this.report) reports.delete(part); }
+	} as unknown as typeof ResizeObserver;
+	let words = 60;
+	let buttons = 88;
+	vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(370);
+	vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('send-cluster') ? buttons : words; });
+	const { box } = open();
+	const beside = () => !!box.closest('.one-line');
+	typed(box, 'Also');
+	await waitFor(() => expect(box.textContent).toBe('Also'));
+	expect(beside()).toBe(true);
+
+	buttons = 162;
+	const cluster = document.querySelector('.send-cluster')!;
+	const frames: FrameRequestCallback[] = [];
+	vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((frame) => frames.push(frame));
+	words = 120;
+	reports.get(cluster)!();
+	await tick();
+	expect(beside(), 'still there while sizes are reported').toBe(true);
+	frames.forEach((frame) => frame(0));
+	await tick();
+	expect(beside(), 'moved in the next frame').toBe(false);
+
+	box.editor.commands.clearContent(true);
+	buttons = 88; words = 60;
+	await waitFor(() => expect(box.textContent).toBe(''));
+	await tick();
+	expect(beside(), 'moved as the words changed, with nothing reported').toBe(true);
+});
+
+it('puts a short draft beside the buttons when its chat opens from one with a long draft', async () => {
+	globalThis.ResizeObserver = class {
+		constructor(private report: () => void) {}
+		observe() { queueMicrotask(() => this.report()); }
+		unobserve() {}
+		disconnect() { this.report = () => {}; }
+	} as unknown as typeof ResizeObserver;
+	vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(370);
+	vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+		return this.classList.contains('send-cluster') ? 88 : 8 * (this.textContent ?? '').length;
+	});
+	writeDraft('short-chat', 'Hi');
+	const { box } = open();
+	const beside = () => !!box.closest('.one-line');
+	typed(box, 'Look at the log first, then at the tests that failed');
+	await waitFor(() => expect(beside()).toBe(false));
+	Object.assign(activeSession.current, { sessionId: 'short-chat', draft: '' });
+	activeSession.setScrollTop(1);
+	await waitFor(() => expect(box.textContent).toBe('Hi'));
+	await new Promise((done) => setTimeout(done, 40));
+	expect(beside()).toBe(true);
 });
 
 it('leaves a draft above the buttons once a new line or a file put it there, until it is cleared or another chat opens', async () => {

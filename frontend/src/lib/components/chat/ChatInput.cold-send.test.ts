@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import type { Editor } from '@tiptap/core';
 import ChatInput from './ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { auth } from '$lib/stores/auth.svelte';
@@ -80,7 +81,7 @@ describe('cold send warning', () => {
         activeSession.setPendingRestorePrompt('inspect @' + path, [path], [ref]);
         await waitFor(() => expect(view.container.querySelectorAll('[data-file-chip]')).toHaveLength(1));
         await fireEvent.submit(view.container.querySelector('form')!);
-        if (compactFirst) await fireEvent.click(await screen.findByRole('button', { name: 'Compact first' }));
+        if (compactFirst) await fireEvent.click(await screen.findByRole('button', { name: /^Compact first/ }));
         await waitFor(() => expect(sends).toHaveBeenCalledOnce());
         expect(sends.mock.calls[0][1]).toMatchObject({ pendingUploadReferences: [ref] });
         expect(sends.mock.calls[0][1].pendingUploadPaths).toBeUndefined();
@@ -97,6 +98,23 @@ describe('cold send warning', () => {
 			pendingUploadPaths:['/uploads/proof.png'], stillAtDestination: expect.any(Function), turn: expect.anything()
 		}));
 	});
+	it('asks again in the next chat after a Send anyway that sent nothing', async () => {
+		cache = COLD;
+		const view = await submit();
+		const anyway = await screen.findByRole('button', { name: /^Send anyway/ });
+		const { editor } = view.editor as HTMLElement & { editor: Editor };
+		editor.commands.clearContent(true);
+		await fireEvent.click(anyway);
+		expect(sends).not.toHaveBeenCalled();
+
+		Object.assign(activeSession.current, { sessionId: 'cold-too' });
+		activeSession.setDraft('');
+		await waitFor(() => expect(screen.queryByRole('button', { name: /^Send anyway/ })).toBeNull());
+		editor.commands.insertContent('another chat');
+		await fireEvent.submit(view.container.querySelector('form')!);
+		await screen.findByRole('button', { name: /^Send anyway/ });
+		expect(sends).not.toHaveBeenCalled();
+	});
 	it.each(['1h', '5m'] as const)('asks before a large cold send with %s writes, and remembers Send anyway', async (writeTtl) => {
 		cache = { ...COLD, cache_write_ttl: writeTtl, cost_comparison: {
 			model: 'claude-sonnet-5', cold_resume_usd: 1.69, compaction_usd: 1.73,
@@ -105,15 +123,13 @@ describe('cold send warning', () => {
 			recommendation: 'send'
 		} };
 		const { editor } = await submit();
-		await waitFor(() => expect(screen.getByText(/holds about 412k tokens/)).toBeTruthy());
-		expect(screen.getByText(/cache has likely expired/)).toBeTruthy();
+		await waitFor(() => expect(screen.getByText(/re-read all 412k tokens/)).toBeTruthy());
 		expect(screen.getByText(new RegExp(`Includes ${writeTtl === '5m' ? '5-minute' : '1-hour'} cache writes`))).toBeTruthy();
-		expect(screen.getByText(/Cold resume total: ~\$1.69/)).toBeTruthy();
-		expect(screen.getByText(/Compact and continue total: ~\$2.10/)).toBeTruthy();
-		expect(screen.getByText(/Recommendation: Send anyway for this one call/)).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Send anyway/ }).textContent).toMatch(/~\$1\.69.*Cheaper for this message/);
+		expect(screen.getByRole('button', { name: /^Compact first/ }).textContent).toContain('~$2.10');
 		expect(sends).not.toHaveBeenCalled();
 		expect(editor.textContent).toBe(TEXT);
-		await fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
+		await fireEvent.click(screen.getByRole('button', { name: /^Send anyway/ }));
 		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
 		expect(sends.mock.calls[0][0]).toBe(TEXT);
 		// The same chat at the same size is not asked again.
@@ -121,7 +137,7 @@ describe('cold send warning', () => {
 		activeSession.setDraft(TEXT);
 		await submit();
 		await waitFor(() => expect(sends).toHaveBeenCalledTimes(2));
-		expect(screen.queryByRole('button', { name: 'Send anyway' })).toBeNull();
+		expect(screen.queryByRole('button', { name: /^Send anyway/ })).toBeNull();
 	});
 
 	it('includes inline attachment paths in compact-and-send and clears the attachment chip', async () => {
@@ -131,7 +147,7 @@ describe('cold send warning', () => {
 			{ type: 'fileChip', attrs: { path: 'notes.txt', fullPath: '/uploads/notes.txt', filename: 'notes.txt', type: 'file' } }
 		] }] }));
 		const { editor } = await submit(true);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Compact first' }));
+		await fireEvent.click(await screen.findByRole('button', { name: /^Compact first/ }));
 		await waitFor(() => expect(sends).toHaveBeenCalledExactlyOnceWith(TEXT + ' @/uploads/notes.txt', {
 			compactFirst: true, pendingUploadPaths: ['/uploads/notes.txt'], stillAtDestination: expect.any(Function), turn: expect.anything()
 		}));
@@ -142,11 +158,11 @@ describe('cold send warning', () => {
 		cache = COLD;
 		sends.mockResolvedValueOnce(false);
 		const { editor } = await submit();
-		await fireEvent.click(await screen.findByRole('button', { name: 'Compact first' }));
+		await fireEvent.click(await screen.findByRole('button', { name: /^Compact first/ }));
 		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
 		await waitFor(() => expect(editor.textContent).toBe(TEXT));
-		expect(screen.getByRole('button', { name: 'Compact first' })).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'Compact first' }));
+		expect(screen.getByRole('button', { name: /^Compact first/ })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: /^Compact first/ }));
 		await waitFor(() => expect(sends).toHaveBeenCalledTimes(2));
 		await waitFor(() => expect(editor.textContent).toBe(''));
 	});
@@ -156,15 +172,15 @@ describe('cold send warning', () => {
 		let accept!: (accepted: boolean) => void;
 		sends.mockImplementationOnce(() => new Promise<boolean>((resolve) => { accept = resolve; }));
 		const { editor, container } = await submit();
-		await fireEvent.click(await screen.findByRole('button', { name: 'Compact first' }));
-		await waitFor(() => expect(screen.getByText('Starting compaction. Queuing your message to send next…')).toBeTruthy());
+		await fireEvent.click(await screen.findByRole('button', { name: /^Compact first/ }));
+		await waitFor(() => expect(screen.getByText('Starting to compact. Your message goes next.')).toBeTruthy());
 		expect(editor.textContent).toBe('');
-		expect(screen.queryByRole('button', { name: 'Send anyway' })).toBeNull();
+		expect(screen.queryByRole('button', { name: /^Send anyway/ })).toBeNull();
 		expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(true);
 		await fireEvent.submit(container.querySelector('form')!);
 		expect(sends).toHaveBeenCalledOnce();
 		accept(true);
-		await waitFor(() => expect(screen.queryByText('Starting compaction. Queuing your message to send next…')).toBeNull());
+		await waitFor(() => expect(screen.queryByText('Starting to compact. Your message goes next.')).toBeNull());
 	});
 
 	// #933: the composer collapses at Send, not when the check answers.
@@ -184,13 +200,13 @@ describe('cold send warning', () => {
 		// The cleared draft is only in the pending send: an update must not reload.
 		expect(reloadBlockers()).toContain('message-sending');
 		answer();
-		await waitFor(() => expect(screen.getByText(/holds about 412k tokens/)).toBeTruthy());
+		await waitFor(() => expect(screen.getByText(/re-read all 412k tokens/)).toBeTruthy());
 		await waitFor(() => expect(editor.textContent).toBe(TEXT));
 		expect(sends).not.toHaveBeenCalled();
 		expect(activeSession.current.draft).toContain(TEXT);
 		// Held, not refused: the notice explains it, with no failure toast.
 		expect(screen.queryByText('Message not sent. Try again.')).toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
+		await fireEvent.click(screen.getByRole('button', { name: /^Send anyway/ }));
 		await waitFor(() => expect(sends).toHaveBeenCalledExactlyOnceWith(TEXT, { stillAtDestination: expect.any(Function), turn: expect.anything() }));
 		expect(editor.textContent).toBe('');
 	});
@@ -278,6 +294,6 @@ describe('cold send warning', () => {
 		cache = { ...COLD, warn: false, cold: false };
 		await submit();
 		await waitFor(() => expect(sends).toHaveBeenCalledOnce());
-		expect(screen.queryByRole('button', { name: 'Send anyway' })).toBeNull();
+		expect(screen.queryByRole('button', { name: /^Send anyway/ })).toBeNull();
 	});
 });

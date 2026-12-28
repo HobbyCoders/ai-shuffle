@@ -51,7 +51,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		min-height: 44px;
+		min-height: 52px;
 	}
 	.pgh:has(.pgn:hover) {
 		background: var(--st-hover);
@@ -78,8 +78,10 @@
 	}
 	.pname {
 		display: block;
-		font-weight: 500;
-		font-size: 13.5px;
+		font-size: 18px;
+		font-weight: 620;
+		line-height: 24px;
+		letter-spacing: -0.016em;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;

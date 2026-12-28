@@ -1,9 +1,10 @@
 <script lang="ts">
 	/** Projects uses the shared master/detail view; project and worker actions stay local to this page. */
-	import { onDestroy, onMount, untrack } from 'svelte';
-	import { ViewShell, ViewPanel, ViewMain, PanelSearch, PanelIconButton, DetailPane, EmptyDetail, ListItem, Segmented, InlineBanner } from '$lib/components/layout/view';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { ViewShell, ViewPanel, ViewMain, PanelSearch, DetailPane, EmptyDetail, ListItem, Segmented, InlineBanner } from '$lib/components/layout/view';
 	import { groups as groupsStore } from '$lib/stores/groups.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
+	import { lastOpen } from '$lib/stores/view-panel.svelte';
 	import { projects } from '$lib/stores/app-data.svelte';
 	import { loadProjectsOverview, projectsOverview, projectsOverviewSupported } from '$lib/stores/projects-overview';
 	import { Plus, FolderOpen, FolderGit2 } from 'lucide-svelte';
@@ -19,16 +20,29 @@
 	import { hasProject, heldByNoWorker, isOnThisWorker, isRunning, missingCount, repositorySlug, selfWorker, filterGeometry, workerFilterSlot, startFilterDeadline, type FilterGeometry } from './project-workers-view';
 	import { refreshWorkerPresence, workerInstalls } from '$lib/stores/worker-presence';
 	import { workerDisplayName } from '$lib/components/ui/worker-name';
+	import { chatStanding, RANK, standingOf } from '$lib/components/layout/chat-standing.svelte';
+	import { glideFrom, placesIn } from '$lib/components/layout/sidebar/list-glide';
+	import { formatAgo } from '$lib/components/layout/session-card-data';
+	import ProjectChatsTab from './ProjectChatsTab.svelte';
 	import './project-tabs.css';
 
-	let mounted = $state(false);
-	onMount(() => { mounted = true; });
+	// Desktop: what is going on in each project, told as the side panel tells it.
+	const desk = platform.isDesktop;
+	const standing = desk ? chatStanding() : null;
+	let now = $state(Date.now());
+	onMount(() => {
+		if (!desk) return;
+		const clock = setInterval(() => { now = Date.now(); }, 30_000);
+		return () => clearInterval(clock);
+	});
+	const chatsIn = (row: ListRow) => standing?.in({ localId: row.localId, projectV2Id: row.projectV2Id, linkGroupId: row.local?.link_group_id }) ?? [];
 	/** The selected row's key: its logical id when known, else this worker's id. */
 	let selectedKey = $state<string | null>(null);
 
-	// The detail's three views: its workers, this worker's resources, its settings.
-	type DetailTab = 'workers' | 'resources' | 'settings';
-	let activeTab = $state<DetailTab>('workers');
+	// The detail's views: its chats (desktop), its workers, this worker's resources, its settings.
+	type DetailTab = 'chats' | 'workers' | 'resources' | 'settings';
+	const FIRST_TAB: DetailTab = desk ? 'chats' : 'workers';
+	let activeTab = $state<DetailTab>(FIRST_TAB);
 	/** The worker whose details are open in Workers. */
 	let selectedInstallId = $state<string | null>(null);
 	/** The resource open in Resources. */
@@ -157,6 +171,21 @@
 				(r.remote ?? '').toLowerCase().includes(q)
 		);
 	});
+	/** On the desktop what needs the user comes first; projects alike keep their order. */
+	const listedRows = $derived(filteredRows.map((row) => ({ row, stands: standing ? standingOf(chatsIn(row)) : null }))
+		.sort((a, b) => (a.stands && b.stands ? RANK[a.stands.mark] - RANK[b.stands.mark] : 0)));
+	// A project whose state changed glides to its new place.
+	let listEl = $state<HTMLElement>();
+	let lastOrder: string[] = [];
+	$effect.pre(() => {
+		const order = listedRows.map(({ row }) => row.key);
+		const before = lastOrder;
+		lastOrder = order;
+		const el = untrack(() => listEl);
+		if (!desk || !el || order.length !== before.length || order.every((key, i) => key === before[i])) return;
+		const places = placesIn(el);
+		if (places) void tick().then(() => { if (el.isConnected) glideFrom(el, places); });
+	});
 
 	/** Until the list's shape is decided it paints nothing that could move: no rows before the filter
 	 *  row's space is decided, and no empty state while peers may still bring projects. Both end at
@@ -240,7 +269,8 @@
 
 	function handleRowClick(row: ListRow, tab?: DetailTab, installId: string | null = null) {
 		selectedKey = row.key;
-		activeTab = tab ?? 'workers';
+		// One that is not here and has nothing going on: where it is, and how to get it.
+		activeTab = tab ?? (desk && !row.onHere && !chatsIn(row).length ? 'workers' : FIRST_TAB);
 		selectedInstallId = installId;
 		resourceSection = 'mcp';
 		showRepoDialog = false;
@@ -251,12 +281,19 @@
 	function handleCreated(localId: string) {
 		void loadProjectsOverview();
 		selectedKey = localId;
-		activeTab = 'workers';
+		activeTab = FIRST_TAB;
 		selectedInstallId = null;
 		resourceSection = 'mcp';
 		showRepoDialog = false;
 		askSelfRemoval = false;
 	}
+
+	/** The project last open, else the one at the top: whichever needs the owner most. */
+	function openFirst() {
+		const { row } = listedRows.find(({ row }) => row.key === lastOpen.project) ?? listedRows[0];
+		handleRowClick(row);
+	}
+	$effect(() => { if (selectedKey) lastOpen.project = selectedKey; });
 
 	function handleBack() {
 		selectedKey = null;
@@ -286,14 +323,6 @@
 		return [row.defaultBranch, chatCount(row.sessionCount), !row.onHere ? `Not on ${selfName}` : ''].filter(Boolean).join(' · ');
 	}
 
-	// Wait for the actual viewport before desktop auto-selection. Phone opens the list.
-	let autoSelected = false;
-	$effect(() => {
-		if (!shown || !mounted || autoSelected || !allRows.length) return;
-		if (platform.isMobile || window.innerWidth <= 600) { autoSelected = true; return; }
-		autoSelected = true;
-		untrack(() => { if (!selectedKey) handleRowClick(allRows[0]); });
-	});
 	let handledItem: string | null = null;
 	$effect(() => {
 		const id = shown ? $activeView?.itemId : null;
@@ -303,6 +332,7 @@
 		if (row) { handledItem = id; untrack(() => handleRowClick(row)); }
 	});
 	const detailTabs = $derived([
+		...(desk ? [{ id: 'chats', label: 'Chats' }] : []),
 		...(showWorkersTab ? [{ id: 'workers', label: 'Workers', count: detailMissing > 0 ? `${detailMissing} missing` : undefined }] : []),
 		{ id: 'resources', label: 'Resources', title: remoteOnly ? `${selectedRow?.name} isn't on ${selfName}. Set it up here to edit its resources.` : undefined },
 		{ id: 'settings', label: 'Settings' }
@@ -310,10 +340,10 @@
 
 </script>
 
-<ViewShell label="Projects" detailOpen={!!selectedRow} detailKey={selectedKey} onBack={handleBack}>
+<ViewShell label="Projects" first={listPending || !listedRows.length ? null : openFirst} detailOpen={!!selectedRow} detailKey={selectedKey} onBack={handleBack}>
 	{#snippet panel()}
-		<ViewPanel title="Projects" count={allRows.length} loading={listPending}>
-			{#snippet actions()}<PanelIconButton label="New project" icon={Plus} onclick={() => (showAddModal = true)} />{/snippet}
+		<ViewPanel title="Projects" count={allRows.length} loading={listPending} main={{ label: 'New project', icon: Plus, onclick: () => (showAddModal = true) }}
+			facts={listPending ? '' : `${allRows.length} ${allRows.length === 1 ? 'project' : 'projects'}`}>
 			{#snippet search()}<PanelSearch bind:value={searchQuery} label="Search projects" placeholder="Search projects" />{/snippet}
 			{#snippet filters()}
 				{#if filterSlot === 'shown' || filterSlot === 'reserved'}
@@ -322,11 +352,13 @@
 					</div>
 				{/if}
 			{/snippet}
-			<div class:list-group={!listPending && filteredRows.length > 0} data-ui-projects={overviewOn ? 'overview' : 'local'}>
+			<div bind:this={listEl} class:list-group={!listPending && filteredRows.length > 0} data-ui-projects={overviewOn ? 'overview' : 'local'}>
 				{#if !listPending}
-				{#each filteredRows as row (row.key)}
-					<div data-project-key={row.key}>
+				{#each listedRows as { row, stands } (row.key)}
+					<div data-project-key={row.key} data-glide={row.key}>
 						<ListItem id={row.key} name={row.name} summary={rowMeta(row)} icon={row.kind === 'git' ? FolderGit2 : FolderOpen}
+							mark={stands?.mark} note={stands ? stands.summary ?? 'Nothing running' : undefined} noteStrong={stands?.mark === 'needs' || stands?.mark === 'failed'}
+							meta={stands?.at ? formatAgo(now - stands.at) : undefined}
 							status={row.onHere ? 'ok' : 'off'} selected={selectedRow?.key === row.key}
 							ariaLabel={`Open ${row.name}${row.onHere ? '' : ` (not on ${selfName})`}`} onselect={() => handleRowClick(row)} />
 					</div>
@@ -355,7 +387,9 @@
 					{#if row.localId && !liveRow}<InlineBanner>This project was deleted elsewhere. Any unsaved fields remain available in the Settings tab until you leave.</InlineBanner>{/if}
 				{/snippet}
 				{#key row.key}
-				{#if shownTab === 'workers' && workersRef}
+				{#if shownTab === 'chats'}
+					<ProjectChatsTab chats={chatsIn(row)} {now} />
+				{:else if shownTab === 'workers' && workersRef}
 					{@const key = row.key}
 					<ProjectWorkersTab projectRef={workersRef} projectName={row.name} localProjectId={row.localId} bind:selectedInstallId
 						onChanged={() => void loadProjectsOverview()} onLoaded={(res) => tableLoaded(key, res)}

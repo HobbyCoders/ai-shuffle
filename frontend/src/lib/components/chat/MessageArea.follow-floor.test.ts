@@ -540,6 +540,7 @@ const readerPrefetch = between('const OLDER_TURNS_LEAD', '/** The saved range, w
 function readerEdgeProbe(kind: 'scroll' | 'wheel' | 'touch' | 'explicit', top: number, gap: number, overrides = {}) {
 	const env = { top, gap, up: true, shifting: false, held: false, older: 0, follows: true, start: 10, leftOut: false, loads: 0, ...overrides };
 	new Function('env', 'kind', 'isUserScrollUpGesture', 'overOpenThought', 'pagingLead', `
+		const headHeight = () => 0;
 		let leadingGap = env.gap, windowShifting = env.shifting, mountedStart = env.start, mountedEnd = 100;
 		const $activeSession = { olderHistory: env.failed ? 'failed' : env.leftOut ? 'available' : null };
 		const earlierShown = mountedStart > 0 || env.leftOut, pageOlderOnceLoaded = (automatic) => { env.loads++; env.automatic = automatic; };

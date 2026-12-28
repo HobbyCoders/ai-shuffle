@@ -39,6 +39,8 @@
 		heading?: Snippet | null;
 		/** Grows out of the bar at the thumb (ThumbBar) and goes back into it. */
 		fromBar?: boolean;
+		/** False: the content has its own way out where the thumb is. */
+		closeButton?: boolean;
 		/** Names this sheet's history entry. Two sheets that can be open together need different ones. */
 		marker: string;
 		role?: 'dialog' | 'menu';
@@ -51,7 +53,7 @@
 		children: Snippet;
 	}
 
-	let { open, title, label = title, subtitle, heading, fromBar = false, marker, role = 'dialog', tall = false, initialFocus, onBack, onClose, children }: Props = $props();
+	let { open, title, label = title, subtitle, heading, fromBar = false, closeButton = true, marker, role = 'dialog', tall = false, initialFocus, onBack, onClose, children }: Props = $props();
 
 	const LEAVE_MS = 220;
 	let rendered = $state(false);
@@ -208,7 +210,7 @@
 						{#if heading}{@render heading()}
 						{:else if heading === undefined}<h2 class="phone-sheet-title">{title}{#if subtitle}<span class="phone-sheet-subtitle">{subtitle}</span>{/if}</h2>{/if}
 					</div>
-					<button type="button" class="phone-sheet-btn close" aria-label="Close" onclick={onClose}><X size={20} strokeWidth={1.8} aria-hidden="true" /></button>
+					{#if closeButton}<button type="button" class="phone-sheet-btn close" aria-label="Close" onclick={onClose}><X size={20} strokeWidth={1.8} aria-hidden="true" /></button>{/if}
 				</div>
 			</header>
 			<div class="phone-sheet-body">

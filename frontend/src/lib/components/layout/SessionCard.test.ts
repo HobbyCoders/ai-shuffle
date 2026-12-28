@@ -202,7 +202,7 @@ describe('SessionCard snooze', () => {
 	it('shows the wake time on a snoozed row and offers Unsnooze, Snooze and Settle', async () => {
 		const onSnooze = vi.fn();
 		renderCard({ is_active: false, snoozed_until: until }, { onSnooze, status: 'idle', compact: true });
-		const label = document.querySelector('.snooze-until')?.textContent ?? '';
+		const label = document.querySelector('.say')?.textContent ?? '';
 		expect(label).toMatch(/^until /);
 		expect(document.querySelector('.details')?.textContent).toContain(`Snoozed ${label}`);
 		const buttons = Array.from(document.querySelectorAll('.hover-acts button')).map((b) => b.getAttribute('title'));
@@ -219,7 +219,7 @@ describe('SessionCard snooze', () => {
 
 	it('drops the label and offers the Active actions once the time has passed', () => {
 		renderCard({ is_active: false, snoozed_until: until }, { onSnooze: vi.fn(), now: NOW + 3 * 3_600_000 });
-		expect(document.querySelector('.snooze-until')).toBeNull();
+		expect(document.querySelector('.say')?.textContent ?? '').not.toContain('until');
 		expect(screen.getByTitle('Settle chat')).toBeTruthy();
 		expect(screen.getByTitle('Snooze chat')).toBeTruthy();
 	});
@@ -426,7 +426,7 @@ describe('SessionCard actions', () => {
 });
 
 describe('SessionCard state word', () => {
-	const word = (container: HTMLElement) => container.querySelector('.l2 .st.state')?.textContent ?? null;
+	const word = (container: HTMLElement) => container.querySelector('.l2 .say')?.textContent || null;
 
 	it.each([
 		['working', {}, {}, 'Working'],
@@ -435,18 +435,22 @@ describe('SessionCard state word', () => {
 		['parked', { parked_task_kind: 'agent' }, {}, 'Agents running'],
 		['parked', { parked_task_kind: 'shell' }, {}, 'Command running'],
 		['parked', {}, {}, 'Background work'],
-		['needs_permission', {}, {}, 'Needs permission'],
-		['has_question', {}, {}, 'Question'],
-		['await', {}, {}, 'Awaiting reply'],
-		['failed', {}, {}, 'Failed'],
+		['needs_permission', {}, {}, 'Wants your approval'],
+		['has_question', {}, {}, 'Asked a question'],
+		['await', {}, {}, 'Waiting for your reply'],
+		['failed', {}, {}, 'Stopped with an error'],
 		['stopped', {}, {}, 'Stopped'],
 		['offline', {}, {}, 'Offline'],
 		['done', { work_ms: 60_000 }, {}, 'Done'],
-		['pr', { work_ms: 60_000 }, { unread: true }, 'New reply'],
-	] as const)('prints %s %j %j as "%s" at the start of line two', (status, row, props, expected) => {
+		['pr', { work_ms: 60_000 }, { unread: true }, 'New reply, PR open'],
+	] as const)('says %s %j %j as "%s" on line two', (status, row, props, expected) => {
 		const { container } = renderCard(row, { status, ...props });
 		expect(word(container)).toBe(expected);
-		expect(container.querySelector('.l2')?.firstElementChild?.classList.contains('state')).toBe(true);
+	});
+
+	it('says what the open chat wants before anything else', () => {
+		const { container } = renderCard({}, { status: 'has_question', saying: 'Which colour should the banner use?' });
+		expect(word(container)).toBe('Which colour should the banner use?');
 	});
 
 	it('marks an unopened result with more than colour, and only on a finished chat', () => {
@@ -464,7 +468,7 @@ describe('SessionCard state word', () => {
 		// A turn that ran is done, however little working time was banked for it.
 		expect(word(renderCard({ work_ms: 0, turn_count: 1 }, { status: 'done' }).container)).toBe('Done');
 		cleanup();
-		expect(word(renderCard({ work_ms: 60_000, is_active: false }, { status: 'done', compact: true }).container)).toBeNull();
+		expect(word(renderCard({ work_ms: 60_000, is_active: false }, { status: 'done', compact: true }).container)).toBe('Worked 1m');
 		cleanup();
 		expect(word(renderCard({ is_active: false }, { status: 'stopped', compact: true }).container)).toBeNull();
 		cleanup();
@@ -475,13 +479,13 @@ describe('SessionCard state word', () => {
 	it('draws how the chat stands as one line, and says in words what the line cannot', () => {
 		const read = (status: SessionCardStatus) => {
 			const { container } = renderCard({}, { status });
-			const facts = [container.querySelector('.lead [data-state]')?.getAttribute('data-state'), container.querySelector('.st.state')?.textContent];
+			const facts = [container.querySelector('.lead [data-state]')?.getAttribute('data-state'), container.querySelector('.say')?.textContent];
 			cleanup();
 			return facts;
 		};
 		expect(read('working')).toEqual(['working', 'Working']);
-		expect(read('needs_permission')).toEqual(['needs', 'Needs permission']);
-		expect(read('failed')).toEqual(['failed', 'Failed']);
+		expect(read('needs_permission')).toEqual(['needs', 'Wants your approval']);
+		expect(read('failed')).toEqual(['failed', 'Stopped with an error']);
 		expect(read('queued')).toEqual(['done', 'Queued']);
 		expect(read('stopped')).toEqual(['done', 'Stopped']);
 		expect(read('offline')).toEqual(['done', 'Offline']);
@@ -492,8 +496,7 @@ describe('SessionCard state word', () => {
 			{ is_remote: true, device_name: 'Laptop', worktree_branch: 'feat/side-panel' },
 			{ status: 'working' }
 		);
-		expect(container.querySelector('.row-marks .worker')?.textContent).toBe('Laptop');
-		expect(container.querySelector('.where')?.textContent).toBe('side-panel');
+		expect(container.querySelector('.say')?.textContent).toBe('on Laptop');
 		expect(container.querySelector('.details')?.textContent).toContain('feat/side-panel');
 		expect(container.querySelector('.details')?.textContent).toContain('Laptop');
 	});

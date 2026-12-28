@@ -1,6 +1,6 @@
 <script lang="ts">
 	/**
-	 * The panel behind the phone composer's tool button
+	 * The panel behind the composer's tool button
 	 * (docs/specs/phone-chat-controls.md). It springs out of the button and back
 	 * into it.
 	 *
@@ -8,21 +8,21 @@
 	 * under them every setting with its current value. The model, the effort and
 	 * the usage stay on the status line (ComposerLine). On the New chat page,
 	 * which has no such line and no tools yet: the model with what is left of its
-	 * plan, the effort bar, then permission, agent, worker and Away.
+	 * plan, the effort bar, then permission, agent and Away; the worker is on the page.
 	 *
 	 * A setting opens its own picker: a sheet, or the shared selector's menu on a
 	 * page of that sheet (picker-hosts). The panel stays under it, so a pick shows
 	 * in place. A tool closes the panel. So do the button, a tap elsewhere, Escape
-	 * and Android Back.
+	 * and Android Back. On a desktop it is wider and shorter, and each list floats
+	 * next to its tile (desktop-composer.css).
 	 */
 	import { onDestroy, tick, untrack } from 'svelte';
-	import { Globe, ListChecks, Moon, RulerDimensionLine, Shield, ShieldOff, SquareTerminal, Vault } from 'lucide-svelte';
+	import { FoldVertical, Globe, ListChecks, Moon, Shield, ShieldOff, SquareTerminal, Vault } from 'lucide-svelte';
 	import { overlayEntry } from '$lib/navigation/app-history.svelte';
 	import { activeSession } from '$lib/stores/active-session';
 	import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 	import { vaultSummary } from '$lib/stores/vault';
 	import { clusterProjects, projects } from '$lib/stores/app-data.svelte';
-	import RunsOnPicker from '$lib/components/layout/RunsOnPicker.svelte';
 	import ContextPillBar from '../ContextPillBar.svelte';
 	import ProfileSelector from '../ProfileSelector.svelte';
 	import WorkspaceFolderSelector from '../WorkspaceFolderSelector.svelte';
@@ -30,6 +30,7 @@
 	import type { ComposerSetupState, ComposerSheetKind, ComposerTasksState, ComposerUsageState, TerminalToggle } from '../composer-shell';
 	import { panelBack, panelOut, vaultTool } from './composer-tools';
 	import EffortControl from './EffortControl.svelte';
+	import { phoneLayout } from './phone-layout.svelte';
 	import { pickerHosts } from './picker-hosts.svelte';
 	import { ACCESS_LABEL } from './quick-controls';
 
@@ -51,6 +52,8 @@
 		onToggleFast?: () => void;
 		onSelectSpeed?: (speed: ComposerSpeed) => void | Promise<unknown>;
 		onToggleAway?: () => void;
+		/** Compact this chat; the tile has asked twice. */
+		onCompact?: () => void;
 		/** Running tasks and watches; Tasks is a tool only while there are any. */
 		tasks?: ComposerTasksState | null;
 		/** The live browser view; absent where this chat has none (a new chat). */
@@ -67,9 +70,11 @@
 
 	let {
 		newChat, open = $bindable(false), toolButton = () => null, id, sheetOpen, openSheet = null, onOpenSheet, setup = null, usage = null,
-		onEffort, onToggleFast, onSelectSpeed, onToggleAway, tasks = null, browserOpen = false, onBrowserToggle, onBrowserPreload, terminal, sheetId, agentNeeded = null
+		onEffort, onToggleFast, onSelectSpeed, onToggleAway, onCompact, tasks = null, browserOpen = false, onBrowserToggle, onBrowserPreload, terminal, sheetId, agentNeeded = null
 	}: Props = $props();
 	const uid = $props.id();
+	/** A desktop: the lists float next to their tiles. */
+	const floating = $derived(!phoneLayout.active);
 
 	// ── The tools ─────────────────────────────────────────────────────────
 	interface Tool {
@@ -114,6 +119,43 @@
 		tool.run();
 	}
 
+	// ── Compact ───────────────────────────────────────────────────────────
+	// A compacted chat keeps less detail, so one press asks and a second one
+	// does it. The question goes away by itself.
+	const ASK_MS = 5000;
+	/** A double click is one press. */
+	const DOUBLE_MS = 400;
+	let askedAt = $state(0);
+	let askTimer: ReturnType<typeof setTimeout> | undefined;
+	const canCompact = $derived(open && setup?.compact === 'ready' && !!usage?.read);
+	const compactAsked = $derived(canCompact && askedAt > 0);
+	const compactWord = $derived(
+		compactAsked ? 'Compact this chat?'
+			: setup?.compact === 'compacting' ? 'Compacting\u2026'
+			: setup?.compact === 'turn' ? 'After this turn'
+			: !usage?.read ? 'Nothing to compact'
+			: usage.used == null && usage.over ? 'Context over limit'
+			: `Context ${usage.used ?? `${usage.percent}%`}`
+	);
+	function dropQuestion() {
+		clearTimeout(askTimer);
+		askedAt = 0;
+	}
+	$effect(() => { if (!canCompact) untrack(dropQuestion); });
+	function pressCompact() {
+		if (!canCompact) return;
+		const now = performance.now();
+		if (!compactAsked) {
+			askedAt = now;
+			askTimer = setTimeout(dropQuestion, ASK_MS);
+		} else if (now - askedAt > DOUBLE_MS) {
+			dropQuestion();
+			open = false;
+			onCompact?.();
+		}
+	}
+	onDestroy(() => clearTimeout(askTimer));
+
 	const projectName = $derived(
 		$projects.find((p) => p.id === $activeSession.project)?.name ?? $clusterProjects.find((p) => p.project_v2_id === $activeSession.projectV2Id)?.name ?? null
 	);
@@ -143,7 +185,10 @@
 		const box = panel;
 		const area = box?.parentElement;
 		if (!box || !area || typeof ResizeObserver === 'undefined') return;
-		const observer = new ResizeObserver(() => area.style.setProperty('--panel-height', `${box.offsetHeight}px`));
+		const measure = () => area.style.setProperty('--panel-height', `${box.offsetHeight}px`);
+		// At once: the observer's first report would resize the words in the same pass that watches them.
+		measure();
+		const observer = new ResizeObserver(measure);
 		observer.observe(box);
 		return () => observer.disconnect();
 	});
@@ -159,14 +204,14 @@
 		open = !open;
 	}
 
-	/** A new chat's note asks for one setting: show the panel with that setting's own list open. */
-	export async function openSetting(setting: 'agent' | 'worker'): Promise<void> {
+	/** A new chat's note asks for an agent: show the panel with the agents' list open. */
+	export async function openAgent(): Promise<void> {
 		open = true;
 		// After the panel has asked for its own Back step (show), so the list's
 		// stands on it, and after this tap, which the list would take for one outside.
 		await tick();
 		await new Promise((done) => setTimeout(done));
-		panel?.querySelector<HTMLElement>(setting === 'agent' ? '.context-selector-btn' : '.runs-on-wrap button')?.click();
+		panel?.querySelector<HTMLElement>('.context-selector-btn')?.click();
 	}
 
 	const entry = overlayEntry('composerPanel', () => { open = false; });
@@ -207,7 +252,7 @@
 
 {#snippet permission()}
 	{#if setup}
-		<button type="button" class="tile" class:danger={setup.bypass} data-setting="permissions" aria-label={`Permission mode: ${ACCESS_LABEL[setup.accessMode ?? ''] ?? 'loading'}`} {...sheetProps('permissions')}>
+		<button type="button" class="tile" class:danger={setup.bypass} data-setting="permissions" aria-busy={!setup.accessMode || undefined} aria-label={`Permission mode: ${ACCESS_LABEL[setup.accessMode ?? ''] ?? 'loading'}`} {...sheetProps('permissions')}>
 			{#if setup.bypass}<ShieldOff size={20} strokeWidth={1.75} aria-hidden="true" />{:else}<Shield size={20} strokeWidth={1.75} aria-hidden="true" />{/if}
 			<span><small>Permission</small>{ACCESS_LABEL[setup.accessMode ?? ''] ?? 'Loading'}</span>
 		</button>
@@ -266,17 +311,19 @@
 				{#if newChat}
 					<ProfileSelector sheetMode menuHost={pickerHosts.agent} />
 					{#if agentNeeded}<p class="note needed" role="status" data-agent-requirement>{agentNeeded}</p>{/if}
-					<RunsOnPicker sheetMode menuHost={pickerHosts.runner} />
 				{:else}
-					<ContextPillBar sheetMode menuHosts={pickerHosts} />
-					{#if setup?.contextWindow}
-						<button type="button" class="tile" data-setting="context-window" {...sheetProps('model')} aria-label={`Context window: ${setup.contextWindow}`}>
-							<RulerDimensionLine size={20} strokeWidth={1.75} aria-hidden="true" /><span><small>Context window</small>{setup.contextWindow}</span>
+					<ContextPillBar sheetMode {floating} menuHosts={pickerHosts} />
+					{#if setup?.compact && onCompact}
+						<button type="button" class="tile compact" class:lit={compactAsked} class:muted={!canCompact} data-setting="compact" aria-disabled={!canCompact || undefined}
+							aria-label={compactAsked ? 'Press again to compact this chat' : `Compact this chat. ${compactWord}`} onmousedown={keepFocus} onclick={pressCompact}>
+							<FoldVertical size={20} strokeWidth={1.75} aria-hidden="true" />
+							<span><small>{compactWord}</small>{compactAsked ? (floating ? 'Click again' : 'Tap again') : canCompact ? 'Compact now' : 'Compact'}</span>
 						</button>
+						<span class="sr-only" role="status">{compactAsked ? 'Press again to compact this chat' : ''}</span>
 					{/if}
 				{/if}
 				{@render awayTile()}
-				{#if newChat && projectName}<WorkspaceFolderSelector sheetMode {projectName} />{/if}
+				{#if newChat && projectName}<WorkspaceFolderSelector sheetMode {floating} {projectName} />{/if}
 			</div>
 		</div>
 	</div>
@@ -319,6 +366,9 @@
 	/* ── Model and effort ── */
 	.composer-panel { --tile: color-mix(in oklab, var(--foreground) 7%, var(--popover)); }
 	.engine { margin-bottom: 8px; padding: 2px 6px 8px; border-radius: 18px; background: var(--tile); }
+	/* Fast and Ultrafast stream behind the whole card, not in a box of their own (speed-energy.css). */
+	.engine { --under: var(--tile); --flow-inset: 0; --bar-y: 68px; position: relative; isolation: isolate; }
+	.engine :global(.effort) { position: static; isolation: auto; }
 	.engine-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
 	.engine-head button { min-height: 44px; max-width: 100%; padding: 0 9px; border-radius: 12px; }
 	.engine-head button:active { opacity: 0.55; }
@@ -331,7 +381,7 @@
 	/* ── Settings: a name and its value ── */
 	/* em: with large text the tiles take the full width before their words are cut. */
 	.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(7.4em, 34%)), 1fr)); grid-auto-flow: dense; gap: 8px; font-size: 16px; }
-	.tile, .tiles :global(.sheet-mode .ctx-chip), .tiles :global(.runs-on-wrap .ctx-chip) {
+	.tile, .tiles :global(.sheet-mode .ctx-chip) {
 		position: relative;
 		box-sizing: border-box;
 		display: flex;
@@ -362,6 +412,9 @@
 	.tile.danger, .tile.danger > :global(svg) { color: var(--destructive); }
 	.tile.lit { background: var(--foreground); color: var(--background); }
 	.tile.lit small, .tile.lit > :global(svg) { color: inherit; }
+	.tile.compact { transition: background-color 0.18s, color 0.18s; }
+	.tile.muted { color: var(--muted-foreground); cursor: default; }
+	.tile.muted:active { background: var(--tile); }
 	.note { grid-column: 1 / -1; margin: 0; padding: 2px 13px 4px; font-size: 13px; line-height: 18px; color: var(--muted-foreground); text-wrap: balance; }
 	.inner > .note { padding-bottom: 10px; }
 	.note.needed { color: color-mix(in oklab, var(--warning) 68%, var(--foreground)); }
@@ -373,7 +426,7 @@
 	   give way to the grid. A name is generated over the value, so the selectors
 	   stay the shared components; their own aria-labels already say it. */
 	.tiles :global(.sheet-mode:not(button, .ctx-chip)),
-	.tiles :global(:is(.selector-wrapper, .runs-on-wrap, .execution-mode-bar, .mode-bar-row, .branch-wt-row, .mode-selector, .branch-selector, .workspace-selector)) { display: contents; }
+	.tiles :global(:is(.selector-wrapper, .execution-mode-bar, .mode-bar-row, .branch-wt-row, .mode-selector, .branch-selector, .workspace-selector)) { display: contents; }
 	.tiles :global(.runner-badge-wrap) { position: relative; display: flex; gap: 4px; align-items: center; width: auto; min-width: 0; margin: 0; padding: 0; }
 	.tiles :global(.runner-badge-wrap > .ctx-chip) { flex: 1; }
 	.tiles :global(.ctx-chip::before) { position: absolute; top: calc(50% - 18px); left: 44px; right: 13px; overflow: hidden; font-size: 13px; font-weight: 400; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); }
@@ -388,7 +441,7 @@
 	/* Worktree's name is real text: the row takes its own name from it. */
 	.tiles :global(.wt-indicator .ctx-chip-label) { position: absolute; top: calc(50% - 18px); left: 44px; font-size: 13px; font-weight: 400; line-height: 1.25; color: var(--muted-foreground); }
 	/* The Project tile names the project; the Branch tile the branch alone. */
-	.tiles :global(.branch-btn :is(.project-name, .separator)) { display: none; }
+	.tiles :global(.branch-btn :is(.project-name, .separator, .lucide-folder-closed)) { display: none; }
 	/* No chevron. A fixed tile keeps its lock and lies flat. */
 	.tiles :global(.ctx-chip > :is(.lucide-chevron-down, .ctx-chip-chev)) { display: none; }
 	.tiles :global(.ctx-chip.readonly) { background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
@@ -397,8 +450,8 @@
 	/* "Fixed for this chat", "Move to another worker": heard, not shown. */
 	.tiles :global(.ctx-chip > .ctx-chip-sub) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 	.tiles :global(.queued-cancel) { flex: none; width: 44px; height: 44px; margin: 0; border-radius: 50%; }
-	/* The New chat page names the project at its top: this one is for more folders beside it. */
-	.new-chat .tiles :global(.workspace-selector .repo-chip) { grid-column: 1 / -1; }
+	/* Three tiles: the last one takes the row. The New chat page names the project at its top: Folders is for more beside it. */
+	.new-chat .tile[data-setting='away']:is(:last-child, :has(+ .note:last-child)) { grid-column: 1 / -1; }
 	.new-chat .tiles :global(.repo-chip::before) { content: 'Folders'; }
 	/* A selector that opens in place (folders, branch) takes a full row. */
 	.tiles :global(:is(.branch-dropdown, .workspace-dropdown)) { position: static; grid-column: 1 / -1; width: auto; min-width: 0; max-width: none; max-height: none; margin: 0; box-shadow: none; animation: none; }
@@ -407,5 +460,5 @@
 	.tiles :global(.branch-search-input) { font-size: 16px; }
 	.tiles :global(.remove-folder) { width: 44px; height: 44px; }
 
-	@media (prefers-reduced-motion: reduce) { .tool i { transition: none; } }
+	@media (prefers-reduced-motion: reduce) { .tool i, .tile.compact { transition: none; } }
 </style>

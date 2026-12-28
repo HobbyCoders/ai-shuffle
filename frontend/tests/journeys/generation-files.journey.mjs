@@ -60,7 +60,7 @@ async function setup(ctx) {
 async function approve(page, amount) {
 	const button = page.getByRole('button', { name: 'Approve', exact: true });
 	await button.waitFor({ timeout: 30_000 });
-	expect(await page.getByText(amount).first().isVisible(), `the approval names ${amount}`);
+	expect(await page.getByRole('heading', { name: amount }).isVisible(), `the approval names ${amount}`);
 	await page.waitForTimeout(PROMPT_READ_MS);
 	await button.click();
 	await button.waitFor({ state: 'hidden', timeout: 10_000 });

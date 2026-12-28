@@ -10,18 +10,18 @@ These are the basics once [First run](/docs/getting-started/first-run) is done.
 
 ## Start a chat
 
-1. Click **New session** at the top of the sidebar.
+1. Click **Ask anything** at the foot of the side panel.
 2. Pick an **agent** and a **model** in the composer.
 3. Type your message and press Enter.
 4. Watch the reply and the agent's tool use stream in.
 
-You can change the reasoning effort and turn **Fast mode** on or off (where the model supports it) while a chat is running. Where the model and account also offer OpenAI's **Ultrafast** tier, it is one step further. Both are the lightning bolt beside the effort bar: click the effort in the composer (on the phone, tap it on the line above the composer), then the bolt. One bolt is Fast, two are Ultrafast, and the next tap goes back to Standard. On the phone, a model without effort levels shows **Speed** in that place. Ultrafast uses about 8x the allowance on a ChatGPT plan or costs several times the Standard price on an OpenAI API key. The effort label in the composer shimmers while Fast is on and moves faster for Ultrafast; with reduced motion it shows a bolt instead (two for Ultrafast). The composer remembers your picks for each model. If you switch to a model without Ultrafast, the chat drops to Fast, or to Standard where Fast isn't offered either.
+You can change the reasoning effort and turn **Fast mode** on or off (where the model supports it) while a chat is running. Where the model and account also offer OpenAI's **Ultrafast** tier, it is one step further. Both are the lightning bolt beside the effort bar: click the effort on the line above the message box, then the bolt. One bolt is Fast, two are Ultrafast, and the next tap goes back to Standard. A model without effort levels shows **Speed** in that place. Ultrafast uses about 8x the allowance on a ChatGPT plan or costs several times the Standard price on an OpenAI API key. The effort label in the composer shimmers while Fast is on and moves faster for Ultrafast; with reduced motion it shows a bolt instead (two for Ultrafast). The composer remembers your picks for each model. If you switch to a model without Ultrafast, the chat drops to Fast, or to Standard where Fast isn't offered either.
 
 ## Create an agent
 
 Agents decide how the AI behaves.
 
-1. Open **Agents** in the sidebar.
+1. Open **Agents** from the menu beside **Ask anything**.
 2. Click **New agent**.
 3. Give it a **name**, write its **prompt** (its instructions), and choose its **tools**.
 4. Changes save as you type. Click **Done** to close the editor.
@@ -30,7 +30,7 @@ You can also choose **Generate** to create an agent from a short description. Th
 
 ## Set up a project
 
-1. Open **Projects** in the sidebar.
+1. Open **Projects** from the menu beside **Ask anything**.
 2. Click **New project**.
 3. Choose the folder with your code.
 4. Use the project's tabs to add project-only MCP servers, agents, hooks and memory.

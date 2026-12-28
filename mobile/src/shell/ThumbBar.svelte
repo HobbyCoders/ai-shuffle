@@ -9,7 +9,7 @@
 	 * so and offers Undo until the notice runs out.
 	 */
 	import { ChevronLeft, Search } from 'lucide-svelte';
-	import { slideToPlace } from './menu-slide';
+	import { slideToPlace } from '$lib/components/layout/places/menu-slide';
 
 	interface Props {
 		onMenu: () => void;

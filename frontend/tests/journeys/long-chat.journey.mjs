@@ -81,7 +81,7 @@ const pageLoaded = (page, least = WITH_ONE_PAGE) => page.waitForFunction(
 function followFirstVisibleRow(page) {
 	return page.evaluate((selector) => {
 		const log = document.querySelector(selector), top = log.getBoundingClientRect().top;
-		const row = [...log.querySelectorAll('[data-transcript-key]')].find((el) => el.getBoundingClientRect().bottom > top + 40);
+		const row = [...log.querySelectorAll('[data-transcript-key]')].find((el) => el.getBoundingClientRect().bottom > top + 60); // past the title's strip
 		const key = row.dataset.transcriptKey, chat = document.querySelector('[data-ui-state="chat"]');
 		const seen = (window.__followed = { key, frames: [], running: true });
 		const step = () => {

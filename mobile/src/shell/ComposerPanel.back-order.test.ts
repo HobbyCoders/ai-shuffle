@@ -32,10 +32,10 @@ afterEach(() => { cleanup(); document.querySelectorAll('.mcp-portal').forEach((n
 const panel = () => document.querySelector('.composer-panel');
 const sheetOpen = () => document.querySelector('.mcp')?.getAttribute('aria-hidden') !== 'true';
 
-it.each(['agent', 'worker'] as const)('Back closes the %s list a note opened, then the panel', async (setting) => {
+it('Back closes the agent list a note opened, then the panel', async () => {
 	const view = render(PanelAndSheet, { props: { newChat: true, open: false } });
 	const note = document.createElement('button');
-	note.onclick = () => void view.component.openSetting(setting);
+	note.onclick = () => void view.component.openAgent();
 	document.body.append(note);
 	await fireEvent.click(note);
 	note.remove();
