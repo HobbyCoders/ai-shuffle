@@ -285,8 +285,11 @@ repeat the call. A typed or spoken follow-up starts a new handoff. Esc and Stop
 work throughout. After a takeover the tools say so, and if the turn ends that
 way the stop reason is `takeover`.
 
-Only a typed message, or speech that began after the owner's last push, click or
-key press, hands control back. A sound or an instruction said earlier doesn't.
+Only an instruction given after a takeover hands control back, however late it is
+delivered (`talk_control.Lease.answered`). Speech must have begun after the
+owner's last push, click or key press. A typed message must have been sent after
+the takeover began; input since then is the hand that typed it. A sound never
+hands control back, and speech whose start is unknown doesn't either.
 
 ### Direct control in Claude chats
 

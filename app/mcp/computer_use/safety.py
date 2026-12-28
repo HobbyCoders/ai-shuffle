@@ -170,19 +170,22 @@ class Takeover:
                 sleep(.05)
 
     def signal(self):
-        rev = self.call.revision
-        held = self.call.taken if self.call.task else self.call.hold_revision
-        if self.pending == rev or held == rev or not (self.call.running or self.call.pending):
+        call, rev, at = self.call, self.call.revision, time.time()
+        if call.taken:  # Runs for every mouse event: a plain store, no loop wake-up.
+            call.touched = at
+            return
+        if (self.pending == rev or not (call.running or call.pending)
+                or (not call.task and call.hold_revision == rev)):
             return
         self.pending = rev
         try:
-            self.loop.call_soon_threadsafe(self._deliver, rev)
+            self.loop.call_soon_threadsafe(self._deliver, rev, at)
         except RuntimeError:  # loop closed during call teardown
             self.pending = None
 
-    def _deliver(self, rev):
+    def _deliver(self, rev, at):
         if self is _watch:
-            self.call.takeover(rev)
+            self.call.takeover(rev, at)
         if self.pending == rev:
             self.pending = None
 

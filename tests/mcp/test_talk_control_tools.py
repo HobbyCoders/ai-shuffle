@@ -426,7 +426,7 @@ async def test_only_a_push_of_the_mouse_takes_control(direct, call, monkeypatch)
     at = [500, 500]
     clock = [100.0]
     monkeypatch.setattr(safety, "_cursor", lambda: tuple(at))
-    monkeypatch.setattr(safety, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(safety, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
     watcher = safety.Takeover(call.lease.call, asyncio.get_running_loop())
     monkeypatch.setattr(safety, "_watch", watcher)
 
@@ -465,7 +465,7 @@ async def test_travel_during_the_handoff_does_not_count_afterwards(direct, call,
     clock = [100.0]
     monkeypatch.setattr(safety, "_cursor", lambda: (100, 100))
     monkeypatch.setattr(safety, "physical_held", lambda: False)
-    monkeypatch.setattr(safety, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(safety, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
     watcher = safety.Takeover(call.lease.call, asyncio.get_running_loop(), handoff=True)
     monkeypatch.setattr(safety, "_watch", watcher)
 

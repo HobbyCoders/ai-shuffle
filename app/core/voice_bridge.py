@@ -821,9 +821,10 @@ def conversation_instructions(row, computer_control: bool = False):
 class _ControlSpeech:
     """One microphone or typed item and its first response, never tool-supplied text."""
 
-    def __init__(self, item_id: str, revision: int) -> None:
+    def __init__(self, item_id: str, revision: int, *, typed: bool = False) -> None:
         self.item_id = item_id
         self.revision = revision
+        self.given = (time.time(), typed)
         self.committed = False
         self.response_id: str | None = None
         self.claimed = False
@@ -1521,7 +1522,7 @@ class VoiceBridge:
                     if (getattr(self.lease, "task", None) and isinstance(item_id, str)
                             and item_id and not self._approval_waiting()):
                         self.lease.pause()
-                        speech = _ControlSpeech(item_id, self.lease.revision)
+                        speech = _ControlSpeech(item_id, self.lease.revision, typed=True)
                         speech.committed = True
                         speech.words.set_result(text)
                         self._control_speech = speech
@@ -1846,7 +1847,7 @@ class VoiceBridge:
                         if speech is not self._control_speech or self._approval_waiting():
                             raise ValueError("The spoken request was interrupted.")
                         self.lease.require_current(speech.revision)
-                        extra["lease"] = self.lease
+                        extra.update(lease=self.lease, given=speech.given)
                     # One id per tool call of this call: a repeat on the owner is deduped.
                     error = await delegate_to_selected_model(self.session_id, request_text, on_submitted=submitted,
                                                              command=command_id(self.call_id, call_id),

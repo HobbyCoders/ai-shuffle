@@ -317,7 +317,8 @@ async def conversation_model(row):
 async def delegate_to_selected_model(session_id: str, transcript: str, on_submitted=None, *,
                                      spoken: str | None = None, command: str | None = None,
                                      caller: str | None = None, uploads: dict | None = None,
-                                     lease=None, direct_provider: str | None = None,
+                                     lease=None, given: tuple[float, bool] | None = None,
+                                     direct_provider: str | None = None,
                                      direct_text: bool = False) -> str:
     """Hand one voice request to the conversation's chat agent.
 
@@ -330,6 +331,9 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
     authenticated them (``session_modes.caller_of``), never a value from the
     call itself. It is stamped on the turn as a typed send's is (#654); None
     stamps it unknown, which keeps the no-project ceiling.
+
+    ``given`` is when the words under ``lease`` were spoken or typed, for a
+    desktop the owner has taken over (``talk_control.Lease.answered``).
 
     ``uploads`` are the attachment fields a chat send's turn carries, so the
     turn validates them when it runs, here or on the worker it is forwarded to.
@@ -422,7 +426,7 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
         caller=caller,
     )
     if lease is not None:
-        lease.submitted(turn_id, revision)
+        lease.submitted(turn_id, revision, given)
     # submit_async only kicks the scheduler, which never runs a row while a
     # turn is live. Hand the row to that running turn at its next tool
     # boundary, as a typed message is (#1990). The queue stays the
@@ -607,6 +611,8 @@ class VoiceStream:
         self._control_timer: asyncio.TimerHandle | None = None
         self._control_from_seq = 0
         self._control_wait_until = 0.0
+        self._utterance_open = False  # words of the last sound may still arrive
+        self._spoke_at = 0.0  # epoch seconds at which it began
         # The browser reopened a dropped audio socket (``resume=1``): this is
         # the same call carrying on, so it never greets again.
         self.resumed = resumed
@@ -799,7 +805,11 @@ class VoiceStream:
                 await self.websocket.send_json(event)
 
     def _control_pause(self, *, noise=False) -> None:
-        self.lease.pause(began=noise)
+        self.lease.pause()
+        if noise and not self._utterance_open:
+            # A cough, or the provider's own late report of this onset, must not
+            # date earlier words later than they were spoken.
+            self._utterance_open, self._spoke_at = True, time.time()
         # Delegation advances delegated_seq before the storage write. Do not
         # mistake a command in that gap for an empty noise-only utterance.
         self._control_from_seq = self.delegated_seq
@@ -833,6 +843,7 @@ class VoiceStream:
             return  # The handoff now decides whether the words were a request.
         entries = (e for e in self.transcript if e["seq"] > self._control_from_seq and not e.get("typed"))
         if only_control_asides(entries):
+            self._utterance_open = False
             self.lease.continue_work(revision)
 
     def revoke_control(self) -> None:
@@ -1039,7 +1050,7 @@ class VoiceStream:
                     return  # A late fragment of an earlier utterance.
                 self._last_speech_ms = start_ms
             self._control_pause()
-            stamp["speech_revision"] = self.lease.revision
+            stamp.update(speech_revision=self.lease.revision, spoke_at=self._spoke_at)
         if role == "assistant" and self.last_caption_role == "user" and self.approval_waiting():
             # The voice is replying, so GPT Live heard the end of the caller's turn.
             self.listen_for_approval(now=True)
@@ -1153,17 +1164,18 @@ class VoiceStream:
             # transcript. Never apply it to a replacement call or desktop.
             correction = entries[0].get("desktop_correction") if entries else None
             if correction:
-                lease, revision = correction
+                lease, revision, sent_at = correction
                 if lease is not self.lease:
                     raise ValueError("Desktop control ended before delivery.")
                 lease.require_current(revision)
-                extra["lease"] = lease
+                extra.update(lease=lease, given=(sent_at, True))
             elif (self.lease is not None and uploads is None and not file_note
                     and not any(e.get("typed") for e in entries)):
-                revision = next((e["speech_revision"] for e in reversed(entries)
-                                 if "speech_revision" in e), None)
-                if revision is not None:
-                    self.lease.require_current(revision)
+                words = next((e for e in reversed(entries) if "speech_revision" in e), None)
+                if words is not None:
+                    self.lease.require_current(words["speech_revision"])
+                    self._utterance_open = False
+                    extra["given"] = (words["spoke_at"], False)
                     self._last_voiced_at = float("-inf")
                     if self._control_timer:
                         self._control_timer.cancel()
@@ -1422,6 +1434,7 @@ class VoiceStream:
         import re
 
         from app.core.voice_video import MAX_FRAME_MESSAGE_BYTES
+        received_at = time.time()
         # JSON escaping may expand each text byte to a six-byte \uXXXX escape.
         size = len(raw.encode("utf-8"))
         oversized = size > MAX_TEXT_BYTES * 6 + MAX_TEXT_UPLOAD_BYTES + 512
@@ -1522,7 +1535,7 @@ class VoiceStream:
             entry = {"role": "user", "text": words}
             if getattr(self.lease, "task", None) and uploads is None and not file_note:
                 self.lease.pause()
-                entry["desktop_correction"] = (self.lease, self.lease.revision)
+                entry["desktop_correction"] = (self.lease, self.lease.revision, received_at)
             self.delegation_task = asyncio.create_task(self.run_delegation(
                 None, [entry], file_note=file_note, uploads=uploads, request_key=key))
             _workers.add(self.delegation_task)

@@ -5,7 +5,9 @@ loopback bridge and the computer-use server are the real ones.
 """
 import asyncio
 import json
+import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fluid.engine.delegated import DelegatedLoop
@@ -123,14 +125,27 @@ async def test_tool_schemas_can_still_be_loaded(claude, tmp_path, monkeypatch):
     assert (await claude.call("ToolSearch", {"query": "select:x"}))["by"] == "cli"
 
 
+def message(name, at):
+    """A queued row as the app admits it: the host stamps when it was sent."""
+    return {"source": "user", "id": name, "prompt": "Use red",
+            "payload": {"person_entered": True, "owner_message_at": at}}
+
+
 async def test_takeover_pauses_until_a_typed_correction(claude, tmp_path, monkeypatch):
     await grant(claude, tmp_path, monkeypatch)
     permit = claude.surface.active()
-    permit.call.takeover(permit.revision)
+    now = time.time()
+    permit.call.takeover(permit.revision, now)
+    permit.call.touched = now + 9  # the hand that sent the message goes back to the mouse
     batch = {"app": "Notepad", "actions": []}
     assert (await claude.call(DESKTOP + "computer_batch", batch, tid="two"))["is_error"]
-    row = {"source": "user", "id": "fix", "prompt": "Use red", "payload": {"person_entered": True}}
-    talk_control.delivered(claude.chat.runtime, "fix", row=row)
+    # Sent from the phone while Claude was thinking, then the owner clicked here.
+    talk_control.delivered(claude.chat.runtime, "early", row=message("early", now - 1))
+    assert permit.paused and talk_control.taken_over(SID)
+    assert "Paused" in talk_control.overlay_state()["response"]
+    result = await claude.call(DESKTOP + "computer_batch", batch, tid="early")
+    assert result["is_error"] and "The user took over" in result["text"]
+    talk_control.delivered(claude.chat.runtime, "fix", row=message("fix", now + 1))
     result = await claude.call(DESKTOP + "computer_batch", batch, tid="three")
     assert not result["is_error"], result
 
@@ -182,8 +197,17 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
         assert talk_control.taken_over(SID)  # also while the noise is still being judged
         permit.call.continue_work(revision)
         assert permit.paused and talk_control.taken_over(SID)
-    permit.call.submitted("spoken", 2)  # the instruction that the last sound turned out to be
-    talk_control.delivered(claude.chat.runtime, "spoken")
+
+    async def say(turn, *, then=lambda: None):
+        await asyncio.sleep(.02)  # one tick of the Windows clock
+        permit.call.pause()
+        permit.call.submitted(turn, permit.call.revision, (time.time(), False))
+        await asyncio.sleep(.02)
+        then()
+        await asyncio.sleep(0)
+        talk_control.delivered(claude.chat.runtime, turn)
+
+    await say("spoken")
     assert not permit.paused and not talk_control.taken_over(SID)
 
     async def act(tid):  # the first action after an answer ends the handoff
@@ -196,13 +220,7 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
     assert permit.paused and talk_control.taken_over(SID)
 
     for turn, expected in (("a", True), ("b", True), ("c", False)):  # the owner's input after an instruction outlives that instruction
-        permit.call.pause()
-        revision = permit.call.revision
-        permit.call.submitted(turn, revision)
-        if expected:
-            push()
-            await asyncio.sleep(0)
-        talk_control.delivered(claude.chat.runtime, turn)
+        await say(turn, then=push if expected else lambda: None)
         assert permit.paused is expected and talk_control.taken_over(SID) is expected
 
     await act("queued")
@@ -211,12 +229,10 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
     await asyncio.sleep(0)
     permit.call.continue_work(permit.call.revision)
     assert permit.paused and talk_control.taken_over(SID)
-    permit.call.submitted("before", permit.call.revision)  # said before the push, handed over after it
-    talk_control.delivered(claude.chat.runtime, "before")
+    permit.call.submitted("undated", permit.call.revision)  # nobody knows when this was said
+    talk_control.delivered(claude.chat.runtime, "undated")
     assert permit.paused and talk_control.taken_over(SID)
-    permit.call.pause()
-    permit.call.submitted("next", permit.call.revision)
-    talk_control.delivered(claude.chat.runtime, "next")
+    await say("next")
     assert not permit.paused
 
     await act("next")
@@ -224,15 +240,10 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
     push()  # reaching for the chat to answer
     await asyncio.sleep(0)
     assert permit.paused and talk_control.overlay_state()["response"] == "Which document?"
-    permit.call.pause()  # taken over, then an instruction, then the mouse again before it is delivered
-    permit.call.submitted("late", permit.call.revision)
-    push()
-    await asyncio.sleep(0)
-    talk_control.delivered(claude.chat.runtime, "late")
+    await say("late", then=push)  # taken over, then an instruction, then the mouse again before it is delivered
     assert permit.paused and talk_control.taken_over(SID)
 
-    row = {"source": "user", "id": "go", "prompt": "Go on", "payload": {"person_entered": True}}
-    talk_control.delivered(claude.chat.runtime, "go", row=row)
+    talk_control.delivered(claude.chat.runtime, "go", row=message("go", time.time() + 1))
     push()  # the hand that sent the message
     await asyncio.sleep(0)
     result = await claude.call(DESKTOP + "computer_batch", batch, tid="again")
@@ -245,7 +256,8 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
     assert abort.stop_reason(SID) == "takeover" and abort.user_caused("takeover")
 
 
-async def test_words_spoken_before_a_takeover_do_not_end_it(claude, tmp_path, monkeypatch):
+@pytest.mark.parametrize("then", ["nothing", "a cough", "a late report of the same speech"])
+async def test_words_spoken_before_a_takeover_do_not_end_it(claude, tmp_path, monkeypatch, then):
     """The transcript of a call arrives after the speech, and after a push of the mouse."""
     from tests.test_talk_voice import stream
 
@@ -259,18 +271,33 @@ async def test_words_spoken_before_a_takeover_do_not_end_it(claude, tmp_path, mo
         voice.count_mic(b"\x01\x00" * 50)
         voice.count_mic(bytes(100))
 
-    async def hand_over(turn, *words):
+    async def submit(sid, text, *, lease, given, **kwargs):
+        turn = f"spoken-{lease.revision}"
+        lease.submitted(turn, lease.revision, given)
+        talk_control.delivered(claude.chat.runtime, turn)
+        return ""
+
+    monkeypatch.setattr(voice_stream, "delegate_to_selected_model", submit)
+    voice.settle_speech = AsyncMock()
+
+    async def hand_over(*words):
         for text in words:
             await voice.caption("user", text)
-        lease.submitted(turn, lease.revision)
-        talk_control.delivered(claude.chat.runtime, turn)
+        voice.settling = ["handoff"]
+        await voice.dispatch_when_settled()
 
     speak()
+    await asyncio.sleep(.02)  # one tick of the Windows clock
     lease.takeover(lease.revision)
-    await hand_over("before", "Use the other", " folder.")
+    await asyncio.sleep(.02)
+    if then == "a cough":
+        speak()
+    elif then != "nothing":  # Grok's own voice detection reports the onset again
+        voice._control_pause(noise=True)
+    await hand_over("Use the other", " folder.")
     assert permit.paused and talk_control.taken_over(SID)
     speak()
-    await hand_over("after", "Go on", " with that.")
+    await hand_over("Go on", " with that.")
     assert not permit.paused and not talk_control.taken_over(SID)
 
     voice.revoke_control()

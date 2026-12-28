@@ -1,5 +1,7 @@
 """Run chat's real approval callback, SDK, recorder and overlay with fake native devices."""
+import asyncio
 import json
+import time
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -206,10 +208,12 @@ async def test_typed_correction_during_talk_keeps_the_task(chat, tmp_path, monke
     call.progress = None
     delegate = AsyncMock(return_value="Acknowledged")
     monkeypatch.setattr(voice_stream, "delegate_to_selected_model", delegate)
+    await asyncio.sleep(.02)  # one tick of the Windows clock
     await call.receive_text(json.dumps({"type": "input_text", "text": "Use red instead", "id": "red"}))
+    permit.call.touched = time.time() + 1  # back on the mouse after pressing Enter
     await call.delegation_task
     assert delegate.await_args.kwargs.get("lease") is permit.call
-    permit.call.submitted("red", permit.call.revision)
+    permit.call.submitted("red", permit.call.revision, delegate.await_args.kwargs["given"])
     assert permit.paused and not talk_control.separate(chat.runtime, "red")
     talk_control.delivered(chat.runtime, "red")
     assert not permit.paused and permit.call.need_view
@@ -225,7 +229,7 @@ async def test_takeover_needs_person_entered_correction(chat, tmp_path, monkeypa
     assert chat.runtime._steer_refusal(row, guarded_now=False)
     talk_control.delivered(chat.runtime, row["id"], row=row)
     assert permit.paused
-    row["payload"] = {"person_entered": True}
+    row["payload"] = {"person_entered": True, "owner_message_at": time.time() + 1}
     assert not chat.runtime._steer_refusal(row, guarded_now=False)
     talk_control.delivered(chat.runtime, "other", row=row)
     assert permit.paused

@@ -34,7 +34,7 @@ class Lease:
     def __init__(self):
         self.events = []
 
-    def pause(self, *, began=True):
+    def pause(self):
         self.revision += 1
 
     def continue_work(self, revision):
@@ -47,7 +47,7 @@ class Lease:
         if self.closed or revision != self.revision:
             raise ValueError("stale speech")
 
-    def submitted(self, turn_id, revision):
+    def submitted(self, turn_id, revision, given=None):
         self.require_current(revision)
         self.events.append((turn_id, revision))
 
