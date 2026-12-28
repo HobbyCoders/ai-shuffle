@@ -9,6 +9,7 @@
 		scopeLabel,
 		type RememberScope
 	} from './permission-scope';
+	import { isTextEntry, justTyped } from './chat/prompt-focus';
 	import { segmentThumb } from '$lib/components/ui/segment-thumb';
 	import { guardrailView } from '$lib/utils/guardrail';
 	import { approvalSummary, shownScope } from './permission-summary';
@@ -123,15 +124,30 @@
 	//   further keys and clicks are ignored until the next request (or, if this
 	//   one is still shown after ANSWER_RETRY_MS, e.g. the answer was lost on a
 	//   dropped connection, until the buttons come back so it can be retried).
-	// The page-wide shortcuts also leave alone keys a focused control owns:
-	// Enter on a focused Deny / Details button activates that button, and
-	// Enter / Escape while typing (the chat composer, a form field) stay with
-	// the field instead of approving or denying.
+	// Enter and Escape are the prompt's only while the focus is in it: the
+	// message box under it stays in use, and an Enter there sends. Enter waits
+	// as above again each time the focus comes in, and never counts within a
+	// moment of typing a message (prompt-focus.ts). A focused control keeps its
+	// own keys: Enter on Deny or Details activates that button.
 	const SHORTCUT_ARM_DELAY_MS = 500;
 	const POINTER_ARM_DELAY_MS = 300;
 	const ANSWER_RETRY_MS = 5000;
 	let answered = $state(false);
 	let shortcutsArmed = $state(false);
+	let shortcutTimer: ReturnType<typeof setTimeout> | undefined;
+	function armShortcuts() {
+		shortcutsArmed = false;
+		clearTimeout(shortcutTimer);
+		shortcutTimer = setTimeout(() => (shortcutsArmed = true), SHORTCUT_ARM_DELAY_MS);
+	}
+	let focused = $state(false);
+	function handleFocusIn(e: FocusEvent) {
+		focused = true;
+		if (!panelEl?.contains(e.relatedTarget as Node | null)) armShortcuts();
+	}
+	function handleFocusOut(e: FocusEvent) {
+		focused = !!panelEl?.contains(e.relatedTarget as Node | null);
+	}
 	let pointerArmed = false;
 	let keyupSeen = false;
 	/** When this request appeared, on the clock events' `timeStamp` uses. */
@@ -152,7 +168,7 @@
 			descriptionExpanded = false;
 			enrichmentDetailsExpanded = false;
 			answered = false;
-			shortcutsArmed = false;
+			armShortcuts();
 			pointerArmed = false;
 			keyupSeen = false;
 			keyClickBlocked = false;
@@ -160,7 +176,6 @@
 			shownAt = new Event('permission-shown').timeStamp;
 		});
 		const pointerTimer = setTimeout(() => (pointerArmed = true), POINTER_ARM_DELAY_MS);
-		const shortcutTimer = setTimeout(() => (shortcutsArmed = true), SHORTCUT_ARM_DELAY_MS);
 		return () => {
 			clearTimeout(pointerTimer);
 			clearTimeout(shortcutTimer);
@@ -226,11 +241,6 @@
 		return e.key === ' ' || e.key === 'Spacebar';
 	}
 
-	function isTextEntry(target: HTMLElement): boolean {
-		if (target.isContentEditable || target.closest('textarea, select, [contenteditable="true"], [role="textbox"]')) return true;
-		return target instanceof HTMLInputElement && !['checkbox', 'radio', 'button', 'submit', 'reset'].includes(target.type);
-	}
-
 	function ownsKey(target: EventTarget | null, key: string): boolean {
 		if (!(target instanceof HTMLElement)) return false;
 		if (isTextEntry(target)) return true;
@@ -246,8 +256,10 @@
 		const target = e.target instanceof HTMLElement ? e.target : null;
 		if (target && isTextEntry(target)) return;
 		const inPanel = !!target && !!panelEl?.contains(target);
+		// Several waiting: their shared buttons above the prompt are part of it.
+		if (!inPanel && !(target && panelEl?.closest('.permission-queue')?.contains(target))) return;
 
-		const fresh = connected && !answered && isFreshPress(e);
+		const fresh = connected && !answered && isFreshPress(e) && !((isEnter || isSpace) && justTyped());
 		if (isSpace) {
 			// Space is not a shortcut; it only activates a focused button, and on
 			// this prompt's buttons it is armed exactly like Enter.
@@ -305,6 +317,8 @@
 <div
 	bind:this={panelEl}
 	class="permission-panel"
+	onfocusin={handleFocusIn}
+	onfocusout={handleFocusOut}
 	role="dialog"
 	aria-labelledby="permission-title"
 	tabindex="-1"
@@ -537,7 +551,7 @@
 
 		<!-- Tells screen-reader users when the shortcuts start to count. -->
 		<p class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-			{shortcutsArmed && connected && !answered ? `Press Enter to ${labels.allow.toLowerCase()}, Escape to ${labels.deny.toLowerCase()}` : ''}
+			{focused && shortcutsArmed && connected && !answered ? `Press Enter to ${labels.allow.toLowerCase()}, Escape to ${labels.deny.toLowerCase()}` : ''}
 		</p>
 
 	</div>
@@ -644,6 +658,8 @@
 	/* "Always allow" gains a warning edge. */
 	.allow-btn.always { box-shadow: 0 0 0 2px color-mix(in oklch, var(--warning) 60%, transparent); }
 	kbd { font: inherit; font-size: 0.75rem; font-weight: 500; opacity: 0.72; }
+	/* The keys answer only while the focus is here: quiet until then. */
+	.permission-panel:not(:focus-within) kbd { opacity: 0.35; }
 	/* Answered, waiting for the next request. */
 	.deny-btn:disabled, .allow-btn:disabled { opacity: 0.6; cursor: default; }
 

@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { ChevronDown } from 'lucide-svelte';
+	import { tick } from 'svelte';
 	import { dockHeight } from './dock-height';
+	import { focusComposer, typingGoesToMessage } from './prompt-focus';
 	import UserQuestion, { type UserQuestionData, type QuestionResponse } from '$lib/components/UserQuestion.svelte';
 
 	interface Props {
@@ -21,6 +23,21 @@
 	let expanded = $state(true);
 	let selectedId = $state<string | null>(null);
 	const selected = $derived(open.find(request => request.request_id === selectedId) ?? open[0]);
+	// An answered request leaves with the control that had the focus: it goes on
+	// to the next request, or back to the message box.
+	let tray = $state<HTMLElement | null>(null);
+	let shown: string | undefined;
+	$effect.pre(() => {
+		const next = selected?.request_id;
+		const leaves = shown !== undefined && next !== shown && !open.some(request => request.request_id === shown);
+		shown = next;
+		if (!leaves || !tray?.contains(document.activeElement)) return;
+		void tick().then(() => {
+			const field = next ? tray?.querySelector<HTMLElement>('.request:not([hidden]) :is(fieldset input, textarea):not(:disabled)') : null;
+			if (field) field.focus({ preventScroll: true });
+			else focusComposer();
+		});
+	});
 	const count = $derived(open.reduce((total, request) => total + request.questions.length, 0));
 	const status = $derived(!connected ? 'Reconnect to answer' : selected?.nonblocking && working ? 'Still working' : selected?.nonblocking ? 'Answer to continue' : 'Waiting for your answer');
 
@@ -59,7 +76,7 @@
 
 {#if requests.length > 0}
 	<div class="question-tray-dock" hidden={open.length === 0}>
-		<section class="question-tray" aria-label="Questions for you">
+		<section class="question-tray" aria-label="Questions for you" bind:this={tray} use:typingGoesToMessage>
 			<button type="button" class="tray-toggle" aria-expanded={expanded} aria-controls={`${id}-content`} onclick={() => expanded = !expanded}>
 				<span class="title">Questions for you</span>{#if count > 1}<span class="count">{count}</span>{/if}
 				<span class="status">{status}</span><ChevronDown size={14} class={expanded ? 'expanded' : ''} />
@@ -76,7 +93,7 @@
 					</div>
 				{/if}
 				{#each requests as request (request.request_id)}
-					<div hidden={selected?.request_id !== request.request_id}>
+					<div class="request" hidden={selected?.request_id !== request.request_id}>
 						<UserQuestion data={request} {onRespond} disabled={!connected} />
 					</div>
 				{/each}

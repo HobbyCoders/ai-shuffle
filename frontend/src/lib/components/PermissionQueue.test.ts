@@ -1,7 +1,7 @@
 /**
- * The permission queue is a blocking modal over the chat: focus moves onto the
- * prompt when it appears (so Enter / Esc and screen readers reach it) and
- * returns to where the user was once the last request is answered.
+ * Focus moves onto the prompt when it appears (so Enter / Esc and screen
+ * readers reach it), but never away from a message being typed, and returns to
+ * where the user was once the last request is answered.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
@@ -25,6 +25,7 @@ describe('PermissionQueue focus handling', () => {
 	it('focuses the prompt on arrival and restores focus to the composer when the queue empties', async () => {
 		vi.useFakeTimers();
 		const composer = document.createElement('textarea');
+		composer.dataset.composerEditor = '';
 		document.body.appendChild(composer);
 		composer.focus();
 
