@@ -2,7 +2,7 @@
 	/**
 	 * ControlsDock — what runs this chat, for the composer's status line, tools
 	 * and tiles (ComposerLine, ComposerPanel): the model, effort and speed, the
-	 * permission mode, Away, the context window and the usage. It works them out,
+	 * permission mode, Away, Compact and the usage. It works them out,
 	 * sets them, and owns which list is open. It draws nothing but that list
 	 * (MobileComposerControlsSheet): a sheet on a phone, a floating panel next to
 	 * what opened it on a desktop.
@@ -25,7 +25,6 @@
 	import { getVoiceSessionConfig, loadVoiceSettings, usesDelegation, voiceModelLabel, type VoiceOptions } from '$lib/api/voice';
 	import { watchResources } from '$lib/services/watch-resources';
 	import { buildModelPickerCatalog } from '$lib/constants/model-picker';
-	import { formatContextTokens, getModelContextControl } from '$lib/constants/model-context';
 	import { resolveEffortModel, resolveModelEffort, reconcileModelEffort, effortLevelLabel, UNKNOWN_EFFORT } from '$lib/constants/model-effort';
 	import { phoneLayout } from './phone/phone-layout.svelte';
 	import MobileComposerControlsSheet from './phone/MobileComposerControlsSheet.svelte';
@@ -45,6 +44,7 @@
 	import type { ComposerSpeed } from './speed-tier';
 	import { rerouteTooltip } from '$lib/utils/guardrail';
 	import { getUsageLimits } from '$lib/api/client';
+	import { compactSession } from '$lib/api/limit-resume';
 	import {
 		rateLimit,
 		resolveBucket,
@@ -407,7 +407,30 @@
 	}
 
 	const permissionModes = $derived(accessModes(accessContext));
-	const contextControl = $derived(!modelLocked && $activeSession.contextWindowChoice ? getModelContextControl(modelValue) : null);
+
+	// Compact now. The worker refuses it while a turn runs, and says in the chat
+	// what it did, also when there was nothing left to compact.
+	let compactSending = $state<string | null>(null);
+	const compactState = $derived.by(() => {
+		const id = $activeSession.sessionId;
+		if (!id || voiceLane) return null;
+		if (compactSending === id || $activeSession.liveCompaction?.phase === 'running') return 'compacting' as const;
+		return $activeSession.isStreaming ? 'turn' as const : 'ready' as const;
+	});
+	export async function compactNow() {
+		const id = $activeSession.sessionId;
+		if (!id || compactState !== 'ready') return;
+		compactSending = id;
+		try {
+			await compactSession(id);
+		} catch (error) {
+			notify(error instanceof Error ? error.message : 'Could not compact this chat', {
+				severity: 'error', title: 'Compact'
+			});
+		} finally {
+			if (compactSending === id) compactSending = null;
+		}
+	}
 
 	const effortModel = $derived(voiceLane ? modelValue : resolveEffortModel(
 		$activeSession.modelOverride, liveModel, liveRequestedModel, $activeSession.liveProvider,
@@ -448,7 +471,7 @@
 			away,
 			awayGlobal,
 			awayBusy: !!(awaySessionId && awayMode.busy[awaySessionId]),
-			contextWindow: !contextControl ? '' : $activeSession.contextWindowChoice === '1m' ? contextControl.extendedLabel : formatContextTokens(contextStandardTokens ?? contextControl.standardTokens),
+			compact: compactState,
 			effortNote: effortCapability.known || modelLocked ? '' : effortValue ? `Effort: ${effortValue}` : UNKNOWN_EFFORT
 		});
 	});

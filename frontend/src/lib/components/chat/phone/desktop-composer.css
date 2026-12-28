@@ -83,7 +83,7 @@ html:root .desktop-composer .composer-panel .tiles .np-chip::before { content: '
 @media (hover: hover) {
 	html:root .desktop-composer .composer-panel .tool:hover i { background: color-mix(in oklab, var(--foreground) 13%, var(--popover)); }
 	html:root .desktop-composer .composer-panel .tool[aria-pressed='true']:hover i { background: color-mix(in oklab, var(--foreground) 88%, var(--background)); }
-	html:root .desktop-composer .composer-panel .tiles :is(.tile, button.ctx-chip:not(.readonly)):hover:not(:disabled, .lit) { background: color-mix(in oklab, var(--foreground) 12%, var(--popover)); }
+	html:root .desktop-composer .composer-panel .tiles :is(.tile, button.ctx-chip:not(.readonly)):hover:not(:disabled, .lit, .muted) { background: color-mix(in oklab, var(--foreground) 12%, var(--popover)); }
 	html:root .desktop-composer .composer-panel .engine-head button:hover { background: color-mix(in oklab, var(--foreground) 6%, transparent); }
 }
 

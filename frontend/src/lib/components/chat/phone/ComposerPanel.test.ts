@@ -137,6 +137,40 @@ describe('the settings', () => {
 		await fireEvent.click(away());
 		expect(onToggleAway).toHaveBeenCalledOnce();
 	});
+	it('compacts on the second press, never on a double click', async () => {
+		const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+		const onCompact = vi.fn();
+		open({ onCompact, setup: { ...setup, compact: 'ready' }, usage: { read: true, percent: 62 } });
+		expect(setting('compact')!.textContent).toContain('Context 62%');
+		await fireEvent.click(setting('compact')!);
+		now.mockReturnValue(1100);
+		await fireEvent.click(setting('compact')!);
+		expect(onCompact).not.toHaveBeenCalled();
+		expect(setting('compact')!.getAttribute('aria-label')).toBe('Press again to compact this chat');
+		now.mockReturnValue(2000);
+		await fireEvent.click(setting('compact')!);
+		expect(onCompact).toHaveBeenCalledOnce();
+		now.mockRestore();
+		await waitFor(() => expect(panel()).toBeNull());
+	});
+	it('says why it cannot compact now, and is not there where a chat never can', async () => {
+		const onCompact = vi.fn();
+		const usage = { read: true, percent: 62 };
+		const view = open({ onCompact, usage, setup: { ...setup, compact: 'turn' } });
+		const press = async () => { await fireEvent.click(setting('compact')!); return setting('compact')!.querySelector('small')!.textContent; };
+		expect(await press()).toBe('After this turn');
+		await view.rerender({ setup: { ...setup, compact: 'ready' }, usage: { read: false } } as any);
+		expect(await press()).toBe('Nothing to compact');
+		// A turn that starts takes the question back.
+		await view.rerender({ usage } as any);
+		expect(await press()).toBe('Compact this chat?');
+		await view.rerender({ setup: { ...setup, compact: 'turn' } } as any);
+		await view.rerender({ setup: { ...setup, compact: 'ready' } } as any);
+		expect(setting('compact')!.querySelector('small')!.textContent).toBe('Context 62%');
+		expect(onCompact).not.toHaveBeenCalled();
+		await view.rerender({ setup } as any);
+		expect(setting('compact')).toBeNull();
+	});
 	it('says why Send waits for an agent', () => {
 		open({ newChat: true, agentNeeded: 'Choose an agent to send' });
 		expect(document.querySelector('[data-agent-requirement]')?.textContent).toBe('Choose an agent to send');

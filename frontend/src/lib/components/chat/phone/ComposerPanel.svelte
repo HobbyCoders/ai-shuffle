@@ -17,7 +17,7 @@
 	 * next to its tile (desktop-composer.css).
 	 */
 	import { onDestroy, tick, untrack } from 'svelte';
-	import { Globe, ListChecks, Moon, RulerDimensionLine, Shield, ShieldOff, SquareTerminal, Vault } from 'lucide-svelte';
+	import { FoldVertical, Globe, ListChecks, Moon, Shield, ShieldOff, SquareTerminal, Vault } from 'lucide-svelte';
 	import { overlayEntry } from '$lib/navigation/app-history.svelte';
 	import { activeSession } from '$lib/stores/active-session';
 	import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
@@ -53,6 +53,8 @@
 		onToggleFast?: () => void;
 		onSelectSpeed?: (speed: ComposerSpeed) => void | Promise<unknown>;
 		onToggleAway?: () => void;
+		/** Compact this chat; the tile has asked twice. */
+		onCompact?: () => void;
 		/** Running tasks and watches; Tasks is a tool only while there are any. */
 		tasks?: ComposerTasksState | null;
 		/** The live browser view; absent where this chat has none (a new chat). */
@@ -69,7 +71,7 @@
 
 	let {
 		newChat, open = $bindable(false), toolButton = () => null, id, sheetOpen, openSheet = null, onOpenSheet, setup = null, usage = null,
-		onEffort, onToggleFast, onSelectSpeed, onToggleAway, tasks = null, browserOpen = false, onBrowserToggle, onBrowserPreload, terminal, sheetId, agentNeeded = null
+		onEffort, onToggleFast, onSelectSpeed, onToggleAway, onCompact, tasks = null, browserOpen = false, onBrowserToggle, onBrowserPreload, terminal, sheetId, agentNeeded = null
 	}: Props = $props();
 	const uid = $props.id();
 	/** A desktop: the lists float next to their tiles. */
@@ -117,6 +119,43 @@
 		open = false;
 		tool.run();
 	}
+
+	// ── Compact ───────────────────────────────────────────────────────────
+	// A compacted chat keeps less detail, so one press asks and a second one
+	// does it. The question goes away by itself.
+	const ASK_MS = 5000;
+	/** A double click is one press. */
+	const DOUBLE_MS = 400;
+	let askedAt = $state(0);
+	let askTimer: ReturnType<typeof setTimeout> | undefined;
+	const canCompact = $derived(open && setup?.compact === 'ready' && !!usage?.read);
+	const compactAsked = $derived(canCompact && askedAt > 0);
+	const compactWord = $derived(
+		compactAsked ? 'Compact this chat?'
+			: setup?.compact === 'compacting' ? 'Compacting\u2026'
+			: setup?.compact === 'turn' ? 'After this turn'
+			: !usage?.read ? 'Nothing to compact'
+			: usage.used == null && usage.over ? 'Context over limit'
+			: `Context ${usage.used ?? `${usage.percent}%`}`
+	);
+	function dropQuestion() {
+		clearTimeout(askTimer);
+		askedAt = 0;
+	}
+	$effect(() => { if (!canCompact) untrack(dropQuestion); });
+	function pressCompact() {
+		if (!canCompact) return;
+		const now = performance.now();
+		if (!compactAsked) {
+			askedAt = now;
+			askTimer = setTimeout(dropQuestion, ASK_MS);
+		} else if (now - askedAt > DOUBLE_MS) {
+			dropQuestion();
+			open = false;
+			onCompact?.();
+		}
+	}
+	onDestroy(() => clearTimeout(askTimer));
 
 	const projectName = $derived(
 		$projects.find((p) => p.id === $activeSession.project)?.name ?? $clusterProjects.find((p) => p.project_v2_id === $activeSession.projectV2Id)?.name ?? null
@@ -273,10 +312,13 @@
 					<RunsOnPicker sheetMode menuHost={pickerHosts.runner} />
 				{:else}
 					<ContextPillBar sheetMode {floating} menuHosts={pickerHosts} />
-					{#if setup?.contextWindow}
-						<button type="button" class="tile" data-setting="context-window" {...sheetProps('model')} aria-label={`Context window: ${setup.contextWindow}`}>
-							<RulerDimensionLine size={20} strokeWidth={1.75} aria-hidden="true" /><span><small>Context window</small>{setup.contextWindow}</span>
+					{#if setup?.compact && onCompact}
+						<button type="button" class="tile compact" class:lit={compactAsked} class:muted={!canCompact} data-setting="compact" aria-disabled={!canCompact || undefined}
+							aria-label={compactAsked ? 'Press again to compact this chat' : `Compact this chat. ${compactWord}`} onmousedown={keepFocus} onclick={pressCompact}>
+							<FoldVertical size={20} strokeWidth={1.75} aria-hidden="true" />
+							<span><small>{compactWord}</small>{compactAsked ? (floating ? 'Click again' : 'Tap again') : canCompact ? 'Compact now' : 'Compact'}</span>
 						</button>
+						<span class="sr-only" role="status">{compactAsked ? 'Press again to compact this chat' : ''}</span>
 					{/if}
 				{/if}
 				{@render awayTile()}
@@ -366,6 +408,9 @@
 	.tile.danger, .tile.danger > :global(svg) { color: var(--destructive); }
 	.tile.lit { background: var(--foreground); color: var(--background); }
 	.tile.lit small, .tile.lit > :global(svg) { color: inherit; }
+	.tile.compact { transition: background-color 0.18s, color 0.18s; }
+	.tile.muted { color: var(--muted-foreground); cursor: default; }
+	.tile.muted:active { background: var(--tile); }
 	.note { grid-column: 1 / -1; margin: 0; padding: 2px 13px 4px; font-size: 13px; line-height: 18px; color: var(--muted-foreground); text-wrap: balance; }
 	.inner > .note { padding-bottom: 10px; }
 	.note.needed { color: color-mix(in oklab, var(--warning) 68%, var(--foreground)); }
@@ -392,7 +437,7 @@
 	/* Worktree's name is real text: the row takes its own name from it. */
 	.tiles :global(.wt-indicator .ctx-chip-label) { position: absolute; top: calc(50% - 18px); left: 44px; font-size: 13px; font-weight: 400; line-height: 1.25; color: var(--muted-foreground); }
 	/* The Project tile names the project; the Branch tile the branch alone. */
-	.tiles :global(.branch-btn :is(.project-name, .separator)) { display: none; }
+	.tiles :global(.branch-btn :is(.project-name, .separator, .lucide-folder)) { display: none; }
 	/* No chevron. A fixed tile keeps its lock and lies flat. */
 	.tiles :global(.ctx-chip > :is(.lucide-chevron-down, .ctx-chip-chev)) { display: none; }
 	.tiles :global(.ctx-chip.readonly) { background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
@@ -411,5 +456,5 @@
 	.tiles :global(.branch-search-input) { font-size: 16px; }
 	.tiles :global(.remove-folder) { width: 44px; height: 44px; }
 
-	@media (prefers-reduced-motion: reduce) { .tool i { transition: none; } }
+	@media (prefers-reduced-motion: reduce) { .tool i, .tile.compact { transition: none; } }
 </style>

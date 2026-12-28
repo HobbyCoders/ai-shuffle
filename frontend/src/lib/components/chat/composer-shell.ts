@@ -126,8 +126,8 @@ export interface ComposerSetupState {
 	awayGlobal?: boolean;
 	/** The chat's Away is being saved. */
 	awayBusy?: boolean;
-	/** The model's adjustable context window ("200K", "1M"), or empty where it has none. */
-	contextWindow?: string;
+	/** Whether this chat can be compacted now (`turn`: not while a turn runs), or null where it never can. */
+	compact?: 'ready' | 'turn' | 'compacting' | null;
 	/** Said while the model's levels are not known: the pinned level, or that there is none to show. */
 	effortNote?: string;
 }

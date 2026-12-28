@@ -2439,6 +2439,7 @@
 						onToggleFast={() => controlsDockRef?.toggleFast()}
 						onSelectSpeed={(speed) => controlsDockRef?.setSpeed(speed)}
 						onToggleAway={() => { void controlsDockRef?.toggleAway(); }}
+						onCompact={() => { void controlsDockRef?.compactNow(); }}
 						tasks={mobileTasks}
 						{browserOpen}
 						{onBrowserToggle}
