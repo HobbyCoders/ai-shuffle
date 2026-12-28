@@ -188,6 +188,9 @@ def test_registered_checkout_with_pending_operation_stages(branch_upload, monkey
         kind, config.settings.effective_instance_id if kind == "runner" else None, "test placement"))
     monkeypatch.setattr(control, "owner_of", lambda row: None)
     checkout.rename(checkout.with_name("moved-checkout"))
+    # Half prepared: without the operation, this folder is refused.
+    checkout.mkdir()
+    (checkout / "partial.txt").write_text("still being checked out")
     session = database.get_session("upload-session")
     runner = config.settings.effective_instance_id
     op = git_ops.insert_op(runner, "ensure_worktree", project_v2_id=session["project_v2_id"],
@@ -205,12 +208,16 @@ def test_registered_checkout_with_pending_operation_stages(branch_upload, monkey
     response = client.post(endpoint,
         files={"file": ("pending-proof.txt", b"pending placement", "text/plain")},
         data={} if route == "session" else {"session_id": session["id"]})
-    # A failed operation too: Send tries the checkout again and reports what fails.
-    assert response.status_code == 200, response.text
-    assert upload_transfer.resolve_upload_target(session) == (None, True)
-    target = Path(response.json()["full_path"])
-    assert target.parent == upload_transfer.session_upload_dir(session["id"])
-    assert target.read_bytes() == b"pending placement"
+    if status == "error":
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"]["reason"] == "worktree_unavailable"
+        assert not upload_transfer.session_upload_dir(session["id"]).exists()
+    else:
+        assert response.status_code == 200, response.text
+        assert upload_transfer.resolve_upload_target(session) == (None, True)
+        target = Path(response.json()["full_path"])
+        assert target.parent == upload_transfer.session_upload_dir(session["id"])
+        assert target.read_bytes() == b"pending placement"
     assert git_ops.get_op(op["id"])["status"] == status
     assert not (base / "uploads").exists()
     assert not (checkout / "uploads").exists()
