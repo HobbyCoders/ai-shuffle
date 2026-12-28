@@ -1098,6 +1098,32 @@ async def test_remote_turn_refuses_missing_upload_bytes_before_enqueue(workers, 
         submit.assert_not_awaited()
 
 
+@pytest.mark.parametrize("waited,dated", [(None, 5000.0), ("9", 5000.0), (-3, 5000.0)])
+async def test_a_forwarded_message_keeps_the_time_it_was_received(workers, monkeypatch, waited, dated):
+    """As an age: the two workers' clocks may differ."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.core import turn_manager
+    a = workers("receipt")
+    with a.active():
+        engine.create_network("Receipts")
+        database.create_session(session_id="receipt-session", profile_id="default", title="Receipts")
+        submit = AsyncMock(return_value="turn-1")
+        monkeypatch.setattr(turn_manager, "submit_async", submit)
+        call = AsyncMock(return_value={})
+        monkeypatch.setattr(control, "call", call)
+        monkeypatch.setattr(control, "refuse_incapable", AsyncMock())
+        monkeypatch.setattr(control, "time", SimpleNamespace(time=lambda: 100.0))
+        await control.submit_turn("owner", "receipt-session", prompt="stop", received_at=88.0)
+        body = call.await_args.args[2]
+        monkeypatch.setattr(control, "time", SimpleNamespace(time=lambda: 5000.0))
+        await control.handle("turns", body, from_device="peer")
+        assert submit.await_args.kwargs["received_at"] == 4988.0
+        await control.handle("turns", {**body, "waited": waited}, from_device="peer")
+        assert submit.await_args.kwargs["received_at"] == dated
+
+
 @pytest.mark.parametrize("source", [None, "", 7])
 async def test_a_forwarded_turn_without_a_source_is_refused_not_read_as_the_owner(workers, monkeypatch, source):
     # ``submit_turn`` always names the source. A body without one must not

@@ -1070,6 +1070,7 @@ def enqueue_turn(
     at_front: bool = False,
     explicit_permission: bool = False,
     person_entered: Any = False,
+    received_at: Optional[float] = None,
     _owner_receipt: Optional[Dict[str, Any]] = None,
     _conn: Any = None,
 ) -> Dict[str, Any]:
@@ -1098,6 +1099,9 @@ def enqueue_turn(
     may stamp a grant; copying overrides must never copy that authority. In the
     same way only ``person_entered`` writes :data:`PERSON_ENTERED_KEY` (on an
     owner source); a payload that carries the key loses it.
+
+    ``received_at`` is when this host got the message, in epoch seconds: an
+    upload or a wait for this lock must not make it look newer.
     """
     overrides = dict(overrides or {})
     overrides.pop("_permission_explicit", None)
@@ -1137,7 +1141,9 @@ def enqueue_turn(
         payload.pop("owner_message_at", None)
         payload.pop("owner_input_id", None)
         if _is_human_input(source, payload):
-            payload.update(_owner_receipt or {"owner_message_at": time.time(), "owner_input_id": turn_id})
+            now = time.time()
+            payload.update(_owner_receipt or {
+                "owner_message_at": min(received_at or now, now), "owner_input_id": turn_id})
         # A copied retry payload is a new admission, not recovery of the old
         # logical row. Only start/reap of that SAME row retain this identity.
         payload.pop("accepted_input_order", None)

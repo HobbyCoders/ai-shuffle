@@ -146,12 +146,7 @@ class Lease:
         self.response_at = 0.0
         self.owns_desktop = False
         self.hold_revision = -1
-        # An approved task, in epoch seconds: when the owner's own input took over
-        # (0 while it hasn't), and their latest input. Only an instruction given
-        # after that hands control back; a revision can't tell when it was given.
-        self.taken = 0.0
-        self.touched = 0.0
-        self.given: dict[str, tuple[float, bool]] = {}  # by turn id, see `answered`
+        self.taken = 0.0  # when the owner took over a typed chat's task, see `take`
         self.checkpoint = {}
         self.mark = None
         self.pointer = None
@@ -159,29 +154,38 @@ class Lease:
         self.feed = None
         self.task = None
 
-    def takeover(self, revision: int, at: float | None = None) -> None:
+    def takeover(self, revision: int) -> None:
         """On the call loop, never on a Windows hook thread. Keep speech live."""
         with _lock:
-            if self is not _call or not self.direct or self.last_stop == self.revision:
+            if (self is not _call or not self.direct or self.revision != revision
+                    or self.last_stop == revision or self.hold_revision == revision):
                 return
-            if self.task:  # Whatever a sound or a queued instruction is doing meanwhile.
-                at = at or time.time()
-                self.touched = max(self.touched, at)
-                if self.taken:
-                    return
-                self.taken = at
-            else:
-                if self.revision != revision or self.hold_revision == revision:
-                    return
-                if revision not in self.pending.values() and not (self.running and self.running.revision == revision):
-                    return  # Idle guidance is for the caller to follow with their pointer.
-                self.hold_revision = revision
+            if revision not in self.pending.values() and not (self.running and self.running.revision == revision):
+                return  # Idle guidance is for the caller to follow with their pointer.
+            self.mark = self.pointer = None
+            self.hold_revision = revision
+            self.need_view = True
+            self.checkpoint.update(state="paused", reason="User took over; await directions.")
+            self.response = ("Paused. Tell me what to do next in chat." if self.task else
+                             "Paused while you take over. Say what to do next.")
+            self.response_at = time.monotonic()
+        abort.cancel_inflight(self.session_id, reason="physical input")
+
+    def take(self, at: float) -> None:
+        """The owner took over a typed chat's task, at this time in epoch seconds.
+
+        Only a message sent after it hands control back, however late either is
+        delivered. A message queued before must not undo the owner's own hand.
+        """
+        with _lock:
+            if self is not _call or self.taken or self.last_stop == self.revision:
+                return
+            self.taken = at
             self.mark = self.pointer = None
             self.need_view = True
-            if not (self.task and self.checkpoint.get("state") == "waiting"):  # Keep an open question.
+            if self.checkpoint.get("state") != "waiting":  # Keep an open question.
                 self.checkpoint.update(state="paused", reason="User took over; await directions.")
-                self.response = ("Paused. Tell me what to do next in chat." if self.task else
-                                 "Paused while you take over. Say what to do next.")
+                self.response = "Paused. Tell me what to do next in chat."
                 self.response_at = time.monotonic()
         abort.cancel_inflight(self.session_id, reason="physical input")
 
@@ -195,24 +199,10 @@ class Lease:
             if self is not _call or revision != self.revision:
                 raise ValueError("The call ended or the caller spoke again.")
 
-    def answered(self, at: float | None, typed: bool) -> None:
-        """End a takeover with an instruction given after it: when speech began,
-        or when a message was sent.
-
-        Typing uses the keyboard, and the mouse again right after, so a typed
-        message only has to be sent after the takeover began. The next action
-        still waits for the owner's hands to be off (`safety.Takeover.hand_back`).
-        """
-        if self.taken and (at or 0) > (self.taken if typed else self.touched):
-            self.taken = 0.0
-
-    def submitted(self, turn_id: str, revision: int, given: tuple[float, bool] | None = None) -> None:
-        """``given`` is for `answered`; without it the turn ends no takeover."""
+    def submitted(self, turn_id: str, revision: int) -> None:
         with _lock:
             self.require_current(revision)
             self.pending[turn_id] = revision
-            if given:
-                self.given[turn_id] = given
             # A delayed provider handoff may follow an apparent aside. Its
             # delivery must win over any earlier decision to keep working.
             resumed = self.running is not None and self.running.revision == revision
@@ -250,7 +240,6 @@ class Lease:
             self.checkpoint.clear()
             self.apps.clear()
             self.pending.clear()
-            self.given.clear()
             self.response = ""
             self.pc_audio = False
             release = self.running is not None or self.owns_desktop
@@ -492,11 +481,12 @@ def delivered(runtime, row_id: str, *, row=None) -> None:
         if not permit or not _call or _call.running is not permit:
             return
         revision = _call.pending.pop(row_id, None)
-        _call.answered(*_call.given.pop(row_id, (None, False)))
         if revision is None and _typed_correction(permit, row_id, row):
-            from app.core.time_awareness import owner_message_receipt
+            if _call.taken:
+                from app.core.time_awareness import owner_message_receipt
 
-            _call.answered(owner_message_receipt(row)["owner_message_at"], True)
+                if (owner_message_receipt(row)["owner_message_at"] or 0) > _call.taken:
+                    _call.taken = 0.0
             _call.revision += 1
             revision = _call.revision
             _call.mark = _call.pointer = None

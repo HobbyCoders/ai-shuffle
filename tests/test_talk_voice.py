@@ -47,7 +47,7 @@ class Lease:
         if self.closed or revision != self.revision:
             raise ValueError("stale speech")
 
-    def submitted(self, turn_id, revision, given=None):
+    def submitted(self, turn_id, revision):
         self.require_current(revision)
         self.events.append((turn_id, revision))
 
