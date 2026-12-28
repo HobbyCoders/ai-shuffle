@@ -1757,7 +1757,13 @@
 		const stopWatchingReason = activeSession.subscribe(s => {
 			if (s.error !== reasonAtSend.error) reasonSet.error = true;
 			if (s.worktreeError !== reasonAtSend.worktreeError) reasonSet.worktreeError = true;
-			if (destination.chat === null && !madeChat && s.sessionId && getInitGeneration() === destination.navigation) madeChat = s.sessionId;
+			if (destination.chat === null && !madeChat && s.sessionId && getInitGeneration() === destination.navigation) {
+				madeChat = s.sessionId;
+				// No composer is there to take it along (adoptOwnChat): what was typed
+				// after Send leaves the New chat slot for the chat just made.
+				const typedSince = composerGone && ownsComposer() ? readDraft(null) : null;
+				if (typedSince) writeDraft(madeChat, typedSince);
+			}
 		});
 		const priorDraftJSON = getDraftJSON();
 		const priorInputValue = inputValue;

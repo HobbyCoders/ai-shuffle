@@ -86,6 +86,22 @@ it('gives a follow-up to the chat its message made, though the composer goes awa
 	expect(readDraft(null)).toBeNull();
 });
 
+it('gives a follow-up to the chat its message made after the composer went away', async () => {
+	openChat(null);
+	let made!: () => void;
+	sends.mockImplementation(() => new Promise<boolean>((resolve) => { made = () => resolve(true); }));
+	const { view, box } = await send('first');
+	box.editor.commands.insertContent('and then this');
+	view.unmount();
+	expect(readDraft(null)).toContain('and then this');
+	Object.assign(activeSession.current, { sessionId: 'chat-b' });
+	activeSession.setScrollTop(1);
+	made();
+	await pause(0);
+	expect(readDraft('chat-b')).toContain('and then this');
+	expect(readDraft(null)).toBeNull();
+});
+
 it('leaves a follow-up with its own chat when another chat opens as the composer goes away', async () => {
 	const { view, box } = await send('first');
 	box.editor.commands.insertContent('and then this');
