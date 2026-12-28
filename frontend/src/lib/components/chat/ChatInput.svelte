@@ -263,7 +263,6 @@
 	// it costs and offer to compact first (#1831). The check is bounded so a
 	// slow answer never holds a send.
 	let coldNotice = $state<{ sessionId: string; tokens: number; notice: ColdSendNotice } | null>(null);
-	let coldCheckWaived = false;
 	let compacting = $state(false);
 	const COLD_CHECK_MS = 1500;
 	$effect(() => {
@@ -271,10 +270,6 @@
 	});
 
 	async function coldSendBlocks(sessionId: string): Promise<boolean> {
-		if (coldCheckWaived) {
-			coldCheckWaived = false;
-			return false;
-		}
 		let state: CacheState | null = null;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
@@ -299,8 +294,7 @@
 		if (!notice || compacting) return;
 		acknowledge(notice.sessionId, notice.tokens);
 		coldNotice = null;
-		coldCheckWaived = true;
-		handleSubmit();
+		handleSubmit(false, null, true);
 	}
 
 	async function compactFirst() {
@@ -1508,8 +1502,9 @@
 		return () => { sendSettled = true; end(); };
 	}
 
-	/** `sendPressAt`: when the Send circle was pressed in a chat with no Stop beside it. */
-	async function handleSubmit(compactBeforeSend = false, sendPressAt: number | null = null) {
+	/** `sendPressAt`: when the Send circle was pressed in a chat with no Stop beside it.
+	 *  `costAccepted`: this one send goes without the cold-cache check (Send anyway). */
+	async function handleSubmit(compactBeforeSend = false, sendPressAt: number | null = null, costAccepted = false) {
 		// Before anything waits or starts (a project's setup): a send held here
 		// would go out by itself once the dictation ends.
 		if (dictating) {
@@ -1530,13 +1525,13 @@
 		// nothing gives it up.
 		const turn = activeSession.reserveSend();
 		try {
-			await submitInTurn(compactBeforeSend, turn, sendPressAt);
+			await submitInTurn(compactBeforeSend, turn, sendPressAt, costAccepted);
 		} finally {
 			turn.cancel();
 		}
 	}
 
-	async function submitInTurn(compactBeforeSend: boolean, turn: SendReservation, sendPressAt: number | null) {
+	async function submitInTurn(compactBeforeSend: boolean, turn: SendReservation, sendPressAt: number | null, costAccepted: boolean) {
 		if (pendingSubmit) {
 			// New chat or a switch during the wait: the words stay as the draft
 			// of the chat they were typed in (session-change effect).
@@ -1559,13 +1554,13 @@
 			releaseSendCircle();
 		};
 		try {
-			await submitComposer(compactBeforeSend, release, turn, sendPressAt);
+			await submitComposer(compactBeforeSend, release, turn, sendPressAt, costAccepted);
 		} finally {
 			release();
 		}
 	}
 
-	async function submitComposer(compactBeforeSend: boolean, composerCleared: () => void, turn: SendReservation, sendPressAt: number | null) {
+	async function submitComposer(compactBeforeSend: boolean, composerCleared: () => void, turn: SendReservation, sendPressAt: number | null, costAccepted: boolean) {
 		if (!ownsComposer() || heldForCatalog || heldForSetup || (compacting && !compactBeforeSend)) return;
 		// The chat this message was typed in. The checks below and the store's
 		// restore wait can await; a New chat or chat switch in that window must
@@ -1632,7 +1627,7 @@
 		// the click rather than when the answer lands, which shifted the
 		// transcript on a slow send (#933). A held send puts the text back.
 		const sendingTo = $activeSession.sessionId;
-		const coldCheck = !compactBeforeSend && sendingTo && !$activeSession.isStreaming
+		const coldCheck = !compactBeforeSend && !costAccepted && sendingTo && !$activeSession.isStreaming
 			? async () => {
 				const blocked = await coldSendBlocks(sendingTo);
 				// The view moved during the check: the text stays with its chat.

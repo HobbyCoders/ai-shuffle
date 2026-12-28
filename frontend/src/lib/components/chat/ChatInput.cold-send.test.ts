@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import type { Editor } from '@tiptap/core';
 import ChatInput from './ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { auth } from '$lib/stores/auth.svelte';
@@ -96,6 +97,23 @@ describe('cold send warning', () => {
 		await waitFor(() => expect(sends).toHaveBeenCalledExactlyOnceWith(prompt || '@/uploads/proof.png', {
 			pendingUploadPaths:['/uploads/proof.png'], stillAtDestination: expect.any(Function), turn: expect.anything()
 		}));
+	});
+	it('asks again in the next chat after a Send anyway that sent nothing', async () => {
+		cache = COLD;
+		const view = await submit();
+		const anyway = await screen.findByRole('button', { name: /^Send anyway/ });
+		const { editor } = view.editor as HTMLElement & { editor: Editor };
+		editor.commands.clearContent(true);
+		await fireEvent.click(anyway);
+		expect(sends).not.toHaveBeenCalled();
+
+		Object.assign(activeSession.current, { sessionId: 'cold-too' });
+		activeSession.setDraft('');
+		await waitFor(() => expect(screen.queryByRole('button', { name: /^Send anyway/ })).toBeNull());
+		editor.commands.insertContent('another chat');
+		await fireEvent.submit(view.container.querySelector('form')!);
+		await screen.findByRole('button', { name: /^Send anyway/ });
+		expect(sends).not.toHaveBeenCalled();
 	});
 	it.each(['1h', '5m'] as const)('asks before a large cold send with %s writes, and remembers Send anyway', async (writeTtl) => {
 		cache = { ...COLD, cache_write_ttl: writeTtl, cost_comparison: {
