@@ -45,8 +45,8 @@
 	 *
 	 * Desktop: a top row (hide, what the list shows, Away, notifications), the
 	 * owner's agent on its own card, then a headline that counts and the rows:
-	 * needs you, working, the rest, with a gap between them and no headers, then
-	 * Snoozed and Settled. The Ask bar at the foot holds the menu, New chat and
+	 * needs you, working, new replies, the rest, with a gap between them and no
+	 * headers, then Snoozed and Settled. The Ask bar at the foot holds the menu, New chat and
 	 * search. Rows carry no button that answers a chat.
 	 *
 	 * Rows follow the inbox model. Swipe left settles an active session (or
@@ -125,6 +125,7 @@
 	import BroadcastDialog, { type BroadcastCandidate } from './sidebar/BroadcastDialog.svelte';
 	import { broadcastDialog, hostBroadcastDialog, openBroadcastDialog, closeBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import type { SheetAnchor } from './sidebar/sheet-anchor';
+	import { reducedMotion } from '$lib/motion/spring';
 	import { byPlace, placeRows } from './sidebar/lanes';
 	import { movedPlaces } from './sidebar/chat-order';
 	import { glideRows, reordered, RowMove } from './sidebar/row-move.svelte';
@@ -148,6 +149,7 @@
 		groupedProjectKey,
 		isVisibleSidebarSession,
 		isAttentionStatus,
+		isFinishedStatus,
 		sidebarGroup,
 		snoozeUntilMs,
 		openSessionNeeds,
@@ -560,6 +562,12 @@
 	$effect(() => {
 		if (sheet !== 'filter') filterGroup = null;
 	});
+	// Desktop: what is open over the list belongs to the page it was opened on.
+	$effect(() => {
+		void openChatId;
+		void $activeView?.type;
+		untrack(() => { if (!platform.isMobile) sheet = null; });
+	});
 
 	const deviceOptions = $derived.by((): FilterOption[] => {
 		const map = new Map<string, string>();
@@ -693,11 +701,21 @@
 	// now" (#2324): a settled row always lands in Settled, keeping its amber badge
 	// if the server still reports a wait.
 	// A snoozed row has its own lane, soonest wake first, until its time passes.
-	// Changing lane is the only way a row in Needs you or Active moves: inside
-	// the lane it sits by when it was started, or where the user put it. Between
-	// those two it waits while the user is interacting with the row. Selection
-	// alone keeps retries steady but must not pin a resolved prompt in Needs you.
-	const laneOf = (r: CardRow) => sidebarGroup(r.status, rowActive(r.session), rowSnoozed(r.session));
+	// On the desktop, Active is three lanes: what works, new replies, the rest.
+	// Changing lane is the only way a row moves: inside the lane it sits by when
+	// it was started, or where the user put it. A row under the pointer or the
+	// keyboard waits; the open chat waits only between the quiet lanes, so one
+	// that needs the user is counted and moved up at once (sidebar/lanes.ts).
+	const WORKING: ReadonlySet<string> = new Set(['working', 'parked']);
+	const wideLaneOf = (r: CardRow) => sidebarGroup(r.status, rowActive(r.session), rowSnoozed(r.session));
+	const laneOf = (r: CardRow): Lane => {
+		const lane = wideLaneOf(r);
+		if (platform.isMobile || lane !== 'active') return lane;
+		if (WORKING.has(r.status)) return 'working';
+		return unread.has(r.session.id) && isFinishedStatus(r.status) ? 'fresh' : 'active';
+	};
+	/** The lane a project's fold is kept under. */
+	const foldLane = (lane: Lane) => (lane === 'working' || lane === 'fresh' ? 'active' : lane);
 	// A lane with no project headers still needs its rows to say where they
 	// belong, unless the whole list is one project and it goes without saying.
 	const spansProjects = $derived(new Set(rows.map((r) => groupKey(r.session))).size > 1);
@@ -742,22 +760,23 @@
 	const listHidden = $derived(!platform.isMobile && layout.current.sidebarCollapsed);
 	const placed = $derived.by(() => {
 		const sessionOf = new Map(rows.map((r) => [r.session.id, r.session]));
-		const heldRowIds = new Set(
-			[hoveredRowId, focusedRowId, rowMenu?.id, snoozePickerRow, rowMove.id].filter((id): id is string => !!id)
-		);
+		// The row whose menu or picker is up, or that is being dragged.
+		const inHand = [rowMenu?.id, snoozePickerRow, rowMove.id];
+		const heldRowIds = new Set([hoveredRowId, focusedRowId, ...inHand].filter((id): id is string => !!id));
 		// Opening a chat clears background attention before its own queues load.
 		// That handoff is not an answer.
-		if (openChatId && (loadingChat || !shownPrompts.has(openChatId))) heldRowIds.add(openChatId);
+		if (openChatId && (loadingChat || (platform.isMobile && !shownPrompts.has(openChatId)))) heldRowIds.add(openChatId);
 		const out = placeRows(rows, {
 			laneOf,
 			snoozeUntil: (r) => snoozeUntilMs(r.session),
 			held: heldRowIds,
 			shown: lastShownLanes,
+			open: platform.isMobile || loadingChat || inHand.includes(openChatId ?? undefined) ? null : openChatId,
 			// A hidden list, folded lane or folded project shows nothing to hold.
 			visible: (id, lane) => {
 				if (listHidden || collapsedGroups[lane]) return false;
 				const session = sessionOf.get(id);
-				return !(session && projectFolded(lane, groupKey(session)));
+				return !(session && projectFolded(foldLane(lane), groupKey(session)));
 			}
 		});
 		lastShownLanes = out.shown;
@@ -772,7 +791,10 @@
 		return out;
 	});
 	const needsYouRows = $derived(placed.needs);
-	const activeRows = $derived(placed.active);
+	const workingRows = $derived(platform.isMobile ? placed.active.filter((r) => WORKING.has(r.status)) : placed.working);
+	const freshRows = $derived(placed.fresh);
+	const restRows = $derived(platform.isMobile ? placed.active.filter((r) => !WORKING.has(r.status)) : placed.active);
+	const activeRows = $derived(platform.isMobile ? placed.active : [...workingRows, ...freshRows, ...restRows]);
 	const snoozedRows = $derived(placed.snoozed);
 	const settledRows = $derived(placed.settled);
 
@@ -784,8 +806,9 @@
 	const unread = $derived($unreadResults);
 	// A result is seen while its chat is the one on screen in a visible window.
 	// The marks are read here so a mark another tab set for the chat this one
-	// is showing is cleared at once.
-	$effect(() => {
+	// is showing is cleared at once. Before the list is drawn, so a chat that
+	// finishes moves once, straight to the new replies.
+	$effect.pre(() => {
 		void unread;
 		const seen = docVisible ? openChatId : null;
 		const observed = everyRow.map((r) => ({ id: r.session.id, status: r.status, active: rowActive(r.session) }));
@@ -870,7 +893,7 @@
 	// in the lanes' own order.
 	onMount(hostBroadcastDialog);
 	const broadcastCandidates = $derived.by((): BroadcastCandidate[] => {
-		const lane = (key: 'needs' | 'active') => allRows.filter((r) => laneOf(r) === key).sort(byPlace);
+		const lane = (key: 'needs' | 'active') => allRows.filter((r) => wideLaneOf(r) === key).sort(byPlace);
 		const state = (r: CardRow, needs: boolean): BroadcastCandidate['state'] =>
 			r.status === 'offline' ? 'offline'
 				: needs ? 'needs'
@@ -963,10 +986,19 @@
 	});
 	const next = $derived.by(() => {
 		if (!handled) return null;
-		const row = needsYouRows.find((r) => r.session.id !== handled && laneOf(r) === 'needs');
+		const row = [...needsYouRows, ...activeRows].find((r) => r.session.id !== handled && laneOf(r) === 'needs');
 		if (!row) return null;
 		const { id, title } = row.session;
-		return { title: title?.trim() || 'Untitled', open: () => { seeResult(id); onOpenSession(id); } };
+		return {
+			title: title?.trim() || 'Untitled',
+			open: () => {
+				seeResult(id);
+				onOpenSession(id);
+				// The line goes with the offer: its focus stays with the chat it opened.
+				void tick().then(() => { if (!document.activeElement || document.activeElement === document.body) rowFrame(id)?.focus(); });
+			},
+			dismiss: () => { handled = null; }
+		};
 	});
 
 	/** The open chat's row says what it asks or does; no other chat's is known here. */
@@ -1085,29 +1117,34 @@
 			css: (t) => `transform: translateY(${(t ** curve - 1) * travel}px);${over}`
 		};
 	}
-	// The list reads top to bottom: who waits, what failed, what works, the rest.
-	const WORKING: ReadonlySet<string> = new Set(['working', 'parked']);
+	// The list reads top to bottom: who waits, what failed, what works, what is
+	// new to read, the rest.
 	const run = (key: string, groupRows: CardRow[]): ProjectGroup[] => (groupRows.length ? [{ key: `\u0000${key}`, label: null, rows: groupRows }] : []);
 	const isRun = (group: ProjectGroup) => group.key.startsWith('\u0000');
 	/** A run of the phone's list holds several projects' chats: nothing in it can be moved. */
 	const mixed = (group: ProjectGroup) => phone && isRun(group);
 	/** One group of the desktop's list, under project names when the owner wants them. */
 	const deskGroup = (lane: FoldLane, key: string, laneRows: CardRow[]) => (groupedByProject ? byProject(lane, laneRows) : run(key, laneRows));
-	const workingRows = $derived(activeRows.filter((r) => WORKING.has(r.status)));
 	const needsYouGroups = $derived(phone
 		? [...run('asks', needsYouRows.filter((r) => r.status !== 'failed')), ...run('failed', needsYouRows.filter((r) => r.status === 'failed'))]
 		: deskGroup('needs', 'needs', needsYouRows));
 	const workingGroups = $derived(phone ? [] : deskGroup('active', 'working', workingRows));
-	const restGroups = $derived(phone ? [] : deskGroup('active', 'rest', activeRows.filter((r) => !WORKING.has(r.status))));
+	const freshGroups = $derived(phone ? [] : deskGroup('active', 'fresh', freshRows));
+	const restGroups = $derived(phone ? [] : deskGroup('active', 'rest', restRows));
 	const activeGroups = $derived(phone
-		? [...run('working', workingRows), ...byProject('active', activeRows.filter((r) => !WORKING.has(r.status)))]
-		: [...workingGroups, ...restGroups]);
-	const needsCount = $derived(needsYouRows.length + (agentRow?.kind === 'needs' ? 1 : 0));
-	const workingCount = $derived(workingRows.length + (agentRow?.kind === 'working' ? 1 : 0));
+		? [...run('working', workingRows), ...byProject('active', restRows)]
+		: [...workingGroups, ...freshGroups, ...restGroups]);
+	// Counted by what each chat says about itself: a row held in place under the
+	// pointer still counts where it belongs.
+	const countIn = (lane: Lane) => rows.reduce((n, r) => n + (laneOf(r) === lane ? 1 : 0), 0);
+	const needsCount = $derived((phone ? needsYouRows.length : countIn('needs')) + (agentRow?.kind === 'needs' ? 1 : 0));
+	const workingCount = $derived((phone ? workingRows.length : countIn('working')) + (agentRow?.kind === 'working' ? 1 : 0));
+	const freshCount = $derived(phone ? 0 : countIn('fresh'));
 	/** The headline: the one or two things that matter. */
 	const headline = $derived.by((): string[] => {
 		const lines = [
-			needsCount ? `${needsCount} ${needsCount === 1 ? 'needs' : 'need'} you` : '',
+			needsCount ? `${needsCount} ${needsCount === 1 ? 'needs' : 'need'} you`
+				: freshCount ? `${freshCount} new ${freshCount === 1 ? 'reply' : 'replies'}` : '',
 			workingCount ? `${workingCount} working` : ''
 		].filter(Boolean);
 		if (lines.length) return lines;
@@ -1227,6 +1264,8 @@
 	// is being scrolled only changes.
 	const SCROLL_REST_MS = 150;
 	let glideSkips = false;
+	/** Where the rows were drawn before the change under way, which can take two passes. */
+	let glideStart: ReturnType<typeof placesIn> = null;
 	let scrolledAt = 0;
 	let shownOrder = '';
 	const onScreen = $derived(docVisible && (phone ? drawerOpen : !listHidden));
@@ -1241,8 +1280,13 @@
 			glideSkips = false;
 			if (!changed || !loaded || skip || !onScreen || !listRef || Date.now() - scrolledAt < SCROLL_REST_MS) return;
 			const list = listRef;
-			const before = placesIn(list);
-			if (before) void tick().then(() => { if (list.isConnected) glideFrom(list, before); });
+			if (glideStart) return;
+			glideStart = placesIn(list);
+			if (glideStart) void tick().then(() => {
+				const before = glideStart;
+				glideStart = null;
+				if (before && list.isConnected) glideFrom(list, before);
+			});
 		});
 	});
 
@@ -1261,6 +1305,31 @@
 			void tick().then(() => { if (list.isConnected && openChatId === id) highlight.slide(list, from, rowFrame(id)); });
 		});
 	});
+
+	// Desktop: opening a chat brings its row into sight, once.
+	let revealed: string | null = null;
+	$effect(() => {
+		const id = openChatId;
+		const listed = !!id && onScreen && listedRowIds.has(id);
+		untrack(() => {
+			if (phone || !id) revealed = null;
+			else if (listed && revealed !== id) {
+				revealed = id;
+				void tick().then(() => { if (openChatId === id) revealRow(id); });
+			}
+		});
+	});
+	/** Scroll a row into the part of the list nothing covers. */
+	function revealRow(id: string) {
+		const list = listRef;
+		const row = rowFrame(id)?.parentElement;
+		if (!list || !row || !list.clientHeight) return;
+		// Where it rests, not where a glide draws it.
+		const above = row.offsetTop - 8 - list.scrollTop;
+		const below = row.offsetTop + row.offsetHeight + (next ? 128 : 88) - list.clientHeight - list.scrollTop;
+		const by = above < 0 ? above : Math.max(0, Math.min(below, above));
+		if (by) list.scrollBy?.({ top: by, behavior: reducedMotion() ? 'instant' : 'smooth' });
+	}
 
 	/** Alt+Up and Alt+Down move the focused row one place. */
 	function moveByKey(event: KeyboardEvent) {
@@ -1592,13 +1661,13 @@
 	/>
 {/snippet}
 
-{#snippet laneRows(lane: FoldLane, groups: ProjectGroup[], compact = false)}
+{#snippet laneRows(lane: FoldLane, groups: ProjectGroup[], compact = false, block: string = lane)}
 	{#each groups as group (group.key)}
 		{@const fold = projectFold(lane, group.key)}
 		{@const folded = !!group.label && !!collapsedGroups[fold]}
 		<div class="proj-group" class:run={isRun(group)} animate:slideGroup>
 			{#if group.label}
-				{@render projHead(lane, group, fold, folded)}
+				{@render projHead(lane, group, fold, folded, block)}
 			{/if}
 			{#if !folded}
 				{#each group.rows as row (row.session.id)}
@@ -1609,9 +1678,9 @@
 	{/each}
 {/snippet}
 
-{#snippet projHead(lane: FoldLane, group: ProjectGroup, fold: string, folded: boolean)}
+{#snippet projHead(lane: FoldLane, group: ProjectGroup, fold: string, folded: boolean, block: string)}
 	<button
-		data-glide={`${lane}:${group.key}`}
+		data-glide={`${block}:${group.key}`}
 		class="proj-head"
 		class:closed={folded}
 		title={group.label}
@@ -1918,6 +1987,7 @@
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
 			class="list"
+			class:next-shown={!!next}
 			bind:this={listRef}
 			onscroll={() => (scrolledAt = Date.now())}
 			onclickcapture={dropStrayClick}
@@ -1934,9 +2004,13 @@
 			{/if}
 			{#if workingRows.length > 0}
 				<h3 class="sr-only">Working</h3>
-				<div class="cards" data-group="working">{@render laneRows('active', workingGroups)}</div>
+				<div class="cards" data-group="working">{@render laneRows('active', workingGroups, false, 'working')}</div>
 			{/if}
-			{#if activeRows.length > workingRows.length}
+			{#if freshRows.length > 0}
+				<h3 class="sr-only">New replies</h3>
+				<div class="cards" data-group="fresh">{@render laneRows('active', freshGroups, false, 'fresh')}</div>
+			{/if}
+			{#if restRows.length > 0}
 				<h3 class="sr-only">Active</h3>
 				<div class="cards" data-group="active">{@render laneRows('active', restGroups)}</div>
 			{:else if activeRows.length === 0 && needsYouRows.length === 0 && $sessionListStatus !== 'ready'}
@@ -2042,6 +2116,7 @@
 		scrollbar-width: thin;
 		scrollbar-color: var(--border-strong) transparent;
 	}
+	.list.next-shown { padding-bottom: 132px; scroll-padding-bottom: 128px; }
 	/* Nothing in the list gives up height to fit: a long list scrolls. */
 	.list > * { flex: none; }
 	.headline { margin: 20px 12px 12px; font-size: 28px; font-weight: 600; line-height: 1.15; letter-spacing: -0.03em; color: var(--foreground); text-wrap: balance; }

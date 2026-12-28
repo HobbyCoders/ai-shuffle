@@ -374,6 +374,12 @@
 	.app-body > :global(.card-skin.ruled)::before { content: ''; position: absolute; inset: 51px 0 auto; height: 1px; background: var(--border); }
 	:global(html.desktop) .app-body > :global(.card-skin.ruled)::before { top: var(--titlebar-height); }
 	.app-body:global(.card-sliding) > :global(.main-panel) { position: relative; z-index: 2; overflow: visible; box-shadow: none; }
+	/* The chat starts from where it stood, past the edge the card will have: only
+	   the card's own edge may cut it. Its scrollbar, which belongs at the card's
+	   end, is not drawn on the way. */
+	.app-body:global(.card-sliding) :global(.main-content) { overflow: visible; }
+	.app-body:global(.card-sliding) :global(.msg-scroll) { scrollbar-color: transparent transparent; }
+	.app-body:global(.card-sliding) :global(.msg-scroll::-webkit-scrollbar-thumb) { background: transparent; }
 
 	/* Off screen until it takes keyboard focus; the global focus ring marks it. */
 	.skip-link {
@@ -427,13 +433,17 @@
 	.sidebar-slot.floating:is(:not(.tucked), .leaving) :global(.panel-plane) { box-shadow: var(--float-edge), var(--float-shadow); }
 
 	/* The hidden panel's control: over the card's corner, with the page's own
-	   header kept clear of it. */
+	   header kept clear of it: where a line beside it may start, where a page may
+	   start under it, and the middle of a line beside it. */
 	.app-shell { --shell-left: 8px; }
-	.app-shell.panel-hidden { --shell-lead: calc(var(--shell-left) + 152px); --shell-top: 56px; }
+	.app-shell.panel-hidden { --shell-lead: calc(var(--shell-left) + 152px); --shell-top: 56px; --shell-line: 27px; }
 	.app-body > :global(.panel-control) { top: 8px; left: var(--shell-left); }
 	.carded > .app-body > :global(.panel-control) { top: calc(var(--card-gap) + 6px); left: calc(var(--card-gap) + var(--shell-left)); }
 	:global(html.desktop) .carded > .app-body > :global(.panel-control) { top: 6px; left: var(--shell-left); }
 	.panel-hidden :global(.main-panel > .topbar) { padding-left: var(--shell-lead); }
+	/* A chat's large title starts below it where the column lies under it: the
+	   column (740px) is centred, so in a chat narrower than about 1060px. */
+	.panel-hidden :global(.msg-scroll.framed > .chat-column) { padding-top: clamp(0px, (var(--shell-lead) - (100% - var(--column-width)) / 2) * 99, 18px); }
 
 	.sidebar-scrim {
 		position: absolute;

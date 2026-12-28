@@ -6,7 +6,9 @@
 	 * 70px, flick it down, or tap the scrim to dismiss ($lib/components/ui/sheet-drag).
 	 * On desktop the same content becomes a
 	 * small popover; the caller places it with `placement` (under the filter in
-	 * the top row, or over the bar at the foot), and the scrim turns transparent so it only catches the outside click. A popover
+	 * the top row, or over the bar at the foot), and the scrim turns transparent so it only catches a click
+	 * elsewhere in the panel. A press or the focus landing outside the panel closes it too, and goes on to
+	 * what it landed on. A popover
 	 * opened from a row passes that row as `anchor` and opens right beside it.
 	 *
 	 * The sheet lives inside the sidebar plane rather than a portal, so it moves
@@ -47,6 +49,7 @@
 	const anchored = $derived(!phone && anchor ? anchoredPopover(anchor) : null);
 
 	let sheetRef = $state<HTMLDivElement | null>(null);
+	let scrimRef = $state<HTMLDivElement | null>(null);
 	let dragY = $state(0);
 	let dragging = $state(false);
 	let start: { drag: SheetDrag; id: number } | null = null;
@@ -64,9 +67,25 @@
 			return () => {
 				const target = returnFocus;
 				returnFocus = null;
+				// Closed by something else that took the focus: it keeps it.
+				const held = document.activeElement;
+				if (held && held !== document.body && !sheetRef?.contains(held)) return;
 				if (target?.isConnected) target.focus({ preventScroll: true });
 			};
 		}
+	});
+
+	$effect(() => {
+		if (!open || phone) return;
+		const elsewhere = (event: Event) => {
+			if (event.target instanceof Node && !sheetRef?.contains(event.target) && event.target !== scrimRef && event.target !== returnFocus) onClose();
+		};
+		window.addEventListener('pointerdown', elsewhere, true);
+		window.addEventListener('focusin', elsewhere, true);
+		return () => {
+			window.removeEventListener('pointerdown', elsewhere, true);
+			window.removeEventListener('focusin', elsewhere, true);
+		};
 	});
 
 	function onPointerDown(e: PointerEvent) {
@@ -109,7 +128,7 @@
 	<PhoneSheet {open} {title} {subtitle} {marker} {role} {onClose} {children} />
 {:else}
 <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-<div class="sheet-scrim" class:open class:phone class:clear={!phone} onclick={onClose}></div>
+<div class="sheet-scrim" bind:this={scrimRef} class:open class:phone class:clear={!phone} onclick={onClose}></div>
 <div
 	bind:this={sheetRef}
 	class="sheet {phone ? 'phone' : `popover ${anchored ? '' : placement}`}"

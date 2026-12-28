@@ -108,7 +108,8 @@ html:root .chat-view.is-empty.phone-new .input-slot.empty-input-layout { max-wid
 html:root .chat-input-wrapper.phone-composer.desktop-composer.new-page { padding: 0; }
 html:root .desktop-composer.new-page { --new-column: min(760px, 100cqw - 56px); }
 html:root .desktop-composer.new-page .page-projects { width: var(--new-column); height: 66px; margin: 0 auto; padding: 0; }
-html:root .desktop-composer.new-page .page-projects .project-names { gap: 10px; margin: 0 -9px; }
+/* Clear of the hidden side panel's control and on its line (AppLayout), where the column lies under it. */
+html:root .desktop-composer.new-page .page-projects .project-names { gap: 10px; top: calc(var(--shell-line, 33px) - 33px); margin: 0 -9px 0 calc(max(0px, var(--shell-lead, 0px) - (100cqw - var(--new-column)) / 2) - 9px); }
 html:root .desktop-composer.new-page .page-projects button { max-width: 260px; }
 html:root .desktop-composer.new-page .page-projects button.more { position: sticky; right: 0; margin-left: auto; background: var(--background); }
 @media (hover: hover) { html:root .desktop-composer.new-page .page-projects button:hover { color: var(--foreground); } }

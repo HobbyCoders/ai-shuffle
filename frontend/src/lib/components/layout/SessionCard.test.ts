@@ -219,7 +219,7 @@ describe('SessionCard snooze', () => {
 
 	it('drops the label and offers the Active actions once the time has passed', () => {
 		renderCard({ is_active: false, snoozed_until: until }, { onSnooze: vi.fn(), now: NOW + 3 * 3_600_000 });
-		expect(document.querySelector('.say')?.textContent).not.toContain('until');
+		expect(document.querySelector('.say')?.textContent ?? '').not.toContain('until');
 		expect(screen.getByTitle('Settle chat')).toBeTruthy();
 		expect(screen.getByTitle('Snooze chat')).toBeTruthy();
 	});

@@ -195,6 +195,16 @@ import Sidebar, { forgetShownLanes } from './Sidebar.svelte';
 import { layout } from '$lib/stores/layout.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 
+/** Open a chat and leave it again: what it answered has been read. */
+async function read(id: string) {
+	const at = (sessionId: string | null) => mocks.activeSession.set({ sessionId, isStreaming: false, activeTasks: [] });
+	await tick();
+	at(id);
+	await tick();
+	at(null);
+	await tick();
+}
+
 function session(
 	id: string,
 	title: string,
@@ -329,7 +339,7 @@ describe('Project groups in alphabetical order, foldable', () => {
 		expect(activeIds()).toEqual([]);
 
 		mocks.backgroundPermissions.set(new Map());
-		await tick();
+		await read('b1');
 		expect(heads()).toEqual(['alpha', 'Beta']);
 		expect(activeIds()).toEqual(['b1']);
 	});
@@ -469,7 +479,7 @@ function filterLabels(): string[] {
 
 /** The list's lanes, in order, with how many chats each has: "Active 1". */
 function sectLabels(): string[] {
-	const open = { 'needs-you': 'Needs you', working: 'Working', active: 'Active' };
+	const open = { 'needs-you': 'Needs you', working: 'Working', fresh: 'New replies', active: 'Active' };
 	return [
 		...Object.entries(open).flatMap(([id, name]) => {
 			const lane = document.querySelector(`[data-group="${id}"]`);
@@ -742,7 +752,7 @@ describe('Sidebar Needs you lane', () => {
 
 			vaultPending.set(new Map());
 			await tick();
-			expect(labels()).toEqual(['Active 1', 'Settled 1']);
+			expect(labels()).toEqual(['New replies 1', 'Settled 1']);
 		} finally {
 			vaultPending.set(new Map());
 		}
@@ -756,7 +766,7 @@ describe('Sidebar Needs you lane', () => {
 
 		mocks.backgroundPermissions.set(new Map());
 		await tick();
-		expect(labels()).toEqual(['Active 1', 'Settled 1']);
+		expect(labels()).toEqual(['New replies 1', 'Settled 1']);
 		expect(lane()).toBeNull();
 	});
 
@@ -803,9 +813,7 @@ describe('Sidebar Needs you lane', () => {
 
 		set({ messages: asked, pendingPermissions: [], pendingQuestions: [], isStreaming: false, optimisticStreaming: false });
 		await tick();
-		// The open chat says it is waiting, but does not change section under
-		// the user: it moves to Needs you once they leave it.
-		expect(labels()).toEqual(['Active 1', 'Settled 1']);
+		expect(labels()).toEqual(['Needs you 1', 'Settled 1']);
 		expect(cardFrame('Active chat').textContent).toContain('Waiting for your reply');
 
 		set({ messages: asked, pendingPermissions: [], pendingQuestions: [{ request_id: 'q1' }] });
@@ -994,7 +1002,7 @@ describe('Sidebar rows keep their place', () => {
 		expect(cardIds(document.querySelector('[data-group="needs-you"]') ?? undefined)).toEqual(['two']);
 
 		mocks.backgroundPermissions.set(new Map());
-		await tick();
+		await read('two');
 		expect(activeIds()).toEqual(['one', 'two', 'three']);
 	});
 
@@ -1039,7 +1047,7 @@ describe('Sidebar rows keep their place', () => {
 		await tick();
 		expect(activeIds()).toEqual(['two', 'three', 'four']);
 		mocks.backgroundPermissions.set(new Map());
-		await tick();
+		await read('one');
 		expect(activeIds()).toEqual(['two', 'one', 'three', 'four']);
 	});
 
@@ -1098,7 +1106,7 @@ describe('A row the user is on keeps its section', () => {
 		expect(ids('active')).toEqual(['one', 'two']);
 	});
 
-	it('releases the selected prompt answered with the drawer shut, but keeps a failed retry steady', async () => {
+	it('releases the selected prompt answered, and a failed chat that works again, with the drawer shut', async () => {
 		const row = chat('one', 1);
 		mocks.sessions.set([row]);
 		open('one');
@@ -1119,25 +1127,65 @@ describe('A row the user is on keeps its section', () => {
 		failed.unmount();
 		mocks.sessions.set([row]);
 		render(Sidebar, { props: sidebarProps });
-		expect(ids('needs-you')).toEqual(['one']);
+		expect(ids('active')).toEqual(['one']);
 	});
 
-	it('keeps the open chat in Active when its turn fails, and moves it once the user leaves', async () => {
+	it('counts the open chat and moves it up the moment it waits or fails, whatever else holds its row', async () => {
 		const rows = [chat('one', 1), chat('two', 2)];
+		const headline = () => document.querySelector('[data-headline]')?.textContent;
 		mocks.sessions.set(rows);
-		open('one');
+		open('two');
 		render(Sidebar, { props: sidebarProps });
 		expect(ids('active')).toEqual(['one', 'two']);
+		// The pointer is on it, as it is right after the click that opened it.
+		await fireEvent.pointerOver(cardFrame('Chat two').querySelector('.scard')!, { pointerType: 'mouse' });
 
-		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		mocks.activeSession.set({ sessionId: 'two', isStreaming: false, activeTasks: [], pendingQuestions: [{ request_id: 'q1' }] } as never);
 		await tick();
-		expect(ids('active')).toEqual(['one', 'two']);
-		expect(ids('needs-you')).toEqual([]);
+		expect(ids('needs-you')).toEqual(['two']);
+		expect(headline()).toBe('1 needs you');
 
 		open('two');
 		await tick();
-		expect(ids('needs-you')).toEqual(['one']);
-		expect(ids('active')).toEqual(['two']);
+		expect(ids('active')).toEqual(['one', 'two']);
+		mocks.sessions.set([rows[0], { ...rows[1], last_turn_failed: true }]);
+		await tick();
+		expect(ids('needs-you')).toEqual(['two']);
+	});
+
+	it('counts a waiting row held under the pointer where it belongs', async () => {
+		mocks.sessions.set([chat('one', 1), chat('two', 2)]);
+		open(null);
+		render(Sidebar, { props: sidebarProps });
+		await fireEvent.pointerOver(cardFrame('Chat two').querySelector('.scard')!, { pointerType: 'mouse' });
+		mocks.backgroundPermissions.set(new Map([['two', { count: 1, kind: 'permission' as const }]]));
+		await tick();
+		expect(ids('active')).toEqual(['one', 'two']);
+		expect(document.querySelector('[data-headline]')?.textContent).toBe('1 needs you');
+	});
+
+	it('puts a new reply after the working chats and keeps it there while it is open', async () => {
+		const rows = [chat('one', 1), chat('two', 2, { parked_task_kind: 'agent' }), chat('three', 3, { parked_task_kind: 'agent' })];
+		mocks.sessions.set(rows);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('working')).toEqual(['two', 'three']);
+
+		const done = [rows[0], { ...rows[1], parked_task_kind: null }, rows[2]];
+		mocks.sessions.set(done);
+		await tick();
+		expect([ids('working'), ids('fresh'), ids('active')]).toEqual([['three'], ['two'], ['one']]);
+		expect(document.querySelector('[data-headline]')?.textContent).toBe('1 new reply, 1 working');
+
+		// Read, but it stays where it was found until the owner leaves it.
+		open('two');
+		await tick();
+		expect(ids('fresh')).toEqual(['two']);
+		expect(document.querySelector('[data-headline]')?.textContent).toBe('1 working');
+		open('one');
+		await tick();
+		expect(ids('fresh')).toEqual([]);
+		expect(ids('active')).toEqual(['one', 'two']);
 	});
 
 	it('keeps only the open chat across a closed drawer; a row nobody was on goes where it belongs', async () => {
@@ -1207,19 +1255,41 @@ describe('A row the user is on keeps its section', () => {
 		expect(ids('needs-you')).toEqual(['two']);
 	});
 
-	it('lets the open chat go once the user is on another page', async () => {
+	it('lets a read reply go once the user is on another page', async () => {
 		// A page like Notes keeps the chat's id, but the user has left the chat.
-		const rows = [chat('one', 1), chat('two', 2)];
+		const rows = [chat('one', 1), chat('two', 2, { parked_task_kind: 'agent' })];
 		mocks.sessions.set(rows);
-		open('one');
+		open(null);
 		render(Sidebar, { props: sidebarProps });
-		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		mocks.sessions.set([rows[0], { ...rows[1], parked_task_kind: null }]);
 		await tick();
-		expect(ids('active')).toEqual(['one', 'two']);
+		open('two');
+		await tick();
+		expect(ids('fresh')).toEqual(['two']);
 
 		mocks.activeView.set({ type: 'notes' });
 		await tick();
-		expect(ids('needs-you')).toEqual(['one']);
+		expect(ids('active')).toEqual(['one', 'two']);
+	});
+
+	it('scrolls the list to a chat that is opened out of sight, once', async () => {
+		mocks.sessions.set([chat('one', 1), chat('two', 2)]);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		await tick();
+		const list = document.querySelector('.list') as HTMLElement;
+		const scrollBy = vi.fn();
+		Object.assign(list, { scrollBy });
+		Object.defineProperty(list, 'clientHeight', { value: 400 });
+		Object.defineProperties(cardFrame('Chat two'), { offsetTop: { value: 900 }, offsetHeight: { value: 63 } });
+		open('two');
+		await tick();
+		await tick();
+		expect(scrollBy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: 900 + 63 + 88 - 400 }));
+		mocks.sessions.set([chat('one', 1), chat('two', 2, { turn_count: 4 })]);
+		await tick();
+		await tick();
+		expect(scrollBy).toHaveBeenCalledOnce();
 	});
 });
 
@@ -1650,6 +1720,27 @@ describe('Sidebar Check for updates (#1623)', () => {
 
 describe('The bar at the foot of the panel', () => {
 	const bar = () => document.querySelector<HTMLElement>('[data-ask-bar]')!;
+	const next = () => screen.queryByRole('button', { name: /^Next: Other chat/ });
+
+	it('closes the filter on a press elsewhere, on focus elsewhere and when the page changes', async () => {
+		const shown = () => document.querySelectorAll('.sheet.open').length;
+		const elsewhere = document.body.appendChild(document.createElement('button'));
+		onTestFinished(() => elsewhere.remove());
+		render(Sidebar, { props: sidebarProps });
+		await openFilter();
+		expect(shown()).toBe(1);
+		await fireEvent.pointerDown(elsewhere);
+		expect(shown()).toBe(0);
+		await openFilter();
+		elsewhere.focus();
+		await tick();
+		expect(shown()).toBe(0);
+		expect(document.activeElement).toBe(elsewhere);
+		await openFilter();
+		mocks.activeView.set({ type: 'notes' });
+		await tick();
+		expect(shown()).toBe(0);
+	});
 
 	it('starts a chat in the project the list is filtered to', async () => {
 		sidebarProps.onNewSession.mockReset();
@@ -1673,12 +1764,18 @@ describe('The bar at the foot of the panel', () => {
 		open({ pendingQuestions: [{ request_id: 'q1' }] });
 		render(Sidebar, { props: sidebarProps });
 		await tick();
-		expect(within(bar()).queryByText(/^Next/)).toBeNull();
+		expect(next()).toBeNull();
 
 		open({});
 		await tick();
-		await fireEvent.click(within(bar()).getByRole('button', { name: /Next: Other chat/ }));
+		// Above the bar, which keeps its own job.
+		expect(bar().contains(next())).toBe(false);
+		expect(within(bar()).getByRole('button', { name: 'Ask anything' })).toBeTruthy();
+		await fireEvent.click(next()!);
 		expect(sidebarProps.onOpenSession).toHaveBeenCalledExactlyOnceWith('other');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+		expect(next()).toBeNull();
 	});
 });
 

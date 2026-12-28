@@ -2,8 +2,9 @@
 	/**
 	 * SessionCard — one ledger row in the sidebar.
 	 *
-	 * Every row reads at a glance, without hovering, and every row is two lines,
-	 * so a row never changes height when it starts or stops working.
+	 * Every row reads at a glance, without hovering. A row is two lines, so it
+	 * never changes height when it starts or stops working; on the desktop a chat
+	 * at rest with nothing more to say than its title is one.
 	 *
 	 * A fixed state column runs down the left of every row in every lane. It holds
  * one short line (StateLine) that says how the chat stands by shape as well as
@@ -950,11 +951,12 @@
 				{#if showTimer && !(phone && snoozeText)}<span class="timer" title={timerTitle}>{phone ? phoneTime : timer}</span>{/if}
 			</span>
 
-			<!-- Always here, so a row keeps its height through every state. -->
-			<span class="l2">
-				<span class="say {attention ? 'warn' : failed ? 'danger' : fresh ? 'fresh' : ''}" aria-hidden="true">{plainLine}</span>
-				{#if multiPr}{@render multiPrChip()}{/if}
-			</span>
+			{#if phone || plainLine || multiPr}
+				<span class="l2">
+					<span class="say {attention ? 'warn' : failed ? 'danger' : fresh ? 'fresh' : ''}" aria-hidden="true">{plainLine}</span>
+					{#if multiPr}{@render multiPrChip()}{/if}
+				</span>
+			{/if}
 
 			<span class="details sr-only">{rowSpeech}</span>
 		</span>
@@ -1065,8 +1067,8 @@
 	.scard-frame.armed .lane :global(svg) { transform: scale(1.18); }
 
 	/* ── The row itself ─────────────────────────────────────────────────
-	   Clear, so the sliding highlight shows under it. Both lines have a fixed height and
-	   line two is always rendered, so no status change can move the rows below.
+	   Clear, so the sliding highlight shows under it. Both lines have a fixed height, and
+	   a chat that does anything has both, so no status change can move the rows below.
 	   10 + 22 + 21 + 10 = 63. Settled: 7 + 20 + 19 + 7 = 53. */
 	.scard {
 		position: relative;
