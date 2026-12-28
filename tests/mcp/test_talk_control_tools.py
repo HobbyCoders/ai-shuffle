@@ -455,7 +455,7 @@ async def test_only_a_push_of_the_mouse_takes_control(direct, call, monkeypatch)
     move(6)
     assert watcher.pending == call.lease.revision
     await asyncio.sleep(0)
-    assert call.lease.paused and call.lease.taken
+    assert call.lease.paused
 
 
 async def test_travel_during_the_handoff_does_not_count_afterwards(direct, call, monkeypatch):

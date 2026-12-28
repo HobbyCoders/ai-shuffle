@@ -185,22 +185,37 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
     permit.call.submitted("spoken", 2)  # the instruction that the last sound turned out to be
     talk_control.delivered(claude.chat.runtime, "spoken")
     assert not permit.paused and not talk_control.taken_over(SID)
-    monkeypatch.setattr(watcher, "handoff", False)
+
+    async def act(tid):  # the first action after an answer ends the handoff
+        result = await claude.call(DESKTOP + "computer_batch", batch, tid=tid)
+        assert not result["is_error"], result
+
+    await act("resumed")
     push()
     await asyncio.sleep(0)
     assert permit.paused and talk_control.taken_over(SID)
 
-    for expected in (True, False):  # the owner's input after an instruction outlives that instruction
+    for turn, expected in (("a", True), ("b", True), ("c", False)):  # the owner's input after an instruction outlives that instruction
         permit.call.pause()
         revision = permit.call.revision
-        permit.call.submitted("queued", revision)
+        permit.call.submitted(turn, revision)
         if expected:
             push()
             await asyncio.sleep(0)
-        talk_control.delivered(claude.chat.runtime, "queued")
+        talk_control.delivered(claude.chat.runtime, turn)
         assert permit.paused is expected and talk_control.taken_over(SID) is expected
-        monkeypatch.setattr(watcher, "handoff", False)
 
+    await act("queued")
+    permit.call.pause()  # a push while a sound is still being judged
+    push()
+    await asyncio.sleep(0)
+    permit.call.continue_work(permit.call.revision)
+    assert permit.paused and talk_control.taken_over(SID)
+    permit.call.submitted("next", permit.call.revision)
+    talk_control.delivered(claude.chat.runtime, "next")
+    assert not permit.paused
+
+    await act("next")
     push()  # taken over, then an instruction, then the mouse again before it is delivered
     await asyncio.sleep(0)
     permit.call.submitted("late", permit.call.revision)

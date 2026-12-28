@@ -171,8 +171,8 @@ class Takeover:
 
     def signal(self):
         rev = self.call.revision
-        if (self.pending == rev or (self.call.hold_revision == rev and not self.call.pending) or
-                not (self.call.running or self.call.pending)):
+        held = self.call.taken and not self.call.pending if self.call.task else self.call.hold_revision == rev
+        if self.pending == rev or held or not (self.call.running or self.call.pending):
             return
         self.pending = rev
         try:
