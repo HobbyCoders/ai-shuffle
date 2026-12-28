@@ -320,11 +320,12 @@
 		{/if}
 		<MainPanel {onOpenSession} hideTopBar={onPage} />
 		{#if panelHidden}
-			<!-- After the main panel: its top bar drags the desktop window, and the later region wins. -->
+			<!-- After the main panel: its top bar drags the desktop window, and the later region wins.
+			     Without room for its index beside the card, Settings has its own way back there. -->
 			<PanelControl
 				badge={carded ? badge : null}
 				page={onPage && !narrow ? VIEW_TITLES[$activeView!.type] ?? null : null}
-				onBack={backToChats}
+				onBack={onPage && !(narrow && $activeView?.type === 'settings') ? backToChats : null}
 				menuOpen={menuAnchor !== null}
 				onShow={() => layout.setSidebarCollapsed(false)}
 				onMenu={openMenu}
