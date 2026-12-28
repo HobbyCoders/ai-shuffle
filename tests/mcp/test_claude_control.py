@@ -174,8 +174,8 @@ async def test_the_yes_belongs_to_one_call(claude, tmp_path, monkeypatch):
     assert claude.surface.active() is None and not access.is_granted(SID)
 
 
-@pytest.mark.parametrize("args", [ARGS, {**ARGS, "apps": ["Paint"]}])
-async def test_a_direct_yes_never_joins_another_requests_grant(claude, tmp_path, monkeypatch, args):
+@pytest.mark.parametrize("args,agent", [(ARGS, None), ({**ARGS, "apps": ["Paint"]}, None), (ARGS, "helper")])
+async def test_a_direct_yes_never_joins_another_requests_grant(claude, tmp_path, monkeypatch, args, agent):
     """Request B gets its own ordinary grant before approved call A runs."""
     await approve(claude.chat, tmp_path, monkeypatch)
 
@@ -186,9 +186,10 @@ async def test_a_direct_yes_never_joins_another_requests_grant(claude, tmp_path,
                            tool_input={"apps": ["Calculator"], "clipboardRead": True})
     assert not chat_control.was_direct(SID, "b")
     access.grant(SID, ["Calculator"], clipboard_read=True)
-    result = await claude.call(DESKTOP + "request_access", args)
+    result = await claude.call(DESKTOP + "request_access", args, agent=agent)
     assert access.info(SID)["apps"] == ["Calculator"]
-    assert result["is_error"] is (args is not ARGS) and bool(claude.surface.active()) is (args is ARGS)
+    allowed = args is ARGS and agent is None
+    assert result["is_error"] is not allowed and bool(claude.surface.active()) is allowed
 
 
 @pytest.mark.parametrize("call", ["voice", "delegated"])

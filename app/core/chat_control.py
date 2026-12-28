@@ -55,7 +55,7 @@ class Offer:
         # so only the CLI's calls can be told apart by id.
         if self.surface.live:
             return args == self.args
-        return self.surface.main_caller() and current_tool_use_id.get() == self.call
+        return current_tool_use_id.get() == self.call
 
 
 def acknowledge(socket, sid, request_id, scope):
@@ -241,7 +241,8 @@ async def activate(sid, profile_id, args):
     if offer is None:
         return None
     runtime.desktop_approvals = [other for other in _approvals(sid) if other is not offer]
-    if offer.args != args:
+    # Refuse here, never return None: this call must not get an ordinary grant.
+    if offer.args != args or not offer.surface.main_caller():
         raise ValueError("The approved request changed. Request access again.")
     row = await run_sync(database.get_session, sid)
     try:
