@@ -8,6 +8,7 @@ import threading
 import time
 from collections import deque
 from contextlib import contextmanager
+from itertools import accumulate
 
 from app.mcp.computer_use import abort
 
@@ -144,8 +145,10 @@ def _cursor():
 class TypedTakeover(Takeover):
     """For a task in a typed chat, whose owner answers with the same mouse and keyboard.
 
-    Their hand letting go of the mouse is not a takeover, and only a message
-    sent after a takeover hands control back (`talk_control.Lease.take`).
+    Until the first action after an answer, nothing they do is a takeover: they
+    may let go of the mouse or switch to the app. The action waits for them, and
+    Stop and Esc work. After that, only a message sent later than their takeover
+    hands control back (`talk_control.Lease.take`).
     """
 
     def __init__(self, call, loop):
@@ -188,7 +191,9 @@ class TypedTakeover(Takeover):
             self.steps.append((now, x, y))
         while self.steps and (now - self.steps[0][0] > _PUSH_WINDOW_S or self.steps[0][0] < self.since):
             self.steps.popleft()
-        pushed = max(abs(sum(step[i] for step in self.steps)) for i in (1, 2)) >= _PUSH_PX
+        # The widest reach, not the sum: a push right after one to the other side counts.
+        paths = [list(accumulate((step[i] for step in self.steps), initial=0)) for i in (1, 2)]
+        pushed = max(max(path) - min(path) for path in paths) >= _PUSH_PX
         if pushed:
             self.steps.clear()  # Spent: noise right after a push is not another one.
         return pushed
