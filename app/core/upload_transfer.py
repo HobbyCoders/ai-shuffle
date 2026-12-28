@@ -94,12 +94,39 @@ def stage_session_upload(session_id: str, filename: str, content: bytes) -> Dict
     }
 
 
+def staged_read_dir(session_id: str) -> Optional[str]:
+    """This session's staging folder, once it holds an upload, else ``None``.
+
+    A message names a staged file by its absolute path, outside the checkout
+    the turn runs in, so the turn needs this folder as a readable one.
+    """
+    from app.core.config import settings
+
+    folder = session_upload_dir(session_id)
+    if not folder.is_dir() or _staging_root(folder, settings.effective_workspace_dir) is None:
+        return None
+    return str(folder)
+
+
+def _checkout_folder_gone(row: Dict[str, Any]) -> bool:
+    """Whether a registered checkout has no folder, or only the empty one a
+    Windows lock leaves behind: the two states a turn start restores."""
+    from app.core import checkout_manager
+
+    if not row.get("path"):
+        return True
+    path = checkout_manager._resolve_checkout_path(row["path"])
+    return not os.path.lexists(path) or checkout_manager._is_empty_cleanup_remnant(path, row)
+
+
 def resolve_upload_target(session: Dict[str, Any]) -> tuple[Optional[str], bool]:
     """Read-only admission shared by both upload routes and direct writers.
 
     Return (existing local cwd, needs per-session staging). A remote or new
-    checkout may stage; an expected, registered local checkout must be usable,
-    with the same diagnostic as Send. Never create a checkout while uploading.
+    checkout may stage, and so may one whose folder is gone, as settling a chat
+    leaves it: Send restores that one. A folder Send would refuse (on another
+    branch, or files that are not a checkout) is refused here with the same
+    diagnostic. Never create a checkout while uploading.
     """
     from app.core import project_resolver
     from app.core.config import settings
@@ -117,7 +144,8 @@ def resolve_upload_target(session: Dict[str, Any]) -> tuple[Optional[str], bool]
     staging = bound and bool(remote or decision.kind == "none")
     if not remote and not cwd:
         error = worktree_unavailable_error(session)
-        if error and project_resolver.resolve_local_checkout(session):
+        row = project_resolver.resolve_local_checkout(session) if error else None
+        if row and not _checkout_folder_gone(row):
             from app.db import git_ops
 
             project = project_resolver.resolve_project_v2(session)

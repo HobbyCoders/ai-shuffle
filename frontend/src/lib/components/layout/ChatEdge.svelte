@@ -1,8 +1,7 @@
 <script lang="ts">
 	/**
 	 * What lies on the transcript's top edge once it has scrolled: a soft fade,
-	 * and the chat's title, small, with the same menu as the large one. In the
-	 * desktop app it also carries the strip the window is dragged by.
+	 * and the chat's title, small, with the same menu as the large one.
 	 */
 	import { CornerLeftUp } from 'lucide-svelte';
 	import { openSessionLink, sessionHref } from '$lib/services/session-navigation';
@@ -23,8 +22,6 @@
 
 <div class="chat-edge" style:--chat-top-room={`${frame.topRoom}px`}>
 	<div class="edge-fade" class:on={titled && frame.scrolled} class:under-pill={frame.cornerRoom > 0} aria-hidden="true"></div>
-	<!-- Before the controls: of two window regions the later one wins (app.css). -->
-	<div class="edge-drag" aria-hidden="true"></div>
 	<div class="edge-title" class:on={small} inert={!small} style:padding-right={frame.cornerRoom ? `${frame.cornerRoom + 24}px` : undefined}>
 		{#if parent.id && parent.chat}
 			<a class="edge-parent" href={sessionHref(parent.id)} onclick={(event) => openSessionLink(event, parent.id!)} data-sveltekit-reload title={parent.chat.title || 'Parent chat'}
@@ -43,7 +40,6 @@
 	.edge-fade.on { opacity: 1; }
 	/* Where the text would pass behind the Git pill, it is gone before it gets there. */
 	.edge-fade.under-pill { background: linear-gradient(to bottom, var(--background) calc(100% - 20px), transparent); }
-	.edge-drag { display: none; }
 	.edge-title { box-sizing: border-box; position: absolute; top: 8px; left: 0; right: 0; height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 24px 0 max(var(--shell-lead, 24px), calc((100% - var(--column-width) - 48px) / 2 + 24px)); opacity: 0; transform: translateY(6px); transition: opacity 140ms ease, transform var(--dur-move, 260ms) var(--spring-move, ease); }
 	.edge-title.on { opacity: 1; transform: none; }
 	.edge-title.on > :global(*) { pointer-events: auto; }
@@ -53,10 +49,9 @@
 	.edge-parent:hover { color: var(--foreground); }
 	.edge-parent:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
-	/* The desktop app: the card's top strip moves the window; its controls do not. */
-	:global(html.desktop) .edge-drag { display: block; position: absolute; inset: 0 0 auto; height: var(--titlebar-height); -webkit-app-region: drag; app-region: drag; }
-	/* A floating chat list lies over it but comes before it in the document (app.css). */
-	:global(html.desktop .app-body:has(> .sidebar-slot.floating:not(.tucked))) .edge-drag { display: none; }
+	/* The desktop app: under the window's header bar (MainPanel), on the Git pill's line and
+	   clear of the hidden side panel's control, which is up there. */
+	:global(html.desktop:not(.desktop-fullscreen)) .edge-title { --shell-lead: 24px; top: calc(var(--desktop-overlay-top) + 4px); }
 	:global(html.desktop) .edge-title.on > :global(*) { -webkit-app-region: no-drag; app-region: no-drag; }
 
 	@media (prefers-reduced-motion: reduce) { .edge-fade, .edge-title { transition: none; } }

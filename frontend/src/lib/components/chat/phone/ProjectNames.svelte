@@ -178,4 +178,7 @@
 	.waiting .more { visibility: hidden; animation: more-alone 0s 1.5s forwards; }
 	@keyframes more-alone { to { visibility: visible; } }
 	.name:focus-visible { outline: 2px solid var(--ring); outline-offset: -4px; border-radius: 12px; }
+	/* Never part of the strip that moves the desktop window (MainPanel). The whole
+	   row, not each name: names scroll, and the wheel is the row's too. */
+	.view, .more { -webkit-app-region: no-drag; app-region: no-drag; }
 </style>

@@ -279,6 +279,7 @@ html:root[data-platform='mobile'] .stats-empty-row { padding-block: 12px; }
 /* A page scrolls by touch: a drawn scrollbar only takes width from one side
    and pushes the page off centre. Home and the sheets hide theirs too. */
 html:root[data-platform='mobile'] .view-shell[data-stacked] .st-scroll { scrollbar-width: none; }
+html:root[data-platform='mobile'] .view-shell[data-stacked] .st-scroll::-webkit-scrollbar { display: none; }
 
 /* ── frontend/src/lib/components/git/ChangedFilesPanel.svelte ──────────────── */
 

@@ -109,9 +109,13 @@ html:root :is(.branch-dropdown, .workspace-dropdown)[data-composer-owned-overlay
 html:root .chat-view.is-empty.phone-new .input-slot.empty-input-layout { max-width: none; }
 html:root .chat-input-wrapper.phone-composer.desktop-composer.new-page { padding: 0; }
 html:root .desktop-composer.new-page { --new-column: min(760px, 100cqw - 56px); --buttons-row: 3; --below-row: 4; }
-html:root .desktop-composer.new-page .page-projects { width: var(--new-column); height: max(66px, calc(var(--chat-top-room, 0px) + 8px)); margin: 0 auto; padding: 0; }
+html:root .desktop-composer.new-page .page-projects { width: var(--new-column); height: max(66px, calc(var(--shell-line, 33px) + 33px), calc(var(--chat-top-room, 0px) + 8px)); margin: 0 auto; padding: 0; }
+/* In the desktop app under the window's header bar, on the Git pill's line; the hidden panel's control is up in it. */
+html.desktop:not(.desktop-fullscreen) .desktop-composer.new-page { --names-height: 48px; --shell-line: calc(var(--desktop-overlay-top) + 24px); --shell-lead: 0px; }
 /* Clear of the hidden side panel's control and on its line (AppLayout), where the column lies under it. */
-html:root .desktop-composer.new-page .page-projects .project-names { height: 66px; top: calc(var(--shell-line, 33px) - 33px); margin: 0 calc(max(0px, var(--pill-reach, 0px) - (100cqw - var(--new-column)) / 2) - 9px) 0 calc(max(0px, var(--shell-lead, 0px) - (100cqw - var(--new-column)) / 2) - 9px); }
+html:root .desktop-composer.new-page .page-projects .project-names { height: var(--names-height, 66px); top: calc(var(--shell-line, 33px) - var(--names-height, 66px) / 2); margin: 0 calc(max(0px, var(--pill-reach, 0px) - (100cqw - var(--new-column)) / 2) - 9px) 0 calc(max(0px, var(--shell-lead, 0px) - (100cqw - var(--new-column)) / 2) - 9px); }
+/* Over the page (its .input-area is on 20), so what stands in its middle stays there. */
+html:root .desktop-composer.new-page .page-notices { position: absolute; inset: calc(var(--chat-top-room, 56px) + 8px) 0 auto; z-index: 21; display: grid; gap: 8px; width: min(760px, 100% - 56px); margin: 0 auto; }
 html:root .desktop-composer.new-page .page-projects .row { gap: 10px; }
 html:root .desktop-composer.new-page .page-projects .name { max-width: 260px; }
 html:root .desktop-composer.new-page .page-projects .more { margin-left: 10px; }
@@ -127,11 +131,10 @@ html:root .desktop-composer.new-page.tools-open .input-area {
 	/* The names above take 66px, so 40% here is just over the page's middle. */
 	grid-template-rows: minmax(60px, 40%) auto 48px minmax(0, 1fr);
 }
-html:root .desktop-composer.new-page .textarea-wrapper { padding: 0; }
+/* A long draft ends under the notices, whose room the buttons do not feel. */
+html:root .desktop-composer.new-page .textarea-wrapper { padding: var(--notice-room, 0px) 0 0; }
 html:root .desktop-composer.new-page .tiptap-editor .ProseMirror { font-size: 46px; line-height: 54px; letter-spacing: -0.036em; }
 html:root .desktop-composer.new-page .textarea-wrapper .tiptap-editor { min-height: 54px; max-height: 100%; }
-/* A tall font reaches past its own line box; that is nothing to scroll to. */
-html:root .desktop-composer.new-page .tiptap-editor:not([data-more]) { overflow-y: hidden; }
 html:root .desktop-composer.new-page.written-small .tiptap-editor .ProseMirror { font-size: 27px; line-height: 36px; letter-spacing: -0.02em; }
 /* Its parts take places of their own among the buttons. */
 html:root .desktop-composer.new-page .new-chat-start { display: contents; }

@@ -575,6 +575,7 @@
 	/* The phone's sheets: one look (ui/phone-sheet.css). */
 	.phone h2 { font-family: inherit; font-size: 28px; font-weight: 600; line-height: 34px; letter-spacing: -0.022em; }
 	.phone .proj-list { max-height: 208px; margin: 0 0 4px; padding: 0; gap: 0; scrollbar-width: none; }
+	.phone .proj-list::-webkit-scrollbar { display: none; }
 	.phone .proj-row { min-height: 52px; padding: 0; border: 0; border-radius: 10px; background: none; color: var(--foreground); font-size: 17px; }
 	.phone .proj-row > :global(.lucide-folder-closed) { display: none; }
 	.phone .proj-name { font-weight: 400; }

@@ -107,10 +107,10 @@
 	.panel-frame { flex: none; box-sizing: border-box; height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 16px 0 20px; }
 	.panel-frame h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; line-height: 24px; font-weight: 640; letter-spacing: -0.02em; }
 	.panel-frame button { min-width: 34px; min-height: 34px; border-radius: 50%; }
-	/* The desktop app: this is the window's top strip here, and the system draws its
-	   buttons over the end of it. */
-	:global(html.desktop) .panel-frame { height: max(56px, var(--titlebar-height)); -webkit-app-region: drag; app-region: drag; }
-	:global(html:is(.desktop-win32, .desktop-linux):not(.desktop-fullscreen)) .panel-frame { padding-right: calc(var(--titlebar-right) + 12px); }
+	/* The desktop app: the panel starts under the window's header bar, so its Close is
+	   never beside the one that closes the app. */
+	:global(html.desktop:not(.desktop-fullscreen)) .side-panel { padding-top: var(--desktop-overlay-top); }
+	:global(html.desktop:not(.desktop-fullscreen)) .panel-frame { height: 48px; }
 	.side-panel.expanded, .side-panel.mobile { position: absolute; inset: 0; width: 100%; max-width: 100%; border: 0; }
 	.side-panel.mobile { padding-bottom: env(safe-area-inset-bottom, 0px); }
 	.panel-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; -webkit-app-region: no-drag; }

@@ -30,7 +30,7 @@
 	 * Delegates voice recording to VoiceRecorder, calls to VoiceCallButton,
 	 * controls to ControlsDock, and drag-and-drop to the inline overlay.
 	 */
-	import { tick, onDestroy, onMount, untrack } from 'svelte';
+	import { tick, onDestroy, onMount, untrack, type Snippet } from 'svelte';
 	import { get } from 'svelte/store';
 	import { activeSession } from '$lib/stores/active-session';
 	import { subagentChats } from '$lib/stores/subagent-chats';
@@ -135,9 +135,11 @@
 		 * addresses the agent by name.
 		 */
 		newSession?: boolean;
+		/** The chat's own error, over this composer's notices on the desktop's new page. */
+		pageNotice?: Snippet;
 	}
 
-	let { compact = false, onBrowserToggle, onBrowserPreload, browserOpen = false, terminal, newSession = false }: Props = $props();
+	let { compact = false, onBrowserToggle, onBrowserPreload, browserOpen = false, terminal, newSession = false, pageNotice }: Props = $props();
 	// ChatView remounts the editor when its account changes. Teardown and
 	// already queued callbacks must not write the previous account's text.
 	const ownerEpoch = sessionOwnerEpoch();
@@ -1044,6 +1046,8 @@
 			});
 		});
 	});
+	// A notice that comes or goes gives the same words another room.
+	$effect(() => { void noticesHeight; void tick().then(fitWords); });
 	/** The branch list under a new chat's line is open. */
 	let branchListOpen = $state(false);
 	/**
@@ -1162,6 +1166,7 @@
 
 	// Error display — shared between file upload errors and voice recording errors
 	let errorMessage = $state('');
+	let noticesHeight = $state(0);
 	// This composer's dictation error (VoiceRecorder): shown with the notices
 	// above the box, never in the action row (#1631).
 	let dictationError = $state<string | null>(null);
@@ -2349,6 +2354,7 @@
 >
 	<div
 		class="chat-input-container"
+		style:--notice-room={newPage && noticesHeight ? `${noticesHeight + 8}px` : undefined}
 		role="region"
 		aria-label="File drop zone"
 		ondragenter={handleDragEnter}
@@ -2374,6 +2380,7 @@
 			accept="*/*"
 		/>
 
+		{#snippet notices()}
 		<!-- Error Message (upload errors, voice recording errors) -->
 		{#if errorMessage}
 			<Banner severity="error" message={errorMessage} dismissible onDismiss={() => (errorMessage = '')} />
@@ -2404,6 +2411,9 @@
 		{#if coldNotice && coldNotice.sessionId === $activeSession.sessionId}
 			<ColdSendCard notice={coldNotice.notice} {compacting} onCompact={() => void compactFirst()} onSend={sendAnyway} onDismiss={() => (coldNotice = null)} />
 		{/if}
+		{/snippet}
+		<!-- On a new chat they lie under the project names, clear of the desktop window's own buttons. -->
+		{#if newPage && !platform.isMobile}<div class="page-notices" bind:clientHeight={noticesHeight}>{@render pageNotice?.()}{@render notices()}</div>{:else}{@render notices()}{/if}
 
 		<form
 			onsubmit={(e) => {

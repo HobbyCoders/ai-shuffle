@@ -580,6 +580,7 @@
 		border-radius: var(--composer-radius, 26px) var(--composer-radius, 26px) 0 0;
 		color: var(--foreground);
 	}
+	.prompt::-webkit-scrollbar { display: none; }
 	p { margin: 0; }
 	.p-head { display: flex; align-items: flex-start; gap: 4px; min-width: 0; }
 	/* It wraps instead of being cut: it is what the person answers. */
