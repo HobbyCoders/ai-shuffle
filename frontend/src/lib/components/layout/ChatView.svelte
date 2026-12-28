@@ -887,10 +887,10 @@
 	.input-slot.empty-input-layout {
 		align-self: center;
 		width: 100%;
-		max-width: calc(var(--column-width) + 3rem);
+		max-width: calc(var(--column-width) + 48px);
 		margin-top: 0.75rem;
 	}
-	.prompt-stack.empty-input-layout { align-self: center; width: 100%; max-width: calc(var(--column-width) + 3rem); }
+	.prompt-stack.empty-input-layout { align-self: center; width: 100%; max-width: calc(var(--column-width) + 48px); }
 
 	/* Cleared/empty existing-session hero. Reuses WorkspaceSelector's tokens
 	   (font-display heading, muted-foreground secondary text) so it reads as the
@@ -995,7 +995,7 @@
 	   two trade places: the line rises by the prompt's height (--prompt-lift,
 	   desktop-composer.css) and the prompt comes down by the line's. */
 	.desk-prompts { position: relative; z-index: 1; translate: 0 var(--line-drop, 0px); }
-	.approval-dock { padding: 0 1.5rem; }
+	.approval-dock { padding: 0 24px; }
 	.approval-card {
 		max-width: var(--column-width);
 		max-height: calc(var(--chat-surface-height, 100dvh) - 11rem);

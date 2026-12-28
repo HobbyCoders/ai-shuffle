@@ -44,6 +44,16 @@ describe('an approval that arrives while the message box is in use', () => {
 		expect(onRespond).not.toHaveBeenCalled();
 	});
 
+	it('and so does a plan', async () => {
+		composer.value = 'please also';
+		queue([{ request_id: 'plan-1', tool_name: 'ExitPlanMode', tool_input: { plan: '1. Do it' } } as unknown as typeof approval]);
+		vi.advanceTimersByTime(5000);
+		expect(document.activeElement).toBe(composer);
+		await fireEvent.keyDown(composer, { key: 'Enter' });
+		await fireEvent.keyDown(composer, { key: 'Escape' });
+		expect(onRespond).not.toHaveBeenCalled();
+	});
+
 	it('takes the focus once the box is empty and quiet, and only then its Enter counts', async () => {
 		noteComposerTyping();
 		queue();
@@ -146,10 +156,24 @@ describe('typing on a prompt', () => {
 	});
 });
 
-it('the focus goes back to the message box when the question is answered', async () => {
-	const view = render(QuestionTray, { props: { requests: [question], onRespond } });
-	screen.getByRole('radio', { name: 'Teal' }).focus();
-	await view.rerender({ requests: [question], onRespond, sent: new Set(['q-1']) });
-	await tick();
-	expect(document.activeElement).toBe(composer);
+describe('when the question is answered', () => {
+	const answer = async () => {
+		const view = render(QuestionTray, { props: { requests: [question], onRespond } });
+		screen.getByRole('radio', { name: 'Teal' }).focus();
+		await view.rerender({ requests: [question], onRespond, sent: new Set(['q-1']) });
+		await tick();
+	};
+	afterEach(() => { vi.unstubAllGlobals(); });
+
+	it('the focus goes back to the message box', async () => {
+		vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: fine)' }));
+		await answer();
+		expect(document.activeElement).toBe(composer);
+	});
+
+	it('a touch screen keeps its keyboard down', async () => {
+		vi.stubGlobal('matchMedia', () => ({ matches: false }));
+		await answer();
+		expect(document.activeElement).not.toBe(composer);
+	});
 });

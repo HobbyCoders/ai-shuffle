@@ -11,7 +11,7 @@
 	 * picker with its search next to "More". Focus returns to the message editor
 	 * after a pick or Escape.
 	 */
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { TriangleAlert } from 'lucide-svelte';
 	import CreateBranchModal from '$lib/components/git/CreateBranchModal.svelte';
 	import ExecutionModeBar from '$lib/components/layout/ExecutionModeBar.svelte';
@@ -30,6 +30,7 @@
 	import { UI_MOUNT } from '$lib/utils/ui-signature';
 	import BranchSelector from '../BranchSelector.svelte';
 	import { composerReturn } from '../composer-editors';
+	import { isTextEntry, nothingFocused, returnToMessage } from '../prompt-focus';
 	import type { ComposerSheetKind, ComposerUsageState } from '../composer-shell';
 	import { composerIsGitRepo, draftIsGitRepo, ownsGitStatus, shouldShowEmptyStateBranchPill } from '../contextPills';
 	import { newChatNotes, type NewChatNote } from './context-line';
@@ -90,12 +91,27 @@
 	$effect(() => {
 		const host = listHost;
 		if (!host || typeof MutationObserver === 'undefined') return;
-		const observer = new MutationObserver(() => { listOpen = host.childElementCount > 0; });
+		const observer = new MutationObserver(() => {
+			const closed = listOpen && host.childElementCount === 0;
+			listOpen = host.childElementCount > 0;
+			// The row that was picked is gone, and the focus with it.
+			if (closed && !phoneLayout.active) void tick().then(() => { if (nothingFocused()) returnToMessage(); });
+		});
 		observer.observe(host, { childList: true });
 		return () => observer.disconnect();
 	});
 	closeOnBack('branchList', { key: () => null, isOpen: () => listOpen, close: () => openTrigger()?.click(), reopen: () => false, afterOthers: true });
 
+	/** On a desktop the caret stays in the words, whatever is pressed under them. */
+	function keepFocus(event: MouseEvent) {
+		if (phoneLayout.active || !(event.target instanceof Element) || isTextEntry(event.target)) return;
+		event.preventDefault();
+	}
+	/** Enter after a press here sends. By keyboard (no `detail`) the focus stays on the control. */
+	function backToWords(event: MouseEvent) {
+		if (phoneLayout.active || !event.detail || !(event.target instanceof Element)) return;
+		if (event.target.closest('button') && !isTextEntry(event.target)) void tick().then(returnToMessage);
+	}
 	/** A desktop's picker, on "More"; false when this page cannot take it now. */
 	function openFloating(returnFocus: HTMLElement | (() => void) | null): boolean {
 		if (phoneLayout.active || $activeSession.sessionId || !root?.isConnected || !picker) return false;
@@ -129,11 +145,13 @@
 	}
 </script>
 
-<section class="new-chat-start" bind:this={root} aria-label={sheetOpen ? undefined : 'New chat'} data-ui-mount={UI_MOUNT.newSessionHero}>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<section class="new-chat-start" bind:this={root} onmousedown={keepFocus} aria-label={sheetOpen ? undefined : 'New chat'} data-ui-mount={UI_MOUNT.newSessionHero}>
 	<h1 class="sr-only">New chat</h1>
 	<ForkLine bind:this={line} {forked} {listening} {level} onFork={canFork ? (next) => activeSession.setWorktreeIntent(next ? 'worktree' : 'local') : undefined} />
 	{#if canFork}
-		<div class="where" role="group" aria-label="Branch and worktree" bind:this={where}>
+		<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_click_events_have_key_events -->
+		<div class="where" role="group" aria-label="Branch and worktree" bind:this={where} onclick={backToWords}>
 			<ExecutionModeBar variant="line" branchMenuHost={listHost}>
 				{#snippet checkoutBranch()}
 					{#if showCheckoutBranch && !$newChatSetupNeed}
@@ -145,7 +163,8 @@
 			</ExecutionModeBar>
 		</div>
 	{/if}
-	<div class="list" bind:this={listHost}></div>
+	<!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+	<div class="list" bind:this={listHost} onclick={backToWords}></div>
 	{#if !listOpen}
 		<!-- Scrolls where the page is too low for it: a phone on its side, large text. -->
 		<div class="under">

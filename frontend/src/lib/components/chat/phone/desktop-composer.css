@@ -4,7 +4,7 @@
  * and short, and a new chat's buttons right under its line.
  */
 
-html:root .chat-input-wrapper.phone-composer.desktop-composer { padding: 0 1.5rem 1.25rem; }
+html:root .chat-input-wrapper.phone-composer.desktop-composer { padding: 0 24px 1.25rem; }
 html:root :is(.desktop-composer, .desktop-composer .chat-island) { --composer-radius: min(calc(var(--radius, 10px) * 4), 24px); --composer-btn-radius: min(calc(var(--radius, 10px) * 4), 20px); }
 
 /* ── The box: 48px at rest ── */

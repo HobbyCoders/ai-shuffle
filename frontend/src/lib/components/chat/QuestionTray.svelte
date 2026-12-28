@@ -2,7 +2,7 @@
 	import { ChevronDown } from 'lucide-svelte';
 	import { tick } from 'svelte';
 	import { dockHeight } from './dock-height';
-	import { focusComposer, typingGoesToMessage } from './prompt-focus';
+	import { returnToMessage, typingGoesToMessage } from './prompt-focus';
 	import UserQuestion, { type UserQuestionData, type QuestionResponse } from '$lib/components/UserQuestion.svelte';
 
 	interface Props {
@@ -35,7 +35,7 @@
 		void tick().then(() => {
 			const field = next ? tray?.querySelector<HTMLElement>('.request:not([hidden]) :is(fieldset input, textarea):not(:disabled)') : null;
 			if (field) field.focus({ preventScroll: true });
-			else focusComposer();
+			else returnToMessage();
 		});
 	});
 	const count = $derived(open.reduce((total, request) => total + request.questions.length, 0));
@@ -104,7 +104,7 @@
 
 <style>
 	/* On the composer's own card (ChatView's .desk-prompts): no surface here. */
-	.question-tray-dock { padding: 0 1.5rem; }
+	.question-tray-dock { padding: 0 24px; }
 	@media (max-width: 480px) { .question-tray-dock { padding: 0 10px; } }
 	.question-tray { max-width: var(--column-width); margin: 0 auto; color: var(--foreground); overflow: hidden; }
 	.tray-toggle { width: 100%; display: flex; align-items: center; gap: 0.5rem; min-height: 40px; padding: 0.625rem 1rem 0.375rem 1.25rem; border: 0; background: none; color: var(--muted-foreground); cursor: pointer; text-align: left; font: inherit; font-size: 0.8125rem; }

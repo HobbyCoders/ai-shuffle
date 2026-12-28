@@ -26,6 +26,13 @@ export function focusComposer() {
 	if (focusEditor) focusEditor();
 	else composerEditor()?.focus({ preventScroll: true });
 }
+/**
+ * The control the person used is done or gone: they go on writing. Where text
+ * is typed on a screen keyboard, focus would raise it, so there it stays put.
+ */
+export function returnToMessage() {
+	if (window.matchMedia?.('(pointer: fine)').matches && !document.querySelector('[aria-modal="true"]:not([inert], [aria-hidden="true"])')) focusComposer();
+}
 
 export function isTextEntry(target: Element): boolean {
 	if ((target as HTMLElement).isContentEditable || target.closest('textarea, select, [contenteditable="true"], [role="textbox"]')) return true;
@@ -107,8 +114,9 @@ export function promptFocus(node: HTMLElement, options: { id: string; target: st
 			document.removeEventListener('focusin', onFocusIn);
 			document.removeEventListener('pointerdown', onPointerDown, true);
 			if (!holds && !nothingFocused()) return;
-			if (opener?.isConnected && !composerEditor()?.contains(opener)) opener.focus({ preventScroll: true });
-			else focusComposer();
+			if (!opener?.isConnected) returnToMessage();
+			else if (composerEditor()?.contains(opener)) focusComposer();
+			else opener.focus({ preventScroll: true });
 		}
 	};
 }

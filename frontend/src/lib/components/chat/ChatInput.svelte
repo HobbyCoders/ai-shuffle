@@ -105,7 +105,7 @@
 	import { levelFromBands } from '$lib/components/voice/voice-aura';
 	import VoiceCallButton from './VoiceCallButton.svelte';
 	import StopButton from './StopButton.svelte';
-	import { noteComposerTyping, ownsComposerFocus } from './prompt-focus';
+	import { noteComposerTyping, ownsComposerFocus, returnToMessage } from './prompt-focus';
 	import ControlsDock from './ControlsDock.svelte';
 	import { ArrowUp, Paperclip } from 'lucide-svelte';
 	import { ARRIVAL_GUARD_MS, createArrivalGuard, createPressTracker, phoneRow, phoneSeats, phoneTextBeside, type RowButton } from './composer-wrap';
@@ -2573,7 +2573,7 @@
 						{#if circles.includes('stop')}
 							<StopButton
 								activeTasks={$activeSession.activeTasks}
-								onStop={() => { composerSuggestion.invalidate(); activeSession.stopGeneration(); }}
+								onStop={() => { composerSuggestion.invalidate(); activeSession.stopGeneration(); if (!phone) void tick().then(returnToMessage); }}
 							/>
 						{/if}
 					</div>

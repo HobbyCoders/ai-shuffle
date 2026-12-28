@@ -48,6 +48,7 @@
 	import WorktreeGlyph from '$lib/components/ui/WorktreeGlyph.svelte';
 	import { onDestroy, untrack, type Snippet } from 'svelte';
 	import { menuHost } from '$lib/components/ui/menu-host';
+	import { pickerHoldsFocus } from '$lib/components/settings/model-picker-focus';
 	import { openHeaderDropdown, openDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
 	import { floatingMenu } from '$lib/components/ui/floating-menu';
 	import { draftIsGitRepo } from '$lib/components/chat/contextPills';
@@ -503,8 +504,9 @@
 	function handleKeydown(e: KeyboardEvent) {
 		if (e.key !== 'Escape' || !showBranchDropdown) return;
 		e.preventDefault();
+		const held = pickerHoldsFocus(branchMenuRef, dropdownRef);
 		showBranchDropdown = false;
-		if (sentence || line) branchTriggerRef?.focus();
+		if ((sentence || line) && held) branchTriggerRef?.focus();
 	}
 
 	// --- New Branch modal ---

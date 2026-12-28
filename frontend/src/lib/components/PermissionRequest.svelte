@@ -594,6 +594,9 @@
 	   thumb: the press beside it is a lasting decision. */
 	.scope-picker { flex: 1 1 260px; min-width: 0; margin: 0; padding: 0; border: 0; }
 	.scope-options {
+		/* From the first frame: Chromium keeps the room the thumb took when it
+		   was placed before this was its container, as empty space to scroll. */
+		position: relative;
 		--seg-r: calc(var(--radius-composer) * 0.5);
 		display: inline-flex;
 		flex-wrap: wrap;
