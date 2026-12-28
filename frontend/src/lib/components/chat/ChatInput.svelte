@@ -977,14 +977,15 @@
 	/**
 	 * What the editor shows. A restored draft is a document in `inputValue`, so
 	 * the editor is asked. Chips are drawn wider than their text, and a new line
-	 * needs its own room: neither is plain.
+	 * needs its own room: neither is plain. The chat is the one whose draft the
+	 * editor holds: the open chat changes before the editor does.
 	 */
-	let written = $state({ text: '', plain: true });
+	let written = $state<{ text: string; plain: boolean; chat: string | null | undefined }>({ text: '', plain: true, chat: undefined });
 	$effect(() => {
 		void inputValue;
 		const text = editorRef?.getText() ?? '';
 		const message = editorRef?.getMessage() ?? '';
-		written = { text, plain: uploadedFiles.length === 0 && !/[\r\n]/.test(text) && message.trim() === text.trim() };
+		written = { text, plain: uploadedFiles.length === 0 && !/[\r\n]/.test(text) && message.trim() === text.trim(), chat: prevSessionId };
 	});
 	/** Work asked for from a size report, done once in the next frame. */
 	function nextFrame(work: () => void) {
@@ -1001,10 +1002,8 @@
 	let areaRef = $state<HTMLDivElement | null>(null);
 	let fitRef = $state<HTMLSpanElement | null>(null);
 	const oneLine = $derived(!newPage && textBeside);
-	const shownChat = $derived($activeSession.sessionId);
 	$effect(() => {
-		const chat = shownChat;
-		const { text, plain } = written;
+		const { text, plain, chat } = written;
 		const area = areaRef;
 		const words = fitRef;
 		const cluster = sendClusterRef;
@@ -1016,13 +1015,16 @@
 			});
 			placedChat = chat;
 		};
-		// At once when the words change, and a frame after a width does: placed from
-		// the observer's own report, the area would change its height while it is watched.
-		untrack(place);
+		// When the words change, as soon as the page shows them to be measured: the
+		// last chat's long words would put this one's short draft up, where it stays.
+		let current = true;
+		void tick().then(() => { if (current) place(); });
+		// A frame after a width changes: placed from the observer's own report, the
+		// area would change its height while it is watched.
 		const later = nextFrame(place);
 		const observer = new ResizeObserver(later.run);
 		for (const part of [area, words, cluster]) observer.observe(part);
-		return () => { observer.disconnect(); later.cancel(); };
+		return () => { current = false; observer.disconnect(); later.cancel(); };
 	});
 
 	/** A new chat's words are large until they are a message to read back. */

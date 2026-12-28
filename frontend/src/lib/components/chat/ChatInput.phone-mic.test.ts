@@ -42,6 +42,7 @@ import { ARRIVAL_GUARD_MS } from './composer-wrap';
 import { LARGE_PASTE_BYTES } from './tiptap/large-paste';
 import { activeSession } from '$lib/stores/active-session';
 import { auth } from '$lib/stores/auth.svelte';
+import { writeDraft } from '$lib/stores/session/draft-persistence';
 import { cancelVoiceInput, dropUndelivered } from '$lib/services/globalStt';
 
 let handlers: SttStreamHandlers;
@@ -347,6 +348,29 @@ it('moves the words at once when they change, and in the next frame when the but
 	await waitFor(() => expect(box.textContent).toBe(''));
 	await tick();
 	expect(beside(), 'moved as the words changed, with nothing reported').toBe(true);
+});
+
+it('puts a short draft beside the buttons when its chat opens from one with a long draft', async () => {
+	globalThis.ResizeObserver = class {
+		constructor(private report: () => void) {}
+		observe() { queueMicrotask(() => this.report()); }
+		unobserve() {}
+		disconnect() { this.report = () => {}; }
+	} as unknown as typeof ResizeObserver;
+	vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(370);
+	vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+		return this.classList.contains('send-cluster') ? 88 : 8 * (this.textContent ?? '').length;
+	});
+	writeDraft('short-chat', 'Hi');
+	const { box } = open();
+	const beside = () => !!box.closest('.one-line');
+	typed(box, 'Look at the log first, then at the tests that failed');
+	await waitFor(() => expect(beside()).toBe(false));
+	Object.assign(activeSession.current, { sessionId: 'short-chat', draft: '' });
+	activeSession.setScrollTop(1);
+	await waitFor(() => expect(box.textContent).toBe('Hi'));
+	await new Promise((done) => setTimeout(done, 40));
+	expect(beside()).toBe(true);
 });
 
 it('leaves a draft above the buttons once a new line or a file put it there, until it is cleared or another chat opens', async () => {
