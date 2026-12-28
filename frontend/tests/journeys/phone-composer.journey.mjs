@@ -35,8 +35,9 @@
 //                        model, effort or usage; Back closes the panel, the list, the page;
 //                        and the chat starts on the picked branch in its worktree
 //   new-chat-fit         the worker, the worktree and the branch stay on one row down to
-//                        320 px, long names too, and break only for 200% text; no scrollbar
-//                        comes or goes as the words grow, also in an older phone's browser
+//                        320 px and beside the panel on a phone on its side, long names too,
+//                        and break only for 200% text; the list says a long name in full; no
+//                        scrollbar comes or goes as the words grow, also in an older browser
 //   new-chat-needs-agent several agents, none picked: Send waits and a note under
 //                        the words says why before any tap; pick one, send, text kept
 import { fakeAiTag, runJourney } from './runner.mjs';
@@ -52,10 +53,12 @@ import {
 	gotoApp,
 	openChatSetup,
 	openNewChat,
+	pickProject,
 	PROJECT,
 	scriptTag,
 	seededChatId,
 	sendButton,
+	startPhoneChat,
 	stopButton,
 	toolButton,
 	typeAndSend,
@@ -638,7 +641,12 @@ await runJourney({
 			name: 'new-chat-fit',
 			viewports: ['phone'],
 			throttles: ['fast'],
-			setup: (ctx) => openNewChat(ctx, { project: PROJECT }),
+			async setup(ctx) {
+				if (!mobileShell) return openNewChat(ctx, { project: PROJECT });
+				await gotoApp(ctx.page, ctx.status, '/mobile/');
+				await startPhoneChat(ctx.page);
+				await pickProject(ctx.page, PROJECT);
+			},
 			async act({ page, mark }) {
 				const size = page.viewportSize();
 				const fork = page.getByRole('switch', { name: 'Worktree' });
@@ -665,6 +673,25 @@ await runJourney({
 					if (width >= 360) expect(!usual.cut.includes(true), `${width} px: neither name is cut (${JSON.stringify(usual)})`);
 					expectOneRow(await row('workshop-desktop-two', 'From feature/a-long-branch-name'), `${width} px, long names`);
 				}
+				// A web window this wide is the desktop's page.
+				if (mobileShell) {
+					await mark('beside the panel, on its side');
+					await openChatSetup(page);
+					await page.setViewportSize({ width: 568, height: 320 });
+					await page.waitForTimeout(700);
+					expectOneRow(await row('workshop-desktop-two', 'From feature/a-long-branch-name'), '568 px on its side, with the panel');
+					await page.setViewportSize({ width: 360, height: size.height });
+					await closeChatSetup(page, true);
+				}
+				await page.setViewportSize({ width: 360, height: size.height });
+				await mark('a long name in the list');
+				await page.getByRole('button', { name: /^Worktree branch:/ }).tap();
+				const listed = page.getByRole('dialog', { name: 'Worktree branch' }).locator('.branch-item-name').last();
+				await listed.waitFor({ timeout: 5000 });
+				const whole = await listed.evaluate((el) => { el.firstChild.data = 'feature/checkout-permissions-for-every-worker-v2'; return el.scrollWidth <= el.clientWidth && getComputedStyle(el).whiteSpace !== 'nowrap'; });
+				expect(whole, 'the list says a long branch name in full');
+				await page.goBack();
+				await page.getByRole('dialog', { name: 'Worktree branch' }).waitFor({ state: 'detached', timeout: 5000 });
 				await mark('200% text');
 				await page.setViewportSize({ width: 360, height: size.height });
 				await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
@@ -683,7 +710,7 @@ await runJourney({
 					seen.push(await page.locator('.new-page .tiptap-editor').evaluate((el, height) => ({ height, over: el.scrollHeight - el.clientHeight, bar: getComputedStyle(el, '::-webkit-scrollbar').display !== 'none', fades: el.hasAttribute('data-more'), scrolls: getComputedStyle(el).overflowY === 'auto' }), height));
 				};
 				await composer(page).tap();
-				for (let height = 500; height <= 580; height += 8) {
+				for (let height = mobileShell ? 459 : 500; height <= 580; height += 8) {
 					await page.setViewportSize({ width: 360, height });
 					await page.keyboard.press('ControlOrMeta+A');
 					await page.keyboard.press('Backspace');
