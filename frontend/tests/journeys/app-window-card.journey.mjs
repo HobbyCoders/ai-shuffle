@@ -7,7 +7,7 @@
 // it. On a page the card's blank strip drags the window too, never the list's
 // own controls.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openPlace, seededChatId, waitChatOpen } from './lib/app.mjs';
+import { expect, gotoApp, openNewChat, openPlace, pickProject, seededChatId, waitChatOpen } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const card = (page) => page.evaluate(() => {
@@ -63,7 +63,7 @@ const inDesktopApp = (page) => page.addInitScript(() => {
 	const none = () => () => {};
 	window.shuffleDesktop = {
 		platform: 'win32', version: 'test',
-		window: { getState: async () => ({ focused: true }), onStateChange: none, setTitleBarTheme(theme) { window.__titleBar = theme; } },
+		window: { getState: async () => ({ maximized: false, fullscreen: false, focused: true }), onStateChange: none, setTitleBarTheme(theme) { window.__titleBar = theme; } },
 		shell: { onCommand: none },
 		updates: { getState: async () => ({ phase: 'idle' }), onState: none }
 	};
@@ -110,6 +110,46 @@ await runJourney({
 				await mark('bring the list back');
 				await press(page, 'Show sidebar');
 				expectOneCard(await card(page), 'list back');
+			}
+		},
+		{
+			// The project names lie in the strip the window is dragged by: a press
+			// on one has to reach it, at any width and with the list away.
+			name: 'desktop-app-new-chat',
+			async setup(ctx) {
+				await inDesktopApp(ctx.page);
+				await openNewChat(ctx);
+			},
+			async act({ page, mark }) {
+				const names = page.locator('.project-names');
+				const expectNamesTakePresses = async (what) => {
+					await names.locator('[aria-pressed="true"]').waitFor();
+					const band = await page.locator('.edge-drag').boundingBox();
+					const box = await names.boundingBox();
+					expect(box.y < band.y + band.height, `the names lie in the window's strip (${what})`);
+					const controls = names.getByRole('button').filter({ visible: true });
+					expect(await controls.count() >= 3, `the projects and More are there (${what})`);
+					for (const control of await controls.all()) {
+						const region = await pressOn(page, control);
+						expect(region === 'no-drag', `"${await control.innerText()}" takes its press (${what}: ${region})`);
+					}
+					expect(await pressRegion(page, { x: band.x + band.width - 40, y: 20 }) === 'drag', `the strip beside the names still drags the window (${what})`);
+				};
+				await expectNamesTakePresses('list open');
+				await mark('pick a project');
+				await pickProject(page);
+				await mark('put the list away');
+				await press(page, 'Hide sidebar');
+				await expectNamesTakePresses('list away');
+				await mark('the smallest window, with its own buttons over the corner');
+				// Chromium reports their width only in a frameless window; Windows draws 138px.
+				await page.evaluate(() => document.documentElement.style.setProperty('--titlebar-right', '138px'));
+				await page.setViewportSize({ width: 900, height: 700 });
+				// Without a project there is no Git pill, whose room would do for both.
+				await pickProject(page, 'No project');
+				await expectNamesTakePresses('smallest window');
+				const row = await names.boundingBox();
+				expect(row.x + row.width <= 900 - 138, `the row ends before the window's own buttons (${row.x + row.width})`);
 			}
 		},
 		{

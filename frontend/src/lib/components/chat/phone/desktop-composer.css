@@ -110,8 +110,10 @@ html:root .chat-view.is-empty.phone-new .input-slot.empty-input-layout { max-wid
 html:root .chat-input-wrapper.phone-composer.desktop-composer.new-page { padding: 0; }
 html:root .desktop-composer.new-page { --new-column: min(760px, 100cqw - 56px); --buttons-row: 3; --below-row: 4; }
 html:root .desktop-composer.new-page .page-projects { width: var(--new-column); height: max(66px, calc(var(--chat-top-room, 0px) + 8px)); margin: 0 auto; padding: 0; }
-/* Clear of the hidden side panel's control and on its line (AppLayout), where the column lies under it. */
-html:root .desktop-composer.new-page .page-projects .project-names { height: 66px; top: calc(var(--shell-line, 33px) - 33px); margin: 0 calc(max(0px, var(--pill-reach, 0px) - (100cqw - var(--new-column)) / 2) - 9px) 0 calc(max(0px, var(--shell-lead, 0px) - (100cqw - var(--new-column)) / 2) - 9px); }
+/* Clear of the hidden side panel's control and on its line (AppLayout), where the column lies under it.
+   At the other end, clear of the Git pill, and of the desktop window's own buttons, painted over that corner. */
+html:is(.desktop-win32, .desktop-linux):not(.desktop-fullscreen) .desktop-composer.new-page { --caption-reach: calc(var(--titlebar-right) + 12px); }
+html:root .desktop-composer.new-page .page-projects .project-names { height: 66px; top: calc(var(--shell-line, 33px) - 33px); margin: 0 calc(max(0px, max(var(--pill-reach, 0px), var(--caption-reach, 0px)) - (100cqw - var(--new-column)) / 2) - 9px) 0 calc(max(0px, var(--shell-lead, 0px) - (100cqw - var(--new-column)) / 2) - 9px); }
 html:root .desktop-composer.new-page .page-projects .row { gap: 10px; }
 html:root .desktop-composer.new-page .page-projects .name { max-width: 260px; }
 html:root .desktop-composer.new-page .page-projects .more { margin-left: 10px; }
