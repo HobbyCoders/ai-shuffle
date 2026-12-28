@@ -2179,6 +2179,9 @@ export const githubFeaturesAvailable = createDerived(() => _state.githubAvailabl
  */
 export interface GitSnapshot {
 	contextKey: string | null;
+	/** Project, worktree and worker of a chat's or new chat's checkout. Unlike
+	 *  `contextKey` it stays the same when that checkout changes branch. */
+	checkoutKey: string;
 	status: gitApi.GitStatus | null;
 	branches: gitApi.Branch[];
 	diffStats: gitApi.DiffStats | null;
@@ -2214,6 +2217,7 @@ function _lastKnownPrFor(s: GitState): LastKnownPrView | null {
 
 export const gitSnapshot = createDerived<GitSnapshot>(() => ({
 	contextKey: _state.contextKey,
+	checkoutKey: JSON.stringify([_state.projectId, _state.worktreeId, _state.workerTarget?.workerId ?? 'local', _state.workerTarget?.branch ?? null]),
 	status: _state.status,
 	branches: _state.branches,
 	diffStats: _state.diffStats,

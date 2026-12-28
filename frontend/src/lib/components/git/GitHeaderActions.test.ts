@@ -146,9 +146,9 @@ import { vaultSummary } from '$lib/stores/vault';
 // ── Scenario setup ──────────────────────────────────────────────────────────
 
 /** Dirty tree on a feature branch → Commit + Ship It enable. */
-function dirtyFeatureBranch(contextKey = 'p1#br:x') {
+function dirtyFeatureBranch(checkoutKey = 'p1') {
 	setSnapshot({
-		contextKey,
+		checkoutKey,
 		status: {
 			current_branch: 'feature/x',
 			default_branch: 'main',
@@ -998,7 +998,7 @@ describe('GitHeaderActions in the phone app', () => {
 	});
 
 	it("starts a commit's settings empty, and carries no message into another project", async () => {
-		dirtyFeatureBranch('p1#br:main');
+		dirtyFeatureBranch('p1');
 		platform.set('mobile');
 		renderHeader({ sessionId: null });
 		const message = () => screen.getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement;
@@ -1006,10 +1006,10 @@ describe('GitHeaderActions in the phone app', () => {
 		await fireEvent.click(step('More'));
 		await fireEvent.click(step('Commit with options'));
 		await fireEvent.input(message(), { target: { value: 'Search names' } });
-		dirtyFeatureBranch('p2#br:main');
+		dirtyFeatureBranch('p2');
 		await tick();
 		expect(message().value).toBe('');
-		dirtyFeatureBranch('p1#br:main');
+		dirtyFeatureBranch('p1');
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		await waitFor(() => expect(sheet()).toBeTruthy());
 		await fireEvent.click(step('Commit with options'));
@@ -1092,11 +1092,8 @@ describe('GitHeaderActions commit message', () => {
 		expect(field().value).toBe('');
 	});
 
-	it.each([
-		['project', 'p1#br:main', 'p2#br:main'],
-		['worker', 'p1#worker:{"workerId":"a","branch":null}', 'p1#worker:{"workerId":"b","branch":null}'],
-		['checkout', 'p1#br:main', 'p1#br:feature/x']
-	])('keeps a new chat\'s message with its %s', async (_, first, second) => {
+	it("keeps a new chat's message with its checkout", async () => {
+		const [first, second] = ['p1', 'p2'];
 		dirtyFeatureBranch(first);
 		const { handlers } = renderHeader({ sessionId: null });
 		await openPanel();

@@ -626,10 +626,10 @@
 
 	// ── The desktop panel's overview ────────────────────────────────────────
 	/** The commit message being typed, kept until it has been used: a chat's with
-	 *  the chat, a new chat's with the checkout on screen (project, worker, branch).
+	 *  the chat, a new chat's with the checkout on screen (project, worktree, worker).
 	 *  The phone app's commit settings start empty each time. */
 	let messages = $state<Record<string, string>>({});
-	const messageKey = $derived(sessionId ?? snapshot.contextKey ?? 'draft');
+	const messageKey = $derived(sessionId ?? snapshot.checkoutKey);
 	const message = $derived(messages[messageKey] ?? '');
 	let committing: string | null = null;
 	function commitNow(opts?: CommitOptions) {
