@@ -242,6 +242,23 @@
 	const groupedByProject = $derived(!platform.isMobile && !!collapsedGroups[GROUPED]);
 	/** A project's fold key inside a lane. */
 	const projectFold = (lane: string, key: string) => `project:${lane}:${key}`;
+	let settledFoot = $state<HTMLElement>();
+	/** Settled waits above the bar while its rows lie below the fold: opening it
+	 *  brings them up, and so does a click when it is open down there already. */
+	async function toggleSettled() {
+		const below = () => {
+			const first = settledFoot?.nextElementSibling;
+			return first && settledFoot ? first.getBoundingClientRect().top - settledFoot.getBoundingClientRect().bottom : 0;
+		};
+		const open = !collapsedGroups.settled;
+		if (!open || below() < 1) toggleGroup('settled');
+		if (open && below() < 1) return;
+		await tick();
+		if (!listRef || !settledFoot || below() < 1) return;
+		const at = settledFoot.getBoundingClientRect().top + below() - listRef.getBoundingClientRect().top;
+		listRef.scrollBy({ top: at - listRef.clientHeight * 0.25, behavior: reducedMotion() ? 'auto' : 'smooth' });
+	}
+
 	function toggleGroup(name: string) {
 		sidebarGroups.set({ ...collapsedGroups, [name]: !collapsedGroups[name] });
 	}
@@ -1748,7 +1765,7 @@
 		class="sect"
 		data-glide={key}
 		class:closed={collapsedGroups[key]}
-		onclick={() => toggleGroup(key)}
+		onclick={() => (key === 'settled' && !phone ? void toggleSettled() : toggleGroup(key))}
 		aria-expanded={!collapsedGroups[key]}
 	>
 		<span class="lbl">{label}</span> <span class="n">{phone ? count : count.toLocaleString()}</span>
@@ -1809,7 +1826,7 @@
 	{/if}
 {/snippet}
 
-{#snippet quietLanes()}
+{#snippet snoozedLane()}
 	{#if snoozedRows.length > 0}
 		{@render sect('snoozed', 'Snoozed', snoozedRows.length)}
 		{#if !collapsedGroups.snoozed}
@@ -1821,10 +1838,15 @@
 			</div>
 		{/if}
 	{/if}
+{/snippet}
 
+{#snippet settledHead()}
 	{#if settledLaneShown}
 		{@render sect('settled', !phone && (filtersSet || $settledTotal === null) ? 'Settled · loaded' : 'Settled', filtersSet ? settledRows.length : ($settledTotal ?? settledRows.length))}
 	{/if}
+{/snippet}
+
+{#snippet settledLane()}
 	{#if settledLaneShown && !collapsedGroups.settled}
 		{#each settledDays as day (day.label)}
 			<div class="daylabel">{day.label}</div>
@@ -1966,7 +1988,7 @@
 			{:else if needsYouRows.length === 0}
 				{@render nothingActive()}
 			{/if}
-			<div class="home-quiet">{@render quietLanes()}</div>
+			<div class="home-quiet">{@render snoozedLane()}{@render settledHead()}{@render settledLane()}</div>
 		</div>
 
 		<p class="sr-only" aria-live="polite">{moveSaid}</p>
@@ -2048,7 +2070,10 @@
 				<!-- A list that was read and is empty is already the headline's news. -->
 				{@render nothingActive()}
 			{/if}
-			<div class="quiet">{@render quietLanes()}</div>
+			<div class="quiet">{@render snoozedLane()}</div>
+			<!-- Always just above the bar; opened, its rows follow it in the list. -->
+			<div class="settled-foot" class:closed={collapsedGroups.settled} bind:this={settledFoot}>{@render settledHead()}</div>
+			{@render settledLane()}
 		</div>
 
 		<!-- The open page's list (ViewShell), and search (SpotlightSearch), put themselves here. -->
@@ -2163,6 +2188,11 @@
 	.headline { flex: 1; min-width: 0; margin: 0; font-size: 28px; font-weight: 600; line-height: 1.15; letter-spacing: -0.03em; color: var(--foreground); text-wrap: balance; }
 	.desk .cards ~ .cards { margin-top: 18px; }
 	.quiet { margin-top: 12px; }
+	/* At the foot of a short list, and held there while a long one scrolls behind it. */
+	.settled-foot { position: sticky; bottom: 0; z-index: 2; margin-top: auto; }
+	.settled-foot::before { content: ''; position: absolute; inset: -16px -12px 0; z-index: -1; background: linear-gradient(transparent, var(--sidebar) 18px); pointer-events: none; }
+	/* Nothing follows it when closed, so the rows behind end here. */
+	.settled-foot.closed::before { bottom: -36px; }
 	.cards, .proj-group { display: flex; flex-direction: column; }
 	/* Tiers: the lane label, then this quieter project label, then its rows. */
 	.proj-head {
