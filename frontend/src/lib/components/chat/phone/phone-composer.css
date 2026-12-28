@@ -271,8 +271,9 @@ html:root .phone-composer.new-page .textarea-wrapper .autocomplete-panel { right
 	html:root .phone-composer.new-page .input-area > .new-chat-start { height: 44px; min-height: 0; overflow: clip; }
 	html:root .phone-composer.new-page .new-chat-start > :not(.fork-line) { display: none; }
 }
-/* A phone on its side is too low for the panel under the words: they stand side by side. */
-@media (orientation: landscape) and (max-height: 520px) {
+/* A phone on its side is too low for the panel under the words: they stand side by side.
+   A split screen can be as low without the width for two halves. */
+@media (orientation: landscape) and (max-height: 520px) and (min-width: 560px) {
 	html:root .phone-composer.new-page .input-area,
 	html:root .phone-composer.new-page.tools-open .input-area { grid-template-rows: minmax(40px, 40%) minmax(0, 1fr) 44px; }
 	html:root .phone-composer.new-page:has(.ncs) .input-area { grid-template-rows: 40px minmax(0, 1fr) 44px; }

@@ -677,16 +677,21 @@ await runJourney({
 				if (mobileShell) {
 					await mark('beside the panel, on its side');
 					await openChatSetup(page);
-					await page.setViewportSize({ width: 568, height: 320 });
-					await page.waitForTimeout(700);
-					expectOneRow(await row('workshop-desktop-two', 'From feature/a-long-branch-name'), '568 px on its side, with the panel');
+					// The second is a split screen: wider than high, and too narrow for two halves.
+					for (const [width, height] of [[568, 320], [412, 380]]) {
+						await page.setViewportSize({ width, height });
+						await page.waitForTimeout(700);
+						expectOneRow(await row('workshop-desktop-two', 'From feature/a-long-branch-name'), `${width}×${height} with the panel`);
+						const [where, panel, buttons] = await page.evaluate(() => ['.where', '.composer-panel', '.send-cluster'].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) }; }));
+						expect((panel.right <= where.left || panel.top >= where.bottom - 8) && panel.bottom <= buttons.top + 8 && panel.bottom - panel.top >= 88, `${width}×${height}: the panel is clear of the row and the buttons (${JSON.stringify({ where, panel, buttons })})`);
+					}
 					await page.setViewportSize({ width: 360, height: size.height });
 					await closeChatSetup(page, true);
 				}
 				await page.setViewportSize({ width: 360, height: size.height });
 				await mark('a long name in the list');
 				await page.getByRole('button', { name: /^Worktree branch:/ }).tap();
-				const listed = page.getByRole('dialog', { name: 'Worktree branch' }).locator('.branch-item-name').last();
+				const listed = page.getByRole('dialog', { name: 'Worktree branch' }).getByRole('button', { name: /^feature\/second local/ }).locator('.branch-item-name');
 				await listed.waitFor({ timeout: 5000 });
 				const whole = await listed.evaluate((el) => { el.firstChild.data = 'feature/checkout-permissions-for-every-worker-v2'; return el.scrollWidth <= el.clientWidth && getComputedStyle(el).whiteSpace !== 'nowrap'; });
 				expect(whole, 'the list says a long branch name in full');

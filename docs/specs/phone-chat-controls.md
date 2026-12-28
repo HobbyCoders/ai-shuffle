@@ -159,7 +159,7 @@ One line, and nothing that looks like a box. From top to bottom:
 5. **Notes**, only when there is something to say: Send waits for an agent ("Choose an agent to send"), or the plan or key that pays is nearly used up ("Plan 6% left", by the status line's own rule and words). A tap opens what the note is about.
 6. **The buttons**, at the bottom: attach, the tool button, the mic and the circle. The mic stays while there is text.
 
-The words, the line and the branch are one group in the middle of the room between the names and the buttons. The group moves up when the keyboard, the branch list or the panel needs the room, and is never under any of them. On a phone on its side the panel takes the left half and the words the right; with the keyboard up there, only the words, the line and the buttons stay. The model, effort and usage are not on the page (owner, 2026-12-27).
+The words, the line and the branch are one group in the middle of the room between the names and the buttons. The group moves up when the keyboard, the branch list or the panel needs the room, and is never under any of them. On a phone on its side (560 px or wider) the panel takes the left half and the words the right; with the keyboard up there, only the words, the line and the buttons stay. The model, effort and usage are not on the page (owner, 2026-12-27).
 
 **Opening.** From "Ask anything" on the phone's home, the words grow out of that bar into the page (`mobile/src/shell/ThumbBar.svelte`), and the field takes focus inside the tap itself, so the phone shows its keyboard. Back sends them into the bar again. Back closes the panel first, then the branch list, then the page.
 
