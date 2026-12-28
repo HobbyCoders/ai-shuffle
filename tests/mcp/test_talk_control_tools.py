@@ -458,6 +458,31 @@ async def test_only_a_push_of_the_mouse_takes_control(direct, call, monkeypatch)
     assert call.lease.paused and call.lease.taken
 
 
+async def test_travel_during_the_handoff_does_not_count_afterwards(direct, call, monkeypatch):
+    import asyncio
+
+    safety = sdk.safety
+    clock = [100.0]
+    monkeypatch.setattr(safety, "_cursor", lambda: (100, 100))
+    monkeypatch.setattr(safety, "physical_held", lambda: False)
+    monkeypatch.setattr(safety, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    watcher = safety.Takeover(call.lease.call, asyncio.get_running_loop(), handoff=True)
+    monkeypatch.setattr(safety, "_watch", watcher)
+
+    def move(at, dx):
+        clock[0] = 100 + at
+        watcher.pointer(0x200, SimpleNamespace(flags=0, pt=SimpleNamespace(x=100 + dx, y=100)))
+
+    move(.5, 10)  # below a push, so the quiet time goes on
+    clock[0] = 100.61
+    watcher.settle(None)
+    assert not watcher.handoff
+    move(.7, 2)
+    assert watcher.pending is None
+    move(.8, 10)
+    assert watcher.pending == call.lease.revision
+
+
 async def test_wrong_search_text_never_presses_enter(pc, direct, monkeypatch):
     monkeypatch.setattr(pc.uia, "focused_value", lambda: ((3,), "Unrelated"), raising=False)
     outcome = await direct({"app": "Paint", "actions": []})

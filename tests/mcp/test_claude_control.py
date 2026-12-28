@@ -179,6 +179,7 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
 
     for revision in (1, 2):  # a noise in a call pauses and resumes, but answers nothing
         permit.call.pause()
+        assert talk_control.taken_over(SID)  # also while the noise is still being judged
         permit.call.continue_work(revision)
         assert permit.paused and talk_control.taken_over(SID)
     permit.call.submitted("spoken", 2)  # the instruction that the last sound turned out to be
@@ -187,6 +188,25 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
     monkeypatch.setattr(watcher, "handoff", False)
     push()
     await asyncio.sleep(0)
+    assert permit.paused and talk_control.taken_over(SID)
+
+    for expected in (True, False):  # the owner's input after an instruction outlives that instruction
+        permit.call.pause()
+        revision = permit.call.revision
+        permit.call.submitted("queued", revision)
+        if expected:
+            push()
+            await asyncio.sleep(0)
+        talk_control.delivered(claude.chat.runtime, "queued")
+        assert permit.paused is expected and talk_control.taken_over(SID) is expected
+        monkeypatch.setattr(watcher, "handoff", False)
+
+    push()  # taken over, then an instruction, then the mouse again before it is delivered
+    await asyncio.sleep(0)
+    permit.call.submitted("late", permit.call.revision)
+    push()
+    await asyncio.sleep(0)
+    talk_control.delivered(claude.chat.runtime, "late")
     assert permit.paused and talk_control.taken_over(SID)
 
     row = {"source": "user", "id": "go", "prompt": "Go on", "payload": {"person_entered": True}}
@@ -198,6 +218,7 @@ async def test_the_hand_that_approved_is_not_a_takeover(claude, tmp_path, monkey
 
     push()
     await asyncio.sleep(0)
+    permit.call.pause()  # the turn may end while a sound is still being judged
     permit.call.close()
     assert abort.stop_reason(SID) == "takeover" and abort.user_caused("takeover")
 

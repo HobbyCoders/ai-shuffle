@@ -85,6 +85,7 @@ class Takeover:
         self.left = None  # where the pointer was before the agent moved it, and when
         self.steps = deque()  # (when, dx, dy) of the last half second
         self.handoff = handoff
+        self.since = 0.0  # when the last handoff ended; earlier travel no longer counts
         self.touched = time.monotonic()
         self._dpi = False
 
@@ -111,8 +112,9 @@ class Takeover:
         if not data.flags & 1 and _watch is self:
             if msg in (0x202, 0x205, 0x208, 0x20C):
                 return True  # Button up: its press already counted.
+            handoff = self.handoff  # An event that began in the handoff belongs to it.
             if msg != 0x200 or self._pushed((data.pt.x, data.pt.y)):
-                self.touch()
+                self.touch(handoff)
         return True
 
     def _pushed(self, point):
@@ -135,13 +137,13 @@ class Takeover:
         x, y = min(steps, key=lambda step: max(abs(step[0]), abs(step[1])))
         if x or y:
             self.steps.append((now, x, y))
-        while self.steps and now - self.steps[0][0] > _PUSH_WINDOW_S:
+        while self.steps and (now - self.steps[0][0] > _PUSH_WINDOW_S or self.steps[0][0] < self.since):
             self.steps.popleft()
         return max(abs(sum(step[i] for step in self.steps)) for i in (1, 2)) >= _PUSH_PX
 
-    def touch(self):
+    def touch(self, handoff=False):
         """A person used the mouse or keyboard."""
-        if self.handoff:
+        if handoff or self.handoff:
             self.touched = time.monotonic()
         else:
             self.signal()
@@ -158,6 +160,7 @@ class Takeover:
             if physical_held():  # A drag or a held key makes no events while it rests.
                 self.touched = now
             if now - self.touched >= _HANDOFF_QUIET_S:
+                self.since = now
                 self.handoff = False
             elif now >= deadline:
                 from app.mcp.computer_use.errors import ActionError
@@ -168,7 +171,7 @@ class Takeover:
 
     def signal(self):
         rev = self.call.revision
-        if (self.pending == rev or self.call.hold_revision == rev or
+        if (self.pending == rev or (self.call.hold_revision == rev and not self.call.pending) or
                 not (self.call.running or self.call.pending)):
             return
         self.pending = rev

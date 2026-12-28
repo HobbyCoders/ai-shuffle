@@ -146,7 +146,8 @@ class Lease:
         self.response_at = 0.0
         self.owns_desktop = False
         self.hold_revision = -1
-        self.taken = -1  # the instruction whose work a person's own input ended
+        self.taken = False  # a person's own input paused the work, and nothing they said since resumed it
+        self.stale: set[str] = set()  # instructions sent before that input, so not an answer to it
         self.checkpoint = {}
         self.mark = None
         self.pointer = None
@@ -158,18 +159,33 @@ class Lease:
         """On the call loop, never on a Windows hook thread. Keep speech live."""
         with _lock:
             if (self is not _call or not self.direct or self.revision != revision
-                    or self.last_stop == revision or self.hold_revision == revision):
+                    or self.last_stop == revision):
+                return
+            if self.hold_revision == revision:
+                if self.taken:
+                    self.stale.update(self.pending)
                 return
             if revision not in self.pending.values() and not (self.running and self.running.revision == revision):
                 return  # Idle guidance is for the caller to follow with their pointer.
             self.mark = self.pointer = None
-            self.hold_revision = self.taken = revision
+            self.hold_revision = revision
+            self.taken = True
+            self.stale = set(self.pending)
             self.need_view = True
             self.checkpoint.update(state="paused", reason="User took over; await directions.")
             self.response = ("Paused. Tell me what to do next in chat." if self.task else
                              "Paused while you take over. Say what to do next.")
             self.response_at = time.monotonic()
         abort.cancel_inflight(self.session_id, reason="physical input")
+
+    def answered(self, turn_id: str) -> None:
+        """An instruction arrived. One sent after a takeover hands control back."""
+        with _lock:
+            if self.taken and turn_id not in self.stale:
+                self.taken = False
+                if self.task:  # An aside may have carried the hold to this revision.
+                    self.hold_revision = -1
+            self.stale.discard(turn_id)
 
     def recording(self, epoch: int) -> bool:
         with _lock:
@@ -211,8 +227,10 @@ class Lease:
                 self.running.revision = revision
                 if self.task:
                     self.running.heard(revision)
-                    if self.taken >= 0:  # A noise is not the owner's answer to a takeover.
-                        self.hold_revision = self.taken = revision
+                    if self.taken:  # A noise is not the owner's answer to a takeover.
+                        self.hold_revision = revision
+                else:
+                    self.taken = False
 
     def close(self) -> None:
         global _call
@@ -227,7 +245,7 @@ class Lease:
             self.response = ""
             self.pc_audio = False
             release = self.running is not None or self.owns_desktop
-            taken = self.taken == self.revision
+            taken = self.taken
         if release:
             abort.request_stop(self.session_id, reason="call_ended" if not self.task else
                                "takeover" if taken else "completed")
@@ -329,7 +347,7 @@ class Permit:
     def taken(self) -> bool:
         """Whether this work is paused because a person used the mouse or keyboard."""
         with _lock:
-            return self.call is _call and self.call.running is self and self.call.taken == self.revision
+            return self.call is _call and self.call.running is self and self.call.taken
 
     @property
     def awaiting_speech(self) -> bool:
@@ -368,6 +386,7 @@ def bind(runtime):
         if _call and _call.session_id == sid:
             revision = _call.pending.pop(runtime.turn_id, None)
             if revision is not None:
+                _call.answered(runtime.turn_id)
                 permit = _call.running = Permit(_call, revision)
                 _call.owns_desktop = True
             else:
@@ -465,14 +484,13 @@ def delivered(runtime, row_id: str, *, row=None) -> None:
         if not permit or not _call or _call.running is not permit:
             return
         revision = _call.pending.pop(row_id, None)
-        if revision is not None and _call.taken >= 0:
-            if _call.task:  # an aside may have carried the hold to this revision
-                _call.hold_revision = -1
-            _call.taken = -1
+        if revision is not None:
+            _call.answered(row_id)
         if revision is None and _typed_correction(permit, row_id, row):
             _call.revision += 1
             revision = _call.revision
-            _call.hold_revision = _call.taken = -1
+            _call.hold_revision = -1
+            _call.taken = False
             _call.mark = _call.pointer = None
             _call.need_view = True
             _call.response = ""
@@ -503,7 +521,7 @@ def approved_task_active(session_id: str | None) -> bool:
 def taken_over(session_id: str | None) -> bool:
     """Whether the owner's own input paused this chat's approved task."""
     with _lock:
-        return bool(approved_task_active(session_id) and _call.taken == _call.revision)
+        return bool(approved_task_active(session_id) and _call.taken)
 
 
 def overlay_state() -> dict | None:
