@@ -22,6 +22,8 @@ vi.hoisted(() => {
 vi.mock('./MainPanel.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 
 import AppLayout from './AppLayout.svelte';
+import SettingsShell from '../settings/shell/SettingsShell.svelte';
+import { registerSearchShortcut } from '$lib/services/search-shortcut';
 import { layout } from '$lib/stores/layout.svelte';
 
 const nothing = () => {};
@@ -61,6 +63,42 @@ describe('the way back to the chats in a narrow window', () => {
 		await tick();
 		expect(back()).toBeTruthy();
 		expect(within(control()).getByRole('button', { name: 'Show the Notes list' })).toBeTruthy();
+	});
+});
+
+describe('the button that shows the panel', () => {
+	it('hands its focus to the one that hides it', async () => {
+		await open(1280);
+		layout.setSidebarCollapsed(true);
+		await tick();
+		const show = document.querySelector<HTMLElement>('[data-show-panel]')!;
+		show.focus();
+		await fireEvent.click(show);
+		await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-hide-panel]')));
+	});
+
+	it('gives way to Settings search when its shortcut shows the panel', async () => {
+		// Nothing is laid out here: what the hidden panel holds has no box (AppLayout's .tucked), the rest does.
+		const boxes = vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+			return (this.closest('.sidebar-slot.tucked') ? [] : [{}]) as unknown as DOMRectList;
+		});
+		const keys = registerSearchShortcut({ isSpotlightOpen: () => false, setSpotlightOpen: nothing });
+		try {
+			await open(1280, 'settings');
+			render(SettingsShell);
+			const search = await screen.findByRole('combobox', { name: 'Search settings' });
+			layout.setSidebarCollapsed(true);
+			await tick();
+			const show = document.querySelector<HTMLElement>('[data-show-panel]')!;
+			show.focus();
+			await fireEvent.keyDown(show, { key: 'k', ctrlKey: true });
+			await new Promise((done) => setTimeout(done, 100));
+			expect(layout.current.sidebarCollapsed).toBe(false);
+			expect(document.activeElement).toBe(search);
+		} finally {
+			keys.unregister();
+			boxes.mockRestore();
+		}
 	});
 });
 
