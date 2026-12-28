@@ -4,6 +4,7 @@
  * the keyboard only when nobody is using it, and gives back a key it took by
  * mistake.
  */
+import { dictatingIntoComposer } from '$lib/services/composerDictation';
 
 /** This long after the last key in the message box, the person is still typing. */
 export const TYPING_PAUSE_MS = 1000;
@@ -48,7 +49,7 @@ export function nothingFocused(): boolean {
 function composerIdle(): boolean {
 	const editor = composerEditor();
 	const holds = editor instanceof HTMLTextAreaElement ? editor.value : editor?.textContent ?? '';
-	return !justTyped() && !holds.trim() && !editor?.querySelector('[data-file-chip], .file-chip, img');
+	return !justTyped() && !dictatingIntoComposer() && !holds.trim() && !editor?.querySelector('[data-file-chip], .file-chip, img');
 }
 
 const inComposer = () => !!composerEditor()?.contains(document.activeElement);
@@ -58,8 +59,9 @@ function mayTakeFocus(): boolean {
 	if (!composerIdle()) return false;
 	const active = document.activeElement;
 	if (nothingFocused() || inComposer()) return true;
-	// Never out of another field, nor out of something open.
-	return !!active && !isTextEntry(active) && !active.closest('[role="dialog"], [role="menu"], [role="listbox"]');
+	// Never out of another field or something open, nor off a control reached by
+	// keyboard. One that was only clicked shows no focus and gives way.
+	return !!active && !isTextEntry(active) && !active.matches(':focus-visible') && !active.closest('[role="dialog"], [role="menu"], [role="listbox"]');
 }
 
 /**
