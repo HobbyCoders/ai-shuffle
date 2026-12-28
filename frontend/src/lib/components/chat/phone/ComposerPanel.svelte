@@ -437,7 +437,7 @@
 	/* Worktree's name is real text: the row takes its own name from it. */
 	.tiles :global(.wt-indicator .ctx-chip-label) { position: absolute; top: calc(50% - 18px); left: 44px; font-size: 13px; font-weight: 400; line-height: 1.25; color: var(--muted-foreground); }
 	/* The Project tile names the project; the Branch tile the branch alone. */
-	.tiles :global(.branch-btn :is(.project-name, .separator, .lucide-folder)) { display: none; }
+	.tiles :global(.branch-btn :is(.project-name, .separator, .lucide-folder-closed)) { display: none; }
 	/* No chevron. A fixed tile keeps its lock and lies flat. */
 	.tiles :global(.ctx-chip > :is(.lucide-chevron-down, .ctx-chip-chev)) { display: none; }
 	.tiles :global(.ctx-chip.readonly) { background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
