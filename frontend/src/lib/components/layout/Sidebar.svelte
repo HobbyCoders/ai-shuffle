@@ -1872,11 +1872,6 @@
 					<Folder size={15} strokeWidth={1.75} aria-hidden="true" /><span>Group by project</span>
 					{#if groupedByProject}<Check size={15} strokeWidth={2} aria-hidden="true" />{/if}
 				</button>
-				{#if broadcastCandidates.length > 0}
-					<button type="button" class="list-act" aria-haspopup="dialog" onclick={() => { sheet = null; openBroadcastDialog(); }}>
-						<Megaphone size={15} strokeWidth={1.75} aria-hidden="true" /><span>Message all active chats</span>
-					</button>
-				{/if}
 			</div>
 		{/if}
 	</SidebarSheet>
@@ -1998,7 +1993,14 @@
 			onpointerover={trackHover}
 			onpointerleave={() => (hoveredRowId = null)}
 		>
-			<h2 class="headline" data-headline>{headline.join(', ')}</h2>
+			<div class="headline-row">
+				<h2 class="headline" data-headline>{headline.join(', ')}</h2>
+				{#if broadcastCandidates.length > 0}
+					<button class="icon-btn" type="button" aria-label="Message all active chats" title="Message all active chats" aria-haspopup="dialog" onclick={() => { sheet = null; openBroadcastDialog(); }}>
+						<Megaphone size={17} strokeWidth={1.75} aria-hidden="true" />
+					</button>
+				{/if}
+			</div>
 			{#if needsYouRows.length > 0}
 				<h3 class="sr-only">Needs you</h3>
 				<div class="cards" data-group="needs-you">{@render laneRows('needs', needsYouGroups)}</div>
@@ -2120,7 +2122,9 @@
 	.list.next-shown { padding-bottom: 132px; scroll-padding-bottom: 128px; }
 	/* Nothing in the list gives up height to fit: a long list scrolls. */
 	.list > * { flex: none; }
-	.headline { margin: 20px 12px 12px; font-size: 28px; font-weight: 600; line-height: 1.15; letter-spacing: -0.03em; color: var(--foreground); text-wrap: balance; }
+	.headline-row { display: flex; align-items: flex-start; gap: 8px; margin: 20px 0 12px 12px; }
+	.headline-row .icon-btn { margin-block: -4px; }
+	.headline { flex: 1; min-width: 0; margin: 0; font-size: 28px; font-weight: 600; line-height: 1.15; letter-spacing: -0.03em; color: var(--foreground); text-wrap: balance; }
 	.desk .cards ~ .cards { margin-top: 18px; }
 	.quiet { margin-top: 12px; }
 	.cards, .proj-group { display: flex; flex-direction: column; }

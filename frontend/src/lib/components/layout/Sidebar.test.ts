@@ -1153,6 +1153,18 @@ describe('A row the user is on keeps its section', () => {
 		expect(ids('needs-you')).toEqual(['two']);
 	});
 
+	it('offers one message to every active chat beside the headline, while there is one', async () => {
+		mocks.sessions.set([chat('one', 1)]);
+		open(null);
+		render(Sidebar, { props: sidebarProps });
+		await fireEvent.click(screen.getByRole('button', { name: 'Message all active chats' }));
+		expect(await screen.findByRole('dialog', { name: /Message 1 chat/ })).toBeTruthy();
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		mocks.sessions.set([]);
+		await tick();
+		expect(screen.queryByRole('button', { name: 'Message all active chats' })).toBeNull();
+	});
+
 	it('counts a waiting row held under the pointer where it belongs', async () => {
 		mocks.sessions.set([chat('one', 1), chat('two', 2)]);
 		open(null);

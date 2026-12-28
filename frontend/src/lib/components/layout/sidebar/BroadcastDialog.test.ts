@@ -1,5 +1,5 @@
 /**
- * "Message all active chats": who starts ticked, how a chip leaves or rejoins
+ * "Message all active chats": who starts ticked, how a chat leaves or rejoins
  * the list, what one send posts, and the per-chat receipts it shows after.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
@@ -30,6 +30,8 @@ const chip = (title: string) => screen.getByRole('button', { name: new RegExp(`^
 
 beforeEach(() => {
 	broadcastMessage.mockReset();
+	// jsdom has no Web Animations: the rows left out slide away on a send.
+	Element.prototype.animate ??= vi.fn(() => ({ cancel() {}, finished: Promise.resolve(), onfinish: null })) as never;
 	resetBroadcastDraft();
 });
 afterEach(() => {
@@ -47,7 +49,9 @@ describe('BroadcastDialog', () => {
 		expect(chip('Memory system').getAttribute('aria-pressed')).toBe('true');
 		expect(chip('Fix flaky emulator job').getAttribute('aria-pressed')).toBe('false');
 		expect(chip('Shader lag').getAttribute('aria-pressed')).toBe('false');
-		expect(screen.getByText(/5 chats · 1 working · 1 parked · 1 waiting on you · 2 on other workers · 1 offline/)).toBeTruthy();
+		expect(screen.getByRole('heading').textContent?.replace(/\s+/g, ' ').trim()).toBe('Message 3 chats');
+		expect(chip('Fix flaky emulator job').textContent).toContain('Waiting on you');
+		expect(chip('Shader lag').textContent).toContain('Offline, gets it when it reconnects, on Laptop');
 		// Nothing to send until there is a message.
 		expect((screen.getByRole('button', { name: 'Send to 3 chats' }) as HTMLButtonElement).disabled).toBe(true);
 	});
@@ -82,6 +86,30 @@ describe('BroadcastDialog', () => {
 		expect(receipts.textContent).toContain('This chat cannot take messages.');
 		expect(screen.getByText('Sent to 2 of 3 chats')).toBeTruthy();
 		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Done' }));
+	});
+
+	it('takes every chat at once, or none', async () => {
+		render(BroadcastDialog, { props: { open: true, candidates: chats, onClose: vi.fn() } });
+		await settle();
+		await fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+		expect(chip('Shader lag').getAttribute('aria-pressed')).toBe('true');
+		expect(screen.getByRole('button', { name: 'Send to 5 chats' })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Select none' }));
+		expect(chip('Review harness').getAttribute('aria-pressed')).toBe('false');
+		expect(screen.getByRole('button', { name: 'Send to 0 chats' })).toBeTruthy();
+	});
+
+	it('sends on Enter, and not on Shift+Enter', async () => {
+		broadcastMessage.mockResolvedValue({ sent: 0, results: [] });
+		render(BroadcastDialog, { props: { open: true, candidates: chats, onClose: vi.fn() } });
+		await settle();
+		const field = screen.getByRole('textbox', { name: 'Message' });
+		await fireEvent.input(field, { target: { value: 'hello' } });
+		await fireEvent.keyDown(field, { key: 'Enter', shiftKey: true });
+		expect(broadcastMessage).not.toHaveBeenCalled();
+		await fireEvent.keyDown(field, { key: 'Enter' });
+		await settle();
+		expect(broadcastMessage).toHaveBeenCalledTimes(1);
 	});
 
 	async function sendFailing(rejection: unknown) {
@@ -154,6 +182,6 @@ describe('BroadcastDialog', () => {
 
 		render(BroadcastDialog, { props: { open: true, candidates: chats, onClose: vi.fn() } });
 		await settle();
-		expect(screen.getByText('Sent to 2 of 2 chats')).toBeTruthy();
+		expect(screen.getByText('Sent to 2 chats')).toBeTruthy();
 	});
 });
