@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
+import { noteComposerTyping, TYPING_PAUSE_MS } from './chat/prompt-focus';
 import PermissionRequest, { type PermissionRequestData } from './PermissionRequest.svelte';
 
 function makeRequest(over: Partial<PermissionRequestData> = {}): PermissionRequestData {
@@ -212,44 +213,86 @@ async function arm() {
 	vi.advanceTimersByTime(500);
 }
 
-describe('PermissionRequest — page-wide keyboard shortcuts', () => {
+describe('PermissionRequest — keyboard shortcuts', () => {
+	let later = 0;
 	beforeEach(() => {
 		vi.useFakeTimers();
+		// Every test's clock starts at zero: go past the last one's typing.
+		vi.advanceTimersByTime((later += 60_000));
 	});
 	afterEach(() => {
 		vi.useRealTimers();
 	});
 
-	it('once armed, Enter with nothing focused approves', async () => {
+	const prompt = () => screen.getByRole('dialog');
+
+	it('once armed, Enter with the prompt focused approves', async () => {
 		const onRespond = vi.fn();
 		render(PermissionRequest, { props: { request: makeRequest(), onRespond } });
+		prompt().focus();
 		await arm();
 
-		await fireEvent.keyDown(document.body, { key: 'Enter' });
+		await fireEvent.keyDown(prompt(), { key: 'Enter' });
 		expect(onRespond.mock.calls.map(([r]) => r.decision)).toEqual(['allow']);
 	});
 
-	it('once armed, Escape with nothing focused denies', async () => {
+	it('once armed, Escape with the prompt focused denies', async () => {
 		const onRespond = vi.fn();
 		render(PermissionRequest, { props: { request: makeRequest(), onRespond } });
+		prompt().focus();
 		await arm();
 
-		await fireEvent.keyDown(document.body, { key: 'Escape' });
+		await fireEvent.keyDown(prompt(), { key: 'Escape' });
 		expect(onRespond.mock.calls.map(([r]) => r.decision)).toEqual(['deny']);
 	});
 
-	it('Enter within the visibility window does nothing, even after a keyup', async () => {
+	it('Enter and Escape with the focus outside the prompt answer nothing', async () => {
 		const onRespond = vi.fn();
 		render(PermissionRequest, { props: { request: makeRequest(), onRespond } });
+		const outside = document.body.appendChild(document.createElement('button'));
+		await arm();
 
-		await fireEvent.keyUp(document.body, { key: 'o' });
+		for (const target of [document.body, outside]) {
+			await fireEvent.keyUp(target, { key: 'o' });
+			await fireEvent.keyDown(target, { key: 'Enter' });
+			await fireEvent.keyDown(target, { key: 'Escape' });
+		}
+		expect(onRespond).not.toHaveBeenCalled();
+		outside.remove();
+	});
+
+	it('an Enter within a moment of typing a message never approves', async () => {
+		const onRespond = vi.fn();
+		render(PermissionRequest, { props: { request: makeRequest(), onRespond } });
+		const approve = screen.getByRole('button', { name: 'Approve' });
+		approve.focus();
+		await arm();
+		noteComposerTyping();
+
+		// Neither the shortcut nor the focused button's own activation.
+		await fireEvent.keyDown(prompt(), { key: 'Enter' });
+		expect(await fireEvent.keyDown(approve, { key: 'Enter' })).toBe(false);
+		expect(onRespond).not.toHaveBeenCalled();
+
+		vi.advanceTimersByTime(TYPING_PAUSE_MS);
+		await fireEvent.keyDown(prompt(), { key: 'Enter' });
+		expect(onRespond).toHaveBeenCalledTimes(1);
+	});
+
+	it('Enter within the window after the focus came in does nothing, even after a keyup', async () => {
+		const onRespond = vi.fn();
+		render(PermissionRequest, { props: { request: makeRequest(), onRespond } });
+		await arm();
+		prompt().focus();
+
+		await fireEvent.keyUp(prompt(), { key: 'o' });
 		vi.advanceTimersByTime(499);
-		await fireEvent.keyDown(document.body, { key: 'Enter' });
+		await fireEvent.keyDown(prompt(), { key: 'Enter' });
 		expect(onRespond).not.toHaveBeenCalled();
 
 		vi.advanceTimersByTime(1);
-		await fireEvent.keyUp(document.body, { key: 'Enter' });
-		await fireEvent.keyDown(document.body, { key: 'Enter' });
+		await fireEvent.keyUp(prompt(), { key: 'Enter' });
+		await fireEvent.keyDown(prompt(), { key: 'Enter' });
 		expect(onRespond).toHaveBeenCalledTimes(1);
 		expect(onRespond).toHaveBeenCalledWith(expect.objectContaining({ decision: 'allow' }));
 	});
@@ -285,11 +328,12 @@ describe('PermissionRequest — page-wide keyboard shortcuts', () => {
 	it('a held key (auto-repeat) never approves or denies', async () => {
 		const onRespond = vi.fn();
 		render(PermissionRequest, { props: { request: makeRequest(), onRespond } });
+		prompt().focus();
 		await arm();
 
 		for (let i = 0; i < 20; i++) {
-			await fireEvent.keyDown(document.body, { key: 'Enter', repeat: true });
-			await fireEvent.keyDown(document.body, { key: 'Escape', repeat: true });
+			await fireEvent.keyDown(prompt(), { key: 'Enter', repeat: true });
+			await fireEvent.keyDown(prompt(), { key: 'Escape', repeat: true });
 			vi.advanceTimersByTime(50);
 		}
 		expect(onRespond).not.toHaveBeenCalled();
@@ -298,10 +342,10 @@ describe('PermissionRequest — page-wide keyboard shortcuts', () => {
 	it('Enter on the focused Deny button does not approve', async () => {
 		const onRespond = vi.fn();
 		render(PermissionRequest, { props: { request: makeRequest(), onRespond } });
-		await arm();
-
 		const deny = screen.getByRole('button', { name: 'Deny' });
 		deny.focus();
+		await arm();
+
 		const notPrevented = await fireEvent.keyDown(deny, { key: 'Enter' });
 
 		// The native button activation is left alone and nothing is approved.

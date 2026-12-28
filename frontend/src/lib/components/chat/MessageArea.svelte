@@ -4100,7 +4100,9 @@
 	/* The reading column, shared with the composer. A fixed measure keeps prose
 	   at a comfortable line length no matter how wide the window gets, and every
 	   transcript element (bubbles, work-log rows, subagent cards) aligns to it.
-	   The cap includes the 24px gutters, so the content is the column's width. */
+	   The cap includes the 24px gutters, so the content is the column's width.
+	   The composer has the same ones, so the two share their edges at every
+	   width; the turn rail stands in the left one (TurnNavigator). */
 	.chat-column {
 		max-width: calc(var(--column-width) + 48px);
 		margin: 0 auto;
@@ -4118,17 +4120,6 @@
 	}
 	/* The large title brings its own room above it. */
 	.framed > .chat-column { padding-top: 0; }
-
-	/* Reserve the rail lane from the first turn, not when the second queued
-	   prompt creates its ticks. Changing this width reflows already-read prose
-	   at handoff (a 14px horizontal shift in the real mobile shell). */
-	@media (min-width: 640px) and (pointer: fine) {
-		.chat-column {
-			width: calc(100% - 40px);
-			margin-left: max(40px, calc((100% - var(--column-width) - 48px) / 2));
-			padding-left: 24px;
-		}
-	}
 
 	/* A touch tablet keeps the text clear of TurnNavigator's narrower rail, and
 	   reserves that lane from the first turn so prose never reflows when the

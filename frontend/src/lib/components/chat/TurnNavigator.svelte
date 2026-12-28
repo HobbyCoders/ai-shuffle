@@ -44,6 +44,7 @@
 	let canScrollUp = $state(false);
 	let canScrollDown = $state(false);
 	let nav = $state<HTMLElement>();
+	let lane = $state<HTMLElement>();
 	let rail = $state<HTMLElement>();
 	const resolvedIndex = $derived(Math.max(0, Math.min(items.length - 1, currentIndex)));
 	const previewItem = $derived(items[previewIndex] ?? null);
@@ -142,7 +143,7 @@
 	}
 
 	function centreNav(force = false) {
-		const host = nav?.parentElement;
+		const host = lane?.parentElement;
 		if (!nav || !host || (scrubbing && !force)) return;
 		const available = host.clientHeight;
 		const height = restingHeight(nav);
@@ -179,7 +180,7 @@
 	});
 
 	$effect(() => {
-		const host = nav?.parentElement;
+		const host = lane?.parentElement;
 		if (!host || typeof ResizeObserver === 'undefined') return;
 		const observer = new ResizeObserver(() => centreNav());
 		observer.observe(host);
@@ -395,7 +396,7 @@
 	// The rail rests invisible and shows while the transcript beside it scrolls.
 	let scrolling = $state(false);
 	$effect(() => {
-		const host = nav?.parentElement;
+		const host = lane?.parentElement;
 		if (!host) return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		// On the phone only the reader's own scroll counts: the rail stands beside
@@ -465,6 +466,7 @@
 	onpointerdowncapture={readExpandedAtPress}
 />
 
+<div class="turn-lane" bind:this={lane}>
 <nav
 	bind:this={nav}
 	class="turn-nav"
@@ -552,8 +554,11 @@
 		</span>
 	{/if}
 </nav>
+</div>
 
 <style>
+	/* As wide as the chat, for the rail to fit beside its text. */
+	.turn-lane { position: absolute; inset: 0; z-index: 12; container: turn-lane / inline-size; pointer-events: none; }
 	.turn-nav {
 		position: absolute;
 		left: 6px;
@@ -814,6 +819,17 @@
 		.tick.is-hovered .bar,
 		.tick:focus-visible .bar {
 			transform: translateX(0) scaleX(1.6);
+		}
+	}
+
+	/* A chat no wider than its text: the rail keeps to the 24px beside it. */
+	@media (min-width: 640px) and (pointer: fine) {
+		@container turn-lane (max-width: 868px) {
+			.turn-nav { left: 0; }
+			.turn-rail { padding-right: 0; }
+			.tick { width: 20px; }
+			.tick:hover .bar, .tick.is-hovered .bar, .tick:focus-visible .bar { transform: translateX(0) scaleX(1.6); }
+			.preview { left: 28px; }
 		}
 	}
 

@@ -87,7 +87,7 @@ Subagents, Swarm tasks and chats an agent starts begin in the starting chat's cu
 
 **Answering a prompt:**
 
-- Choose **Approve** or **Deny**. On a keyboard, Enter approves and Escape denies.
+- Choose **Approve** or **Deny**. On a keyboard, Enter approves and Escape denies while the request has the focus. It never takes the focus from a message you are typing.
 - A prompt nobody answers within 5 minutes is denied, and the agent carries on.
 - Above the buttons, pick how long your answer lasts. It applies to Approve and to Deny, and covers every call of that tool, not only the one on screen:
   - **Just this once** (the default): the agent asks again next time.

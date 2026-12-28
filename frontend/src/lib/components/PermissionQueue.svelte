@@ -3,7 +3,7 @@
 	import { isGuardrailRequest, guardrailSummary } from '$lib/utils/guardrail';
 	import PermissionRequest, { type PermissionRequestData } from './PermissionRequest.svelte';
 	import { approvalSummary, appToolName, inputHasHidden, needsOwnCard, revealHidden } from './permission-summary';
-	import { focusTrap } from './ui/focus-trap';
+	import { justTyped, nothingFocused, promptFocus, typingGoesToMessage } from './chat/prompt-focus';
 
 	interface Props {
 		requests: PermissionRequestData[];
@@ -26,46 +26,14 @@
 	let showPendingList = $state(false);
 	let queueEl: HTMLElement | undefined = $state();
 
-	/** The chat composer, where focus goes when the last request is answered
-	 *  and nothing else (the element focused before the queue opened) took it. */
-	const COMPOSER_SELECTOR = '[data-composer-editor], .ProseMirror';
-
-	function nothingFocused(): boolean {
-		const active = document.activeElement;
-		return !active || active === document.body || !active.isConnected;
-	}
-
-	// Focus follows the answer. When the queue advances, the answered prompt
-	// (and whatever in it had focus) is replaced: focus moves onto the new
-	// prompt so its shortcuts and screen readers reach it, as focusTrap does
-	// for the first one. When the last request is answered, focusTrap returns
-	// focus to where the user was; if that is gone, it goes to the composer.
-	let shownRequestId: string | null = null;
-	$effect(() => {
-		const id = requests[0]?.request_id ?? null;
-		const previous = shownRequestId;
-		shownRequestId = id;
-		if (!previous || id === previous) return;
-		if (!id) {
-			if (nothingFocused()) {
-				document.querySelector<HTMLElement>(COMPOSER_SELECTOR)?.focus({ preventScroll: true });
-			}
-			return;
-		}
-		if (!queueEl) return;
-		if (queueEl.contains(document.activeElement) && !nothingFocused()) return;
-		focusPanel();
-	});
-
 	function focusPanel() {
 		queueEl?.querySelector<HTMLElement>('.permission-panel')?.focus({ preventScroll: true });
 	}
 
 	/** An answer disables (or removes) the button that had focus, and a
-	 *  browser then drops focus to <body>, outside the focus trap, where Tab
-	 *  escapes into the page behind the modal and a screen reader loses its
-	 *  place. Park focus on the prompt itself first; if the answer is lost and
-	 *  the buttons come back, focus is still inside the trap. */
+	 *  browser then drops focus to <body>, where the prompt's keys do nothing
+	 *  and a screen reader loses its place. Park focus on the prompt itself
+	 *  first: it is still there if the answer is lost and the buttons come back. */
 	function parkFocusBeforeAnswer() {
 		if (!queueEl) return;
 		if (nothingFocused() || queueEl.contains(document.activeElement)) focusPanel();
@@ -131,7 +99,7 @@
 	function handleBulkKeydown(e: KeyboardEvent) {
 		if (!isBulkKey(e)) return;
 		const fresh = !e.repeat && !(e.timeStamp > 0 && e.timeStamp < bulkShownAt);
-		if (fresh && bulkArmed) return;
+		if (fresh && bulkArmed && !justTyped()) return;
 		e.preventDefault();
 		bulkKeyClickBlocked = true;
 	}
@@ -234,10 +202,10 @@
 </script>
 
 {#if requests.length > 0}
-	<!-- The queue is shown as a blocking modal: focus moves onto the prompt so its
-	     Enter/Esc shortcuts and screen readers reach it, stays inside while it
-	     blocks, and returns to the composer once every request is answered. -->
-	<div class="permission-queue" bind:this={queueEl} use:focusTrap={{ initial: '.permission-panel' }}>
+	<!-- Focus moves onto each prompt so its Enter/Esc shortcuts and screen readers
+	     reach it, but never away from a message being typed, and returns to the
+	     composer once every request is answered (prompt-focus.ts). -->
+	<div class="permission-queue" bind:this={queueEl} use:promptFocus={{ id: requests[0].request_id, target: '.permission-panel' }} use:typingGoesToMessage>
 		<!-- Several waiting: how many, and the two answers that cover them all. -->
 		{#if requests.length > 1}
 			<div class="queue-header">

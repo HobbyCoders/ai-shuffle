@@ -58,15 +58,32 @@ function glide(shell: HTMLElement, before: ListPlace) {
 	}
 }
 
+/** What stands under a title comes once the name has passed over its place. */
+export function arriveUnder(title: HTMLElement | null) {
+	if (!title) return;
+	const bottom = title.getBoundingClientRect().bottom;
+	for (let el: Element | null = title; el && !el.matches('.view-main-slot'); el = el.parentElement) {
+		for (let next = el.nextElementSibling; next; next = next.nextElementSibling) {
+			const box = next.getBoundingClientRect();
+			if (!box.height || box.top < bottom - 4) continue;
+			play(next, [{ opacity: 0 }, { opacity: 1 }], { spring: springs.quick, delay: 160 });
+			return;
+		}
+	}
+}
+
 /** From the list to an item. Returns where its title is once it is there. */
 export function openFromList(shell: HTMLElement, before: ListPlace, pressed: HTMLElement | null): () => HTMLElement | null {
 	const title = () => itemTitle(shell);
 	const name = nameOf(pressed);
-	if (name) void flyText(name, title);
+	if (name) void flyText(name, title, { rise: true });
 	void tick().then(() => {
 		shell.querySelector(':scope > .inline-panel [data-settings-item][aria-current]')?.scrollIntoView?.({ block: 'nearest' });
 		glide(shell, before);
 		play(shell.querySelector(':scope > .view-main-slot'), [{ opacity: 0 }, { opacity: 1 }], { spring: springs.quick });
+		// The row's own name comes back once the copy has lifted off it.
+		play(name, [{ opacity: 0 }, { opacity: 0, offset: 0.25 }, { opacity: 1 }], { spring: springs.move });
+		if (name) arriveUnder(title());
 	});
 	return title;
 }

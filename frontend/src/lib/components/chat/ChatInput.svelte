@@ -105,6 +105,7 @@
 	import { levelFromBands } from '$lib/components/voice/voice-aura';
 	import VoiceCallButton from './VoiceCallButton.svelte';
 	import StopButton from './StopButton.svelte';
+	import { noteComposerTyping, ownsComposerFocus, returnToMessage } from './prompt-focus';
 	import ControlsDock from './ControlsDock.svelte';
 	import { ArrowUp, Paperclip } from 'lucide-svelte';
 	import { ARRIVAL_GUARD_MS, createArrivalGuard, createPressTracker, phoneRow, phoneSeats, phoneTextBeside, type RowButton } from './composer-wrap';
@@ -862,6 +863,7 @@
 		// nothing arrives under the pointer that pressed Send there.
 		arrivals.update(phoneSeats(row), newRow || (!phone && !compact), performance.now() - typedAt < ARRIVAL_GUARD_MS);
 	});
+	$effect(() => ownsComposerFocus(() => editorRef?.getEditor()?.view.focus()));
 	const presses = createPressTracker<HTMLButtonElement>();
 	const rowButtonAt = (target: EventTarget | null) =>
 		((target as Element | null)?.closest?.('button') as HTMLButtonElement | null) ?? null;
@@ -2500,7 +2502,7 @@
 								handleInputChange();
 								rippleFromCaret();
 							}}
-							onUserInput={() => { if (!isUploading) typedAt = performance.now(); composerSuggestion.invalidate(); recall.reset(); }}
+							onUserInput={() => { noteComposerTyping(); if (!isUploading) typedAt = performance.now(); composerSuggestion.invalidate(); recall.reset(); }}
 							onKeyDown={handleKeyDown}
 							onLargePaste={handleLargePaste}
 							onChipsRemoved={offerChipUndo}
@@ -2571,7 +2573,7 @@
 						{#if circles.includes('stop')}
 							<StopButton
 								activeTasks={$activeSession.activeTasks}
-								onStop={() => { composerSuggestion.invalidate(); activeSession.stopGeneration(); }}
+								onStop={() => { composerSuggestion.invalidate(); activeSession.stopGeneration(); if (!phone) void tick().then(returnToMessage); }}
 							/>
 						{/if}
 					</div>

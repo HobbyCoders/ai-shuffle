@@ -134,6 +134,55 @@ describe('NewChatStart on a desktop', () => {
 		expect(screen.queryByRole('group', { name: 'Branch and worktree' })).toBeNull();
 	});
 
+	describe('the branch and the worktree', () => {
+		let words: HTMLElement;
+		beforeEach(() => {
+			vi.stubGlobal('matchMedia', () => ({ matches: true }));
+			stores.git.set({ hydrated: true, projectId: 'p1', sessionId: null, worktreeId: null, status: { is_git_repo: true, current_branch: 'main' } });
+			words = document.createElement('div');
+			words.dataset.composerEditor = '';
+			words.tabIndex = 0;
+			document.body.append(words);
+		});
+		afterEach(() => { vi.stubGlobal('matchMedia', undefined); });
+
+		it('a press gives the caret back to the words, so Enter sends', async () => {
+			session({ worktreeIntent: 'local' });
+			mountPage();
+			await tick();
+			words.focus();
+			const fork = screen.getByRole('switch', { name: 'Use a worktree' });
+			// A press takes no focus of its own here.
+			expect(await fireEvent.mouseDown(fork)).toBe(false);
+			fork.focus();
+			await fireEvent.click(fork, { detail: 1 });
+			await tick();
+			expect(m.setWorktreeIntent).toHaveBeenCalledWith('worktree');
+			expect(document.activeElement).toBe(words);
+		});
+
+		it('the keyboard stays on the switch it used', async () => {
+			mountPage();
+			await tick();
+			const fork = screen.getByRole('switch', { name: 'Use a worktree' });
+			fork.focus();
+			await fireEvent.click(fork, { detail: 0 });
+			await tick();
+			expect(document.activeElement).toBe(fork);
+		});
+
+		it('so does a branch picked from the list', async () => {
+			mountPage();
+			await tick();
+			await fireEvent.click(screen.getByRole('button', { name: /^Worktree branch/ }), { detail: 1 });
+			const auto = await screen.findByRole('button', { name: /^Auto/ });
+			auto.focus();
+			await fireEvent.click(auto, { detail: 1 });
+			await tick();
+			expect(document.activeElement).toBe(words);
+		});
+	});
+
 	describe('Cmd/Ctrl+P', () => {
 		// The real message box: a TipTap editor, as ChatInput mounts it.
 		let composer: Editor;

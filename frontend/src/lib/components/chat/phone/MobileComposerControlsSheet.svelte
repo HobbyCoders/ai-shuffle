@@ -214,6 +214,7 @@
 	function closePanel() {
 		if (open && !floating) shieldTaps();
 		closingPanel = true;
+		if (floating && isHosted(kind) && pickerHoldsFocus(panelRef)) lostFocus = true;
 		dismissHostedMenus();
 		onClose();
 	}
@@ -342,8 +343,8 @@
 		return () => observer.disconnect();
 	});
 
-	/** Set by an Escape that closes the sheet while focus is on the page, not a control. */
-	let escapeLostFocus = false;
+	/** Set as the sheet closes with the focus in it or on the page, not on another control: a menu hosted here takes the focus with it. */
+	let lostFocus = false;
 	/** Set by an Android Back that closes the sheet: a finger's step, so the opener gets no ring. */
 	let closedByBack = false;
 
@@ -386,7 +387,7 @@
 			clearTimeout(renderTimer);
 			if (isOpen) {
 				closingPanel = false;
-				escapeLostFocus = false;
+				lostFocus = false;
 				if (sheet) startOn(sheet);
 				clearGhosts();
 				rendered = true;
@@ -406,8 +407,8 @@
 					bypassAsked = false;
 				}, 400);
 				// Focus on another control is never taken back.
-				const holds = escapeLostFocus ? pickerHoldsFocus(panelRef) : panelRef?.contains(document.activeElement);
-				escapeLostFocus = false;
+				const holds = lostFocus ? pickerHoldsFocus(panelRef) : panelRef?.contains(document.activeElement);
+				lostFocus = false;
 				if (holds) {
 					// Focus goes back to the control that opened this sheet, or to the
 					// tool button once that one is gone (the panel was put away).
@@ -457,7 +458,7 @@
 		event.stopPropagation();
 		// A touch tap on plain panel text drops focus to the page; Escape from
 		// a keyboard still hands it back to the opener when this closes the panel.
-		escapeLostFocus = pickerHoldsFocus();
+		lostFocus = pickerHoldsFocus(panelRef);
 		back();
 	}
 
@@ -838,13 +839,15 @@
 	.mcp.floating[data-sheet='usage'] { width: 340px; }
 	.mcp.floating[data-sheet='tasks'] { width: 380px; }
 	.float-title { flex: none; margin: 0; padding: 14px 16px 6px; font-size: 13px; font-weight: 400; line-height: 18px; color: var(--muted-foreground); }
-	.mcp.floating .mcp-scroll { padding: 0 8px 8px; }
+	/* The first row starts 4px down, below the edge that would cut it. */
+	.mcp.floating .mcp-scroll { padding: 4px 8px 8px; }
 	.mcp.floating:is(.tall, [data-sheet='usage']) .mcp-scroll { display: flex; flex-direction: column; padding: 0; }
 	.mcp.floating .mcp-model { flex: 1; align-items: stretch; min-height: 0; --mpp-height: 100%; }
 	.mcp.floating .mcp-model :global(.mpp) { border-radius: inherit; }
 	.mcp.floating .phone-menu-lead, .mcp.floating .phone-menu-note { padding: 14px 16px 0; font-size: 14px; }
 	.mcp.floating .phone-menu-note { padding: 4px 16px 14px; color: var(--muted-foreground); }
 	.mcp.floating .mcp-mode { min-height: 48px; padding: 6px 10px; border-radius: 12px; font-size: 14px; line-height: 1.35; }
+	.mcp.floating :is(.mcp-mode, .mcp-host :global(.menu-item)):focus-visible { outline-offset: -2px; }
 	.mcp.floating .mcp-mode small { font-size: 12.5px; }
 	.mcp.floating .mcp-mode > :global(svg) { width: 16px; height: 16px; }
 	.mcp.floating .mcp-host :global(:is(.menu-item, .runner-item)) { gap: 10px; min-height: 36px; padding: 6px 10px; border-radius: 12px; font-size: 14px; }

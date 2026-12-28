@@ -281,7 +281,7 @@ The desktop has the same composer since 2026-12-27 (owner's design), from the sa
 - **The panel** is four tiles wide in a chat under way. In a new chat the model, usage and effort are one card beside the tiles, under the page's buttons.
 - **A running chat without a project** has a Project tile that attaches one. The phone keeps that in its top bar.
 - **A new chat** has the picker with its search on "More" and Ctrl+P (⌘P). A sideways swipe is the phone's alone.
-- **What waits on you** stands on the composer's card, and the status line stays above both. The cards are the desktop's own, with their keys: Enter approves, Escape denies. Vault requests keep their own card above the line.
+- **What waits on you** stands on the composer's card, and the status line stays above both. The cards are the desktop's own, with their keys: Enter approves, Escape denies, only while the focus is on the card. A card takes the focus only while the message box is empty and nothing was typed for a second; a character typed on a card goes into the message box (`chat/prompt-focus.ts`). Vault requests keep their own card above the line.
 - **Keys** in the text are as they were: Enter sends, Shift+Enter breaks the line.
 
 ## Acceptance
