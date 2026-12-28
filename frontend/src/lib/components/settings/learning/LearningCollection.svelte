@@ -11,7 +11,7 @@
 	import CollectionPage from '../shell/CollectionPage.svelte';
 	import EmptyDetail from '../shell/EmptyDetail.svelte';
 	import ListItem from '../rows/ListItem.svelte';
-	import ListGroupLabel from '../rows/ListGroupLabel.svelte';
+	import RowGroup from '../rows/RowGroup.svelte';
 	import InlineBanner from '../rows/InlineBanner.svelte';
 	import RuleDetail from './RuleDetail.svelte';
 	import SetupDetail from './SetupDetail.svelte';
@@ -64,6 +64,7 @@
 					{/snippet}
 				</InlineBanner>
 			{/if}
+			<div class="st-card">
 			<ListItem
 				id={SETUP}
 				name="Setup"
@@ -89,9 +90,8 @@
 				summary="Instructions AI Shuffle ships for each model family"
 				category={CATEGORY}
 			/>
-			<ListGroupLabel label="Rules" compact>
-				{#if model.data}<span class="lb-count">{rules.length} / {model.data.limits.learned_rules} learned max</span>{/if}
-			</ListGroupLabel>
+			</div>
+			<RowGroup title="Rules" count={model.data ? `${rules.length} / ${model.data.limits.learned_rules} learned max` : undefined}>
 			{#if model.loading && !model.data}
 				<p class="st-empty" role="status">Loading rules…</p>
 			{:else if model.data}
@@ -110,6 +110,7 @@
 					<EmptyDetail message="No rules match." actionLabel="Clear" onAction={() => (query = '')} />
 				{/if}
 			{/if}
+			</RowGroup>
 		</div>
 	{/snippet}
 	{#snippet detail()}
@@ -165,13 +166,7 @@
 		background: var(--st-primary-soft);
 		box-shadow: inset 0 0 0 1px var(--st-primary-line);
 	}
-	.lb-count {
-		font-size: 12px;
-		font-weight: 400;
-		color: var(--st-mfg);
-		font-variant-numeric: tabular-nums;
-	}
 	.lb-empty {
-		padding: 8px 4px;
+		padding: 12px;
 	}
 </style>

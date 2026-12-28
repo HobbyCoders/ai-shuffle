@@ -112,7 +112,7 @@
 	{/snippet}
 	{#snippet list()}
 		<div class="mem-list" data-setting-anchor="memory.list">
-			<ListItem id={HEALTH} name="Memory health" category={CATEGORY} summary={healthSummary} status={healthTone} />
+			<div class="st-card"><ListItem id={HEALTH} name="Memory health" category={CATEGORY} summary={healthSummary} status={healthTone} /></div>
 			{#if model.loadError}
 				<InlineBanner tone="warn">
 					<span role="alert">{model.loadError}</span>
@@ -126,6 +126,7 @@
 			{:else if model.loading && !model.loaded}
 				<div class="st-card"><p class="st-empty" role="status">Loading memories…</p></div>
 			{:else if model.loaded}
+				{#if model.shown.length}<div class="st-card">
 				{#each model.shown as m (m.id)}
 					<ListItem id={m.id} name={m.text} category={CATEGORY} summary={summary(m)}>
 						{#snippet lead()}
@@ -139,6 +140,7 @@
 						{/snippet}
 					</ListItem>
 				{/each}
+				</div>{/if}
 				{#if model.hiddenCount > 0}
 					<button type="button" class="st-btn mem-more" onclick={() => model.showMore()}>
 						Show more ({model.hiddenCount.toLocaleString()} left)
@@ -207,6 +209,16 @@
 		width: 14px;
 		height: 19px;
 		color: var(--st-subtle);
+	}
+	/* On the desktop a memory with no mark starts on the card's text edge. */
+	:global(html[data-platform='desktop']) .mem-list :global(.st-it:has(.mark:empty)) {
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+	:global(html[data-platform='desktop']) .mem-list :global(.lead:has(> .mark:empty)) {
+		display: none;
+	}
+	.mem-list :global(.st-it > .lead) {
+		min-height: 20px;
 	}
 	.mark.warn {
 		color: var(--st-warning);

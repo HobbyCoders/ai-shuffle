@@ -1,0 +1,44 @@
+/*
+ * Settings on the desktop: every section is a card with its name inside, so a
+ * row always reads as part of what heads it. The same card as an account on
+ * Usage (ProviderUsageSection) and a provider on Providers (ProviderList):
+ * text starts 20px in, 8px of it outside the row, so a hovered row is a pill
+ * in its card. `.st-content` is Settings alone; Projects, Agents and the other
+ * pages keep the open rows of layout/view/page.css.
+ */
+html[data-platform='desktop'] .settings-shell .st-content {
+	--card-fill: color-mix(in oklab, var(--st-fg) 4%, transparent);
+	--card-rule: linear-gradient(var(--st-border), var(--st-border)) 12px 0 / calc(100% - 24px) 1px no-repeat;
+
+	/* The section, or a list that has no section of its own. */
+	& .st-grp:not(.pu .st-grp),
+	& .st-card:not(.pg, .st-grp .st-card, .st-card .st-card) {
+		margin: 0 0 16px;
+		padding: 8px;
+		border-radius: 20px;
+		background: var(--card-fill);
+	}
+	& .st-grp .st-card:not(.pu .st-card) { margin-inline: 0; border-radius: 0; }
+	& .st-grp.detail:not(.pu .st-grp):first-child { margin-top: 20px; }
+
+	/* Its name, then a rule as wide as the text. */
+	& .st-grp > .st-gt:not(.pu .st-gt) { min-height: 48px; align-items: center; margin: 0; padding: 0 12px; }
+	& .st-grp > .st-gt + *:not(.pu .st-gt + *) { background: var(--card-rule); }
+
+	& .st-grp > .st-gt > .n { font-size: 14px; letter-spacing: 0; }
+
+	/* A hovered or open row must show on the card's own tint. */
+	& :is(.st-grp, .st-card) { --st-hover: color-mix(in oklab, var(--st-fg) 5%, transparent); --st-accent: color-mix(in oklab, var(--st-fg) 9%, transparent); }
+
+	/* Rows, on the same text edge. */
+	& .st-card > :is(.st-row, .st-rowx, .st-it):not(.pu *) { padding-inline: 12px; border-radius: 12px; }
+	& .st-card > :is(.st-row, .st-rowx, .st-it) + :is(.st-row, .st-it):not(.pu *) { border-top: 0; background-image: linear-gradient(var(--st-border), var(--st-border)); background-position: 12px 0; background-size: calc(100% - 24px) 1px; background-repeat: no-repeat; }
+
+	& .st-lhead:has(.st-filter, .st-ltools, .st-lfilters) { padding-bottom: 16px; }
+
+	/* Words that belong to the card above them stay close to it. */
+	& .st-grp:has(+ :is(.st-note, .st-footnote, .st-msg)) { margin-bottom: 0; }
+	& :is(.st-note, .st-footnote) { margin: 10px 20px 24px; }
+	& .st-card + .st-grp { margin-top: 0; }
+	& .pv-note:first-child { margin-top: 20px; }
+}

@@ -22,7 +22,7 @@
 	import CollectionPage from '../shell/CollectionPage.svelte';
 	import EmptyDetail from '../shell/EmptyDetail.svelte';
 	import ListItem from '../rows/ListItem.svelte';
-	import ListGroupLabel from '../rows/ListGroupLabel.svelte';
+	import RowGroup from '../rows/RowGroup.svelte';
 	import { ALL_TOOLS, MediaTools, toolByItem, toolMeta } from './media-tools.svelte';
 	import { setModelsState, TextTasks, VoiceDefaults, VOICE_CALL_MODEL } from './tasks.svelte';
 	import {
@@ -163,8 +163,7 @@
 >
 	{#snippet list()}
 		{#each visible as group (group.label)}
-			<ListGroupLabel label={group.label} />
-			<div class="st-card md-group">
+			<RowGroup title={group.label}>
 				{#each group.rows as row (row.id)}
 					<ListItem
 						id={row.id}
@@ -175,7 +174,7 @@
 						variant="value"
 					/>
 				{/each}
-			</div>
+			</RowGroup>
 		{:else}
 			<EmptyDetail message={`No task matches “${filter.trim()}”.`} actionLabel="Clear" onAction={() => filter = ''} />
 		{/each}

@@ -43,6 +43,7 @@
 	import ViewShell from '../../layout/view/ViewShell.svelte';
 	import ReadOnlyBanner from './ReadOnlyBanner.svelte';
 	import './settings.css';
+	import './cards.css';
 
 	interface Props {
 		/** One-shot deep link from the layout store (`encodeTarget`). */

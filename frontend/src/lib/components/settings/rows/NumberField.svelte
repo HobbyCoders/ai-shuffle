@@ -136,6 +136,7 @@
 		opacity: 0.55;
 	}
 	.st-num > span {
+		flex: none;
 		font-size: 12.5px;
 		color: var(--st-mfg);
 		padding-right: 10px;
