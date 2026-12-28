@@ -1,6 +1,7 @@
-import { get, writable } from 'svelte/store';
+import { get, writable, type Writable } from 'svelte/store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { activeSession } from '$lib/stores/active-session';
+import { projectCatalogReady } from '$lib/stores/app-data.svelte';
 import { projectNames, stepProject } from './new-chat-projects.svelte';
 
 vi.mock('$lib/stores/active-session', () => {
@@ -11,7 +12,9 @@ vi.mock('$lib/stores/active-session', () => {
 		clearProject: vi.fn(() => store.set({ project: '', projectV2Id: null }))
 	} };
 });
+const catalogState = vi.hoisted(() => ({ projectCatalogLoaded: true }));
 vi.mock('$lib/stores/app-data.svelte', () => ({
+	appData: catalogState,
 	projects: writable([{ id: 'shop', name: 'Shop' }, { id: 'notes', name: 'Notes' }]),
 	clusterProjects: writable([]), projectCatalogReady: writable(true), sessions: writable([])
 }));
@@ -42,5 +45,14 @@ describe('a swipe', () => {
 		expect(stepProject(-1)).toBe(true);
 		expect(get(activeSession).project).toBe(order[0]);
 		expect(stepProject(-1)).toBe(false);
+	});
+	it('works on the names known once the catalog has failed, and not before it answered', () => {
+		const ready = projectCatalogReady as unknown as Writable<boolean>;
+		ready.set(false);
+		catalogState.projectCatalogLoaded = false;
+		expect(stepProject(-1)).toBe(false);
+		catalogState.projectCatalogLoaded = true;
+		expect(stepProject(-1)).toBe(true);
+		ready.set(true);
 	});
 });

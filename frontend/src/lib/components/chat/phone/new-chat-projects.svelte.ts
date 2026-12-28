@@ -7,7 +7,7 @@
 import { get } from 'svelte/store';
 import { buildWorkspacePickerItems, projectRecency, rankPickerItems, selectedPickerId } from '$lib/components/layout/workspace-catalog';
 import { activeSession } from '$lib/stores/active-session';
-import { clusterProjects, projectCatalogReady, projects, sessions } from '$lib/stores/app-data.svelte';
+import { appData, clusterProjects, projectCatalogReady, projects, sessions } from '$lib/stores/app-data.svelte';
 
 export const NO_PROJECT = '';
 /** The rest are in the picker behind "More". */
@@ -54,7 +54,8 @@ export function pickProject(next: ProjectName): void {
 
 /** One project on (1) or back (-1). False at either end of the names. */
 export function stepProject(step: 1 | -1): boolean {
-	if (!get(projectCatalogReady)) return false;
+	// While the names are on the page (ProjectNames): after a failure those known so far are.
+	if (!appData.projectCatalogLoaded && !get(projectCatalogReady)) return false;
 	const { project, projectV2Id } = get(activeSession);
 	const { names, picked } = projectNames({ projects: get(projects), clusterProjects: get(clusterProjects), sessions: get(sessions), project, projectV2Id });
 	const next = names[names.findIndex((name) => name.id === picked) + step];
