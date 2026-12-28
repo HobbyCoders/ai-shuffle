@@ -115,7 +115,7 @@
 
 	/* The panel: the thumb bar's surface, where a chat has none. Its left edge sits
 	   out from the chats' so their names still line up under the agent's. */
-	.agent-row.phone { grid-template-columns: 36px minmax(0, 1fr) auto; column-gap: 12px; width: calc(100% - 20px); margin: 0 10px 14px; padding: 12px 16px 12px 10px; border: 0; border-radius: 24px; background: var(--muted); color: var(--foreground); }
+	.agent-row.phone { flex: none; grid-template-columns: 36px minmax(0, 1fr) auto; column-gap: 12px; width: calc(100% - 20px); margin: 0 10px 14px; padding: 12px 16px 12px 10px; border: 0; border-radius: 24px; background: var(--muted); color: var(--foreground); }
 	.agent-row.phone:active { background: color-mix(in oklab, var(--foreground) 7%, var(--muted)); }
 	.face { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--background); }
 	.talk { font-size: 15px; color: var(--muted-foreground); }

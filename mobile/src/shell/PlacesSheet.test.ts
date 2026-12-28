@@ -33,10 +33,10 @@ afterEach(() => {
 });
 
 describe('the menu', () => {
-	it('has every place one tap away, the most used first', async () => {
+	it('has every place one tap away, in the order of the desktop menu', async () => {
 		api.capability = {};
 		const { onOpen, onClose } = show();
-		expect(places()).toEqual(['Projects', 'Agents', 'Files', 'Settings', 'Notes', 'Pull requests', 'Automations', 'Stats', 'Docs', 'Terminal']);
+		expect(places()).toEqual(['Projects', 'Agents', 'Files', 'Notes', 'Pull requests', 'Automations', 'Stats', 'Docs', 'Terminal', 'Settings']);
 		await fireEvent.click(screen.getByRole('button', { name: 'Docs' }));
 		expect(onOpen.mock.calls[0][0]).toBe('docs');
 		expect(onClose).toHaveBeenCalledOnce();
@@ -66,6 +66,22 @@ describe('the menu', () => {
 		show({ worker: { name: null, trouble: null, label: '', onOpen: vi.fn() } });
 		expect(screen.getByRole('dialog', { name: 'Places' })).toBeTruthy();
 		expect(screen.queryByRole('button', { name: /Switch worker/ })).toBeNull();
+	});
+
+	it('finds a page as the desktop does, and has its one way out where the thumb is', async () => {
+		const { onOpen, onClose } = show();
+		const field = screen.getByRole('textbox', { name: 'Go to a page' });
+		// The keyboard comes up when it is asked for, not with the menu.
+		await tick();
+		expect(document.activeElement).not.toBe(field);
+		await fireEvent.input(field, { target: { value: 'no' } });
+		expect(places()).toEqual(['Notes']);
+		await fireEvent.keyDown(field, { key: 'Enter' });
+		expect(onOpen.mock.calls[0][0]).toBe('notes');
+		onClose.mockClear();
+		expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Close menu' }));
+		expect(onClose).toHaveBeenCalledOnce();
 	});
 
 	it('gives up its Back step before the switcher takes one', async () => {

@@ -247,7 +247,7 @@ const phoneCases = !mobileShell ? [] : [{
 		await menuButton.tap();
 		await name.waitFor({ timeout: 10_000 });
 		expect((await name.innerText()).trim() === 'Home server', 'the menu names the connected worker as the app does');
-		await menu.getByRole('button', { name: 'Close', exact: true }).tap();
+		await menu.getByRole('button', { name: 'Close menu', exact: true }).tap();
 		await menu.waitFor({ state: 'hidden', timeout: 5000 });
 		expect(await page.getByRole('button', { name: /Switch worker$/ }).filter({ visible: true }).count() === 0, 'home does not repeat the worker');
 

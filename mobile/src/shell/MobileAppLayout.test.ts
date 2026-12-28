@@ -37,7 +37,7 @@ vi.mock('$lib/stores/active-session', async () => {
 });
 vi.mock('$lib/stores/app-data.svelte', async () => {
 	const { writable } = await import('svelte/store');
-	return { appData: { current: { sessions: [] } }, projects: writable([]), sessions: writable([]), sessionListStatus: writable('loading') };
+	return { appData: { current: { sessions: [] } }, projects: writable([]), profiles: writable([]), sessions: writable([]), sessionListStatus: writable('loading') };
 });
 // Going home changes the screen at once; the history walk behind it is tested in lib/navigation.
 vi.mock('$lib/services/session-navigation', async () => {
@@ -204,7 +204,7 @@ describe('the phone shell in the Android app', () => {
 		const named = await within(menu).findByRole('button', { name: 'Connected to DesktopWorker. Switch worker' });
 		expect(named.textContent?.trim()).toBe('DesktopWorker');
 		expect(screen.getAllByRole('button', { name: /Switch worker/, hidden: true })).toEqual([named]);
-		await fireEvent.click(within(menu).getByRole('button', { name: 'Close' }));
+		await fireEvent.click(within(menu).getByRole('button', { name: 'Close menu' }));
 		phoneHome.open = false;
 		await tick();
 		const described = screen.getByRole('button', { name: 'Chat actions' }).getAttribute('aria-describedby')!;

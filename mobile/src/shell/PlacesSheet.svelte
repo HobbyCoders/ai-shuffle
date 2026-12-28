@@ -1,8 +1,9 @@
 <script lang="ts">
 	/**
 	 * PlacesSheet: the phone's menu, a sheet around the places (PlacesNav, shared
-	 * with the desktop). The connected worker's name is the title, and the way to
-	 * switch.
+	 * with the desktop). It opens out of the bar at the thumb, whose place the way
+	 * out and the field that finds a page take. The connected worker's name is the
+	 * title, and the way to switch.
 	 */
 	import { tick, type ComponentProps } from 'svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
@@ -25,11 +26,13 @@
 
 {#snippet heading()}<div class="worker"><WorkerName worker={{ ...worker, onOpen: switchWorker }} slideTo /></div>{/snippet}
 
-<PhoneSheet {open} title="Places" heading={worker.name ? heading : null} fromBar marker="placesSheet" initialFocus="[data-places] button" {onClose}>
+<PhoneSheet {open} title="Places" heading={worker.name ? heading : null} fromBar closeButton={false} marker="placesSheet" initialFocus="[data-places] .on" {onClose}>
 	<PlacesNav {open} {onClose} {onOpen} {isAdmin} />
 </PhoneSheet>
 
 <style>
-	/* Centred on the sheet, under its handle: the left gives up what Close takes on the right. */
-	.worker { display: flex; justify-content: center; padding-left: 30px; }
+	/* Centred on the sheet, under its handle: the header has 14px more on the left. */
+	.worker { display: flex; justify-content: center; padding-right: 14px; }
+	/* The list scrolls and the field stays; both are set like the bar they came out of. */
+	:global(.phone-sheet:has(> .phone-sheet-body [data-places]) > .phone-sheet-body) { --place-height: 44px; --bar-height: 58px; --bar-pad: 9px; display: flex; margin-top: 0; padding: 0; overflow: hidden; }
 </style>

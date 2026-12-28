@@ -1,8 +1,8 @@
 /**
- * A new chat's "Runs on" on the phone composer's panel (#705): the desktop's
- * own worker picker, opened as a sheet over the panel. The other tests stub
- * it; this one renders it, so its hosted menu and its dropdown id are checked
- * end to end.
+ * The worker a new chat runs on, by name on its page (#705; there since
+ * 2026-12-27): the desktop's own picker, opened as a sheet. The other tests
+ * stub it; this one renders it, so its hosted menu and its dropdown id are
+ * checked end to end. The panel no longer has it.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/svelte';
@@ -36,7 +36,7 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.hoisted(() => {
-	vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 	vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404, json: async () => ({}) }));
 });
 
@@ -87,18 +87,19 @@ afterEach(() => {
 
 describe('Runs on for a new chat', () => {
 	it('opens the worker picker as a sheet, and a pick sets the worker and closes it', async () => {
-		render(PanelAndSheet, { props: { newChat: true } });
-		const panel = document.querySelector<HTMLElement>('.composer-panel')!;
+		render(PanelAndSheet, { props: { newChat: true, page: true, open: false } });
+		const page = document.querySelector<HTMLElement>('.where')!;
 		const sheet = document.querySelector<HTMLElement>('.mcp')!;
-		await fireEvent.click(await within(panel).findByRole('button', { name: /DesktopWorker/ }));
+		await fireEvent.click(await within(page).findByRole('button', { name: /DesktopWorker/ }));
 		const runsOn = sheet.querySelector<HTMLElement>('[data-page="runner"]')!;
 		await waitFor(() => expect(sheet.getAttribute('aria-label')).toBe('Runs on'));
-		expect(panel.querySelector('[role="menu"]')).toBeNull();
+		expect(page.querySelector('[role="menu"]')).toBeNull();
+		expect(document.querySelector('.composer-panel')).toBeNull();
 		await fireEvent.click(await within(runsOn).findByRole('menuitemradio', { name: /ServerWorker/ }));
 		expect(activeSession.current.deviceIntent).toEqual({ id: 'unraid', name: 'ServerWorker' });
 		await waitFor(() => expect(sheet.getAttribute('aria-hidden')).toBe('true'));
 		// The list stays while the sheet slides out, then goes.
 		await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull(), { timeout: 1500 });
-		expect(within(panel).getByRole('button', { name: /ServerWorker/ })).toBeTruthy();
+		expect(within(page).getByRole('button', { name: /ServerWorker/ })).toBeTruthy();
 	});
 });

@@ -1,18 +1,22 @@
 <script lang="ts">
 	/**
-	 * PlacesNav: what the menu holds, on the phone (PlacesSheet) and on the
-	 * desktop (DeskMenu). Every place is one tap: the four used most are large,
-	 * the rest are quiet beside them. A place says one short fact when there is
-	 * something to know (place-facts), and one this viewer cannot open is left out.
+	 * PlacesNav: what the menu holds, the same on the phone (PlacesSheet) and on
+	 * the desktop (DeskMenu) (owner, 2026-12-27). Every page in big type, in one
+	 * list, and a field that finds a page by its first letters. One page always
+	 * stands out: the one under the mouse or the arrow keys, else the first match,
+	 * else the page that is open. Enter goes there. A page can say one short fact
+	 * after its name (place-facts), and one this viewer cannot open is left out.
 	 */
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { hasShellBridge, openNativeAppSettings, openPhoneSection } from '$lib/api/native-shell';
 	import { terminalAccess } from '$lib/terminal/gating';
 	import { terminals } from '$lib/stores/terminals.svelte';
 	import { sessionOwnerBoundary } from '$lib/stores/session-owner';
+	import { profiles, projects } from '$lib/stores/app-data.svelte';
 	import { activeView, type ViewType } from '$lib/stores/layout.svelte';
 	import { preloadPanelForView } from '$lib/components/deck/lazy/panels';
-	import { loadPlaceFacts, placeFact } from './place-facts.svelte';
+	import MenuButton from './MenuButton.svelte';
+	import { loadPlaceFacts, placeFact, quietFact } from './place-facts.svelte';
 
 	interface Props {
 		open: boolean;
@@ -20,12 +24,14 @@
 		/** Go there; `name` is the word that was tapped. */
 		onOpen: (feature: ViewType, name: HTMLElement) => void;
 		isAdmin?: boolean;
+		onCheckUpdates?: (() => void) | null;
+		/** The field stands over the bar the menu came out of, with the way out beside it. Else it is on top. */
+		foot?: boolean;
 	}
 
-	let { open, onClose, onOpen, isAdmin = false }: Props = $props();
+	let { open, onClose, onOpen, isAdmin = false, onCheckUpdates = null, foot = true }: Props = $props();
 
-	interface Place { id: ViewType; label: string; members?: ViewType[] }
-	const SETTINGS_MEMBERS: ViewType[] = ['plugins', 'mcp', 'hooks'];
+	interface Row { id: string; label: string; view?: ViewType; members?: ViewType[]; go?: () => void }
 
 	// The worker's own answer decides whether there is a terminal to open.
 	onMount(() => { if (isAdmin) void terminals.ensureCapability(); });
@@ -36,97 +42,157 @@
 		if (open) loadPlaceFacts(isAdmin);
 	});
 
-	const main = $derived<Place[]>([
-		{ id: 'project', label: 'Projects' },
-		{ id: 'build', label: 'Agents', members: ['profile'] },
-		{ id: 'file-browser', label: 'Files' },
-		isAdmin ? { id: 'settings', label: 'Settings', members: SETTINGS_MEMBERS } : { id: 'notes', label: 'Notes' }
+	const place = (view: ViewType, label: string, members?: ViewType[]): Row => ({ id: view, label, view, members });
+	const rows = $derived<Row[]>([
+		place('project', 'Projects'),
+		place('build', 'Agents', ['profile']),
+		place('file-browser', 'Files'),
+		place('notes', 'Notes'),
+		place('prs', 'Pull requests'),
+		...(isAdmin ? [place('automations', 'Automations')] : []),
+		place('stats', 'Stats'),
+		place('docs', 'Docs'),
+		...(terminalReady ? [place('terminal', 'Terminal')] : []),
+		// Settings holds the app's own pages (account, workers, phone tools). A viewer
+		// without Settings still has to reach them.
+		...(isAdmin ? [place('settings', 'Settings', ['plugins', 'mcp', 'hooks'])]
+			: hasShellBridge() ? [{ id: 'this-phone', label: 'This phone', go: () => { if (!openPhoneSection('account')) openNativeAppSettings(); } }] : []),
+		...(onCheckUpdates ? [{ id: 'updates', label: 'Check for updates', go: onCheckUpdates }] : [])
 	]);
-	const rest = $derived<Place[]>([
-		...(isAdmin ? [{ id: 'notes' as const, label: 'Notes' }] : []),
-		{ id: 'prs', label: 'Pull requests' },
-		...(isAdmin ? [{ id: 'automations' as const, label: 'Automations' }] : []),
-		{ id: 'stats', label: 'Stats' },
-		{ id: 'docs', label: 'Docs' },
-		...(terminalReady ? [{ id: 'terminal' as const, label: 'Terminal' }] : [])
-	]);
-	// Settings holds the app's own pages (account, workers, phone tools). A viewer
-	// without Settings still has to reach them.
-	const phonePage = $derived(!isAdmin && hasShellBridge());
-	function openPhonePage() {
-		onClose();
-		if (!openPhoneSection('account')) openNativeAppSettings();
-	}
-
 	const current = $derived($activeView?.type ?? null);
+	const isCurrent = (row: Row) => !!current && (row.view === current || !!row.members?.includes(current));
 
-	function go(place: Place, event: MouseEvent) {
-		const name = (event.currentTarget as HTMLElement).querySelector<HTMLElement>('.nm')!;
-		onOpen(place.id, name);
+	let query = $state('');
+	let aimed = $state<string | null>(null);
+	let field = $state<HTMLInputElement>();
+	let list = $state<HTMLElement>();
+	const wanted = $derived(query.trim().toLowerCase());
+	/** By the start of the name, or of a word in it. */
+	const shown = $derived(rows.filter(({ label }) => ` ${label.toLowerCase()}`.includes(` ${wanted}`)));
+	const at = $derived(shown.find((row) => row.id === aimed) ?? (wanted ? undefined : shown.find(isCurrent)) ?? shown[0]);
+
+	/** What waits for the owner comes first; else a quiet count or time. */
+	const count = (id: string) => (id === 'project' ? $projects.length : id === 'build' ? $profiles.length : 0) || null;
+	const quiet = (id: string) => quietFact(id) ?? count(id);
+
+	/** The button's two lines cross into the way out once the menu is there. */
+	let crossed = $state(false);
+	onMount(() => {
+		const frame = requestAnimationFrame(() => { crossed = true; });
+		return () => cancelAnimationFrame(frame);
+	});
+
+	const button = (row: Row) => list?.querySelector<HTMLElement>(`[data-slide-to="${row.id}"]`);
+	function go(row: Row) {
+		if (row.view) {
+			const name = button(row)?.querySelector<HTMLElement>('.nm');
+			if (name) onOpen(row.view, name);
+			onClose();
+			return;
+		}
+		// These open something over the page: once the menu has given up its Back step.
 		onClose();
+		row.go?.();
+	}
+	function aim(row: Row) {
+		aimed = row.id;
+		if (row.view) preloadPanelForView(row.view);
+	}
+	function keydown(event: KeyboardEvent) {
+		if (!open || event.isComposing || event.defaultPrevented) return;
+		const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+		if (step) {
+			event.preventDefault();
+			if (!at) return;
+			const next = shown[(shown.indexOf(at) + step + shown.length) % shown.length];
+			aim(next);
+			button(next)?.focus();
+		} else if (event.key === 'Enter' && event.target === field) {
+			event.preventDefault();
+			if (at) go(at);
+		} else if (event.target !== field && (event.key === 'Backspace' || (event.key.length === 1 && event.key !== ' ')) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+			// Letters always find a page: the key itself lands in the field.
+			field?.focus({ preventScroll: true });
+		}
+	}
+	function typed() {
+		aimed = null;
+		void tick().then(() => { if (list) list.scrollTop = 0; });
 	}
 </script>
 
-{#snippet link(place: Place, i: number)}
-	{@const fact = placeFact(place.id)}
-	<button type="button" style:--i={i} data-slide-to={place.id} aria-current={current === place.id || (current && place.members?.includes(current)) ? 'page' : undefined}
-		onpointerenter={() => preloadPanelForView(place.id)} onpointerdown={() => preloadPanelForView(place.id)} onclick={(event) => go(place, event)}><span class="nm">{place.label}</span>{#if fact}{' '}<span class="fact">{fact}</span>{/if}</button>
-{/snippet}
+<svelte:window onkeydowncapture={keydown} />
 
-<nav class="places" aria-label="Places" data-places>
-	<div class="main">{#each main as place, i (place.id)}{@render link(place, i)}{/each}</div>
-	<div class="rest">
-		{#each rest as place, i (place.id)}{@render link(place, main.length + i)}{/each}
-		{#if phonePage}<button type="button" style:--i={main.length + rest.length} data-slide-to="this-phone" onclick={openPhonePage}>This phone</button>{/if}
+<div class="places" class:foot>
+	<nav bind:this={list} aria-label="Places" data-places>
+		{#each shown as row (row.id)}
+			{@const waits = placeFact(row.id)}
+			{@const fact = waits ?? quiet(row.id)}
+			<button type="button" class:on={row === at} class:small={row.id === 'updates'} data-slide-to={row.id} aria-current={isCurrent(row) ? 'page' : undefined}
+				onpointerenter={() => aim(row)} onfocus={() => aim(row)} onclick={() => go(row)}><span class="nm">{row.label}</span>{#if fact}{' '}<span class="fact" class:waits>{fact}</span>{/if}</button>
+		{/each}
+		<p class="none" role="status">{shown.length ? '' : 'No page by that name.'}</p>
+	</nav>
+	<div class="find">
+		{#if foot}<MenuButton open={crossed} label="Close menu" onOpen={onClose} {onClose} />{/if}
+		<input bind:this={field} bind:value={query} oninput={typed} type="text" placeholder="Go to a page" aria-label="Go to a page" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" />
 	</div>
-</nav>
+</div>
 
 <style>
-	button {
+	.places { display: flex; flex: 1; flex-direction: column-reverse; min-width: 0; min-height: 0; }
+	.places.foot { flex-direction: column; }
+	nav { min-height: 0; padding: 0 0 12px; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; }
+	nav::-webkit-scrollbar { display: none; }
+	.foot nav { padding: 12px 0 6px; }
+
+	nav button {
 		display: flex;
-		flex: none;
-		flex-wrap: wrap;
-		align-items: baseline;
-		align-content: center;
-		gap: 0 6px;
+		align-items: center;
+		gap: 10px;
+		box-sizing: border-box;
 		width: 100%;
-		min-height: 44px;
+		min-height: var(--place-height, 40px);
+		padding: 0 22px;
 		border: 0;
-		padding: 0;
 		background: none;
-		color: var(--foreground);
+		color: color-mix(in oklab, var(--foreground) 62%, var(--popover));
 		font: inherit;
+		font-size: 26px;
+		font-weight: 620;
+		line-height: 1.3;
+		letter-spacing: -0.025em;
 		text-align: left;
 		cursor: pointer;
 		-webkit-tap-highlight-color: transparent;
-		transition: opacity var(--dur-quick) ease, translate var(--dur-quick) var(--spring-quick, ease);
-		animation: place-in var(--dur-move) var(--spring-move) calc(30ms + var(--i) * 14ms) backwards;
+		transition: color 0.16s ease, translate 0.3s var(--spring-move);
 	}
-	@keyframes place-in { from { opacity: 0; translate: 0 14px; } }
-	/* Two columns with rows of one height, spread over the taller one: the first
-	   and the last places share a baseline however many there are. The small text
-	   sits lower by the difference of the two sizes. Large text puts one column
-	   under the other. */
-	.places { display: flex; flex-wrap: wrap; gap: 8px 16px; padding-bottom: 8px; font-size: 17px; }
-	.places > div { display: flex; flex-direction: column; justify-content: space-between; }
-	.main { flex: 1 1 6.4em; gap: 10px; }
-	.rest { position: relative; top: 0.235em; flex: 100 1 7em; gap: 4px; min-width: min-content; max-width: 10.2em; }
-	.rest:has(> :nth-child(6)) { gap: 0; }
-	.main button { font-size: 28px; font-weight: 600; line-height: 1.28; letter-spacing: -0.022em; }
-	.rest button { line-height: 1.4; color: var(--muted-foreground); }
-	.nm { white-space: nowrap; }
-	.fact { font-size: 14px; line-height: 1.3; white-space: nowrap; color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); animation: fact-in var(--dur-move) ease; }
+	.nm { flex: none; }
+	/* On the name's own baseline. */
+	.fact { min-width: 0; margin-top: 0.55em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 400; letter-spacing: 0; font-variant-numeric: tabular-nums; color: var(--muted-foreground); animation: fact-in var(--dur-move) ease; }
+	.fact.waits { font-weight: 500; color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); }
 	@keyframes fact-in { from { opacity: 0; } }
+	nav .small { min-height: 34px; margin-top: 4px; font-size: 15px; font-weight: 450; letter-spacing: 0; }
 
-	button[aria-current='page'] .nm { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 7px; text-decoration-color: var(--primary); }
-	button:active { opacity: 0.45; transition: none; }
-	button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 10px; }
-	:global([data-menu-slide]) button:focus-visible { outline: none; }
-	/* A finger sliding over the menu: the place under it stands out, the rest step back. */
-	.places:has(:global([data-under])) button:not(:global([data-under])) { opacity: 0.35; }
-	button:global([data-under]) { translate: 8px 0; }
+	/* Where Enter, a tap or letting go leads. A finger that slides marks it itself (menu-slide). */
+	nav:not(:has(:global([data-under]))) .on, nav button:global([data-under]) { color: var(--foreground); translate: 6px 0; }
+	nav button[aria-current='page'] .nm { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px; text-decoration-color: var(--primary); }
+	nav button:active { opacity: 0.55; }
+	nav button:focus-visible { outline: none; }
+	/* The colour alone is too little there. */
+	@media (forced-colors: active) { nav button:focus-visible { outline: 2px solid; outline-offset: -2px; } }
+	.none { margin: 0; padding: 4px 22px 8px; font-size: 16px; color: var(--muted-foreground); }
+	.none:empty { display: none; }
+
+	/* In the bar's place: its height, and its button where the bar has it. */
+	.find { display: flex; flex: none; align-items: center; height: var(--bar-height, 52px); padding: 0 22px; }
+	.foot .find { padding: 0 16px 0 var(--bar-pad, 5px); }
+	input { flex: 1; min-width: 0; height: 42px; padding: 0; border: 0; outline: none; background: none; color: inherit; font: inherit; font-size: 16px; }
+	.foot input { padding-left: 10px; }
+	input::placeholder { color: var(--muted-foreground); opacity: 1; }
+
 	@media (prefers-reduced-motion: reduce) {
-		button, .fact { animation: none; transition: none; }
-		button:global([data-under]) { translate: none; }
+		nav button { transition: none; }
+		.fact { animation: none; }
 	}
 </style>

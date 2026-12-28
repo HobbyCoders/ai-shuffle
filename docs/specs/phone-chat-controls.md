@@ -182,7 +182,7 @@ Rewritten 2026-12-25, after the owner called the first version's submenus too cl
 
 A menu of plain actions has no large line, because none of them is the likely one: Chat actions shows every action at one size with its icon (Rename, Fork, Copy chat ID, then More). Settle and Snooze are swipes on the chat's row in the list and are not repeated there (owner, 2026-12-26).
 
-The menu of places is another exception: it has no More. Every place is one tap, the four used most large on the left and the rest small beside them. A place says one short fact only when there is something to know, and the connected worker's name is the title. Pressing the menu button, sliding up to a place and letting go is one movement (`mobile/src/shell/menu-slide.ts`).
+The menu of places is another exception: it has no More. The phone and the desktop show the same one (owner, 2026-12-27; `PlacesNav`): every page in one list of 26px words, each one tap. It opens out of the bar, and the bar's place becomes the way out and a field that finds a page by its first letters. One page stands out: the one under the finger, the mouse or the arrow keys, else the first match. A page can say one short fact after its name, in the warning colour when something waits for the owner. On the phone the connected worker's name is the title. Pressing the menu button, sliding up to a place and letting go is one movement (`mobile/src/shell/menu-slide.ts`).
 
 - **One large line** (28 px) is what the person most likely wants. The rows under it are 52 px high with 17 px text, no icons (a menu of plain actions has them), no dividers and no section headings.
 - **One value per row**, at the right, and no sentence under it. A row that can do nothing now is not shown.
