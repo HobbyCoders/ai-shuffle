@@ -25,6 +25,7 @@
 	import { TerminalSquare } from 'lucide-svelte';
 	import { platform } from '$lib/stores/platform.svelte';
 	import { flyText } from '$lib/motion/move';
+	import { arriveUnder } from '$lib/components/layout/view/page-motion';
 	let terminalDrawer: ReturnType<typeof FilesTerminalDrawer>;
 	let terminalBusy = $state(false);
 	let narrow = $state(false);
@@ -319,9 +320,10 @@
 	function openFile(item: FileItem) {
 		folderTop = slot()?.scrollTop ?? 0;
 		const name = nameIn(item.path);
-		if (name) void flyText(name, heading);
+		if (name) void flyText(name, heading, { rise: true });
 		preview = item;
 		void tick().then(() => {
+			if (name) arriveUnder(heading());
 			slot()?.scrollTo?.({ top: 0 });
 			heading()?.focus({ preventScroll: true });
 		});

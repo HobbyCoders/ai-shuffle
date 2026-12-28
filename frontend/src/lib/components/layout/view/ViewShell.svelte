@@ -247,7 +247,7 @@ the item takes it all. `beside` keeps the column for good (a tree, Settings) and
 	.view-titlebar { position: sticky; top: 0; flex: none; height: var(--titlebar-height, 52px); margin-bottom: calc(-1 * var(--titlebar-height, 52px)); pointer-events: none; }
 	.view-shell[data-stacked] .view-titlebar { display: none; }
 	.inline-panel[hidden], .view-main-slot[hidden] { display: none; }
-	.view-shell:is([data-stacked], [data-mode='index']) .inline-panel { border-right: 0; }
+	.view-shell:is([data-stacked], [data-mode='index']) .inline-panel { border-right-width: 0; /* Its colour stays, or the line would fade in from the text's. */ }
 	.view-shell[data-stacked] .view-main-slot { box-sizing: border-box; padding-top: var(--shell-top, 0px); scrollbar-gutter: auto; }
 	.view-shell[data-mode='page'] .view-main-slot { box-sizing: border-box; padding-top: var(--shell-top, 0px); }
 	.view-shell[data-stacked][data-content-first] :global(.st-dtop .st-back) { display: none; }
