@@ -32,7 +32,11 @@
 		const opener = document.activeElement;
 		if (framed && opener instanceof HTMLElement && opener.matches('button, a')) element.focus({ preventScroll: true });
 		return () => {
-			if (opener instanceof HTMLElement && opener.isConnected && element.contains(document.activeElement)) opener.focus({ preventScroll: true });
+			// The panel is out of the page by now: a focus that was in it is on the body.
+			if (!framed || !(opener instanceof HTMLElement) || (document.activeElement ?? document.body) !== document.body) return;
+			// A row in the transcript may be drawn anew meanwhile: then the message box has it.
+			const back = opener.isConnected ? opener : document.querySelector<HTMLElement>('.chat-row [data-message-editor] .ProseMirror');
+			back?.focus({ preventScroll: true });
 		};
 	});
 	function resizeByKey(event: KeyboardEvent) {
@@ -113,7 +117,8 @@
 	button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 32px; min-height: 32px; padding: 6px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-foreground); font-size: 12px; cursor: pointer; }
 	button:hover { background: var(--muted); color: var(--foreground); }
 	button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-	.panel-content { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+	/* A view's own layers stay in it, under the edge it is dragged by. */
+	.panel-content { flex: 1; min-height: 0; min-width: 0; overflow: hidden; isolation: isolate; }
 	.resize-handle { position: absolute; inset: 0 auto 0 -4px; width: 8px; cursor: col-resize; z-index: 30; touch-action: none; }
 	.resize-handle:focus-visible { outline: none; }
 	.resize-handle:is(:hover, :focus-visible) { background: color-mix(in oklch, var(--ring) 30%, transparent); }

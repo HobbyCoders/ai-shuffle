@@ -63,7 +63,7 @@
 	import type { MainPanelHeaderContext } from './main-panel-header';
 	import StudioTopBar from './StudioTopBar.svelte';
 	import ChatEdge from './ChatEdge.svelte';
-	import { CHAT_FRAME, cornerGeometry, type ChatFrame, type ChatPlace } from './chat-frame.svelte';
+	import { CHAT_FRAME, cornerGeometry, PILL_ROOM, type ChatFrame, type ChatPlace } from './chat-frame.svelte';
 	import RunningTasksList from '$lib/components/chat/RunningTasksList.svelte';
 	import { phoneLayout } from '$lib/components/chat/phone/phone-layout.svelte';
 	import NotificationDock from '$lib/components/NotificationDock.svelte';
@@ -620,11 +620,11 @@
 	// The desktop chat has no bar: see chat-frame.svelte.ts. The phone width, and
 	// pages that still want one, keep theirs.
 	const framed = $derived(!header && !phoneLayout.active && showChatSurface);
-	let pillWidth = $state(0);
 	let cornerEl = $state<HTMLElement>();
 	let titleInView = $state(false);
 	let transcriptScrolled = $state(false);
-	const corner = $derived(cornerGeometry({ width: chatColumnWidth, pillWidth, pillTop: (pillWidth && cornerEl?.offsetTop) || 14 }));
+	const corner = $derived(cornerGeometry({ width: chatColumnWidth, pillTop: cornerEl?.offsetTop || 14,
+		git: !!activeProject && !activeIsSubagent && $gitStatus?.is_git_repo !== false }));
 	const place = $derived<ChatPlace>({
 		sessionId: activeSessionId,
 		title: headerTitle,
@@ -743,6 +743,25 @@
 			scheduleGitPoll();
 		});
 	});
+
+	// While Changes is open beside a chat at work, each finished step may have
+	// written a file: read the list again, at most every two seconds. The end of
+	// the work reads it once more, below.
+	const CHANGES_READ_MS = 2_000;
+	let changesRead: ReturnType<typeof setTimeout> | undefined;
+	$effect(() => {
+		void activeTab?.messages.length;
+		if (activeSidePanel.active !== 'changes' || !gitCheckoutBusy) {
+			clearTimeout(changesRead);
+			changesRead = undefined;
+			return;
+		}
+		changesRead ??= setTimeout(() => {
+			changesRead = undefined;
+			void git.refreshChangedFiles();
+		}, CHANGES_READ_MS);
+	});
+	onDestroy(() => clearTimeout(changesRead));
 
 	// Re-read owner status when the active chat's work ends. These fields also
 	// clear on navigation, so this is only a refresh hint, not proof of an idle
@@ -1209,8 +1228,8 @@
 			<!-- Not in the chat's own column: its panel may be wider than that is
 			     beside an open side view. -->
 			<div class="chat-corner" bind:this={cornerEl} inert={!!shownPanel && (activeSidePanel.expanded || panelOverlay)}
-				style:right={`calc(100% - ${chatColumnWidth}px + 16px)`} style:--git-shift={`${Math.max(0, 432 - chatColumnWidth)}px`}>
-				<div bind:clientWidth={pillWidth}>{@render headerActions()}</div>
+				style:right={`calc(100% - ${chatColumnWidth}px + 16px)`} style:--git-shift={`${Math.max(0, 432 - chatColumnWidth)}px`} style:--pill-room={corner.cornerRoom ? `${PILL_ROOM}px` : undefined}>
+				{@render headerActions()}
 			</div>
 		{/if}
 		{#if shownPanel}
@@ -1226,7 +1245,7 @@
 					{#if shownPanel === 'computer' && activeTab?.sessionId}
 						<ComputerUsePanel sessionId={activeTab.sessionId} {panelActions} />
 					{:else if shownPanel === 'tasks' && activeTab?.sessionId}
-						<div class="tasks-view"><RunningTasksList sessionId={activeTab.sessionId} variant="page" onClose={closeSidePanel} /></div>
+						<div class="tasks-view"><RunningTasksList sessionId={activeTab.sessionId} variant="page" beside onClose={closeSidePanel} /></div>
 					{:else if shownPanel === 'browser' && activeTab?.sessionId}
 						<LazyPanel handle={BrowserSidePanel} props={{ sessionId: activeTab.sessionId, embedded: true, panelActions }} label="the live browser" fallbackActions={panelActions} />
 					{:else if shownPanel === 'terminal' && activeTab?.sessionId}

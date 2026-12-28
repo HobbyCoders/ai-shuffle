@@ -1035,6 +1035,12 @@
 	.pills .git-btn :global(svg) { color: var(--muted-foreground); }
 	.git-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 	.pills .trigger.open { visibility: hidden; }
+	/* Where the pill meets the text it has one most width (chat-frame.svelte.ts). */
+	.pills .git-btn { max-width: var(--pill-room, none); }
+	.pills :is(.btn-label, .btn-detail) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+	/* The pill's words on their own, over the panel it becomes (pill-motion.ts). */
+	.git-actions:global(.closing) .trigger { opacity: 0; }
+	.pills .git-btn:global(.face) { position: absolute; z-index: 151; margin: 0; border-color: transparent; background: none; box-shadow: none; opacity: 1; pointer-events: none; }
 	.pills .trigger:is(.op-failed, .tone-blocked), .pills .trigger.tone-blocked .btn-detail, .pills .trigger:is(.op-failed, .tone-blocked) :global(svg) { color: var(--destructive); }
 	.pills .trigger.tone-behind :global(svg:first-child) { color: var(--warning); }
 	/* A branch stands in for the state of an unreadable checkout; its full name is in the panel. */
