@@ -50,6 +50,21 @@ describe('session side panel controls', () => {
 		await pressEscape();
 		expect(props.onClose).toHaveBeenCalledOnce();
 	});
+	it('gives the focus back to the button that opened it, or to the message box when that is gone', async () => {
+		const page = document.createElement('div');
+		page.innerHTML = '<button>Open</button><div class="chat-row"><div data-message-editor><div class="ProseMirror" tabindex="-1"></div></div></div>';
+		document.body.append(page);
+		const opener = page.querySelector('button')!;
+		for (const back of [opener, page.querySelector<HTMLElement>('.ProseMirror')!]) {
+			opener.focus();
+			const view = mount();
+			expect(view.container.querySelector('.side-panel')).toBe(document.activeElement);
+			if (back !== opener) opener.remove();
+			view.unmount();
+			expect(document.activeElement).toBe(back);
+		}
+		page.remove();
+	});
 	it('leaves Escape inside the terminal to the shell', async () => {
 		const { props, container } = mount('terminal');
 		const xterm = container.ownerDocument.createElement('div');

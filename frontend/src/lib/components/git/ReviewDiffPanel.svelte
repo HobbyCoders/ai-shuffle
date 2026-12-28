@@ -39,9 +39,13 @@
 	let reviewScope = $state<ReviewScope>('working');
 	let scope = $state<WorkingFilter>('all');
 	let collapsed = $state<Set<string>>(new Set());
-	let visible = $state<Set<string>>(new Set());
 	let collapsedDirs = $state<Set<string>>(new Set());
+	/** One more for each time the file list was read again: the contents may differ too. */
 	let revision = $state(0);
+	/** The revision each file's diff was asked at. Only what is on screen follows
+	 *  along; the rest catches up when it is scrolled to. No entry: not seen yet. */
+	let askedAt = $state<Record<string, number>>({});
+	const onScreen = new Set<string>();
 	let refreshing = $state(false);
 	const elements = new Map<string, HTMLElement>();
 	const key = (f: FileChangeInfo) => JSON.stringify([f.category, f.file]);
@@ -55,8 +59,20 @@
 	let baseLoaded = $state(false);
 	let baseError = $state<string | null>(null);
 	let baseRevision = $state(0);
-	// Working-tree edits change what the base comparison shows too.
-	const workingSignature = $derived(files.map(f => `${f.category}:${f.file}:${f.additions}:${f.deletions}`).join('|'));
+	// Every read of the list is a new array; the same one again is no news.
+	let readFiles = untrack(() => files);
+	$effect(() => {
+		const read = files;
+		untrack(() => {
+			if (read === readFiles) return;
+			readFiles = read;
+			reread();
+		});
+	});
+	function reread() {
+		revision++;
+		for (const fileKey of onScreen) askedAt[fileKey] = revision;
+	}
 
 	function setScope(next: ReviewScope) {
 		if (next === reviewScope || (next === 'base' && baseUnavailable)) return;
@@ -68,7 +84,8 @@
 	$effect(() => {
 		if (reviewScope !== 'base' || !sessionId) return;
 		const request = { project: projectId, session: sessionId };
-		void workingSignature; void baseRevision;
+		// Working-tree edits change what the base comparison shows too.
+		void revision; void baseRevision;
 		let disposed = false;
 		baseLoading = true;
 		baseError = null;
@@ -117,18 +134,18 @@
 	function observe(node: HTMLElement, fileKey: string) {
 		elements.set(fileKey, node);
 		const observer = new IntersectionObserver(entries => {
-			if (entries.some(entry => entry.isIntersecting)) {
-				visible = new Set([...visible, fileKey]);
-				observer.disconnect();
-			}
+			if (entries.at(-1)?.isIntersecting) {
+				onScreen.add(fileKey);
+				if (askedAt[fileKey] !== revision) askedAt[fileKey] = revision;
+			} else onScreen.delete(fileKey);
 		}, { rootMargin: '300px' });
 		observer.observe(node);
-		return { destroy() { observer.disconnect(); elements.delete(fileKey); } };
+		return { destroy() { observer.disconnect(); elements.delete(fileKey); onScreen.delete(fileKey); } };
 	}
 	async function reveal(file: FileChangeInfo) {
 		const fileKey = key(file);
 		collapsed = new Set([...collapsed].filter(k => k !== fileKey));
-		visible = new Set([...visible, fileKey]);
+		askedAt[fileKey] = revision;
 		onSelect(file);
 		await tick();
 		elements.get(fileKey)?.scrollIntoView({ block: 'start', behavior: 'instant' });
@@ -141,7 +158,8 @@
 	});
 	async function refresh() {
 		refreshing = true;
-		try { await git.refreshChangedFiles(); revision++; if (reviewScope === 'base') baseRevision++; }
+		const before = files;
+		try { await git.refreshChangedFiles(); if (files === before) reread(); }
 		catch { notify('Failed to refresh changes', { severity: 'error' }); }
 		finally { refreshing = false; }
 	}
@@ -227,8 +245,8 @@
 					</div>
 					{#if !collapsed.has(fileKey)}
 						<div class="file-body">
-							{#if visible.has(fileKey)}
-								<DiffViewer {projectId} {file} {mode} {wrap} refreshKey={revision} scope={reviewScope} {onAskAgent} continuous embedded onClose={() => {}} />
+							{#if fileKey in askedAt}
+								<DiffViewer {projectId} {file} {mode} {wrap} refreshKey={askedAt[fileKey]} scope={reviewScope} {onAskAgent} continuous embedded onClose={() => {}} />
 							{:else}<div class="placeholder" role="status">Loading diff…</div>{/if}
 						</div>
 					{/if}

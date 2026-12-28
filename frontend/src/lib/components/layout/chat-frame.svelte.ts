@@ -37,16 +37,20 @@ export const EDGE_ROOM = 56;
 const COLUMN = 740;
 const PILL_EDGE = 16;
 const PILL_HEIGHT = 40;
+/** The most the pill takes where it meets the text; it shortens its words there. */
+export const PILL_ROOM = 208;
 
 /**
  * Where the pill meets the text. Wide windows have it beside the column and
  * nothing gives way; in a narrower one the top edge covers the pill's height
- * and a title keeps clear of it.
+ * and a title keeps clear of it. The room is the widest pill's, whether there is
+ * one now or not: it says something else with every step, and the title and the
+ * text under it stay where they are.
  */
-export function cornerGeometry(input: { width: number; pillWidth: number; pillTop: number }): { topRoom: number; cornerRoom: number; tight: boolean } {
-	const { width, pillWidth, pillTop } = input;
+export function cornerGeometry(input: { width: number; git: boolean; pillTop: number }): { topRoom: number; cornerRoom: number; tight: boolean } {
+	const { width, git, pillTop } = input;
 	const beside = Math.max(0, (width - COLUMN) / 2);
-	const reach = pillWidth > 0 ? pillWidth + PILL_EDGE + 12 : 0;
+	const reach = git ? PILL_ROOM + PILL_EDGE + 12 : 0;
 	if (!width || beside >= reach) return { topRoom: EDGE_ROOM, cornerRoom: 0, tight: false };
 	return { topRoom: Math.max(EDGE_ROOM, pillTop + PILL_HEIGHT + 4), cornerRoom: Math.ceil(reach - beside), tight: width - reach < 360 };
 }

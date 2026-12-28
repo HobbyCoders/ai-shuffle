@@ -81,9 +81,32 @@
 	const open = $derived($openHeaderDropdown === menuId);
 	const sheet = $derived(variant === 'sheet');
 	const headWords = $derived.by(() => {
-		const at = title.trimEnd().lastIndexOf(' ') + 1;
+		// Of an endless last word only the end stays whole, or a line would hold nothing else.
+		const at = Math.max(title.trimEnd().lastIndexOf(' ') + 1, title.length - 20);
 		return { rest: title.slice(0, at), last: title.slice(at) };
 	});
+	/** The large title has two lines; one that needs more ends in an ellipsis. */
+	let cut = $state(false);
+	/** From the text's edge back to where its last visible line ends. */
+	let cutBack = $state(0);
+	function watchCut(text: HTMLElement) {
+		void title;
+		const read = () => {
+			cut = text.scrollHeight > text.clientHeight + 4;
+			if (!cut) return;
+			const box = text.getBoundingClientRect(), size = parseFloat(getComputedStyle(text).fontSize);
+			const words = document.createRange();
+			words.selectNodeContents(text);
+			const last = [...words.getClientRects()].filter((r) => r.top < box.bottom - size / 2 && r.bottom > box.bottom - size / 2);
+			const end = Math.max(...last.map((r) => r.right)) + size * 0.85; // and its ellipsis
+			cutBack = last.length ? Math.max(0, Math.round(box.right - end)) : 0;
+		};
+		read();
+		if (typeof ResizeObserver === 'undefined') return;
+		const observer = new ResizeObserver(read);
+		observer.observe(text);
+		return () => observer.disconnect();
+	}
 	/** Exports need this chat's transcript loaded, with something in it. */
 	const canExport = $derived(
 		!!sessionId && $activeSession.sessionId === sessionId && ($activeSession.messages?.length ?? 0) > 0
@@ -378,6 +401,8 @@
 	onDestroy(() => closeDropdown(menuId));
 </script>
 
+{#snippet headCaret(back = 0)}<ChevronDown class="title-caret" size={20} strokeWidth={2} aria-hidden="true" style={back ? `translate: -${back}px 0` : undefined} />{/snippet}
+
 {#if sheet}
 	{#if bound}
 		<button
@@ -475,6 +500,7 @@
 				type="button"
 				class="title-trigger"
 				class:open
+				class:cut
 				onclick={toggleMenu}
 				title={title}
 				aria-haspopup="menu"
@@ -483,7 +509,8 @@
 			>
 				{#if variant === 'head'}
 					<!-- The caret stays with the last word, wherever the line breaks. -->
-					<span class="title-text">{headWords.rest}<span class="nb">{headWords.last}<ChevronDown class="title-caret" size={20} strokeWidth={2} aria-hidden="true" /></span></span>
+					<span class="title-text" {@attach watchCut}>{headWords.rest}<span class="nb">{headWords.last}{#if !cut}{@render headCaret()}{/if}</span></span>
+					{#if cut}{@render headCaret(cutBack)}{/if}
 				{:else}
 					<span class="title-text">{title}</span>
 					<ChevronDown class="title-caret" size={variant === 'edge' ? 15 : 13} strokeWidth={2} aria-hidden="true" />
@@ -601,6 +628,9 @@
 	.title-menu.head.long { --head-size: 24px; --head-line: 32px; }
 	.head .title-trigger { display: block; width: fit-content; font-size: var(--head-size); line-height: var(--head-line); font-weight: 640; letter-spacing: -0.032em; text-align: left; white-space: normal; color: var(--foreground); }
 	.head button.title-trigger .title-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+	/* A title cut short has the caret after its cut, not in the part that is gone. */
+	.head button.title-trigger.cut { display: flex; align-items: flex-end; }
+	.head .cut :global(.title-caret) { margin: 0 0 calc((var(--head-line) - 20px) / 2 - 1px) 2px; color: var(--muted-foreground); }
 	.head .nb { white-space: nowrap; }
 	.head .nb :global(.title-caret) { display: inline-block; margin-left: 6px; vertical-align: -2px; color: var(--muted-foreground); }
 	.edge .title-trigger { font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; color: var(--foreground); }

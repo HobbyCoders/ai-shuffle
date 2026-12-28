@@ -18,7 +18,7 @@
 	 * comment about it to the current chat. Nothing is written to disk or GitHub.
 	 */
 	import { ChevronLeft, FileText, Loader2, MessageSquareText, Send, X } from 'lucide-svelte';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { highlightToInnerHtml, onHighlighterReady, resolveShikiLang } from '$lib/utils/shiki';
 	import { sanitizeHtml } from '$lib/utils/sanitize';
 	import { git } from '$lib/stores/git.svelte';
@@ -63,7 +63,7 @@
 	const resolvedMode = $derived(effectiveDiffMode(mode, viewportWidth));
 
 	// Stable primitive identity avoids refetches on status polling.
-	const requestKey = $derived(JSON.stringify([projectId, file.file, file.category, git.current.worktreeId, git.current.sessionId ?? git.current.workerTarget, refreshKey, scope]));
+	const requestKey = $derived(JSON.stringify([projectId, file.file, file.category, git.current.worktreeId, git.current.sessionId ?? git.current.workerTarget, scope]));
 
 	const lineKey = (line: DiffLine) => `${line.type}:${line.oldLineNumber}:${line.newLineNumber}`;
 	let highlightVersion = $state(0);
@@ -162,14 +162,21 @@
 	}
 
 	$effect(() => {
-		const [project, path, category, worktreeId, sessionId, , requestScope] = JSON.parse(requestKey);
+		const key = requestKey;
+		void refreshKey;
+		const [project, path, category, worktreeId, sessionId, requestScope] = JSON.parse(key);
 		let disposed = false;
-		loading = true;
-		error = null;
-		diffResponse = null;
-		parsedDiff = null;
-		sideBySidePairs = [];
-		selection = null;
+		newer = null;
+		// The same diff read again: what is on screen stays until the answer differs.
+		if (untrack(() => shownKey !== key || !!error)) {
+			loading = true;
+			error = null;
+			diffResponse = null;
+			parsedDiff = null;
+			sideBySidePairs = [];
+			selection = null;
+			shownKey = null;
+		}
 		const request = requestScope === 'base'
 			? typeof sessionId === 'string'
 				? gitApi.getBaseFileDiff(project, path, sessionId)
@@ -178,21 +185,36 @@
 		request
 			.then(resp => {
 				if (disposed) return;
-				diffResponse = resp;
-				if (!resp.is_binary && resp.diff) {
-					const parsed = parseDiff(resp.diff);
-					parsedDiff = parsed;
-					sideBySidePairs = toSideBySide(parsed.hunks);
-				}
-				loading = false;
+				// Lines being commented on are not moved from under the comment.
+				if (shownKey === key && selection) newer = resp;
+				else show(resp);
+				shownKey = key;
 			})
 			.catch(e => {
-				if (disposed) return;
+				if (disposed || (shownKey === key && selection)) return;
 				error = e?.detail || e?.message || 'Failed to load diff';
 				loading = false;
 			});
 		return () => { disposed = true; };
 	});
+	$effect(() => {
+		if (selection || !newer) return;
+		const resp = newer;
+		untrack(() => { newer = null; show(resp); });
+	});
+
+	/** The request the shown diff answers. */
+	let shownKey: string | null = null;
+	/** A later reading of it, held while lines are selected. */
+	let newer = $state.raw<gitApi.FileDiffResponse | null>(null);
+	function show(resp: gitApi.FileDiffResponse) {
+		loading = false;
+		if (diffResponse && resp.diff === diffResponse.diff && resp.is_binary === diffResponse.is_binary && resp.truncated === diffResponse.truncated) return;
+		const parsed = !resp.is_binary && resp.diff ? parseDiff(resp.diff) : null;
+		diffResponse = resp;
+		parsedDiff = parsed;
+		sideBySidePairs = parsed ? toSideBySide(parsed.hunks) : [];
+	}
 
 	// ── Line feedback ───────────────────────────────────────────────────
 	type Selection = { anchor: number; focus: number; mode: 'unified' | 'side-by-side' };

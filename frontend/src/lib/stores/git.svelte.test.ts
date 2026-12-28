@@ -828,6 +828,38 @@ describe('git store — inline mutation payloads (G6)', () => {
 		expect(git.current.diffStats).toEqual({ additions: 1, deletions: 0, files_changed: 1 });
 	});
 
+	it('empties the file list with a commit that leaves nothing, and reads it again after one that leaves some', async () => {
+		await git.loadRepository('p1', false, 'ses-1');
+		const list = (file: string) => ({ files: [{ file, category: 'modified', status: 'M', additions: 1, deletions: 0, is_binary: false }] });
+		mocks.getChangedFiles.mockResolvedValue(list('a.ts'));
+		await git.refreshChangedFiles();
+		expect(git.current.changedFiles?.map((f) => f.file)).toEqual(['a.ts']);
+
+		const clean = transformGitStatus({ is_git_repo: true, current_branch: 'feat/x', ahead: 1 });
+		mocks.commitChanges.mockResolvedValue({ success: true, message: 'ok', commit_sha: 'abc', status: clean, diff_stats: { additions: 0, deletions: 0, files_changed: 0 } });
+		await git.commitChanges('all of it');
+		expect(git.current.changedFiles).toEqual([]);
+
+		// Part of the work: the next poll reports the very status the commit did.
+		const rest = transformGitStatus({ is_git_repo: true, current_branch: 'feat/x', ahead: 2, modified: ['b.ts'] });
+		mocks.commitChanges.mockResolvedValue({ success: true, message: 'ok', commit_sha: 'def', status: rest, diff_stats: { additions: 1, deletions: 0, files_changed: 1 } });
+		await git.commitChanges('part of it');
+		mocks.getGitStatus.mockResolvedValue(rest);
+		mocks.getChangedFiles.mockResolvedValue(list('b.ts'));
+		await git.refreshStatus();
+		await vi.waitFor(() => expect(git.current.changedFiles?.map((f) => f.file)).toEqual(['b.ts']));
+	});
+
+	it('reads the file list again when only the changed lines differ', async () => {
+		await git.loadRepository('p1', false, 'ses-1');
+		mocks.getChangedFiles.mockClear();
+		mocks.getDiffStats.mockResolvedValue({ additions: 41, deletions: 7, files_changed: 1 });
+		await git.refreshDiffStats();
+		expect(mocks.getChangedFiles).toHaveBeenCalledTimes(1);
+		await git.refreshDiffStats(); // the same counts: nothing to read
+		expect(mocks.getChangedFiles).toHaveBeenCalledTimes(1);
+	});
+
 	it('a poll response that raced the commit cannot resurrect the pre-commit tree', async () => {
 		await git.loadRepository('p1', false, 'ses-1');
 
