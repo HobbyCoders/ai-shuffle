@@ -1135,7 +1135,7 @@ def _forwarded_caller(body: Dict[str, Any]) -> Optional[str]:
 
 
 async def _submit_forwarded_turn(body: Dict[str, Any], from_device: str,
-                                 command_id: Optional[str], received_at: float) -> Dict[str, Any]:
+                                 command_id: Optional[str], received_at: Optional[float] = None) -> Dict[str, Any]:
     from app.core import turn_manager
     session_id = str(body.get("session_id") or "")
     row = _require_owned(session_id)
