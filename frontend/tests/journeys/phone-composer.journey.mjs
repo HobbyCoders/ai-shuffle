@@ -678,15 +678,24 @@ await runJourney({
 					await mark('beside the panel, on its side');
 					await openChatSetup(page);
 					// In a lower one the panel covers the words, and its last setting can be reached.
-					for (const [width, height, text] of [[412, 280, ''], [412, 320, ''], [412, 380, ''], [320, 390, '200%']]) {
+					for (const [width, height, text] of [[412, 254, ''], [412, 280, ''], [412, 320, ''], [412, 380, ''], [320, 390, '200%']]) {
 						await page.setViewportSize({ width, height });
 						await page.evaluate((text) => { document.documentElement.style.fontSize = text; }, text);
 						await row('workshop-desktop-two', 'From feature/a-long-branch-name');
 						await page.waitForTimeout(700);
-						const away = composerPanel(page).locator('[data-setting="away"]');
-						await away.scrollIntoViewIfNeeded();
-						const seen = await away.evaluate((el) => { const p = document.querySelector('.composer-panel').getBoundingClientRect(); const r = el.getBoundingClientRect(); return { panel: Math.round(p.height), top: Math.round(p.top), hit: el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) }; });
-						expect(seen.panel >= 120 && seen.top >= 0 && seen.hit, `${width}×${height} ${text}: the panel is open and its settings take a tap (${JSON.stringify(seen)})`);
+						const seen = await composerPanel(page).evaluate((panel) => {
+							const inner = panel.querySelector('.inner');
+							const takesTap = (setting, scroll) => {
+								inner.scrollTop = scroll;
+								const el = panel.querySelector(`[data-setting="${setting}"]`);
+								const r = el.getBoundingClientRect();
+								return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+							};
+							const { top, height } = panel.getBoundingClientRect();
+							const page = panel.closest('.chat-island').getBoundingClientRect();
+							return { panel: Math.round(height), above: Math.round(page.top - top), first: takesTap('model', 0), last: takesTap('away', inner.scrollHeight) };
+						});
+						expect(seen.panel >= 120 && seen.above <= 0 && seen.first && seen.last, `${width}×${height} ${text}: the panel is open and its settings take a tap (${JSON.stringify(seen)})`);
 					}
 					await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
 					// The second is a split screen: wider than high, and too narrow for two halves.
