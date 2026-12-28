@@ -231,8 +231,9 @@ html:root .phone-composer.new-page .chat-island { container: new-page / size; }
 /* The list, or a worker's setup, takes what it needs, and leaves the words their lines. */
 html:root .phone-composer.new-page:is(.list-open, :has(.ncs)) .input-area { grid-template-rows: minmax(44px, 30%) minmax(0, 1fr) 44px; }
 html:root .phone-composer.new-page.tools-open .input-area { grid-template-rows: minmax(44px, 1fr) minmax(0, calc(var(--panel-height, 330px) + var(--branch-height, 110px))) 44px; }
-/* The panel leaves a line of words, their line and its branch in view, and scrolls. */
-html:root .phone-composer.new-page .composer-panel { max-height: calc(100cqh - var(--branch-height, 110px) - 110px); }
+/* The panel leaves a line of words, their line and its branch in view, and scrolls.
+   Where that is too low to use, a split screen or large text, it covers them while it is open. */
+html:root .phone-composer.new-page .composer-panel { max-height: max(calc(100cqh - var(--branch-height, 110px) - 110px), min(120px, calc(100cqh - 66px))); }
 html:root .phone-composer.new-page .composer-surface { opacity: 0; }
 
 html:root .phone-composer.new-page .textarea-wrapper { position: relative; z-index: 1; grid-row: 1; display: flex; flex-direction: column; justify-content: flex-end; align-self: stretch; min-height: 0; padding: 0 8px 0 10px; }
@@ -270,10 +271,6 @@ html:root .phone-composer.new-page .textarea-wrapper .autocomplete-panel { right
 @container new-page (max-height: 190px) {
 	html:root .phone-composer.new-page .input-area > .new-chat-start { height: 44px; min-height: 0; overflow: clip; }
 	html:root .phone-composer.new-page .new-chat-start > :not(.fork-line) { display: none; }
-}
-/* A low split screen has no room for the panel under the words: it covers them while it is open. */
-@container new-page (max-height: 320px) {
-	html:root .phone-composer.new-page .composer-panel { max-height: calc(100cqh - 66px); }
 }
 /* A phone on its side is too low for the panel under the words: they stand side by side.
    A split screen can be as low without the width for two halves. */
