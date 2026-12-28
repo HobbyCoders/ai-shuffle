@@ -2,7 +2,7 @@
 import { closeSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runJourney } from './runner.mjs';
-import { gotoApp, showSidebar } from './lib/app.mjs';
+import { gotoApp, openPlace } from './lib/app.mjs';
 import { startClaudeAuthWorker } from './lib/claude-auth-worker.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
@@ -76,8 +76,7 @@ await runJourney({
 				closeSync(marker);
 			}
 			await gotoApp(page, { urls: { ui: origin } }, '/');
-			const sidebar = await showSidebar(page);
-			await sidebar.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Settings', exact: true }).click();
+			await openPlace(page, 'Settings');
 			await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('button', { name: 'Providers', exact: true }).click();
 			await page.locator('[data-settings-item="provider:claude"]:visible').first().click();
 			await page.getByText(/Update all workers before relying on a switch/).waitFor();

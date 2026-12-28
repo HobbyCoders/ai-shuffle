@@ -4,7 +4,7 @@
 // produced by real UI sends through the devloop's fake providers; the long
 // error/Stop case specifically requires the seeded Claude Code CLI project.
 import { writeFileSync } from 'node:fs';
-import { ERROR_ROW_PROBE, api, composer, composerPanel, errorRow, expect, gotoApp, pick, pickAgent, pickProject, scriptTag, seededChatId, typeAndSend, uniq, waitChat, waitChatOpen, waitSeated, waitTurnSettled } from './lib/app.mjs';
+import { ERROR_ROW_PROBE, api, composer, errorRow, expect, gotoApp, pickAgent, pickProject, scriptTag, seededChatId, typeAndSend, uniq, waitChat, waitChatOpen, waitSeated, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 import { runJourney } from './runner.mjs';
 
@@ -136,12 +136,8 @@ async function openClaude(ctx, { history = false } = {}) {
 	} else {
 		await gotoApp(page, status, prefix(variant));
 		await waitChat(page, { surface: 'new', loading: 'false' });
-		const hero = page.getByRole('region', { name: 'New chat' });
-		const menu = page.getByRole('menu', { name: 'Agent selection' });
-		await pick(hero.getByRole('button', { name: /^Agent:/ }), menu,
-			menu.getByRole('button', { name: 'Dev (Claude Code)', exact: true }),
-			hero.getByRole('button', { name: 'Agent: Dev (Claude Code)' }));
-		await pickProject(page, hero);
+		await pickAgent(page, 'Dev (Claude Code)');
+		await pickProject(page);
 	}
 	await composer(page).waitFor();
 	// The baseline seed starts empty. Build long history by actually sending to
@@ -169,7 +165,7 @@ async function openHistory(ctx) {
 
 async function pickNativeAgent({ page, variant }) {
 	const inMobileShell = mobile && variant.viewport === 'phone';
-	await pickAgent(page, inMobileShell ? composerPanel(page) : page);
+	await pickAgent(page);
 }
 
 // These cases measure established queue/handoff geometry, not rapid-start

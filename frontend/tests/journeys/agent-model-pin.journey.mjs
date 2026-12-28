@@ -6,7 +6,7 @@
 // Only a throwaway instance's cookie may save an agent; on an installed worker
 // the same cookie stays read-only (tests/api/test_preview_project_management.py).
 import { runJourney } from './runner.mjs';
-import { api, expect, gotoApp, isPhone, showSidebar } from './lib/app.mjs';
+import { api, expect, gotoApp, isPhone, openPlace, showSidebar } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const AGENT = 'dev-agent';
@@ -39,8 +39,7 @@ async function restoreAgent(page, seeded) {
 }
 
 async function openAgentModels(page, variant) {
-	if (isPhone(variant)) await showSidebar(page);
-	await page.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Agents', exact: true }).click();
+	await openPlace(page, 'Agents');
 	await page.locator('[data-settings-item]').filter({ hasText: 'Dev agent' }).first().click();
 	await page.getByRole('tab', { name: /^Models/ }).click();
 	await page.getByRole('radiogroup', { name: 'Model for this agent' }).waitFor();

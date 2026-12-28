@@ -31,6 +31,7 @@ import {
 	gotoApp,
 	pick,
 	pickAccess,
+	pickAgent,
 	pickProject,
 	rowIds,
 	typeAndSend,
@@ -47,21 +48,22 @@ const READ_REPLY = 'Read 45,000 characters.';
 const FOLDED = /^Show work details: .*compacted the context/i;
 
 const cards = (page) => page.locator('[data-testid="compaction-card"]');
-const meter = (page) => page.getByRole('button', { name: /^Context and usage — / }).first();
+const meter = (page) => page.getByRole('button', { name: /^Context and usage: / });
 
 /**
- * The meter's words: the ring on the composer, at every width (a phone keeps it
- * on the quick bar). `evidence` is for a failure's message only and is never parsed.
+ * The meter's words: the context reading on the open chat's status line, at
+ * every width. Empty before the first reading (a new chat has no status line).
+ * `evidence` is for a failure's message only and is never parsed.
  */
 async function meterLabel(page) {
-	return { label: (await meter(page).getAttribute('aria-label')) || '', evidence: '' };
+	return { label: (await meter(page).count()) ? await meter(page).getAttribute('aria-label') : '', evidence: '' };
 }
 
 /** The context meter's reading as a number (percent, or tokens when the window is unknown). */
 async function meterReading(page) {
 	const { label: words, evidence } = await meterLabel(page);
 	const label = evidence ? `${words} (${evidence})` : words;
-	const percent = words.match(/(\d+)% (?:of context window )?used/);
+	const percent = words.match(/context is (\d+)% full/);
 	if (percent) return { label, value: Number(percent[1]) };
 	const tokens = words.match(/([\d.,]+)\s*([kKmM]?) tokens/);
 	if (!tokens) return { label, value: NaN };
@@ -122,16 +124,8 @@ async function openClaudeChat(ctx) {
 	}
 	await gotoApp(page, status);
 	await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
-	const hero = page.getByRole('region', { name: 'New chat' });
-	await hero.waitFor();
-	const agentMenu = page.getByRole('menu', { name: 'Agent selection' });
-	await pick(
-		hero.getByRole('button', { name: /^Agent:/ }),
-		agentMenu,
-		agentMenu.getByRole('button', { name: CLAUDE_AGENT, exact: true }),
-		hero.getByRole('button', { name: `Agent: ${CLAUDE_AGENT}` })
-	);
-	await pickProject(page, hero, PROJECT);
+	await pickAgent(page, CLAUDE_AGENT);
+	await pickProject(page, PROJECT);
 	await pickAccess(page, 'Bypass');
 	await page.waitForTimeout(800);
 }

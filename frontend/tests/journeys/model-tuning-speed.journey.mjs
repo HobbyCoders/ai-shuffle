@@ -9,7 +9,7 @@
 //                      the bar stays open and nothing moves; a drag of the bar never
 //                      presses it; the panel has no speed of its own
 import { runJourney } from './runner.mjs';
-import { api, closeChatSetup, composerPanel, expect, gotoApp, openChatSetup, seededChatId, showSidebar, waitChat, waitChatOpen } from './lib/app.mjs';
+import { api, closeChatSetup, composerPanel, expect, gotoApp, openChatSetup, openModelPicker, openPlace, seededChatId, waitChat, waitChatOpen } from './lib/app.mjs';
 
 const model = 'gpt-6.1-sol';
 const otherModel = 'gpt-6-astra';
@@ -49,13 +49,13 @@ async function newChatSpeed(page, tier) {
   // The global New chat shortcut also works while narrow Settings owns the screen.
   await page.keyboard.press('Control+n');
   await waitChat(page, { surface: 'new' });
-  await page.getByRole('button', { name: /^Model: / }).filter({ visible: true }).click();
-  const picker = page.getByRole('dialog', { name: 'Choose model' });
+  const picker = await openModelPicker(page);
   await picker.getByRole('option', { name: /^GPT-6\.1 Sol/ }).click();
-  // The effort card's corner bolt names the tier.
-  await page.getByRole('button', { name: /^Effort: / }).filter({ visible: true }).click({ timeout: 8_000 });
-  await page.getByRole('button', { name: `Speed: ${tier}`, exact: true }).filter({ visible: true }).waitFor();
-  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'hidden' });
+  // The bolt after the effort bar, in the panel, names the tier.
+  await openChatSetup(page);
+  await composerPanel(page).getByRole('button', { name: `Speed: ${tier}`, exact: true }).waitFor({ timeout: 8_000 });
+  await closeChatSetup(page, true);
 }
 
 async function waitSaved(page, values) {
@@ -67,11 +67,13 @@ async function waitSaved(page, values) {
   }
 }
 
-// Desktop only: the effort card's corner bolt steps Standard → Fast → Ultrafast
+// Desktop only: the bolt in a new chat's panel steps Standard → Fast → Ultrafast
 // → Standard, and a new chat's pick is the model's saved speed.
 async function boltCycle(page) {
-  await page.getByRole('button', { name: /^Effort: / }).filter({ visible: true }).click({ timeout: 8_000 });
-  const bolt = page.getByTestId('speed-bolt').filter({ visible: true });
+  await openChatSetup(page);
+  // The panel springs open: measure the bolt where it comes to rest.
+  await composerPanel(page).evaluate((el) => Promise.allSettled(el.getAnimations().map((motion) => motion.finished)));
+  const bolt = composerPanel(page).getByTestId('speed-bolt');
   await bolt.and(page.getByRole('button', { name: 'Speed: Standard', exact: true })).waitFor();
   const tier = (name) => bolt.and(page.getByRole('button', { name: `Speed: ${name}`, exact: true })).waitFor();
   // Clicks on one spot, as a person does: the bolt must not move mid-cycle.
@@ -88,7 +90,7 @@ async function boltCycle(page) {
   spot = () => page.mouse.click(box.x + 4, box.y + box.height / 2);
   await spot();
   await tier('Standard');
-  expect(await page.locator('.effort-pop-card').count() === 1, 'the card stays open after leaving Ultrafast');
+  expect(await composerPanel(page).isVisible(), 'the panel stays open after leaving Ultrafast');
   await waitSaved(page, [false, null]);
   await spot();
   await tier('Fast');
@@ -97,7 +99,7 @@ async function boltCycle(page) {
   await spot();
   await tier('Standard');
   await waitSaved(page, [false, null]);
-  await page.keyboard.press('Escape');
+  await closeChatSetup(page, true);
 }
 
 // Picking GPT-6.1 Sol in a new chat saves composer.model (and other composer
@@ -123,8 +125,7 @@ async function restoreComposer(origin, before) {
 }
 
 async function openTuning(page) {
-  await showSidebar(page);
-  await page.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Settings', exact: true }).click();
+  await openPlace(page, 'Settings');
   const category = button(page.getByRole('navigation', { name: 'Settings', exact: true }), 'Model tuning').first();
   const tuning = item(page, model).or(button(page, 'Back to Model tuning'));
   // Narrow Settings can reopen directly on the previous page or detail.
@@ -233,7 +234,7 @@ runJourney({ name: 'model-tuning-speed', cases: [{
     await speed(page).focus();
     await save(page, [0, 1], () => button(page, 'Reset Speed to default').click(), [null, null]);
     expect(await speed(page).inputValue() === '', 'reset restores Not picked');
-    log(`Worker prefs accepted and reloaded; new chats selected Ultrafast, Fast and Standard; the corner bolt saved Ultrafast, then Standard; reset cleared both records.`);
+    log(`Worker prefs accepted and reloaded; new chats selected Ultrafast, Fast and Standard; the panel's bolt saved Ultrafast, then Standard; reset cleared both records.`);
   }
 }, {
   name: 'phone-bolt',

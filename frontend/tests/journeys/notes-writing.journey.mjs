@@ -1,6 +1,6 @@
 // Real note creation, autosave, Preview and moved controls in both app shells.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openRailPlace, showSidebar, uniq } from './lib/app.mjs';
+import { expect, gotoApp, openPlace, uniq } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 const mobileShell = process.argv.includes('--mobile-shell');
 
@@ -10,13 +10,12 @@ async function openNotes(page, status, native = false) {
   await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
   expect(new URL(page.url()).pathname === '/mobile/', 'native evidence uses the real phone bundle');
  }
- await showSidebar(page);
- await openRailPlace(page, 'Notes');
+ await openPlace(page, 'Notes');
  await page.getByPlaceholder('Search notes', { exact: true }).waitFor();
 }
 async function documentGap(page) {
- // Distance from the Tags & files row to the first thing in the document:
- // the framed field in Edit, the first rendered block in Preview.
+ // Distance from the Tags & files row to the first thing in the document: the
+ // text itself (in the phone app's Edit, its framed field) or the first rendered block in Preview.
  return page.evaluate(() => {
   const row = document.querySelector('details.note-fields > summary').getBoundingClientRect();
   const doc = document.querySelector('.note-preview > :first-child, .note-textarea').getBoundingClientRect();
@@ -24,6 +23,8 @@ async function documentGap(page) {
  });
 }
 function writingCase(name, native = false, mid = false) {
+ // The web UI's note is one page of text with no frame, 16px under the row; the phone app keeps its framed field.
+ const [least, most] = native ? [24, 32] : [15, 17];
  return {
   name, ...(native ? { viewports: ['phone'] } : mid ? { viewports: ['desktop'] } : {}),
   async setup({ page, status }) {
@@ -51,7 +52,7 @@ function writingCase(name, native = false, mid = false) {
    {
     // Every width, the phone and native shell included: Tags & files sits under the tabs.
     const gap = await documentGap(page);
-    expect(gap >= 24 && gap <= 32, `the Edit document starts 24–32px below Tags & files (${gap}px)`);
+    expect(gap >= least && gap <= most, `the Edit document starts ${least}–${most}px below Tags & files (${gap}px)`);
    }
    await mark('switch to Preview and keep the phone body above 320px');
    await page.getByRole('tab', { name: 'Preview', exact: true }).click();
@@ -64,7 +65,7 @@ function writingCase(name, native = false, mid = false) {
    {
     // Every width, the phone and native shell included: Tags & files sits under the tabs.
     const gap = await documentGap(page);
-    expect(gap >= 24 && gap <= 32, `the Preview document starts 24–32px below Tags & files (${gap}px)`);
+    expect(gap >= least && gap <= most, `the Preview document starts ${least}–${most}px below Tags & files (${gap}px)`);
    }
    if (page.viewportSize().width < 600) {
     const tapArea = await page.locator('details.note-fields > summary').evaluate(el => parseFloat(getComputedStyle(el, '::after').height));

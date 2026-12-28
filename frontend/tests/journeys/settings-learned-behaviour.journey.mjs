@@ -4,18 +4,16 @@
 import { readFile } from 'node:fs/promises';
 import { fakeAiTag, runJourney } from './runner.mjs';
 import {
-	expect, gotoApp, pickAgent, settleServiceWorker, showSidebar,
+	expect, gotoApp, openPlace, pickAgent, settleServiceWorker, startNewChat,
 	typeAndSend, uniq, waitChat, waitTurnSettled
 } from './lib/app.mjs';
 
 const ROUTE = '/api/v1/learner';
 const POLICY = '/api/v1/settings/owner-policy';
 const button = (scope, name) => scope.getByRole('button', { name, exact: true }).filter({ visible: true });
-const workspace = (page) => page.getByRole('navigation', { name: 'Workspace', exact: true });
 
 async function openPage(page) {
-	await showSidebar(page);
-	await button(workspace(page), 'Settings').click();
+	await openPlace(page, 'Settings');
 	const settings = page.getByRole('navigation', { name: 'Settings', exact: true });
 	await button(settings, 'Learned behaviour').first().click();
 }
@@ -35,10 +33,9 @@ async function chatPrompt(page, status, variant, token) {
 		if (await toList.count()) await toList.click();
 		await button(bar, 'Back to Settings').click();
 	}
-	await showSidebar(page);
-	await button(workspace(page), 'New chat').click();
+	await startNewChat(page);
 	await waitChat(page, { surface: 'new' });
-	await pickAgent(page, page.getByRole('region', { name: 'New chat' }));
+	await pickAgent(page);
 	await typeAndSend(page, `Reply to ${token}. ${fakeAiTag(variant)}`.trim());
 	await waitTurnSettled(page, { messagesAtLeast: 2 });
 	const requests = (await readFile(status.fake_ai.request_log, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);

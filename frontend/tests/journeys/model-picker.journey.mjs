@@ -14,7 +14,7 @@
 //   hidden page, and it was still open on return.
 // - #1407: Tab or Shift+Tab out of an open picker left it open over the page.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, isPhone } from './lib/app.mjs';
+import { expect, gotoApp, isPhone, openChatSetup } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const SEARCH = 'Search models';
@@ -58,7 +58,8 @@ await runJourney({
 			},
 			async act({ page, mark, variant }) {
 				const chip = page.getByRole('button', { name: /^Model: / }).first();
-				await mark('open the composer Model chip');
+				await mark('open the Model control in the new chat\'s panel');
+				await openChatSetup(page);
 				await chip.click();
 				const search = page.getByRole('textbox', { name: SEARCH });
 				await search.waitFor();

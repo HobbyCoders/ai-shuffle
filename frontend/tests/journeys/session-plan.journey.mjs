@@ -1,6 +1,6 @@
 // Real native/delegated Plan handlers write canonical state. No display-field seeding.
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { PROJECT, api, expect, openNewChat, openPopup, pick, pickAccess, settleServiceWorker, typeAndSend, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, api, expect, openModelPicker, openNewChat, pickAgent, pickAccess, settleServiceWorker, typeAndSend, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const plans = page => page.getByRole('region', { name: 'Session plan' });
@@ -10,20 +10,16 @@ const planModel = (status, delegated) => delegated ? 'sonnet' : `prov:${status.s
 async function setupChat(ctx, delegated = false) {
  await openNewChat(ctx, { project: PROJECT });
  await settleServiceWorker(ctx.page, ctx.status);
- const hero = await openNewChat(ctx, { project: PROJECT });
+ await openNewChat(ctx, { project: PROJECT });
  if (delegated) {
-  const menu = ctx.page.getByRole('menu', { name: 'Agent selection' });
-  await pick(hero.getByRole('button', { name: /^Agent:/ }), menu,
-   menu.getByRole('button', { name: 'Dev (Claude Code)', exact: true }),
-   hero.getByRole('button', { name: 'Agent: Dev (Claude Code)' }));
+  await pickAgent(ctx.page, 'Dev (Claude Code)');
  }
  await pickAccess(ctx.page, 'Bypass');
  // Agent selection doesn't change the model binding. A previous journey can
  // leave a saved composer model on this worker, even in a fresh browser context.
  const { page, status } = ctx;
  const model = planModel(status, delegated);
- const picker = page.getByRole('dialog', { name: 'Choose model' });
- await openPopup(page.getByRole('button', { name: /^Model: / }).filter({ visible: true }), picker);
+ const picker = await openModelPicker(page);
  await picker.getByRole('option').and(picker.locator(`[data-value="${model}"]`)).click();
  if (await picker.isVisible()) await page.keyboard.press('Escape');
  await picker.waitFor({ state: 'hidden' });

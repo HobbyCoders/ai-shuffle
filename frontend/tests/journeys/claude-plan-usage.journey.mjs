@@ -7,12 +7,12 @@
 // The dev instance's fake `claude` posts the reports to the app's mod bridge,
 // as Claude Code's mod does (`plan_usage=` tag, percent used).
 import { runJourney } from './runner.mjs';
-import { PROJECT, expect, gotoApp, pick, pickAccess, pickProject, scriptTag, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, expect, gotoApp, pickAccess, pickAgent, pickProject, scriptTag, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const CLAUDE_AGENT = 'Dev (Claude Code)';
 
-const panel = (page) => page.getByRole('dialog', { name: 'Context and usage' });
+const panel = (page) => page.getByRole('dialog', { name: 'Usage', exact: true });
 const fiveHour = (page) => panel(page).getByText(/^97% left$/);
 const weekly = (page, left) => panel(page).getByText(new RegExp(`^${left}% left$`)).first();
 
@@ -21,7 +21,7 @@ const weekly = (page, left) => panel(page).getByText(new RegExp(`^${left}% left$
  * reports. Through All accounts, which lists it whichever model the chat is on.
  */
 async function openPlan(page) {
-	await page.locator('.usage-indicator').first().click();
+	await page.locator('.composer-line [data-line="usage"]').click();
 	await panel(page).getByRole('button', { name: /^All accounts/ }).click();
 	await panel(page).getByRole('button', { name: /^Claude/ }).click();
 	await panel(page).getByRole('meter', { name: 'Weekly (all models)' }).waitFor();
@@ -34,16 +34,8 @@ const upgrade = {
 	async setup({ page, status }) {
 		await gotoApp(page, status);
 		await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
-		const hero = page.getByRole('region', { name: 'New chat' });
-		await hero.waitFor();
-		const agentMenu = page.getByRole('menu', { name: 'Agent selection' });
-		await pick(
-			hero.getByRole('button', { name: /^Agent:/ }),
-			agentMenu,
-			agentMenu.getByRole('button', { name: CLAUDE_AGENT, exact: true }),
-			hero.getByRole('button', { name: `Agent: ${CLAUDE_AGENT}` })
-		);
-		await pickProject(page, hero, PROJECT);
+		await pickAgent(page, CLAUDE_AGENT);
+		await pickProject(page, PROJECT);
 		await pickAccess(page, 'Bypass');
 	},
 	async act({ page, mark, variant }) {

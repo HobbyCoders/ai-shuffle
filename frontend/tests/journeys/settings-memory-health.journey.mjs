@@ -5,7 +5,7 @@
 // moves nothing in the detail pane, and a store never checked says so (#1042).
 // It was a row on Settings > System until Settings was reorganized.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, showSidebar } from './lib/app.mjs';
+import { expect, gotoApp, openPlace } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const MINUTE = 60;
@@ -52,8 +52,7 @@ async function answerHealth(page, payload, { held = false } = {}) {
 /** Settings > Memory, the list only. */
 async function openMemoryList(page, status, variant) {
 	await gotoApp(page, status);
-	if (variant.viewport === 'phone') await showSidebar(page);
-	await page.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Settings', exact: true }).click();
+	await openPlace(page, 'Settings');
 	await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('button', { name: 'Memory', exact: true }).filter({ visible: true }).first().click();
 	await listRow(page).waitFor({ timeout: 15_000 });
 }

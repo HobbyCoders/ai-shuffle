@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runJourney } from './runner.mjs';
-import { PROJECT, composer, expect, openNewChat, pick, scriptTag, sendButton, uniq, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, composer, expect, openNewChat, pickAgent, scriptTag, sendButton, uniq, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -97,12 +97,9 @@ await runJourney({
 		async setup(ctx) {
 			const name = `fj${uniq()}`;
 			seed(ctx.status, name);
-			const hero = await openNewChat(ctx, { project: PROJECT });
+			await openNewChat(ctx, { project: PROJECT });
 			if (runtime === 'delegated') {
-				const menu = ctx.page.getByRole('menu', { name: 'Agent selection' });
-				await pick(hero.getByRole('button', { name: /^Agent:/ }), menu,
-					menu.getByRole('button', { name: 'Dev (Claude Code)', exact: true }),
-					hero.getByRole('button', { name: 'Agent: Dev (Claude Code)' }));
+				await pickAgent(page, 'Dev (Claude Code)');
 			}
 			ctx.state = { name };
 		},

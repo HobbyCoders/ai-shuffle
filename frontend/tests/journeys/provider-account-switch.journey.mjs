@@ -4,7 +4,7 @@
 // refuse credential mutations: this covers the real UI/store/activate+refetch flow,
 // not OAuth, encrypted storage or backend slot selection (covered by Python tests).
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, seededChatId, showSidebar, waitChatOpen } from './lib/app.mjs';
+import { expect, gotoApp, openPlace, seededChatId, waitChatOpen } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const ACCOUNTS = [
@@ -63,9 +63,7 @@ await runJourney({
 			await gotoApp(page, status, `/?session=${encodeURIComponent(seededChatId(status, 'no_project'))}`);
 			await waitChatOpen(page, { messagesAtLeast: 2, hold: 800 });
 			// Stage navigation and async integration loading before judging the switch.
-			const sidebar = await showSidebar(page);
-			await sidebar.getByRole('navigation', { name: 'Workspace' })
-				.getByRole('button', { name: 'Settings', exact: true }).click();
+			await openPlace(page, 'Settings');
 			const settings = page.getByRole('navigation', { name: 'Settings', exact: true });
 			await settings.waitFor();
 

@@ -2,7 +2,7 @@
 // Preview-cookie no-project chats intentionally use the restricted chat-uploads lane.
 import { readFileSync } from 'node:fs';
 import { runJourney } from './runner.mjs';
-import { chatState, composer, expect, gotoApp, noProjectPicked, pick, scriptTag, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { chatState, composer, expect, gotoApp, noProjectPicked, pickAgent, scriptTag, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 function cliLog(status) {
@@ -21,11 +21,7 @@ await runJourney({
 			expect(status.seed?.claude_cli?.agent_id, 'fake Claude Code is seeded');
 			await gotoApp(page, status);
 			await waitChat(page, { surface: 'new' });
-			const hero = page.getByRole('region', { name: 'New chat' });
-			const menu = page.getByRole('menu', { name: 'Agent selection' });
-			await pick(hero.getByRole('button', { name: /^Agent:/ }), menu,
-				menu.getByRole('button', { name: 'Dev (Claude Code)', exact: true }),
-				hero.getByRole('button', { name: 'Agent: Dev (Claude Code)' }));
+			await pickAgent(page, 'Dev (Claude Code)');
 			expect(await noProjectPicked(page).isVisible(), 'fresh chat has no project');
 			const retained = `retained-${uniq()}`;
 			const removed = `removed-${uniq()}`;

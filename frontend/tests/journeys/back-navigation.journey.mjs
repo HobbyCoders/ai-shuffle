@@ -6,7 +6,7 @@
 // menu and panel is a step over it, Back closes the top-most thing, and only
 // Back on home leaves the app.
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { PROJECT, SEEDED, chatState, composerPanel, countUserRows, expect, gotoApp, isPhone, openChatSetup, openNewChat, openRailPlace, pickProject, seededChatId, settleServiceWorker, showSidebar, sidebarRow, startPhoneChat, typeAndSend, uniq, useTool, waitApp, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, SEEDED, chatState, composerPanel, countUserRows, expect, gotoApp, isPhone, openChatSetup, openNewChat, openPlace, pickProject, seededChatId, settleServiceWorker, showSidebar, sidebarRow, startPhoneChat, typeAndSend, uniq, useTool, waitApp, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -35,7 +35,7 @@ async function pick(page, title) {
 	// The list can still be loading when the drawer first opens.
 	await row.or(showSidebar).filter({ visible: true }).first().waitFor({ timeout: 10_000 });
 	if (!(await row.isVisible())) {
-		// The icon rail alone (a narrow window): Show sidebar floats the list over the page.
+		// The panel is hidden (a narrow window): Show sidebar floats the list over the page.
 		await showSidebar.click();
 		await row.waitFor({ timeout: 10_000 });
 	}
@@ -62,7 +62,7 @@ async function back(page, origin, log, what) {
 
 const settingsShown = (page) => visible(settingsNav(page)).isVisible().catch(() => false);
 
-/** Web UI only: a window that changes size, browser Forward, the narrow icon rail. */
+/** Web UI only: a window that changes size, browser Forward, the panel hidden in a narrow window. */
 const webCases = mobileShell ? [] : [ {
 	// The Rewind confirmation is one Back step of its own, like the other
 	// overlays: Back cancels it and stays in the chat, Forward shows it again,
@@ -131,7 +131,7 @@ async function expectPhoneShows(page, want, what) {
 }
 
 async function openPhonePage(page, label) {
-	await openRailPlace(page, label);
+	await openPlace(page, label);
 	await expectPhoneShows(page, label, 'the menu');
 	await page.waitForTimeout(400);
 }
@@ -253,7 +253,7 @@ const phoneCases = !mobileShell ? [] : [{
 
 		await mark('type a new chat in a project and leave it');
 		await startPhoneChat(page);
-		await pickProject(page, page.getByRole('region', { name: 'New chat' }));
+		await pickProject(page);
 		await editor().tap();
 		await page.keyboard.type('plan the garden beds');
 		await back(page, new URL(page.url()).origin, () => {}, 'the new chat');
@@ -611,7 +611,7 @@ await runJourney({ name: 'back-navigation', allow: [...DEV_INSTANCE_NOISE, NO_GI
 		const chatB = await pick(page, SEEDED.worktree);
 		await mark('open Settings, then Providers');
 		await openDrawer(page);
-		await openRailPlace(page, 'Settings');
+		await openPlace(page, 'Settings');
 		await visible(settingsNav(page)).waitFor({ timeout: 10_000 });
 		await visible(settingsNav(page).getByRole('button', { name: 'Providers', exact: true })).click();
 		await visible(page.getByRole('heading', { name: 'Providers', exact: true, level: 1 })).waitFor({ timeout: 10_000 });

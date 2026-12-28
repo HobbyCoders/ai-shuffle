@@ -528,6 +528,8 @@
 				"frontend/src/lib/stores/project-setup*",
 				"frontend/src/lib/components/deck/cards/ProjectCard.svelte",
 				"frontend/src/lib/components/deck/cards/ProjectWorker*",
+				"frontend/src/lib/components/deck/cards/ProjectChatsTab.svelte",
+				"frontend/src/lib/components/layout/chat-standing*",
 				"frontend/src/lib/components/deck/cards/ProjectResourcesTab.svelte",
 				"frontend/src/lib/components/deck/cards/ProjectSettingsTab.svelte",
 				"frontend/src/lib/components/deck/cards/project-tabs.css",
@@ -547,7 +549,9 @@
 				"frontend/src/lib/stores/session/session-switcher.ts",
 				"frontend/src/lib/services/project-picker.ts",
 				"frontend/src/lib/components/GroupedSelector.svelte",
-				"frontend/src/lib/components/layout/NewSessionSentence.svelte",
+				"frontend/src/lib/components/chat/phone/NewChatStart.svelte",
+				"frontend/src/lib/components/chat/phone/ProjectNames.svelte",
+				"frontend/src/lib/components/chat/phone/new-chat-projects*",
 				"frontend/src/lib/components/layout/WorkspaceSelector.svelte",
 				"frontend/src/lib/components/chat/WorkspaceFolderSelector.svelte"
 			]
@@ -720,12 +724,40 @@
 				"frontend/src/lib/components/layout/sidebar/**",
 				"frontend/src/lib/components/layout/SessionCard*",
 				"frontend/src/lib/components/layout/session-card-data*",
-				"frontend/src/lib/components/layout/NewSessionHero*",
-				"frontend/src/lib/components/layout/NewSessionSentence*",
+				"frontend/src/lib/components/chat/phone/NewChatStart*",
 				"frontend/src/lib/components/layout/SessionBreadcrumbs*",
 				"frontend/src/lib/components/chat/scroll-*",
 				"frontend/src/lib/stores/device-id*"
 			]
+		},
+		{
+			"why": "the shell around every page: the pill that stands in for a hidden panel, the page menu, and the pages' own lists and headers",
+			"journeys": ["app-window-card", "back-navigation", "docs-viewer", "keyboard-nav", "project-workers", "side-panels"],
+			"globs": [
+				"frontend/src/lib/components/layout/PanelControl.svelte",
+				"frontend/src/lib/components/layout/places/**",
+				"frontend/src/lib/components/layout/view/**"
+			]
+		},
+		{
+			"why": "what the page menu says about Automations, and the Automations page itself",
+			"journeys": ["back-navigation", "settings-detail-link"],
+			"globs": ["frontend/src/lib/components/deck/cards/automations/**"]
+		},
+		{
+			"why": "the chat's title in the transcript, the small one after scrolling, and the room the latest prompt rests under",
+			"journeys": ["chat-position-stability", "long-chat", "reader-scroll", "switch-chats", "tool-close-scroll"],
+			"globs": [
+				"frontend/src/lib/components/layout/ChatHead.svelte",
+				"frontend/src/lib/components/layout/ChatEdge.svelte",
+				"frontend/src/lib/components/layout/chat-frame*",
+				"frontend/src/lib/components/layout/parent-chat*"
+			]
+		},
+		{
+			"why": "where the keyboard goes when a prompt opens over the composer and when it is answered",
+			"journeys": ["approval-prompt", "question-tray"],
+			"globs": ["frontend/src/lib/components/chat/prompt-focus.ts"]
 		},
 		{
 			"why": "clearing a chat",
@@ -768,7 +800,9 @@
 				"frontend/src/lib/components/ui/**",
 				"frontend/src/lib/components/chat/UsagePanel.svelte",
 				"frontend/src/lib/components/chat/VoiceRecorder.svelte",
+				"frontend/src/lib/components/chat/ColdSendCard.svelte",
 				"frontend/src/lib/components/chat/phone/phone-composer.css",
+				"frontend/src/lib/components/chat/phone/desktop-composer.css",
 				"frontend/src/lib/components/chat/phone/menu-room*",
 				"frontend/src/lib/components/chat/phone/NewChatStart*",
 				"frontend/src/lib/components/chat/phone/ForkLine*",
@@ -866,7 +900,7 @@
 				"frontend/tests/journeys/fast-midturn.journey.mjs",
 				"frontend/src/lib/constants/models.svelte.ts",
 				"frontend/src/lib/components/chat/ControlsDock.svelte",
-				"frontend/src/lib/components/chat/EffortPopoverCard.svelte",
+				"frontend/src/lib/components/chat/phone/EffortControl.svelte",
 				"frontend/src/lib/components/chat/SpeedBolt.svelte",
 				"frontend/src/lib/components/SystemMessage.svelte",
 				"frontend/src/lib/utils/fast-outcome.ts",
@@ -989,6 +1023,7 @@
 			"journeys": ["git-sync"],
 			"globs": [
 				"frontend/src/lib/components/git/GitHeaderActions*",
+				"frontend/src/lib/stores/pr-checks*",
 				"frontend/src/lib/components/git/GitProgressPopover*",
 				"frontend/src/lib/components/layout/git-pull-notification*",
 				"frontend/src/lib/stores/git*",

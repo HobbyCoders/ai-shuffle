@@ -17,7 +17,7 @@
 //                                 sheet.
 import { readFile } from 'node:fs/promises';
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { PROJECT, composer, expect, gotoApp, openNewChat, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, closeChatSetup, composer, expect, gotoApp, hasPhoneLayout, openChatSetup, openNewChat, typeAndSend, uniq, waitChat, waitChatOpen, waitSeated, waitTurnSettled } from './lib/app.mjs';
 import { simulateOwnerAgent } from './lib/owner-agent.mjs';
 import { trackCaseChats } from './lib/case-chats.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
@@ -25,6 +25,12 @@ import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 const PILL = 'No project. Attach a project to this session';
 const sheet = (page) => page.getByRole('dialog', { name: 'Attach a project' });
 const pill = (page) => page.getByRole('button', { name: PILL, exact: true });
+/** Run `steps` with the pill's place on screen: the top bar at phone width, the composer's tool panel elsewhere. */
+async function whereThePillIs(page, steps) {
+	const panel = hasPhoneLayout(page) ? false : await openChatSetup(page);
+	await steps();
+	await closeChatSetup(page, panel);
+}
 
 async function sendAndSettle(page, variant, words, messagesAtLeast) {
 	await typeAndSend(page, `${words} ${fakeAiTag(variant)}`.trim());
@@ -96,6 +102,7 @@ function within(promise, ms, what) {
 }
 
 async function openSheetAndPick(page) {
+	if (!hasPhoneLayout(page)) await openChatSetup(page);
 	await pill(page).click();
 	await sheet(page).waitFor({ timeout: 10_000 });
 	const radio = sheet(page).getByRole('radio', { name: PROJECT, exact: true });
@@ -118,7 +125,7 @@ await runJourney({
 				const created = trackCaseChats(page.context());
 				await openNewChat(ctx);
 				await sendAndSettle(page, variant, `agent-${uniq()}`, 2);
-				await pill(page).waitFor({ timeout: 15_000 });
+				await whereThePillIs(page, () => pill(page).waitFor({ timeout: 15_000 }));
 				const [id] = await created();
 				await simulateOwnerAgent(page, { seed: { chats: { agent: id } } }, { conversation: 'agent' });
 				const base = process.argv.includes('--mobile-shell') ? '/mobile/' : '/';
@@ -127,7 +134,7 @@ await runJourney({
 				expect(new URL(page.url()).pathname === base, `the chat opened in ${base}`);
 			},
 			async act({ page }) {
-				expect(await pill(page).count() === 0, 'the persistent agent cannot be given a project');
+				await whereThePillIs(page, async () => expect(await pill(page).count() === 0, 'the persistent agent cannot be given a project'));
 			}
 		},
 		{
@@ -138,7 +145,7 @@ await runJourney({
 				await openNewChat(ctx);
 				const kept = `kept-${uniq()}`;
 				await sendAndSettle(ctx.page, ctx.variant, kept, 2);
-				await pill(ctx.page).waitFor({ timeout: 15_000 });
+				await whereThePillIs(ctx.page, () => pill(ctx.page).waitFor({ timeout: 15_000 }));
 				ctx.state = { kept, words: `attached-${uniq()}`, file: `note-${uniq()}.txt` };
 			},
 			async act({ page, mark, state, variant, status }) {
@@ -149,6 +156,8 @@ await runJourney({
 				await box.focus();
 				await page.keyboard.press('ControlOrMeta+End');
 				await box.pressSequentially(` ${state.words} ${fakeAiTag(variant)}`.trimEnd());
+				// The upload brought Send: it takes presses once it has been there a moment.
+				await waitSeated(page, 'Send');
 				await page.getByRole('button', { name: 'Send', exact: true }).click();
 				await waitTurnSettled(page, { messagesAtLeast: 4, text: 'You said:' });
 				const sentOnce = await providerRequestsWith(status, state.file);
@@ -161,7 +170,7 @@ await runJourney({
 				await within(attach.done, 60_000, 'the attach answer');
 				await within(attach.delivered, 60_000, 'the page to receive the attach answer');
 				await sheet(page).waitFor({ state: 'hidden', timeout: 30_000 });
-				await pill(page).waitFor({ state: 'hidden', timeout: 30_000 });
+				await whereThePillIs(page, () => pill(page).waitFor({ state: 'hidden', timeout: 30_000 }));
 				await page.unrouteAll({ behavior: 'ignoreErrors' });
 
 				await mark('rewind the message with the attachment');
@@ -173,6 +182,8 @@ await runJourney({
 				expect((await box.locator('[data-file-chip]').count()) === 1, 'the file came back as a chip');
 
 				await mark('send it again');
+				// The words came back by themselves, and Send with them.
+				await waitSeated(page, 'Send');
 				await page.getByRole('button', { name: 'Send', exact: true }).click();
 				await waitTurnSettled(page, { messagesAtLeast: 4, text: 'You said:' });
 				const refused = page.getByText(/Attachments need|outside (the|this) (chat|session)|not allowed|refused/i).first();

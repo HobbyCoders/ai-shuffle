@@ -5,13 +5,14 @@
 
 import { join } from 'node:path';
 import {
-	expect,
 	PROJECT,
 	chatState,
+	expect,
 	pickAccess,
 	pickProject,
 	scriptTag,
 	stopButton,
+	waitSeated,
 	typeAndSend,
 	uniq,
 	waitChat
@@ -26,6 +27,8 @@ const stopGenerating = (page) => page.getByRole('button', { name: 'Stop generati
 
 /** Stop asks first when background work is running, since it ends that too. */
 async function stopEverything(page) {
+	// Stop is back in Send's place after a queued send: it takes presses once it has been there a moment.
+	await waitSeated(page, 'Stop generating');
 	await stopGenerating(page).click();
 	await page.getByRole('button', { name: 'Stop everything' }).click();
 }
@@ -138,6 +141,7 @@ await runJourney({
 				const collect = await watchStopFrames(page, texts);
 				await mark('stop');
 				const pressedAt = Date.now();
+				await waitSeated(page, 'Stop generating');
 				await stopButton(page).click();
 				await page.waitForFunction((sel) => document.querySelectorAll(sel).length === 2, STOPPED_BUBBLE, { timeout: 8000 });
 				log(`labelled bubbles at ${Date.now() - pressedAt}ms`);
@@ -165,7 +169,7 @@ await runJourney({
 			throttles: ['fast'],
 			async setup(ctx) {
 				await openStopChat(ctx);
-				await pickProject(ctx.page, ctx.page.getByRole('region', { name: 'New chat' }), PROJECT);
+				await pickProject(ctx.page, PROJECT);
 				await pickAccess(ctx.page, 'Bypass');
 				await ctx.page.waitForTimeout(800);
 			},
@@ -220,6 +224,7 @@ await runJourney({
 				const notSent = page.locator('[data-not-sent="true"]');
 				await withholdTurnEnd(page, true);
 				await mark('stop');
+				await waitSeated(page, 'Stop generating');
 				await stopButton(page).click();
 				await page.waitForFunction((sel) => document.querySelectorAll(sel).length === 2, STOPPED_BUBBLE, { timeout: 8000 });
 
