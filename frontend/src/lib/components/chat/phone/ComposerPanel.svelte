@@ -185,7 +185,10 @@
 		const box = panel;
 		const area = box?.parentElement;
 		if (!box || !area || typeof ResizeObserver === 'undefined') return;
-		const observer = new ResizeObserver(() => area.style.setProperty('--panel-height', `${box.offsetHeight}px`));
+		const measure = () => area.style.setProperty('--panel-height', `${box.offsetHeight}px`);
+		// At once: the observer's first report would resize the words in the same pass that watches them.
+		measure();
+		const observer = new ResizeObserver(measure);
 		observer.observe(box);
 		return () => observer.disconnect();
 	});
