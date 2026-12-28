@@ -904,6 +904,9 @@ class HarnessAdapter:
             delegated_journal, delegated_bus = await self._delegated_journal(
                 options, fluid_session_id
             )
+            delegated_ctx = self._with_away_hook(
+                ToolCtx(cwd=options.cwd or ".", session_id=fluid_session_id)
+            )
             self._engine = DelegatedLoop(
                 store=store,
                 model=options.model,
@@ -917,9 +920,7 @@ class HarnessAdapter:
                 append_system_prompt=delegated_append,
                 permission_mode=options.permission_mode,
                 registry=self._registry,
-                ctx=self._with_away_hook(
-                    ToolCtx(cwd=options.cwd or ".", session_id=fluid_session_id)
-                ),
+                ctx=delegated_ctx,
                 session_id=fluid_session_id,
                 cli_session_id=cli_session_id,
                 # Honor the SDK-level streaming option (the app turns it on by
@@ -1036,7 +1037,7 @@ class HarnessAdapter:
             if desktop_sid and not one_shot:
                 from app.core.pc_surface import ClaudeSurface
 
-                self._engine.ctx.extra["primary_turn_surface"] = ClaudeSurface(desktop_sid, self._engine)
+                delegated_ctx.extra["primary_turn_surface"] = ClaudeSurface(desktop_sid, self._engine)
         else:
             provider_client, provider_http = await _build_provider_client(kind, options)
             timer.step("provider_client")
