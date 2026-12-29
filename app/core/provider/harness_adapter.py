@@ -9833,10 +9833,10 @@ DELEGATED_BATCHING_RULE = (
 # Claude Code only (measured on 2.1.358); the other delegated agents run their
 # own batches.
 DELEGATED_BATCH_ORDER_RULE = (
-    "A batch runs in order: a call not known to be read-only holds every call "
-    "after it until it ends, so put lookups first."
+    "A batch runs in order: a call not known to be read-only holds back the "
+    "rest until it ends. Put lookups first."
 )
-DELEGATED_SLOW_COMMAND_RULE = "Give a command that may take over a minute to Monitor."
+DELEGATED_SLOW_COMMAND_RULE = "Give commands that may take over a minute to Monitor."
 # Every file-tool rule below sends builds, tests and git to Bash, so each one
 # ends with this line. A pipe into tail/head reports the pipe's last command,
 # so a failed test run or push reads as exit 0. The native Bash tool's own
