@@ -29,7 +29,11 @@ await runJourney({
 					commands.push(body);
 					live.revision++;
 					switch (body.action) {
-						case 'open': Object.assign(live, { active: true, phase: 'pick', session: 'bar' }); break;
+						case 'open':
+							// A PC takes a moment to show the bar. The page must not move when it answers.
+							await new Promise(resolve => setTimeout(resolve, 1000));
+							Object.assign(live, { active: true, phase: 'pick', session: 'bar' });
+							break;
 						case 'ask': Object.assign(live, { phase: 'approval', mode: body.mode, message: 'Click Page setup?' }); break;
 						case 'clear': Object.assign(live, { phase: 'ready', message: '' }); break;
 						case 'close': Object.assign(live, { active: false, phase: 'off', target: '', session: '' }); break;
