@@ -1897,6 +1897,7 @@ async def test_delegated_chat_does_not_gain_filesystem_search(cli_lacks_search):
 @pytest.mark.asyncio
 async def test_delegated_search_guidance_names_only_permitted_bridge_tools(cli_lacks_search):
     from app.core.provider.harness_adapter import (
+        DELEGATED_BATCH_ORDER_RULE,
         DELEGATED_BATCHING_RULE,
         DELEGATED_TOOL_USE_HEADER,
         _delegated_tool_blocks,
@@ -1916,8 +1917,28 @@ async def test_delegated_search_guidance_names_only_permitted_bridge_tools(cli_l
     options.tool_allowlist = ["Read"]
     # Only the batching rule, which names no tool, is left.
     assert _delegated_tool_blocks(options, registry) == [
-        DELEGATED_TOOL_USE_HEADER + DELEGATED_BATCHING_RULE
+        f"{DELEGATED_TOOL_USE_HEADER}{DELEGATED_BATCHING_RULE} {DELEGATED_BATCH_ORDER_RULE}"
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_batch_order_rule_is_claudes_and_names_monitor_only_where_it_is():
+    from app.core.provider import harness_adapter as ha
+    from fluid.tools.registry import ToolSpec
+
+    options = SessionOptions(model="fable")
+    registry = await HarnessAdapter()._build_registry(options, native=False)
+    registry.register_builtin(ToolSpec(
+        name="mcp__builtins__Monitor", description="x", input_schema={"type": "object"}), None)
+
+    def rules(leg="claude"):
+        text = "\n".join(ha._delegated_tool_blocks(options, registry, leg=leg))
+        return ha.DELEGATED_BATCH_ORDER_RULE in text, ha.DELEGATED_SLOW_COMMAND_RULE in text
+
+    assert rules() == (True, True)
+    assert rules("antigravity") == (False, False)
+    options.tool_allowlist = ["Read", "Bash"]
+    assert rules() == (True, False)
 
 
 # ─── Delegated tool-use guidance (Bash-first behaviour, session 42595afe) ────

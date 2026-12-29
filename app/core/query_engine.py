@@ -560,7 +560,8 @@ _QUERY_REPLAY_NOTES = frozenset({
 async def _record_query_message(recorder, message, tool_names: Optional[Dict[str, str]] = None):
     """Record full HTTP/headless blocks plus the controls that govern replay.
 
-    Partial StreamEvents mirror these blocks and must not be recorded again.
+    Partial StreamEvents mirror these blocks and must not be recorded again;
+    ``tool_started`` is the one that mirrors nothing.
     Native blocks arrive before the end-of-call sanitization notice, so quote
     their model-authored control markers before they reach the durable log.
     ``tool_names`` (one dict per query) carries each tool use's name to its
@@ -587,6 +588,9 @@ async def _record_query_message(recorder, message, tool_names: Optional[Dict[str
                                          "is_error": block.is_error})
         if isinstance(message, AssistantMessage) and message.usage:
             await recorder.on_event({"type": "turn_usage", "usage": message.usage})
+    elif isinstance(message, StreamEvent):
+        if message.event.get("type") == "tool_started":
+            await recorder.on_event(message.event)
     elif isinstance(message, SystemMessage) and message.subtype in _QUERY_REPLAY_NOTES:
         await recorder.on_event({"type": "system", "subtype": message.subtype, "data": message.data})
     elif isinstance(message, ResultMessage):

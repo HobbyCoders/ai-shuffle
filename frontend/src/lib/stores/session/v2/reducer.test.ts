@@ -315,6 +315,27 @@ describe('turn lifecycle', () => {
 		expect(s.messages.filter((m) => m.type === 'tool_use').map((m) => callStatus(m))).toEqual(['running', 'queued']);
 	});
 
+	it('a sync worker launch holds back later calls after its card absorbed the call', () => {
+		const use = (id: string, name: string) =>
+			ev('tool.use', { turn_id: 't1', tool_use_id: id, name, input: { x: 1 } });
+		const start = (id: string) => ev('tool.started', { turn_id: 't1', tool_use_id: id });
+		const label = (s: ReturnType<typeof fold>, id: string) => callStatus(s.messages.find((m) => m.toolId === id)!);
+		const held = fold([
+			ev('turn.started', { turn_id: 't1' }), use('task', 'Task'), start('task'),
+			ev('subagent.started', { turn_id: 't1', task_id: 'worker', launch_tool_use_id: 'task' }),
+			use('b', 'HistoryExpand'),
+		]);
+		expect(label(held, 'b')).toBe('queued');
+
+		// Its result ends the hold for the next call, though the worker's card stays open.
+		const done = reduce(held, ev('tool.result', { turn_id: 't1', tool_use_id: 'task', content_preview: '{"ok":true}' }));
+		expect(label(reduce(done, use('c', 'HistoryExpand')), 'c')).toBe('running');
+
+		// So does a later call's start, for a launch whose result is not recorded.
+		const next = reduce(reduce(held, start('b')), ev('tool.result', { turn_id: 't1', tool_use_id: 'b', content_preview: 'ok' }));
+		expect(label(reduce(next, use('c', 'HistoryExpand')), 'c')).toBe('running');
+	});
+
 	it('an engine that reports no starts queues nothing', () => {
 		const s = fold([
 			ev('turn.started', { turn_id: 't1' }),

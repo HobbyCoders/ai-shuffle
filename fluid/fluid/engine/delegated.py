@@ -2670,6 +2670,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 http_token=self._mod_token if routes else None,
                 http_routes=routes or None,
                 deferred=self.bridge_deferred,
+                read_only_hints=True,
                 agent_id_for_tool=self._bridge_agent_id,
                 work=self.bridge_work,
             )

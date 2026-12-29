@@ -462,6 +462,7 @@ function waitsBehindStarted(messages, card) {
     const m = messages[i];
     if (m.role === "user") return false;
     if (m.type === "tool_use" && m.toolStatus === "running" && m.toolStarted) return true;
+    if (m.type === "subagent" && m.agentStatus === "running" && m.agentLaunchOpen) return true;
   }
   return false;
 }
@@ -1593,6 +1594,7 @@ function reduceInternal(state, event, observe) {
         ...state,
         messages: state.messages.map((m, i) => {
           if (i === from) return { ...m, toolStarted: true, toolQueued: false };
+          if (i < from && m.agentLaunchOpen) return { ...m, agentLaunchOpen: false };
           const waits = i > from && m.type === "tool_use" && m.toolStatus === "running" && !m.toolStarted && !m.toolQueued && m.toolInput !== void 0;
           return waits ? { ...m, toolQueued: true } : m;
         })
@@ -1642,6 +1644,8 @@ function reduceInternal(state, event, observe) {
       if (!toolUseId) return state;
       const existing = findByToolId(state.messages, toolUseId, state.messageOriginSeq);
       if (!existing) {
+        const launched = state.messages.find((m) => m.agentLaunchOpen && m.agentLaunchToolUseId === toolUseId);
+        if (launched) state = { ...state, messages: replaceById(state.messages, launched.id, { agentLaunchOpen: false }) };
         const card = findSubagentByTask(state.messages, toolUseId, state.messageOriginSeq);
         if (!card || card.agentStatus !== "running") return state;
         const preview = str(event.content_preview);
@@ -1694,6 +1698,7 @@ function reduceInternal(state, event, observe) {
         return next;
       const launchToolUseId = str(event.launch_tool_use_id);
       const absorbedCard = launchToolUseId ? next.messages.find((m) => m.type === "subagent" && m.toolId === launchToolUseId) : void 0;
+      const launchCall = launchToolUseId ? findByToolId(next.messages, launchToolUseId, next.messageOriginSeq) : void 0;
       next = withoutMessages(
         next,
         (m) => m.type === "tool_use" && (m.toolId === taskId || !!launchToolUseId && m.toolId === launchToolUseId) && !isSwarmTool(m.toolName ?? "") || !!absorbedCard && m.id === absorbedCard.id
@@ -1725,6 +1730,7 @@ function reduceInternal(state, event, observe) {
         agentStatus: "running",
         agentChildren: absorbedCard?.agentChildren ?? [],
         agentLaunchToolUseId: launchToolUseId || void 0,
+        ...launchCall?.toolStarted && launchCall.toolStatus === "running" && !isSwarmTool(launchCall.toolName ?? "") ? { agentLaunchOpen: true } : {},
         // A task.updated that landed before the card already named the model.
         agentModel: taskModelFor(next.activeTaskSummaries, taskId, launchToolUseId) ?? absorbedCard?.agentModel,
         timestamp: createdAt || void 0
@@ -2522,7 +2528,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "ca09e3716a6fef0d2f0bfbe2ac5e24d7507ac3b42a29c0717c7443d7e00aa829";
+var REDUCER_FINGERPRINT = "a23e02829677b953bb9abc5e93d16a79c8b7e6dda0e7541478101f94ec86530e";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

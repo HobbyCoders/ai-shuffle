@@ -1,0 +1,15 @@
+{
+  "description": "One batch: a slow command, then three quick calls that wait for it, as Claude Code runs a batch in order.",
+  "steps": [
+    {
+      "text": "Rerunning it, with two lookups.",
+      "tool_calls": [
+        {"name": "Bash", "input": {"command": "python3 slow.py"}, "delay_ms": 4000, "result": "finished"},
+        {"name": "Read", "input": {"file_path": "README.md"}, "delay_ms": 1500, "result": "readme"},
+        {"name": "Grep", "input": {"pattern": "slow"}, "result": "slow.py"},
+        {"name": "ToolSearch", "input": {"query": "select:NotebookEdit"}, "result": "NotebookEdit"}
+      ]
+    },
+    {"text": "The batch is done."}
+  ]
+}

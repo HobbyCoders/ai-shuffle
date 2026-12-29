@@ -474,6 +474,7 @@ function waitsBehindStarted(messages: ChatMessage[], card?: ChatMessage): boolea
 		const m = messages[i];
 		if (m.role === 'user') return false;
 		if (m.type === 'tool_use' && m.toolStatus === 'running' && m.toolStarted) return true;
+		if (m.type === 'subagent' && m.agentStatus === 'running' && m.agentLaunchOpen) return true;
 	}
 	return false;
 }
@@ -2419,6 +2420,8 @@ function reduceInternal(
 				...state,
 				messages: state.messages.map((m, i) => {
 					if (i === from) return { ...m, toolStarted: true, toolQueued: false };
+					// A launch is never read-only: a later call starts only once it ended.
+					if (i < from && m.agentLaunchOpen) return { ...m, agentLaunchOpen: false };
 					const waits = i > from && m.type === 'tool_use' && m.toolStatus === 'running'
 						&& !m.toolStarted && !m.toolQueued && m.toolInput !== undefined;
 					return waits ? { ...m, toolQueued: true } : m;
@@ -2479,6 +2482,8 @@ function reduceInternal(
 			if (!toolUseId) return state;
 			const existing = findByToolId(state.messages, toolUseId, state.messageOriginSeq);
 			if (!existing) {
+				const launched = state.messages.find((m) => m.agentLaunchOpen && m.agentLaunchToolUseId === toolUseId);
+				if (launched) state = { ...state, messages: replaceById(state.messages, launched.id, { agentLaunchOpen: false }) };
 				// A Task launch that fails before spawning a worker may surface ONLY
 				// as an error/rejection tool.result joined to the card by toolId —
 				// without this belt the card spins forever.
@@ -2569,6 +2574,9 @@ function reduceInternal(
 			const absorbedCard = launchToolUseId
 				? next.messages.find((m) => m.type === 'subagent' && m.toolId === launchToolUseId)
 				: undefined;
+			const launchCall = launchToolUseId
+				? findByToolId(next.messages, launchToolUseId, next.messageOriginSeq)
+				: undefined;
 			// Id first: this runs over every row once per started task, and the
 			// swarm test allocates for each tool row it reads.
 			next = withoutMessages(next, (m) =>
@@ -2611,6 +2619,8 @@ function reduceInternal(
 				agentStatus: 'running',
 				agentChildren: absorbedCard?.agentChildren ?? [],
 				agentLaunchToolUseId: launchToolUseId || undefined,
+				...(launchCall?.toolStarted && launchCall.toolStatus === 'running' && !isSwarmTool(launchCall.toolName ?? '')
+					? { agentLaunchOpen: true } : {}),
 				// A task.updated that landed before the card already named the model.
 				agentModel: taskModelFor(next.activeTaskSummaries, taskId, launchToolUseId) ?? absorbedCard?.agentModel,
 				timestamp: createdAt || undefined,
