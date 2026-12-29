@@ -109,6 +109,7 @@ def test_a_finished_note_repaints_when_the_theme_changes(desktop, monkeypatch):
     monkeypatch.setattr(computer_use, "call_paint", paint, raising=False)
     monkeypatch.setattr(call_guidance.Mark, "visible", lambda self: True)
     state["mark"] = call_guidance.Mark("text", ((0, 0),), (0, 0, 1920, 1080), None, None, 16, "Here")
+    overlay.time.monotonic.return_value = 11  # typed out
     manager._update()
     manager._update()
     assert paint.present.call_count == 1
