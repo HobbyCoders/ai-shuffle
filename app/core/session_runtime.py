@@ -517,6 +517,8 @@ _WS_TRIMMED_RENDER_FRAMES = frozenset({
     # Not a render frame, but no WS consumer either: provider liveness for the
     # Task worker watchdog, which reads it from the event log.
     "provider_alive",
+    # When a call of a batch began: the transcript reads it from the SSE feed.
+    "tool_started",
 })
 
 # Cap on the serialized size of a tool frame's ``input`` on the WS leg.

@@ -26,6 +26,7 @@ from fluid.events.model import (
     TextDelta,
     ThinkingDelta,
     ToolArgsDelta,
+    ToolStarted,
 )
 from fluid.messages import Message
 from fluid.messages.content import HARNESS_NOTE_META_KEY
@@ -34,9 +35,9 @@ log = logging.getLogger(__name__)
 
 # Events whose loss costs a gap in the replay log and nothing else: streaming
 # progress whose full content the turn's stored node carries, and the
-# content-free ProviderAlive signal. Only these may wait in a store's stream
+# content-free ProviderAlive and ToolStarted signals. Only these may wait in a store's stream
 # batch; every other event is a durable barrier. LIVE_ONLY_EVENTS never get here.
-RECONSTRUCTIBLE_EVENTS = (TextDelta, ThinkingDelta, ToolArgsDelta, ProviderAlive)
+RECONSTRUCTIBLE_EVENTS = (TextDelta, ThinkingDelta, ToolArgsDelta, ToolStarted, ProviderAlive)
 
 
 async def iter_events(store: SessionStore, session_id: str, seq: int) -> AsyncIterator[Event]:

@@ -456,6 +456,15 @@ function findByToolId(messages, toolId, known) {
   }
   return void 0;
 }
+function waitsBehindStarted(messages, card) {
+  if (card?.toolStarted) return false;
+  for (let i = (card ? messages.indexOf(card) : messages.length) - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "user") return false;
+    if (m.type === "tool_use" && m.toolStatus === "running" && m.toolStarted) return true;
+  }
+  return false;
+}
 function taskModelFor(summaries, ...keys) {
   for (const key of keys) {
     if (!key) continue;
@@ -1550,7 +1559,8 @@ function reduceInternal(state, event, observe) {
           messages: replaceById(next.messages, existing.id, {
             toolName: str(event.name),
             ...input ? { toolInput: input } : {},
-            ...screenshot ? { toolScreenshot: screenshot } : {}
+            ...screenshot ? { toolScreenshot: screenshot } : {},
+            ...waitsBehindStarted(next.messages, existing) ? { toolQueued: true } : {}
           })
         };
       }
@@ -1567,9 +1577,26 @@ function reduceInternal(state, event, observe) {
         ...input ? { toolInput: input } : {},
         ...screenshot ? { toolScreenshot: screenshot } : {},
         // A voice research card outlives a dropped agent attempt.
-        ...syntheticTranscript ? { turnId } : {}
+        ...syntheticTranscript ? { turnId } : {},
+        ...waitsBehindStarted(next.messages) ? { toolQueued: true } : {}
       };
       return appendMessage(next, msg, seq);
+    }
+    // The engine reached this call. The calls made after it wait their turn
+    // until their own start; an engine that sends no starts queues nothing.
+    case "tool.started": {
+      const toolUseId = str(event.tool_use_id);
+      const card = toolUseId && findByToolId(state.messages, toolUseId, state.messageOriginSeq);
+      if (!card || card.toolStatus !== "running") return state;
+      const from = state.messages.indexOf(card);
+      return {
+        ...state,
+        messages: state.messages.map((m, i) => {
+          if (i === from) return { ...m, toolStarted: true, toolQueued: false };
+          const waits = i > from && m.type === "tool_use" && m.toolStatus === "running" && !m.toolStarted && !m.toolQueued && m.toolInput !== void 0;
+          return waits ? { ...m, toolQueued: true } : m;
+        })
+      };
     }
     case "tool.input_delta": {
       const toolUseId = str(event.tool_use_id);
@@ -2495,7 +2522,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "243779a7f8b7f87c48f0052d9ed2743988406ef0d38f623e462b6084b71bdead";
+var REDUCER_FINGERPRINT = "ca09e3716a6fef0d2f0bfbe2ac5e24d7507ac3b42a29c0717c7443d7e00aa829";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

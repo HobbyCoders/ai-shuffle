@@ -20,6 +20,7 @@ import {
 } from './reducer';
 import type { ChatMessage, Task } from '../../types';
 import { steerOutcome } from '../../../utils/steer-outcome';
+import { callStatus, runningToolName } from '../../../utils/tool-preview';
 import { buildTranscriptModel } from '../../../utils/work-log';
 
 // ─── Event builders ─────────────────────────────────────────────────────────
@@ -280,6 +281,46 @@ describe('turn lifecycle', () => {
 			ev('turn.usage', { usage: { input_tokens: 9 } }),
 		]);
 		expect(s.contextUsage).toEqual(snapshot);
+	});
+
+	it('a call reads as queued while a started call of its batch holds it back', () => {
+		const use = (id: string, name = 'HistoryExpand') =>
+			ev('tool.use', { turn_id: 't1', tool_use_id: id, name, input: { ref: id } });
+		const start = (id: string) => ev('tool.started', { turn_id: 't1', tool_use_id: id });
+		const labels = (s: ReturnType<typeof fold>) =>
+			s.messages.filter((m) => m.type === 'tool_use').map((m) => callStatus(m));
+
+		let s = fold([ev('turn.started', { turn_id: 't1' }), use('a', 'Bash')]);
+		s = reduce(s, start('a'));
+		// One call announced after the start, as the CLI streams them.
+		s = reduce(reduce(s, use('b')), use('c'));
+		expect(labels(s)).toEqual(['running', 'queued', 'queued']);
+		// Still 'running' for everything that settles or counts open calls.
+		expect(s.messages.every((m) => m.type !== 'tool_use' || m.toolStatus === 'running')).toBe(true);
+		expect(runningToolName(s.messages)).toBe('Bash');
+
+		s = reduce(s, start('b'));
+		s = reduce(s, ev('tool.result', { turn_id: 't1', tool_use_id: 'a', content_preview: 'ok' }));
+		expect(labels(s)).toEqual(['complete', 'running', 'queued']);
+		s = reduce(s, start('c'));
+		expect(labels(s)).toEqual(['complete', 'running', 'running']);
+	});
+
+	it('calls announced before the first start queue behind it', () => {
+		const s = fold([
+			ev('turn.started', { turn_id: 't1' }),
+			...['a', 'b'].map((id) => ev('tool.use', { turn_id: 't1', tool_use_id: id, name: 'Bash', input: { command: 'x' } })),
+			ev('tool.started', { turn_id: 't1', tool_use_id: 'a' }),
+		]);
+		expect(s.messages.filter((m) => m.type === 'tool_use').map((m) => callStatus(m))).toEqual(['running', 'queued']);
+	});
+
+	it('an engine that reports no starts queues nothing', () => {
+		const s = fold([
+			ev('turn.started', { turn_id: 't1' }),
+			...['a', 'b'].map((id) => ev('tool.use', { turn_id: 't1', tool_use_id: id, name: 'Bash', input: { command: 'x' } })),
+		]);
+		expect(s.messages.filter((m) => m.type === 'tool_use').map((m) => callStatus(m))).toEqual(['running', 'running']);
 	});
 
 	it('turn.provider_alive is worker liveness only and changes nothing rendered', () => {

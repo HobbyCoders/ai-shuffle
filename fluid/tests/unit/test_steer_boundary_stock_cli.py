@@ -28,7 +28,7 @@ from fluid.context.steering import (
 from fluid.engine.delegated import DelegatedLoop
 from fluid.events.model import (
     ErrorEvent, Interrupted, PermissionRequest, SteerDelivered, TextDelta, ToolResult,
-    TurnComplete, TurnStarted,
+    ToolStarted, TurnComplete, TurnStarted,
 )
 from fluid.events.ops import AgentMessage, Interrupt, Steer, UserTurn
 from fluid.hooks.bus import POST_TOOL_USE, HookBus, HookDecision
@@ -244,6 +244,44 @@ async def test_stock_cli_a_message_waits_for_every_parallel_command(tmp_path, st
     assert results["toolu_2"].output == (STEER_CUT_TEXT if now else "two")
     assert asyncio.get_running_loop().time() - started < 20
     assert _receipts(events) == ["q1"] and _sent(provider, 1).count("Do B instead") == 1
+    _one_turn(events)
+
+
+async def test_stock_cli_says_which_calls_of_a_batch_run_and_which_wait(tmp_path, stock_cli) -> None:
+    """A command that changes something holds back every call after it: those
+    are reported as started only when the CLI reaches them, and the lookups
+    among them then run side by side, not one after the other."""
+    ran, running, together = tmp_path / "ran", 0, 0
+
+    async def look(_args, _ctx) -> ToolOutcome:
+        nonlocal running, together
+        running += 1
+        together = max(together, running)
+        await asyncio.sleep(1)
+        running -= 1
+        return ToolOutcome(text="found")
+
+    registry = ToolRegistry()
+    registry.register_builtin(
+        ToolSpec(name="HistoryExpand", description="x", input_schema={"type": "object", "properties": {}}), look)
+
+    def started(events) -> list[str]:
+        return [e.tool_use_id for e in events if isinstance(e, ToolStarted)]
+
+    async def act(loop, provider) -> None:
+        await _until(ran.exists)
+        await asyncio.sleep(1)
+        assert started(loop.bus.log(loop.session_id)) == ["toolu_1"]
+
+    look_up = "mcp__fluid_bundled__HistoryExpand"
+    events, _provider, _nodes = await _run(tmp_path, stock_cli, [[
+        _bash("toolu_1", f"{_touch(ran)}; sleep 3; echo one"),
+        tool_call("toolu_2", look_up), tool_call("toolu_3", look_up),
+    ]], act, registry=registry)
+
+    assert sorted(started(events)) == ["toolu_1", "toolu_2", "toolu_3"]
+    assert together == 2
+    assert {r.output for r in _results(events).values()} == {"one", "found"}
     _one_turn(events)
 
 

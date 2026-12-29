@@ -109,6 +109,19 @@ ALWAYS_LOAD_META_KEY = "anthropic/alwaysLoad"
 # ``_meta`` (seen in 2.1.285). The child forwards it so the parent's hooks and
 # host tools can key on the same id the CLI's transcript uses.
 TOOL_USE_ID_META_KEY = "claudecode/toolUseId"
+# Pure lookups, listed with MCP's ``readOnlyHint``. Claude Code runs a batch in
+# order and runs calls side by side only while each is known to be read-only
+# (2.1.358): without the hint every lookup waits for the one before it. Not
+# derived from ``risk``: "safe" there means no prompt, and covers tools that
+# change something (Plan, a chat-access command). The hint grants nothing: the
+# CLI still asks its permission rules, and the gate below still decides.
+READ_ONLY_TOOLS = frozenset({
+    "HistoryExpand", "HistorySearch", "Glob", "Grep",
+    *(f"mcp__builtins__{name}" for name in (
+        "Recall", "SessionSearch", "SessionView", "ListSessions", "ListAgents",
+        "TaskGet", "TaskList", "GetAppErrors", "GetAppLogs", "GetUsage",
+    )),
+})
 # An HTTP route's handler: the decoded JSON body in, nothing out. A
 # ``ValueError`` means the body was refused (400).
 HttpRoute = Callable[[Any], Awaitable[None]]
@@ -839,6 +852,8 @@ async def _answer(
             entry: dict[str, Any] = s.to_api()
             if deferred is not None and deferred(s.name):
                 entry["meta"] = {ALWAYS_LOAD_META_KEY: False}
+            if s.name in READ_ONLY_TOOLS:
+                entry["annotations"] = {"readOnlyHint": True}
             tools.append(entry)
         if hidden:
             tools.extend(proxy.proxy_tools(hidden))

@@ -32,6 +32,7 @@ export type SessionEvent =
   | TranscriptRewound
   | ArtifactCreated
   | TurnProviderAlive
+  | ToolStarted
   | QueuedMessageWithdrawn;
 export type CommandId = string | null;
 export type CreatedAt = string;
@@ -413,12 +414,21 @@ export type Type30 = 'turn.provider_alive';
 export type CommandId31 = string | null;
 export type CreatedAt32 = string;
 export type Id33 = string;
-export type MessageId = string;
 export type RunId31 = string | null;
 export type Seq31 = number;
 export type SessionId32 = string;
+export type ToolUseId4 = string;
 export type TurnId31 = string | null;
-export type Type31 = 'queued_message.withdrawn';
+export type Type31 = 'tool.started';
+export type CommandId32 = string | null;
+export type CreatedAt33 = string;
+export type Id34 = string;
+export type MessageId = string;
+export type RunId32 = string | null;
+export type Seq32 = number;
+export type SessionId33 = string;
+export type TurnId32 = string | null;
+export type Type32 = 'queued_message.withdrawn';
 
 export interface TurnQueued {
   command_id?: CommandId;
@@ -954,17 +964,35 @@ export interface TurnProviderAlive {
   [k: string]: unknown;
 }
 /**
- * Content-free receipt: an owner's queued or held message was withdrawn and will never run.
+ * A call announced by ``tool.use`` began running.
+ *
+ * Recorded from fluid's ``ToolStarted``, by engines that know it. Until then
+ * a call behind a running one of its batch is only waiting its turn.
  */
-export interface QueuedMessageWithdrawn {
+export interface ToolStarted {
   command_id?: CommandId31;
   created_at: CreatedAt32;
   id: Id33;
-  message_id: MessageId;
   run_id?: RunId31;
   seq: Seq31;
   session_id: SessionId32;
+  tool_use_id: ToolUseId4;
   turn_id?: TurnId31;
   type?: Type31;
+  [k: string]: unknown;
+}
+/**
+ * Content-free receipt: an owner's queued or held message was withdrawn and will never run.
+ */
+export interface QueuedMessageWithdrawn {
+  command_id?: CommandId32;
+  created_at: CreatedAt33;
+  id: Id34;
+  message_id: MessageId;
+  run_id?: RunId32;
+  seq: Seq32;
+  session_id: SessionId33;
+  turn_id?: TurnId32;
+  type?: Type32;
   [k: string]: unknown;
 }

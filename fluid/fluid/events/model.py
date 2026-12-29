@@ -247,6 +247,19 @@ class ToolUse(Event):
 
 
 @dataclass(frozen=True, kw_only=True)
+class ToolStarted(Event):
+    """A main-thread call the model made earlier (:class:`ToolUse`) runs now.
+
+    Only from an engine that learns it: the delegated one, whose CLI holds the
+    calls of a batch back behind an earlier one that is not read-only. Without
+    this event nothing is known about when a call started. Content-free, and
+    of no use once the call's :class:`ToolResult` exists.
+    """
+
+    tool_use_id: str
+
+
+@dataclass(frozen=True, kw_only=True)
 class ToolArgsDelta(Event):
     """One fragment of a tool call's arguments, as the model writes them.
 
@@ -1016,7 +1029,7 @@ _EVENT_TYPES: dict[str, type[Event]] = {
         ProfileResolved,
         Interrupted, ErrorEvent,
         BlockStart, BlockStop, TextDelta, ThinkingDelta, ToolArgsDelta,
-        ToolUse, ToolResult, SteerDelivered,
+        ToolUse, ToolStarted, ToolResult, SteerDelivered,
         PermissionRequest, QuestionRequest, QuestionAnswered, QuestionDelivered, HandoffCreated,
         ContextCompaction, ContextCompacting, Usage, RateLimit, ProviderRetry, ProviderAlive,
         ThinkingProgress, ModelServed, GuardrailBlocked, AttemptDiscarded, FastModeOutcome,

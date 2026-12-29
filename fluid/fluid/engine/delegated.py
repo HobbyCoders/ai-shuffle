@@ -134,6 +134,7 @@ from fluid.events.model import (
     PermissionRequest,
     SteerDelivered,
     ToolResult,
+    ToolStarted,
     TurnComplete,
     TurnStarted,
     Usage,
@@ -6123,6 +6124,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         peers: list[AgentMessage | Steer] = []
         call = request.tool_use_id or request.input.get("tool_use_id")
         event = None
+        started = False
         if request.callback_id.startswith(_HOOK_CALLBACK_PREFIX):
             event = request.callback_id[len(_HOOK_CALLBACK_PREFIX):]
         response: dict[str, Any]
@@ -6155,6 +6157,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     self._started_calls.add(str(call))
                     if main is not None and call in main.main_tool_use_ids:
                         self._running_calls.add(str(call))
+                        started = True
             else:
                 if event in _PEER_BOUNDARY_HOOK_EVENTS and not request.input.get("agent_id"):
                     self._running_calls.discard(str(call))
@@ -6193,7 +6196,18 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         if failed is not None or response["subtype"] != "success":
             self._reject_note(hook=True)
             return
+        if started:
+            await self._report_started(str(call))
         await self._acknowledge_note(hook=True)
+
+    async def _report_started(self, call: str) -> None:
+        """Say that ``call`` runs now: the CLI asks PreToolUse when it reaches
+        the call, not when the model made it. Display only, so it never raises."""
+        try:
+            await self._emit(ToolStarted(
+                session_id=self.session_id, turn_id=self._active_turn_id, tool_use_id=call))
+        except Exception:  # noqa: BLE001 — a label never fails a turn
+            logger.warning("could not report a started call", exc_info=True)
 
     async def _pre_tool_use_unless_cut(
         self, request: HookCallbackRequest, main: bool,

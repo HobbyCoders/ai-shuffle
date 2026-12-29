@@ -480,6 +480,12 @@ def _translate_shared(
             **kw,
         )]
 
+    if etype == "tool_started":
+        return [_build_event(
+            contract.ToolStarted, session_id,
+            tool_use_id=event.get("tool_use_id") or "", **kw,
+        )]
+
     if etype == "tool_result":
         raw_hashes = event.get("artifact_hashes")
         artifact_hashes = (

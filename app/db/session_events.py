@@ -263,7 +263,7 @@ def _resend_wakes() -> None:
 # already happened outside the database, sometimes nowhere else.
 PROGRESS_EVENT_TYPES = frozenset({
     "assistant.text_delta", "assistant.thinking_delta", "tool.input_delta",
-    "turn.provider_alive", "subagent.progress", "team.member_progress",
+    "tool.started", "turn.provider_alive", "subagent.progress", "team.member_progress",
 })
 
 

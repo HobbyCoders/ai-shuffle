@@ -3756,6 +3756,12 @@ async def _stream_to_websocket_turn(
                         "signal": event.get("signal"),
                     }
 
+                elif event_type == "tool_started":
+                    yield {
+                        "type": "tool_started",
+                        "tool_use_id": event.get("tool_use_id"),
+                    }
+
                 elif event_type == "content_block_start":
                     # Start of a content block (text, thinking, tool_use)
                     content_block = event.get("content_block", {})

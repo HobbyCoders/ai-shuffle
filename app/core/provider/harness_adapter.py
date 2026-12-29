@@ -6160,6 +6160,12 @@ class HarnessAdapter:
                 "estimated_tokens": getattr(event, "estimated_tokens", 0),
             })]
 
+        if cls == "ToolStarted":
+            # fluid: a call of the batch began running. Display only.
+            return [self._stream_event(event, {
+                "type": "tool_started", "tool_use_id": event.tool_use_id,
+            })]
+
         if cls == "ProviderAlive":
             # fluid: the provider accepted this model call and its stream is
             # open, during a stretch that may stream nothing else (encrypted-
@@ -9822,7 +9828,10 @@ _DELEGATED_STAND_INS = (
 DELEGATED_TOOL_USE_HEADER = "# Tool use on this session\n"
 DELEGATED_BATCHING_RULE = (
     "Batch independent tool calls (reads, searches, checks) into one step; "
-    "go one at a time only when a call needs an earlier result."
+    "go one at a time only when a call needs an earlier result. A batch runs in "
+    "order: a command that changes something holds every call after it until it "
+    "ends, so put lookups first and give a command that may take over a minute "
+    "to Monitor."
 )
 # Every file-tool rule below sends builds, tests and git to Bash, so each one
 # ends with this line. A pipe into tail/head reports the pipe's last command,

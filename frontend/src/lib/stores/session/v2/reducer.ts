@@ -467,6 +467,17 @@ function findByToolId(
 	return undefined;
 }
 
+/** Whether a call the engine started still runs ahead of `card` (or of the next one) in this turn. */
+function waitsBehindStarted(messages: ChatMessage[], card?: ChatMessage): boolean {
+	if (card?.toolStarted) return false;
+	for (let i = (card ? messages.indexOf(card) : messages.length) - 1; i >= 0; i--) {
+		const m = messages[i];
+		if (m.role === 'user') return false;
+		if (m.type === 'tool_use' && m.toolStatus === 'running' && m.toolStarted) return true;
+	}
+	return false;
+}
+
 /** The model label a task summary already carries for a subagent card's keys. */
 function taskModelFor(summaries: Task[], ...keys: (string | undefined)[]): string | undefined {
 	for (const key of keys) {
@@ -2374,6 +2385,7 @@ function reduceInternal(
 						toolName: str(event.name),
 						...(input ? { toolInput: input } : {}),
 						...(screenshot ? { toolScreenshot: screenshot } : {}),
+						...(waitsBehindStarted(next.messages, existing) ? { toolQueued: true } : {}),
 					}),
 				};
 			}
@@ -2391,8 +2403,27 @@ function reduceInternal(
 				...(screenshot ? { toolScreenshot: screenshot } : {}),
 				// A voice research card outlives a dropped agent attempt.
 				...(syntheticTranscript ? { turnId } : {}),
+				...(waitsBehindStarted(next.messages) ? { toolQueued: true } : {}),
 			};
 			return appendMessage(next, msg, seq);
+		}
+
+		// The engine reached this call. The calls made after it wait their turn
+		// until their own start; an engine that sends no starts queues nothing.
+		case 'tool.started': {
+			const toolUseId = str(event.tool_use_id);
+			const card = toolUseId && findByToolId(state.messages, toolUseId, state.messageOriginSeq);
+			if (!card || card.toolStatus !== 'running') return state;
+			const from = state.messages.indexOf(card);
+			return {
+				...state,
+				messages: state.messages.map((m, i) => {
+					if (i === from) return { ...m, toolStarted: true, toolQueued: false };
+					const waits = i > from && m.type === 'tool_use' && m.toolStatus === 'running'
+						&& !m.toolStarted && !m.toolQueued && m.toolInput !== undefined;
+					return waits ? { ...m, toolQueued: true } : m;
+				}),
+			};
 		}
 
 		case 'tool.input_delta': {
