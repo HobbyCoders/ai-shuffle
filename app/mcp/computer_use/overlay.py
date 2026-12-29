@@ -87,6 +87,7 @@ class _OverlayManager:
         self.error = None
         self._call = None
         self._call_failed = False
+        self._in_call = self._showing = False
 
     def start(self) -> None:
         self._thread.start()
@@ -142,6 +143,7 @@ class _OverlayManager:
 
         try:
             call = talk_control.overlay_state()
+            self._in_call = bool(call)
             if call and not self._call_failed:
                 if not self._call:
                     self._call = _CallOverlay(self._root)
@@ -162,12 +164,18 @@ class _OverlayManager:
         return False
 
     def _update(self) -> None:
-        from app.mcp.computer_use import activity
+        from app.mcp.computer_use import activity, theme
 
         snap = activity.snapshot()
         show = bool(snap["active"]) and snap["geometry"] is not None
         # Poll even between turns; never suppress a different chat's safety frame.
         in_call = self._update_call(snap["session_id"] if show else None)
+        # Read the theme again for each task or call: the worker's owner, and so
+        # whose theme applies, can change without anyone saving a theme.
+        showing = show or self._in_call
+        if showing and not self._showing:
+            theme.changed()
+        self._showing = showing
         if not show or in_call:
             self._hide_chat()
             return
@@ -401,14 +409,13 @@ class _CallOverlay:
                     _position(hwnd, *mark.position(now), 1, 1)
                 left, top, image = call_guidance.render_pointer(mark, call_paint.dpi_scale(hwnd), now)
             else:
-                count = mark.characters(now)
-                if not changed and count == self._typed:
+                count, colors = mark.characters(now), theme.colors()
+                if not changed and (count, colors) == self._inked:
                     return
                 if changed:
                     _position(hwnd, *mark.points[0], 1, 1)
-                self._typed = count
-                left, top, image = call_guidance.render(mark, call_paint.dpi_scale(hwnd), count,
-                                                        colors=theme.colors())
+                self._inked = count, colors
+                left, top, image = call_guidance.render(mark, call_paint.dpi_scale(hwnd), count, colors=colors)
             _position(hwnd, left, top, *image.size)
             call_paint.present(hwnd, image)
         except Exception:

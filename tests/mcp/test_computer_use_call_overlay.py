@@ -100,6 +100,40 @@ def test_visible_layers_repaint_when_the_theme_changes(desktop, monkeypatch):
         assert [c.kwargs["colors"] for c in overlay._paint_call.call_args_list] == [LIGHT, DARK]
 
 
+def test_a_finished_note_repaints_when_the_theme_changes(desktop, monkeypatch):
+    from app.mcp import computer_use
+    from app.mcp.computer_use import call_guidance
+
+    manager, state, _, _ = desktop
+    paint = SimpleNamespace(present=Mock(), dpi_scale=lambda hwnd: 1)
+    monkeypatch.setattr(computer_use, "call_paint", paint, raising=False)
+    monkeypatch.setattr(call_guidance.Mark, "visible", lambda self: True)
+    state["mark"] = call_guidance.Mark("text", ((0, 0),), (0, 0, 1920, 1080), None, None, 16, "Here")
+    manager._update()
+    manager._update()
+    assert paint.present.call_count == 1
+    monkeypatch.setattr(theme, "colors", lambda: DARK)
+    manager._update()
+    manager._update()
+    assert paint.present.call_count == 2
+
+
+def test_the_theme_is_read_again_for_each_task_and_call(desktop, monkeypatch):
+    # Signing the worker in or out changes whose theme applies, and saves none.
+    manager, state, snap, _ = desktop
+    reads = Mock()
+    monkeypatch.setattr(theme, "changed", reads)
+    manager._update()
+    manager._update()
+    assert reads.call_count == 1
+    state.clear()
+    manager._update()
+    snap.update(active=True, session_id="chat", geometry=dict(left=0, top=0, width=920, height=800))
+    manager._update()
+    manager._update()
+    assert reads.call_count == 2
+
+
 def test_note_card_follows_the_theme():
     from app.mcp.computer_use.call_guidance import Mark, render
 
@@ -234,7 +268,7 @@ def test_native_ink_layer_tracks_pointer_and_remains_click_through():
         note = call_guidance.Mark("text", (point,), (x, y, r-x, b-y), None, None, 17, "Here")
         layer._update_mark(note, 11.5)
         root.update()
-        assert layer._ink is not None and layer._typed == 4
+        assert layer._ink is not None and layer._inked[0] == 4
         assert windows.window_at((255, 275)) != hwnd
         layer._update_mark(note, 17)
         assert not win32gui.IsWindow(hwnd)
