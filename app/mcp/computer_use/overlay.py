@@ -104,6 +104,7 @@ class _OverlayManager:
 
     def _mainloop(self) -> None:
         import tkinter as tk
+        from app.mcp.computer_use import theme
         from app.mcp.computer_use.scaling import _ensure_dpi_awareness
 
         _ensure_dpi_awareness()
@@ -117,6 +118,7 @@ class _OverlayManager:
         root.withdraw()
         root.overrideredirect(True)
         root.update_idletasks()
+        theme.colors()  # start reading the saved theme before the first pill
         self.ready = True
         self._tick()
         root.mainloop()
@@ -179,7 +181,7 @@ class _OverlayManager:
         self._pill = self._pointer = None
 
     def _draw(self, name, snap):
-        from app.mcp.computer_use import call_paint, safety, windows
+        from app.mcp.computer_use import call_paint, safety, theme, windows
 
         if not self._pill:
             self._pill = _CallOverlay(self._root)
@@ -188,10 +190,11 @@ class _OverlayManager:
         label = chat_label(snap.get("mode"), snap.get("app") or name)
         stop = "Esc to stop" if safety.escape_armed(snap) else "Stop in AI Shuffle"
         frame = round(480 * scale), round(46 * scale), scale, label, stop, ""
-        key = left, top, width, frame
+        colors = theme.colors()
+        key = left, top, width, frame, colors
         if key != self._pill._painted:
             _position(self._pill.hwnd, left + (width-frame[0])//2, top + round(6*scale), *frame[:2])
-            _paint_call(self._pill.hwnd, *frame)
+            _paint_call(self._pill.hwnd, *frame, colors=colors)
             self._pill._painted = key
 
         target = snap.get("window") or {}
@@ -362,7 +365,7 @@ class _CallOverlay:
             self._ink = None
 
     def _update_mark(self, mark, now):
-        from . import call_guidance
+        from . import call_guidance, theme
 
         # A moved window invalidates the mark permanently, even if it moves back.
         changed = mark is not self._mark
@@ -404,7 +407,8 @@ class _CallOverlay:
                 if changed:
                     _position(hwnd, *mark.points[0], 1, 1)
                 self._typed = count
-                left, top, image = call_guidance.render(mark, call_paint.dpi_scale(hwnd), count)
+                left, top, image = call_guidance.render(mark, call_paint.dpi_scale(hwnd), count,
+                                                        colors=theme.colors())
             _position(hwnd, left, top, *image.size)
             call_paint.present(hwnd, image)
         except Exception:
@@ -412,6 +416,7 @@ class _CallOverlay:
             logger.warning("Could not draw the desktop mark")
 
     def update(self, call: dict, *, reserve_badge: bool) -> None:
+        from app.mcp.computer_use import theme
         from app.mcp.computer_use.safety import escape_available
 
         now = time.monotonic()
@@ -439,12 +444,13 @@ class _CallOverlay:
         status = call["status"] + (" · PC audio" if call["pc_audio"] else "")
         stop = "Esc to stop" if escape_available() else "Stop in AI Shuffle"
         frame = w, h, scale, status, stop, tail if call.get("sticky") or now < self._expires else ""
-        if frame != self._painted:
-            _paint_call(self.hwnd, *frame)
-            self._painted = frame
+        colors = theme.colors()
+        if (frame, colors) != self._painted:
+            _paint_call(self.hwnd, *frame, colors=colors)
+            self._painted = frame, colors
 
 
-def _paint_call(hwnd, *frame) -> None:
+def _paint_call(hwnd, *frame, colors) -> None:
     from app.mcp.computer_use.call_paint import paint
 
-    paint(hwnd, *frame)
+    paint(hwnd, *frame, colors=colors)

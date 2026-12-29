@@ -70,17 +70,19 @@ def test_hook_cost_and_escape(monkeypatch, capsys):
 def test_layers(capsys):
     # windows-suite uploads only its log. Encode our synthetic layer pixels,
     # never a screenshot of other windows, in that private test artifact.
-    from app.mcp.computer_use import call_paint, overlay
-    for scale in (1, 1.5):
-        for mode in ("working", "waiting", "borrowing", "pointer"):
+    from app.mcp.computer_use import call_paint, overlay, theme
+    for scale, look in ((1, "light"), (1, "dark"), (1.5, "light"), (1.5, "dark")):
+        for mode in ("working", "waiting", "borrowing", "caption", "pointer"):
             img = (overlay.agent_pointer(scale) if mode == "pointer" else
-                   call_paint.render(round(480*scale), round(46*scale), scale,
-                                     overlay.chat_label(mode, "Invoices"), "Esc to stop", ""))
+                   call_paint.render(round(480*scale), round((150 if mode == "caption" else 46)*scale), scale,
+                                     overlay.chat_label(mode, "Invoices"), "Esc to stop",
+                                     "Which invoice should I open?" if mode == "caption" else "",
+                                     colors=theme._THEMES["default"][look]))
             assert img.getchannel("A").getextrema() == (0, 255)
             data = io.BytesIO()
             img.save(data, "PNG")
             with capsys.disabled():
-                print(f"LAYER {mode}-{round(100*scale)} {base64.b64encode(data.getvalue()).decode()}", flush=True)
+                print(f"LAYER {mode}-{look}-{round(100*scale)} {base64.b64encode(data.getvalue()).decode()}", flush=True)
 
 
 def wait(fn):

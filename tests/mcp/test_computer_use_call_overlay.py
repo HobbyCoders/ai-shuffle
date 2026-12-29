@@ -7,7 +7,9 @@ from unittest.mock import Mock, call
 import pytest
 
 from app.core import talk_control
-from app.mcp.computer_use import activity, overlay, safety
+from app.mcp.computer_use import activity, overlay, safety, theme
+
+LIGHT, DARK = (theme._THEMES["default"][mode] for mode in ("light", "dark"))
 
 
 @pytest.fixture
@@ -24,6 +26,7 @@ def desktop(monkeypatch):
     monkeypatch.setattr(overlay, "_protect", Mock(return_value=123))
     monkeypatch.setattr(overlay, "_position", Mock())
     monkeypatch.setattr(overlay, "_paint_call", Mock())
+    monkeypatch.setattr(theme, "colors", lambda: LIGHT)
     tk = Mock()
     monkeypatch.setitem(sys.modules, "tkinter", tk)
     manager = overlay._OverlayManager()
@@ -82,6 +85,30 @@ def test_caption_follows_stream_expires_and_fits_new_primary(desktop, monkeypatc
     assert overlay._paint_call.call_args.args[-1] == ""
 
 
+def test_visible_layers_repaint_when_the_theme_changes(desktop, monkeypatch):
+    from app.mcp.computer_use import windows
+
+    manager, _, snap, _ = desktop
+    monkeypatch.setitem(sys.modules, "app.mcp.computer_use.call_paint", Mock())
+    monkeypatch.setattr(windows, "_api", lambda: (None, None, None))
+    snap.update(active=True, session_id="chat", mode="working")
+    for draw in (manager._update, lambda: overlay._OverlayManager._draw(manager, "Editor", snap)):
+        overlay._paint_call.reset_mock()
+        for colors in (LIGHT, LIGHT, DARK, DARK):
+            monkeypatch.setattr(theme, "colors", lambda colors=colors: colors)
+            draw()
+        assert [c.kwargs["colors"] for c in overlay._paint_call.call_args_list] == [LIGHT, DARK]
+
+
+def test_note_card_follows_the_theme():
+    from app.mcp.computer_use.call_guidance import Mark, render
+
+    note = Mark("text", ((0, 0),), (0, 0, 1920, 1080), None, None, 16, "A note")
+    for colors in (LIGHT, DARK):
+        image = render(note, 1, colors=colors)[2]
+        assert image.getpixel((image.width // 2, 5))[:3] == tuple(bytes.fromhex(colors["surface"][1:]))
+
+
 def test_question_stays_visible_until_speech(desktop):
     manager, state, _, _window = desktop
     state.update(sticky=True, response="Which heading?")
@@ -100,7 +127,7 @@ def test_mark_geometry_has_transparent_background_and_negative_origin(kind):
 
     points = ((-250, -75),) if kind == "ring" else ((-250, -75), (-204, -41))
     mark = Mark(kind, points, (-1920, -1080, 1920, 1080), None, None, 12)
-    left, top, image = render(mark, 1.5)
+    left, top, image = render(mark, 1.5, colors=LIGHT)
     assert left < -250 and top < -75
     assert image.getpixel((0, 0))[3] == 0
     assert image.getchannel("A").getextrema() == (0, 255)
@@ -111,8 +138,8 @@ def test_note_types_in_place_at_display_edge(scale):
     from app.mcp.computer_use.call_guidance import Mark, render
 
     note = Mark("text", ((-1, -1),), (-1920, -1080, 1920, 1080), None, None, 16, "A note. " * 10)
-    x, y, early = render(note, scale, note.characters(10))
-    left, top, final = render(note, scale, note.characters(12))
+    x, y, early = render(note, scale, note.characters(10), colors=LIGHT)
+    left, top, final = render(note, scale, note.characters(12), colors=LIGHT)
     assert early.size == final.size and (left, top) == (x, y)
     assert early.tobytes() != final.tobytes()
     assert -1920 <= left <= -final.width and -1080 <= top <= -final.height
@@ -164,7 +191,7 @@ def test_native_call_art_has_smooth_edges_and_separate_stop_label(scale, hint):
     from app.mcp.computer_use.call_paint import render
 
     w, h = round(460 * scale), round(150 * scale)
-    frame = render(w, h, scale, "Working · PC audio", hint, "Editing the sketch. " * 15)
+    frame = render(w, h, scale, "Working · PC audio", hint, "Editing the sketch. " * 15, colors=LIGHT)
     assert frame.size == (w, h)
     # Check the actual pixels rather than trusting the layout constants.
     row = [frame.getpixel((x, round(22 * scale))) for x in range(w)]
