@@ -6,8 +6,8 @@ largest thing in the database. It has no timestamp column; maintenance dates
 sessions first, then walks bounded ranges of the existing (session_id, seq)
 primary key, including nonmatching rows so sparse deltas cannot cause a full scan.
 
-Only PURE STREAMING DELTAS are prunable, plus ``ProviderAlive``, a content-free
-signal that only matters while its model call is running. A delta
+Only PURE STREAMING DELTAS are prunable, plus ``ProviderAlive`` and ``ToolStarted``,
+content-free signals that only matter while their model or tool call is running. A delta
 carries an incremental fragment of something the record already holds in
 completed form:
 
@@ -68,6 +68,8 @@ PRUNABLE_EVENT_CLASSES: Tuple[str, ...] = (
     # call and is streaming" signal, which is evidence of nothing once the
     # call's Usage row exists.
     "ProviderAlive",
+    # Content-free too: when a call began, superseded by its ToolResult row.
+    "ToolStarted",
 )
 
 # A session whose range DELETE fails skips that range and continues; this many

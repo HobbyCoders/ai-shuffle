@@ -135,7 +135,7 @@ def test_delegated_prompt_drops_guidance_for_tools_off_the_surface(tmp_path):
     blocks = ha._app_guidance_blocks(options, leg="claude", registry=_memory_registry())
     # The batching rule names no tool, so it rides every surface; steering,
     # safety and the context rules name no tool the session lacks.
-    batching = ha.DELEGATED_TOOL_USE_HEADER + ha.DELEGATED_BATCHING_RULE
+    batching = f"{ha.DELEGATED_TOOL_USE_HEADER}{ha.DELEGATED_BATCHING_RULE} {ha.DELEGATED_BATCH_ORDER_RULE}"
     assert blocks == [ha.SAFETY_BLOCK, STEERING, batching, ha.CONTEXT_BLOCK_NO_RECALL]
 
 

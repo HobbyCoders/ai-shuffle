@@ -8,9 +8,11 @@
 // Cases:
 //   bash    [script:tool-bash]: one Bash call (echo), then the answer
 //   multi   [script:tool-multi]: two parallel calls, one more, then the answer
+//   claude-queue  [script:tool-queue] on Claude Code: a slow command holds back
+//           the rest of its batch, whose rows say Queued until each one runs
 
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { PROJECT, api, chatIdByToken, countUserRows, expect, openNewChat, pickAccess, typeAndSend, uniq, waitTurnSettled, watchRowFlicker } from './lib/app.mjs';
+import { PROJECT, api, chatIdByToken, countUserRows, expect, openNewChat, pickAccess, pickAgent, typeAndSend, uniq, waitTurnSettled, watchRowFlicker } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 import { STOP_SELECTOR, expectNeverDecreases, expectStopFollowsStreaming, markTime } from './lib/timeline.mjs';
 
@@ -125,11 +127,33 @@ const nativePinRetry = {
 	}
 };
 
+// Claude Code runs a batch in order. Every row used to say Running, so one slow
+// command looked like several quick tools hanging.
+const claudeQueue = {
+	name: 'claude-queue',
+	async setup(ctx) {
+		await openNewChat(ctx, { project: PROJECT });
+		await pickAgent(ctx.page, 'Dev (Claude Code)');
+		await pickAccess(ctx.page, 'Bypass');
+		await ctx.page.waitForTimeout(800);
+	},
+	async act({ page, mark, variant }) {
+		const row = (label) => page.getByRole('button', { name: label }).waitFor({ timeout: 20_000 });
+		await mark('send');
+		await typeAndSend(page, `queue ${uniq()} ${fakeAiTag(variant, 'tool-queue')}`);
+		await Promise.all([/python3 slow\.py\. Running$/, /README\.md\. Queued$/, /slow\. Queued$/, /NotebookEdit\. Queued$/].map(row));
+		await mark('the slow command ends');
+		await Promise.all([/README\.md\. Running$/, /NotebookEdit\. Queued$/].map(row));
+		await waitTurnSettled(page, { text: 'The batch is done.', messagesAtLeast: 2 });
+		expect((await page.getByText('Queued', { exact: true }).count()) === 0, 'nothing is left queued');
+	}
+};
+
 await runJourney({
 	name: 'tool-cards',
 	recorder: {
 		selectors: [STOP_SELECTOR, 'worklog=[role="region"][aria-label="Work log"]']
 	},
-	cases: [{ ...toolCase('bash'), viewports: ['desktop'], throttles: ['fast'] }, nativePinRetry],
+	cases: [{ ...toolCase('bash'), viewports: ['desktop'], throttles: ['fast'] }, nativePinRetry, claudeQueue],
 	allow: [...DEV_INSTANCE_NOISE]
 });

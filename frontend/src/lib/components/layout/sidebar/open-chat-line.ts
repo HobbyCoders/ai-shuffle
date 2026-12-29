@@ -31,7 +31,7 @@ function activityLine(messages: readonly ChatMessage[]): string | null {
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const message = messages[i];
 		if (message.role === 'user') return null;
-		if (message.type !== 'tool_use' || message.toolStatus !== 'running') continue;
+		if (message.type !== 'tool_use' || message.toolStatus !== 'running' || message.toolQueued) continue;
 		const label = liveToolLabel(message.toolName ?? '', message.toolInput, message.partialToolInput);
 		const file = ['Reading', 'Editing'].includes(label) ? fileName(message.toolInput) : '';
 		return file ? `${label} ${file}` : label;

@@ -109,6 +109,20 @@ ALWAYS_LOAD_META_KEY = "anthropic/alwaysLoad"
 # ``_meta`` (seen in 2.1.285). The child forwards it so the parent's hooks and
 # host tools can key on the same id the CLI's transcript uses.
 TOOL_USE_ID_META_KEY = "claudecode/toolUseId"
+# Lookups, listed to Claude Code with MCP's ``readOnlyHint``. Claude Code runs a batch in
+# order and runs calls side by side only while each is known to be read-only
+# (2.1.358): without the hint every lookup waits for the one before it. Not
+# derived from ``risk``: "safe" there means no prompt, and covers tools that
+# change something (Plan, a chat-access command). Recall notes what it returned,
+# in a transaction, so it is safe side by side. The hint grants nothing: the
+# CLI still asks its permission rules, and the gate below still decides.
+READ_ONLY_TOOLS = frozenset({
+    "HistoryExpand", "HistorySearch", "Glob", "Grep",
+    *(f"mcp__builtins__{name}" for name in (
+        "Recall", "SessionSearch", "SessionView", "ListSessions", "ListAgents",
+        "TaskGet", "TaskList", "GetAppErrors", "GetAppLogs", "GetUsage",
+    )),
+})
 # An HTTP route's handler: the decoded JSON body in, nothing out. A
 # ``ValueError`` means the body was refused (400).
 HttpRoute = Callable[[Any], Awaitable[None]]
@@ -260,6 +274,7 @@ async def serve_registry_socket(
     http_token: str | None = None,
     http_routes: dict[str, HttpRoute | JsonHttpRoute] | None = None,
     deferred: Callable[[str], bool] | None = None,
+    read_only_hints: bool = False,
     agent_id_for_tool: Callable[[str | None], str | None] | None = None,
     call_through: Callable[[str], bool] | None = None,
     on_input_required: OnInputRequired | None = None,
@@ -283,6 +298,9 @@ async def serve_registry_socket(
     ``deferred`` names the tools the CLI should keep behind its ToolSearch:
     each is still listed and callable, with ``_meta`` ``anthropic/alwaysLoad``
     false so only its name reaches the prompt until the model loads it.
+
+    ``read_only_hints`` marks ``READ_ONLY_TOOLS`` as read-only on the list. Off
+    unless asked for: what another client does with the hint is its own rule.
 
     ``call_through`` is for a client with no deferral of its own (an ACP
     agent): the tools it names are left off the list, announced by
@@ -361,7 +379,8 @@ async def serve_registry_socket(
         resp = misfit or await _answer(
             registry, call_ctx, req,
             tool_filter=tool_filter, permissions=permissions, hooks=hooks,
-            on_stop=on_stop, deferred=deferred, call_through=call_through,
+            on_stop=on_stop, deferred=deferred, read_only_hints=read_only_hints,
+            call_through=call_through,
             on_input_required=on_input_required,
         )
         if not await _send(writer, (json.dumps(resp) + "\n").encode()):
@@ -814,6 +833,7 @@ async def _answer(
     hooks: HookBus | None = None,
     on_stop: OnStop | None = None,
     deferred: Callable[[str], bool] | None = None,
+    read_only_hints: bool = False,
     call_through: Callable[[str], bool] | None = None,
     on_input_required: OnInputRequired | None = None,
 ) -> dict[str, Any]:
@@ -839,6 +859,8 @@ async def _answer(
             entry: dict[str, Any] = s.to_api()
             if deferred is not None and deferred(s.name):
                 entry["meta"] = {ALWAYS_LOAD_META_KEY: False}
+            if read_only_hints and s.name in READ_ONLY_TOOLS:
+                entry["annotations"] = {"readOnlyHint": True}
             tools.append(entry)
         if hidden:
             tools.extend(proxy.proxy_tools(hidden))

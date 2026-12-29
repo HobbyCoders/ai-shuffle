@@ -163,7 +163,7 @@
 	import NotesList from '$lib/components/NotesList.svelte';
 	import { notesFromToolMessage } from '$lib/utils/note-tool';
 	import { UI_MOUNT } from '$lib/utils/ui-signature';
-	import { runningToolName } from '$lib/utils/tool-preview';
+	import { callStatus, runningToolName } from '$lib/utils/tool-preview';
 	import { steerOutcome } from '$lib/utils/steer-outcome';
 	import MediaLightbox from './MediaLightbox.svelte';
 	import PendingMessages from './PendingMessages.svelte';
@@ -4004,7 +4004,7 @@
 				input={message.toolInput}
 				partialInput={message.partialToolInput}
 				result={message.toolResult}
-				status={message.toolStatus || 'running'}
+				status={callStatus(message)}
 				streaming={message.streaming}
 				sessionId={activeSessionId}
 				serverSide={message.serverSide ?? message.server_side ?? false}

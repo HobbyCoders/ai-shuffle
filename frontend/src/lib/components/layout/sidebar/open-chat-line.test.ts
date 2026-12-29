@@ -12,6 +12,12 @@ describe('the open chat’s line in its row', () => {
 		expect(openChatLine(state({ pendingPermissions: [] }), 'needs_permission')).toBeNull();
 	});
 
+	it('names the call that runs, not a later one waiting behind it', () => {
+		const messages = [{ role: 'user' }, running('Bash', { command: 'python x.py' }),
+			{ ...running('ToolSearch', { query: 'x' }), toolQueued: true }];
+		expect(openChatLine({ messages } as never, 'working')).toBe('Running python');
+	});
+
 	it('names the tool that runs now, and only one of this turn', () => {
 		const messages = [{ role: 'user' }, running('Read', { file_path: 'src/lib/query.ts' })];
 		expect(openChatLine(state({ messages }), 'working')).toBe('Reading query.ts');

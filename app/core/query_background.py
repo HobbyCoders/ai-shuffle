@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 # dispatched here.
 from app.core.provider.events import (
     AssistantMessage, UserMessage, TextBlock, ToolUseBlock, ToolResultBlock,
-    ResultMessage, SystemMessage, RateLimitEvent, HookEventMessage,
+    ResultMessage, SystemMessage, RateLimitEvent, HookEventMessage, StreamEvent,
 )
 
 from app.db import database
@@ -568,6 +568,11 @@ async def _run_background_query_impl(
                                 "output": output,
                                 "is_error": getattr(block, 'is_error', False),
                             })
+
+            elif isinstance(message, StreamEvent):
+                # The other partial events mirror the blocks recorded above.
+                if recorder and message.event.get("type") == "tool_started":
+                    await recorder.on_event(message.event)
 
             elif isinstance(message, RateLimitEvent):
                 logger.debug(f"[Background] Rate limit event: status={message.rate_limit_info.status}, type={message.rate_limit_info.rate_limit_type}")

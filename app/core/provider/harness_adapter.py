@@ -6160,6 +6160,12 @@ class HarnessAdapter:
                 "estimated_tokens": getattr(event, "estimated_tokens", 0),
             })]
 
+        if cls == "ToolStarted":
+            # fluid: a call of the batch began running. Display only.
+            return [self._stream_event(event, {
+                "type": "tool_started", "tool_use_id": event.tool_use_id,
+            })]
+
         if cls == "ProviderAlive":
             # fluid: the provider accepted this model call and its stream is
             # open, during a stretch that may stream nothing else (encrypted-
@@ -9824,6 +9830,13 @@ DELEGATED_BATCHING_RULE = (
     "Batch independent tool calls (reads, searches, checks) into one step; "
     "go one at a time only when a call needs an earlier result."
 )
+# Claude Code only (measured on 2.1.358); the other delegated agents run their
+# own batches.
+DELEGATED_BATCH_ORDER_RULE = (
+    "A batch runs in order: a call not known to be read-only holds back the "
+    "rest until it ends. Put lookups first."
+)
+DELEGATED_SLOW_COMMAND_RULE = "Give commands that may take over a minute to Monitor."
 # Every file-tool rule below sends builds, tests and git to Bash, so each one
 # ends with this line. A pipe into tail/head reports the pipe's last command,
 # so a failed test run or push reads as exit 0. The native Bash tool's own
@@ -10327,9 +10340,14 @@ def _delegated_tool_blocks(
         ])
     # The batching rule rides every session, with the file-tool rule when
     # there is one.
+    batching = DELEGATED_BATCHING_RULE
+    if leg == "claude":
+        batching += " " + DELEGATED_BATCH_ORDER_RULE
+        if plan.shell and "Monitor" in tasks:
+            batching += " " + DELEGATED_SLOW_COMMAND_RULE
     blocks.append(
-        f"{file_rule}\n{DELEGATED_BATCHING_RULE}" if file_rule
-        else DELEGATED_TOOL_USE_HEADER + DELEGATED_BATCHING_RULE
+        f"{file_rule}\n{batching}" if file_rule
+        else DELEGATED_TOOL_USE_HEADER + batching
     )
     notes: List[str] = []
     # Every app tool a note below names, for the deferred-tool gate.
