@@ -1,0 +1,178 @@
+{
+ "default": {
+  "light": {"surface": "#ffffff", "ink": "#17181b", "edge": "#e2e2e2", "halo": "#d8e7e3", "accent": "#1b7d6c", "on_accent": "#fcfcfc", "stop": "#c92e3b"},
+  "dark": {"surface": "#232428", "ink": "#e6e7e9", "edge": "#35373a", "halo": "#2d3d3c", "accent": "#4abba1", "on_accent": "#0c1915", "stop": "#f86970"}
+ },
+ "amber-minimal": {
+  "light": {"surface": "#ffffff", "ink": "#262626", "edge": "#e4e4e4", "halo": "#ffeedc", "accent": "#f59e0b", "on_accent": "#000000", "stop": "#ef4444"},
+  "dark": {"surface": "#262626", "ink": "#e5e5e5", "edge": "#383838", "halo": "#473a2c", "accent": "#f59e0b", "on_accent": "#000000", "stop": "#ef4444"}
+ },
+ "amethyst-haze": {
+  "light": {"surface": "#ffffff", "ink": "#3d3c4f", "edge": "#e8e7ea", "halo": "#e9e6f0", "accent": "#8a79ab", "on_accent": "#f8f7fa", "stop": "#d95c5c"},
+  "dark": {"surface": "#232030", "ink": "#e0ddef", "edge": "#353242", "halo": "#383349", "accent": "#a995c9", "on_accent": "#1a1823", "stop": "#e57373"}
+ },
+ "bold-tech": {
+  "light": {"surface": "#ffffff", "ink": "#312e81", "edge": "#e5e7f2", "halo": "#e8e3ff", "accent": "#8b5cf6", "on_accent": "#ffffff", "stop": "#ef4444"},
+  "dark": {"surface": "#1e1b4b", "ink": "#e0e7ff", "edge": "#2f2f5e", "halo": "#302667", "accent": "#8b5cf6", "on_accent": "#ffffff", "stop": "#ef4444"}
+ },
+ "bubblegum": {
+  "light": {"surface": "#ffffff", "ink": "#5b5b5b", "edge": "#ececec", "halo": "#fae0ec", "accent": "#d04f99", "on_accent": "#ffffff", "stop": "#5b5b5b"},
+  "dark": {"surface": "#1c2e38", "ink": "#f3e3ea", "edge": "#313f49", "halo": "#404b4c", "accent": "#fbe2a7", "on_accent": "#12242e", "stop": "#e35ea4"}
+ },
+ "caffeine": {
+  "light": {"surface": "#fcfcfc", "ink": "#202020", "edge": "#e1e1e1", "halo": "#dfdad7", "accent": "#644a40", "on_accent": "#ffffff", "stop": "#e54d2e"},
+  "dark": {"surface": "#191919", "ink": "#eeeeee", "edge": "#2c2c2c", "halo": "#3c3733", "accent": "#ffe0c2", "on_accent": "#081a1b", "stop": "#e54d2e"}
+ },
+ "candyland": {
+  "light": {"surface": "#ffffff", "ink": "#333333", "edge": "#e6e6e6", "halo": "#fff4f5", "accent": "#ffc0cb", "on_accent": "#000000", "stop": "#ef4444"},
+  "dark": {"surface": "#2f3436", "ink": "#e5e5e5", "edge": "#404547", "halo": "#51464e", "accent": "#ff99cc", "on_accent": "#000000", "stop": "#ef4444"}
+ },
+ "catppuccin": {
+  "light": {"surface": "#ccd0da", "ink": "#4c4f69", "edge": "#bdc1cd", "halo": "#beb9e1", "accent": "#8839ef", "on_accent": "#ffffff", "stop": "#d20f39"},
+  "dark": {"surface": "#45475a", "ink": "#cdd6f4", "edge": "#53556a", "halo": "#5b5774", "accent": "#cba6f7", "on_accent": "#1e1e2e", "stop": "#f38ba8"}
+ },
+ "claude": {
+  "light": {"surface": "#ffffff", "ink": "#3d3929", "edge": "#e8e7e5", "halo": "#f8e3dc", "accent": "#c96442", "on_accent": "#ffffff", "stop": "#141413"},
+  "dark": {"surface": "#30302e", "ink": "#c3c0b6", "edge": "#3e3e3b", "halo": "#4c3d36", "accent": "#d97757", "on_accent": "#ffffff", "stop": "#ef4444"}
+ },
+ "claymorphism": {
+  "light": {"surface": "#f5f5f4", "ink": "#1e293b", "edge": "#dadcde", "halo": "#d8ddf6", "accent": "#6366f1", "on_accent": "#ffffff", "stop": "#ef4444"},
+  "dark": {"surface": "#2c2825", "ink": "#e2e8f0", "edge": "#3d3a38", "halo": "#3a3947", "accent": "#818cf8", "on_accent": "#1e1b18", "stop": "#ef4444"}
+ },
+ "clean-slate": {
+  "light": {"surface": "#ffffff", "ink": "#1e293b", "edge": "#e3e5e7", "halo": "#e0e5ff", "accent": "#6366f1", "on_accent": "#ffffff", "stop": "#ef4444"},
+  "dark": {"surface": "#1e293b", "ink": "#e2e8f0", "edge": "#303b4d", "halo": "#2e3959", "accent": "#818cf8", "on_accent": "#0f172a", "stop": "#ef4444"}
+ },
+ "cosmic-night": {
+  "light": {"surface": "#ffffff", "ink": "#2a2a4a", "edge": "#e5e5ea", "halo": "#e2e1f9", "accent": "#6e56cf", "on_accent": "#ffffff", "stop": "#ff5470"},
+  "dark": {"surface": "#1a1a2e", "ink": "#e2e2f5", "edge": "#2c2d41", "halo": "#302d4f", "accent": "#a48fff", "on_accent": "#0f0f1a", "stop": "#ff5470"}
+ },
+ "cyberpunk": {
+  "light": {"surface": "#ffffff", "ink": "#0c0c1d", "edge": "#e0e0e3", "halo": "#ffdef6", "accent": "#ff00c8", "on_accent": "#ffffff", "stop": "#ff3d00"},
+  "dark": {"surface": "#1e1e3f", "ink": "#eceff4", "edge": "#303251", "halo": "#442556", "accent": "#ff00c8", "on_accent": "#ffffff", "stop": "#ff3d00"}
+ },
+ "darkmatter": {
+  "light": {"surface": "#ffffff", "ink": "#111827", "edge": "#e1e2e5", "halo": "#fae7dd", "accent": "#d87943", "on_accent": "#ffffff", "stop": "#ef4444"},
+  "dark": {"surface": "#121113", "ink": "#c1c1c1", "edge": "#222123", "halo": "#33241f", "accent": "#e78a53", "on_accent": "#121113", "stop": "#5f8787"}
+ },
+ "default-sharp": {
+  "light": {"surface": "#ffffff", "ink": "#090b0f", "edge": "#e0e0e1", "halo": "#d1ebe5", "accent": "#008d75", "on_accent": "#f5faf8", "stop": "#d40924"},
+  "dark": {"surface": "#13161b", "ink": "#ebeff5", "edge": "#272a2f", "halo": "#1b3131", "accent": "#00c0a8", "on_accent": "#030e0b", "stop": "#d40924"}
+ },
+ "doom-64": {
+  "light": {"surface": "#b0b0b0", "ink": "#1f1f1f", "edge": "#9e9e9e", "halo": "#b69a96", "accent": "#b71c1c", "on_accent": "#ffffff", "stop": "#1f1f1f"},
+  "dark": {"surface": "#2a2a2a", "ink": "#e0e0e0", "edge": "#3b3b3b", "halo": "#4b312e", "accent": "#e53935", "on_accent": "#ffffff", "stop": "#ffa000"}
+ },
+ "elegant-luxury": {
+  "light": {"surface": "#faf7f5", "ink": "#1a1a1a", "edge": "#dedbda", "halo": "#ecd3ce", "accent": "#9b2c2c", "on_accent": "#ffffff", "stop": "#991b1b"},
+  "dark": {"surface": "#292524", "ink": "#f5f5f4", "edge": "#3c3837", "halo": "#432925", "accent": "#b91c1c", "on_accent": "#faf7f5", "stop": "#ef4444"}
+ },
+ "graphite": {
+  "light": {"surface": "#f5f5f5", "ink": "#333333", "edge": "#dddddd", "halo": "#d8d8d8", "accent": "#606060", "on_accent": "#ffffff", "stop": "#cc3333"},
+  "dark": {"surface": "#202020", "ink": "#d9d9d9", "edge": "#313131", "halo": "#343434", "accent": "#a0a0a0", "on_accent": "#1a1a1a", "stop": "#e06666"}
+ },
+ "kodama-grove": {
+  "light": {"surface": "#f3ead2", "ink": "#5c4b3e", "edge": "#e1d7c0", "halo": "#e0dcba", "accent": "#8d9d4f", "on_accent": "#fdfbf6", "stop": "#5c4b3e"},
+  "dark": {"surface": "#413c33", "ink": "#ede4d4", "edge": "#524c43", "halo": "#4e4d3f", "accent": "#8a9f7b", "on_accent": "#2a2521", "stop": "#b5766a"}
+ },
+ "midnight-bloom": {
+  "light": {"surface": "#ffffff", "ink": "#333333", "edge": "#e6e6e6", "halo": "#e1e3fe", "accent": "#6c5ce7", "on_accent": "#ffffff", "stop": "#ef4444"},
+  "dark": {"surface": "#2f3436", "ink": "#e5e5e5", "edge": "#404547", "halo": "#383d54", "accent": "#6c5ce7", "on_accent": "#ffffff", "stop": "#ef4444"}
+ },
+ "mocha-mousse": {
+  "light": {"surface": "#ffffff", "ink": "#56453f", "edge": "#ebe9e8", "halo": "#efe5e2", "accent": "#a37764", "on_accent": "#ffffff", "stop": "#1f1a17"},
+  "dark": {"surface": "#3c332e", "ink": "#f1f0e5", "edge": "#4e453f", "halo": "#52453d", "accent": "#c39e88", "on_accent": "#2d2521", "stop": "#e57373"}
+ },
+ "modern-minimal": {
+  "light": {"surface": "#ffffff", "ink": "#333333", "edge": "#e6e6e6", "halo": "#dceaff", "accent": "#3b82f6", "on_accent": "#ffffff", "stop": "#ef4444"},
+  "dark": {"surface": "#262626", "ink": "#e5e5e5", "edge": "#383838", "halo": "#2c3648", "accent": "#3b82f6", "on_accent": "#ffffff", "stop": "#ef4444"}
+ },
+ "mono": {
+  "light": {"surface": "#ffffff", "ink": "#0a0a0a", "edge": "#e0e0e0", "halo": "#e4e4e4", "accent": "#737373", "on_accent": "#fafafa", "stop": "#e7000b"},
+  "dark": {"surface": "#262626", "ink": "#fafafa", "edge": "#3a3a3a", "halo": "#333333", "accent": "#737373", "on_accent": "#fafafa", "stop": "#ff6467"}
+ },
+ "nature": {
+  "light": {"surface": "#f8f5f0", "ink": "#3e2723", "edge": "#e2dcd7", "halo": "#d4dfcd", "accent": "#2e7d32", "on_accent": "#ffffff", "stop": "#c62828"},
+  "dark": {"surface": "#2d3a2e", "ink": "#f0ebe5", "edge": "#404b40", "halo": "#344e35", "accent": "#4caf50", "on_accent": "#0a1f0c", "stop": "#f0ebe5"}
+ },
+ "neo-brutalism": {
+  "light": {"surface": "#ffffff", "ink": "#000000", "edge": "#dbdbdb", "halo": "#ffe0db", "accent": "#ff3333", "on_accent": "#ffffff", "stop": "#000000"},
+  "dark": {"surface": "#333333", "ink": "#ffffff", "edge": "#464646", "halo": "#563e3c", "accent": "#ff6666", "on_accent": "#000000", "stop": "#ffffff"}
+ },
+ "northern-lights": {
+  "light": {"surface": "#ffffff", "ink": "#333333", "edge": "#e6e6e6", "halo": "#def0e1", "accent": "#34a85a", "on_accent": "#ffffff", "stop": "#ef4444"},
+  "dark": {"surface": "#2f3436", "ink": "#e5e5e5", "edge": "#404547", "halo": "#34483d", "accent": "#34a85a", "on_accent": "#ffffff", "stop": "#ef4444"}
+ },
+ "notebook": {
+  "light": {"surface": "#ffffff", "ink": "#3a3a3a", "edge": "#e7e7e7", "halo": "#e0e0e0", "accent": "#606060", "on_accent": "#f0f0f0", "stop": "#c87a7a"},
+  "dark": {"surface": "#333333", "ink": "#dcdcdc", "edge": "#434343", "halo": "#474747", "accent": "#b0b0b0", "on_accent": "#2b2b2b", "stop": "#d9afaf"}
+ },
+ "ocean-breeze": {
+  "light": {"surface": "#ffffff", "ink": "#374151", "edge": "#e7e8ea", "halo": "#dff6e2", "accent": "#22c55e", "on_accent": "#ffffff", "stop": "#ef4444"},
+  "dark": {"surface": "#1e293b", "ink": "#d1d5db", "edge": "#2f3a4b", "halo": "#26454c", "accent": "#34d399", "on_accent": "#0f172a", "stop": "#ef4444"}
+ },
+ "pastel-dreams": {
+  "light": {"surface": "#ffffff", "ink": "#374151", "edge": "#e7e8ea", "halo": "#eeebff", "accent": "#a78bfa", "on_accent": "#ffffff", "stop": "#374151"},
+  "dark": {"surface": "#2d2535", "ink": "#e0e7ff", "edge": "#3e3748", "halo": "#453a55", "accent": "#c0aafd", "on_accent": "#1c1917", "stop": "#fca5a5"}
+ },
+ "perpetuity": {
+  "light": {"surface": "#f2f7f7", "ink": "#0a4a55", "edge": "#d8e3e4", "halo": "#cee2e4", "accent": "#06858e", "on_accent": "#ffffff", "stop": "#d13838"},
+  "dark": {"surface": "#0c2025", "ink": "#4de8e8", "edge": "#133337", "halo": "#173f43", "accent": "#4de8e8", "on_accent": "#0a1a20", "stop": "#e83c3c"}
+ },
+ "quantum-rose": {
+  "light": {"surface": "#fff7fc", "ink": "#91185c", "edge": "#f5dfe9", "halo": "#ffd5e3", "accent": "#e6067a", "on_accent": "#ffffff", "stop": "#d13869"},
+  "dark": {"surface": "#2a1435", "ink": "#ffb3ff", "edge": "#3e2348", "halo": "#4b2253", "accent": "#ff6bef", "on_accent": "#180518", "stop": "#ff2876"}
+ },
+ "retro-arcade": {
+  "light": {"surface": "#eee8d5", "ink": "#073642", "edge": "#d3d3c4", "halo": "#eecbc6", "accent": "#d33682", "on_accent": "#ffffff", "stop": "#dc322f"},
+  "dark": {"surface": "#073642", "ink": "#93a1a1", "edge": "#1a414c", "halo": "#393c4d", "accent": "#d33682", "on_accent": "#ffffff", "stop": "#93a1a1"}
+ },
+ "sage-garden": {
+  "light": {"surface": "#ffffff", "ink": "#1a1f2e", "edge": "#e2e3e6", "halo": "#e6eae7", "accent": "#7c9082", "on_accent": "#ffffff", "stop": "#c73e3a"},
+  "dark": {"surface": "#121212", "ink": "#f5f5f5", "edge": "#262626", "halo": "#232624", "accent": "#7c9082", "on_accent": "#000000", "stop": "#ef4444"}
+ },
+ "soft-pop": {
+  "light": {"surface": "#ffffff", "ink": "#000000", "edge": "#dbdbdb", "halo": "#dae0fe", "accent": "#4f46e5", "on_accent": "#ffffff", "stop": "#ef4444"},
+  "dark": {"surface": "#1a212b", "ink": "#ffffff", "edge": "#2f353f", "halo": "#2a334b", "accent": "#818cf8", "on_accent": "#000000", "stop": "#f87171"}
+ },
+ "solar-dusk": {
+  "light": {"surface": "#f8f4ee", "ink": "#4a3b33", "edge": "#e3ded7", "halo": "#eed7c8", "accent": "#b45309", "on_accent": "#ffffff", "stop": "#991b1b"},
+  "dark": {"surface": "#292524", "ink": "#f5f5f4", "edge": "#3c3837", "halo": "#4b3329", "accent": "#f97316", "on_accent": "#ffffff", "stop": "#dc2626"}
+ },
+ "starry-night": {
+  "light": {"surface": "#fffbe6", "ink": "#1a2238", "edge": "#e2e0d1", "halo": "#d9dddb", "accent": "#3a5ba0", "on_accent": "#fffbe6", "stop": "#2d1e2f"},
+  "dark": {"surface": "#23243a", "ink": "#e6eaf3", "edge": "#35374c", "halo": "#282d4b", "accent": "#3a5ba0", "on_accent": "#ffe066", "stop": "#e6eaf3"}
+ },
+ "sunset-horizon": {
+  "light": {"surface": "#ffffff", "ink": "#3d3436", "edge": "#e8e6e7", "halo": "#ffe9e2", "accent": "#ff7e5f", "on_accent": "#ffffff", "stop": "#e63946"},
+  "dark": {"surface": "#392f35", "ink": "#f2e9e4", "edge": "#4b4146", "halo": "#5a3d3e", "accent": "#ff7e5f", "on_accent": "#ffffff", "stop": "#e63946"}
+ },
+ "supabase": {
+  "light": {"surface": "#fcfcfc", "ink": "#171717", "edge": "#dfdfdf", "halo": "#e6f8ee", "accent": "#72e3ad", "on_accent": "#1e2723", "stop": "#ca3214"},
+  "dark": {"surface": "#242424", "ink": "#e2e8f0", "edge": "#363637", "halo": "#242f28", "accent": "#006239", "on_accent": "#dde8e3", "stop": "#e2e8f0"}
+ },
+ "t3-chat": {
+  "light": {"surface": "#ffffff", "ink": "#501854", "edge": "#ebe4eb", "halo": "#f2dde4", "accent": "#a84370", "on_accent": "#ffffff", "stop": "#ab4347"},
+  "dark": {"surface": "#100a0e", "ink": "#d2c4de", "edge": "#211a20", "halo": "#280f18", "accent": "#a3004c", "on_accent": "#efc0d8", "stop": "#d2c4de"}
+ },
+ "tangerine": {
+  "light": {"surface": "#ffffff", "ink": "#333333", "edge": "#e6e6e6", "halo": "#fde3db", "accent": "#e05d38", "on_accent": "#ffffff", "stop": "#ef4444"},
+  "dark": {"surface": "#262b38", "ink": "#e5e5e5", "edge": "#383d49", "halo": "#46363c", "accent": "#e05d38", "on_accent": "#ffffff", "stop": "#ef4444"}
+ },
+ "twitter": {
+  "light": {"surface": "#ffffff", "ink": "#0f1419", "edge": "#e1e1e2", "halo": "#dceefe", "accent": "#1e9df1", "on_accent": "#ffffff", "stop": "#f4212e"},
+  "dark": {"surface": "#000000", "ink": "#e7e9ea", "edge": "#040404", "halo": "#000610", "accent": "#1c9cf0", "on_accent": "#ffffff", "stop": "#f4212e"}
+ },
+ "vercel": {
+  "light": {"surface": "#fcfcfc", "ink": "#000000", "edge": "#d8d8d8", "halo": "#c1c1c1", "accent": "#000000", "on_accent": "#ffffff", "stop": "#e54b4f"},
+  "dark": {"surface": "#121212", "ink": "#ffffff", "edge": "#262626", "halo": "#353535", "accent": "#ffffff", "on_accent": "#000000", "stop": "#ff5b5b"}
+ },
+ "vintage-paper": {
+  "light": {"surface": "#fffcf5", "ink": "#4a3f35", "edge": "#e9e5de", "halo": "#efe4d7", "accent": "#a67c52", "on_accent": "#ffffff", "stop": "#b54a35"},
+  "dark": {"surface": "#3a322c", "ink": "#ece5d8", "edge": "#4b433c", "halo": "#50443a", "accent": "#c0a080", "on_accent": "#2d2621", "stop": "#ece5d8"}
+ },
+ "violet-bloom": {
+  "light": {"surface": "#fcfcfc", "ink": "#000000", "edge": "#d8d8d8", "halo": "#deddff", "accent": "#7033ff", "on_accent": "#ffffff", "stop": "#e54b4f"},
+  "dark": {"surface": "#222327", "ink": "#f0f0f0", "edge": "#35363a", "halo": "#322f4a", "accent": "#8c5cff", "on_accent": "#ffffff", "stop": "#f87171"}
+ }
+}
