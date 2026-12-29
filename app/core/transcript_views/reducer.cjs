@@ -456,13 +456,13 @@ function findByToolId(messages, toolId, known) {
   }
   return void 0;
 }
-function waitsBehindStarted(messages, card) {
+function waitsBehindStarted({ messages, openLaunch }, card) {
   if (card?.toolStarted) return false;
+  if (openLaunch) return true;
   for (let i = (card ? messages.indexOf(card) : messages.length) - 1; i >= 0; i--) {
     const m = messages[i];
     if (m.role === "user") return false;
     if (m.type === "tool_use" && m.toolStatus === "running" && m.toolStarted) return true;
-    if (m.type === "subagent" && m.agentStatus === "running" && m.agentLaunchOpen) return true;
   }
   return false;
 }
@@ -1086,6 +1086,7 @@ function reduceInternal(state, event, observe) {
         parked: false,
         liveTurnId: typeof event.turn_id === "string" ? event.turn_id : state.liveTurnId,
         liveTurnProfileId: typeof event.profile_id === "string" && event.profile_id ? event.profile_id : null,
+        openLaunch: null,
         pendingPumpAck: null,
         pumpAckBuffer: "",
         liveModel: null,
@@ -1561,7 +1562,7 @@ function reduceInternal(state, event, observe) {
             toolName: str(event.name),
             ...input ? { toolInput: input } : {},
             ...screenshot ? { toolScreenshot: screenshot } : {},
-            ...waitsBehindStarted(next.messages, existing) ? { toolQueued: true } : {}
+            ...waitsBehindStarted(next, existing) ? { toolQueued: true } : {}
           })
         };
       }
@@ -1579,7 +1580,7 @@ function reduceInternal(state, event, observe) {
         ...screenshot ? { toolScreenshot: screenshot } : {},
         // A voice research card outlives a dropped agent attempt.
         ...syntheticTranscript ? { turnId } : {},
-        ...waitsBehindStarted(next.messages) ? { toolQueued: true } : {}
+        ...waitsBehindStarted(next) ? { toolQueued: true } : {}
       };
       return appendMessage(next, msg, seq);
     }
@@ -1592,9 +1593,10 @@ function reduceInternal(state, event, observe) {
       const from = state.messages.indexOf(card);
       return {
         ...state,
+        openLaunch: null,
+        // never read-only, so nothing starts before it ends
         messages: state.messages.map((m, i) => {
           if (i === from) return { ...m, toolStarted: true, toolQueued: false };
-          if (i < from && m.agentLaunchOpen) return { ...m, agentLaunchOpen: false };
           const waits = i > from && m.type === "tool_use" && m.toolStatus === "running" && !m.toolStarted && !m.toolQueued && m.toolInput !== void 0;
           return waits ? { ...m, toolQueued: true } : m;
         })
@@ -1644,8 +1646,7 @@ function reduceInternal(state, event, observe) {
       if (!toolUseId) return state;
       const existing = findByToolId(state.messages, toolUseId, state.messageOriginSeq);
       if (!existing) {
-        const launched = state.messages.find((m) => m.agentLaunchOpen && m.agentLaunchToolUseId === toolUseId);
-        if (launched) state = { ...state, messages: replaceById(state.messages, launched.id, { agentLaunchOpen: false }) };
+        if (state.openLaunch === toolUseId) state = { ...state, openLaunch: null };
         const card = findSubagentByTask(state.messages, toolUseId, state.messageOriginSeq);
         if (!card || card.agentStatus !== "running") return state;
         const preview = str(event.content_preview);
@@ -1699,6 +1700,9 @@ function reduceInternal(state, event, observe) {
       const launchToolUseId = str(event.launch_tool_use_id);
       const absorbedCard = launchToolUseId ? next.messages.find((m) => m.type === "subagent" && m.toolId === launchToolUseId) : void 0;
       const launchCall = launchToolUseId ? findByToolId(next.messages, launchToolUseId, next.messageOriginSeq) : void 0;
+      if (launchCall?.toolStarted && launchCall.toolStatus === "running" && !isSwarmTool(launchCall.toolName ?? "")) {
+        next = { ...next, openLaunch: launchToolUseId };
+      }
       next = withoutMessages(
         next,
         (m) => m.type === "tool_use" && (m.toolId === taskId || !!launchToolUseId && m.toolId === launchToolUseId) && !isSwarmTool(m.toolName ?? "") || !!absorbedCard && m.id === absorbedCard.id
@@ -1730,7 +1734,6 @@ function reduceInternal(state, event, observe) {
         agentStatus: "running",
         agentChildren: absorbedCard?.agentChildren ?? [],
         agentLaunchToolUseId: launchToolUseId || void 0,
-        ...launchCall?.toolStarted && launchCall.toolStatus === "running" && !isSwarmTool(launchCall.toolName ?? "") ? { agentLaunchOpen: true } : {},
         // A task.updated that landed before the card already named the model.
         agentModel: taskModelFor(next.activeTaskSummaries, taskId, launchToolUseId) ?? absorbedCard?.agentModel,
         timestamp: createdAt || void 0
@@ -2528,7 +2531,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "a23e02829677b953bb9abc5e93d16a79c8b7e6dda0e7541478101f94ec86530e";
+var REDUCER_FINGERPRINT = "cfb6be44a2b490c4b016338f9b5dd6cc2b977d86faf8f3af2bb7eb47e36063c8";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

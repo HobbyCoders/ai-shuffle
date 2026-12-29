@@ -147,7 +147,6 @@ export interface ChatMessage {
 	agentQueued?: boolean; // A running card whose start still waits for database pressure to clear (#583)
 	agentReportTruncated?: boolean; // The card's `content` is a cut of the worker's report; the rest is in its transcript
 	agentLaunchToolUseId?: string; // The model's Task launch tool_use_id absorbed into this card (fluid-leg worker cards)
-	agentLaunchOpen?: boolean; // The absorbed launch call still runs (a sync Task), so it holds back the calls after it
 	agentUsage?: { total_tokens?: number; tool_uses?: number; duration_ms?: number; input_tokens?: number; output_tokens?: number }; // Task progress stats
 	// Team member fields (Claude Code agent-teams feature)
 	teamName?: string;

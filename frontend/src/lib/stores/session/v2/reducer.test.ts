@@ -327,9 +327,17 @@ describe('turn lifecycle', () => {
 		]);
 		expect(label(held, 'b')).toBe('queued');
 
+		// A worker that failed to start is sent again while the call still waits.
+		const retried = reduce(held, ev('subagent.completed', { turn_id: 't1', task_id: 'worker', status: 'error', result_preview: '429' }));
+		expect(label(reduce(retried, use('c', 'HistoryExpand')), 'c')).toBe('queued');
+
 		// Its result ends the hold for the next call, though the worker's card stays open.
 		const done = reduce(held, ev('tool.result', { turn_id: 't1', tool_use_id: 'task', content_preview: '{"ok":true}' }));
 		expect(label(reduce(done, use('c', 'HistoryExpand')), 'c')).toBe('running');
+
+		// So does the next turn, when the result never came.
+		const later = reduce(reduce(held, ev('turn.aborted', { turn_id: 't1', reason: 'error' })), ev('turn.started', { turn_id: 't2' }));
+		expect(label(reduce(later, use('c', 'HistoryExpand')), 'c')).toBe('running');
 
 		// So does a later call's start, for a launch whose result is not recorded.
 		const next = reduce(reduce(held, start('b')), ev('tool.result', { turn_id: 't1', tool_use_id: 'b', content_preview: 'ok' }));
