@@ -65,17 +65,13 @@ def _joined_prompt(*texts):
             "content": [{"kind": "text", "text": text} for text in (*texts, NOTE)]}
 
 
-def _pages_read(query, **filters):
-    """``{table or index: pages}`` of all statements of one search, stored-aside long values
-    included. A table counts the pages of the indexes read for it."""
-    pages = {}
+def _executed(query, **filters):
+    """The chats one search finds, and every node of the plans of all its statements."""
+    nodes = []
 
     def add(node):
-        children = node.get("Plans", [])
-        name = node.get("Relation Name") or node.get("Index Name")
-        if name:
-            pages[name] = pages.get(name, 0) + node["Shared Hit Blocks"] + node["Shared Read Blocks"]
-        for child in children:
+        nodes.append(node)
+        for child in node.get("Plans", []):
             add(child)
 
     class Explaining(RealDictCursor):
@@ -88,7 +84,19 @@ def _pages_read(query, **filters):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sessions, "get_cursor", lambda conn: conn._conn.cursor(cursor_factory=Explaining))
         rows, _ = sessions.search_sessions_paginated(query, **filters)
-    return [row["id"] for row in rows], pages
+    return [row["id"] for row in rows], nodes
+
+
+def _pages_read(query, **filters):
+    """``{table: pages}`` of all statements of one search, stored-aside long values and the
+    indexes read for the table included."""
+    found, nodes = _executed(query, **filters)
+    pages = {}
+    for node in nodes:
+        table = node.get("Relation Name")
+        if table:
+            pages[table] = pages.get(table, 0) + node["Shared Hit Blocks"] + node["Shared Read Blocks"]
+    return found, pages
 
 
 def test_several_words_do_not_read_the_messages():
@@ -142,7 +150,7 @@ def test_only_the_newest_chats_are_looked_up_when_they_fill_the_page(query):
 
 
 def test_a_page_that_fills_later_does_not_list_all_older_chats(monkeypatch):
-    """Every fifth chat holds the phrase, so a hundred chats fill the page, and the newest ten say
+    """Every fifth chat holds the phrase, so a hundred chats fill the page, and the newest five say
     so. Counted in chats: in a table this small the index is most of the pages."""
     chats, listed = 300, []
     _write(*((f"chat{chat:03}", {"role": "assistant", "content": [
@@ -156,11 +164,11 @@ def test_a_page_that_fills_later_does_not_list_all_older_chats(monkeypatch):
 
     class Listing(RealDictCursor):
         def execute(self, sql, params=None):
-            if isinstance(params, dict) and "transcripts" in params:
+            if "%(transcripts)s" in sql:
                 listed.append([chat for chat in params["transcripts"] if chat])
             super().execute(sql, params)
 
-    monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", (10, 400))
+    monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", (5, 400))
     monkeypatch.setattr(sessions, "get_cursor", lambda conn: conn._conn.cursor(cursor_factory=Listing))
     rows, _ = sessions.search_sessions_paginated("zebra crossing")
     assert [row["id"] for row in rows] == [f"{PREFIX}chat{chat:03}" for chat in reversed(range(0, chats, 5))][:20]
@@ -233,8 +241,34 @@ def test_words_that_are_not_together_are_looked_up_a_few_times_only(monkeypatch,
         monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", (size, size))
         found, pages = _pages_read("zebra crossing")
         assert found == [f"{PREFIX}chat{chat:03}" for chat in reversed(range(holders))]
-        read[size] = pages["session_recall_text"] + sum(n for name, n in pages.items() if "_trgm_" in name)
+        read[size] = pages["session_recall_text"]
     assert 0 < read[5] <= 3 * read[chats], read
+
+
+@pytest.mark.parametrize("message", [
+    {"role": "user", "content": [{"kind": "toolresultblock", "content": [{"kind": "text", "text": "a zebra crossing"}]}]},
+    _joined_prompt("zebra cross", "ed"),
+], ids=["tool output", "joined prompts"])
+def test_candidates_are_not_gone_through_again_for_every_chat(message):
+    """Every chat has messages worth testing and none matches, so the page never fills."""
+    chats, each = 300, 5
+    _write(*((f"chat{chat:03}", message) for chat in range(chats) for _ in range(each)))
+    with closing(_autocommit()) as conn:
+        for table in ("fluid_session_nodes", "session_recall_text"):
+            conn.cursor().execute(f"VACUUM ANALYZE {table}")
+    assert search_index.run_pass()
+
+    found, nodes = _executed("zebra crossing")
+    assert found == []
+    tested = sum(node["Actual Rows"] * node["Actual Loops"] for node in nodes if node.get("Alias") == "n")
+    assert tested >= chats * each  # all are candidates
+    scans = {}
+    for node in nodes:
+        if node["Node Type"] in ("CTE Scan", "Function Scan"):
+            name = node.get("CTE Name") or node["Alias"]
+            rows = (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"]
+            scans[name] = scans.get(name, 0) + rows
+    assert max(scans.values()) <= 10 * chats * each, scans
 
 
 ODD = [None, 1, "text", [], [1], {}, {"content": None}, {"content": 5}, {"content": [None, 3, "x", [], {}]},
