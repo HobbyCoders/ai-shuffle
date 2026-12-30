@@ -52,6 +52,30 @@ describe('WorkLogGroup', () => {
 		expect(screen.getAllByTestId('work-row').map(el => el.textContent)).toEqual(['Final answer']);
 	});
 
+	it('heads a settled turn that opens with a shown page with the name of its reply', () => {
+		const page: ChatMessage = {
+			...message, id: 'page', toolName: 'mcp__builtins__ShowPage', content: 'The page',
+			toolResult: `{"page_id": "${'a'.repeat(64)}"}`
+		};
+		const speaker = createRawSnippet<[ChatMessage]>((reply) => ({ render: () => `<div data-testid="name">${reply().id}</div>` }));
+		const turn = (first: ChatMessage) => {
+			const group = buildTranscriptModel([
+				{ id: 'ask', role: 'user', content: 'Which release is slower?' }, first,
+				{ id: 'answer', role: 'assistant', type: 'text', content: 'Final answer' }
+			], { isStreaming: false, groupingEnabled: true }).items.find((item) => item.kind === 'work_log');
+			if (group?.kind !== 'work_log') throw new Error('expected work log');
+			return { ...group, row, speaker };
+		};
+		const { unmount } = render(WorkLogGroup, turn(page));
+		expect(screen.queryByRole('button')).toBeNull();
+		expect(screen.getByTestId('name').textContent).toBe('answer');
+		expect(screen.getByTestId('name').compareDocumentPosition(screen.getByText('The page')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		unmount();
+		// Over folded work the name still shows once.
+		render(WorkLogGroup, turn(message));
+		expect(screen.getAllByTestId('name')).toHaveLength(1);
+	});
+
 	it('gives up the height it holds when the reader closes a row, though not when its own work shrinks', async () => {
 		let height = 500;
 		const measured = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')

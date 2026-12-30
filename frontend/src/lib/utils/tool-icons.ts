@@ -59,6 +59,8 @@ const TOOL_ICON_MAP: Record<string, IconType> = {
 	EnterWorktree: 'branch', ExitWorktree: 'branch',
 	// Monitor / background tasks
 	Monitor: 'eye', TaskOutput: 'eye', TaskStop: 'stop', TaskList: 'list', TaskGet: 'list',
+	// A page shown in the chat (a call that failed; the page itself has no row)
+	ShowPage: 'eye',
 	// Notifications
 	NotifyDevices: 'bell',
 	// Legacy alias kept so historical transcript cards keep their icon

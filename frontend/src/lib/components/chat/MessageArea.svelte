@@ -104,6 +104,8 @@
 	import GenerationChoiceCard from './GenerationChoiceCard.svelte';
 	import GenerationSavedChoice from './GenerationSavedChoice.svelte';
 	import { chooseResult, rememberedResult } from '$lib/utils/generation-choice';
+	import { shownPage } from '$lib/utils/shown-page';
+	import HtmlPreview from './HtmlPreview.svelte';
 	import { EMPTY_HANDOFFS, settleByOwner } from '$lib/utils/handoff-episodes';
 	import { handoffPending, pollHandoffPending, refreshHandoffPending } from '$lib/stores/handoff-pending';
 	import { HANDOFF_PROGRESS_POLL_MS, progressForEpisode } from '$lib/utils/handoff-progress';
@@ -4022,6 +4024,10 @@
 		     adds a wall of Python and nothing else - while it runs as much as once
 		     it succeeds. Only a failed cell keeps its card: that one is a problem
 		     worth reading. -->
+	{:else if shownPage(message)}
+		<!-- ShowPage: the page itself, where the agent showed it. -->
+		{@const page = shownPage(message)}
+		{#if page}<HtmlPreview href={page.href} filename={page.filename} sessionId={activeSessionId} />{/if}
 	{:else if message.type === 'tool_use'}
 		<!-- A generation tool that asks which source to use renders as its choice card (#379). -->
 		{@const choose = chooseResult(message)}

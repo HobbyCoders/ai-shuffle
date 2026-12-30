@@ -32,7 +32,8 @@ from fluid.store.base import MemoryStore
 # Reported "System tools" + "MCP tools" (what every first request pays for tool
 # docs or schemas). Measured 6,689 (code mode) / 7,598 (JSON path, which
 # also keeps the frequently used tools loaded: NATIVE_JSON_EAGER_TOOLS).
-TOOL_ROWS_BUDGET = 7_750
+# ShowPage's eager docs add 256 (Dec 2026), 134 of them moved from the prompt.
+TOOL_ROWS_BUDGET = 8_006
 # Budget the priced prefix separately from the first turn's own content.
 # The latter contains host paths, so measure its real producers with fixed
 # path inputs rather than making a whole-request ceiling depend on the host.
@@ -40,7 +41,7 @@ TOOL_ROWS_BUDGET = 7_750
 # also carries its Git Bash notes in the Bash tool and the shell line: ~155
 # tokens measured. The JSON path measures 11,135 pinned to Linux.
 WINDOWS_GUIDANCE_BUDGET = 160
-FIRST_REQUEST_BUDGET = {"linux": 11_350, "windows": 11_350 + WINDOWS_GUIDANCE_BUDGET}
+FIRST_REQUEST_BUDGET = {"linux": 11_473, "windows": 11_473 + WINDOWS_GUIDANCE_BUDGET}
 # The breakdown before the first turn prices everything the first request
 # carries except the turn itself: the user's text, the host's note appended to
 # it (memory snapshot, Away mode, harness scratch) and fluid's per-turn

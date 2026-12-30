@@ -9,9 +9,11 @@ import {
 	HTML_PREVIEW_MAX_HEIGHT,
 	HTML_PREVIEW_METHODS,
 	HTML_PREVIEW_MIN_HEIGHT,
+	HTML_PREVIEW_PROBE_MS,
 	HTML_PREVIEW_SANDBOX,
 	HtmlPreviewSizer,
 	loadHtmlPreview,
+	storedPageHref,
 	placeHtmlPreviews,
 	previewHasUserIntent,
 	readHtmlPreviewMessage,
@@ -150,6 +152,32 @@ describe('HTML preview source loading', () => {
 		respond(new Response('restored'));
 		await expect(loadHtmlPreview(missing, new AbortController().signal, 'chat')).resolves.toBe('restored');
 		expect(fetchMock).toHaveBeenCalledTimes(3);
+	});
+
+	it('loads a stored page as the chat it is shown in, and only from that route', async () => {
+		const page = storedPageHref('b'.repeat(64));
+		respond(new Response('<h1>Kept</h1>', { headers: { 'content-type': 'text/html' } }));
+		await expect(loadHtmlPreview(page, new AbortController().signal, 'fork chat')).resolves.toBe('<h1>Kept</h1>');
+		expect(fetchMock.mock.calls[0][0]).toBe(`${page}?session_id=fork%20chat`);
+		for (const other of [`${page}/video.mp4`, `https://example.com${page}`, '/api/v1/artifacts/short']) {
+			await expect(loadHtmlPreview(other, new AbortController().signal)).rejects.toThrow('Only local');
+		}
+	});
+
+	it('asks again for a stored page whose record has not reached this worker', async () => {
+		vi.useFakeTimers();
+		try {
+			const page = storedPageHref('c'.repeat(64));
+			respond(new Response('no', { status: 404 }));
+			fetchMock.mockResolvedValueOnce(new Response('no', { status: 404 }));
+			fetchMock.mockResolvedValueOnce(new Response('<p>here</p>'));
+			const loading = loadHtmlPreview(page, new AbortController().signal, 'chat');
+			await vi.advanceTimersByTimeAsync(2000);
+			await expect(loading).resolves.toBe('<p>here</p>');
+			expect(fetchMock).toHaveBeenCalledTimes(3);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('rejects a non-HTML response type', async () => {
@@ -388,6 +416,229 @@ describe('HTML preview fit to content', () => {
 		expect(s.report(41_012, s.height)).toBe('resize');
 		expect(s.report(41_012, s.height)).toBe('none');
 		expect([s.mode, s.height]).toEqual(['fit', 41_012]);
+	});
+
+	/** A page that had not reported when the loading time ran out, or `initial` one. */
+	const late = (initial = {}) => {
+		const s = sizer(initial);
+		expect(s.giveUp()).toBe('resize');
+		expect([s.height, s.settled, s.scrollable, s.steady]).toEqual([HTML_PREVIEW_FALLBACK_HEIGHT, true, true, false]);
+		return s;
+	};
+	const pinned = ['fixed', HTML_PREVIEW_FALLBACK_HEIGHT, true];
+	const state = (s: HtmlPreviewSizer) => [s.mode, s.height, s.scrollable];
+
+	it('fits a page whose first size arrives after the loading time, and follows it from there', () => {
+		for (const [page, fitted] of [[40, HTML_PREVIEW_MIN_HEIGHT], [180, 180], [6000, 6000]]) {
+			const s = late();
+			expect(s.report(page, HTML_PREVIEW_INITIAL_HEIGHT)).toBe('none'); // Measured before the fallback.
+			expect(s.report(page, s.height)).toBe('resize');
+			expect(state(s)).toEqual(['fit', fitted, false]);
+			expect(s.report(page + 700, s.height)).toBe('resize');
+			expect(state(s)).toEqual(['fit', page + 700, false]);
+		}
+	});
+
+	it('takes a late page that has grown since its stale report for what it is', () => {
+		const s = late();
+		expect(s.report(80, HTML_PREVIEW_INITIAL_HEIGHT)).toBe('none');
+		expect(s.report(800, 540)).toBe('resize');
+		expect(state(s)).toEqual(['fit', 800, false]);
+	});
+
+	it('fits a late page over the tall limit, however long its probe takes', () => {
+		for (const slow of [false, true]) {
+			const s = late();
+			expect(s.report(41_012, HTML_PREVIEW_INITIAL_HEIGHT)).toBe('none');
+			expect(s.report(41_012, s.height)).toBe('probe');
+			if (slow) expect(s.probeExpired()).toBe('resize');
+			expect(s.report(41_012, s.height)).toBe('resize');
+			expect(state(s)).toEqual(['fit', 41_012, false]);
+		}
+	});
+
+	it('pins a late page that fills its window, however long its probe takes', () => {
+		for (const slow of [false, true]) {
+			const s = late();
+			expect(s.report(320, HTML_PREVIEW_INITIAL_HEIGHT)).toBe('none');
+			expect(s.report(540, 540)).toBe('probe');
+			if (slow) s.probeExpired();
+			expect(s.report(636, 636)).toBe('fixed');
+			expect(s.report(540, 540)).toBe('none');
+			expect(state(s)).toEqual(pinned);
+		}
+	});
+
+	it('waits for a slow probe instead of letting calc(100vh - 80px) collapse', () => {
+		const s = late({ fixed: true });
+		expect(s.report(460, 540)).toBe('probe');
+		expect(s.height).toBe(636);
+		s.probeExpired();
+		expect([...state(s), s.steady]).toEqual(['holding', 636, true, false]);
+		expect(s.report(556, 636)).toBe('fixed');
+		expect(s.report(460, 540)).toBe('none');
+		expect(state(s)).toEqual(pinned);
+	});
+
+	it('holds a page that never answers its probe, or never reports, open and scrollable', () => {
+		const probed = late();
+		probed.report(540, 540);
+		probed.probeExpired();
+		expect([probed.probeExpired(), probed.giveUp()]).toEqual(['none', 'none']);
+		expect([...state(probed), probed.settled, probed.steady]).toEqual(['holding', 636, true, true, false]);
+
+		const silent = late();
+		expect(silent.giveUp()).toBe('none');
+		expect(state(silent)).toEqual(['holding', HTML_PREVIEW_FALLBACK_HEIGHT, true]);
+	});
+
+	it('leaves a probe its own time when the loading time runs out', () => {
+		const s = sizer();
+		expect(s.report(320, 320)).toBe('probe');
+		expect(s.giveUp()).toBe('none');
+		expect(s.report(416, 416)).toBe('fixed');
+	});
+
+	it('keeps a remembered size until a late report corrects it', () => {
+		const s = sizer({ height: 480 });
+		expect(s.giveUp()).toBe('none');
+		expect(state(s)).toEqual(['fit', 480, false]);
+		expect(s.report(300, 480)).toBe('resize');
+		expect(state(s)).toEqual(['fit', 300, false]);
+	});
+
+	it('pins a page that is a viewport minimum plus more content, and never moves it again', () => {
+		const s = sizer();
+		const page = (viewport: number) => Math.max(viewport, 3000) + 5000;
+		const frames: number[] = [];
+		for (let turn = 0; turn < 30; turn++) {
+			if (s.report(page(s.height), s.height) !== 'none') frames.push(s.height);
+		}
+		expect(frames).toEqual([8000, 13096, HTML_PREVIEW_FALLBACK_HEIGHT]);
+		expect(state(s)).toEqual(pinned);
+		expect(s.report(8000, 540)).toBe('none');
+	});
+
+	/** A page whose layout answers its frame's shape: 260px tall in portrait, 440px in landscape, 360px wide. */
+	const orientation = (viewport: number) => (viewport >= 360 ? 260 : 440);
+	it.each([['on time', false], ['late', true]])('pins a page that flips layout with its frame (%s)', (_when, late) => {
+		const s = sizer();
+		const frames: number[] = [];
+		if (late) s.giveUp();
+		for (let turn = 0; turn < 60; turn++) {
+			if (s.report(orientation(s.height), s.height, 360) !== 'none') frames.push(s.height);
+		}
+		expect(frames).toEqual(late ? [260, 440, 260, 440, 260, 440, 540] : [440, 260, 440, 260, 440, 260, 540]);
+		expect(state(s)).toEqual(pinned);
+	});
+
+	// A grid of squares beside a panel moved in steps, then more of the same.
+	const reflows = [1792, 1144, 1232, 1320, 922, 980, 1037, 710, 747, 1320, 747, 1320, 747, 1320, 747];
+	it('never pins a page that agrees with each new width it is given', () => {
+		const s = sizer();
+		reflows.forEach((height, i) => {
+			s.report(height, s.height, 720 - 32 * i);
+			while (s.mode === 'probing') s.report(height, s.height, 720 - 32 * i);
+			s.report(height, s.height, 720 - 32 * i);
+			expect(state(s)).toEqual(['fit', height, false]);
+		});
+	});
+
+	it('never pins a page dragged to a new width on every report', () => {
+		const s = sizer({ height: 1792 });
+		let width = 720;
+		for (let i = 0; i < 60; i++) {
+			s.report(reflows[i % reflows.length], s.height, --width);
+			expect(s.mode).not.toBe('fixed');
+		}
+		for (let i = 0; i < 3; i++) s.report(1144, s.height, width);
+		expect(state(s)).toEqual(['fit', 1144, false]);
+	});
+
+	it('never pins a page that animates one way', () => {
+		for (const step of [10, -10, 35]) {
+			const s = sizer(), from = step < 0 ? 900 : 200;
+			// Each report is in a frame one step behind, so the sizer keeps probing.
+			let probes = 0;
+			for (let i = 0; i <= 60; i++) if (s.report(from + step * i, s.height, 720) === 'probe') probes++;
+			s.report(from + step * 60, s.height, 720);
+			expect(probes, `step ${step}`).toBeGreaterThan(step > 0 ? 2 : 0);
+			expect(state(s), `step ${step}`).toEqual(['fit', from + step * 60, false]);
+		}
+	});
+
+	it.each([[620, 300], [300.4, 20]])('never pins a page whose section opens and closes (%d, %d)', (open, closed) => {
+		// No clock here: only that each size is confirmed before the next.
+		const s = sizer();
+		for (let turn = 0; turn < 60; turn++) {
+			const height = turn % 2 ? open : closed;
+			s.report(height, s.height, 720);
+			s.report(height, s.height, 720);
+			expect(state(s)).toEqual(['fit', Math.max(HTML_PREVIEW_MIN_HEIGHT, Math.ceil(height)), false]);
+		}
+	});
+
+	it('ends every page at its own height or a pin, whenever its reports arrive', () => {
+		// Seeded, so a failure repeats: the seed is in the message.
+		const random = (seed: number) => () => {
+			seed = (seed + 0x6d2b79f5) | 0;
+			let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+			t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+			return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+		};
+		type Page = { at: (viewport: number, now: number) => number; grows?: number[]; ends: number | 'pinned'; mayPin?: boolean; };
+		const kinds: Record<string, (r: () => number) => Page> = {
+			fixed: (r) => { const h = 20 + Math.floor(r() * (r() < 0.1 ? 40_000 : 3000)); return { at: () => h, ends: h }; },
+			'100vh': () => ({ at: (viewport) => viewport, ends: 'pinned' }),
+			'calc(100vh - N)': (r) => { const n = 10 + Math.floor(r() * 150); return { at: (viewport) => viewport - n, ends: 'pinned' }; },
+			'100vh minimum plus content': (r) => {
+				const floor = Math.floor(r() * 4000), more = 20 + Math.floor(r() * 6000);
+				return { at: (viewport) => Math.max(viewport, floor) + more, ends: 'pinned' };
+			},
+			'flips with its frame': (r) => {
+				const width = 330 + Math.floor(r() * 700), low = 40 + Math.floor(r() * (width - 41)), high = width + Math.floor(r() * 1500);
+				return { at: (viewport) => (viewport >= width ? low : high), ends: 'pinned' };
+			},
+			growing: (r) => {
+				const from = 40 + Math.floor(r() * 400);
+				const steps = Array.from({ length: 1 + Math.floor(r() * 5) }, () => ({ when: r() * 4000, by: 20 + Math.floor(r() * 500) }));
+				const at = (_viewport: number, now: number) => steps.reduce((h, step) => h + (step.when <= now ? step.by : 0), from);
+				return { at, grows: steps.map((step) => step.when), ends: at(0, Infinity), mayPin: true };
+			}
+		};
+		for (let seed = 1; seed <= 1000; seed++) for (const [kind, make] of Object.entries(kinds)) {
+			const r = random(seed), page = make(r), s = sizer(seed % 5 ? {} : { fixed: true });
+			const queue: { when: number; run: () => void }[] = [];
+			let now = 0, frame = s.height, reported = '', moves = 0;
+			const later = (wait: number, run: () => void) => queue.push({ when: now + wait, run });
+			// As the bootstrap does: measure when the frame or the content changed (at
+			// once, or late in a throttled frame), and report only what is new.
+			const measure = () => later(r() < 0.4 ? r() * 40 : r() * 2500, () => {
+				const viewport = frame, height = page.at(viewport, now);
+				if (height <= 0 || reported === `${height}/${viewport}`) return;
+				reported = `${height}/${viewport}`;
+				later(r() * 30, () => apply(s.report(height, viewport, 720)));
+			});
+			const apply = (action: string) => {
+				if (s.height !== frame) { frame = s.height; moves++; measure(); }
+				if (action === 'probe') { const probe = s.height; later(HTML_PREVIEW_PROBE_MS, () => { if (s.height === probe) apply(s.probeExpired()); }); }
+			};
+			measure();
+			for (const when of page.grows ?? []) later(when, measure);
+			later(1500, () => apply(s.giveUp()));
+			for (let turns = 0; queue.length; turns++) {
+				expect(turns, `${kind}, seed ${seed}: settles`).toBeLessThan(500);
+				queue.sort((x, y) => x.when - y.when);
+				const next = queue.shift()!;
+				now = next.when;
+				next.run();
+			}
+			expect(moves, `${kind}, seed ${seed}: frame moves`).toBeLessThanOrEqual(kind.startsWith('flips') ? 9 : 8);
+			// Content that grows while its probe is unanswered looks like a page that
+			// follows its frame: it may end in the scrollable pin, never cut short.
+			if (page.mayPin && s.mode === 'fixed') continue;
+			expect(state(s), `${kind}, seed ${seed}`).toEqual(page.ends === 'pinned' ? pinned : ['fit', Math.max(HTML_PREVIEW_MIN_HEIGHT, page.ends), false]);
+		}
 	});
 
 	it('falls back when a page reports more than the maximum height', () => {

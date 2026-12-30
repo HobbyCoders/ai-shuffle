@@ -103,6 +103,8 @@ CHAT_MODE_BASIC_TOOL_SURFACE: List[str] = [
     # App-session intent only: the host stores it transactionally, without
     # project/file access or execution. Agent-specific allow/deny still applies.
     "Plan",
+    # Shows a page in the chat; a file only through this lane's own reader.
+    "ShowPage", "mcp__builtins__ShowPage",
     # Native generation and unified generation store only session-owned
     # artifacts in chat mode, never local paths.
     "GenerateNativeImage", "GenerateNativeVideo",
@@ -515,6 +517,13 @@ COMPUTER_USE_REQUEST_ACCESS = "mcp__computer-use__request_access"
 ACCEPT_EDITS_TOOLS: frozenset[str] = _FLUID_ACCEPT_EDITS_TOOLS
 
 
+# Shows a page in the chat and changes nothing: no mode asks about it. Its
+# handler refuses any file the chat could not read without a prompt
+# (``app.core.show_page``). The engines grant it as a ``safe`` tool; this covers
+# Antigravity, which asks the host about every tool outside Bypass.
+DISPLAY_TOOLS: frozenset[str] = frozenset({"mcp__builtins__ShowPage"})
+
+
 def effective_permission_mode(permission_mode: Any, *, delegated: bool) -> Any:
     """The permission mode a session actually runs in on its leg.
 
@@ -669,7 +678,7 @@ def mode_approves_without_prompt(
     ``_answer_without_approver``) decide through this, so a run with nobody
     watching allows exactly what a watched one would.
     """
-    if permission_mode == "bypassPermissions":
+    if permission_mode == "bypassPermissions" or tool_name in DISPLAY_TOOLS:
         return True
     if permission_mode in (None, "", "default", "plan"):
         return False

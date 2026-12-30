@@ -6,7 +6,9 @@ from scripts.measure_prompt_catalog import compile_fixture
 
 
 @pytest.mark.parametrize("native,model,project_max,scratch_max", [
-    (True, "gpt-6-luna", 38700, 38350),
+    # ShowPage's eager docs, less the layout rules they took over from the
+    # chat instructions: +492 measured (Dec 2026).
+    (True, "gpt-6-luna", 39192, 38842),
     (False, "claude-haiku-4-5", 15950, 15600),
 ])
 def test_profile_cost_and_scope(native, model, project_max, scratch_max):
@@ -73,8 +75,10 @@ def test_vault_guidance_has_one_owner(native):
 # sends; each ceiling is the measured size plus a small allowance for text that
 # varies by install. A description that grows past one is a cost every request
 # (eager/loaded tiers) or every load (deferred docs) pays: trim, don't raise.
-NATIVE_EAGER_TOOLS_BUDGET = 20_150  # measured 19,802; was 20,593
-DELEGATED_LOADED_TOOLS_BUDGET = 5_900  # measured 5,731 JSON chars; was 5,815
+# ShowPage joined both tiers (+1,177 rendered, +1,288 JSON); the chat
+# instructions gave up 507 chars for it.
+NATIVE_EAGER_TOOLS_BUDGET = 21_174  # measured 21,025; was 20,150
+DELEGATED_LOADED_TOOLS_BUDGET = 7_035  # measured 7,019 JSON chars; was 5,900
 # Native rendered docs of the descriptions this diet shortened; was 30,512 total.
 DEFERRED_DOC_BUDGETS = {
     "mcp__chat-access__RequestChatAccess": 4_190,
@@ -133,6 +137,9 @@ def test_tool_docs_stay_within_their_ceilings():
 # in the description plus its parameter descriptions, on every leg that sends
 # the tool (keys are bare tool names; "native"/"delegated" limit a leg).
 TOOL_RULE_PHRASES = {
+    # Stated here, not in the result: a code-mode cell need not print that, and
+    # connectors, voice and notifications deliver only the reply's text.
+    "ShowPage": ("Some readers get only your text", "state the answer and its key numbers"),
     "StartSession": (
         "Started on this worker from a Git branch",
         "it never works in your checkout and cannot switch your branch",
