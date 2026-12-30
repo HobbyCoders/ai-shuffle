@@ -100,6 +100,7 @@ def _isolate_memory_publisher(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _distrust_event_counters(monkeypatch):
-    """One process has one database, so its counters are repaired once; every test has its own."""
-    monkeypatch.setattr(catalog, "_counters_trusted", False)
+def _forget_lagging_counters(monkeypatch):
+    """One process has one database, so its counters are checked once; every test has its own."""
+    monkeypatch.setattr(catalog, "_lagging_counters", None)
+    monkeypatch.setattr(catalog, "_lagging_retry_at", 0.0)

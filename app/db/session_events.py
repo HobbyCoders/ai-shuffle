@@ -550,29 +550,6 @@ def append_events(
     return first_seq, last_seq
 
 
-def raise_counters_to_log(cursor: Any) -> int:
-    """Raise every missing or lagging counter to its session's highest ``seq``.
-
-    Each writer keeps its own session's counter there. A copy of the rows made
-    outside them (an import, an older build's one) may not have. A counter that
-    is ahead stays. One index probe per session; writes only what it repairs.
-    """
-    cursor.execute("""
-        INSERT INTO session_event_counters (session_id, next_seq)
-        WITH heads AS MATERIALIZED (
-            SELECT s.id AS session_id,
-                (SELECT MAX(e.seq) FROM session_events e WHERE e.session_id = s.id) AS top
-            FROM sessions s)
-        SELECT h.session_id, h.top FROM heads h
-        LEFT JOIN session_event_counters k ON k.session_id = h.session_id
-        WHERE h.top > COALESCE(k.next_seq, -1)
-        ORDER BY h.session_id
-        ON CONFLICT (session_id) DO UPDATE SET next_seq = CASE
-            WHEN session_event_counters.next_seq > EXCLUDED.next_seq THEN session_event_counters.next_seq
-            ELSE EXCLUDED.next_seq END""")
-    return max(0, cursor.rowcount or 0)
-
-
 def can_backfill_events(session_id: str, *, allow_empty: bool = True, _conn: Any = None) -> bool:
     """Whether the log is empty or contains only cancellation events (a peer
     cancelled from the queue, or a queued send withdrawn: neither has a row).

@@ -45,50 +45,66 @@ MAX_EVENT_BYTES = (1 << 22) * 3 // 4 - 4096
 # scanner reads it (``take_events_backlog``) to rest less between passes.
 _events_backlog = False
 
-# Whether this process has repaired the event counters (``trust_event_counters``).
-_counters_trusted = False
+# Sessions whose event counter does not reach their log, None until read
+# (``_find_lagging_counters``), and when to try again after a failed read.
+_lagging_counters: Optional[Tuple[str, ...]] = None
+_lagging_retry_at = 0.0
+LAGGING_RETRY_SECONDS = 300.0
 
 
-def trust_event_counters() -> bool:
-    """Let ``_maybe_unpublished`` skip by counter, once this process has repaired them.
+def _find_lagging_counters() -> None:
+    """Learn, once per process, which event counters ``_maybe_unpublished`` must not trust.
 
-    Every process start repairs again: the database may have been restored, or
-    written by an older build or import, since the last one. Until it succeeds
-    the probes look at every log. It costs about what one such probe does.
+    An old import, or a database restored with one, can hold counters that are
+    missing or behind their log. Writers in the app never leave one behind, so
+    the list stays complete. Nothing is repaired here: a write could undo a
+    clear or delete committed meanwhile. It costs about what the exact probe
+    does, which every pass keeps using until this has succeeded.
     """
-    global _counters_trusted
-    if not _counters_trusted:
-        from app.db import session_events
-        try:
-            with get_db() as conn:
-                raised = session_events.raise_counters_to_log(conn.cursor())
-        except Exception:  # noqa: BLE001 - the probes stay exact, only slower
-            logger.warning("Could not check the event counters; will retry", exc_info=True)
-            return False
-        if raised:
-            logger.info("Raised %d event counters to their transcript", raised)
-        _counters_trusted = True
-    return True
+    global _lagging_counters, _lagging_retry_at
+    if _lagging_counters is not None or time.monotonic() < _lagging_retry_at:
+        return
+    try:
+        with get_db() as conn:
+            cursor = conn.cursor()
+            # One statement, so each log and its counter are of the same moment.
+            cursor.execute(
+                "SELECT s.id FROM sessions s LEFT JOIN session_event_counters k ON k.session_id = s.id "
+                "WHERE (SELECT MAX(e.seq) FROM session_events e WHERE e.session_id = s.id) "
+                "> COALESCE(k.next_seq, -1) ORDER BY s.id")
+            _lagging_counters = tuple(r["id"] for r in cursor.fetchall())
+    except Exception:  # noqa: BLE001 - the probes stay exact, only slower
+        _lagging_retry_at = time.monotonic() + LAGGING_RETRY_SECONDS
+        logger.warning("Could not check the event counters; will retry", exc_info=True)
+        return
+    if _lagging_counters:
+        logger.info("%d event counters are behind their transcript", len(_lagging_counters))
 
 
-def _maybe_unpublished() -> str:
-    """Opens a subquery on the sessions that can have unpublished events.
+def _maybe_unpublished() -> Tuple[str, Tuple[str, ...]]:
+    """Opens a subquery on the sessions that can have unpublished events; also its parameters.
 
     Callers add filters on ``s`` and close it. ``session_event_counters`` holds
     at least the log's highest seq (each writer raises it with the rows it
     inserts, in one transaction), so a published cursor that has reached it
     needs no look at the log. That leaves the index of the largest table alone
     when nothing is new. A counter may be ahead of the log (a reserved or
-    merged-away tail), so the log still decides. MATERIALIZED keeps that check,
-    and a held session's ``sync_records`` lookup, off the sessions this drops.
+    merged-away tail), so the log still decides, as it does for the counters
+    known to lag, and for all of them until those are known. MATERIALIZED keeps
+    that check, and a held session's ``sync_records`` lookup, off the sessions
+    this drops.
     """
-    reached = ("(c.published_seq IS NULL OR c.published_seq = 0 "
-               "OR k.next_seq IS NULL OR k.next_seq > c.published_seq)") if _counters_trusted else "1 = 1"
+    lagging = _lagging_counters
+    reached = "1 = 1"
+    if lagging is not None:
+        reached = ("(c.published_seq IS NULL OR c.published_seq = 0 "
+                   "OR k.next_seq IS NULL OR k.next_seq > c.published_seq"
+                   + (f" OR s.id IN ({', '.join(['%s'] * len(lagging))})" if lagging else "") + ")")
     return ("WITH behind AS MATERIALIZED ("
             "SELECT s.id, s.updated_at, s.is_worker, s.owner_device_id, s.instance_id, c.published_seq "
             "FROM sessions s LEFT JOIN network_catalog_cursors c ON c.session_id = s.id "
             "LEFT JOIN session_event_counters k ON k.session_id = s.id "
-            f"WHERE {reached}")
+            f"WHERE {reached}"), lagging or ()
 
 
 def has_events_backlog(*, ctx: Optional[engine.NetworkContext] = None) -> bool:
@@ -97,17 +113,18 @@ def has_events_backlog(*, ctx: Optional[engine.NetworkContext] = None) -> bool:
     if ctx is None or ctx.bootstrap_state != engine.BOOTSTRAP_READY:
         return False
     cutoff = (datetime.now(timezone.utc) - timedelta(days=HISTORY_DAYS)).isoformat()
+    behind, params = _maybe_unpublished()
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(f"""
-            SELECT 1 FROM ({_maybe_unpublished()}
+            SELECT 1 FROM ({behind}
                     AND (s.owner_device_id = %s OR (s.owner_device_id IS NULL AND s.instance_id = %s))
                     AND (s.updated_at >= %s OR s.updated_at IS NULL)
                 ) SELECT * FROM behind) owned
             WHERE EXISTS (SELECT 1 FROM session_events e WHERE e.session_id = owned.id
                 AND e.seq > COALESCE(owned.published_seq, 0))
             LIMIT 1
-        """, (ctx.device_id, _my_instance_id(), cutoff))
+        """, (*params, ctx.device_id, _my_instance_id(), cutoff))
         return cursor.fetchone() is not None
 
 
@@ -177,11 +194,12 @@ def _owned_session_ids(cursor, device_id: str, *, recent_only: bool, include_hel
         # Top-level chats first, then sub-agent transcripts (#1978); within
         # each, recently active sessions first: the chat the owner has open
         # must not wait behind an old or delegated backlog.
-        sql = (f"SELECT s.id FROM ({_maybe_unpublished()}{where}) SELECT * FROM behind) s "
+        behind, behind_params = _maybe_unpublished()
+        sql = (f"SELECT s.id FROM ({behind}{where}) SELECT * FROM behind) s "
                f"WHERE {owner} AND (s.published_seq IS NULL OR s.published_seq = 0 OR EXISTS ("
                "SELECT 1 FROM session_events e WHERE e.session_id = s.id AND e.seq > s.published_seq)) "
                "ORDER BY COALESCE(s.is_worker, FALSE), s.updated_at DESC, s.id")
-        params += owner_params
+        params = [*behind_params, *params, *owner_params]
     else:
         sql = f"SELECT s.id FROM sessions s WHERE {owner}{where}"
         params = owner_params + params
@@ -256,6 +274,9 @@ def publish_owned(*, ctx: Optional[engine.NetworkContext] = None,
         # transcript a copy already holds (a settle receipt, #1921).
         published += _publish_events(ctx=ctx, recent_only=True, published_tails=True, among=ids,
                                      limit=EVENT_BATCH)[0]
+    if ids is None:
+        # Only a whole pass: a named chat's news never waits for it.
+        _find_lagging_counters()
     for _ in range(EVENT_PASS_BATCHES):
         # A whole-catalog pass also drains old published tails (a receipt
         # appended by an older build); the frequent narrow probe does not.

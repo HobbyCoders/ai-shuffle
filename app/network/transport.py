@@ -2240,7 +2240,7 @@ async def scan_loop() -> None:
         started = time.monotonic()
         try:
             if full:
-                published = await asyncio.to_thread(_scan_pass)
+                published = await asyncio.to_thread(engine.scan_all)
             elif owner_wake:
                 published = await asyncio.to_thread(
                     _owner_wake_pass, dirty=dirty, sessions=sessions, candidates=candidates,
@@ -2249,7 +2249,7 @@ async def scan_loop() -> None:
                 catalog = bool(dirty.intersection(policy.CATALOG_COLLECTIONS))
                 narrow = {"session_ids": sorted(sessions)} if catalog and sessions else {}
                 published = await asyncio.to_thread(
-                    _scan_pass, collections=dirty, include_catalog=catalog, strict=True, **narrow)
+                    engine.scan_all, collections=dirty, include_catalog=catalog, strict=True, **narrow)
             if published:
                 logger.debug("Published %d changed records", published)
         except asyncio.CancelledError:
@@ -2276,13 +2276,6 @@ async def scan_loop() -> None:
         await _scan_rest(delay)
         if _scan_wake.is_set():
             delay = SCAN_INTERVAL_SECONDS
-
-
-def _scan_pass(**selection: Any) -> int:
-    """One pass, in the scan thread. The first ones after a start repair the event counters."""
-    from app.network import catalog
-    catalog.trust_event_counters()
-    return engine.scan_all(**selection)
 
 
 async def _scan_rest(delay: float) -> None:
@@ -2330,7 +2323,7 @@ def _owner_wake_pass(*, dirty: set, sessions: Optional[set], candidates: Optiona
         return 0  # every named session is a mirror; its owner publishes it
     catalog = bool(dirty.intersection(policy.CATALOG_COLLECTIONS))
     narrow = {"session_ids": sorted(sessions)} if catalog and sessions else {}
-    return _scan_pass(collections=dirty, include_catalog=catalog, strict=True, **narrow)
+    return engine.scan_all(collections=dirty, include_catalog=catalog, strict=True, **narrow)
 
 
 PRUNE_INTERVAL_SECONDS = 24 * 3600.0

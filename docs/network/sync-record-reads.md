@@ -15,12 +15,14 @@ memory settles at. Two tables grow with every transcript event: `sync_records`
 - **Unpublished events** (`app/network/catalog.py`, `_maybe_unpublished`) are
   looked for only where `session_event_counters.next_seq` is past the published
   cursor. This needs every writer of `session_events` to raise the counter in the
-  same transaction to at least the highest `seq` it inserts. Each app start
-  first raises any missing or lagging counter (`trust_event_counters`); until
-  that has succeeded the probes look at every log, as they did before.
+  same transaction to at least the highest `seq` it inserts. An old import may
+  have left some behind, so the first whole pass of each app start lists those
+  (`_find_lagging_counters`, a read only) and their logs are always looked at.
+  Until that read has succeeded, every log is.
 - **Failed chats** (`app/db/turns.py`, `sessions_with_failed_latest_turn`) ranks
   only the turns of chats that have an aborted turn, an error or a failed baseline.
-- **Status counts** (`count_records`) leave `session_events` out.
+- **Status counts** (`count_records`) leave `session_events` out, as does the
+  manifest of the older `GET /network/peer/snapshot`; no peer uses that count.
 - **Conflict expiry** finds due conflicts through `idx_sync_conflicts_expires`,
   built in the same online pass.
 

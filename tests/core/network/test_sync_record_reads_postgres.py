@@ -5,10 +5,10 @@ the ``session_events`` index on every pass, which kept gigabytes of page cache
 active. The page tests count the blocks PostgreSQL 16 really touches.
 Only hosts without server binaries skip; no configured database is consulted.
 """
-import asyncio
 import itertools
 import json
 import random
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
@@ -193,8 +193,10 @@ def test_owned_and_unpublished_sessions_match_the_previous_queries(pg):
         picked = random.Random(5).sample(ids, 200) + ["missing"]
         conn.commit()
         answers = set()
-        for trusted in (False, True):  # every log, then only those the repaired counters leave
-            assert not trusted or catalog.trust_event_counters()
+        for known in (False, True):  # every log, then only those the counters leave
+            if known:
+                catalog._find_lagging_counters()
+                assert 0 < len(catalog._lagging_counters) < len(ids) / 2
             for recent, held, unpublished, tails, among in itertools.product(
                     (True, False), (True, False), (True, False), (True, False), (None, picked, [])):
                 options = dict(recent_only=recent, include_held=held, unpublished_only=unpublished,
@@ -203,7 +205,7 @@ def test_owned_and_unpublished_sessions_match_the_previous_queries(pg):
                 new = catalog._owned_session_ids(cursor, ME, **options)
                 if not unpublished:  # only the unpublished form promises an order
                     old, new = sorted(old), sorted(new)
-                assert new == old, (trusted, options)
+                assert new == old, (known, options)
                 answers.add(tuple(new))
         assert len(answers) > 10  # the options really select different sessions
 
@@ -228,9 +230,10 @@ def test_backlog_answer_matches_the_previous_query(pg, monkeypatch):
             expected = previous_backlog(cursor)
             conn.commit()
             shape = (owner, published, counter, seqs, age)
-            monkeypatch.setattr(catalog, "_counters_trusted", False)
+            monkeypatch.setattr(catalog, "_lagging_counters", None)
             assert catalog.has_events_backlog(ctx=ctx) is expected, shape
-            assert catalog.trust_event_counters()
+            catalog._find_lagging_counters()
+            assert catalog._lagging_counters is not None
             assert catalog.has_events_backlog(ctx=ctx) is expected, shape
             answers.append(expected)
     assert 10 < sum(answers) < len(answers) - 10
@@ -260,8 +263,8 @@ def leave_counter_behind(worker, sid, counter, first=2, last=3):
 
 
 @pytest.mark.parametrize("counter", [1, 0, None])
-async def test_events_an_old_import_hid_reach_the_other_worker_after_an_upgrade(workers, monkeypatch, counter):
-    from app.network import transport
+def test_events_an_old_import_hid_reach_the_other_worker_after_an_upgrade(workers, monkeypatch, counter):
+    from app.db.session_locks import lock_session_runtime
     a, b = workers("a"), workers("b")
     with a.active():
         engine.create_network("Upgrade")
@@ -274,28 +277,21 @@ async def test_events_an_old_import_hid_reach_the_other_worker_after_an_upgrade(
     converge([a, b])
     leave_counter_behind(a, "chat", counter)
     a.sql("UPDATE session_event_counters SET next_seq = 9 WHERE session_id = 'ahead'")
+    a.raw.commit()
 
-    # The upgraded app's own scanner, stopped after its first pass.
-    scan_all, passes = engine.scan_all, []
-
-    def one_pass(**kwargs):
-        passes.append(catalog._counters_trusted)
-        return scan_all(**kwargs)
-
-    async def rest(_delay):
-        raise asyncio.CancelledError
-
-    monkeypatch.setattr(engine, "scan_all", one_pass)
-    monkeypatch.setattr(transport, "_scan_rest", rest)
-    monkeypatch.setattr(catalog, "take_events_backlog", lambda: False)
+    monkeypatch.setattr(catalog, "_lagging_counters", None)  # the upgraded app starts
     with a.active():
-        with pytest.raises(asyncio.CancelledError):
-            await transport.scan_loop()
-    assert passes == [True]  # repaired before the pass that relies on it
-    assert_counters_reach_the_log(a)
-    assert a.sql("SELECT next_seq FROM session_event_counters WHERE session_id = 'ahead'")[0]["next_seq"] == 9
+        catalog._find_lagging_counters()
+        assert catalog._lagging_counters == ("chat",)
+        with base.get_db() as conn:  # a run's lock turns a missing counter into zero
+            lock_session_runtime(conn.cursor(), "chat")
+        assert catalog.has_events_backlog() is True
+        engine.scan_all(strict=True)
+        assert catalog.has_events_backlog() is False
     converge([a, b])
     assert [r["seq"] for r in b.sql("SELECT seq FROM session_events WHERE session_id = 'chat' ORDER BY seq")] == [1, 2, 3]
+    counters = {r["session_id"]: r["next_seq"] for r in a.sql("SELECT * FROM session_event_counters")}
+    assert counters == {"chat": counter or 0, "ahead": 9}  # nothing was written
 
 
 def test_the_probes_stay_exact_while_the_counters_cannot_be_checked(workers, monkeypatch):
@@ -307,44 +303,89 @@ def test_the_probes_stay_exact_while_the_counters_cannot_be_checked(workers, mon
         engine.scan_all(strict=True)
         assert catalog.has_events_backlog() is False
         leave_counter_behind(worker, "chat", 1)
+        monkeypatch.setattr(catalog, "_lagging_counters", None)
         with monkeypatch.context() as patch:
-            patch.setattr(events_db, "raise_counters_to_log", Mock(side_effect=RuntimeError("timed out")))
-            assert catalog.trust_event_counters() is False
-        assert catalog.has_events_backlog() is True
-        assert catalog.trust_event_counters() is True
-        assert catalog.has_events_backlog() is True
+            failing = Mock(side_effect=RuntimeError("timed out"))
+            patch.setattr(catalog, "get_db", failing)
+            for _pass in range(3):
+                catalog._find_lagging_counters()
+            assert failing.call_count == 1  # the next passes do not repeat it
+        assert catalog._lagging_counters is None and catalog.has_events_backlog() is True
+        monkeypatch.setattr(catalog, "_lagging_retry_at", time.monotonic())
+        catalog._find_lagging_counters()
+        assert catalog._lagging_counters == ("chat",) and catalog.has_events_backlog() is True
 
 
-def test_starts_at_the_same_time_never_lower_a_counter_a_writer_is_raising(pg):
-    with closing(pg()) as conn:
-        cursor = conn.cursor()
-        for sid, counter in (("busy", 1), ("behind", 1), ("missing", None), ("ahead", 9), ("empty", None)):
-            cursor.execute("INSERT INTO sessions (id, owner_device_id) VALUES (%s,%s)", (sid, ME))
-            for seq in (1, 2, 3) if sid != "empty" else ():
-                cursor.execute("INSERT INTO session_events (id, session_id, seq, event_type, payload) "
-                               "VALUES (%s,%s,%s,'message.user','{}')", (f"{sid}-{seq}", sid, seq))
-            if counter is not None:
-                cursor.execute("INSERT INTO session_event_counters (session_id, next_seq) VALUES (%s,%s)",
-                               (sid, counter))
-        conn.commit()
+@contextmanager
+def network_on(pg, workers):
+    """A one-worker network whose app connections all go to the PostgreSQL schema."""
+    with workers("reader").active(), pytest.MonkeyPatch.context() as patch:
+        for module, name, value in ((base, "get_connection", pg), (database, "get_connection", pg),
+                                    (base, "_close_connection", lambda conn: conn.close())):
+            patch.setattr(module, name, value)
+        engine.create_network("Reads")
+        yield patch
 
-        def start():
-            with closing(pg()) as other:
-                raised = events_db.raise_counters_to_log(other.cursor())
-                other.commit()
-                return raised
 
-        with ThreadPoolExecutor(2) as pool:
-            cursor.execute("UPDATE session_event_counters SET next_seq = 7 WHERE session_id = 'busy'")
-            starts = [pool.submit(start), pool.submit(start)]
-            time.sleep(0.5)
-            assert not any(s.done() for s in starts)  # both wait for the writer's row
-            conn.commit()
-            assert all(s.result(timeout=20) for s in starts)
-        cursor.execute("SELECT session_id, next_seq FROM session_event_counters ORDER BY session_id")
-        assert {r["session_id"]: r["next_seq"] for r in cursor.fetchall()} == {
-            "ahead": 9, "behind": 3, "busy": 7, "missing": 3}
-        assert start() == 0  # a later start has nothing to write
+@pytest.mark.parametrize("remove", [database.clear_session_conversation, database.delete_session])
+def test_a_chat_cleared_or_deleted_while_the_counters_are_read_stays_so(pg, workers, remove):
+    gone, commit = threading.Event(), threading.Event()
+
+    class HeldCommit(base._PgDictConnection):
+        def commit(self):
+            cursor = self.cursor()
+            cursor.execute("SELECT 1 FROM session_events WHERE session_id = 'chat'")
+            if cursor.fetchone() is None and not gone.is_set():
+                gone.set()
+                assert commit.wait(20)
+            super().commit()
+
+    def connect():
+        conn = pg()
+        return HeldCommit(conn._conn) if threading.current_thread().name.startswith("remove") else conn
+
+    with network_on(connect, workers), autocommit(pg) as cursor:
+        database.create_session(session_id="chat", profile_id=None, project_id=None, title="chat")
+        events_db.append_events("chat", [MESSAGE])
+        engine.scan_all(strict=True)
+        cursor.execute("INSERT INTO session_events (id, session_id, seq, event_type, payload) "
+                       "SELECT 'old-' || n, 'chat', n, 'message.user', '{}' FROM generate_series(2, 3) n")
+        catalog._lagging_counters = None
+        with ThreadPoolExecutor(1, thread_name_prefix="remove") as pool:
+            removal = pool.submit(remove, "chat")
+            try:
+                assert gone.wait(20)
+                catalog._find_lagging_counters()  # does not wait for the removal's locks
+                assert not removal.done() and catalog._lagging_counters == ("chat",)
+                assert catalog._lagging_retry_at == 0.0  # it finished, no lock timed out
+            finally:
+                commit.set()
+            removal.result(timeout=20)
+        cursor.execute("SELECT * FROM session_event_counters WHERE session_id = 'chat'")
+        assert cursor.fetchall() == []
+        cleared = remove is database.clear_session_conversation
+        if cleared:  # the stream restarts, and the peers' old rows are retracted
+            assert events_db.append_events("chat", [MESSAGE]) == (1, 1)
+        engine.scan_all(strict=True)
+        cursor.execute("SELECT deleted FROM sync_records WHERE collection = 'sessions' AND record_id = 'chat'")
+        assert cursor.fetchone()["deleted"] is not cleared
+        assert catalog._owned_session_ids(cursor, engine.context().device_id, recent_only=True,
+                                          unpublished_only=True) == []
+
+
+def test_other_publications_never_wait_for_the_counters(pg, workers):
+    """A held counter table: settings still go out, and a named chat's pass leaves the check alone."""
+    with network_on(pg, workers):
+        database.create_session(session_id="chat", profile_id=None, project_id=None, title="chat")
+        database.set_system_setting("default_model", "one")
+        with closing(pg()) as holder:
+            holder.cursor().execute("LOCK TABLE session_event_counters IN ACCESS EXCLUSIVE MODE")
+            assert engine.scan_all(collections={"system_settings"}, include_catalog=False, strict=True) > 0
+        assert catalog._lagging_counters is None
+        catalog.publish_owned(session_ids=["chat"])
+        assert catalog._lagging_counters is None
+        catalog.publish_owned()
+        assert catalog._lagging_counters == ()
 
 
 def test_every_transcript_writer_keeps_the_counter_at_the_log_head(workers):
@@ -521,7 +562,8 @@ def test_a_quiet_transcript_probe_reads_neither_the_log_nor_the_records(pg):
     probe = dict(recent_only=True, include_held=True, unpublished_only=True)
     with autocommit(pg) as cursor:
         seed_published_sessions(cursor)
-        assert catalog.trust_event_counters()
+        catalog._find_lagging_counters()
+        assert catalog._lagging_counters == ()
         cursor.execute("SELECT SUM(relpages) AS n FROM pg_class WHERE oid IN ('sessions'::regclass, "
                        "'session_event_counters'::regclass, 'network_catalog_cursors'::regclass)")
         tables = int(cursor.fetchone()["n"])
@@ -628,7 +670,7 @@ def test_a_whole_quiet_cycle_does_not_grow_with_the_transcript(pg, workers):
                            (ctx.device_id, INSTANCE, chats))
             while engine.scan_all(strict=True):
                 pass
-            assert catalog.trust_event_counters()
+            assert catalog._lagging_counters == ()  # the first pass looked
 
             def grow(first, last):
                 """Published transcript rows, between and around the catalog's own."""
