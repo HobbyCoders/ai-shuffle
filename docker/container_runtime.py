@@ -1117,23 +1117,10 @@ def hold_file_cache(settings):
     if isolation().ACTIVE is None:
         return None
     from app.core import page_cache
-    bound = page_cache.FileCacheCeiling(
-        page_cache.postgres_folders(settings.effective_data_dir), report=_telemetry_log)
-
-    def hold():
-        failed = False
-        while not STOP.wait(page_cache.INTERVAL_SECONDS):
-            try:
-                bound.run_once(STOP.is_set)
-                failed = False
-            except Exception as error:  # the next pass tries again
-                if not failed:
-                    _telemetry_log(f"cached database files could not be given back this time ({type(error).__name__})")
-                failed = True
-
-    thread = threading.Thread(target=hold, name="file-cache", daemon=True)
-    thread.start()
-    return thread
+    return page_cache.FileCacheCeiling(
+        page_cache.postgres_folders(settings.effective_data_dir), report=_telemetry_log,
+    ).hold(STOP, lambda error: _telemetry_log(
+        f"cached database files could not be given back this time ({type(error).__name__})"))
 
 
 def image_dir():

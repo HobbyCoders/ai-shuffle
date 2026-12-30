@@ -29,10 +29,12 @@ import ctypes
 import functools
 import itertools
 import logging
+import math
 import os
 import re
 import stat
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -42,13 +44,17 @@ logger = logging.getLogger(__name__)
 
 INTERVAL_SECONDS = 15.0
 CEILING_BYTES = 1024**3
+# A large scan reads several GB before the next pass is due: maintenance does after
+# every start. So this often, the container's own count tells whether a pass comes early.
+WATCH_SECONDS = 1.0
 # What one pass may take. It goes on where it stopped at the next one.
 PASS_SECONDS = 3.0
 PASS_BYTES = 1024**3
 # And what it may cost the disk: bytes that were read again after they were last
 # given back, and so probably will be once more. This bounds repeated reading on any
 # disk. A worker that keeps reading more than that may stand above the ceiling.
-PASS_READ_AGAIN_BYTES = 64 * 1024**2
+# Per INTERVAL_SECONDS, however many passes there are in it.
+READ_AGAIN_BYTES = 64 * 1024**2
 # How long to wait for what was given back to be read again.
 _REMEMBER_SECONDS = 3600.0
 # Looked at less often while the cache is below half the ceiling.
@@ -189,29 +195,54 @@ class _Piece:
 
 
 class FileCacheCeiling:
-    """One pass per :meth:`run_once`. Keep the instance: it remembers what came back."""
+    """A pass every 15 seconds, and one after the other while the cache is above 1.5
+    times the ceiling. Keep the instance: it remembers what came back."""
 
     def __init__(self, folders: list[Path], *, ceiling: int = CEILING_BYTES,
                  cache: Callable[[], int | None] = file_cache_bytes,
                  clock: Callable[[], float] = time.monotonic,
                  report: Callable[[str], None] = logger.info) -> None:
-        self._folders, self._ceiling = folders, ceiling
+        self._folders, self._ceiling, self._limit = folders, ceiling, ceiling * 3 // 2
         self._cache, self._clock, self._report = cache, clock, report
         self._measure = _cachestat
         self._pieces: dict[tuple[str, int], _Piece] = {}
         self._pass: Iterator[None] | None = None
-        self._next_pass = self._next_report = clock()
-        self._given_back = 0
+        self._next_pass = self._next_report = self._cost_since = clock()
+        self._given_back = self._cost = 0
+        self._lowest = math.inf  # of the container's cache since the last pass
+        self._wait = INTERVAL_SECONDS
+
+    def hold(self, stopping: threading.Event, failed: Callable[[Exception], None]) -> threading.Thread:
+        """Until ``stopping``, in a thread of its own: a slow disk delays nobody.
+        It survives its own errors; ``failed`` hears of the first in a row."""
+        def watch() -> None:
+            wait, broken = WATCH_SECONDS, False
+            while not stopping.wait(wait):
+                try:
+                    self.run_once(stopping.is_set)
+                    wait, broken = WATCH_SECONDS, False
+                except Exception as error:  # noqa: BLE001 - a later pass tries again
+                    if not broken:
+                        failed(error)
+                    wait, broken = INTERVAL_SECONDS, True
+
+        thread = threading.Thread(target=watch, name="file-cache", daemon=True)
+        thread.start()
+        return thread
 
     def run_once(self, stop: Callable[[], bool] = lambda: False) -> None:
-        """Blocking file work: call it off the event loop."""
-        if self._pass is None:
-            cache = self._cache() if sys.platform.startswith("linux") else None
-            if cache is None or cache <= self._ceiling or self._clock() < self._next_pass:
-                return
-            self._pass = self._look_and_give_back()
+        """A pass, or the next part of one, if it is time. Blocking file work."""
+        cache = self._cache() if sys.platform.startswith("linux") else None
+        if cache is None or (cache <= self._ceiling and self._pass is None):
+            return
+        self._lowest = min(self._lowest, cache)
+        if self._clock() < self._next_pass and cache - self._lowest < self._ceiling // 4:
+            return
+        self._pass = self._pass or self._look_and_give_back()
+        wait = min(self._wait, INTERVAL_SECONDS)
         if _go_on(self._pass, stop):
-            self._pass = None
+            self._pass, wait = None, self._wait
+        self._next_pass, self._lowest = self._clock() + wait, self._cache() or cache
 
     def _look_and_give_back(self) -> Iterator[None]:
         seen: dict[tuple[str, int], tuple[int, int]] = {}
@@ -221,23 +252,28 @@ class FileCacheCeiling:
             yield
         now = self._clock()
         self._compare(seen, now)
-        pieces, freed, cost, in_use = self._pieces, 0, 0, False
+        pieces, freed, in_use = self._pieces, 0, False
+        if now - self._cost_since >= INTERVAL_SECONDS:
+            self._cost, self._cost_since = 0, now
         total = sum(piece.clean for piece in pieces.values())
-        self._next_pass = now + (_QUIET_SECONDS if total < self._ceiling // 2 else 0)
         # A little below the ceiling, so that small steps follow and not one every pass.
-        wanted = min(total - self._ceiling + self._ceiling // 16, PASS_BYTES) if total > self._ceiling else 0
+        step = self._ceiling // 16
+        wanted = min(total - self._ceiling + step, PASS_BYTES) if total > self._ceiling else 0
         # First what costs the least reading for the memory it frees, and of that what
         # was not read for longest.
         for key in sorted((key for key in seen if pieces[key].clean), key=lambda key: (
                 pieces[key].again / pieces[key].clean, pieces[key].grew, -pieces[key].clean)):
             piece = pieces[key]
-            in_use = cost + piece.again > PASS_READ_AGAIN_BYTES
+            in_use = self._cost + piece.again > READ_AGAIN_BYTES
             if in_use or freed >= wanted or freed + piece.cached > PASS_BYTES:
                 break
             if given := self._drop(key, now):
-                freed, cost = freed + given, cost + piece.again
+                freed, self._cost = freed + given, self._cost + piece.again
             yield
         left = total - freed
+        # At once while that helps: not when what is left is in use or being written.
+        self._wait = (0 if left > self._limit and freed >= step and not in_use
+                      else _QUIET_SECONDS if total < self._ceiling // 2 else INTERVAL_SECONDS)
         self._note(freed, left, left > self._ceiling and in_use, now)
 
     def _look_at(self, path: str, seen: dict[tuple[str, int], tuple[int, int]]) -> None:

@@ -220,6 +220,92 @@ def test_a_set_too_large_to_visit_in_an_hour_stays_known_to_be_in_use(world: Wor
     assert world.total() <= CEILING
 
 
+def _looks(world: World) -> bool:
+    """One second later: whether that made it a pass."""
+    world.opened.clear()
+    world.step(1)
+    return bool(world.opened)
+
+
+def test_a_fast_scan_is_noticed_and_held_while_it_reads(world: World) -> None:
+    """Maintenance after a start: several GB in some seconds, all for the first time."""
+    world.file("before", 300)
+    world.step()  # a small cache: the next pass would be due in a minute
+    totals = []
+    for index in range(12 * 5):  # 500 MB a second
+        world.file(f"piece-{index:03}", 100)
+        if index % 5 == 4:
+            world.step(1)
+            totals.append(world.total())
+    assert max(totals) <= CEILING * 3 // 2
+    for _ in range(3):
+        world.step(1)
+    assert world.total() <= CEILING
+
+
+def test_passes_one_after_the_other_share_one_budget(world: World) -> None:
+    for index in range(200):  # 6,400 MB in constant use
+        world.file(f"piece-{index:03}", 32)
+    read, looks = [], []
+    for _ in range(600):
+        looks.append(_looks(world))
+        read.append(_read_all_again(world))
+    learnt = next(second for second in range(600) if sum(read[:second]) >= 200 * 32 * MB)
+    assert learnt <= 10  # at once: nothing was known to be in use yet
+    after = read[learnt + 15:]
+    assert all(sum(after[at:at + 15]) <= 64 * MB for at in range(0, len(after) - 15, 15))
+    assert sum(looks[learnt + 15:]) <= len(after) // 15 + 1
+
+
+def test_a_scan_does_not_multiply_what_is_read_again(world: World) -> None:
+    """The scan makes for a pass every second. What the app uses meanwhile keeps its budget."""
+    busy = [world.file(f"busy-{index:02}", 32).name for index in range(45)]  # 1,440 MB
+    for _ in range(60):
+        world.step()
+        _read_all_again(world)
+    read, looks = [], []
+    for second in range(60):
+        for part in range(3):  # 300 MB a second, each read once
+            world.file(f"scan-{second:02}-{part}", 100)
+        looks.append(_looks(world))
+        read.append(sum(32 * MB - world.cached[name] for name in busy))
+        world.cached.update(dict.fromkeys(busy, 32 * MB))
+    assert sum(looks) >= 50
+    assert sum(read) <= (60 // 15 + 1) * 64 * MB
+
+
+@pytest.mark.parametrize("why", ["being-written", "kept-by-the-kernel"])
+def test_does_not_look_all_the_time_when_nothing_can_be_given_back(world: World, why: str) -> None:
+    for index in range(100):
+        name = world.file(f"piece-{index:03}", 32).name
+        world.dirty[name] = 32 * MB if why == "being-written" else 0
+    world.kept = 32 * MB
+    assert 1 <= sum(_looks(world) for _ in range(300)) <= 300 // INTERVAL_SECONDS
+
+
+def test_holds_until_it_is_told_to_stop_and_survives_its_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(page_cache, "WATCH_SECONDS", 0.001)
+    monkeypatch.setattr(page_cache, "INTERVAL_SECONDS", 0.001)
+    ran, failures, enough, stopping = itertools.count(), [], threading.Event(), threading.Event()
+
+    def cache() -> int:
+        if next(ran) in (1, 2, 4):  # two in a row, and one more
+            raise RuntimeError("not now")
+        if next(ran) > 20:
+            enough.set()
+        return 0
+
+    thread = FileCacheCeiling([tmp_path], cache=cache).hold(stopping, failures.append)
+    assert enough.wait(10)
+    monkeypatch.setattr(page_cache, "WATCH_SECONDS", 3600)  # the last wait ends at once as well
+    time.sleep(0.05)
+    stopping.set()
+    thread.join(10)
+    assert not thread.is_alive() and failures
+
+
 def test_all_that_was_given_back_counts_until_it_is_read_again(world: World) -> None:
     world.bound._ceiling = 0
     names = [world.file(f"piece-{index}", 32).name for index in range(3)]
@@ -612,9 +698,12 @@ async def test_the_loop_survives_a_failing_step(monkeypatch: pytest.MonkeyPatch,
 @pytest.mark.parametrize("container", [True, False])
 def test_files_are_bounded_only_in_a_container(monkeypatch: pytest.MonkeyPatch, container: bool) -> None:
     monkeypatch.setattr(worker_memory, "container_marker_present", lambda: container)
+    held = []
+    monkeypatch.setattr(FileCacheCeiling, "hold", lambda self, *_: held.append(self._folders))
+    worker_memory._hold_file_cache(threading.Event())
+    assert held == [page_cache.postgres_folders(worker_memory.settings.effective_data_dir)] * container
     names = set(worker_memory._steps(lambda: False))
     assert "idle database connections" in names
-    assert ("cached database files" in names) is container
     assert any(name.startswith("finished transcripts") for name in names) is container
 
 

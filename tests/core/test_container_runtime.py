@@ -859,23 +859,22 @@ def test_a_refused_huge_page_switch_never_fails_a_start(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("isolated", [False, True])
-def test_the_supervisor_holds_the_file_cache_only_under_agent_isolation(settings_factory, monkeypatch, isolated):
+def test_the_supervisor_holds_the_file_cache_only_under_agent_isolation(
+    settings_factory, monkeypatch, capsys, isolated,
+):
     from app.core import page_cache
 
     passes = []
 
-    class Ceiling:
-        def __init__(self, folders, report):
-            assert folders[0].name == "base"
+    def run_once(self, stop):
+        assert self._folders[0].name == "base" and not stop()
+        passes.append(1)
+        if len(passes) == 1:
+            raise OSError("one bad pass")
+        runtime.STOP.set()
 
-        def run_once(self, stop):
-            assert not stop()
-            passes.append(1)
-            if len(passes) == 1:
-                raise OSError("one bad pass")
-            runtime.STOP.set()
-
-    monkeypatch.setattr(page_cache, "FileCacheCeiling", Ceiling)
+    monkeypatch.setattr(page_cache.FileCacheCeiling, "run_once", run_once)
+    monkeypatch.setattr(page_cache, "WATCH_SECONDS", 0.001)
     monkeypatch.setattr(page_cache, "INTERVAL_SECONDS", 0.001)
     monkeypatch.setattr(runtime, "isolation", lambda: Mock(ACTIVE=object() if isolated else None))
     runtime.STOP.clear()
@@ -886,6 +885,7 @@ def test_the_supervisor_holds_the_file_cache_only_under_agent_isolation(settings
             return
         thread.join(10)
         assert not thread.is_alive() and len(passes) == 2
+        assert capsys.readouterr().err.count("could not be given back this time (OSError)") == 1
     finally:
         runtime.STOP.clear()
 

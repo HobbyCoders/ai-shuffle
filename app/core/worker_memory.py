@@ -30,17 +30,23 @@ def _steps(stop: Callable[[], bool]) -> dict[str, Callable[[], object]]:
                 settings.get_claude_projects_dir, claude_cli_home.default_dir() / "projects")}.values():
             steps[f"finished transcripts in {folder}"] = functools.partial(
                 page_cache.Transcripts().run_once, folder, stop)
-        # With agent isolation on, this account cannot open the database's files and
-        # finds nothing; the container supervisor holds the ceiling then.
-        steps["cached database files"] = functools.partial(page_cache.FileCacheCeiling(
-            page_cache.postgres_folders(settings.effective_data_dir)).run_once, stop)
     return steps
+
+
+def _hold_file_cache(stopping: threading.Event) -> None:
+    """With agent isolation on, this account cannot open the database's files and
+    finds nothing; the container supervisor holds the ceiling then."""
+    if container_marker_present():
+        page_cache.FileCacheCeiling(page_cache.postgres_folders(settings.effective_data_dir)).hold(
+            stopping, lambda error: logger.warning(
+                "Worker memory: cached database files could not be given back this time", exc_info=error))
 
 
 async def maintain_worker_memory() -> None:
     # Cancelling this task does not reach a step that is running in its thread.
     stopping = threading.Event()
     steps, failed = _steps(stopping.is_set), set()
+    _hold_file_cache(stopping)
     try:
         while True:
             await asyncio.sleep(page_cache.INTERVAL_SECONDS)
