@@ -857,10 +857,25 @@ Claude Code transcripts as well, and stops at a full page:
   Markers and rows cut off at the cap are always candidates.
 - A prompt with a numeric `submitted_prompt` past its first text block is searched as its
   blocks joined with nothing between them, which no pattern on the projection can follow.
-  For searches of several words, `_search_joined_prompts` reads the node table for such
-  prompts, in the same kind of batches, and gives them the older test: the first word in a
-  piece. The full scan wants 101 characters of that word in the piece and this search 80, so
-  a joined prompt with a longer first word may be found only here.
+  For searches of several words, `_search_joined_prompts` looks for such prompts, in the
+  same kind of batches, and gives them the older test: the first word in a piece. The full
+  scan wants 101 characters of that word in the piece and this search 80, so a joined prompt
+  with a longer first word may be found only here.
+- Two small indexes keep a search from reading whole tables. `app/db/search_index.py` builds
+  them online after startup and repairs an interrupted build; search gives the same answer
+  without them, only slower.
+  - `idx_fluid_nodes_joined_prompts` holds the prompts of the previous point, of which there
+    are next to none. Without it every search of several words reads all messages of all
+    searchable chats. PostgreSQL uses it only while the query has exactly its condition,
+    `search_index.JOINED_PROMPT`. Its build waits while `fluid_session_nodes__rebuild` exists.
+  - `idx_session_recall_text_session` finds the pieces of given chats. With it the
+    candidates are listed per batch of chats too, newest first, instead of over all chats.
+    PostgreSQL combines it with a trigram index; it never does so with the table's other
+    indexes, because they share the condition `source = 'n'` with the trigram index.
+
+  What stays expensive is a phrase of common words that few chats hold: a trigram index
+  knows that the words are in a piece, not that they are next to each other, so every piece
+  that has them all is read.
 - An imported native message counts as soon as it is promoted itself, even while its pieces
   still wait. The full scan misses it until the piece with the first word is promoted.
 - An unfinished projection, or a database whose `lower()` changes the length of a text
