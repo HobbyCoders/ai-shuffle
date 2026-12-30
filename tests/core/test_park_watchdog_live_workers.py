@@ -509,6 +509,22 @@ async def test_member_on_another_device_counts_while_its_device_reports_it(mock_
     assert forced == (0 if alive else 1)
 
 
+@pytest.mark.parametrize("waiting,evidence", [(True, "parked_on_own_work"), (False, None)])
+async def test_an_idle_agent_on_another_device_is_quiet_unless_it_waits(mock_db, monkeypatch, waiting, evidence):
+    from app.core import background_activity
+    from app.db import remote_tasks
+
+    remote_tasks.record_dispatch(
+        worker_session_id="far-idle", target_device_id="dev-b", owner_session_id="far-chat",
+        root_session_id="far-chat", tool_use_id="tu", mode="background", label="far", agent="a")
+    remote_tasks.note_contact({"far-idle": remote_tasks.RUNNING})
+    monkeypatch.setattr(background_activity, "_remote", {
+        "far-idle": {"last_active": _OLD_TS, "waiting": waiting}})
+
+    assert sr._live_worker_evidence(
+        {"task_id": "far-idle", "kind": "agent", "remote_device_id": "dev-b"}, 60) == evidence
+
+
 # =============================================================================
 # A command whose process still runs is kept, with one check-in
 # =============================================================================

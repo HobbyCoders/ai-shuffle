@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { tick } from 'svelte';
 import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/svelte';
+import type { BackgroundActivity } from '$lib/api/background-activity';
 import type { Task } from '$lib/stores/types';
 import type { SwarmSnapshot } from '$lib/utils/swarm';
 
@@ -46,7 +47,7 @@ const mocks = vi.hoisted(() => {
 		notifyError: vi.fn(),
 		notifyBanner: vi.fn(),
 		savePreference: vi.fn(),
-		backgroundActivity: vi.fn(async (): Promise<Record<string, number>> => ({}))
+		backgroundActivity: vi.fn(async (): Promise<BackgroundActivity> => ({ times: {}, waiting: new Set() }))
 	};
 });
 
@@ -127,7 +128,7 @@ const rowOf = (name: string) => screen.getByText(name).closest('li.row') as HTML
 
 beforeEach(() => {
 	mocks.mobile = false;
-	mocks.backgroundActivity.mockResolvedValue({});
+	mocks.backgroundActivity.mockResolvedValue({ times: {}, waiting: new Set() });
 	runningTasksOpen.set(true);
 	mocks.savePreference.mockReset();
 	setTasks([]);
@@ -482,16 +483,24 @@ describe('RunningTasksList swarms', () => {
 		setSwarms([{ ...swarm, id: 'swarm_1', created_at: new Date(Date.now() - 70 * min).toISOString() } as SwarmSnapshot]);
 		setTasks([
 			task('quiet', { subject: 'Quiet one', startedAt: new Date(Date.now() - 50 * min).toISOString() }),
+			task('waits', { subject: 'Waiting one', startedAt: new Date(Date.now() - 50 * min).toISOString() }),
 			task('young', { subject: 'Young one' })
 		]);
 		mocks.backgroundActivity.mockResolvedValue({
-			swarm_1: Date.now() - 2 * min - 5_000, quiet: Date.now() - 34 * min - 5_000, young: Date.now()
+			times: {
+				swarm_1: Date.now() - 2 * min - 5_000, quiet: Date.now() - 34 * min - 5_000,
+				waits: Date.now() - 38 * min - 5_000, young: Date.now()
+			},
+			waiting: new Set(['waits'])
 		});
 		render(RunningTasksList, { props: { sessionId: 's1' } });
 		await waitFor(() => expect(rowOf('Release review').textContent).toContain('Last activity 2m ago'));
 		const quiet = rowOf('Quiet one').querySelector('.activity-note');
 		expect(quiet?.textContent).toContain('No activity for 34m');
 		expect(quiet?.classList.contains('quiet')).toBe(true);
+		const waits = rowOf('Waiting one').querySelector('.activity-note');
+		expect(waits?.textContent).toBe('Waiting for background work, last activity 38m ago');
+		expect(waits?.classList.contains('quiet')).toBe(false);
 		expect(rowOf('Young one').querySelector('.activity-note')).toBeNull();
 	});
 
@@ -501,7 +510,7 @@ describe('RunningTasksList swarms', () => {
 			const min = 60_000;
 			setSwarms([]);
 			setTasks([task('solo', { subject: 'Solo', startedAt: new Date(Date.now() - 50 * min).toISOString() })]);
-			mocks.backgroundActivity.mockResolvedValueOnce({ solo: Date.now() - 28 * min });
+			mocks.backgroundActivity.mockResolvedValueOnce({ times: { solo: Date.now() - 28 * min }, waiting: new Set() });
 			mocks.backgroundActivity.mockRejectedValue(new Error('offline'));
 			render(RunningTasksList, { props: { sessionId: 's1' } });
 			await vi.advanceTimersByTimeAsync(5 * min);
