@@ -231,6 +231,24 @@ def test_all_that_was_given_back_counts_until_it_is_read_again(world: World) -> 
     assert [world.bound._pieces[str(world.root / name), 0].again for name in names if world.cached[name]] == [32 * MB]
 
 
+def test_what_the_kernel_keeps_may_be_what_was_read_again(world: World) -> None:
+    world.bound._ceiling = 0
+    names = [world.file(f"piece-{index:02}", 4).name for index in range(60)]
+    assert len(world.step()) == 60
+    # 4 MB of each are read again and written to, and 28 MB are read for the first time.
+    world.cached, world.dirty = dict.fromkeys(names, 32 * MB), dict.fromkeys(names, 4 * MB)
+    world.kept = 4 * MB
+    while world.step():
+        pass
+    assert set(world.cached.values()) == {4 * MB}
+    # Now they are on disk. Each still costs its 4 MB, and one pass gives back no more than 64 MB.
+    world.dirty.clear()
+    world.kept = 0
+    given = world.step()
+    assert len(given) == 16
+    assert {world.bound._pieces[str(world.root / name), 0].again for name in given} == {0}
+
+
 def test_never_counts_more_than_is_missing(world: World) -> None:
     world.bound._ceiling, chance = 0, random.Random(1)
     names = [world.file(f"piece-{index}", 32).name for index in range(4)]
@@ -459,23 +477,29 @@ def test_forgets_what_the_kernel_evicted_itself(tmp_path: Path) -> None:
     libc = page_cache._libc()
     libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
 
-    def entries(fd: int) -> int:
+    def pages(fd: int) -> tuple[int, int]:
+        """Cached, and entries of evicted ones; (0, 0) without cachestat."""
         result = page_cache._Stat()
         area = ctypes.byref(page_cache._Range(0, size))
         libc.syscall(page_cache._SYS_CACHESTAT, fd, area, ctypes.byref(result), 0)
-        return result.evicted
+        return result.cache, result.evicted
 
     with path.open("r+b") as stream:
         os.fsync(stream.fileno())
         address = libc.mmap(None, size, 1, 1, stream.fileno(), 0)
         ctypes.string_at(address, size)
-        libc.madvise(address, size, 21)  # MADV_PAGEOUT: evicted as under memory pressure
+        for _ in range(20):
+            libc.madvise(address, size, 21)  # MADV_PAGEOUT: evicted as under memory pressure
+            left, entries = pages(stream.fileno())
+            if not left:
+                break
+            time.sleep(0.05)  # it passes over a page that is in use at that moment
         libc.munmap(address, size)
-        if not entries(stream.fileno()):
+        if left or not entries:
             pytest.skip("this kernel or filesystem does not evict on request")
         bound = FileCacheCeiling([tmp_path], cache=lambda: None)
         assert _cached(bound, path) == 0
-        assert entries(stream.fileno()) == 0
+        assert pages(stream.fileno()) == (0, 0)
 
 
 def test_a_kernel_without_cachestat_falls_back_to_mincore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
