@@ -566,7 +566,6 @@ def waiting(all_workers, monkeypatch):
     work, told = ["s1"], []
     monkeypatch.setattr(fleet, "DEFER_POLL_SECONDS", 0.01)
     monkeypatch.setattr(fleet, "_deferred", None)
-    monkeypatch.setattr(fleet.progress, "_discarded", set())
     monkeypatch.setattr(fleet.engine, "context", lambda: SimpleNamespace(
         member=lambda _: SimpleNamespace(kind="worker", status="active")))
 
@@ -610,8 +609,7 @@ def test_a_scheduled_restart_is_shared_once_it_starts(waiting):
         return install
     install = asyncio.run(scenario())
     # The worker that asked, also when it was away while it was told: the status it reads next has it.
-    fleet.progress.discard(install["id"])
-    fleet.progress._discarded.clear()
+    fleet.progress._path().unlink()
     fleet.progress.follow("peer", {**install, "age": 5}, {}, asked_at=time.time())
     assert fleet.progress.load()["origin"] == "peer"
 
@@ -673,6 +671,26 @@ def test_a_scheduled_restart_asked_of_this_worker_alone_is_nobody_elses(waiting)
         await asyncio.wait_for(task, 2)
         await asyncio.gather(*fleet._change_tasks)
         assert waiting.told == [] and fleet.progress.load()["phase"] == "waiting"
+    asyncio.run(scenario())
+
+
+def test_a_scheduled_restart_that_begins_by_itself_keeps_a_failure_nobody_has_seen(waiting, monkeypatch):
+    def restart(name, device):
+        fleet.progress.begin(name, [{"device_id": device, "device_name": device, "target_version": B[:12], "from_version": A}], all_workers=True)
+    live = {"online": True, "supported": True}
+
+    async def scenario():
+        for device in ("done", "peer", "self"):
+            restart("earlier", device)
+        fleet.progress.observe(fleet.progress.load(), [{"device_id": "done", **live, "running_version": B}])
+        await scheduled_by_peer()
+        task = fleet._deferred["task"]
+        waiting.work.clear()
+        await asyncio.wait_for(task, 2)
+        await asyncio.gather(*fleet._change_tasks)
+        seen = fleet.progress.observe(fleet.progress.load(), [{"device_id": "peer", **live, "running_version": A, "error": "Restart failed"}])
+        assert {row["device_id"]: row["status"] for row in seen["workers"]} == {"self": "waiting", "peer": "error"}
+        assert next(row for row in seen["workers"] if row["device_id"] == "self")["install"] != "earlier"
     asyncio.run(scenario())
 
 

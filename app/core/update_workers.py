@@ -328,20 +328,27 @@ async def _restart_when_idle(request_id):
             _deferred = None
 
 
+async def _own_restart():
+    """This worker's row for ``progress.begin``, with its updater's phase."""
+    state = await run_sync(updates.status)
+    return {"device_id": (await run_sync(runners.directory)).get("self_device_id") or "local", "device_name": "Current worker",
+            "target_version": state.get("version"), "from_version": state.get("running_version"), "phase": state["phase"]}
+
+
 async def _start_deferred(request_id, all_workers):
     """The waiting restart starts now. Nothing was recorded while it waited, so
-    this worker records the install as its own, and says so before it goes away:
-    the worker it was asked on may be restarting itself."""
+    this worker says so before it goes away: the worker it was asked on may be
+    restarting itself. A failure nobody may have seen yet stays."""
     async with _dispatch_lock:
         operation, queued = uuid.uuid4().hex, False
         try:
             try:
-                state = await run_sync(updates.status)
-                if state["phase"] == "ready":
-                    device = (await run_sync(runners.directory)).get("self_device_id") or "local"
+                own = await _own_restart()
+                if own["phase"] == "ready":
                     # Not in a thread: one a cancel left behind would write the record after it was dropped.
-                    progress.begin(operation, [{"device_id": device, "device_name": "Current worker"}], all_workers=all_workers)
-                    progress.record(operation, device, target_version=state.get("version"), from_version=state.get("running_version"))
+                    progress.discard(workers=[row for row in (progress.load() or {"workers": ()})["workers"]
+                                              if row.get("status") in progress.DONE])
+                    progress.begin(operation, [own], all_workers=all_workers)
                     if all_workers:
                         await _tell_peers_install()
             except Exception:  # noqa: BLE001 - what the screens show never stops the restart.
@@ -399,6 +406,11 @@ async def _stop_work_in_time(sessions):
         await asyncio.sleep(min(1, max(0, deadline - time.monotonic())))
 
 
+def _install_id(request_id):
+    """A worker knows the request of another one as "<device>:<install>"."""
+    return str(request_id or "").rsplit(":", 1)[-1]
+
+
 async def _stop_then_restart(request_id):
     """Stop this worker's running work as its Stop buttons do, then install.
 
@@ -439,11 +451,10 @@ async def _stop_then_restart(request_id):
         try:
             listing = await run_sync(runners.directory)
             async with _dispatch_lock:
-                self_id = listing.get("self_device_id") or "local"
-                await run_sync(progress.record, request_id, self_id, result=result)
+                self_id, install = listing.get("self_device_id") or "local", _install_id(request_id)
+                await run_sync(progress.record, install, self_id, result=result)
                 operation = await run_sync(progress.load)
-                row = next((row for row in operation["workers"] if row["device_id"] == self_id), {}) if operation else {}
-                if not operation or row.get("install", operation["id"]) != request_id:
+                if install not in [row["install"] for row in (operation or {"workers": ()})["workers"] if row["device_id"] == self_id]:
                     return
                 _refusals[self_id] = result["reason"]
                 _refusals_at = time.time()
@@ -596,18 +607,28 @@ async def _tell_peers(**change):
 
 
 async def _tell_peers_install():
-    await _tell_peers(install=await run_sync(progress.shared))
+    await _tell_peers(**await run_sync(_shared))
 
 
-async def _follow(device_id, install, asked_at):
-    """Take over what a peer says about the all-worker install it started."""
+def _known(listing):
+    """The workers there are, removed ones left out. None when the directory cannot say."""
+    ids = {row["device_id"] for row in listing["runners"]}
+    return ids if listing.get("self_device_id") in ids else None
+
+
+def _shared():
+    known = _known(runners.directory())
+    return {"install": progress.shared(known), "cleared": progress.cleared(known)}
+
+
+async def _follow(device_id, install, asked_at, cleared=None):
+    """Take over what a peer says about the all-worker restarts it knows of."""
     def save():
-        if install is None:
-            progress.follow(device_id, None, {}, asked_at=asked_at)
-        elif updates.all_workers():
-            names = {row["device_id"]: "Current worker" if row["is_self"] else row["device_name"]
-                     for row in runners.directory()["runners"]}
-            progress.follow(device_id, install, names, asked_at=asked_at)
+        if updates.all_workers() or (install is None and cleared is None):
+            listing = runners.directory()
+            names = {row["device_id"]: "Current worker" if row["is_self"] else row["device_name"] for row in listing["runners"]}
+            progress.follow(device_id, install, names if _known(listing) else {}, asked_at=asked_at,
+                            cleared=cleared, me=listing.get("self_device_id"))
     try:
         await run_sync(save)
     except Exception:  # noqa: BLE001 - display only: never fail the status or the action it came with.
@@ -615,9 +636,9 @@ async def _follow(device_id, install, asked_at):
 
 
 def _load_operation():
-    """The install to show and to wait for. A copy of a peer's counts only while
-    this worker takes part in all-worker updates."""
-    return progress.load(copies=updates.all_workers())
+    """The install to show and to wait for. What only peers told counts only
+    while this worker takes part in all-worker updates."""
+    return progress.load(known=_known(runners.directory()), copies=updates.all_workers())
 
 
 async def _show_change():
@@ -639,6 +660,23 @@ async def _show_change():
     _announce()
 
 
+async def _record_own(act, body):
+    """Do what a peer asked and keep this worker's restart before it goes away. Its number is this worker's to give."""
+    own, install, number, result = {}, body["request_id"], body.get("number"), {"accepted": False}
+    try:
+        own = await _own_restart()
+        number = progress.begin(install, [own], all_workers=True, asking=True,
+                                number=number if type(number) is int and 0 <= number < 2**53 else 0)[own["device_id"]]
+    except Exception:  # noqa: BLE001 - what the screens show never stops the restart.
+        logger.warning("Application update: could not record this worker's restart", exc_info=True)
+    try:
+        result = await act
+        return {**result, "number": number} if own and result["accepted"] else result
+    finally:
+        if own:
+            progress.record(install, own["device_id"], result={**result, "version": None})
+
+
 async def peer_action(body, from_device):
     context = engine.context()
     member = context.member(from_device) if context else None
@@ -652,15 +690,17 @@ async def peer_action(body, from_device):
             raise ValueError("Only release-channel is supported by this update operation")
         return await apply_once(request, from_device)
     if body.get("operation") == "status":
-        state = await run_sync(updates.status)
+        if "cleared" in body:  # what the asking worker knows, first: the answer then settles both
+            await _follow(from_device, body.get("install"), time.time(), body["cleared"])
+        state, known = await run_sync(updates.status), await run_sync(_shared)
         return {**state, **await _async_waiting_status(state), **_build(), "deferred": _deferred is not None,
                 **await provider_updates.report(for_peer=True),
-                "shared_install": await run_sync(progress.shared)}
+                "shared_install": known["install"], "cleared_installs": known["cleared"]}
     if body.get("operation") == "changed":
         if isinstance(body.get("discarded"), str):
             await run_sync(progress.discard, body["discarded"])
         if "install" in body:
-            await _follow(from_device, body["install"], time.time())
+            await _follow(from_device, body["install"], time.time(), body.get("cleared"))
         _in_background(_show_change())
         return {"accepted": True, "reason": "Noted"}
     if body.get("operation") != "action":
@@ -670,13 +710,13 @@ async def peer_action(body, from_device):
     expiry = body.get("expires_at")
     if type(expiry) not in (int, float) or not time.time() <= expiry <= time.time() + 15:
         raise ValueError("Update request expired; offline commands are not replayed")
-    result = await _local_action(body.get("action"), from_device + ":" + body["request_id"], body.get("mode"),
-                                 for_peer=True, all_workers=True)
+    act = _local_action(body.get("action"), from_device + ":" + body["request_id"], body.get("mode"), for_peer=True, all_workers=True)
+    result = await (_record_own(act, body) if body.get("action") == "install" and await run_sync(updates.all_workers) else act)
     logger.info("Application update action=%s mode=%s scope=current requested by worker %s: %s",
                 body.get("action"), body.get("mode"), from_device, result["reason"])
     if result.get("accepted"):
-        # Before this worker restarts: the install it is part of must outlive that.
-        if body.get("action") == "install" and body.get("install") and not result.get("deferred"):
+        # The others in an install asked on a version that does not pass them on.
+        if body.get("action") == "install" and body.get("install") and "number" not in body and not result.get("deferred"):
             await _follow(from_device, body["install"], time.time())
         _announce()
     return result
@@ -691,7 +731,7 @@ async def _remote(row, body):
                   "request_pending", "checked_at", "channel", "release", "notes", "kind", "updater", "diagnostics",
                   "revision", "app_version", "busy", "deferred", "notice", "installer_newer", "retry_start", "installer_recommended",
                   "staged_version", "install_state", "blocked_by", "wait_reason", "restart_expires_at", "monitor_serving_idle_seconds", "stop_result",
-                  "shared_install")
+                  "shared_install", "cleared_installs", "number")
         safe = updates.safe_update_metadata({key: result[key] for key in fields if key in result})
         safe.setdefault("channel", updates.reported_channel(result))  # a desktop that predates naming it
         if "providers" in result:  # peers that predate provider updates send none
@@ -730,9 +770,9 @@ def _expire_peer(device_id, accepted=True):
 async def _read_peer(device_id, entry):
     try:
         asked_at = time.time()
-        value = await _remote({"device_id": device_id}, {"operation": "status"})
+        value = await _remote({"device_id": device_id}, {"operation": "status", **await run_sync(_shared)})
         if "shared_install" in value:
-            await _follow(device_id, value.pop("shared_install"), asked_at)
+            await _follow(device_id, value.pop("shared_install"), asked_at, value.pop("cleared_installs", None))
         entry.update(at=time.monotonic(), value=value, changed=False)
         return value
     finally:
@@ -768,8 +808,7 @@ async def _peer_status_for(device_id, *, fresh):
 def _verifying(operation):
     # An install being verified needs live readings; a timed-out one is settled.
     return (operation is not None and operation["phase"] != "complete"
-            and any(time.time() - row.get("started_at", operation["started_at"]) < progress.STARTUP_TIMEOUT
-                    for row in operation["workers"]))
+            and any(time.time() - row["started_at"] < progress.STARTUP_TIMEOUT for row in operation["workers"]))
 
 
 def _same(a, b):
@@ -991,9 +1030,8 @@ async def snapshot(*, fresh=False):
     listing = await run_sync(runners.directory)
     rows = [await _own_row(local, listing)]
     operation = await run_sync(_load_operation)
-    # A completed install is terminal (progress.observe returns it as saved), so
-    # its cohort no longer needs reading.
-    tracked = ({row["device_id"] for row in operation["workers"]}
+    # A worker that is done is not judged again, so it no longer needs reading.
+    tracked = ({row["device_id"] for row in operation["workers"] if row.get("status") not in progress.DONE}
                if operation and operation["phase"] != "complete" else set())
     verifying = _verifying(operation)
     fresh = fresh or verifying
@@ -1015,14 +1053,11 @@ async def snapshot(*, fresh=False):
     # record() fences the persisted write if a new dispatch races this snapshot.
     if operation:
         by_device = {row["device_id"]: row for row in rows}
-        self_id = listing.get("self_device_id") or "local"
         for target in operation["workers"]:
-            install, origin = target.get("install", operation["id"]), target.get("origin", operation.get("origin")) or self_id
-            row = by_device.get(target["device_id"], {})
-            outcome = row.get("stop_result") or {}
-            expected = install if target["device_id"] == origin else f"{origin}:{install}"
-            if outcome.get("request_id") == expected and outcome.get("accepted") is False and target.get("accepted") is not False:
-                await run_sync(progress.record, install, target["device_id"], result=outcome)
+            outcome = by_device.get(target["device_id"], {}).get("stop_result") or {}
+            if (_install_id(outcome.get("request_id")) == target["install"] and outcome.get("accepted") is False
+                    and target.get("accepted") is not False):
+                await run_sync(progress.record, target["install"], target["device_id"], result=outcome)
                 target.update(accepted=False, reason=outcome.get("reason") or "Restart refused after stopping work")
     observed = await run_sync(progress.observe, operation, rows)
     global _refusals_at
@@ -1166,28 +1201,23 @@ async def _send_cancel(scope=None):
     return {"scope": "all" if all_workers else "current", "sent": "cancel", "results": results}
 
 
-def _later(result):
-    """A worker that will not restart now: refused while busy, or waiting for its work to end."""
-    return result.get("accepted") is False and bool(result.get("busy")) or bool(result.get("deferred"))
+def _move_past(operation):
+    return progress.discard(workers=[row for row in (operation or {"workers": ()})["workers"] if row.get("status") not in (None, "waiting")])
 
 
 async def _send(action, mode=None, scope=None, targets=None):
-    operation, past = await run_sync(_load_operation), ()
+    operation = await run_sync(_load_operation)
     if operation and operation["phase"] != "complete":
-        previous = await snapshot()
-        if previous.get("operation") and previous["operation"]["phase"] == "waiting":
+        operation = (await snapshot())["operation"]
+        if operation and operation["phase"] == "waiting":
             raise UpdateNotSent("Waiting on workers to finish the previous update")
-        if previous.get("operation") and previous["operation"]["phase"] == "error" and action == "install":
-            past = [row["device_id"] for row in previous["operation"]["workers"] if row["status"] == "error"]
-        elif previous.get("operation") and previous["operation"]["phase"] == "error":
+        if operation and operation["phase"] == "error" and action != "install":
             # A new check or download moves past a failed install. Live worker
             # errors still show on their rows; the old error could otherwise
             # stay on the button for good when its target can never run (the
-            # worker was reinstalled).
-            failed = progress.ids(previous["operation"])
-            await run_sync(progress.discard, *failed)
-            if await _in_scope(scope):
-                for install in failed:
+            # worker was reinstalled). A worker still starting is waited for.
+            for install in await run_sync(_move_past, operation):
+                if await _in_scope(scope):
                     _in_background(_tell_peers(discarded=install))
     listing = await run_sync(runners.directory)
     all_workers = await _in_scope(scope)
@@ -1215,6 +1245,7 @@ async def _send(action, mode=None, scope=None, targets=None):
             # That reading found an install another worker had already started.
             raise UpdateNotSent("Waiting on workers to finish the previous update")
         due = [row for row in current["workers"] if row["role"] in ("staged", "available")]
+        operation = current["operation"]
         if len(_shown(due, targets, "app")) < len(due):
             raise WorkersChanged
         if not current["plan"]["ready"]:
@@ -1254,7 +1285,10 @@ async def _send(action, mode=None, scope=None, targets=None):
     include_self = staged is None or self_row["device_id"] in staged
     if action == "install":
         peers = [row for row in listing["runners"] if all_workers and not row["is_self"] and row["online"]]
-        await run_sync(lambda: progress.begin(request_id, [*peers, *([self_row] if include_self else [])], all_workers=all_workers, past=past))
+        await run_sync(_move_past, operation)
+        own = [await _own_restart()] if include_self else []
+        numbers = await run_sync(lambda: progress.begin(request_id, [*peers, *own],
+                                                        all_workers=all_workers, asking=True))
     results = []
     if all_workers:
         semaphore = asyncio.Semaphore(8)
@@ -1271,32 +1305,20 @@ async def _send(action, mode=None, scope=None, targets=None):
                     if mode:
                         body["mode"] = mode
                     if action == "install":
-                        body["install"] = await run_sync(progress.shared)
+                        body.update(number=numbers[row["device_id"]],  # and for a version without numbers, the install
+                                    install=await run_sync(lambda: progress.shared(asking=True)))
                     result = await _remote(row, body)
                     if action == "install":
-                        await run_sync(progress.record, request_id, row["device_id"], result=_tracked(result))
+                        await run_sync(progress.record, request_id, row["device_id"], result=result)
             return {"device_id": row["device_id"], "device_name": row["device_name"], **result}
         results = await asyncio.gather(*(send(row) for row in listing["runners"] if not row["is_self"]))
     # Queue the initiating worker LAST so its restart cannot strand the fanout.
     if include_self:
-        if action == "install":
-            state = await run_sync(updates.status)
-            await run_sync(progress.record, request_id, self_row["device_id"], target_version=state.get("version"),
-                           from_version=state.get("running_version"))
         local = await _local_action(action, request_id, mode, all_workers=all_workers)
         if action == "install":
-            await run_sync(progress.record, request_id, self_row["device_id"], result=_tracked(local))
+            await run_sync(progress.record, request_id, self_row["device_id"], result=local)
         results.append({**self_row, **local})
-    if action == "install" and all(_later(row) for row in results if row.get("reason") != "Offline; not queued"):
-        # Nothing restarts now: no install to verify, so no "startup could
-        # not be confirmed" error hides the busy reason (#1818).
-        await run_sync(progress.discard, request_id)
     return {"scope": "all" if all_workers else "current", "sent": action, "results": results}
-
-
-def _tracked(result):
-    """What install verification records: a waiting restart is not one to verify now."""
-    return {**result, "accepted": False} if result.get("deferred") else result
 
 
 async def _update_providers(scope, sent, targets=None):

@@ -443,10 +443,13 @@ def test_rejected_duplicate_install_recovers_after_both_workers_reach_target(set
     assert not any(row["accepted"] for row in result["results"])
     assert result["results"][-1]["reason"] == "An update request is already queued"
     assert updates._desktop_request == queued  # Never enqueue another restart.
-    failed = asyncio.run(fleet.snapshot())["operation"]
-    assert failed["phase"] == "error"
-    # Also recover an error persisted by an older worker revision.
-    fleet.progress.atomic_json(fleet.progress._path(), failed)
+    assert asyncio.run(fleet.snapshot())["operation"] is None  # nobody took it: the answers say so, there is no restart to follow
+    # An older worker revision kept it as a failed install, which recovers.
+    fleet.progress.atomic_json(fleet.progress._path(), {
+        "id": "old", "started_at": time.time(), "phase": "error", "workers": [
+            {"device_id": device, "device_name": device, "target_version": B[:12], "from_version": A, "accepted": False,
+             "reason": "Refused", "status": "skipped", "message": "Refused"} for device in ("peer", "self")]})
+    assert asyncio.run(fleet.snapshot())["operation"]["phase"] == "error"
 
     assert updates.desktop_exchange({"phase": "idle", "running_version": B})["action"] == "install"
     peer_state["running_version"] = B
@@ -1119,7 +1122,6 @@ def pair(setup, monkeypatch, tmp_path):
     shown = []
     from app.core.global_events import global_events
     monkeypatch.setattr(global_events, "resources_changed", lambda *names, user_type="admin", **_: shown.append((names, user_type)))
-    monkeypatch.setattr(fleet.progress, "_discarded", set())
     own = fleet.progress._path
 
     def on_a(act):
@@ -1138,7 +1140,7 @@ def pair(setup, monkeypatch, tmp_path):
 
     async def call(_device, _kind, body, **_kwargs):
         if body["operation"] == "status":
-            return {**a_state, "shared_install": on_a(fleet.progress.shared)}
+            return {**a_state, "shared_install": on_a(fleet.progress.shared), "cleared_installs": on_a(fleet.progress.cleared)}
         return {"accepted": True, "reason": "Request queued"}
     remote.side_effect = call
     updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
@@ -1269,9 +1271,10 @@ def test_an_all_worker_request_for_one_worker_shares_that_install(pair):
     assert [row["device_id"] for row in install["workers"]] == ["self"]
 
 
-def test_moving_past_a_failed_install_here_clears_it_everywhere(pair, monkeypatch):
+def test_moving_past_a_failed_install_here_clears_it_everywhere(pair):
     async def scenario():
         await fleet.peer_action(_install_from_a(pair), "peer")
+        pair.a_state.update(phase="idle", running_version=B)  # the other one is done
         updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A, "error": "Restart failed"})
         assert (await fleet.snapshot(fresh=True))["operation"]["outcome"] == "failed"
         await fleet.dispatch("check")
@@ -1280,7 +1283,7 @@ def test_moving_past_a_failed_install_here_clears_it_everywhere(pair, monkeypatc
         # The other worker has not heard yet and still reports it.
         assert (await fleet.snapshot(fresh=True))["operation"] is None
     asyncio.run(scenario())
-    monkeypatch.setattr(fleet.progress, "_discarded", set())
+    fleet.progress._path().unlink()
 
     async def heard():
         fleet.progress.begin("op", [{"device_id": "self", "device_name": "Local"}, {"device_id": "peer", "device_name": "Peer"}])
@@ -1302,11 +1305,17 @@ def test_a_copy_correlates_each_workers_stop_with_the_worker_that_asked(pair):
     asyncio.run(scenario())
 
 
-def test_which_install_a_worker_follows(pair):
+def _as_before_entries(offered):
+    """What a worker on a version from before there were entries sends."""
+    return {**offered, "workers": [{key: value for key, value in row.items() if key not in ("install", "number", "age", "completed_age")}
+                                   for row in offered["workers"]]}
+
+
+def test_which_install_of_an_older_version_a_worker_follows(pair):
     now = time.time()
     names = {"self": "Current worker", "peer": "Peer"}
     pair.on_a(pair.begin)
-    offered = _share(pair)
+    offered = _as_before_entries(_share(pair))
 
     def follow(**change):
         fleet.progress.follow("peer", {**offered, **change}, names, asked_at=now)
@@ -1321,8 +1330,8 @@ def test_which_install_a_worker_follows(pair):
     fleet.progress.follow("peer", None, {}, asked_at=now - 60)
     fleet.progress.follow("third", None, {}, asked_at=time.time() + 1)
     assert fleet.progress.load()["id"] == "op"
-    # A copy is its origin's to share, never relayed.
-    assert fleet.progress.shared() is None
+    # Passed on, so that a worker that missed it hears of it from any other.
+    assert [row["device_id"] for row in fleet.progress.shared()["workers"]] == ["self", "peer"]
     fleet.progress.follow("peer", None, {}, asked_at=time.time() + 1)
     assert fleet.progress.load() is None
     # This worker's own newer install is not replaced by a peer's older one.
@@ -1331,94 +1340,268 @@ def test_which_install_a_worker_follows(pair):
 
 
 def test_installs_begun_in_the_same_moment_do_not_replace_each_other(pair):
-    """Two scheduled restarts whose work ended together. Each worker hears of the other's a
-    little later than it began, so to each the other's looks newer than its own."""
+    """Two scheduled restarts whose work ended together, each recorded by the worker that restarts."""
     names = {"self": "Current worker", "peer": "Peer"}
 
     def begin(name, device):
-        fleet.progress.begin(name, [{"device_id": device, "device_name": "Current worker"}], all_workers=True)
-        fleet.progress.record(name, device, target_version=B[:12], from_version=A)
+        fleet.progress.begin(name, [{"device_id": device, "device_name": "Current worker", "target_version": B[:12], "from_version": A}],
+                             all_workers=True)
     begin("mine", "self")
     pair.on_a(lambda: begin("theirs", "peer"))
     mine, theirs = fleet.progress.shared(), _share(pair)
 
     def hear():
-        pair.on_a(lambda: fleet.progress.follow("self", {**mine, "age": 0}, names, asked_at=time.time()))
-        fleet.progress.follow("peer", {**theirs, "age": 0}, names, asked_at=time.time())
+        pair.on_a(lambda: fleet.progress.follow("self", mine, names, asked_at=time.time(), cleared=[], me="peer"))
+        fleet.progress.follow("peer", theirs, names, asked_at=time.time(), cleared=[], me="self")
     hear()
-    # Both show both, each under its own, and share only their own.
-    seen = [fleet.progress.load(), pair.on_a(fleet.progress.load)]
-    assert [(value["id"], {row["device_id"] for row in value["workers"]}) for value in seen] == [
-        ("mine", {"self", "peer"}), ("theirs", {"self", "peer"})]
-    assert [[row["device_id"] for row in share["workers"]] for share in (fleet.progress.shared(), _share(pair))] == [["self"], ["peer"]]
+    for value in (fleet.progress.load(), pair.on_a(fleet.progress.load), fleet.progress.shared(), _share(pair)):
+        assert {row["device_id"]: row["install"] for row in value["workers"]} == {"self": "mine", "peer": "theirs"}
     done = {"online": True, "supported": True, "running_version": B}
     first = fleet.progress.observe(fleet.progress.load(), [{"device_id": "self", **done}])
-    assert (first["outcome"], [row["status"] for row in first["workers"]]) == ("waiting", ["verified", "waiting"])
-    assert fleet.progress.observe(fleet.progress.load(), [{"device_id": device, **done} for device in names])["outcome"] == "complete"
+    assert (first["outcome"], {row["device_id"]: row["status"] for row in first["workers"]}) == ("waiting", {"self": "verified", "peer": "waiting"})
+    second = fleet.progress.observe(fleet.progress.load(), [{"device_id": device, **done} for device in names])
+    assert (second["id"], second["outcome"]) == (first["id"], "complete")  # one name, so celebrated once
     hear()  # the peer has not settled yet and still reports its own
-    assert (fleet.progress.load()["id"], fleet.progress.load()["phase"]) == ("mine", "complete")
+    assert fleet.progress.load() == second
 
 
 def test_a_later_install_elsewhere_does_not_end_the_wait_for_an_earlier_one(pair):
     """This worker watches two peers: "peer" updates a slow third one, then "fourth" begins on its own."""
-    def offer(name, *devices, age=0, **row):
-        return {"id": name, "age": age, "workers": [{"device_id": d, "device_name": d, "target_version": B[:12],
-                                                     "from_version": A, "accepted": True, **row} for d in devices]}
+    def hear(origin, name, *devices, age=0, **row):
+        fleet.progress.follow(origin, {"id": name, "age": age, "workers": [
+            {"device_id": d, "device_name": d, "install": name, "number": 1, "age": age, "target_version": B[:12], "from_version": A,
+             "accepted": True, **row} for d in devices]}, {}, asked_at=time.time(), cleared=[])
 
     def show(*done):
         live = [{"device_id": d, "online": True, "supported": True, "running_version": B} for d in done]
-        value = fleet.progress.observe(fleet.progress.load(), live)
-        return value["outcome"], {row["device_id"] for row in value["workers"] if row["status"] == "waiting"}
-
-    def hear(origin, offered):
-        fleet.progress.follow(origin, offered, {}, asked_at=time.time())
-    hear("peer", offer("first", "third", age=60))
-    hear("fourth", offer("second", "fourth"))
-    assert show("fourth") == ("waiting", {"third"})
-    # Taken back, only its own part goes.
-    hear("fourth", None)
-    assert show() == ("waiting", {"third"})
-    hear("fourth", offer("again", "fourth"))
-    assert show() == ("waiting", {"third", "fourth"})
-    # Each is judged from its own beginning, also as an older part of what one peer shares.
-    hear("peer", offer("newest", "peer"))
-    late = offer("newest", "peer")
-    late["workers"] += offer("", "third", age=0)["workers"]
-    late["workers"][1]["age"] = fleet.progress.STARTUP_TIMEOUT + 1
-    hear("peer", late)
-    value = fleet.progress.observe(fleet.progress.load(), [])
-    assert {row["device_id"]: row["status"] for row in value["workers"]} == {"peer": "waiting", "fourth": "waiting", "third": "error"}
-
-
-def test_an_install_the_owner_starts_moves_past_only_what_failed(pair):
-    fleet.progress.begin("first", [{"device_id": d, "device_name": d} for d in ("failed", "slow")], all_workers=True)
-    for device in ("failed", "slow"):
-        fleet.progress.record("first", device, target_version=B[:12], from_version=A, result={"accepted": True})
-    fleet.progress.begin("second", [{"device_id": "self", "device_name": "self"}], all_workers=True, past=["failed"])
-    assert {row["device_id"] for row in fleet.progress.load()["workers"]} == {"slow", "self"}
-    # What a version from before installs were kept apart reads: the newest, as it always was.
-    saved = json.loads(fleet.progress._path().read_text())
-    assert saved["id"] == "second" and [row["device_id"] for row in saved["workers"]] == ["self"]
-    fleet.progress.discard("second")  # everyone was busy after all
-    assert [row["device_id"] for row in fleet.progress.load()["workers"]] == ["slow"]
-    # One that nobody starts any more does not come back either.
-    fleet.progress.record("first", "slow", result={"accepted": False, "reason": "Busy"})
-    fleet.progress.begin("third", [{"device_id": "self", "device_name": "self"}])
-    fleet.progress.discard("third")
-    assert fleet.progress.load() is None
+        return {row["device_id"]: row["status"] for row in fleet.progress.observe(fleet.progress.load(), live)["workers"]}
+    hear("peer", "first", "third", age=60)
+    hear("fourth", "second", "fourth")
+    assert show("fourth") == {"third": "waiting", "fourth": "verified"}
+    # Each is judged from its own beginning.
+    hear("peer", "late", "fifth", age=fleet.progress.STARTUP_TIMEOUT + 1)
+    assert show() == {"third": "waiting", "fourth": "verified", "fifth": "error"}
+    assert fleet.progress.load(known={"third"})["workers"][0]["device_id"] == "third"
 
 
 def test_two_requests_for_the_same_workers_are_celebrated_once(pair):
-    """"Update and restart" pressed on two workers at once: both name everyone."""
-    rows = [{"device_id": "self", "device_name": "Current worker"}, {"device_id": "peer", "device_name": "Peer"}]
+    """"Update and restart" pressed on two workers at once: both ask both, and each worker keeps what it was asked last."""
+    versions = {"target_version": B[:12], "from_version": A}
+    rows = [{"device_id": device, "device_name": device, **versions} for device in ("self", "peer")]
     fleet.progress.begin("mine", rows, all_workers=True)
-    offered = {**fleet.progress.shared(), "id": "theirs", "age": 0}
-    fleet.progress.record("mine", "self", target_version=B[:12], from_version=A)
-    fleet.progress.record("mine", "peer", target_version=B[:12], from_version=A)
+
+    def on_peer():
+        fleet.progress.begin("mine", rows[1:], all_workers=True)
+        fleet.progress.begin("theirs", rows, all_workers=True)
+    pair.on_a(on_peer)
     fleet.progress.observe(fleet.progress.load(), [{**row, "online": True, "supported": True, "running_version": B} for row in rows])
-    fleet.progress.follow("peer", offered, {}, asked_at=time.time())
-    held = fleet.progress.load()
-    assert (held["id"], held["phase"]) == ("mine", "complete")
+    done = fleet.progress.load()
+    assert done["phase"] == "complete"
+    pair.on_a(lambda: fleet.progress.observe(fleet.progress.load(), [
+        {**row, "online": True, "supported": True, "running_version": B} for row in rows]))
+    fleet.progress.follow("peer", _share(pair), {}, asked_at=time.time(), cleared=[], me="self")
+    later = fleet.progress.load()
+    assert (later["id"], later["phase"]) == (done["id"], "complete")
+    assert {row["device_id"]: row["install"] for row in later["workers"]} == {"self": "mine", "peer": "theirs"}
+
+
+def test_the_same_update_installed_again_later_is_news_again(pair):
+    """Put back on the earlier version and updated once more, asked for here and heard of from the other worker."""
+    row = {"device_id": "peer", "device_name": "Peer", "target_version": B[:12], "from_version": A}
+
+    def verified():
+        return fleet.progress.observe(fleet.progress.load(), [{**row, "online": True, "supported": True, "running_version": B}])
+
+    def install(name):
+        fleet.progress.begin(name, [row], all_workers=True)
+        return verified()["id"]
+    assert [pair.on_a(lambda: install(name)) for name in ("first", "second")] == ["first", "second"]
+    install("before")
+    fleet.progress.follow("peer", _share(pair), {}, asked_at=time.time(), cleared=[], me="self")
+    assert fleet.progress.load()["id"] == "before"  # begun before this worker saw its own finish: the same one
+    pair.on_a(lambda: install("third"))
+    fleet.progress.follow("peer", _share(pair), {}, asked_at=time.time(), cleared=[], me="self")
+    assert fleet.progress.load()["id"] == "third"
+
+
+def _statuses(operation):
+    return operation and (operation["outcome"], {row["device_id"]: row["status"] for row in operation["workers"]})
+
+
+@pytest.mark.parametrize("action", ["check", "download"])
+def test_moving_past_a_failed_restart_still_waits_for_another_one(pair, monkeypatch, action):
+    """This worker's restart failed. The other one, whose own began later, is still away."""
+    for name, device in (("first", "self"), ("second", "peer")):
+        fleet.progress.begin(name, [{"device_id": device, "device_name": device}], all_workers=True)
+        fleet.progress.record(name, device, target_version=B[:12], from_version=A, result={"accepted": True})
+    answer, pair.remote.side_effect = pair.remote.side_effect, RuntimeError("restarting")
+    updates.desktop_exchange({"phase": "available", "version": B[:12], "running_version": A, "error": "Restart failed"})
+
+    async def seen():
+        monkeypatch.setattr(fleet, "_peer_status", {})
+        return _statuses((await fleet.snapshot(fresh=True))["operation"])
+
+    async def scenario():
+        assert await seen() == ("failed", {"self": "error", "peer": "waiting"})
+        await fleet.dispatch(action)
+        await asyncio.gather(*fleet._change_tasks)
+        assert await seen() == ("waiting", {"peer": "waiting"})
+        late = time.time() + fleet.progress.STARTUP_TIMEOUT + 1
+        with monkeypatch.context() as clock:
+            clock.setattr(fleet.progress.time, "time", lambda: late)
+            assert await seen() == ("failed", {"peer": "error"})  # never lost
+        pair.remote.side_effect = answer
+        pair.a_state.update(phase="idle", version=None, running_version=B)
+        assert await seen() == ("complete", {"peer": "verified"})
+    asyncio.run(scenario())
+
+
+def test_a_worker_left_out_of_a_settled_install_is_followed_once_it_starts(pair):
+    """The other worker was busy, so its restart began a few seconds after this one had finished its own."""
+    def press():
+        pair.begin("press")
+        fleet.progress.record("press", "self", result={"accepted": True})
+        fleet.progress.record("press", "peer", result={"accepted": False, "reason": "Busy"})
+    pair.on_a(press)
+    names, back = {"self": "Current worker", "peer": "Peer"}, {"device_id": "self", "online": True, "supported": True, "running_version": B}
+
+    def hear():
+        fleet.progress.follow("peer", _share(pair), names, asked_at=time.time())
+        return _statuses(fleet.progress.observe(fleet.progress.load(), [back]))
+    assert hear() == ("partial", {"self": "verified", "peer": "skipped"})
+
+    def start():
+        fleet.progress.begin("later", [{"device_id": "peer", "device_name": "Current worker"}], all_workers=True)
+        fleet.progress.record("later", "peer", target_version=B[:12], from_version=A)
+    settled = fleet.progress.load()["id"]
+    pair.on_a(start)
+    outcome, statuses = hear()
+    assert outcome == "waiting" and statuses["peer"] == "waiting"
+    assert fleet.progress.load()["id"] != settled  # so its end is news of its own
+
+
+def test_a_worker_that_missed_every_announcement_catches_up_from_one_status(pair, monkeypatch):
+    """Asked with the other worker, which only starts, returns and settles while this one is away."""
+    def press():
+        fleet.progress.begin("press", [{"device_id": "self", "device_name": "Local"}, {"device_id": "peer", "device_name": "Current worker"}],
+                             all_workers=True)
+        fleet.progress.record("press", "self", target_version=B[:12], from_version=A)
+    pair.on_a(press)
+    body = {"operation": "action", "action": "install", "request_id": "press", "expires_at": time.time() + 10, "install": _share(pair)}
+
+    def finish():
+        fleet.progress.record("press", "self", result={"accepted": True})
+        fleet.progress.record("press", "peer", target_version=B[:12], from_version=A, result={"accepted": False, "reason": "Later"})
+        fleet.progress.begin("later", [{"device_id": "peer", "device_name": "Current worker"}], all_workers=True)
+        fleet.progress.record("later", "peer", target_version=B[:12], from_version=A)
+        fleet.progress.observe(fleet.progress.load(), [
+            {"device_id": device, "online": True, "supported": True, "running_version": B} for device in ("self", "peer")])
+
+    async def scenario():
+        assert (await fleet.peer_action(body, "peer"))["accepted"]
+        pair.on_a(finish)
+        updates.desktop_exchange({"phase": "idle", "running_version": B})
+        pair.a_state.update(phase="idle", version=None, running_version=B)
+        monkeypatch.setattr(fleet, "_peer_status", {})
+        assert _statuses((await fleet.snapshot(fresh=True))["operation"]) == ("complete", {"self": "verified", "peer": "verified"})
+    asyncio.run(scenario())
+
+
+def test_a_removed_worker_is_neither_shown_nor_passed_on(pair, monkeypatch):
+    rows = [{"device_id": device, "device_name": device, "target_version": B[:12], "from_version": A} for device in ("gone", "offline")]
+    fleet.progress.begin("op", rows, all_workers=True)
+    offered = fleet.progress.shared()
+
+    async def seen():
+        state = await fleet.snapshot(fresh=True)
+        told = await fleet.peer_action({"operation": "status"}, "peer")
+        return [None if value is None else [row["device_id"] for row in value["workers"]] for value in (state["operation"], told["shared_install"])]
+    assert asyncio.run(seen()) == [["offline"], ["offline"]]  # that one is still a worker of this account
+    # Told of it again by a worker that has not noticed yet.
+    asyncio.run(fleet.peer_action({"operation": "changed", "install": offered, "cleared": [
+        {"device_id": "gone", "install": "older", "number": 0}]}, "peer"))
+    assert asyncio.run(seen()) == [["offline"], ["offline"]]
+    assert set(fleet.progress._entries()) == {"offline"}
+    # A directory that does not even list this worker is no evidence that anyone was removed.
+    monkeypatch.setattr(fleet.runners, "directory", lambda: {"self_device_id": "self", "runners": []})
+    assert asyncio.run(fleet.snapshot())["operation"]["phase"] == "waiting"
+
+
+@pytest.mark.parametrize("lost", ["missing", "unreadable"])
+@pytest.mark.parametrize("known", ["waiting", "verified", "cleared"])
+def test_a_worker_whose_record_was_lost_is_followed_again(pair, known, lost):
+    """The other worker still knows an older restart of this one, under a higher number."""
+    def remember():
+        for name in ("one", "two", "three"):
+            fleet.progress.begin(name, [{"device_id": "self", "device_name": "Local", "target_version": A, "from_version": C}], all_workers=True)
+        if known == "verified":
+            fleet.progress.observe(fleet.progress.load(), [{"device_id": "self", "online": True, "supported": True, "running_version": A}])
+        elif known == "cleared":
+            fleet.progress.discard("three")
+    pair.on_a(remember)
+    if lost == "unreadable":
+        fleet.progress._path().write_text("{\"workers\": [{")
+    fleet.progress.begin("next", [{"device_id": "self", "device_name": "Current worker", "target_version": B[:12], "from_version": A}],
+                         all_workers=True)
+    names = {"self": "Local", "peer": "Current worker"}
+
+    async def scenario():
+        asked = pair.on_a(lambda: {"operation": "status", "install": fleet.progress.shared(), "cleared": fleet.progress.cleared()})
+        answer = await fleet.peer_action(asked, "peer")
+        pair.on_a(lambda: fleet.progress.follow("self", answer["shared_install"], names, asked_at=time.time(),
+                                                cleared=answer["cleared_installs"], me="peer"))
+    asyncio.run(scenario())
+    for value in (fleet.progress.load(), pair.on_a(fleet.progress.load)):
+        assert [(row["install"], row["number"], row.get("status")) for row in value["workers"]] == [("next", 4, None)]
+
+
+def _told(on, begin=(), done=(), refused=(), clear=()):
+    """One thing that happens on a worker, and what it then tells the others."""
+    for name, device in begin:
+        on.begin(name, [{"device_id": device, "device_name": device, "target_version": B[:12], "from_version": A}], all_workers=True)
+    for name, device in refused:
+        on.record(name, device, result={"accepted": False, "reason": "Busy"})
+    if done:
+        on.observe(on.load(), [{"device_id": device, "online": True, "supported": True, "running_version": B} for device in done])
+    if clear:
+        on.discard(workers=[{"device_id": device, "install": name} for name, device in clear])
+    return on.shared(), on.cleared()
+
+
+@pytest.mark.parametrize("me", ["a", "b", "c"])
+def test_what_a_worker_knows_does_not_depend_on_the_order_it_heard_it_in(monkeypatch, me):
+    import copy
+    import itertools
+    stores, progress = {"a": {}, "b": {}, "c": {}}, fleet.progress
+    monkeypatch.setattr(progress, "_entries", lambda: copy.deepcopy(stores[on]))
+    monkeypatch.setattr(progress, "_save", lambda entries: stores.__setitem__(on, copy.deepcopy(entries)))
+    events = []
+    for on, change in (
+        ("a", {"begin": [("p1", "a"), ("p1", "b")]}),                 # pressed on a, for both
+        ("a", {"refused": [("p1", "a")]}),                             # its own stop failed
+        ("b", {"begin": [("p1", "b")], "done": ["b"]}),                # b is back
+        ("a", {"clear": [("p1", "a")], "begin": [("p2", "a")]}),       # a starts after all
+        ("b", {"clear": [("p1", "b")], "begin": [("p3", "b")]}),       # and b takes another update
+        ("a", {"done": ["a"]}),
+    ):
+        events.append((on, *_told(progress, **change)))
+    own = {key: copy.deepcopy(value) for key, value in stores[me].items() if key == me}
+    names = {device: device for device in stores}
+
+    def end(heard):
+        stores[me] = copy.deepcopy(own)
+        for origin, install, cleared in heard:
+            if origin != me:
+                progress.follow(origin, install, names, asked_at=time.time(), cleared=cleared, me=me)
+        return {device: (row["install"], row.get("status")) for device, row in stores[me].items()}
+    on = me
+    expected = {"a": ("p2", "verified"), "b": ("p3", None)}
+    latest = [next(event for event in reversed(events) if event[0] == origin) for origin in ("a", "b")]
+    for order in itertools.permutations(events):
+        assert end(order) == expected
+        assert end([*order, *order[:3]]) == expected                   # some of it twice
+        for dropped in range(len(order)):                              # some of it never, until the next status read
+            assert end([*order[:dropped], *order[dropped + 2:], *latest]) == expected
 
 
 def test_a_worker_that_updates_alone_follows_no_install(pair):
@@ -1536,7 +1719,6 @@ def test_a_scheduled_restart_of_another_worker_is_followed_to_its_end(pair, monk
             await asyncio.gather(*fleet._change_tasks)
         else:  # it was restarting, and knows nothing but what the peer's status says
             monkeypatch.setattr(fleet, "_peer_status", {})
-            monkeypatch.setattr(fleet.progress, "_discarded", set())
         if asker != "too late":
             assert (await seen())[0] == "waiting"
             with pytest.raises(ValueError, match="previous update"):
@@ -1546,6 +1728,6 @@ def test_a_scheduled_restart_of_another_worker_is_followed_to_its_end(pair, monk
             pair.remote.side_effect = scheduling
         pair.a_state.update(phase="idle", version=None, running_version=B, install_state="idle", checked_at=4_000_000_000.0)
         pair.on_a(lambda: fleet.progress.observe(fleet.progress.load(), [{"device_id": "peer", "online": True, **pair.a_state}]))
-        # Finished before it could be seen: up to date, and nothing left waiting.
-        assert await seen() == (None if asker == "too late" else "complete", "Already up to date")
+        # Also when it finished before it could be seen: nothing is left waiting.
+        assert await seen() == ("complete", "Already up to date")
     asyncio.run(scenario())

@@ -1289,7 +1289,7 @@ Update status of this worker and, when `update_all_workers` is on or an install 
 
 `providers` lists the Claude Code and Antigravity updates on that worker, and is empty when there are none. `state` is `available`, `updating`, `updated` (for ten minutes) or `failed`. `providers_checking` is `true` while a worker still waits for Anthropic or Google to answer. Both are `null` for a worker on an older version or one whose status could not be read.
 
-`operation` tracks the most recent install across workers (`null` when there is none). One that begins while a worker is still starting is tracked together with the earlier one, until every worker has settled. Its `phase` is `waiting`, `complete` or `error`, and each entry in its `workers` has a `status` and `message`.
+`operation` tracks the latest restart into an update of each worker (`null` when there is none). A worker that refused, or that waits for its work to end, is not in it until its restart begins. Its `phase` is `waiting`, `complete` or `error`, and each entry in its `workers` has a `status` and `message`. A new `check`, `download` or `install` clears the restarts that have ended, and keeps waiting for a worker that is still starting.
 
 ### GET /api/v1/settings/claude-auth
 
