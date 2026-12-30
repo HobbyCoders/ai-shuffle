@@ -11,6 +11,7 @@
  * values, never by building a selector from the address.
  */
 import { writable } from 'svelte/store';
+import { revealInTranscript } from '$lib/utils/transcript-reveal';
 
 /**
  * The ids the server issues for posts (and the phone accepts): a task's
@@ -62,7 +63,7 @@ export function focusAgentPost(postId: string, root: ParentNode = document): boo
 	const card = agentPostCard(root, postId);
 	if (!card) return false;
 	const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-	card.scrollIntoView?.({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+	revealInTranscript(card, 'center');
 	// The theme's focus ring colour; no stylesheet in any card is needed.
 	card.animate?.(
 		[
