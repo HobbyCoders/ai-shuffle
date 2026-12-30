@@ -1,14 +1,16 @@
 /**
- * Application updates in the Workers sheet: the one next step, and what each
+ * Updates of AI Shuffle, Claude Code and Antigravity in the Workers sheet: the one next step, and what each
  * worker says about its own. The state, the rules and the requests are the
  * update button's (update-control); only the sheet's wording is here.
  *
  * An update reaches the account's workers, the sheet lists the ones this phone
  * knows. Neither list holds the other, so a step names the workers it reaches.
  */
-import { checkError, resultText, resultTrouble, list } from '$lib/components/layout/sidebar/update-check-result';
-import { reached, type UpdateAction } from '$lib/components/layout/sidebar/update-reach';
-import type { UpdateControl, Worker } from '$lib/components/layout/sidebar/update-control.svelte';
+import { outstanding, providerLine } from '$lib/components/settings/pages/update-providers';
+import { checkError } from '$lib/components/settings/pages/update-check';
+import { resultText, resultTrouble, list } from '$lib/components/layout/sidebar/update-check-result';
+import { alongsideText, reached, type UpdateAction } from '$lib/components/layout/sidebar/update-reach';
+import type { UpdateControl, Worker, WorkerRow } from '$lib/components/layout/sidebar/update-control.svelte';
 import type { ConnectionWorker } from './worker-connection';
 
 export interface UpdateStep {
@@ -44,10 +46,13 @@ const own = (text: string, workers: Listed) => text.replaceAll('Current worker',
 
 /** The workers a step reaches, by name: those this phone does not list, or cannot reach itself, too. */
 export function updateScope(u: UpdateControl, workers: Listed, action: UpdateAction): string {
-	const { sure, maybe } = reached(u.rows.map((row) => row.worker), u.all, action);
+	const { sure, maybe } = reached(u.rows, u.all, action);
 	const names = (some: Worker[]) => list(some.map((w) => updateName(w, workers)));
 	return [names(sure), maybe.length ? `${names(maybe)} may be included` : ''].filter(Boolean).join('. ');
 }
+
+/** The provider updates a restart takes along, on workers it does not restart. */
+export const updateAlong = (u: UpdateControl, workers: Listed) => alongsideText(u.rows, u.all, (w) => updateName(w, workers));
 
 function steps(u: UpdateControl, workers: Listed) {
 	// A listed worker that says it itself says it once.
@@ -62,19 +67,25 @@ function steps(u: UpdateControl, workers: Listed) {
 	return { step, open, trouble, last };
 }
 
-/** What one tap does next. */
-export function updateStep(u: UpdateControl, workers: Listed): UpdateStep {
+/** What one tap does next. Nothing while "Allow updates" is off and no provider has an update. */
+export function updateStep(u: UpdateControl, workers: Listed): UpdateStep | null {
 	const { step, open, trouble, last } = steps(u, workers);
 
-	if (u.waiting) return step('Restarting…', { busy: true, note: 'Starting the new version can take a few minutes.', scope: '' });
+	if (u.waiting) {
+		// Only the workers that needed the update restart, and this may not be one of them.
+		const restarting = u.operation?.workers.filter((w) => w.status !== 'skipped');
+		return step('Restarting…', { busy: true, note: 'Starting the new version can take a few minutes.', scope: restarting?.length ? list(restarting.map((w) => updateName(w, workers))) : updateScope(u, workers, 'install') });
+	}
 	if (u.celebrating) return step(u.headline, { note: '', scope: '' });
 	if (u.locked || u.deferred) return step(u.headline, { busy: u.locked, note: trouble, scope: updateScope(u, workers, 'install'), ...(u.restartWaits.length ? open('waiting') : {}) });
+	if (u.updatingProviders) return step(u.updatingProviders, { busy: true, note: '', scope: list(u.rows.filter((row) => row.worker.providers?.some((item) => item.state === 'updating')).map((row) => updateName(row.worker, workers))) || updateScope(u, workers, 'providers') });
 	if (u.pending || u.preparing || (u.checking && !u.available && !u.ready)) {
 		const preparing = u.rows.filter((row) => row.role === 'preparing');
 		const checks = preparing.length ? preparing.every((row) => row.worker.phase === 'checking' || u.checking) : !u.available;
 		const restarts = !preparing.length && (u.ready || u.restartWaits.length > 0);
 		return step(restarts ? 'Requesting restart…' : checks ? 'Checking…' : 'Downloading update…', { busy: true, note: '',
-			scope: !checks && preparing.length ? list(preparing.map((row) => updateName(row.worker, workers))) : updateScope(u, workers, restarts ? 'install' : checks ? 'check' : 'download') });
+			// A download begins with a check: only the workers it was sent to are at it, unless this screen asked all to check.
+			scope: preparing.length && !(checks && u.checking) ? list(preparing.map((row) => updateName(row.worker, workers))) : updateScope(u, workers, restarts ? 'install' : checks ? 'check' : 'download') });
 	}
 	const answer = answerText(u, workers);
 	// Downloading or restarting again would fail the same way.
@@ -85,24 +96,34 @@ export function updateStep(u: UpdateControl, workers: Listed): UpdateStep {
 	const take = takeStep(u, workers);
 	if (take) return take;
 	if (u.outcomeOnly) return step(u.headline, open('outcome'));
+	if (!u.canCheck) return null;
 	const note = u.notSent || answer || trouble || own(u.checkFirst, workers) || last;
 	return step('Check for updates', { note, scope: updateScope(u, workers, 'check'), run: () => void u.check() });
 }
 
-/** Download, or restart: null when there is neither. */
+/** Download, update the providers, or restart: null when there is none of them. */
 function takeStep(u: UpdateControl, workers: Listed): UpdateStep | null {
 	const { step, open } = steps(u, workers);
 	if (u.available) return step('Download update', { scope: updateScope(u, workers, 'download'), next: true, run: () => void u.advance() });
-	const scope = updateScope(u, workers, 'install');
+	// They need no restart, but one would end them: a worker's own come before its restart, others only when nothing waits for one.
+	if (u.providerAction && (u.providersFirst || (!u.ready && !u.checkFirst && !u.restartWaits.length))) return providerStep(u, workers, () => void u.advance());
+	const scope = [updateScope(u, workers, 'install'), updateAlong(u, workers)].filter(Boolean).join('. ');
 	// The worker's own row says what it waits for; the tap asks before anything stops.
 	if (u.restartWaits.length) return step('Update and restart', { scope, restarts: true, ...open('waiting') });
 	if (u.ready) return step('Update and restart', { scope, restarts: true, next: true, run: () => void u.advance() });
 	return null;
 }
 
-/** On the installer's page: the update of the other workers, when it goes ahead without those that need the installer. */
+function providerStep(u: UpdateControl, workers: Listed, run: () => void): UpdateStep {
+	const { step } = steps(u, workers);
+	// Why one failed is in its worker's row, for the workers this phone lists.
+	const failed = u.rows.flatMap(({ worker }) => (worker.providers ?? []).filter((item) => item.state === 'failed' && !says(u, worker, workers, sentence(providerLine(item)))).map((item) => `${updateName(worker, workers)}: ${providerLine(item)}`));
+	return step(u.providerAction, { ...(failed.length ? { note: failed.join(' ') } : {}), scope: updateScope(u, workers, 'providers'), next: true, run });
+}
+
+/** On the installer's page: the update of the other workers, when it goes ahead without those that need the installer, or else the provider updates. */
 export function updateOthers(u: UpdateControl, workers: Listed): UpdateStep | null {
-	return u.installer.every((row) => row.role === 'excluded') ? takeStep(u, workers) : null;
+	return (u.installer.every((row) => row.role === 'excluded') && takeStep(u, workers)) || (u.providerAction ? providerStep(u, workers, () => void u.updateProviders()) : null);
 }
 
 /** How the last check ended. `trouble`: only who gave no good answer, beside a step that shows the rest. */
@@ -123,7 +144,8 @@ function says(u: UpdateControl, worker: Named, workers: Listed, what = ''): bool
 	return !!line && line.includes(what);
 }
 
-/** How a worker's update stands, or nothing: up to date, not part of it, or not known. */
+const sentence = (text: string) => text.replace(/\.$/, '');
+/** How a worker's updates stand, or nothing: up to date, not part of it, or not known. */
 export function updateLine(u: UpdateControl, worker: ConnectionWorker): string {
 	if (worker.online === false && !u.waiting) return '';
 	const row = u.rows.find((r) => listed(r.worker, [worker]));
@@ -133,6 +155,11 @@ export function updateLine(u: UpdateControl, worker: ConnectionWorker): string {
 		if (target.status === 'skipped') return `Not restarted: ${target.message}`;
 		return target.status === 'waiting' ? 'Restarting…' : target.status === 'error' ? target.message : '';
 	}
+	const providers = (row.worker.providers ?? []).filter((item) => outstanding(item) || item.state === 'updating').map(providerLine);
+	return [appLine(row), ...providers].filter(Boolean).map(sentence).join('. ').replaceAll('…. ', '… ');
+}
+/** AI Shuffle's own update there. */
+function appLine(row: WorkerRow): string {
 	const { phase, remedy, error, supported, allow_updates } = row.worker;
 	if (remedy === 'installer') return 'Needs the latest installer';
 	// A container that cannot read its feed reports the version it runs, a desktop goes back to idle.

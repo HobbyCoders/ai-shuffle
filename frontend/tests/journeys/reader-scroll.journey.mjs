@@ -14,6 +14,9 @@
 //   return     back and forth between a short chat and the long one: each return
 //              lands on the bottom at once, not short of the room its last prompt
 //              needs to sit at the top
+//   long-turn  one long turn of commands and prose that nobody scrolls: a run that
+//              folded moved the view up, the next words brought the height back, and
+//              the chat took that for the reader and stopped following for good
 
 import { runJourney } from './runner.mjs';
 import { PROJECT, SEEDED, expect, gotoApp, homeBar, openFromSidebar, openNewChat, pickAccess, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
@@ -190,4 +193,42 @@ const back = {
 	}
 };
 
-await runJourney({ name: 'reader-scroll', cases: [overPage, reopen, homeBarReply, back], allow: [...DEV_INSTANCE_NOISE] });
+const longTurn = {
+	name: 'long-turn', throttles: ['fast'],
+	allow: [{ kind: 'layout_shift', reason: 'the working pill moves a little with each of seventy rounds, which adds up over a turn this long' }],
+	async setup(ctx) {
+		await openNewChat(ctx, { project: PROJECT });
+		await pickAccess(ctx.page, 'Bypass');
+	},
+	async act({ page, mark, log }) {
+		await mark('send, then only watch');
+		await typeAndSend(page, `watch ${uniq()} [script:tool-long-work]`);
+		await waitChat(page, { streaming: 'true' });
+		// The transcript says whether it follows: it turns the browser's own anchoring off.
+		await page.evaluate((selector) => {
+			const seen = (window.__following = { running: true, frames: 0, released: null });
+			const step = () => {
+				const pane = document.querySelector(selector);
+				if (pane) {
+					seen.frames++;
+					if (!seen.released && pane.style.overflowAnchor !== 'none') {
+						seen.released = { frame: seen.frames, top: Math.round(pane.scrollTop), height: pane.scrollHeight };
+					}
+				}
+				if (seen.running) requestAnimationFrame(step);
+			};
+			step();
+		}, LOG);
+		await waitTurnSettled(page, { text: 'Finding 8:', messagesAtLeast: 100, timeout: 180_000 });
+		const seen = await page.evaluate((selector) => {
+			window.__following.running = false;
+			const pane = document.querySelector(selector);
+			return { ...window.__following, short: Math.round(pane.scrollHeight - pane.clientHeight - pane.scrollTop) };
+		}, LOG);
+		log(JSON.stringify(seen));
+		expect(seen.released === null, `the chat never stops following on its own (${JSON.stringify(seen.released)})`);
+		expect(seen.short <= 48, `it ends at the end of the reply (${seen.short}px short)`);
+	}
+};
+
+await runJourney({ name: 'reader-scroll', cases: [overPage, reopen, homeBarReply, back, longTurn], allow: [...DEV_INSTANCE_NOISE] });

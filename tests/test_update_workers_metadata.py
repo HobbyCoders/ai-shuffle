@@ -51,7 +51,7 @@ def test_snapshot_preserves_distinct_actual_producers_and_clears_offline_metadat
     assert rows["offline"]["updater"] == UNKNOWN
     assert rows["offline"]["diagnostics"] is None
     remote.assert_awaited_once()
-    assert remote.call_args.args[2] == {"operation": "status"}
+    assert remote.call_args.args[2] == {"operation": "status", "install": None, "cleared": []}
 
 
 @pytest.mark.parametrize("response", ["legacy", "refused", "unavailable", "invalid_response"])

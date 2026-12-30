@@ -45,4 +45,16 @@ describe('deep link focus (#2261)', () => {
 		expect(focusAgentPost('missing', root)).toBe(false);
 		expect(scroll).toHaveBeenCalledOnce();
 	});
+
+	it('goes to the card in one step while a reply streams, whose rows would end an animation', () => {
+		const root = cards('p1');
+		const log = document.createElement('div');
+		log.setAttribute('role', 'log');
+		log.setAttribute('aria-busy', 'true');
+		log.append(root);
+		const scroll = vi.fn();
+		Object.assign(root.firstElementChild!, { scrollIntoView: scroll, animate: vi.fn() });
+		expect(focusAgentPost('p1', log)).toBe(true);
+		expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'center', behavior: 'auto' });
+	});
 });

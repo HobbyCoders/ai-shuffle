@@ -441,6 +441,11 @@ def install_state() -> Dict[str, Any]:
             "error": _install.error, "message": _install.message}
 
 
+def last_job() -> Dict[str, Any]:
+    """The running or last job, with when it ended (epoch seconds)."""
+    return {**install_state(), "finished_at": _install.finished_at}
+
+
 def update_check_state(installed: Optional[str] = None) -> Dict[str, Any]:
     """The start-time update check: whether it is on, and the newer version it
     found. With ``installed``, an answer that version has caught up with (agy
@@ -642,7 +647,7 @@ def check_on_startup() -> bool:
     """Ask whether a newer Antigravity exists when the worker starts. True when asked.
 
     Only a check: it reads Google's manifest and downloads nothing. The answer
-    becomes a notice with an Update button. Not for a binary the owner pinned
+    becomes an offer in the update button. Not for a binary the owner pinned
     with the override, not when the owner turned the check off for this
     worker, and never from the test suite.
     """
@@ -653,7 +658,9 @@ def check_on_startup() -> bool:
     key = manifest_key()
     if not binary or source == "override" or key is None:
         return False
+    cli_update_check.begin(cli_update_check.ANTIGRAVITY)
     _check_task = asyncio.get_running_loop().create_task(_check_for_update(binary, source, key))
+    _check_task.add_done_callback(lambda _: cli_update_check.end(cli_update_check.ANTIGRAVITY))
     return True
 
 

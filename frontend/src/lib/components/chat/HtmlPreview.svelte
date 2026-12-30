@@ -5,6 +5,7 @@
 	 * small control cluster appears on hover, focus or touch.
 	 */
 	import { tick, untrack } from 'svelte';
+	import { revealInTranscript } from '$lib/utils/transcript-reveal';
 	import {
 		HtmlPreviewSizer,
 		HTML_PREVIEW_PROBE_MS,
@@ -109,7 +110,7 @@
 		const marker = document.createElement('span');
 		marker.style.cssText = `position:absolute;left:0;width:1px;height:1px;pointer-events:none;top:${Math.min(top, height - 1)}px`;
 		clip.append(marker);
-		marker.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+		revealInTranscript(marker, 'start');
 		marker.remove();
 	}
 	function onLoad() {
