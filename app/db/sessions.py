@@ -3354,10 +3354,11 @@ def _search_content_page(
     message that can match is tested, so these limits change the time and never the
     answer. Rows the projection holds only in part are always candidates.
 
-    Once ``search_index.SESSION_INDEX`` is there, the pieces are listed for a batch of
-    chats at a time as well. Most pieces in a list of all chats are of no use: their chat
-    is older than the page ends, or one that search never returns. What no index can look
-    up for a batch alone is listed once for all of them.
+    Once ``search_index.SESSION_INDEX`` is there, the pieces are listed for the newest
+    chats first. Most pieces in a list of all chats are of no use: their chat is older
+    than the page ends, or one that search never returns. But each list looks the phrase
+    up in the whole index, so there are only a few, however many batches follow. What no
+    index can look up for some chats alone is listed once for all of them.
     """
     from app.db import history_indexing, search_index, session_recall
     from app.db.history_indexing import search_table
@@ -3387,14 +3388,6 @@ def _search_content_page(
 
     in_part = (f"r.part = {session_recall.PENDING}", f"r.part >= {session_recall.NATIVE_CAPPED_PART}")
 
-    def listed(source: str, by_batch: bool) -> str:
-        text = f"r.part >= 0 AND ({holds[source]})"
-        if not by_batch:
-            return rows_of(source, text, *in_part)
-        # Patterns that PostgreSQL cannot see when it plans. It would expect next to no
-        # piece to hold a phrase, and read those of all chats that have its words anywhere.
-        return rows_of(source, re.sub(r"%\(\w+\)s", r"(SELECT \g<0>)", text) + " AND r.session_id = ANY(%(transcripts)s)")
-
     def within_chat(source: str, every_piece: str, matching: str) -> str:
         # OFFSET keeps the text conditions away from the trigram index, which
         # would be read once per chat.
@@ -3419,6 +3412,10 @@ def _search_content_page(
 
     by_batch = indexed and history_indexing._valid(cursor, search_index.SESSION_INDEX)
 
+    def by_source(rows: List[Any]) -> Dict[str, Optional[List[Any]]]:
+        found = {source: [row for row in rows if row["source"] == source] for source in "sn"}
+        return {source: rows if len(rows) < _SEARCH_LIST_ROWS else None for source, rows in found.items()}
+
     @functools.cache
     def once() -> Dict[str, Optional[List[Any]]]:
         """The candidates no index can look up for a batch alone: entries by their words, and rows
@@ -3429,30 +3426,65 @@ def _search_content_page(
             (SELECT 's' AS source, x.* FROM ({entry_words} UNION ALL {rows_of("s", *in_part)}) x LIMIT %(listed)s)
             UNION ALL
             (SELECT 'n', x.* FROM ({rows_of("n", *in_part)}) x LIMIT %(listed)s)""", params)
-        found: Dict[str, Optional[List[Any]]] = {"s": [], "n": []}
-        for row in cursor.fetchall():
-            found[row["source"]].append(row)
-        return {source: rows if len(rows) < _SEARCH_LIST_ROWS else None for source, rows in found.items()}
+        return by_source(cursor.fetchall())
 
-    def page(wanted: int, batch: Optional[List[Any]] = None) -> tuple[List[Any], bool]:
-        """The first ``wanted`` matches among all chats, or in ``batch``, with its candidates
-        listed (``by_batch``) or each chat searched by itself; and whether the search ended
+    def rare(parts: List[str]) -> bool:
+        """Whether PostgreSQL expects few pieces to hold all of these, going by its statistics."""
+        cursor.execute("SELECT reltuples FROM pg_class WHERE oid = %s::regclass", (session_recall.TABLE,))
+        most = min(cursor.fetchone()["reltuples"] / 100, _SEARCH_LIST_ROWS)
+        cursor.execute(f"EXPLAIN (FORMAT JSON) SELECT FROM {session_recall.TABLE} WHERE "
+                       + " AND ".join(["body LIKE %s"] * len(parts)), [_search_literal_pattern(part) for part in parts])
+        return cursor.fetchone()["QUERY PLAN"][0]["Plan"]["Plan Rows"] < most
+
+    @functools.cache
+    def pieces_in(start: int, end: Optional[int], few: bool) -> Dict[str, Optional[List[Any]]]:
+        """The pieces that hold the phrase in these of the chats, listed like :func:`once`."""
+        text, chat = holds, "r.session_id IN (SELECT unnest(%(transcripts)s::text[]))"
+        if end or not few:
+            # Patterns that PostgreSQL cannot see when it plans. It would expect next to no
+            # piece to hold a phrase, and read those of all chats that have its words anywhere.
+            text = {source: re.sub(r"%\(\w+\)s", r"(SELECT \g<0>)", holds[source]) for source in "sn"}
+            chat = "r.session_id = ANY(%(transcripts)s)"
+        cursor.execute(" UNION ALL ".join(
+            f"(SELECT '{source}' AS source, x.* FROM ("
+            f"{rows_of(source, f'r.part >= 0 AND ({text[source]}) AND {chat}')}) x LIMIT %(listed)s)" for source in "sn"),
+            {**params, "transcripts": [row["sdk_session_id"] for row in untitled_chats()[start:end]]})
+        return by_source(cursor.fetchall())
+
+    @functools.cache
+    def untitled_chats() -> List[Any]:
+        cursor.execute(f"SELECT s.id, s.sdk_session_id {untitled} ORDER BY s.updated_at DESC, s.id DESC", params)
+        return cursor.fetchall()
+
+    def given_rows(name: str) -> str:
+        return (f"SELECT * FROM unnest(%({name}_chats)s::text[], %({name}_keys)s::text[], "
+                f"%({name}_times)s::float8[]) {name}(session_id, row_key, ts)")
+
+    def page(
+        wanted: int, batch: Optional[List[Any]] = None, known: Optional[Dict[str, Optional[List[Any]]]] = None,
+    ) -> tuple[List[Any], bool]:
+        """The first ``wanted`` matches among all chats, or in ``batch``, with its pieces taken
+        from the list ``known`` or each chat searched by itself; and whether the search ended
         after the ``largest`` newest chats."""
-        by_chat = batch is not None and not by_batch
+        entry_pieces = rows_of("s", f"r.part >= 0 AND ({holds['s']})", *in_part)
+        node_pieces = rows_of("n", f"r.part >= 0 AND ({holds['n']})", *in_part) + " UNION ALL SELECT * FROM prompts"
+        all_pieces = all_nodes = False
         if batch is None:
-            entries, all_entries, all_nodes = entry_words, "(SELECT COUNT(*) FROM ew) = %(listed)s", False
+            entries, all_entries = entry_words, "(SELECT COUNT(*) FROM ew) = %(listed)s"
             near = """SELECT COUNT(*) BETWEEN 1 AND %(near)s AS yes
                 FROM chats c INNER JOIN last_known k ON (c.updated_at, c.id) >= (k.updated_at, k.id)"""
             given = {"entry": [], "node": prompts}
         else:
-            entries = """SELECT * FROM unnest(%(entry_chats)s::text[], %(entry_keys)s::text[],
-                %(entry_times)s::float8[]) e(session_id, row_key, ts)"""
-            all_entries, all_nodes = (once()[source] is None for source in "sn")
-            near = f"SELECT {by_chat} AS yes"
+            entries, all_entries = given_rows("entry"), once()["s"] is None
+            near = f"SELECT {known is None} AS yes"
+            given = {"entry": once()["s"] or [], "node": prompts + (once()["n"] or [])}
+            if known is not None:
+                entry_pieces, node_pieces = given_rows("piece"), "SELECT * FROM prompts"
+                all_pieces, all_nodes = known["s"] is None, None in (known["n"], once()["n"])
+                given["piece"] = known["s"] or []
+                given["node"] += known["n"] or []
             ours = {row["sdk_session_id"] for row in batch}
-            params["transcripts"] = list(ours)
-            given = {name: [row for row in rows if row["session_id"] in ours]
-                     for name, rows in (("entry", once()["s"] or []), ("node", prompts + (once()["n"] or [])))}
+            given = {name: [row for row in rows if row["session_id"] in ours] for name, rows in given.items()}
         for name, rows in given.items():
             for column, key in (("chats", "session_id"), ("keys", "row_key"), ("times", "ts")):
                 params[f"{name}_{column}"] = [row[key] for row in rows]
@@ -3483,10 +3515,9 @@ def _search_content_page(
             SELECT sm.session_id FROM {messages}
             WHERE sm.role IN ('user', 'assistant') AND sm.content ILIKE %(literal)s
         ),
-        entry_pieces AS MATERIALIZED ({listed("s", by_batch)}),
-        prompts AS (SELECT * FROM unnest(%(node_chats)s::text[], %(node_keys)s::text[], %(node_times)s::float8[])
-                    p(session_id, row_key, ts)),
-        node_pieces AS MATERIALIZED ({listed("n", by_batch)} UNION ALL SELECT * FROM prompts),
+        entry_pieces AS MATERIALIZED ({entry_pieces}),
+        prompts AS ({given_rows("node")}),
+        node_pieces AS MATERIALIZED ({node_pieces}),
         ml AS MATERIALIZED (SELECT * FROM message_literal WHERE NOT ({by_batch} OR (SELECT yes FROM near)) LIMIT %(listed)s),
         ep AS MATERIALIZED (SELECT * FROM entry_pieces WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
         np AS MATERIALIZED (SELECT * FROM node_pieces WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
@@ -3494,7 +3525,7 @@ def _search_content_page(
             SELECT entries OR entry_pieces OR node_pieces OR messages AS some, w.*
             FROM (
                 SELECT {all_entries} AS entries,
-                    near.yes OR (SELECT COUNT(*) FROM ep) = %(listed)s AS entry_pieces,
+                    {all_pieces} OR near.yes OR (SELECT COUNT(*) FROM ep) = %(listed)s AS entry_pieces,
                     {all_nodes} OR near.yes OR (SELECT COUNT(*) FROM np) = %(listed)s AS node_pieces,
                     {by_batch} OR near.yes OR (SELECT COUNT(*) FROM mw) = %(listed)s
                         OR (SELECT COUNT(*) FROM ml) = %(listed)s AS messages
@@ -3573,15 +3604,46 @@ def _search_content_page(
         ended_early = [row.pop("ended_early") for row in found][0]
         return [row for row in found if row["id"]], ended_early
 
+    def with_candidates(chats: List[Any], known: Dict[str, Optional[List[Any]]]) -> List[Any]:
+        """Those of ``chats`` in which :func:`page` finds something to test."""
+        lists = [prompts, *once().values(), *known.values()]
+        if None in lists:
+            return chats
+        ours = {row["session_id"] for rows in lists for row in rows or ()}
+        by_id = set()
+        for batch in _search_batches(chats, stop):
+            cursor.execute(f"""SELECT c.id FROM unnest(%(batch)s::text[]) c(id) WHERE EXISTS (
+                SELECT 1 FROM {messages}
+                WHERE sm.session_id = c.id AND sm.role IN ('user', 'assistant') AND ({in_message}) OFFSET 0)""",
+                           {**params, "batch": [row["id"] for row in batch]})
+            by_id |= {row["id"] for row in cursor.fetchall()}
+        return [row for row in chats if row["sdk_session_id"] in ours or row["id"] in by_id]
+
     def search() -> List[Any]:
         rows: List[Any] = []
         ended_early = False
-        if indexed and not by_batch:
+        if by_batch:
+            # Three lists at most, as each looks the phrase up in the whole index: the newest
+            # chats, as many as should fill the page going by those, and the rest. Chats that
+            # hold a phrase of rare words are likely too few for a page: one list of all.
+            in_index = [word for word in words[:5] if re.search(r"[0-9a-z]{3}", word)]
+            few = rare(in_index or words[:1])
+            start, end = 0, None if few and in_index[1:] else _SEARCH_BATCH_CHATS[0]
+            while len(rows) < wanted and start is not None and start < len(untitled_chats()):
+                if stop:
+                    stop.check()
+                known, chats = pieces_in(start, end, few), untitled_chats()[start:end]
+                for batch in _search_batches(chats if end else with_candidates(chats, known), stop):
+                    rows += page(wanted - len(rows), batch, known)[0]
+                    if len(rows) == wanted:
+                        break
+                start, end = end, end + 2 * end * wanted // len(rows) if rows and end and not start else None
+            return rows
+        if indexed:
             rows, ended_early = page(wanted)
             if len(rows) == wanted or not ended_early:
                 return rows
-        cursor.execute(f"SELECT s.id, s.sdk_session_id {untitled} ORDER BY s.updated_at DESC, s.id DESC", params)
-        for batch in _search_batches(cursor.fetchall()[largest if ended_early else 0:], stop):
+        for batch in _search_batches(untitled_chats()[largest if ended_early else 0:], stop):
             rows += page(wanted - len(rows), batch)[0]
             if len(rows) == wanted:
                 break

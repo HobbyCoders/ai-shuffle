@@ -66,14 +66,15 @@ def _joined_prompt(*texts):
 
 
 def _pages_read(query, **filters):
-    """``{table: pages}`` of all statements of one search, stored-aside long values included."""
+    """``{table or index: pages}`` of all statements of one search, stored-aside long values
+    included. A table counts the pages of the indexes read for it."""
     pages = {}
 
     def add(node):
         children = node.get("Plans", [])
-        table = node.get("Relation Name")
-        if table:
-            pages[table] = pages.get(table, 0) + node["Shared Hit Blocks"] + node["Shared Read Blocks"]
+        name = node.get("Relation Name") or node.get("Index Name")
+        if name:
+            pages[name] = pages.get(name, 0) + node["Shared Hit Blocks"] + node["Shared Read Blocks"]
         for child in children:
             add(child)
 
@@ -180,6 +181,34 @@ def test_more_batches_do_not_repeat_the_reads(monkeypatch, query):
         with base.get_db() as conn:
             conn.cursor().execute("DELETE FROM sessions WHERE project_id = %s", (project,))
             conn.cursor().execute("DELETE FROM projects WHERE id = %s", (project,))
+
+
+@pytest.mark.parametrize("holders", [0, 3])
+@pytest.mark.parametrize("share", [2, 25])
+def test_words_that_are_not_together_are_looked_up_a_few_times_only(monkeypatch, share, holders):
+    """Every chat has both words and hardly one the phrase, so the page never fills: all batches
+    are searched. The words are in half of the pieces, or in few."""
+    chats, each = 200, 50
+    texts = {0: "a zebra ran ", 1: "by the crossing "}
+    _write(*((f"chat{chat:03}", {"role": "assistant", "content": [
+                {"kind": "text", "text": texts.get((chat + n) % share, "nothing here ") + f"{chat} {n} " + "x" * 300}]})
+             for chat in range(chats) for n in range(each)),
+           *((f"chat{chat:03}", {"role": "assistant", "content": [{"kind": "text", "text": "a zebra crossing"}]})
+             for chat in range(holders)))
+    with closing(_autocommit()) as conn:
+        cur = conn.cursor()
+        cur.execute("UPDATE sessions SET updated_at = to_timestamp(right(id, 3)::int) WHERE id LIKE %s", (PREFIX + "%",))
+        # Pieces that wait in the list of new ones would be read by every use of the index.
+        cur.execute("VACUUM ANALYZE session_recall_text")
+    assert search_index.run_pass()
+
+    read = {}
+    for size in (chats, 5):  # one batch, and forty
+        monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", (size, size))
+        found, pages = _pages_read("zebra crossing")
+        assert found == [f"{PREFIX}chat{chat:03}" for chat in reversed(range(holders))]
+        read[size] = pages["session_recall_text"] + sum(n for name, n in pages.items() if "_trgm_" in name)
+    assert 0 < read[5] <= 3 * read[chats], read
 
 
 ODD = [None, 1, "text", [], [1], {}, {"content": None}, {"content": 5}, {"content": [None, 3, "x", [], {}]},
