@@ -3,9 +3,12 @@
 from datetime import datetime, timezone
 import uuid
 
+from app.db import session_event_store as store
 from app.db.base import get_db
 from app.db.background_tasks import TERMINAL_STATUSES
 from app.db.session_events import _parse_payload, append_events, notify_session_write
+
+_ENDED = ("completed", "error", "killed", "failed", "stopped")
 
 
 def _timestamp(value):
@@ -52,13 +55,8 @@ def repair_task_projection(session_id, task_id, *, instance_id, device_id):
                 or owner["instance_id"] != instance_id
                 or owner["owner_device_id"] != device_id):
             return False
-        cursor.execute(
-            "SELECT id, seq, payload, created_at FROM session_events "
-            "WHERE session_id=%s AND event_type='task.updated' "
-            "AND payload->>'task_id'=%s ORDER BY seq DESC LIMIT 1",
-            (session_id, task_id),
-        )
-        latest = cursor.fetchone()
+        latest = store.last(cursor, session_id, ("id", "seq", "payload", "created_at"), types=("task.updated",),
+                            match=store.payload_is(task_id=task_id))
         if not latest:
             return False
         update = _parse_payload(latest["payload"])
@@ -87,14 +85,11 @@ def repair_task_projection(session_id, task_id, *, instance_id, device_id):
             # terminal boundary. Ambiguous or missing timestamps fail closed.
             if started > observed:
                 return False
-            cursor.execute(
-                "SELECT created_at FROM session_events WHERE session_id=%s "
-                "AND event_type='task.updated' AND payload->>'task_id'=%s "
-                "AND payload->>'state' IN ('completed','error','killed','failed','stopped') "
-                "AND seq<%s ORDER BY seq DESC LIMIT 1",
-                (session_id, task_id, latest["seq"]),
-            )
-            previous = cursor.fetchone()
+            previous = store.last(
+                cursor, session_id, ("created_at",), types=("task.updated",), through=latest["seq"] - 1,
+                match=store.Match(
+                    "payload->>'task_id' = %s AND payload->>'state' IN (%s, %s, %s, %s, %s)", (task_id, *_ENDED),
+                    lambda row: row.at(("task_id",)) == task_id and row.at(("state",)) in _ENDED))
             if previous:
                 boundary = _timestamp(previous["created_at"])
                 if boundary is None or started <= boundary:

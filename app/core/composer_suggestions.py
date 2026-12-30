@@ -13,6 +13,7 @@ import logging
 import re
 from uuid import uuid4
 
+from app.db import session_event_store
 from app.db.base import get_db
 from app.db.session_questions import discards_attempt
 
@@ -84,13 +85,8 @@ def _final_answer(session_id: str, turn_id: str) -> str:
     # opening narration from being mistaken for the final answer. Unlike the
     # report helper, never fall back to text preceding the last tool result.
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT event_type, payload FROM session_events "
-            "WHERE session_id=%s AND turn_id=%s "
-            "ORDER BY seq DESC LIMIT 512", (session_id, turn_id),
-        )
-        rows = cursor.fetchall()
+        rows = session_event_store.read(conn.cursor(), session_id, ("event_type", "payload"), turn_id=turn_id,
+                                        limit=512, newest_first=True)
     parts = []
     size = 0
     completed = False

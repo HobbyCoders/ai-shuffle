@@ -77,7 +77,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from app.core import owner_services as service
-from app.db import owner_state as store, spending_limits as limits_db
+from app.db import owner_state as store, session_event_store, spending_limits as limits_db
 from app.db.async_database import run_sync
 from app.db.base import get_db, row_to_dict
 
@@ -414,10 +414,14 @@ def _in_flight_items(cursor, tracked, live, roles=None):
         if cursor.fetchone():
             continue
         since = max(filter(None, (_utc(turn.get("started_at")), tracked.get(turn["session_id"]))), default=None)
-        cursor.execute("SELECT payload, created_at FROM session_events WHERE session_id=%s AND turn_id=%s "
-                       "AND event_type='turn.usage'", (turn["session_id"], turn["id"]))
         seen = set()
-        for row in cursor.fetchall():
+        try:
+            calls = session_event_store.read(cursor, turn["session_id"], ("payload", "created_at"),
+                                             turn_id=turn["id"], types=("turn.usage",), packed_since=since)
+        except session_event_store.DamagedBlockError as exc:
+            session_event_store.leave_out(turn["session_id"], "Counting spend", exc)
+            continue
+        for row in calls:
             at = _utc(row["created_at"])
             if since is not None and at is not None and at < since:
                 continue
@@ -470,7 +474,18 @@ def _unbooked_items(
             "SELECT session_id, run_id, turn_id, payload, created_at FROM session_events WHERE"
             f" session_id IN ({marks}) AND event_type='turn.usage' AND run_id IS NOT NULL"
             " AND created_at >= %s", (*chunk, start))
-        events = [row_to_dict(row) for row in cursor.fetchall()
+        found = [row_to_dict(row) for row in cursor.fetchall()]
+        # The rows are all there is, unless a chat was packed since ``start``.
+        for sid in session_event_store.chats_with(cursor, chunk, ("turn.usage",), packed_since=start):
+            try:
+                packed = session_event_store.read(
+                    cursor, sid, ("session_id", "run_id", "turn_id", "payload", "created_at"), types=("turn.usage",),
+                    match=session_event_store.written_since(start), packed_since=start)
+            except session_event_store.DamagedBlockError as exc:
+                session_event_store.leave_out(sid, "Counting spend", exc)
+                continue
+            found += [row for row in packed if row["run_id"] is not None]
+        events = [row for row in found
                   if row["run_id"] not in live_runs and (row["session_id"], row["run_id"]) not in booked]
         turn_ids = sorted({event["turn_id"] for event in events if event.get("turn_id")})
         records = _attempt_records(cursor, turn_ids)
@@ -683,9 +698,7 @@ def _has_spend_records(cursor: Any, session_id: str) -> bool:
     cursor.execute("SELECT 1 FROM usage_log WHERE session_id=%s LIMIT 1", (session_id,))
     if cursor.fetchone():
         return True
-    cursor.execute("SELECT 1 FROM session_events WHERE session_id=%s AND event_type='turn.usage' LIMIT 1",
-                   (session_id,))
-    return cursor.fetchone() is not None
+    return session_event_store.has(cursor, session_id, types=("turn.usage",))
 
 
 def _role_for_removal(session_id: str) -> tuple[str | None, str | None]:

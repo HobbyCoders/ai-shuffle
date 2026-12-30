@@ -13,7 +13,7 @@ from app.core import history_backfill
 from app.db import database, fluid_event_store as store
 from app.db.base import get_db
 from app.db.event_blocks import DamagedBlockError
-from tests.db import fluid_event_cases as cases
+from tests.db import fluid_event_cases as cases, session_event_cases
 from tests.db.fluid_event_cases import CHAT, SDK
 
 ELSEWHERE = "only in the older saved messages"
@@ -47,6 +47,26 @@ def test_the_api_says_the_history_is_damaged(damaged, path):
     assert answer.status_code == 500
     assert f"The stored history of chat {SDK}" in answer.json()["detail"]
     assert "is damaged" in answer.json()["detail"] and ELSEWHERE not in answer.text
+
+
+@pytest.mark.parametrize("path", ["", "/live"])
+def test_a_mirrored_chat_with_damaged_display_events_is_an_error(authenticated_client, monkeypatch, path):
+    """It has no log of its own to show instead, and an empty chat would look lost."""
+    session_event_cases.small_blocks(monkeypatch)
+    session_event_cases.seed()
+    chat = session_event_cases.CHAT
+    database.add_session_message(chat, "user", ELSEWHERE)
+    session_event_cases.age()
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE sessions SET sdk_session_id = NULL WHERE id = %s", (chat,))
+    before = authenticated_client.get(f"/api/v1/sessions/{chat}{path}")
+    assert session_event_cases.pack()["blocks"] > 1
+    packed = authenticated_client.get(f"/api/v1/sessions/{chat}{path}")
+    assert before.status_code == 200 and packed.json()["messages"] == before.json()["messages"] != []
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE session_event_blocks SET data = substr(data, 1, 40)")
+    answer = authenticated_client.get(f"/api/v1/sessions/{chat}{path}")
+    assert answer.status_code == 500 and "is damaged" in answer.json()["detail"]
 
 
 def test_the_chat_still_opens_from_the_event_feed(damaged):

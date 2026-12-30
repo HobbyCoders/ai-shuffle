@@ -1,6 +1,7 @@
 """Dismiss one fenced snapshot of owner waits; never sweep later work."""
 import hashlib
 
+from app.db import session_event_store
 from app.db.async_database import run_sync
 
 
@@ -65,8 +66,7 @@ def _capture_and_dismiss(session_id, broker, expected_revision):
         token = str(expected_revision["session_updated_at"] if expected_revision and "session_updated_at" in expected_revision
                     else f"membership:{membership['local_revision_epoch']}:{membership['local_revision']}" if membership else row["updated_at"])
         receipt = "settled-" + hashlib.sha256((session_id + "\0" + token).encode()).hexdigest()
-        cur.execute("SELECT id FROM session_events WHERE id=%s", (receipt,))
-        if cur.fetchone():
+        if session_event_store.by_id(cur, session_id, [receipt], ("id",)):
             return None
         cur.execute("SELECT * FROM turns WHERE session_id IN (" + ",".join(["%s"] * len(family)) +
                     ") AND state IN ('running','interrupting','draining','parked') ORDER BY position DESC FOR UPDATE",
@@ -114,8 +114,7 @@ def _capture_and_dismiss(session_id, broker, expected_revision):
                 },
             }], _conn=conn)
             return None
-        cur.execute("SELECT COALESCE(MAX(seq),0) AS seq FROM session_events WHERE session_id=%s", (session_id,))
-        through_seq = cur.fetchone()["seq"]
+        through_seq = session_event_store.last_seq(cur, session_id)
         permissions, questions, signals, aborted = [], [], [], []
         for prompt in pending:
             if prompt["kind"] == "permission" and interactions.answer_interaction(prompt["id"], _DENIAL, _conn=conn):

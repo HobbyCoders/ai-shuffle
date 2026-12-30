@@ -4,8 +4,8 @@ import json
 from fastapi import HTTPException
 
 from app.core.config import settings
-from app.db import sessions, mobile_tool_identity, mobile_hub
-from app.db.base import get_db
+from app.db import sessions, mobile_tool_identity, mobile_hub, session_event_store
+from app.db.base import get_db, parse_jsonb
 
 
 def _network_mirror(session):
@@ -181,22 +181,25 @@ def authorize_session_artifact(request, row, digest, session_id=None):
         # Possession of an unrelated accessible session ID is not a grant.
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT 1 FROM session_events WHERE session_id=%s "
-                           "AND ((event_type='artifact.created' AND payload ->> 'hash'=%s) "
-                           "OR (event_type='tool.use' AND payload ->> 'screenshot'=%s)) LIMIT 1",
-                           (target, digest, '/api/v1/artifacts/' + digest))
-            referenced = cursor.fetchone() is not None
+            link = '/api/v1/artifacts/' + digest
+            referenced = session_event_store.has(
+                cursor, target, types=('artifact.created', 'tool.use'), match=session_event_store.Match(
+                    "((event_type='artifact.created' AND payload ->> 'hash'=%s) "
+                    "OR (event_type='tool.use' AND payload ->> 'screenshot'=%s))", (digest, link),
+                    lambda row: row.at(('hash',)) == digest if row.event_type == 'artifact.created'
+                    else row.at(('screenshot',)) == link))
             if not referenced:
                 # Child workers can publish their image hashes into a parent's
                 # durable progress without duplicating artifact.created there.
                 # Only inspect matching candidates, with bounded memory/work;
                 # a hash mentioned in ordinary output is never a reference.
-                cursor.execute("SELECT payload ->> 'payload' AS progress_payload FROM session_events "
-                               "WHERE session_id=%s AND event_type IN ('subagent.progress','team.member_progress') "
-                               "AND payload ->> 'kind'='tool_result' AND CAST(payload AS TEXT) LIKE %s "
-                               "ORDER BY seq DESC LIMIT 64", (target, '%"' + digest + '"%'))
-                for row in cursor.fetchall():
-                    payload = row['progress_payload']
+                for row in session_event_store.read(
+                        cursor, target, ('payload',), types=('subagent.progress', 'team.member_progress'),
+                        limit=64, newest_first=True, match=session_event_store.Match(
+                            "payload ->> 'kind'='tool_result' AND CAST(payload AS TEXT) LIKE %s",
+                            ('%"' + digest + '"%',),
+                            lambda row: '"' + digest + '"' in row.payload_text and row.at(('kind',)) == 'tool_result')):
+                    payload = (parse_jsonb(row['payload']) or {}).get('payload')
                     if isinstance(payload, str):
                         try:
                             payload = json.loads(payload)

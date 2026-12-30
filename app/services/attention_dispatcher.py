@@ -16,6 +16,7 @@ import logging
 import time
 import uuid
 
+from app.db import session_event_store
 from app.db.base import get_db, parse_jsonb
 from app.db.async_database import run_sync
 
@@ -102,10 +103,7 @@ def latest_notify_tool_id(session_id):
 
 def latest_tool_id(session_id, name=None):
     with get_db() as conn:
-        c = conn.cursor()
-        c.execute("""SELECT payload FROM session_events WHERE session_id=%s AND event_type='tool.use'
-            ORDER BY seq DESC LIMIT 1""", (session_id,))
-        row = c.fetchone()
+        row = session_event_store.last(conn.cursor(), session_id, ("payload",), types=("tool.use",))
         payload = parse_jsonb(row["payload"]) if row else {}
         if name and str(payload.get("name", "")).split("__")[-1] != name:
             return None
@@ -179,12 +177,11 @@ def _transition(session_id, worker_id, private_needs, explicit_id=None, fresh=Fa
         # a turn is: the settlement already dismissed the prose and cards
         # before it, so only the post's own request is live. Only the agent's
         # conversation has such notes, so other chats are unchanged.
-        c.execute("""SELECT event_type, payload->>'subtype' AS subtype FROM session_events
-            WHERE session_id=%s AND
-            (event_type IN ('turn.started', 'message.user') OR
-             (event_type='system.note' AND payload->>'subtype' IN ('session_settled', 'agent_post')))
-            ORDER BY seq DESC LIMIT 1""", (session_id,))
-        boundary = c.fetchone()
+        boundary = session_event_store.last(
+            c, session_id, ("event_type",), text={"subtype": ("subtype",)},
+            types=("turn.started", "message.user", "system.note"), match=session_event_store.Match(
+                "event_type <> 'system.note' OR payload->>'subtype' IN ('session_settled', 'agent_post')", (),
+                lambda row: row.event_type != "system.note" or row.at(("subtype",)) in ("session_settled", "agent_post")))
         active = not (boundary and boundary["subtype"] == "session_settled")
         state, changed = reduce_attention(reduced, needs, position, active=active,
             explicit_id=explicit_id, fresh=fresh, **(agent or {}))

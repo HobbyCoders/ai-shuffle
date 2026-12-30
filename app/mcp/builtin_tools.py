@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional
 from app.core import restart_fence
 from app.core.monitor_spawn import MAX_WAIT_SECONDS, WAIT_SECONDS_PARAM
 from app.core.show_page import PageError, PageFiles, show_page
+from app.db.event_blocks import DamagedBlockError
 from app.mcp.config_helpers import AUTOMATION_COST_WARNING, _json_default
 
 logger = logging.getLogger(__name__)
@@ -726,6 +727,8 @@ def _agent_report_fields(task_id: str, record: Dict[str, Any]) -> Dict[str, Any]
                 )
             )
         )
+    except DamagedBlockError as exc:
+        return {**fields, "note": f"The report cannot be read: {exc}"}
     except Exception:  # noqa: BLE001 — inspection must never fail the tool
         logger.debug("TaskGet: report enrichment failed", exc_info=True)
         return {}

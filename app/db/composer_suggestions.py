@@ -1,6 +1,7 @@
 """One durable next-reply hint per session, separate from messages and drafts."""
 import hashlib
 
+from app.db import session_event_store
 from app.db.base import after_commit, get_db
 
 
@@ -11,14 +12,16 @@ _LATEST_TURN = (
     "AND NOT (state='aborted' AND COALESCE(stop_reason, '')='held_progress') "
     "ORDER BY insert_order DESC, created_at DESC, position DESC, id DESC LIMIT 1"
 )
-# A continued turn can reuse its id. Completion must follow *all* activity,
-# not merely exist somewhere in that turn's history.
-_CURRENT_COMPLETION = (
-    "SELECT 1 FROM session_events e WHERE e.session_id={session} AND e.turn_id={turn} "
-    "AND e.event_type='turn.completed' AND NOT EXISTS ("
-    "SELECT 1 FROM session_events a WHERE a.session_id=e.session_id "
-    "AND a.seq>e.seq AND a.event_type IN ('turn.started', 'message.user'))"
-)
+
+
+def _completion_is_current(cursor, session_id: str, turn_id: str) -> bool:
+    """A continued turn can reuse its id. Completion must follow *all* activity,
+    not merely exist somewhere in that turn's history."""
+    done = session_event_store.last(cursor, session_id, ("seq",), types=("turn.completed",), turn_id=turn_id)
+    if done is None:
+        return False
+    activity = session_event_store.last(cursor, session_id, ("seq",), types=("turn.started", "message.user"))
+    return activity is None or activity["seq"] < done["seq"]
 
 
 def _lock(cursor, session_id: str) -> None:
@@ -59,17 +62,18 @@ def save(session_id: str, turn_id: str, suggestion: str, *, expected_revision: i
         _lock(cursor, session_id)
         # A late generation must not overwrite a newer turn's saved hint or
         # revive a hint after a same-id continuation / user message.
+        if not _completion_is_current(cursor, session_id, turn_id):
+            return False
         cursor.execute(
             "INSERT INTO composer_suggestions (session_id, turn_id, suggestion, activity_revision) "
             "SELECT %s, %s, %s, r.activity_revision FROM composer_suggestion_revisions r "
             "WHERE r.session_id=%s AND r.completed_revision=r.activity_revision "
             "AND (CAST(%s AS BIGINT) IS NULL OR r.activity_revision=%s) "
             f"AND %s = ({_LATEST_TURN}) "
-            f"AND EXISTS ({_CURRENT_COMPLETION.format(session='%s', turn='%s')}) "
             "ON CONFLICT (session_id) DO UPDATE SET "
             "turn_id=excluded.turn_id, suggestion=excluded.suggestion, activity_revision=excluded.activity_revision",
             (session_id, turn_id, suggestion, session_id, expected_revision, expected_revision,
-             turn_id, session_id, session_id, turn_id),
+             turn_id, session_id),
         )
         saved = cursor.rowcount > 0
         conn.commit()
@@ -84,12 +88,11 @@ def get(session_id: str) -> dict | None:
             "SELECT s.session_id, s.turn_id, s.suggestion FROM composer_suggestions s "
             "JOIN composer_suggestion_revisions r ON r.session_id=s.session_id "
             "AND r.activity_revision=s.activity_revision AND r.completed_revision=r.activity_revision "
-            f"WHERE s.session_id=%s AND s.turn_id = ({_LATEST_TURN}) "
-            f"AND EXISTS ({_CURRENT_COMPLETION.format(session='s.session_id', turn='s.turn_id')})",
+            f"WHERE s.session_id=%s AND s.turn_id = ({_LATEST_TURN})",
             (session_id, session_id),
         )
         row = cursor.fetchone()
-        return dict(row) if row else None
+        return dict(row) if row and _completion_is_current(cursor, session_id, row["turn_id"]) else None
 
 
 def supersede(conn, session_id: str) -> None:

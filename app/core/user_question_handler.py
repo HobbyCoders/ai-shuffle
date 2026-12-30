@@ -141,15 +141,17 @@ def _confirmed_handoff_context(session_id: str, payload: Dict[str, Any]) -> Opti
         if not target_id:
             # Compatibility with cards detached by an older source (#169).
             # Their destination was not saved; preserve the old exact-id proof.
+            from app.db import session_event_store
             from app.db.base import get_db
 
+            moved = session_event_store.Match(
+                "payload->>'subtype'='handoff' AND payload->'data'->>'handoff_id'=%s "
+                "AND payload->'data'->>'status'='moved'", (handoff_id,),
+                lambda row: (row.at(("subtype",)), row.at(("data", "handoff_id")), row.at(("data", "status")))
+                == ("handoff", handoff_id, "moved"))
             with get_db() as conn:
-                cur = conn.cursor()
-                cur.execute(
-                    "SELECT 1 FROM session_events WHERE session_id=%s AND event_type='system.note' "
-                    "AND payload->>'subtype'='handoff' AND payload->'data'->>'handoff_id'=%s "
-                    "AND payload->'data'->>'status'='moved' LIMIT 1", (session_id, handoff_id))
-                return context if cur.fetchone() else None
+                return context if session_event_store.has(
+                    conn.cursor(), session_id, types=("system.note",), match=moved) else None
         ctx = engine.context()
         if ctx is None or ctx.device_id != target_id:
             return None

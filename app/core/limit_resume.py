@@ -626,17 +626,13 @@ def paused_workers_of(owner_session_id: str) -> List[str]:
 
 def handled_limit_keys(session_id: str) -> set:
     """Limit keys already handled for this chat, from its own log. Sync (DB)."""
+    from app.db import session_event_store
     from app.db.base import get_db, parse_jsonb
 
     keys = set()
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT payload FROM session_events WHERE session_id=%s "
-            "AND event_type='system.note' ORDER BY seq DESC LIMIT 500",
-            (session_id,),
-        )
-        rows = cursor.fetchall()
+        rows = session_event_store.read(conn.cursor(), session_id, ("payload",), types=("system.note",),
+                                        limit=500, newest_first=True)
     for row in rows:
         payload = parse_jsonb(row["payload"])
         if not isinstance(payload, dict) or payload.get("subtype") != SYSTEM_SUBTYPE:
@@ -870,13 +866,12 @@ async def _on_limit_stop(
 
 
 def _last_decision(session_id: str) -> Dict[str, Any]:
+    from app.db import session_event_store
     from app.db.base import get_db, parse_jsonb
 
     with get_db() as conn:
-        cur = conn.cursor()
-        cur.execute("SELECT payload FROM session_events WHERE session_id=%s "
-                    "AND event_type='system.note' ORDER BY seq DESC LIMIT 500", (session_id,))
-        for row in cur.fetchall():
+        for row in session_event_store.read(conn.cursor(), session_id, ("payload",), types=("system.note",),
+                                            limit=500, newest_first=True):
             payload = parse_jsonb(row["payload"])
             if isinstance(payload, dict) and payload.get("subtype") == SYSTEM_SUBTYPE:
                 data = payload.get("data") or {}

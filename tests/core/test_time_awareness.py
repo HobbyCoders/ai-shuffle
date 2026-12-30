@@ -1,5 +1,5 @@
 """Host identity and owner-only gap source: no live stores or private transcripts."""
-from datetime import datetime, timezone
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -37,13 +37,15 @@ def owner_event_lookup(monkeypatch):
     import sqlite3
     from contextlib import contextmanager
     from app.core import time_awareness as host
-    from app.db import database
+    from app.db import database, session_event_store
+    from tests.pg_shim import translate_sql
 
     def lookup(events, source, current_input_id):
         conn = sqlite3.connect(":memory:")
         conn.row_factory = sqlite3.Row
         conn.execute("CREATE TABLE session_events (session_id TEXT, seq INT, event_type TEXT, created_at TEXT, payload TEXT)")
         conn.execute("CREATE UNIQUE INDEX session_events_session_id_seq_key ON session_events(session_id, seq)")
+        session_event_store.create_schema(conn)
         conn.executemany("INSERT INTO session_events VALUES ('owner', ?, 'message.user', ?, ?)",
                          [(i, at, json.dumps(payload)) for i, (at, payload) in enumerate(events)])
         calls, plans = [], []
@@ -53,7 +55,7 @@ def owner_event_lookup(monkeypatch):
                 calls.append((sql, params))
                 self.rows = []
                 if "FROM session_events" in sql:
-                    sql = sql.replace("%s", "?")
+                    sql = translate_sql(sql)
                     self.rows = [dict(r) for r in conn.execute(sql, params)]
                     plans.extend(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params))
             def fetchone(self):
@@ -97,8 +99,8 @@ def test_owner_lookup_excludes_current_receipts_before_limit(owner_event_lookup,
     if source != "wakeup":
         assert "18 hours ago" in turn_time_lines(zone="UTC", last_owner_at=result["last_owner_at"], now=as_utc(current))[1]
     sql, params = calls[-1]
-    assert sql.endswith("ORDER BY seq DESC LIMIT 2")
-    assert len(params) == (2 if current_id and source != "wakeup" else 1)
+    assert "ORDER BY seq DESC LIMIT %s" in sql and 2 in params
+    assert (current_id in params) == bool(current_id and source != "wakeup")
     assert calls[0][0] == "SET LOCAL statement_timeout = '250ms'"
     assert any("session_events_session_id_seq_key" in plan for plan in plans)
     assert not any("TEMP B-TREE" in plan for plan in plans)
@@ -176,7 +178,10 @@ def test_host_store_read_timezone_precedence_and_worker_owner_lineage(monkeypatc
         def fetchall(self):
             if "user_preferences" in self.sql:
                 return [{"key": "timezone", "value": explicit}, {"key": "timezone_resolved", "value": resolved}]
-            return [row(), {"created_at": "2026-11-07T23:00:00+00:00", "payload": {"source": "user"}}]
+            # As the event store selects them: the columns, no block, the seq.
+            events = [row(), {"created_at": "2026-11-07T23:00:00+00:00", "payload": {"source": "user"}}]
+            return [{**event, "block_first": None, "block_checksum": None, "at_seq": 9 - at}
+                    for at, event in enumerate(events)]
     cursor = Cursor()
     @contextmanager
     def db():
@@ -187,8 +192,8 @@ def test_host_store_read_timezone_precedence_and_worker_owner_lineage(monkeypatc
     result = host.session_time_context("child" if worker else "owner-session", "user")
     assert result["zone"] == expected
     assert result["last_owner_at"] == ("2026-11-08T23:00:00+00:00" if worker else "2026-11-07T23:00:00+00:00")
-    assert calls[-1][1] == ("owner-session",)
-    assert "LIMIT 2" in calls[-1][0] and "statement_timeout" in calls[0][0]
+    assert calls[-1][1][0] == "owner-session"
+    assert "LIMIT %s" in calls[-1][0] and 2 in calls[-1][1] and "statement_timeout" in calls[0][0]
 
 
 @pytest.mark.parametrize("source", ["user", "queue"])

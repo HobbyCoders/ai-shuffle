@@ -560,22 +560,22 @@ def latest_worker_steps(worker_session_ids: List[str]) -> Dict[str, Tuple[str, D
     message only as text deltas; the newest ones since the last input are
     joined into one.
     """
+    from app.db import session_event_store
     from app.db.session_events import _parse_payload
 
     steps: Dict[str, Tuple[str, Dict[str, Any]]] = {}
     with get_db() as conn:
         cursor = conn.cursor()
         for worker_id in worker_session_ids:
-            cursor.execute(
-                """SELECT event_type, payload FROM session_events
-                    WHERE session_id = %s
-                      AND event_type IN ('tool.use', 'message.assistant', 'assistant.text_delta',
-                                         'message.user', 'turn.started')
-                    ORDER BY seq DESC LIMIT 20""",
-                (worker_id,),
-            )
             written = ""
-            for row in cursor.fetchall():
+            try:
+                newest = session_event_store.read(
+                    cursor, worker_id, ("event_type", "payload"), limit=20, newest_first=True,
+                    types=("tool.use", "message.assistant", "assistant.text_delta", "message.user", "turn.started"))
+            except session_event_store.DamagedBlockError as exc:
+                session_event_store.leave_out(worker_id, "Showing a worker's progress", exc)
+                continue
+            for row in newest:
                 payload = _parse_payload(row["payload"])
                 if row["event_type"] == "assistant.text_delta":
                     written = str(payload.get("text") or payload.get("delta") or "") + written

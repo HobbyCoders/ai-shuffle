@@ -71,7 +71,7 @@ from weakref import WeakValueDictionary
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
 from uuid import uuid4
 
-from app.db import turns as turns_db
+from app.db import session_event_store, turns as turns_db
 from app.db.base import background_database_work, get_brief_db, get_db, limit_statements, parse_jsonb
 
 logger = logging.getLogger(__name__)
@@ -121,14 +121,8 @@ def _turn_terminal_payload(session_id: str, turn_id: str) -> Dict[str, Any]:
     compact-then-continue derivation (``terminal_reason``).
     """
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT payload FROM session_events "
-            "WHERE session_id=%s AND turn_id=%s AND event_type='turn.completed' "
-            "ORDER BY seq DESC LIMIT 1",
-            (session_id, turn_id),
-        )
-        row = cursor.fetchone()
+        row = session_event_store.last(conn.cursor(), session_id, ("payload",), turn_id=turn_id,
+                                       types=("turn.completed",))
     if row is None:
         return {}
     payload = parse_jsonb(row["payload"])
@@ -151,14 +145,8 @@ def _turn_limit_payload(session_id: str, turn_id: str) -> Dict[str, Any]:
     if completed:
         return completed
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT payload FROM session_events "
-            "WHERE session_id=%s AND turn_id=%s AND event_type='turn.aborted' "
-            "ORDER BY seq DESC LIMIT 1",
-            (session_id, turn_id),
-        )
-        row = cursor.fetchone()
+        row = session_event_store.last(conn.cursor(), session_id, ("payload",), turn_id=turn_id,
+                                       types=("turn.aborted",))
     if row is None:
         return {}
     payload = parse_jsonb(row["payload"])
@@ -181,15 +169,8 @@ def _compaction_outcome(session_id: str, compact_turn_id: str) -> tuple[str, Opt
     wrote it (``compact_metadata.summarizer``), ``"fluid"`` for any other
     boundary, ``None`` when nothing compacted."""
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT event_type, payload FROM session_events "
-            "WHERE session_id=%s AND turn_id=%s "
-            "AND event_type IN ('system.compaction_boundary', 'system.note') "
-            "ORDER BY seq",
-            (session_id, compact_turn_id),
-        )
-        rows = cursor.fetchall()
+        rows = session_event_store.read(conn.cursor(), session_id, ("event_type", "payload"), turn_id=compact_turn_id,
+                                        types=("system.compaction_boundary", "system.note"))
     nothing = False
     for row in rows:
         payload = parse_jsonb(row["payload"])
@@ -780,19 +761,8 @@ def _turn_model_call_count(session_id: str, turn_id: str) -> int:
     the signature of the wake failures this policy exists for.
     """
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT COUNT(*) AS n FROM session_events "
-            "WHERE session_id=%s AND turn_id=%s AND event_type='turn.usage'",
-            (session_id, turn_id),
-        )
-        row = cursor.fetchone()
-    if row is None:
-        return 0
-    try:
-        return int(row["n"])
-    except (KeyError, TypeError, ValueError):  # pragma: no cover - shim shapes
-        return 0
+        return len(session_event_store.read(conn.cursor(), session_id, ("seq",), turn_id=turn_id,
+                                            types=("turn.usage",)))
 
 
 async def _drop_pooled_client(session_id: str) -> None:

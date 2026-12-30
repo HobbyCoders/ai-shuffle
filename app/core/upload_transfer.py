@@ -396,17 +396,17 @@ def upload_owner_id(owner: Optional[str] = None) -> str:
 
 
 def _recorded_upload_events(session_id: str, event_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    from app.db.base import get_db, rows_to_list
+    from app.db import session_event_store
+    from app.db.base import get_db
     from app.db.session_events import _parse_payload
     with get_db() as conn:
-        cursor = conn.cursor()
-        sql = "SELECT id, payload FROM session_events WHERE session_id=%s AND event_type='message.user'"
-        args = [session_id]
-        if event_id is not None:
-            sql += " AND id=%s"
-            args.append(event_id)
-        cursor.execute(sql + " ORDER BY seq DESC", args)
-        rows = rows_to_list(cursor.fetchall())
+        if event_id is None:
+            rows = session_event_store.read(conn.cursor(), session_id, ("id", "payload"), types=("message.user",),
+                                            newest_first=True)
+        else:
+            rows = [{"id": row["id"], "payload": row["payload"]} for row in session_event_store.by_id(
+                conn.cursor(), session_id, [event_id], ("id", "payload", "event_type"))
+                if row["event_type"] == "message.user"]
     for row in rows:
         row["payload"] = _parse_payload(row.get("payload"))
     return rows

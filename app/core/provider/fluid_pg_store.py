@@ -48,7 +48,7 @@ import psycopg2.extensions
 from psycopg2.extras import Json
 
 from app.core import api_user_scope, artifact_access
-from app.db import fluid_event_store, session_recall
+from app.db import fluid_event_store, session_event_store, session_recall
 from app.db.async_database import run_maintenance, run_sync, run_event_write, sync_cancelled
 from app.db.base import execute_savepoint, get_db, get_turn_db, get_event_db
 from app.db.session_questions import ATTEMPT_NOTES, discards_attempt
@@ -928,13 +928,21 @@ def _fold_events(rows: List[Dict[str, Any]],
     return out
 
 
+# The notes among those rows (``_EVENT_BREAK_SQL``), for a read that also sees
+# compressed blocks.
+_EVENT_NOTES = session_event_store.Match(
+    f"event_type <> 'system.note' OR payload->>'subtype' IN {ATTEMPT_NOTES}", (),
+    lambda row: row.event_type != "system.note" or row.at(("subtype",)) in ATTEMPT_NOTES)
+
+
+def _event_rows(cur, app_id: str, types, payload_of=None) -> List[Dict[str, Any]]:
+    return session_event_store.read(cur, app_id, ("event_type", "payload", "created_at"),
+                                    types=(*types, "turn.started", "system.note"), match=_EVENT_NOTES,
+                                    payload_of=payload_of)
+
+
 def _event_recall_rows(cur, app_id: str, types=_EVENT_VIEW_TYPES) -> List[RecallMessage]:
-    cur.execute(
-        "SELECT event_type, payload, created_at FROM session_events "
-        f"WHERE session_id = %s AND (event_type IN ({_in(list(types))}) OR {_EVENT_BREAK_SQL}) ORDER BY seq",
-        [app_id, *types],
-    )
-    return _fold_events([dict(r) for r in cur.fetchall()])
+    return _fold_events(_event_rows(cur, app_id, types))
 
 
 def _event_preview_sync(cur, app_id: str) -> tuple:
@@ -943,15 +951,7 @@ def _event_preview_sync(cur, app_id: str) -> tuple:
     Tool payloads are left out: the fold's message boundaries do not depend
     on them, and they are most of a session's bytes.
     """
-    cur.execute(
-        "SELECT event_type, created_at, CASE WHEN event_type IN "
-        f"({_in(list(_EVENT_TEXT_TYPES))}, 'system.note') THEN payload ELSE NULL END AS payload "
-        "FROM session_events "
-        f"WHERE session_id = %s AND (event_type IN ({_in(list(_EVENT_VIEW_TYPES))}) OR {_EVENT_BREAK_SQL}) "
-        "ORDER BY seq",
-        [*_EVENT_TEXT_TYPES, app_id, *_EVENT_VIEW_TYPES],
-    )
-    messages = _fold_events([dict(r) for r in cur.fetchall()])
+    messages = _fold_events(_event_rows(cur, app_id, _EVENT_VIEW_TYPES, (*_EVENT_TEXT_TYPES, "system.note")))
     for message in reversed(messages):
         if message.role == "assistant" and message.text.strip():
             return _clip(message.text, _PREVIEW_CHARS), len(messages)
@@ -1438,15 +1438,21 @@ class _SearchArm:
 
 
 # The text events of remote chat ``c.sid`` and the number of the message that
-# ``_fold_events`` puts each one in.
+# ``_fold_events`` puts each one in. Packed events come from the projection, and
+# where their messages end from the block's marks: no block is opened. A packed
+# question has a row for its text and one for its mark, with the same seq; the
+# window counts rows with one seq together.
 _FOLD_SQL = (
+    "SELECT seq, asked, body, COUNT(*) FILTER (WHERE ends) OVER (ORDER BY seq) AS message FROM ("
     "SELECT seq, event_type = 'message.user' AS asked, CASE WHEN event_type NOT IN "
     f"{_EVENT_TEXT_TYPES} OR payload->'not_sent' = 'true'::jsonb THEN NULL "
     "ELSE recall_event_raw(event_type, payload) END AS body, "
-    "COUNT(*) FILTER (WHERE (event_type = 'message.user' AND payload->'not_sent' IS DISTINCT FROM 'true'::jsonb) "
+    "(event_type = 'message.user' AND payload->'not_sent' IS DISTINCT FROM 'true'::jsonb) "
     "OR event_type IN ('turn.started', 'tool.result') OR (event_type = 'system.note' AND (payload->>'subtype' = 'attempt_discarded' "
-    "OR payload #>> '{data,cause}' = 'connection_dropped'))) OVER (ORDER BY seq) AS message "
-    f"FROM session_events WHERE session_id = c.sid AND {_EVENT_WORDS_SQL}"
+    "OR payload #>> '{data,cause}' = 'connection_dropped')) AS ends "
+    f"FROM session_events WHERE session_id = c.sid AND {_EVENT_WORDS_SQL} "
+    "UNION ALL SELECT seq, event_type = 'message.user', raw, ends "
+    f"FROM ({session_event_store.packed_text_sql('c.sid')}) packed) both_places"
 )
 
 
@@ -1590,12 +1596,19 @@ class _IndexedSearch:
         for source, messages in picked.items():
             keys = [[m[0] for m in messages], [m[1] for m in messages]]
             if source == session_recall.EVENT:
+                wanted = [keys[0], *map(list, zip(*keys[1]))]
+                these = "unnest(%s::text[], %s::bigint[], %s::bigint[]) WITH ORDINALITY w(sid, first, last, n) "
                 rows = self.clock.fetch(
                     f"SELECT w.n, e.seq, e.event_type, {_EVENT_WORDS_PAYLOAD}, e.created_at "
-                    "FROM unnest(%s::text[], %s::bigint[], %s::bigint[]) WITH ORDINALITY w(sid, first, last, n) "
+                    f"FROM {these}"
                     "JOIN session_events e ON e.session_id = w.sid AND e.seq BETWEEN w.first AND w.last "
-                    f"WHERE {_EVENT_WORDS_SQL} ORDER BY w.n, e.seq",
-                    [keys[0], *map(list, zip(*keys[1]))])
+                    f"WHERE {_EVENT_WORDS_SQL} "
+                    "UNION ALL SELECT w.n, p.seq, p.event_type, jsonb_build_object("
+                    "CASE WHEN p.event_type = 'assistant.text_delta' THEN 'text' ELSE 'content' END, p.raw, "
+                    f"'timestamp', p.stamp), to_timestamp(p.ts) FROM {these}"
+                    f"CROSS JOIN LATERAL ({session_event_store.packed_text_sql('w.sid')}) p "
+                    "WHERE p.raw IS NOT NULL AND p.seq BETWEEN w.first AND w.last ORDER BY 1, 2",
+                    [*wanted, *wanted])
                 if rows is None:
                     return False
                 for n, events in itertools.groupby(rows, key=lambda row: row[0]):
@@ -1823,8 +1836,25 @@ def _raw_search(cur, terms: List[str], not_excluded: str, excluded: List[str], m
         cur, source, [me, *types], "recall_text" if cached else "payload::text", "created_at",
         not_excluded, excluded, patterns, owner="owner",
     )
+    workers = {r["session_id"]: r["owner"] for r in found}
+    # No table of search text yet, so the chats with packed messages are read one
+    # by one, newest first, for as long as there is time.
+    cur.execute(f"SELECT id, owner_device_id FROM sessions WHERE {_remote_sql()} AND {not_excluded.replace('session_id', 'id')} "
+                "ORDER BY updated_at DESC", [me, *excluded])
+    remote = {r["id"]: r["owner_device_id"] for r in cur.fetchall()}
+    packed = set(session_event_store.chats_with(cur, list(remote), _EVENT_TEXT_TYPES))
+    for sid in _in_time([sid for sid in remote if sid in packed], clock):
+        try:
+            rows = _event_rows(cur, sid, _EVENT_VIEW_TYPES, (*_EVENT_TEXT_TYPES, "system.note"))
+        except session_event_store.DamagedBlockError as exc:
+            session_event_store.leave_out(sid, "Searching", exc)
+            continue
+        for message in _fold_events(rows):
+            _accumulate(acc, sid, message.role, [message.text], message.ts, terms, stop=clock.over)
+        workers[sid] = remote[sid]
+    found = [r for r in found if r["session_id"] not in packed]
     if not found:
-        return {}
+        return workers
     cur.execute(
         f"SELECT session_id, event_type, {_EVENT_WORDS_PAYLOAD}, created_at FROM session_events "
         f"WHERE session_id IN ({_in([r['session_id'] for r in found])}) AND {_EVENT_WORDS_SQL} ORDER BY session_id, seq",
@@ -1836,7 +1866,7 @@ def _raw_search(cur, terms: List[str], not_excluded: str, excluded: List[str], m
     for sid, rows in _in_time(by_session.items(), clock):
         for message in _fold_events(rows):
             _accumulate(acc, sid, message.role, [message.text], message.ts, terms, stop=clock.over)
-    return {r["session_id"]: r["owner"] for r in found}
+    return workers
 
 
 def _project_buckets(cur, project: str) -> tuple:
@@ -2217,10 +2247,14 @@ def _recent_sync(
         for row in rows:
             remote = _uses_mirror(row, me)
             store_id = row["id"] if remote else row["sdk_session_id"]
-            preview, count = (
-                _event_preview_sync(cur, store_id) if remote
-                else _preview_sync(cur, store_id)
-            )
+            try:
+                preview, count = (
+                    _event_preview_sync(cur, store_id) if remote
+                    else _preview_sync(cur, store_id)
+                )
+            except session_event_store.DamagedBlockError as exc:
+                session_event_store.leave_out(store_id, "Listing chats", exc)
+                preview, count = "[This chat's stored log is damaged and cannot be read.]", 0
             out.append(SessionSummary(
                 session_id=store_id,
                 title=str(row["title"]) if row.get("title") else None,

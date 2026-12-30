@@ -45,6 +45,7 @@ from uuid import uuid4
 
 from app.core import encryption, gemini_provider, native_providers
 from app.db import network as store
+from app.db import session_event_store
 from app.db.base import background_database_work, fetch_dicts, get_db
 from app.db.profiles import RETIRED_BUILTIN_IDS
 from app.db.session_events import one_wake
@@ -473,6 +474,7 @@ def leave_network() -> dict:
     with get_db() as conn:
         cursor = conn.cursor()
         store.lock_state(cursor)  # State lock first, like the other network-state writers.
+        session_event_store.forget_versions(cursor)  # Before sync_records: it keeps packing out.
         for table in ("sync_pending", "sync_conflicts", "sync_watermarks", "sync_records", "sync_ops",
                       "sync_peers", "network_presence", "network_catalog_cursors", "network_membership_records",
                       "network_joins", "network_member_names", "network_instance_aliases", "network_members",
@@ -817,7 +819,11 @@ def materialize(
             from app.db.connectors import delete_connector_row
             delete_connector_row(cursor, *keys)
             return None
+        if coll.name == "session_events":
+            session_event_store.make_writable(cursor, keys[0], low=int(keys[1]), high=int(keys[1]))
         cursor.execute(f"DELETE FROM {coll.table} WHERE {where}", keys)
+        if coll.name == "session_events":
+            session_event_store.keep_ends_live(cursor, keys[0])
         if coll.name == "sessions":
             # The same durable deletion record a local delete writes, so a
             # started chat held here still defers its report after leaving the
@@ -838,6 +844,9 @@ def materialize(
         if fitted is None:
             raise _KeepObservation  # a merged row held here already stands for it
         record = fitted
+        # An old event that is only in a block, by its place or by its id.
+        session_event_store.make_writable(cursor, keys[0], low=int(keys[1]), high=int(keys[1]),
+                                          ids=[str(record.get("id"))])
     if coll.name == "system_settings" and record_id.startswith("provider_observation:"):
         from app.core.provider_observations import _number
         existing = _read_row(cursor, coll, record_id)
@@ -1041,6 +1050,9 @@ def _owns_session(cursor, ctx: NetworkContext, session_ids: Sequence[Optional[st
 
 def _read_row(cursor, coll: policy.Collection, record_id: str, *, lock: bool = False) -> Optional[dict]:
     keys = _local_keys(coll, record_id)
+    if coll.name == "session_events":
+        # Never locked here: the chat's counter row guards its events.
+        return next(iter(session_event_store.read(cursor, keys[0], seqs=[int(keys[1])])), None)
     where = " AND ".join(f"{k} = %s" for k in coll.keys)
     cursor.execute(f"SELECT * FROM {coll.table} WHERE {where}" + (" FOR UPDATE" if lock else ""), keys)
     row = cursor.fetchone()
@@ -1142,7 +1154,7 @@ def record_event_batch(cursor, rows: Sequence[Mapping[str, Any]], *, ctx: Networ
     # Do not lock session rows/counters: this is an outbox-only write. The
     # ordinary recorder and session deletion retain their R/C/S lock order.
     state = store.lock_state(cursor)
-    if state is None or store.records_for_ids(cursor, coll.name, ids):
+    if state is None or store.records_for_ids(cursor, coll.name, ids, hashes=False):
         return None  # includes rewrites, tombstones and echoes/imported events
     clock = max(0, int(state["clock"]))
     seq = store.next_origin_seq(cursor, ctx.device_id, ctx.identity.incarnation)
@@ -1289,7 +1301,7 @@ def _delete_mirrored_session_runtime(cursor, session_id: str, signer: str) -> No
         if row is not None:
             logger.info("Chat %s deleted through %s (owner %s): its transcript stays", session_id, signer, owner)
         return
-    store.delete_mirrored_session_events(cursor, session_id)
+    session_event_store.delete(cursor, session_id, keep_versions=False)
     for table in _SESSION_RUNTIME_TABLES:
         if table not in ("runs", "session_event_counters", "session_events"):
             # Table names are a module-level literal tuple, never user input.
@@ -1992,12 +2004,26 @@ def _apply_next(cursor, ctx: NetworkContext, env: Envelope, member: Member, resu
         _savepoint(cursor, "ROLLBACK TO SAVEPOINT apply_op")
         result.reasons.append(str(exc))
         return "rejected"
-    except _permanent_db_errors() as exc:
+    except (*_permanent_db_errors(), *session_event_store.BLOCK_ERRORS) as exc:
         _savepoint(cursor, "ROLLBACK TO SAVEPOINT apply_op")
         import sqlite3
         from psycopg2.errors import ForeignKeyViolation
 
         reason = "storage refused the record: " + type(exc).__name__
+        unopened = isinstance(exc, session_event_store.BLOCK_ERRORS)
+        if unopened:
+            # It changes an old event whose block cannot be opened or put back.
+            # Waiting would not mend that, and would hold up every other chat of
+            # this peer. The owner's whole log, asked for in the transaction that
+            # moves the watermark, brings what is refused here.
+            reason = str(exc)
+            from app.network import transcripts
+            if env.collection == "session_events" and transcripts.queue_damaged(
+                    cursor, env.record_id.rpartition("|")[0], exc, ctx):
+                store.insert_op(cursor, env.to_dict(), _lane(policy.collection(env.collection)))
+                result.reasons.append(reason)
+                return "rejected"
+            # A chat this worker runs: its own log is the one that counts.
         if (isinstance(exc, ForeignKeyViolation) or getattr(exc, "pgcode", None) == "23503"
                 or getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY):
             deleted = _deleted_parent(cursor, ctx, env)
@@ -2018,7 +2044,8 @@ def _apply_next(cursor, ctx: NetworkContext, env: Envelope, member: Member, resu
             plaintext, _key = open_envelope(ctx, env)
         except (crypto.CryptoError, envelope_mod.EnvelopeError):
             plaintext = None
-        existing = store.get_record(cursor, env.collection, env.record_id)
+        # The version held here may be in that same block.
+        existing = None if unopened else store.get_record(cursor, env.collection, env.record_id)
         store.add_conflict(cursor, collection=env.collection, record_id=env.record_id, losing_clock=env.clock,
                            losing_device_id=env.origin_device_id,
                            losing_record=redact_secrets(plaintext) if env.op == OP_UPSERT else {"_deleted": True},
@@ -2101,6 +2128,19 @@ def _merge_losing_provider_credentials(cursor, ctx: NetworkContext, coll: policy
     return changed
 
 
+def _is_packed_as(cursor, coll: policy.Collection, env: Envelope, plaintext: Any,
+                  existing: Optional[Mapping[str, Any]]) -> bool:
+    """Whether this very version of an event is in a compressed block. Writing
+    it again, as the owner's stream order would, only unpacks that block."""
+    if (existing is None or existing["deleted"] or env.op != OP_UPSERT
+            or (int(existing["clock"]), existing["origin_device_id"]) != (env.clock, env.origin_device_id)):
+        return False
+    session_id, seq = _local_keys(coll, env.record_id)
+    return bool(session_event_store.in_blocks(cursor, session_id, [int(seq)])) and (
+        content_hash(coll, plaintext) == existing["content_hash"])
+
+
+@session_event_store.refusals_are_block_errors()
 def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, result: ApplyResult) -> str:
     if env.collection in policy.RETIRED_COLLECTIONS:
         # A peer on an older build still publishes a collection this build
@@ -2152,6 +2192,9 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
             raise ApplyError("malformed session membership")
         _sign_pending_membership(cursor, ctx, coll, env.record_id, env.clock)
     existing = store.get_record(cursor, env.collection, env.record_id)
+    if coll.name == "session_events" and _is_packed_as(cursor, coll, env, plaintext, existing):
+        store.insert_op(cursor, env.to_dict(), _lane(coll))
+        return "applied"
     if coll.mode == policy.MODE_OWNER_ORDERED:
         # Owner-ordered: the owner's stream order is the order. No clock race.
         wins = existing is None or env.origin_device_id == existing["origin_device_id"] or \
@@ -3564,7 +3607,7 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
     if skipped:
         envs = [env for index, env in enumerate(envs) if index not in _superseded]
     ids = [env.record_id for env in envs]
-    if len(set(ids)) != len(ids) or store.records_for_ids(cursor, coll.name, ids):
+    if len(set(ids)) != len(ids) or store.records_for_ids(cursor, coll.name, ids, hashes=False):
         return False
     if not rows:  # nothing but superseded versions
         store.insert_event_batch(cursor, coll, [], [], [], _forwarded(skipped))
@@ -3593,6 +3636,12 @@ def _apply_event_append(cursor, chunk: Sequence[Mapping[str, Any]], ctx: Network
                    tuple(value for sid, held in seqs.items() for value in (sid, *held)))
     if cursor.fetchone() is not None:
         return False
+    for sid, held in seqs.items():
+        # Nor is one in a block, where neither key of the table can refuse it.
+        if (session_event_store.in_blocks(cursor, sid, held)
+                or session_event_store.packed_ids(cursor, sid, [str(row["id"]) for row in rows
+                                                                if row["session_id"] == sid])):
+            return False
     from app.db.session_events import delta_rows_need_fitting
     if delta_rows_need_fitting(cursor, rows):
         return False  # a merged run is involved: the per-op path applies its rule (#1278)
@@ -4227,6 +4276,12 @@ def _snapshot_page(collection, offset, *, ctx, limit, _conn, keyset=False, after
         cursor = conn.cursor()
         if retired:
             versions = []
+        elif collection == "session_events":
+            # Part of the versions may be in blocks. A legacy offset page counts
+            # from the start.
+            skip = 0 if keyset else offset
+            versions = session_event_store.versions_after(
+                cursor, after_record_id if keyset else None, skip + limit + 1)[skip:]
         else:
             where = "collection = %s"
             params = [collection]
@@ -4252,7 +4307,13 @@ def _snapshot_page(collection, offset, *, ctx, limit, _conn, keyset=False, after
         if coll is not None and coll.map_secrets is not None:
             nested_rekey = nested_secret_sync.enabled(cursor) and (
                 recipient is None or nested_secret_sync.enabled(cursor, recipient=recipient))
-        items = [snapshot_item(cursor, coll, version, nested_rekey=nested_rekey) for version in versions]
+        if collection == "session_events":
+            rows = session_event_store.rows_of(
+                cursor, [version["record_id"] for version in versions if not version["deleted"]])
+            items = [snapshot_item(cursor, coll, version, row=rows.get(version["record_id"]), row_known=True)
+                     for version in versions]
+        else:
+            items = [snapshot_item(cursor, coll, version, nested_rekey=nested_rekey) for version in versions]
         if keyset:
             # A live record without a readable row here (lost without a
             # tombstone, or now local only) is not a deletion: nobody signed
@@ -4329,6 +4390,7 @@ def apply_snapshot_chunk(chunk: Mapping[str, Any], *, ctx: NetworkContext | None
 SNAPSHOT_SQL_BATCH = 500
 
 
+@session_event_store.refusals_are_block_errors()
 def apply_snapshot_items(cursor, coll: policy.Collection, items: Sequence[Mapping[str, Any]], *,
                          ctx: NetworkContext, validated_membership: bool = False,
                          existed: Iterable[str] = (), publisher: Optional[str] = None,
@@ -4344,6 +4406,10 @@ def apply_snapshot_items(cursor, coll: policy.Collection, items: Sequence[Mappin
     has never held are inserted in bulk; everything else goes through the
     per-record path (last writer wins, conflicts, hooks). ``existed`` names
     sessions whose rows the caller read in this transaction (#1222).
+
+    A chat whose packed events cannot be opened or put back fails the page
+    (``session_event_store.BLOCK_ERRORS``): the caller must not record what it
+    carried as received.
     """
     items = list(items)
     touched: List[Tuple[str, str, str]] = []
@@ -4533,9 +4599,11 @@ def _insert_fresh_events(cursor, coll: policy.Collection, items: Sequence[Mappin
         seqs = [candidates[index]["seq"] for index in indexes]
         cursor.execute("SELECT seq FROM session_events WHERE session_id = %s AND seq >= %s AND seq <= %s",
                        (session_id, min(seqs), max(seqs)))
-        held = {int(row["seq"]) for row in cursor.fetchall()}
+        held = {int(row["seq"]) for row in cursor.fetchall()} | session_event_store.in_blocks(
+            cursor, session_id, seqs)
+        held_ids = session_event_store.packed_ids(cursor, session_id, [candidates[index]["id"] for index in indexes])
         for index in indexes:
-            if candidates[index]["seq"] in held:
+            if candidates[index]["seq"] in held or candidates[index]["id"] in held_ids:
                 del candidates[index]
         # A merged delta run is involved: the per-record path applies its rule (#1278).
         if events_db.delta_rows_need_fitting(

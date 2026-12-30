@@ -684,6 +684,9 @@ def _run_column_migrations(cursor: Any) -> None:
     from app.db.schema_postgres import create_fluid_event_blocks
 
     create_fluid_event_blocks(cursor)
+    from app.db.session_event_store import create_schema as create_session_event_blocks
+
+    create_session_event_blocks(cursor)
 
     # Session messages profile tracking (v30)
     if table_exists(cursor, "session_messages"):
@@ -3355,9 +3358,10 @@ RETIRED_ASSISTANT_HOMES_MARKER = "migration:retired_assistant_homes"
 #: How deep Task workers can nest under a home (task_tool_max_depth is 5).
 _ASSISTANT_HOME_WORKER_DEPTH = 16
 #: Session-scoped rows with no foreign key to ``sessions`` (``app.db.sessions``
-#: ``_SESSION_RUNTIME_TABLES``, plus armed wake-ups).
+#: ``_SESSION_RUNTIME_TABLES``, plus armed wake-ups). The event log is one more;
+#: ``app.db.session_event_store`` deletes from it.
 _ASSISTANT_HOME_RUNTIME_TABLES = (
-    "turns", "session_events", "session_event_counters", "runs",
+    "turns", "session_event_counters", "runs",
     "pending_interactions", "background_tasks", "pending_wakeups", "session_stops",
 )
 #: Transcript stores keyed by the session's ``sdk_session_id``. The fluid event
@@ -3473,6 +3477,10 @@ def _retire_assistant_home(cursor) -> List[str]:
         from app.db.stop_receipts import prune_consumed
         for session_id in ids:
             prune_consumed(cursor, session_id=session_id)
+        from app.db import session_event_store
+        if table_exists(cursor, "session_events"):
+            for session_id in ids:
+                session_event_store.delete(cursor, session_id, keep_versions=True)
         # Pending authority survives retirement of its mutable turn/session.
         for table in _ASSISTANT_HOME_RUNTIME_TABLES:
             if table_exists(cursor, table):
@@ -3747,7 +3755,7 @@ def migrations_fingerprint() -> str:
         schema_postgres, mobile_hub, network, owner_state, working_record, watches, watch_delivery,
         session_mode_migration, session_archive_migration, model_provider_slots, project_setup, stop_notices,
         project_catalog_aliases, terminal_device_links, agent_actions, agent_posts, agent_chat, agent_tasks,
-        task_runs, spending_limits, browser_signins,
+        task_runs, spending_limits, browser_signins, session_event_store,
     )
     from app.core import owner_auth
 
@@ -3759,7 +3767,7 @@ def migrations_fingerprint() -> str:
         sys.modules[__name__], schema_postgres, mobile_hub, owner_auth, network, owner_state,
         working_record, watches, watch_delivery, session_mode_migration, session_archive_migration, model_provider_slots,
         project_setup, stop_notices, project_catalog_aliases, terminal_device_links, agent_actions, agent_posts,
-        agent_chat, agent_tasks, task_runs, spending_limits, browser_signins,
+        agent_chat, agent_tasks, task_runs, spending_limits, browser_signins, session_event_store,
     ):
         path = getattr(module, "__file__", None)
         if not path:

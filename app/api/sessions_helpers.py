@@ -1442,6 +1442,8 @@ def attach_event_positions(messages: list[dict], session_id: str) -> None:
         return
     try:
         projected, _ = load_event_messages(session_id)
+    except DamagedBlockError:
+        raise
     except Exception:
         # A temporarily unavailable log must not destroy the richer local
         # transcript or claim a position that could clear an unanswered mark.

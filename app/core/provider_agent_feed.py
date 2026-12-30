@@ -52,6 +52,8 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from app.core.query_streaming import is_card_result_tool
+from app.db.event_blocks import DamagedBlockError
+from app.db.session_event_store import leave_out
 
 logger = logging.getLogger(__name__)
 
@@ -788,10 +790,18 @@ class WorkerFeedGroup:
             for _ in range(MAX_DRAIN_BATCHES):
                 if not pending:
                     break
-                rows = await asyncio.to_thread(
-                    session_events_db.get_events_multi,
-                    dict(pending), DRAIN_BATCH * len(pending),
-                )
+                try:
+                    rows = await asyncio.to_thread(
+                        session_events_db.get_events_multi,
+                        dict(pending), DRAIN_BATCH * len(pending),
+                    )
+                except DamagedBlockError as exc:
+                    # Whose it is does not matter: one by one, the others go on.
+                    if len(feeds) == 1:
+                        leave_out(feeds[0].worker_session_id, "Showing a worker's progress", exc)
+                        break
+                    alone = [await self._read_batches([feed]) for feed in feeds]
+                    return {sid: rows for found in alone for sid, rows in found.items()}
                 if not rows:
                     break
                 grouped: Dict[str, List[Dict[str, Any]]] = {}

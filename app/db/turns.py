@@ -45,7 +45,7 @@ from typing import Any, Callable, Collection, Dict, List, Optional
 import psycopg2
 
 from app.core.config import settings
-from app.db import generation_jobs
+from app.db import generation_jobs, session_event_store
 from app.db.base import after_commit, get_db, get_lease_db, parse_jsonb as _parse_json
 from app.db.compat import phs
 from app.db.query_recovery import RECOVERY_ERROR
@@ -1517,23 +1517,17 @@ def start_turn(
             queued["payload"].setdefault("accepted_input_order", queued["insert_order"])
             queued["payload"]["execution_defaults"] = _execution_defaults(cursor, queued)
             if can_resume is not None:
+                never_ran = _withdrawn_unstarted(cursor, candidate["session_id"])
                 cursor.execute(
                     "SELECT * FROM turns WHERE session_id=%s AND state <> 'queued' "
                     "AND COALESCE(stop_reason, '') <> 'steered' "
                     # A progress note moved to the held store (#960) never ran;
                     # it must not stand between a parked turn and its wake.
                     "AND NOT (state='aborted' AND COALESCE(stop_reason, '')='held_progress') "
-                    # Skip only withdrawals that never executed. Crash recovery
-                    # clears started_at, but a durable start receipt must still
-                    # prevent resuming across a turn that actually ran.
-                    "AND NOT (state='aborted' AND started_at IS NULL "
-                    "AND COALESCE(stop_reason, '')='removed_from_queue' "
-                    "AND NOT EXISTS (SELECT 1 FROM session_events e "
-                    "WHERE e.session_id=turns.session_id AND e.turn_id=turns.id "
-                    "AND e.event_type='turn.started')) "
-                    "ORDER BY position DESC, insert_order DESC, created_at DESC, id DESC "
+                    + (f"AND id NOT IN ({', '.join(['%s'] * len(never_ran))}) " if never_ran else "")
+                    + "ORDER BY position DESC, insert_order DESC, created_at DESC, id DESC "
                     "LIMIT 1 FOR UPDATE",
-                    (candidate["session_id"],),
+                    (candidate["session_id"], *never_ran),
                 )
                 previous = _row(cursor.fetchone())
                 if (queued and previous and previous["state"] == "parked"
@@ -2129,6 +2123,20 @@ def _holds_unsent_owner_words(row: Optional[Dict[str, Any]]) -> bool:
     return source in ("user", "queue")
 
 
+def _withdrawn_unstarted(cursor: Any, session_id: str) -> List[str]:
+    """The withdrawn turns that never executed. Crash recovery clears
+    ``started_at``, but a durable start receipt must still prevent resuming
+    across a turn that actually ran."""
+    cursor.execute("SELECT id FROM turns WHERE session_id=%s AND state='aborted' AND started_at IS NULL "
+                   "AND COALESCE(stop_reason, '')='removed_from_queue'", (session_id,))
+    ids = [row["id"] for row in cursor.fetchall()]
+    if not ids:
+        return []
+    started = {row["turn_id"] for row in session_event_store.read(
+        cursor, session_id, ("turn_id",), types=("turn.started",))}
+    return [turn_id for turn_id in ids if turn_id not in started]
+
+
 def _already_in_transcript(cursor: Any, row: Dict[str, Any], *, own: bool = False) -> bool:
     """Whether a run of this row already recorded its message (crash recovery
     puts a started turn back in the queue with no other mark of that).
@@ -2138,18 +2146,22 @@ def _already_in_transcript(cursor: Any, row: Dict[str, Any], *, own: bool = Fals
     ``own`` leaves out rows recorded under this turn for another message: one
     steered into it, or one Stop kept as "Not sent".
     """
-    sql = ("SELECT 1 FROM session_events WHERE session_id=%s AND turn_id=%s "
-           "AND event_type='message.user'")
-    params = [row["session_id"], row["id"]]
+    sql, params = ["1 = 1"], []
     accepted = (row.get("payload") or {}).get("accepted_input_id")
     if accepted:
-        sql += " AND payload->>'accepted_input_id'=%s"
+        sql.append("payload->>'accepted_input_id'=%s")
         params.append(accepted)
     if own:
-        sql += (" AND payload->>'queued_turn_id' IS NULL "
-                "AND COALESCE(CAST(payload->>'checkpoint_backed' AS TEXT), '') NOT IN ('false','0')")
-    cursor.execute(sql + " LIMIT 1", params)
-    return cursor.fetchone() is not None
+        sql.append("payload->>'queued_turn_id' IS NULL "
+                   "AND COALESCE(CAST(payload->>'checkpoint_backed' AS TEXT), '') NOT IN ('false','0')")
+
+    def matches(event: session_event_store.PackedRow) -> bool:
+        return ((not accepted or event.at(("accepted_input_id",)) == accepted)
+                and (not own or (event.at(("queued_turn_id",)) is None
+                                 and event.at(("checkpoint_backed",)) not in ("false", "0"))))
+
+    return session_event_store.has(cursor, row["session_id"], types=("message.user",), turn_id=row["id"],
+                                   match=session_event_store.Match(" AND ".join(sql), tuple(params), matches))
 
 
 def earlier_run(row: Dict[str, Any]) -> tuple[bool, Optional[List[str]]]:
@@ -2167,35 +2179,28 @@ def earlier_run(row: Dict[str, Any]) -> tuple[bool, Optional[List[str]]]:
     voice handoff, a steer put back) never shows there, so a crash of such a
     resumed turn goes unseen: joined texts, rather than a finished answer lost.
     """
-    key = (row["session_id"], row["id"])
+    session_id, turn_id = row["session_id"], row["id"]
     payload = row.get("payload") or {}
     with get_db() as conn:
         cursor = conn.cursor()
         recorded = _already_in_transcript(cursor, row, own=True)
         if payload.get("accepted_input_id") and not recorded:
             return False, None
-        cursor.execute(
-            "SELECT seq, event_type FROM session_events WHERE session_id=%s AND turn_id=%s "
-            "AND event_type IN ('turn.started','turn.parked','turn.completed','turn.aborted') "
-            "ORDER BY seq DESC LIMIT 1", key,
-        )
-        last = cursor.fetchone()
+        last = session_event_store.last(
+            cursor, session_id, ("seq", "event_type"), turn_id=turn_id,
+            types=("turn.started", "turn.parked", "turn.completed", "turn.aborted"))
         if last is None or last["event_type"] != "turn.started":
             return recorded, None
-        cursor.execute(
-            "SELECT event_type, payload->>'tool_use_id' AS tool_id, payload->>'task_id' AS task_id, "
-            "CASE WHEN event_type='system.note' THEN payload END AS note "
-            "FROM session_events WHERE session_id=%s AND turn_id=%s AND seq > %s "
-            "AND event_type IN ('tool.use','tool.result','subagent.started','system.note') ORDER BY seq",
-            (*key, last["seq"]),
-        )
         calls: Dict[str, None] = {}
         closed = set()
-        for event in cursor.fetchall():
+        for event in session_event_store.read(
+                cursor, session_id, ("event_type", "payload"), after=last["seq"], turn_id=turn_id,
+                types=("tool.use", "tool.result", "subagent.started", "system.note"), payload_of=("system.note",),
+                text={"tool_id": ("tool_use_id",), "task_id": ("task_id",)}):
             if event["event_type"] == "tool.use":
                 calls[event["tool_id"]] = None
             elif event["event_type"] == "system.note":
-                if discards_attempt("system.note", _parse_json(event["note"])):
+                if discards_attempt("system.note", _parse_json(event["payload"])):
                     # Only this attempt's calls can be open: an earlier one's all returned.
                     calls.clear()
             else:

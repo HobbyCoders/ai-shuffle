@@ -251,16 +251,12 @@ def _last_delivered_away(session_id: str) -> bool:
     This session-scoped fallback covers those sessions without treating a chat
     which merely had its flag toggled as having received an Away instruction.
     """
+    from app.db import session_event_store
     from app.db.base import get_db
 
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute(
-            "SELECT payload FROM session_events WHERE session_id=%s "
-            "AND event_type=%s ORDER BY seq DESC LIMIT 1",
-            (session_id, _CONTEXT_EVENT),
-        )
-        row = cursor.fetchone()
+        row = session_event_store.last(cursor, session_id, ("payload",), types=(_CONTEXT_EVENT,))
         if row:
             payload = row["payload"]
             if isinstance(payload, str):

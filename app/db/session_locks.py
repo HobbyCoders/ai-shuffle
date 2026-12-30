@@ -67,10 +67,23 @@ Who takes what (keep this table and the code in step):
     waiting for S). The accepted token's own header is in that scan: the
     receive flow installs it and commits before acceptance can start.
   - transcript reinstall (``transcripts.install_owner_log``): N, then R, C, S
-    (``lock_session_runtime``), and reads the owner only after S.
+    (``lock_session_runtime``), and reads the owner only after S, where it
+    also looks again for its queue entry: a clear (R, C, S) removes that.
   - delta compaction (``session_events._compact_session_deltas``): C alone,
     ``SKIP LOCKED``, before it reads the rows it rewrites. Held to commit; a
     session whose counter is busy waits for the next maintenance pass.
+  - packing old events into ``session_event_blocks``
+    (``session_event_store.move_into_block``): C alone, ``SKIP LOCKED``, then
+    the block, its rows and their ``sync_records``, all level 9. Unpacking
+    (``make_writable``): C, which its caller holds already, then the same.
+    Leaving a network (``engine.leave_network``): N, then the blocks table
+    (``EXCLUSIVE``, level 9), which waits for every packing or unpacking in
+    progress, then ``sync_records``; so whoever has touched a block must not
+    ask for N any more. The
+    one writer that comes without C is a session tombstone
+    (``_delete_mirrored_session_runtime``), so ``session_event_store.delete``
+    locks blocks, then rows, then blocks again: it waits for a packing or
+    unpacking in progress and removes what that left.
   - source commit (``handoff._commit``): N, then its lease and hold runs in
     one sorted lock (``lock_handoff_holds``), then S. Its retry of an already
     transferred move and the cleanup after a refused commit lock only the
@@ -112,7 +125,8 @@ a foreign key (audit these when adding one; a new path must join the table):
   - header deletes: ``handoff._delete_history`` (under H) and publication's
     own token (under H). Retention and purge jobs never delete chats or
     headers (their ``sessions`` batches are UPDATEs), and leaving a network
-    deletes only the dependency-free sync and membership tables.
+    deletes only the dependency-free sync and membership tables and
+    clears the sync versions in ``session_event_blocks``.
 """
 import threading
 import zlib

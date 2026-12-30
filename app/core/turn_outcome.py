@@ -11,8 +11,9 @@ instead of on ``AutomationManager``.
 
 The log is the record: :func:`final_turn_outcome` reads the session's LAST
 terminal turn event and :func:`extract_final_assistant_text` concatenates the
-text deltas of that same latest attempt (including a park). Neither raises — an unreadable log
-yields an empty outcome, which callers treat as "nothing derivable".
+text deltas of that same latest attempt (including a park). An unreadable log
+yields an empty outcome, which callers treat as "nothing derivable"; only a log
+with a damaged block raises, so that it never passes for an empty one.
 Callers holding a submitted turn's receipt pass ``turn_id`` to both readers;
 that selects only its latest attempt even if a later turn has already finished.
 """
@@ -22,6 +23,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
+from app.db.event_blocks import DamagedBlockError
 from app.db.session_questions import surviving_events
 
 logger = logging.getLogger(__name__)
@@ -30,12 +32,14 @@ logger = logging.getLogger(__name__)
 def load_session_events(session_id: str, from_seq: int = 0) -> List[Dict[str, Any]]:
     """Read the V2 ``session_events`` log for a session in seq order, whole or
     after ``from_seq``.
-    Never raises — a reader error yields ``[]`` (the callers treat an empty
-    log as "no derivable outcome")."""
+    A reader error yields ``[]`` (the callers treat an empty log as "no
+    derivable outcome"); a damaged block raises ``DamagedBlockError``."""
     from app.db import session_events as session_events_db
 
     try:
         return session_events_db.read_events(session_id, from_seq)
+    except DamagedBlockError:
+        raise
     except Exception:  # noqa: BLE001
         return []
 
@@ -46,6 +50,8 @@ def _load_latest_attempt(session_id: str, turn_id: str | None) -> List[Dict[str,
 
     try:
         start = session_events_db.get_last_lifecycle_event(session_id, ("turn.started",), turn_id=turn_id)
+    except DamagedBlockError:
+        raise
     except Exception:  # noqa: BLE001
         return []
     # No start (a backfilled log, an unknown id): the whole log decides.
