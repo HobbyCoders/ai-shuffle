@@ -197,7 +197,7 @@ def _status(owner: bool = False) -> dict:
         return base
     from app.network import handoff
     handoff.recover_revoked_transfers()
-    counts = store.count_records()
+    counts = store.count_records(estimate_events=True)
     base.update({
         "handoff_transfers": handoff.transfer_recovery_status(),
         "network": ctx.summary(),

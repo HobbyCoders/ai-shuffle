@@ -18,6 +18,8 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+import psycopg2
+
 from app.db.base import (background_database_work, fetch_dicts, get_db, row_to_dict, rows_to_list,
                          utc_now_iso as _now)
 
@@ -1616,7 +1618,13 @@ def prune_session_deletions(cursor) -> int:
 
 
 def records_for_collection(cursor, collection: str) -> Dict[str, dict]:
-    cursor.execute("SELECT * FROM sync_records WHERE collection = %s", (collection,))
+    """What a whole scan compares a collection's rows with: origin, content hash and deleted.
+
+    Only the columns ``idx_sync_records_catalog`` carries
+    (``app.db.sync_record_index``): any other one costs a table page per row.
+    """
+    cursor.execute("SELECT record_id, origin_device_id, content_hash, deleted FROM sync_records "
+                   "WHERE collection = %s", (collection,))
     return {r["record_id"]: r for r in fetch_dicts(cursor)}
 
 
@@ -1641,14 +1649,41 @@ def records_with_prefixes(cursor, collection: str, prefixes: List[str]) -> Dict[
             if any(r["record_id"].startswith(prefix) for prefix in prefixes)}
 
 
-def count_records(_conn=None) -> Dict[str, int]:
+# Below this many ``sync_records`` pages (64 MB) a status read counts them all.
+_COUNT_EVENTS_MAX_PAGES = 8192
+
+
+def count_records(_conn=None, *, estimate_events: bool = False) -> Dict[str, int]:
+    """Live records per collection.
+
+    Counting the transcript's reads the whole table: gigabytes on a worker
+    with a long history. With ``estimate_events`` a table that large gets its
+    ``session_events`` number from PostgreSQL's row estimate instead; every
+    other collection is still counted.
+    """
+    live = "SELECT collection, COUNT(*) AS n FROM sync_records WHERE deleted = FALSE"
+
     def _query(cursor):
-        cursor.execute("SELECT collection, COUNT(*) AS n FROM sync_records WHERE deleted = FALSE GROUP BY collection")
-        return {r["collection"]: int(r["n"]) for r in cursor.fetchall()}
+        total = _large_table_rows(cursor) if estimate_events else None
+        cursor.execute(live + (" AND collection <> 'session_events'" if total else "") + " GROUP BY collection")
+        counts = {r["collection"]: int(r["n"]) for r in cursor.fetchall()}
+        if total:
+            counts["session_events"] = max(0, total - sum(counts.values()))
+        return counts
     if _conn is not None:
         return _query(_conn.cursor())
     with get_db() as conn:
         return _query(conn.cursor())
+
+
+def _large_table_rows(cursor) -> Optional[int]:
+    """PostgreSQL's row estimate for ``sync_records`` when it is too large to count, else None."""
+    if not isinstance(cursor, psycopg2.extensions.cursor):
+        return None
+    cursor.execute("SELECT reltuples::bigint AS n FROM pg_class WHERE oid = to_regclass('sync_records') "
+                   "AND relpages > %s AND reltuples > 0", (_COUNT_EVENTS_MAX_PAGES,))
+    row = cursor.fetchone()
+    return int(row["n"]) if row else None
 
 
 # ---------------------------------------------------------------------------
@@ -1870,7 +1905,18 @@ def delete_conflict(conflict_id: int) -> bool:
 
 def expire_conflicts(*, stop=None) -> int:
     from app.db.retention import mutate_batches
-    expired = mutate_batches("sync_conflicts", "expires_at <= %s", (_now(),), stop=stop)
+    if stop is not None and stop.is_set():
+        return 0
+    # Every conflict is kept equally long, so the lowest ids expire first: stop
+    # at the first one still kept instead of reading the whole table each time.
+    # One that expires out of order (the clock moved) goes once it is reached.
+    now = _now()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT MIN(id) AS id FROM sync_conflicts WHERE expires_at > %s", (now,))
+        kept = cursor.fetchone()["id"]
+    where, params = ("expires_at <= %s", (now,)) if kept is None else ("expires_at <= %s AND id < %s", (now, kept))
+    expired = mutate_batches("sync_conflicts", where, params, stop=stop)
     if stop is None or not stop.is_set():
         _sweep_kept_bytes(None)
     return expired

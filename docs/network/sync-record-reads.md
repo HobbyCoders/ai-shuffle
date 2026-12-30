@@ -1,0 +1,49 @@
+# What the recurring sync reads touch
+
+The scanner compares the whole catalog at least once a minute, and a running
+turn wakes a narrow pass up to every two seconds. What these passes read stays
+in PostgreSQL's and the kernel's page cache all day, so it is what a worker's
+memory settles at. Two tables grow with every transcript event: `sync_records`
+(one row per event, against some ten thousands for every other collection) and
+`session_events`. No recurring read may walk either one.
+
+- **Whole collections** (`app/db/network.py`, `records_for_collection`) come from
+  `idx_sync_records_catalog`, a partial covering index without the
+  `session_events` rows. `app/db/sync_record_index.py` builds it online after
+  startup. Every query is correct without it, only slower. Reading another
+  column there costs one table page per record again: add it to the index first.
+- **Unpublished events** (`app/network/catalog.py`, `_MAYBE_UNPUBLISHED`) are
+  looked for only where `session_event_counters.next_seq` is past the published
+  cursor. This needs every writer of `session_events` to raise the counter in the
+  same transaction to at least the highest `seq` it inserts.
+- **Failed chats** (`app/db/turns.py`, `sessions_with_failed_latest_turn`) ranks
+  only the turns of chats that have an aborted turn, an error or a failed baseline.
+- **Status counts** (`count_records(estimate_events=True)`) count every
+  collection but `session_events`, which comes from PostgreSQL's row estimate
+  once the table passes 64 MB.
+- **Conflict expiry** stops at the first conflict it still keeps.
+
+An index entry needs its table page until VACUUM marks that page all-visible.
+Database maintenance vacuums every four hours. PostgreSQL leaves pages with a
+dead row unmarked until they reach 2% of the table, so `sync_record_index`
+also cleans up at a fixed 4,000 pages, at most once a day.
+
+## Measurement
+
+Synthetic PostgreSQL 16 database, `shared_buffers` 128 MB: 12,410 sessions,
+38,565 turns and 66,922 catalog records scattered among the event records.
+"Distinct" is the number of different pages one full pass, one narrow pass, the
+backlog check and conflict expiry touch together.
+
+| | 2.4M event records | 9.7M event records |
+| --- | ---: | ---: |
+| Distinct pages per cycle, before | 60,862 (475 MB) | 72,129 (564 MB) |
+| Distinct pages per cycle, after | 14,629 (114 MB) | 14,481 (113 MB) |
+| Status count, before → after | 262 → 13 ms | 2,297 → 13 ms |
+
+Block *hits* do not fall as far as distinct pages: an index-only scan looks up
+the same few visibility-map pages again and again.
+
+`tests/core/network/test_sync_record_reads_postgres.py` checks each read against
+the query it replaced, and fails when a whole quiet cycle reads more of the two
+large tables after they grow.

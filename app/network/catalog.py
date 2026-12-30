@@ -45,6 +45,22 @@ MAX_EVENT_BYTES = (1 << 22) * 3 // 4 - 4096
 # scanner reads it (``take_events_backlog``) to rest less between passes.
 _events_backlog = False
 
+# Opens a subquery on the sessions that can have unpublished events; callers
+# add filters on ``s`` and close it. ``session_event_counters`` holds at least
+# the log's highest seq (each writer raises it with the rows it inserts, in one
+# transaction), so a published cursor that has reached it needs no look at the
+# log. That leaves the index of the largest table alone when nothing is new. A
+# counter may be ahead of the log (a reserved or merged-away tail), so the log
+# still decides. MATERIALIZED keeps that check, and a held session's
+# ``sync_records`` lookup, off the sessions this drops.
+_MAYBE_UNPUBLISHED = (
+    "WITH behind AS MATERIALIZED ("
+    "SELECT s.id, s.updated_at, s.is_worker, s.owner_device_id, s.instance_id, c.published_seq "
+    "FROM sessions s LEFT JOIN network_catalog_cursors c ON c.session_id = s.id "
+    "LEFT JOIN session_event_counters k ON k.session_id = s.id "
+    "WHERE (c.published_seq IS NULL OR c.published_seq = 0 "
+    "OR k.next_seq IS NULL OR k.next_seq > c.published_seq)")
+
 
 def has_events_backlog(*, ctx: Optional[engine.NetworkContext] = None) -> bool:
     """Events not yet in the outbox; op watermarks alone cannot describe these."""
@@ -54,13 +70,13 @@ def has_events_backlog(*, ctx: Optional[engine.NetworkContext] = None) -> bool:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=HISTORY_DAYS)).isoformat()
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("""
-            SELECT 1 FROM sessions s
-            LEFT JOIN network_catalog_cursors c ON c.session_id = s.id
-            WHERE (s.owner_device_id = %s OR (s.owner_device_id IS NULL AND s.instance_id = %s))
-                AND (s.updated_at >= %s OR s.updated_at IS NULL)
-                AND EXISTS (SELECT 1 FROM session_events e WHERE e.session_id = s.id
-                    AND e.seq > COALESCE(c.published_seq, 0))
+        cursor.execute(f"""
+            SELECT 1 FROM ({_MAYBE_UNPUBLISHED}
+                    AND (s.owner_device_id = %s OR (s.owner_device_id IS NULL AND s.instance_id = %s))
+                    AND (s.updated_at >= %s OR s.updated_at IS NULL)
+                ) SELECT * FROM behind) owned
+            WHERE EXISTS (SELECT 1 FROM session_events e WHERE e.session_id = owned.id
+                AND e.seq > COALESCE(owned.published_seq, 0))
             LIMIT 1
         """, (ctx.device_id, _my_instance_id(), cutoff))
         return cursor.fetchone() is not None
@@ -101,47 +117,45 @@ def _owned_session_ids(cursor, device_id: str, *, recent_only: bool, include_hel
     old session whose transcript was already published still qualifies when
     it has new events: settling appends a receipt without touching
     ``updated_at`` (#1921). An old transcript never published stays on
-    demand (``hydrate``). Costs one existence check per published session,
-    so the frequent all-session probe leaves it off.
+    demand (``hydrate``). The frequent all-session probe leaves it off.
     """
-    sql = ("SELECT id, updated_at, is_worker FROM sessions "
-           "WHERE (owner_device_id = %s OR (owner_device_id IS NULL AND instance_id = %s))")
-    params: List[Any] = [device_id, _my_instance_id()]
+    if session_ids is not None and not session_ids:
+        return []
+    owner = "(s.owner_device_id = %s OR (s.owner_device_id IS NULL AND s.instance_id = %s)"
+    owner_params: List[Any] = [device_id, _my_instance_id()]
     if include_held:
-        sql = ("SELECT s.id, s.updated_at, s.is_worker FROM sessions s "
-               "LEFT JOIN sync_records r ON r.collection = 'sessions' AND r.record_id = s.id "
-               "WHERE (s.owner_device_id = %s OR (s.owner_device_id IS NULL AND s.instance_id = %s) "
-               "OR (s.owner_device_id IS NOT NULL AND s.owner_device_id <> %s AND s.instance_id IS NOT NULL "
-               "AND (r.origin_device_id IS NULL OR r.origin_device_id = %s)))")
-        params = [device_id, _my_instance_id(), device_id, device_id]
+        # One lookup per session of that legacy shape, never a walk of the
+        # catalog's records. No record reads as our own: nobody has spoken.
+        owner += (" OR (s.owner_device_id IS NOT NULL AND s.owner_device_id <> %s AND s.instance_id IS NOT NULL "
+                  "AND COALESCE((SELECT r.origin_device_id FROM sync_records r "
+                  "WHERE r.collection = 'sessions' AND r.record_id = s.id), %s) = %s)")
+        owner_params += [device_id, device_id, device_id]
+    owner += ")"
+    where = ""
+    params: List[Any] = []
     if session_ids is not None:
-        if not session_ids:
-            return []
-        sql += f" AND {'s.id' if include_held else 'id'} IN ({', '.join(['%s'] * len(session_ids))})"
+        where += f" AND s.id IN ({', '.join(['%s'] * len(session_ids))})"
         params.extend(session_ids)
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=HISTORY_DAYS)).isoformat() if recent_only else None
-    tails = cutoff is not None and unpublished_only and published_tails
-    if cutoff is not None and not tails:
-        column = "s.updated_at" if include_held else "updated_at"
-        sql += f" AND ({column} >= %s OR {column} IS NULL)"
-        params.append(cutoff)
+    if recent_only:
+        tails = " OR c.published_seq > 0" if unpublished_only and published_tails else ""
+        where += f" AND (s.updated_at >= %s OR s.updated_at IS NULL{tails})"
+        params.append((datetime.now(timezone.utc) - timedelta(days=HISTORY_DAYS)).isoformat())
     if unpublished_only:
-        # One indexed existence check per eligible session, rather than two
-        # client/server round trips for every already-published transcript.
+        # One statement and no log read for an already-published transcript,
+        # rather than two client/server round trips for each.
         # Missing/zero cursors still visit the publisher so a cleared stream
         # can retract its old tail before publishing replacement events.
         # Top-level chats first, then sub-agent transcripts (#1978); within
         # each, recently active sessions first: the chat the owner has open
         # must not wait behind an old or delegated backlog.
-        recent = ""
-        if tails:
-            recent = "(owned.updated_at >= %s OR owned.updated_at IS NULL OR c.published_seq > 0) AND "
-            params.append(cutoff)
-        sql = (f"SELECT owned.id FROM ({sql}) owned "
-               "LEFT JOIN network_catalog_cursors c ON c.session_id = owned.id "
-               f"WHERE {recent}(c.published_seq IS NULL OR c.published_seq = 0 OR EXISTS ("
-               "SELECT 1 FROM session_events e WHERE e.session_id = owned.id AND e.seq > c.published_seq)) "
-               "ORDER BY COALESCE(owned.is_worker, FALSE), owned.updated_at DESC, owned.id")
+        sql = (f"SELECT s.id FROM ({_MAYBE_UNPUBLISHED}{where}) SELECT * FROM behind) s "
+               f"WHERE {owner} AND (s.published_seq IS NULL OR s.published_seq = 0 OR EXISTS ("
+               "SELECT 1 FROM session_events e WHERE e.session_id = s.id AND e.seq > s.published_seq)) "
+               "ORDER BY COALESCE(s.is_worker, FALSE), s.updated_at DESC, s.id")
+        params += owner_params
+    else:
+        sql = f"SELECT s.id FROM sessions s WHERE {owner}{where}"
+        params = owner_params + params
     cursor.execute(sql, tuple(params))
     return [r["id"] for r in cursor.fetchall()]
 

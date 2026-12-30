@@ -78,7 +78,7 @@ curl http://localhost:8000/api/v1/network/status \
   -H "Authorization: Bearer aih_your_key"
 ```
 
-**Response:** always `device` (`device_id`, `fingerprint`), `enrolled`, `platform`, `version`, `revision` (short running build SHA, or `null` when unknown), `instance_id`. Outside a network it adds `enrollment` (an in-flight join, or `null`). In a network it adds `network` (`network_id`, `name`, `member_count`, `key_version`, ...), `members`, `pending_joins`, `sync` (`records`, `ops`, `holes`, `peers`, `conflicts`), `recovery` and `hub`.
+**Response:** always `device` (`device_id`, `fingerprint`), `enrolled`, `platform`, `version`, `revision` (short running build SHA, or `null` when unknown), `instance_id`. Outside a network it adds `enrollment` (an in-flight join, or `null`). In a network it adds `network` (`network_id`, `name`, `member_count`, `key_version`, ...), `members`, `pending_joins`, `sync` (`records` per collection, where `session_events` is an estimate on a worker with a long history; `ops`, `holes`, `peers`, `conflicts`), `recovery` and `hub`.
 
 ### GET /api/v1/network/policy
 
