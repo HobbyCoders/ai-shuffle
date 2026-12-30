@@ -68,7 +68,8 @@ def test_inline_html_is_stored_and_the_agent_told_what_to_do_next(chat):
     failed, body = show(chat, html=PAGE, path="  ")
     assert not failed and body["success"]
     assert stored(body) == PAGE.encode()
-    assert "Do not link, repeat or describe" in body["note"] and "again" in body["note"]
+    assert "state the answer and its key numbers in a sentence or two" in body["note"]
+    assert "Do not link the page, restate the rest of it" in body["note"] and "again" in body["note"]
     assert "will_not_load" not in body
     assert "/" not in body["page_id"]  # Not a URL the agent could embed as well.
     assert [p for p in chat.iterdir() if p.name != ".git"] == []
@@ -178,6 +179,56 @@ def test_a_no_project_chat_reads_only_its_attachments(chat, tmp_path, monkeypatc
     assert failed and "attached to it" in body["error"]
 
 
+def test_the_owners_coordinating_chat_shows_only_what_it_may_read_without_asking(chat, tmp_path, monkeypatch):
+    from app.core import coordinator_files, session_modes, session_orchestration
+
+    uploads = tmp_path / "chat-uploads"
+    uploads.mkdir()
+    monkeypatch.setattr(session_modes, "chat_uploads_dir", lambda: uploads)
+    monkeypatch.setattr(coordinator_files, "roots", lambda: [uploads, chat])
+    monkeypatch.setattr(session_orchestration, "is_owner_session", lambda _sid: True)
+    lane = PageFiles(chat_lane=True, owner_coordinator=True)
+    (uploads / "page.html").write_text(PAGE)
+    for name in ("page.html", "secrets.html"):
+        (chat / name).write_text(PAGE)
+    os.symlink(chat / "secrets.html", chat / "linked.html")
+    for path in ("page.html", str(chat / "page.html")):
+        assert not show(chat, path=path, pages=lane)[0]
+    for name in ("secrets.html", "linked.html"):
+        failed, body = show(chat, path=str(chat / name), pages=lane)
+        assert failed and "permission rule" in body["error"]
+
+
+@pytest.mark.parametrize("mode, config, readable", [
+    ("code", {}, True),
+    ("code", {"disallowed_tools": ["Read"]}, False),
+    ("code", {"disallowed_tools": ["mcp__attachments__Read"]}, False),
+    ("code", {"allowed_tools": ["mcp__builtins__ShowPage"]}, False),
+    ("code", {"allowed_tools": ["mcp__builtins__ShowPage", "mcp__attachments__Read"]}, False),
+    ("code", {"allowed_tools": ["mcp__builtins__ShowPage", "Read"]}, True),
+    ("chat", {}, True),
+    ("chat", {"disallowed_tools": ["Read"]}, False),
+    ("chat", {"disallowed_tools": ["mcp__attachments__*"]}, False),
+    ("chat", {"allowed_tools": ["mcp__builtins__ShowPage"]}, False),
+    ("chat", {"allowed_tools": ["mcp__builtins__ShowPage", "Read"]}, True),
+])
+def test_a_path_needs_the_reader_the_chats_own_lane_uses(mock_db, monkeypatch, mode, config, readable):
+    import app.core.query_options as qo
+    from app.db import api_users, sessions
+    from app.mcp import builtin_tools
+
+    api_users.create_api_user("user", "User", "hash")
+    sessions.create_session("lane", "default", mode=mode, api_user_id="user" if mode == "chat" else None)
+    built = {}
+    real = builtin_tools.create_builtin_tools_server
+    monkeypatch.setattr(builtin_tools, "create_builtin_tools_server",
+                        lambda *args, **kw: built.update(kw) or real(*args, **kw))
+    qo.build_options_from_profile(
+        profile={"id": "t", "config": {"model": "opus", "tools_preset": "claude_code", **config}},
+        session_id="lane")
+    assert (built["pages"].readable, built["pages"].chat_lane) == (readable, mode == "chat")
+
+
 def test_blocked_references_are_named_and_the_page_is_still_shown(chat):
     failed, body = show(chat, html=(
         '<link rel="stylesheet" href="https://cdn.example/a.css"><script src="https://cdn.example/chart.js"></script>'
@@ -247,7 +298,7 @@ def test_the_transcript_keeps_the_start_of_an_inline_page_only():
         assert shown["title"] == "T" and len(shown["html"]) < 2100
         # The history views' own cap leaves it alone rather than cutting twice.
         assert cap_tool_input(shown) == (shown, False)
-    other, = _translate_shared({"type": "tool_use", "id": "t", "name": "Write",
-                                "input": {"html": html}}, "s")
-    assert other["payload"]["input"]["html"] == html
+    for name in ("Write", "mcp__other__ShowPage", "mcp__fluid_bundled__mcp__other__ShowPage"):
+        other, = _translate_shared({"type": "tool_use", "id": "t", "name": name, "input": {"html": html}}, "s")
+        assert other["payload"]["input"]["html"] == html
     assert show_page.display_input("mcp__builtins__ShowPage", {"html": PAGE}) == {"html": PAGE}

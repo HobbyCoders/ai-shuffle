@@ -82,13 +82,15 @@ def test_the_default_says_when_to_show_a_page_and_leaves_the_rest_to_the_tool():
 
 
 def test_a_chat_without_show_page_is_told_to_link_a_file_instead():
-    text = without_show_page(DEFAULT_SECURITY_INSTRUCTIONS)
+    text = without_show_page(DEFAULT_SECURITY_INSTRUCTIONS, creates_files=True)
     section = _html_previews(text)
     assert "ShowPage" not in text
     assert "with a chart, not a Markdown table" in section and "link it as above" in section
     assert "--chart-1" in section
     assert _files_on_disk(text) == _files_on_disk(DEFAULT_SECURITY_INSTRUCTIONS)
-    assert without_show_page("My own rules.") == "My own rules."
+    assert "state the answer and its key numbers" in section
+    for creates_files in (True, False):
+        assert without_show_page("My own rules.", creates_files=creates_files) == "My own rules."
 
 
 def _files_on_disk(text):
@@ -243,3 +245,11 @@ def test_the_prompt_names_show_page_only_where_it_is_offered(db):
     assert "Call ShowPage" in _system_text("plain")
     denied = _system_text("denied", disallowed_tools=["mcp__builtins__ShowPage"])
     assert "### HTML previews" in denied and "ShowPage" not in denied
+
+
+def test_a_chat_that_can_neither_show_nor_write_a_page_is_told_of_neither(db):
+    text = _system_text("reader", disallowed_tools=["mcp__builtins__ShowPage", "Write", "Bash"])
+    assert "### Files on disk" in text
+    assert "### HTML previews" not in text and "ShowPage" not in text and ".html" not in text
+    for only in ("Write", "Bash"):  # Either one can still create the file.
+        assert "### HTML previews" in _system_text("w", disallowed_tools=["mcp__builtins__ShowPage", only])

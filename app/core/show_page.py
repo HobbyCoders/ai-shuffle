@@ -21,6 +21,10 @@ from typing import Any, Callable, Iterable, Optional
 
 TOOL_NAME = "ShowPage"
 REGISTERED_NAME = f"mcp__builtins__{TOOL_NAME}"
+# The spellings a transcript records: the native engine's, and the one the
+# claude CLI and Antigravity use for the app's bundled server. Another MCP
+# server's tool of the same name is not this one.
+_RECORDED_NAMES = frozenset({REGISTERED_NAME, f"mcp__fluid_bundled__{REGISTERED_NAME}"})
 
 # The frontend refuses to render more (MAX_HTML_PREVIEW_BYTES, htmlPreview.ts).
 MAX_PAGE_BYTES = 2 * 1024 * 1024
@@ -58,7 +62,21 @@ class PageFiles:
 
 def is_show_page(tool_name: Any) -> bool:
     """Whether ``tool_name`` is ShowPage under any engine's spelling."""
-    return isinstance(tool_name, str) and tool_name.rsplit("__", 1)[-1] == TOOL_NAME
+    return tool_name in _RECORDED_NAMES
+
+
+def reads_files(session_mode: str, allowed: Optional[Iterable[str]],
+                disallowed: Optional[Iterable[str]]) -> bool:
+    """Whether a chat with these tool lists has its lane's file reader: ``Read``
+    in a project, ``Read`` or the broker that stands in for it without one. A
+    deny under any of the reader's names counts in both."""
+    from app.core.session_modes import CHAT_MODE_READ_TOOLS
+    from app.core.tool_access import matches_any, tool_permitted
+
+    readers = CHAT_MODE_READ_TOOLS if session_mode == "chat" else ("Read",)
+    denied = any(matches_any(name, disallowed or ())
+                 for name in (*CHAT_MODE_READ_TOOLS, "mcp__fluid_bundled__mcp__attachments__Read"))
+    return not denied and any(tool_permitted(name, allowed) for name in readers)
 
 
 def display_input(tool_name: Any, tool_input: Any) -> Any:
@@ -118,11 +136,13 @@ def _read_rules(cwd: str) -> list:
     return rules
 
 
-def _refused_by_rule(path: Path, spelled: str, *, cwd: Optional[str],
+def _refused_by_rule(path: Path, spelled: str, *, cwd: Optional[str], owner_coordinator: bool,
                      session_id: Optional[str], profile_id: Optional[str]) -> bool:
     """Whether a rule would refuse this Read, or ask about it: a credential
-    path, the settings files' ``permissions``, or a Deny saved for this chat,
-    its agent or a chat above it."""
+    path, the settings files' ``permissions``, a Deny saved for this chat, its
+    agent or a chat above it, or, in the owner's coordinating chat, a read the
+    app asks the owner about."""
+    from app.core import background_permissions
     from app.core.permission_handler import permission_handler
     from app.core.provider.delegated_saved_rules import saved_rule_decision
     from app.core.provider_agent_approvals import lineage
@@ -132,6 +152,14 @@ def _refused_by_rule(path: Path, spelled: str, *, cwd: Optional[str],
     spellings = list(dict.fromkeys((spelled, str(path))))
     if any(is_sensitive_path(name) for name in spellings):
         return True
+    if owner_coordinator:
+        from app.core.coordinator_files import roots
+        from app.core.session_modes import chat_uploads_dir
+
+        scope = {"roots": [str(root) for root in roots()], "cwd": str(chat_uploads_dir())}
+        if any(background_permissions.level("Read", {"file_path": name}, scope) != background_permissions.LOW
+               for name in spellings):
+            return True
     rules = [rule for rule in (_read_rules(cwd) if cwd else ()) if rule.decision != "allow"]
     for name in spellings:
         call = {"file_path": name}
@@ -180,7 +208,8 @@ def read_page_file(raw: str, files: PageFiles, *, cwd: Optional[str],
             root = chat_uploads_dir()
             if not path.is_relative_to(root):
                 raise PageError("This chat can only read files attached to it. Pass the page as html instead.")
-        if _refused_by_rule(path, raw, cwd=cwd, session_id=session_id, profile_id=profile_id):
+        if _refused_by_rule(path, raw, cwd=cwd, owner_coordinator=files.owner_coordinator,
+                            session_id=session_id, profile_id=profile_id):
             raise PageError("A permission rule keeps this chat from reading that file. Nothing was shown.")
         # Opened through the confined reader: a link swapped in after the
         # checks above reaches nothing outside the folder.
@@ -285,12 +314,58 @@ def store_page(session_id: str, data: bytes) -> str:
     row = store_bytes(data, mime="text/html", filename="page.html", created_by_session=session_id,
                       runner_id=settings.effective_instance_id)
     digest = row["hash"]
-    append_events_with_lock_retry(session_id, [{
-        "id": f"show-page:{session_id}:{digest}",
-        "type": "artifact.created",
-        "payload": {"hash": digest, "mime": "text/html", "size": len(data), "filename": "page.html"},
-    }])
+    append_events_with_lock_retry(session_id, [_reference(session_id, digest, {
+        "hash": digest, "mime": "text/html", "size": len(data), "filename": "page.html"})])
     return digest
+
+
+_PAGE_ID = re.compile(r"""page_id\W{1,16}([0-9a-f]{64})(?![0-9a-f])""")
+
+
+def carry_page_references(source_session_id: str, dest_session_id: str, entries: Iterable[dict]) -> None:
+    """Let a fork read the pages shown in the part of the chat it kept. Blocking.
+
+    ``entries`` are the fork's own transcript entries. A page is carried only
+    when the source chat holds a reference to it: a hash in a transcript is no
+    grant by itself.
+    """
+    import json
+
+    from app.db.base import get_db
+    from app.db.session_events import append_events_with_lock_retry
+
+    calls: set[str] = set()
+    pages: dict[str, None] = {}
+    for entry in entries:
+        content = (entry.get("message") or {}).get("content")
+        for block in content if isinstance(content, list) else ():
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use" and is_show_page(block.get("name")):
+                calls.add(block.get("id"))
+            elif (block.get("type") == "tool_result" and block.get("tool_use_id") in calls
+                  and not block.get("is_error")):
+                found = _PAGE_ID.search(json.dumps(block.get("content")))
+                if found:
+                    pages[found[1]] = None
+    events = []
+    with get_db() as conn:
+        cursor = conn.cursor()
+        for digest in pages:
+            cursor.execute("SELECT payload FROM session_events WHERE session_id=%s "
+                           "AND event_type='artifact.created' AND payload ->> 'hash'=%s LIMIT 1",
+                           (source_session_id, digest))
+            row = cursor.fetchone()
+            if row is not None:
+                payload = row["payload"]
+                events.append(_reference(dest_session_id, digest,
+                                         json.loads(payload) if isinstance(payload, str) else payload))
+    if events:
+        append_events_with_lock_retry(dest_session_id, events)
+
+
+def _reference(session_id: str, digest: str, payload: dict) -> dict:
+    return {"id": f"show-page:{session_id}:{digest}", "type": "artifact.created", "payload": payload}
 
 
 def show_page(args: dict, files: PageFiles, *, cwd: Optional[str], session_id: str,
@@ -322,8 +397,10 @@ def show_page(args: dict, files: PageFiles, *, cwd: Optional[str], session_id: s
         raise PageError("That file is not UTF-8 HTML. Save it as UTF-8 text, or pass the page as html.")
     result = {
         "page_id": store_page(session_id, data),
-        "note": "The reader sees the page here, in the chat. Do not link, repeat or describe it. "
-                "Call ShowPage again to show a revised version; earlier versions stay in the chat.",
+        "note": "The reader sees the page here, in the chat. Some readers get only your text, so state "
+                "the answer and its key numbers in a sentence or two. Do not link the page, restate "
+                "the rest of it or put its numbers in a table as well. Call ShowPage again to show a revised version; earlier versions stay "
+                "in the chat.",
     }
     blocked = blocked_references(data.decode("utf-8", errors="replace"))
     if blocked:

@@ -7,7 +7,8 @@ import { storedPageHref } from './htmlPreview';
 
 type ToolRow = Pick<ChatMessage, 'type' | 'toolName' | 'toolStatus' | 'toolResult' | 'toolInput'>;
 
-const SHOW_PAGE = /(^|__)ShowPage$/;
+/** The two names the engines record; another MCP server's ShowPage is not ours. */
+const SHOW_PAGE = new Set(['mcp__builtins__ShowPage', 'mcp__fluid_bundled__mcp__builtins__ShowPage']);
 /** An engine may hand the result back wrapped, so its quotes may be escaped. */
 const PAGE_ID = /\\?"page_id\\?"\s*:\s*\\?"([0-9a-f]{64})\\?"/;
 
@@ -30,7 +31,7 @@ function pageFilename(title: unknown): string {
  * ended with no page, is null too: it stays an ordinary tool row.
  */
 export function shownPage(message: ToolRow): ShownPage | null {
-	if (message.type !== 'tool_use' || !SHOW_PAGE.test(message.toolName ?? '')) return null;
+	if (message.type !== 'tool_use' || !SHOW_PAGE.has(message.toolName ?? '')) return null;
 	const filename = pageFilename(message.toolInput?.title);
 	if ((message.toolStatus ?? 'running') === 'running') return { href: null, filename };
 	if (message.toolStatus === 'error') return null;

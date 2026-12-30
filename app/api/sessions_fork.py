@@ -250,14 +250,23 @@ def _seed_cli_fork_events(new_session_id: str, new_sdk_session_id: str, working_
         logger.warning("Could not seed the event log of fork %s", new_session_id, exc_info=True)
 
 
-def _copy_app_event_log(source_session_id: str, dest_session_id: str, *, at_head: bool) -> None:
+def _copy_app_event_log(source_session_id: str, dest_session_id: str, *, at_head: bool,
+                        kept_entries: Callable[[], list]) -> None:
     """Copy the V2 chat event log onto the fork when the fork is the whole session.
 
     Mid-session forks keep the existing backfill reconstruction (the live log
-    has no node uuids to cut on). A failed copy is non-fatal: the fork stays
-    driveable and backfill will seed a lossy single-turn log instead.
+    has no node uuids to cut on), and get only the references to the pages
+    shown in ``kept_entries``, their own transcript. A failed copy is
+    non-fatal: the fork stays driveable and backfill will seed a lossy
+    single-turn log instead.
     """
     if not at_head:
+        try:
+            from app.core.show_page import carry_page_references
+
+            carry_page_references(source_session_id, dest_session_id, kept_entries())
+        except Exception:  # noqa: BLE001 - the fork stays usable without them
+            logger.warning("Could not carry shown pages to fork %s", dest_session_id, exc_info=True)
         return
     try:
         from app.db import session_events as session_events_db
@@ -417,6 +426,7 @@ async def _fork_fluid_session(
         session_id,
         new_session_id,
         at_head=(fork_message_index == len(entries) - 1),
+        kept_entries=lambda: fluid_transcript_entries(new_sdk_session_id, include_inner_calls=True),
     )
 
     # Reseed where the FORK's runtime resumes, read from its written row (its
@@ -801,6 +811,7 @@ async def _fork_owned_copy(
         session_id,
         new_session_id,
         at_head=(fork_message_index == len(display_entries) - 1),
+        kept_entries=lambda: written_entries,
     )
     await run_sync(_seed_cli_fork_events, new_session_id, new_sdk_session_id, working_dir, written_entries)
 

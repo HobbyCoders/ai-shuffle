@@ -62,7 +62,7 @@ from app.core.environment import (  # noqa: F401
     apply_provider_env,
 )
 
-from app.core.show_page import REGISTERED_NAME as SHOW_PAGE_NAME, PageFiles
+from app.core.show_page import REGISTERED_NAME as SHOW_PAGE_NAME, PageFiles, reads_files
 
 logger = logging.getLogger(__name__)
 
@@ -1465,7 +1465,8 @@ def build_options_from_profile(
     shows_pages = not _is_worker_run(session_id) and not work_turn and tool_permitted(
         SHOW_PAGE_NAME, *page_surface)
     if not shows_pages:
-        security_instructions = without_show_page(security_instructions)
+        security_instructions = without_show_page(security_instructions, creates_files=any(
+            tool_permitted(name, *page_surface) for name in ("Write", "Bash")))
 
     if system_prompt is None:
         # No preset - just security instructions as plain text
@@ -2247,7 +2248,7 @@ def build_options_from_profile(
             # The Google fence has no Antigravity lane: no Google tools there.
             google_tools=not is_antigravity_row(main_provider_row),
             pages=PageFiles(
-                readable=any(tool_permitted(name, *page_surface) for name in ("Read", "mcp__attachments__Read")),
+                readable=reads_files(session_mode, *page_surface),
                 chat_lane=session_mode == "chat",
                 owner_coordinator=owner_coordinator,
                 # Set further down, and only ever read when a page is shown.

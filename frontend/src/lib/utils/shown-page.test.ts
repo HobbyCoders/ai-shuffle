@@ -11,7 +11,7 @@ const row = (over: Partial<ChatMessage> = {}) => ({
 
 describe('a page shown in the chat', () => {
 	it.each([
-		'ShowPage', 'mcp__builtins__ShowPage', 'mcp__fluid_bundled__mcp__builtins__ShowPage'
+		'mcp__builtins__ShowPage', 'mcp__fluid_bundled__mcp__builtins__ShowPage'
 	])('is recognised from %s', (toolName) => {
 		expect(shownPage(row({ toolName }))).toEqual({ href: `/api/v1/artifacts/${id}`, filename: 'Weekly signups.html' });
 	});
@@ -28,9 +28,12 @@ describe('a page shown in the chat', () => {
 	it('leaves a failed call, a call without a page and other tools as ordinary rows', () => {
 		for (const over of [
 			{ toolStatus: 'error' as const, toolResult: '{"success": false, "error": "The page is empty."}' },
+			{ toolStatus: 'error' as const },
 			{ toolResult: '{"success": true}' },
 			{ toolResult: '{"page_id": "../../etc"}' },
-			{ toolName: 'Read' }, { toolName: 'NotShowPage' }
+			{ toolName: 'Read' }, { toolName: 'NotShowPage' }, { toolName: 'ShowPage' },
+			{ toolName: 'mcp__other__ShowPage' }, { toolName: 'mcp__fluid_bundled__mcp__other__ShowPage' },
+			{ toolName: 'mcp__other__ShowPage', toolStatus: 'running' as const, toolResult: undefined }
 		]) expect(shownPage(row(over)), JSON.stringify(over)).toBeNull();
 	});
 
