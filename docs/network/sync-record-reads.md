@@ -40,9 +40,13 @@ backlog check and conflict expiry touch together.
 
 | | 2.4M event records | 9.7M event records |
 | --- | ---: | ---: |
-| Distinct pages per cycle, before | 60,862 (475 MB) | 72,129 (564 MB) |
-| Distinct pages per cycle, after | 14,629 (114 MB) | 14,481 (113 MB) |
+| Distinct pages per cycle, before | 61,172 (478 MB) | 72,848 (569 MB) |
+| Distinct pages per cycle, after | 14,718 (115 MB) | 14,411 (113 MB) |
+| First cycle of an app start, after | 27,471 (215 MB) | 28,369 (222 MB) |
 | Status count, before → after | 262 → 13 ms | 2,297 → 13 ms |
+
+The first cycle lists the lagging counters: one look at each session's end of the
+`session_events` index, which every cycle used to take.
 
 Block *hits* do not fall as far as distinct pages: an index-only scan looks up
 the same few visibility-map pages again and again.
