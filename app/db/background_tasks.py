@@ -106,6 +106,7 @@ def create_order_guard(cursor: Any) -> None:
                 NEW.turn_order := NULL;
                 NEW.turn_order_upper_bound := NULL;
                 NEW.turn_order_incarnation := NULL;
+                NEW.owner_asked := NULL;
                 NEW.remote_stop_scope := NULL;
             ELSIF TG_OP = 'UPDATE' THEN
                 IF NEW.turn_order_write_nonce IS NOT DISTINCT FROM OLD.turn_order_write_nonce THEN
@@ -116,6 +117,7 @@ def create_order_guard(cursor: Any) -> None:
                     NEW.turn_order := NULL;
                     NEW.turn_order_upper_bound := NULL;
                     NEW.turn_order_incarnation := NULL;
+                    NEW.owner_asked := NULL;
                 NEW.remote_stop_scope := NULL;
                 END IF;
             END IF;
@@ -128,6 +130,16 @@ def create_order_guard(cursor: Any) -> None:
             FOR EACH ROW EXECUTE FUNCTION background_task_order_guard();
         END IF;
         END $$""")
+
+
+def owner_asked(session_id: str, task_id: str) -> Optional[bool]:
+    """Whether the owner asked for a task, as stored when it started."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT owner_asked FROM background_tasks WHERE session_id=%s AND task_id=%s",
+                       (session_id, task_id))
+        row = cursor.fetchone()
+    return row["owner_asked"] if row else None
 
 
 def upsert_background_task(snapshot: Dict[str, Any]) -> None:
@@ -164,8 +176,8 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
                     started_at, updated_at, summary, reason, report_path, report_chars,
                     agent, roster_name, model, remote_device_id, assignment_owner, turn_order, turn_order_upper_bound,
                     turn_order_incarnation, turn_order_write_nonce, remote_stop_scope,
-                    restart_note_owed
-                ) VALUES ({", ".join(["%s"] * 26)})
+                    restart_note_owed, owner_asked
+                ) VALUES ({", ".join(["%s"] * 27)})
                 ON CONFLICT (task_id, session_id) DO UPDATE SET
                     instance_id = EXCLUDED.instance_id,
                     kind = EXCLUDED.kind,
@@ -178,6 +190,7 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
                     updated_at = EXCLUDED.updated_at,
                     turn_order_write_nonce = EXCLUDED.turn_order_write_nonce,
                     remote_stop_scope = EXCLUDED.remote_stop_scope,
+                    owner_asked = EXCLUDED.owner_asked,
                     turn_order = CASE
                         WHEN EXCLUDED.turn_order > background_tasks.turn_order_invalid_through
                             THEN EXCLUDED.turn_order ELSE NULL END,
@@ -242,6 +255,7 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
                 uuid.uuid4().hex,
                 json.dumps(snapshot["remote_stop_scope"]) if snapshot.get("remote_stop_scope") else None,
                 _ended_by_shutdown(snapshot),
+                snapshot.get("owner_asked"),
             ) for snapshot in snapshots],
         )
 
@@ -385,7 +399,7 @@ def list_session_terminal_background_tasks(
             f"""SELECT task_id, session_id, kind, tool_use_id, title, status,
                        started_at, updated_at, summary, reason, report_path,
                        report_chars, agent, roster_name, model, remote_device_id,
-                       assignment_owner, terminal_notified, turn_order, turn_order_upper_bound, turn_order_incarnation, remote_stop_scope
+                       assignment_owner, terminal_notified, turn_order, turn_order_upper_bound, turn_order_incarnation, remote_stop_scope, owner_asked
                   FROM background_tasks
                  WHERE session_id = %s
                    AND (status IN ({terminal_list}) OR remote_device_id IS NOT NULL)
@@ -553,6 +567,25 @@ def worker_progress_evidence(
     return None
 
 
+def sessions_with_live_work(session_ids: list[str]) -> set[str]:
+    """Those of these sessions with a running background task or an armed wakeup."""
+    from app.db.wakeups import armed_wake_sql
+
+    if not session_ids:
+        return set()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"""SELECT s.id FROM sessions s
+                 WHERE s.id IN ({", ".join(["%s"] * len(session_ids))})
+                   AND (EXISTS (SELECT 1 FROM background_tasks b
+                                 WHERE b.session_id = s.id AND b.status = 'running')
+                        OR {armed_wake_sql("s.id")})""",
+            tuple(session_ids),
+        )
+        return {row["id"] for row in cursor.fetchall()}
+
+
 def latest_worker_steps(worker_session_ids: List[str]) -> Dict[str, Tuple[str, Dict[str, Any]]]:
     """Each worker's newest tool call or message, as ``(event type, payload)``.
 
@@ -560,22 +593,22 @@ def latest_worker_steps(worker_session_ids: List[str]) -> Dict[str, Tuple[str, D
     message only as text deltas; the newest ones since the last input are
     joined into one.
     """
+    from app.db import session_event_store
     from app.db.session_events import _parse_payload
 
     steps: Dict[str, Tuple[str, Dict[str, Any]]] = {}
     with get_db() as conn:
         cursor = conn.cursor()
         for worker_id in worker_session_ids:
-            cursor.execute(
-                """SELECT event_type, payload FROM session_events
-                    WHERE session_id = %s
-                      AND event_type IN ('tool.use', 'message.assistant', 'assistant.text_delta',
-                                         'message.user', 'turn.started')
-                    ORDER BY seq DESC LIMIT 20""",
-                (worker_id,),
-            )
             written = ""
-            for row in cursor.fetchall():
+            try:
+                newest = session_event_store.read(
+                    cursor, worker_id, ("event_type", "payload"), limit=20, newest_first=True,
+                    types=("tool.use", "message.assistant", "assistant.text_delta", "message.user", "turn.started"))
+            except session_event_store.DamagedBlockError as exc:
+                session_event_store.leave_out(worker_id, "Showing a worker's progress", exc)
+                continue
+            for row in newest:
                 payload = _parse_payload(row["payload"])
                 if row["event_type"] == "assistant.text_delta":
                     written = str(payload.get("text") or payload.get("delta") or "") + written
@@ -610,7 +643,7 @@ def get_background_task(task_id: str, session_id: str) -> Optional[Dict[str, Any
             """SELECT task_id, session_id, kind, tool_use_id, title, status,
                        started_at, updated_at, summary, reason, report_path, report_chars,
                        agent, roster_name, model, remote_device_id,
-                       assignment_owner, terminal_notified, turn_order, turn_order_upper_bound, turn_order_incarnation, remote_stop_scope
+                       assignment_owner, terminal_notified, turn_order, turn_order_upper_bound, turn_order_incarnation, remote_stop_scope, owner_asked
                   FROM background_tasks
                  WHERE task_id = %s AND session_id = %s""",
             (task_id, session_id),

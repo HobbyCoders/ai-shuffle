@@ -1897,7 +1897,8 @@ def _register(*, worker_id: str, root_session_id: str, owner_session_id: str, la
         task_registry.start_task(
             session_id, worker_id, "agent", label, summary=label, model=model_label,
             tool_use_id=worker_id, agent=agent, name=roster_name,
-            remote_device_id=target_device_id, worker_name=worker_name)
+            remote_device_id=target_device_id, worker_name=worker_name,
+            owner_asked=False)  # Never in an API key's chat, the only one that reads it.
     task_registry.mark_background_launch(owner_session_id, worker_id)
 
 
@@ -3297,9 +3298,9 @@ async def _reopen_locked(dispatch: Mapping[str, Any], completion_id: str) -> boo
     name = worker_display_name(target)
     label = dispatch.get("label") or "Task worker"
     for session_id in dict.fromkeys((root, owner)):
-        task_registry.resume_task(session_id, worker_id)
+        task_registry.resume_task(session_id, worker_id, owner_asked=False)
         task_registry.start_task(session_id, worker_id, "agent", label, remote_device_id=target,
-                                 worker_name=name)
+                                 worker_name=name, owner_asked=False)
     task_registry.mark_background_launch(owner, worker_id)
     cursor = await asyncio.to_thread(_child_cursor, worker_id)
     await _follow(worker_id=worker_id, target_device_id=target, root_session_id=root, label=label,

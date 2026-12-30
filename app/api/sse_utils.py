@@ -34,8 +34,10 @@ class PassiveEventResponse(StreamingResponse):
     Close it when the server begins draining HTTP, before lifespan teardown.
     Ordinary StreamingResponse instances (including query SSE) do not opt in.
 
-    ``principal`` is the paired device that reads it (``request_principal``):
-    the stream ends once that device is revoked or signs out, as its sockets do.
+    ``principal`` is the paired device or API key that reads it
+    (``auth.request_client_principal``): the stream ends once that device is
+    revoked or signs out, or that key is disabled, rotated or deleted, as their
+    sockets do.
     """
 
     def __init__(self, content, *args, principal=None, **kwargs):

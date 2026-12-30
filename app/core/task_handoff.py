@@ -49,9 +49,11 @@ meters and stops it keeps it.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, uuid5
 
+from app.db import session_event_store
 from app.db.async_database import run_sync
 
 logger = logging.getLogger(__name__)
@@ -270,7 +272,7 @@ def _start(action: dict[str, Any]) -> dict[str, Any]:
         with so._UnusedCheckout(checkout) as unused, transaction() as conn:
             target, overrides = so._create_started_chat(
                 conn, sender, new_id=sid, title=title, run=run, overrides=overrides,
-                started_mode=ASK, checkout=checkout, principal=so._principal(sender["id"]),
+                started_mode=ASK, for_owner=False, checkout=checkout, principal=so._principal(sender["id"]),
                 workspace={"project_v2_id": project["id"]}, mode=None,
                 note=so._checkout_note(checkout) if checkout is not None else None)
             turn = turns.enqueue_turn(
@@ -558,15 +560,29 @@ def _unbooked_earlier(session_id: str, current: set[str], conn: Any = None) -> f
             if isinstance(key, list) and len(key) == 4 and isinstance(key[2], str) and key[2]:
                 skip.add(key[2])
         not_in = f" AND run_id NOT IN ({','.join(['%s'] * len(skip))})" if skip else ""
-        c.execute("SELECT run_id, payload FROM session_events WHERE session_id=%s"
-                  " AND event_type='turn.usage' AND run_id IS NOT NULL" + not_in, (session_id, *skip))
+        unbooked = session_event_store.Match(
+            "run_id IS NOT NULL" + not_in, tuple(skip),
+            lambda row: row.column(None, "run_id") is not None and row.column(None, "run_id") not in skip)
         seen: set[tuple[str, Any]] = set()
         total = 0.0
-        for row in c.fetchall():
-            payload = row["payload"]
-            if isinstance(payload, str):
-                payload = json.loads(payload)
-            usage = (payload or {}).get("usage")
+        def read(**where: Any) -> list[dict[str, Any]]:
+            return session_event_store.read(c, session_id, ("seq", "run_id", "payload"), types=("turn.usage",),
+                                            match=unbooked, **where)
+
+        try:
+            rows = read()
+        except session_event_store.DamagedBlockError:
+            # The chat is being removed, which must work. The rows and every
+            # block that can be read still count, one block at a time.
+            rows = read(packed_since=datetime.now(timezone.utc))
+            for first, last in session_event_store.ranges(c, session_id):
+                try:
+                    rows += read(after=first - 1, through=last)
+                except session_event_store.DamagedBlockError as exc:
+                    session_event_store.leave_out(session_id, "Charging a task all it spent", exc)
+            rows.sort(key=lambda row: row["seq"])
+        for row in rows:
+            usage = (row["payload"] or {}).get("usage")
             cost = _call_cost(usage)
             if cost is None or (row["run_id"], usage["model_call_index"]) in seen:
                 continue

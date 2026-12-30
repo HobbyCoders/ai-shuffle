@@ -4,7 +4,8 @@ Only summarize *boundaries*, never message payloads. PostgreSQL counts the cold
 prefix's bubbles/assistant turns; Python runs the SAME fold over a complete
 suffix. Rewinds, discarded model attempts, approval retry cards and agent
 posts delivered more than once (revisions updating one card) need nonlocal
-reducer state and fail closed to full replay. No derived state,
+reducer state and fail closed to full replay. So does a chat with packed events
+(``session_event_store``): SQL cannot count what is in a block. No derived state,
 source-rewrite assumptions or rollout of the default-off canonical transcript
 producer is involved.
 """
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.db import session_event_store as store
 from app.db.analytics import _SESSION_UNPRICED_SQL
 from app.db.base import get_db
 from app.db.session_events import _parse_payload
@@ -163,7 +165,9 @@ def read_event_message_window(session_id: str, limit: int, before: int | None) -
                         -- An agent post delivered again (a later revision)
                         -- updates its first card in place, not a new bubble.
                         OR EXISTS (SELECT 1 FROM e WHERE post_id IS NOT NULL
-                                   GROUP BY post_id HAVING COUNT(*) > 1) AS unsafe
+                                   GROUP BY post_id HAVING COUNT(*) > 1)
+                        -- Part of the log is in compressed blocks.
+                        OR EXISTS (SELECT 1 FROM session_event_blocks WHERE session_id = %s) AS unsafe
                 FROM anchor
             )
             SELECT summary.total, page_start, page_end, message_offset, source_start,
@@ -178,7 +182,7 @@ def read_event_message_window(session_id: str, limit: int, before: int | None) -
             ) AS source ON TRUE ORDER BY source.seq
         """, (_WHITESPACE, _WHITESPACE, session_id, list(_FOLD_TYPES), before, limit,
               MAX_WINDOW_SOURCE_ROWS + 1,
-              session_id, session_id, list(_FOLD_TYPES), MAX_WINDOW_SOURCE_ROWS + 1))
+              session_id, session_id, session_id, list(_FOLD_TYPES), MAX_WINDOW_SOURCE_ROWS + 1))
         rows = [dict(row) for row in cursor.fetchall()]
     summary = rows[0]
     if summary['unsafe'] or len(rows) > MAX_WINDOW_SOURCE_ROWS:
@@ -219,18 +223,17 @@ def read_window_user_metadata(session_id: str, source_start: int, contents: dict
     """
     if not contents:
         return {}
-    from collections import defaultdict
+    from collections import Counter, defaultdict
     import json
 
     keys = list(contents)
     with get_db() as connection:
         cursor = connection.cursor()
-        cursor.execute("""
-            SELECT COALESCE(payload->>'content','') AS content, COUNT(*) AS skipped FROM session_events
-            WHERE session_id = %s AND seq < %s AND event_type = 'message.user'
-                AND COALESCE(payload->>'content','') = ANY(%s) GROUP BY COALESCE(payload->>'content','')
-        """, (session_id, source_start, keys))
-        skipped = {row['content']: row['skipped'] for row in cursor.fetchall()}
+        skipped = Counter(row['content'] or '' for row in store.read(
+            cursor, session_id, (), through=source_start - 1, types=('message.user',),
+            text={'content': ('content',)}, match=store.Match(
+                "COALESCE(payload->>'content','') = ANY(%s)", (keys,),
+                lambda row: (row.at(('content',)) or '') in contents)))
         cursor.execute("""
             SELECT m.content, m.metadata FROM (
                 SELECT content, metadata, ROW_NUMBER() OVER (

@@ -126,7 +126,7 @@ def _capture_submit(monkeypatch):
 
 
 async def test_restored_held_peer_merge_disarms_old_row_and_arms_replacement(mock_db, monkeypatch):
-    from app.core import wakeup_service
+    from app.core import turn_scheduler, wakeup_service
 
     session_id, profile_id = "s1", "pr"
     first = await wakeup_service.hold_peer_messages(
@@ -143,7 +143,8 @@ async def test_restored_held_peer_merge_disarms_old_row_and_arms_replacement(moc
         assert restored["id"] != first["id"]
         assert first_task.cancelling()
         assert _pending(first["id"]) is None
-        assert _pending(restored["id"])["prompt"] == "restored peer message\n\nnew peer message"
+        held = turn_scheduler._held_entries(_pending(restored["id"])["prompt"])
+        assert [text for _, text in held] == ["restored peer message", "new peer message"]
         wakeup_service.arm_persisted(restored)
         assert wakeup_service._timers[restored["id"]] is replacement
         assert not replacement.cancelling()

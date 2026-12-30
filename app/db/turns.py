@@ -44,9 +44,11 @@ from typing import Any, Callable, Collection, Dict, List, Optional
 
 import psycopg2
 
+from app.core import api_user_scope
 from app.core.config import settings
-from app.db import generation_jobs
+from app.db import generation_jobs, session_event_store
 from app.db.base import after_commit, get_db, get_lease_db, parse_jsonb as _parse_json
+from app.db.sessions import settings_for
 from app.db.compat import phs
 from app.db.query_recovery import RECOVERY_ERROR
 from app.db.session_questions import discards_attempt
@@ -1071,6 +1073,7 @@ def enqueue_turn(
     explicit_permission: bool = False,
     person_entered: Any = False,
     received_at: Optional[float] = None,
+    names_agent: Optional[str] = None,
     _owner_receipt: Optional[Dict[str, Any]] = None,
     _conn: Any = None,
 ) -> Dict[str, Any]:
@@ -1102,6 +1105,9 @@ def enqueue_turn(
 
     ``received_at`` is when this host got the message, in epoch seconds: an
     upload or a wait for this lock must not make it look newer.
+
+    ``names_agent`` is the agent the request itself names, for a worker that has
+    none (:func:`api_user_scope.settle_worker_agent`).
     """
     overrides = dict(overrides or {})
     overrides.pop("_permission_explicit", None)
@@ -1112,7 +1118,16 @@ def enqueue_turn(
         cursor = conn.cursor()
         # Serialize admission with the pre-model filesystem breaker. Queued
         # automatic turns remain durable but cannot claim a live slot while held.
-        cursor.execute("SELECT id FROM sessions WHERE id=%s FOR UPDATE", (session_id,))
+        cursor.execute("SELECT id, api_user_id, parent_session_id, is_worker, owner_worker, worker_launch, profile_id, "
+                       "worktree_path, worktree_branch FROM sessions WHERE id=%s FOR UPDATE", (session_id,))
+        chat = cursor.fetchone()
+        if chat and chat["is_worker"]:
+            chat = {**chat, "api_user_id": api_user_scope.session_api_user_id(chat, cursor)}
+        if chat and chat["api_user_id"]:
+            # Every insert, also those that bypass turn_manager: a worker's turns
+            # are all its one requester's.
+            payload = api_user_scope.worker_payload(chat, source, payload)
+            profile_id, overrides = api_user_scope.worker_run(chat, payload or {}, profile_id, overrides)
         _initialize_insert_order(cursor, session_id)
         # Retryable watch/compact/handoff commands are resolved under the
         # session admission lock, before inserting or clearing Stop. A receipt
@@ -1129,6 +1144,8 @@ def enqueue_turn(
         if (_task_stop(cursor, session_id, owner=source in CWD_OWNER_SOURCES)
                 or _cwd_blocked(cursor, session_id, owner=source in CWD_OWNER_SOURCES)):
             return {"id": None, "session_id": session_id, "source": source}
+        if chat and chat["api_user_id"] and api_user_scope.settle_worker_agent(cursor, chat, names_agent):
+            profile_id = names_agent
         # Compact first is one admission: no claimant (or concurrent send) can
         # observe a compact without its follow-up. Both rows survive failure of
         # the compact; ordinary settlement drains the follow-up on any outcome.
@@ -1153,7 +1170,8 @@ def enqueue_turn(
                 project_id=project_id, worktree_id=worktree_id, overrides=overrides,
                 explicit_permission=explicit_permission,
                 payload={k: v for k, v in payload.items()
-                         if k in ("api_user_id", "user_id", "forwarded_by_device", PERSON_INPUT_KEY,
+                         if k in ("api_user_id", "user_id", api_user_scope.OWNER_ASKED_KEY,
+                                  api_user_scope.OWNER_SENT_KEY, "forwarded_by_device", PERSON_INPUT_KEY,
                                   COMPACTION_CONTINUATION_KEY, LIMIT_RESUME_KEY, WAKE_STOP_SEQ_KEY,
                                   UNSTATED_ENTRY_KEY, "question_answer_human_input")},
                 # Who entered it travels with its source, never more.
@@ -1421,7 +1439,8 @@ def _execution_defaults(cursor: Any, turn: Dict[str, Any]) -> Dict[str, Any]:
     ))
     profile = cursor.fetchone()
     config = _parse_json((profile or {}).get("config")) or {}
-    row = session or {}
+    # The mode of whoever asked, so that a change of the other's splits no work.
+    row = settings_for(session, owner=api_user_scope.owner_asked(turn["payload"], turn["source"])) or {}
     return {
         "provider": row.get("provider_id") if session is not None else config.get("provider"),
         "model": row.get("model") or row.get("launched_model") or config.get("model"),
@@ -1517,23 +1536,17 @@ def start_turn(
             queued["payload"].setdefault("accepted_input_order", queued["insert_order"])
             queued["payload"]["execution_defaults"] = _execution_defaults(cursor, queued)
             if can_resume is not None:
+                never_ran = _withdrawn_unstarted(cursor, candidate["session_id"])
                 cursor.execute(
                     "SELECT * FROM turns WHERE session_id=%s AND state <> 'queued' "
                     "AND COALESCE(stop_reason, '') <> 'steered' "
                     # A progress note moved to the held store (#960) never ran;
                     # it must not stand between a parked turn and its wake.
                     "AND NOT (state='aborted' AND COALESCE(stop_reason, '')='held_progress') "
-                    # Skip only withdrawals that never executed. Crash recovery
-                    # clears started_at, but a durable start receipt must still
-                    # prevent resuming across a turn that actually ran.
-                    "AND NOT (state='aborted' AND started_at IS NULL "
-                    "AND COALESCE(stop_reason, '')='removed_from_queue' "
-                    "AND NOT EXISTS (SELECT 1 FROM session_events e "
-                    "WHERE e.session_id=turns.session_id AND e.turn_id=turns.id "
-                    "AND e.event_type='turn.started')) "
-                    "ORDER BY position DESC, insert_order DESC, created_at DESC, id DESC "
+                    + (f"AND id NOT IN ({', '.join(['%s'] * len(never_ran))}) " if never_ran else "")
+                    + "ORDER BY position DESC, insert_order DESC, created_at DESC, id DESC "
                     "LIMIT 1 FOR UPDATE",
-                    (candidate["session_id"],),
+                    (candidate["session_id"], *never_ran),
                 )
                 previous = _row(cursor.fetchone())
                 if (queued and previous and previous["state"] == "parked"
@@ -2109,6 +2122,28 @@ def _deliver_recording_failure(conn: Any, session_id: str, notice_id: str, data:
     }], _conn=conn)
 
 
+# What the caller said in a request a voice call handed to the chat: the turn's
+# prompt also holds the call's context, or a voice model's wording.
+VOICE_WORDS_KEY = "voice_words"
+
+
+def _unsent_words(row: Optional[Dict[str, Any]], *, whole_request: bool = False) -> Optional[str]:
+    """The words an aborted queued row leaves in the chat as "Not sent".
+
+    ``whole_request`` (the row's API key may no longer ask): any request counts,
+    also one the call or the API caller recorded in another form or not at all.
+    """
+    row = row or {}
+    payload = row.get("payload") or {}
+    if whole_request:
+        if payload.get(VOICE_WORDS_KEY):
+            return payload[VOICE_WORDS_KEY]
+        prompt = (row.get("prompt") or "").strip()
+        if prompt and prompt != "/compact" and not payload.get("user_message_already_recorded"):
+            return row["prompt"]
+    return (row.get("prompt") or "") if _holds_unsent_owner_words(row) else None
+
+
 def _holds_unsent_owner_words(row: Optional[Dict[str, Any]]) -> bool:
     """Whether Stop aborting this queued row would lose words the owner wrote.
 
@@ -2129,6 +2164,20 @@ def _holds_unsent_owner_words(row: Optional[Dict[str, Any]]) -> bool:
     return source in ("user", "queue")
 
 
+def _withdrawn_unstarted(cursor: Any, session_id: str) -> List[str]:
+    """The withdrawn turns that never executed. Crash recovery clears
+    ``started_at``, but a durable start receipt must still prevent resuming
+    across a turn that actually ran."""
+    cursor.execute("SELECT id FROM turns WHERE session_id=%s AND state='aborted' AND started_at IS NULL "
+                   "AND COALESCE(stop_reason, '')='removed_from_queue'", (session_id,))
+    ids = [row["id"] for row in cursor.fetchall()]
+    if not ids:
+        return []
+    started = {row["turn_id"] for row in session_event_store.read(
+        cursor, session_id, ("turn_id",), types=("turn.started",))}
+    return [turn_id for turn_id in ids if turn_id not in started]
+
+
 def _already_in_transcript(cursor: Any, row: Dict[str, Any], *, own: bool = False) -> bool:
     """Whether a run of this row already recorded its message (crash recovery
     puts a started turn back in the queue with no other mark of that).
@@ -2138,18 +2187,22 @@ def _already_in_transcript(cursor: Any, row: Dict[str, Any], *, own: bool = Fals
     ``own`` leaves out rows recorded under this turn for another message: one
     steered into it, or one Stop kept as "Not sent".
     """
-    sql = ("SELECT 1 FROM session_events WHERE session_id=%s AND turn_id=%s "
-           "AND event_type='message.user'")
-    params = [row["session_id"], row["id"]]
+    sql, params = ["1 = 1"], []
     accepted = (row.get("payload") or {}).get("accepted_input_id")
     if accepted:
-        sql += " AND payload->>'accepted_input_id'=%s"
+        sql.append("payload->>'accepted_input_id'=%s")
         params.append(accepted)
     if own:
-        sql += (" AND payload->>'queued_turn_id' IS NULL "
-                "AND COALESCE(CAST(payload->>'checkpoint_backed' AS TEXT), '') NOT IN ('false','0')")
-    cursor.execute(sql + " LIMIT 1", params)
-    return cursor.fetchone() is not None
+        sql.append("payload->>'queued_turn_id' IS NULL "
+                   "AND COALESCE(CAST(payload->>'checkpoint_backed' AS TEXT), '') NOT IN ('false','0')")
+
+    def matches(event: session_event_store.PackedRow) -> bool:
+        return ((not accepted or event.at(("accepted_input_id",)) == accepted)
+                and (not own or (event.at(("queued_turn_id",)) is None
+                                 and event.at(("checkpoint_backed",)) not in ("false", "0"))))
+
+    return session_event_store.has(cursor, row["session_id"], types=("message.user",), turn_id=row["id"],
+                                   match=session_event_store.Match(" AND ".join(sql), tuple(params), matches))
 
 
 def earlier_run(row: Dict[str, Any]) -> tuple[bool, Optional[List[str]]]:
@@ -2167,35 +2220,28 @@ def earlier_run(row: Dict[str, Any]) -> tuple[bool, Optional[List[str]]]:
     voice handoff, a steer put back) never shows there, so a crash of such a
     resumed turn goes unseen: joined texts, rather than a finished answer lost.
     """
-    key = (row["session_id"], row["id"])
+    session_id, turn_id = row["session_id"], row["id"]
     payload = row.get("payload") or {}
     with get_db() as conn:
         cursor = conn.cursor()
         recorded = _already_in_transcript(cursor, row, own=True)
         if payload.get("accepted_input_id") and not recorded:
             return False, None
-        cursor.execute(
-            "SELECT seq, event_type FROM session_events WHERE session_id=%s AND turn_id=%s "
-            "AND event_type IN ('turn.started','turn.parked','turn.completed','turn.aborted') "
-            "ORDER BY seq DESC LIMIT 1", key,
-        )
-        last = cursor.fetchone()
+        last = session_event_store.last(
+            cursor, session_id, ("seq", "event_type"), turn_id=turn_id,
+            types=("turn.started", "turn.parked", "turn.completed", "turn.aborted"))
         if last is None or last["event_type"] != "turn.started":
             return recorded, None
-        cursor.execute(
-            "SELECT event_type, payload->>'tool_use_id' AS tool_id, payload->>'task_id' AS task_id, "
-            "CASE WHEN event_type='system.note' THEN payload END AS note "
-            "FROM session_events WHERE session_id=%s AND turn_id=%s AND seq > %s "
-            "AND event_type IN ('tool.use','tool.result','subagent.started','system.note') ORDER BY seq",
-            (*key, last["seq"]),
-        )
         calls: Dict[str, None] = {}
         closed = set()
-        for event in cursor.fetchall():
+        for event in session_event_store.read(
+                cursor, session_id, ("event_type", "payload"), after=last["seq"], turn_id=turn_id,
+                types=("tool.use", "tool.result", "subagent.started", "system.note"), payload_of=("system.note",),
+                text={"tool_id": ("tool_use_id",), "task_id": ("task_id",)}):
             if event["event_type"] == "tool.use":
                 calls[event["tool_id"]] = None
             elif event["event_type"] == "system.note":
-                if discards_attempt("system.note", _parse_json(event["note"])):
+                if discards_attempt("system.note", _parse_json(event["payload"])):
                     # Only this attempt's calls can be open: an earlier one's all returned.
                     calls.clear()
             else:
@@ -2213,15 +2259,15 @@ def _lock_for_event_write(cursor: Any, session_id: str) -> None:
     lock_session_runtime(cursor, session_id)
 
 
-def _keep_unsent_words(cursor: Any, conn: Any, row: Dict[str, Any]) -> bool:
+def _keep_unsent_words(cursor: Any, conn: Any, row: Dict[str, Any], *, whole_request: bool = False) -> bool:
     """Write the row Stop just aborted as a restorable "Not sent" message, in the
     abort's transaction, when it holds words no transcript has. True if written;
     the caller owns the post-commit notification."""
-    if not _holds_unsent_owner_words(row) or _already_in_transcript(cursor, row):
+    content = _unsent_words(row, whole_request=whole_request)
+    if content is None or _already_in_transcript(cursor, row):
         return False
     from app.db import sessions, session_events
     payload = row["payload"]
-    content = row.get("prompt") or ""
     metadata = {"not_sent": True, "queued_turn_id": row["id"],
                 "upload_paths": payload.get("upload_paths") or [],
                 "upload_blob_ids": payload.get("upload_blob_ids") or []}
@@ -2236,7 +2282,7 @@ def _keep_unsent_words(cursor: Any, conn: Any, row: Dict[str, Any]) -> bool:
 
 def remove_queued_turn(
     turn_id: str, stop_reason: str = "removed_from_queue", *, keep_unsent_words: bool = False,
-    _conn: Any = None,
+    whole_request: bool = False, _conn: Any = None,
 ) -> Optional[Dict[str, Any]]:
     """Atomically abort a still-``queued`` turn (queue-chip removal).
 
@@ -2247,6 +2293,7 @@ def remove_queued_turn(
     ``keep_unsent_words`` is Stop's: the owner's words stay in the transcript as
     a restorable "Not sent" row, written in the abort's own transaction so the
     queue chip can never vanish without it. A dropped chip passes False.
+    ``whole_request`` keeps an API key's requests too (:func:`_unsent_words`).
 
     An owner's send that leaves the queue here never runs, whoever removed it
     (×, clear, Stop, the scheduler): a content-free ``queued_message.withdrawn``
@@ -2298,7 +2345,7 @@ def remove_queued_turn(
                 "payload": {"message_id": row["id"]},
             }], _conn=conn)
             notify_events = True
-        if row and keep_unsent_words and _keep_unsent_words(cursor, conn, row):
+        if row and keep_unsent_words and _keep_unsent_words(cursor, conn, row, whole_request=whole_request):
             notify_events = True
     if notify_events and _conn is None:
         from app.db import session_events
@@ -2366,7 +2413,8 @@ def retry_pair_compaction(
             link["emergency"] = True
         compact_payload: Dict[str, Any] = {
             **{k: v for k, v in payload.items()
-               if k in ("api_user_id", "user_id", "forwarded_by_device", LIMIT_RESUME_KEY,
+               if k in ("api_user_id", "user_id", api_user_scope.OWNER_ASKED_KEY,
+                        api_user_scope.OWNER_SENT_KEY, "forwarded_by_device", LIMIT_RESUME_KEY,
                         UNSTATED_ENTRY_KEY, "question_answer_human_input")},
             COMPACTION_CONTINUATION_KEY: link,
         }
@@ -2783,6 +2831,32 @@ def get_turn_by_command(session_id: str, command_id: str, *, _conn=None) -> Opti
         )
         row = cursor.fetchone()
     return _row(row)
+
+
+def get_answering_turn(turn_id: str) -> Optional[Dict[str, Any]]:
+    """The turn whose answer is the answer to ``turn_id``: the last that went on
+    with it (a retry, a continuation after compaction, a wake), else the turn it
+    joined, else itself. A follow-up the owner asked for is not a key's."""
+    turn = get_turn(turn_id)
+    if turn and turn.get("stop_reason") == "steered" and turn.get("parent_turn_id"):
+        turn = get_turn(turn["parent_turn_id"])
+    if turn is None:
+        return None
+    owners = api_user_scope.owner_asked(turn["payload"], turn["source"])
+    with get_db() as conn:
+        cursor = conn.cursor()
+        while True:
+            cursor.execute(
+                "SELECT * FROM turns WHERE session_id=%s AND parent_turn_id=%s "
+                "AND started_at IS NOT NULL AND insert_order>%s ORDER BY insert_order DESC",
+                (turn["session_id"], turn["id"], turn["insert_order"]))
+            follow_up = next(
+                (row for row in map(_row, cursor.fetchall())
+                 if row["source"] not in api_user_scope.REQUEST_SOURCES
+                 and api_user_scope.owner_asked(row["payload"], row["source"]) == owners), None)
+            if follow_up is None:
+                return turn
+            turn = follow_up
 
 
 def get_live_turn(session_id: str, *, _conn=None) -> Optional[Dict[str, Any]]:

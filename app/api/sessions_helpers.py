@@ -489,13 +489,30 @@ def check_session_access_for_api_user(api_user: Optional[dict], session: dict) -
         )
 
 
-def check_session_access(request: Request, session: dict) -> None:
-    """Check that the request's API user owns ``session`` and has it in scope."""
-    check_session_access_for_api_user(get_api_user_from_request(request), session)
+def refuse_owners_worker(api_user: Optional[dict], session: dict) -> None:
+    """403 when an API user would send to, answer in or change a worker the owner
+    started. Reading, stopping and forking one stay open to it."""
+    from app.core import api_user_scope
+
+    refusal = api_user and api_user_scope.worker_refusal_for({"api_user_id": api_user.get("id")}, session)
+    if refusal:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refusal)
 
 
-async def require_session(request: Request, session_id: str) -> dict:
+def check_session_access(request: Request, session: dict, *, changes: Optional[bool] = None) -> None:
+    """Check that the request's API user owns ``session`` and has it in scope, and
+    may change it when the request does (``changes``; by default any that is not
+    a read)."""
+    api_user = get_api_user_from_request(request)
+    check_session_access_for_api_user(api_user, session)
+    if api_user and (changes if changes is not None
+                     else getattr(request, "method", "GET") not in ("GET", "HEAD")):
+        refuse_owners_worker(api_user, session)
+
+
+async def require_session(request: Request, session_id: str, *, changes: Optional[bool] = None) -> dict:
     """Fetch a session, verify it exists, and check access in one call.
+    ``changes`` is as in :func:`check_session_access`: False for a Stop or a fork.
 
     Replaces the repeated pattern of:
         existing = await run_sync(database.get_session, session_id)
@@ -511,7 +528,7 @@ async def require_session(request: Request, session_id: str) -> dict:
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Session not found: {session_id}"
         )
-    check_session_access(request, session)
+    check_session_access(request, session, changes=changes)
     return session
 
 
@@ -527,7 +544,7 @@ async def check_transcript_access(request: Request, session: dict) -> None:
     member's phone or a direct controller is refused a chat it may not see
     the images of. The owner login and API keys are unchanged.
     """
-    check_session_access(request, session)
+    check_session_access(request, session, changes=False)
     client = getattr(request.state, "paired_client", None)
     if not client:
         return
@@ -538,7 +555,7 @@ async def check_transcript_access(request: Request, session: dict) -> None:
 
 async def require_transcript_session(request: Request, session_id: str) -> dict:
     """:func:`require_session` for a route that returns transcript content."""
-    session = await require_session(request, session_id)
+    session = await require_session(request, session_id, changes=False)
     await check_transcript_access(request, session)
     return session
 
@@ -1027,7 +1044,16 @@ def enrich_search_results_with_tags(results: list) -> list:
 # wrappers let a handler do the lot in ONE ``run_sync``.
 # ---------------------------------------------------------------------------
 
-def fetch_and_enrich_sessions(fetch, **kwargs):
+def show_settings(sessions: List[dict], viewer: Optional[dict]) -> None:
+    """Put on each row the permission mode and Away mode ``viewer``'s own requests
+    use there: ``viewer`` is the API key that reads, None the owner. In place."""
+    from app.db.sessions import settings_for
+
+    for session in sessions:
+        session.update(settings_for(session, owner=viewer is None))
+
+
+def fetch_and_enrich_sessions(fetch, *, viewer=None, **kwargs):
     """Run ``fetch(**kwargs)`` and enrich its sessions — one thread hop.
 
     ``fetch`` is a synchronous listing function (``database.get_sessions``,
@@ -1038,14 +1064,16 @@ def fetch_and_enrich_sessions(fetch, **kwargs):
     result = fetch(**kwargs)
     sessions = result[0] if isinstance(result, tuple) else result
     enrich_sessions_with_tags(sessions)
+    show_settings(sessions, viewer)
     return result
 
 
-def fetch_and_enrich_search_results(fetch, **kwargs):
+def fetch_and_enrich_search_results(fetch, *, viewer=None, **kwargs):
     """``fetch_and_enrich_sessions`` for the search endpoints."""
     result = fetch(**kwargs)
     results = result[0] if isinstance(result, tuple) else result
     enrich_search_results_with_tags(results)
+    show_settings(results, viewer)
     return result
 
 
@@ -1442,6 +1470,8 @@ def attach_event_positions(messages: list[dict], session_id: str) -> None:
         return
     try:
         projected, _ = load_event_messages(session_id)
+    except DamagedBlockError:
+        raise
     except Exception:
         # A temporarily unavailable log must not destroy the richer local
         # transcript or claim a position that could clear an unanswered mark.

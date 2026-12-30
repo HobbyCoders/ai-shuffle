@@ -330,6 +330,11 @@ class TestStreamOneShotQuery:
         assert result.headers.get("X-Accel-Buffering") == "no"
 
 
+def _started(turn_id):
+    """The row of a turn that ran, for the tests that stub its submission."""
+    return {"id": turn_id, "started_at": "2026-01-01T00:00:00+00:00"}
+
+
 # =============================================================================
 # Test Conversation Endpoint
 # =============================================================================
@@ -359,6 +364,7 @@ class TestConversation:
                    new=AsyncMock(return_value="turn-1")) as mock_submit, \
              patch("app.core.turn_manager.wait_session_idle",
                    new=AsyncMock(return_value=True)) as mock_wait, \
+             patch("app.db.turns.get_answering_turn", side_effect=_started), \
              patch("app.core.turn_outcome.final_turn_outcome",
                    return_value={"usage": {"model": "sonnet"}, "error": None,
                                  "interrupted": False}), \
@@ -886,6 +892,7 @@ class TestContinuedSessionAccess:
                 patch("app.api.query._stream_query_with_failover") as stream, \
                 patch("app.core.turn_manager.submit_async", new=AsyncMock()) as submit, \
                 patch("app.core.turn_manager.wait_session_idle", new=AsyncMock(return_value=True)), \
+                patch("app.db.turns.get_answering_turn", side_effect=_started), \
                 patch("app.core.turn_outcome.final_turn_outcome",
                       return_value={"usage": {}, "error": None, "interrupted": False}), \
                 patch("app.core.turn_outcome.extract_final_assistant_text", return_value="ok"):
@@ -1034,6 +1041,7 @@ class TestSessionConflicts:
         with patch("app.api.query.require_api_key"), \
                 patch("app.core.turn_manager.submit_async", new=AsyncMock(return_value="t")), \
                 patch("app.core.turn_manager.wait_session_idle", new=AsyncMock(return_value=True)), \
+                patch("app.db.turns.get_answering_turn", side_effect=_started), \
                 patch("app.core.turn_outcome.final_turn_outcome",
                       return_value={"usage": {}, "error": error, "interrupted": False}):
             with pytest.raises(HTTPException) as exc_info:

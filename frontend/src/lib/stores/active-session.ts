@@ -822,6 +822,7 @@ const { handleMessage } = createMessageHandlers({
 	internal,
 	onNewChat: () => activeSession.newChat(),
 	onPersistSession: () => persistSession(),
+	onAgentChanged: (sessionId) => { void switcher.refreshPermissionMode(sessionId); },
 	onNotifySessionComplete: () => {},
 	onNotifyWaitingForResponse: () => {},
 	wsIsConnected: () => wsConn.isConnected(),
@@ -1444,9 +1445,13 @@ export const activeSession = {
 		if (!sessionId || !agent) return;
 		const changed = rowAgent?.sessionId !== sessionId || rowAgent.agent !== agent;
 		rowAgent = { sessionId, agent };
-		if (!changed || _state.bindingPicks?.profile || _state.profile === agent) return;
-		_update(s => ({ ...s, profile: agent, ...markBindingHydrated(s, 'profile') }));
-		persistSession();
+		const picked = _state.bindingPicks?.profile;
+		if (!changed || (!picked && _state.profile === agent)) return;
+		if (!picked) {
+			_update(s => ({ ...s, profile: agent, ...markBindingHydrated(s, 'profile') }));
+			persistSession();
+		}
+		void switcher.refreshPermissionMode(sessionId);
 	},
 
 	/**

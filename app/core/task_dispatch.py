@@ -1834,8 +1834,12 @@ async def _dispatch_task_tool(
     launch_tool_use_id: Optional[str] = None,
     agent_registry: Optional[Dict[str, Any]] = None,
     roster: Optional[Sequence[Any]] = None,
+    for_owner: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Dispatch through the exact provider-scoped subagent roster.
+
+    ``for_owner``: whether the owner asked for this, when the caller knows (a
+    voice call, a Swarm); otherwise the chat's running turn says.
 
     DB agents must have an assignment for the caller's effective provider.
     That assignment may name another leg; a pinned target then runs on its
@@ -1887,7 +1891,7 @@ async def _dispatch_task_tool(
     # Resolve before the first admission await. Queuing/retries must not inherit
     # a later parent turn's settings. Native callers supply their engine binding.
     selected_effort = (
-        provider_agent._caller_effort(caller_row)
+        provider_agent._caller_effort(caller_row, for_owner=for_owner)
         if caller_effort is _EFFORT_UNSET else caller_effort
     )
     from app.db import turns as turns_db
@@ -2093,11 +2097,14 @@ async def _dispatch_task_tool(
     # dispatch_worker re-checks, this answers before any card is drawn.
     from app.core import api_user_scope
 
-    scope_error = await asyncio.to_thread(
-        lambda: api_user_scope.worker_refusal(
-            api_user_scope.session_api_user_id(caller_row), str(profile_id)
-        )
-    )
+    def _scope() -> Tuple[bool, Optional[str]]:
+        key = api_user_scope.session_api_user_id(caller_row)
+        if not key:
+            return False, None
+        owners = for_owner if for_owner is not None else api_user_scope.owner_asks(caller_session_id, caller_row)
+        return owners, api_user_scope.worker_refusal(key, str(profile_id), for_owner=owners)
+
+    owner_asked, scope_error = await asyncio.to_thread(_scope)
     if scope_error:
         return {"ok": False, "error": scope_error}
 
@@ -2224,6 +2231,8 @@ async def _dispatch_task_tool(
         roster_name=roster_name,
         launch_tool_use_id=launch_tool_use_id,
     )
+    if owner_asked:
+        kwargs["for_owner"] = True  # Kept for every retry.
     if project_override is not None:
         kwargs["project_override"] = project_override
     if base_commit is not None:
@@ -2716,8 +2725,10 @@ def make_fluid_dispatcher(
         launch_tool_use_id = None
         agent_registry = None
         caller_effort = _EFFORT_UNSET
+        for_owner = None
         try:
             extra = getattr(ctx, "extra", None) or {}
+            for_owner = extra.get("swarm_requester")  # Only a Swarm's own dispatch has it.
             caller_effort = extra.get("app_caller_effort", _EFFORT_UNSET)
             candidate = extra.get("tool_use_id")
             if isinstance(candidate, str) and candidate:
@@ -2739,6 +2750,7 @@ def make_fluid_dispatcher(
             caller_effort=caller_effort,
             launch_tool_use_id=launch_tool_use_id,
             agent_registry=agent_registry,
+            **({"for_owner": for_owner} if for_owner is not None else {}),
         )
         receipt = None
         if payload.get("ok") and payload.get("mode") in {"background", "remote"}:

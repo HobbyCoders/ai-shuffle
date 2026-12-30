@@ -1258,6 +1258,11 @@ class ChatWebSocketHandler:
         return caller_of(self.trusted_principal)
 
     @property
+    def _sender(self) -> Dict[str, Any]:
+        """Who this socket authenticated, stamped on what its answers start."""
+        return {"user_id": self.user_id, "api_user_id": self.api_user_id}
+
+    @property
     def _person_entry(self):
         """Whether the owner entered this socket's sends and answers, as
         ``session_modes.person_entry`` decides from the principal the host
@@ -1288,6 +1293,15 @@ class ChatWebSocketHandler:
         })
         return False
 
+    async def _names_another_agent(self, session, profile_id) -> bool:
+        """Refuse an agent a worker of a key's does not take, whoever names it."""
+        from app.core import api_user_scope
+
+        refusal = await run_sync(api_user_scope.worker_agent_refusal, session, profile_id)
+        if refusal:
+            await self.send_json({"type": "error", "session_id": session["id"], "message": refusal})
+        return bool(refusal)
+
     async def _restrict_profile(self, requested, default):
         """Apply an API user's assigned agents to a WS-supplied profile.
 
@@ -1307,8 +1321,10 @@ class ChatWebSocketHandler:
             await self.send_json({"type": "error", "message": exc.detail})
             return False, None
 
-    async def _session_refusal(self, session_id) -> Optional[str]:
+    async def _session_refusal(self, session_id, *, changes: bool = False) -> Optional[str]:
         """Why this socket may not act on ``session_id``, or None when it may.
+        ``changes``: it sends to the session or answers in it, which a key may
+        not in a worker the owner started (``refuse_owners_worker``).
 
         The owner's socket (no ``api_user_id``) is unrestricted. An API-user
         socket may act only on a session it owns that is inside its project
@@ -1338,7 +1354,10 @@ class ChatWebSocketHandler:
             if user and session:
                 try:
                     await run_sync(check_session_access_for_api_user, user, session)
-                    return None
+                    from app.core import api_user_scope
+
+                    return await run_sync(api_user_scope.worker_refusal_for,
+                                          {"api_user_id": self.api_user_id}, session) if changes else None
                 except HTTPException:
                     agent = session.get("profile_id")
                     if (not api_user_may_use_profile(user, agent)
@@ -1347,7 +1366,7 @@ class ChatWebSocketHandler:
                         message = f"This API key is not allowed to use agent '{agent}'."
         return message
 
-    async def _may_act_on_session(self, session_id, *, refusal_type="error") -> bool:
+    async def _may_act_on_session(self, session_id, *, refusal_type="error", changes: bool = False) -> bool:
         """The shared gate for every frame that names a session.
 
         Applies :meth:`_session_refusal`. On refusal this sends one
@@ -1356,7 +1375,7 @@ class ChatWebSocketHandler:
         any session data. ``load_session`` answers a refusal differently (see
         :meth:`handle_load_session`).
         """
-        message = await self._session_refusal(session_id)
+        message = await self._session_refusal(session_id, changes=changes)
         if message is None:
             return True
         await self.send_json({
@@ -1390,11 +1409,16 @@ class ChatWebSocketHandler:
 
     async def _correlated_send(self, data: dict, handler, **kwargs) -> Optional[dict]:
         """Correlate every pre-admission refusal, including shared helper gates."""
+        from app.core.api_user_scope import WorkerRefused
         from app.core.message_admission import CancelledSend
 
         command_id = data.get("client_message_id")
         if not _valid_client_message_id(command_id):
-            return await handler(data, **kwargs)
+            try:
+                return await handler(data, **kwargs)
+            except WorkerRefused as exc:
+                await self.send_json({"type": "error", "message": str(exc), "session_id": data.get("session_id")})
+                return None
         query = {"sender": self, "command_id": command_id,
                  "session_id": data.get("session_id"), "closed": False,
                  "not_created": not data.get("session_id")}
@@ -1402,7 +1426,7 @@ class ChatWebSocketHandler:
         try:
             try:
                 result = await handler(data, **kwargs)
-            except CancelledSend as exc:
+            except (CancelledSend, WorkerRefused) as exc:
                 await self.send_json({"type": "error", "message": str(exc),
                                       "client_message_id": command_id,
                                       "session_id": data.get("session_id")})
@@ -1425,7 +1449,7 @@ class ChatWebSocketHandler:
             await self.send_json({"type": "error", "message": "Invalid client message id"})
             return
         session_id = data.get("session_id")
-        if session_id and not await self._may_act_on_session(session_id):
+        if session_id and not await self._may_act_on_session(session_id, changes=True):
             return
         if await self._refuse_archived(session_id, "user"):
             return
@@ -1454,7 +1478,7 @@ class ChatWebSocketHandler:
             requested_profile,
             requested_profile if session_id else data.get("profile", "claude-code"),
         )
-        if not allowed:
+        if not allowed or await self._names_another_agent(existing_session, profile_id):
             return
         # Refuse on the originating socket before submitting a durable turn:
         # runtime errors can otherwise reach only watchers on the owning worker.
@@ -1939,6 +1963,11 @@ class ChatWebSocketHandler:
         # A correlated existing-session send may still be cancelled at its
         # durable admission gate. Never dual-write it into history before then.
         defer_record = had_live or held_for_move or placed_remote or bool(upload_references) or (bool(client_message_id) and not is_new_session)
+        if not (defer_record or is_new_session or (existing_session or {}).get("profile_id") == profile_id):
+            # Nor one that brings a worker its next agent: another may be, or was, first.
+            from app.core import api_user_scope
+
+            defer_record = await run_sync(api_user_scope.worker_side, existing_session) is False
         if not defer_record and not compact_first:
             try:
                 if not is_new_session:
@@ -2510,7 +2539,7 @@ class ChatWebSocketHandler:
         history_response = {
             "type": "history",
             "session_id": session_id,
-            "session": client_view(session),
+            "session": client_view(session, viewer=self.api_user_id),
             "messages": messages,
             "isStreaming": is_streaming,
         }
@@ -2667,7 +2696,7 @@ class ChatWebSocketHandler:
         shown_scope = data.get("shown_scope")
         shown_scope = shown_scope if isinstance(shown_scope, str) else None
 
-        if response_session_id and not await self._may_act_on_session(response_session_id):
+        if response_session_id and not await self._may_act_on_session(response_session_id, changes=True):
             return
 
         if request_id and decision and response_session_id:
@@ -2693,7 +2722,7 @@ class ChatWebSocketHandler:
                 forward = functools.partial(
                     control.answer_permission, owner_device, request_id=request_id, session_id=response_session_id,
                     decision=decision, remember=eff_remember, pattern=eff_pattern,
-                    answered_by_device=self.device_id, shown_scope=shown_scope)
+                    answered_by_device=self.device_id, shown_scope=shown_scope, sender=self._sender)
                 try:
                     forwarded = await forward()
                     if await as_owner(forwarded.get("result")):
@@ -2724,6 +2753,7 @@ class ChatWebSocketHandler:
                 broadcast_func=self.send_json,
                 answered_by_device=self.device_id,
                 shown_scope=shown_scope,
+                sender=self._sender,
             )
             result = await respond()
             if await as_owner(result):
@@ -2779,7 +2809,7 @@ class ChatWebSocketHandler:
         if not session_id:
             await self.send_json({"type": "error", "message": "No session_id for requeue"})
             return
-        if not await self._may_act_on_session(session_id):
+        if not await self._may_act_on_session(session_id, changes=True):
             return
 
         requeued_ids = await permission_handler.requeue_deferred(
@@ -2804,7 +2834,7 @@ class ChatWebSocketHandler:
         """Handle 'user_question_response' message type."""
         request_id = data.get("request_id")
         response_session_id = data.get("session_id") or self.current_session_id
-        if response_session_id and not await self._may_act_on_session(response_session_id):
+        if response_session_id and not await self._may_act_on_session(response_session_id, changes=True):
             return
         if response_session_id and not await self._authorize_mobile_session(response_session_id):
             return
@@ -2835,7 +2865,7 @@ class ChatWebSocketHandler:
                     forwarded = await control.answer_question(
                         owner_device, request_id=request_id, session_id=response_session_id, answers=answers,
                         answered_by_device=self.device_id, dismissed=dismissed, skipped=skipped,
-                        person_entered=self._person_entry)
+                        person_entered=self._person_entry, sender=self._sender)
                     result = bool(forwarded.get("success"))
                 except (control.RunnerUnreachable, control.ControlRefused) as exc:  # maybe-applied: answered once
                     # Still unanswered: this ack brings back the card the UI
@@ -2859,6 +2889,7 @@ class ChatWebSocketHandler:
                     skipped=skipped,
                     # The owner's own answer to the card is person-entered.
                     person_entered=self._person_entry,
+                    sender=self._sender,
                 )
             logger.debug(f"User question response processed (v2): {request_id} -> {result}")
             ack = {
@@ -2981,7 +3012,7 @@ class ChatWebSocketHandler:
             await self.send_json({"type": "error", "message": "No session for queue"})
             return
 
-        if not await self._may_act_on_session(session_id):
+        if not await self._may_act_on_session(session_id, changes=True):
             return
         if await self._refuse_archived(session_id, "queue"):
             return
@@ -3000,7 +3031,7 @@ class ChatWebSocketHandler:
                 })
                 return
         allowed, profile_id = await self._restrict_profile(profile_id, profile_id)
-        if not allowed:
+        if not allowed or await self._names_another_agent(cloud_sess, profile_id):
             return
 
         # V2 placement: the durable queued turn IS the hand-off (see
@@ -3106,12 +3137,13 @@ class ChatWebSocketHandler:
         session_id = data.get("session_id") or self.current_session_id
 
         client_message_id = data.get("client_message_id")
-        if not await self._may_act_on_session(session_id):
+        if not await self._may_act_on_session(session_id, changes=True):
             return
         if client_message_id is not None and not _valid_client_message_id(client_message_id):
             await self.send_json({"type": "error", "session_id": session_id,
                                   "message": "Invalid client message id"})
             return
+        from app.core import api_user_scope
         from app.network import control
         session = await run_sync(database.get_session, session_id)
         owner = control.owner_of(session) if session else None
@@ -3120,6 +3152,7 @@ class ChatWebSocketHandler:
                 response = await control.call(owner, "queue-remove", {
                     "session_id": session_id, "message_id": message_id,
                     "client_message_id": client_message_id,
+                    "sender": api_user_scope.call_sender(self.api_user_id),
                 })
             except (control.RunnerUnreachable, control.ControlRefused) as exc:  # maybe-applied: removal by id repeats safely
                 await self.send_json({"type": "queued_message_removal", "session_id": session_id,
@@ -3271,7 +3304,7 @@ class ChatWebSocketHandler:
 
         if not session_id:
             return
-        if not await self._may_act_on_session(session_id):
+        if not await self._may_act_on_session(session_id, changes=True):
             return
 
         if not await self._authorize_mobile_session(session_id):

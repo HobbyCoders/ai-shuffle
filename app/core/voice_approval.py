@@ -346,6 +346,7 @@ class SpokenApprovals:
     async def _answer(self, ask: Ask, decision: Literal["allow", "deny"], *, second_unclear: bool,
                       retry: bool = False, replied: bool = False) -> tuple[str, bool]:
         """Record the decision: ``(note for the voice, recorded as the caller said)``."""
+        from app.core.api_user_scope import call_sender
         from app.core.permission_handler import permission_handler
         from app.db.async_database import run_sync
 
@@ -358,7 +359,8 @@ class SpokenApprovals:
             from app.core import voice_remote
             from app.network import control
             try:
-                result = await voice_remote.answer_permission(self.owner, self.session_id, ask.request_id, decision)
+                result = await voice_remote.answer_permission(
+                    self.owner, self.session_id, ask.request_id, decision, sender=call_sender(self.api_user_id))
             except control.MaybeApplied as exc:
                 # It may have been recorded there. The request is keyed by its
                 # id, so an answer on screen can never decide it twice.
@@ -378,7 +380,7 @@ class SpokenApprovals:
                     chat_control.spoken(self, ask.request_id)
             result = await permission_handler.respond(
                 request_id=ask.request_id, session_id=self.session_id, decision=decision,
-                remember=None, broadcast_func=None,
+                remember=None, broadcast_func=None, sender=call_sender(self.api_user_id),
             )
         if isinstance(result, dict) and result.get("needs_card"):
             return (f"The spoken answer was not recorded: {result['error']} Tell the user to answer it "

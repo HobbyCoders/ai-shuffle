@@ -36,9 +36,24 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.db import session_event_store
 from app.db.base import get_db
 
 logger = logging.getLogger(__name__)
+
+# The events that start or end a compaction. A voice exchange or brief is its own
+# turn, written mid-call: its start and end do not end the real turn's compaction.
+_TURN_TYPES = ("turn.started", "turn.completed", "turn.aborted")
+_COMPACTION_TYPES = ("system.compaction_status", "system.compaction_boundary", "turn.parked", "transcript.rewound",
+                     *_TURN_TYPES, "system.note")
+_COMPACTION = session_event_store.Match(
+    "(event_type NOT IN ('turn.started', 'turn.completed', 'turn.aborted', 'system.note') "
+    "OR (event_type IN ('turn.started', 'turn.completed', 'turn.aborted') "
+    "AND COALESCE(turn_id, '') NOT LIKE 'voice-%%' AND COALESCE(turn_id, '') NOT LIKE 'brief-%%') "
+    "OR (event_type = 'system.note' AND payload->>'subtype' = 'compact_failed'))", (),
+    lambda row: (row.at(("subtype",)) == "compact_failed" if row.event_type == "system.note"
+                 else row.event_type not in _TURN_TYPES
+                 or not (row.column(None, "turn_id") or "").startswith(("voice-", "brief-"))))
 
 # Guard-path cache: busy reads within this window are served from memory.
 CACHE_TTL_SECONDS = 1.5
@@ -236,24 +251,28 @@ def compacting_session_ids(session_ids: List[str]) -> set:
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT s.id FROM sessions s WHERE s.id IN ("
-                + ", ".join(["%s"] * len(ids)) + ") AND ("
+                "SELECT s.id, ("
                 "SELECT CASE WHEN e.event_type = 'system.compaction_status' "
-                "THEN e.payload->>'state' END FROM session_events e "
-                "WHERE e.session_id = s.id AND (e.event_type IN ("
-                "'system.compaction_status', 'system.compaction_boundary', "
-                "'turn.parked', 'transcript.rewound') "
-                # A voice exchange or brief is its own turn, written mid-call:
-                # its start and end do not end the real turn's compaction.
-                "OR (e.event_type IN ('turn.started', 'turn.completed', 'turn.aborted') "
-                "AND COALESCE(e.turn_id, '') NOT LIKE 'voice-%%' "
-                "AND COALESCE(e.turn_id, '') NOT LIKE 'brief-%%') "
-                "OR (e.event_type = 'system.note' "
-                "AND e.payload->>'subtype' = 'compact_failed')) "
-                "ORDER BY e.seq DESC LIMIT 1) = 'started'",
-                tuple(ids),
+                "THEN COALESCE(e.payload->>'state', '') ELSE '' END FROM session_events e "
+                f"WHERE e.session_id = s.id AND e.event_type IN ({', '.join(['%s'] * len(_COMPACTION_TYPES))}) "
+                f"AND ({_COMPACTION.sql}) ORDER BY e.seq DESC LIMIT 1) AS state "
+                "FROM sessions s WHERE s.id IN (" + ", ".join(["%s"] * len(ids)) + ")",
+                (*_COMPACTION_TYPES, *ids),
             )
-            return {row["id"] for row in cursor.fetchall() or []}
+            states = {row["id"]: row["state"] for row in cursor.fetchall() or []}
+            # A busy chat's newest such event is the start of its turn, a row. Only
+            # a chat without any looks into its blocks.
+            for sid in session_event_store.chats_with(
+                    cursor, [sid for sid, state in states.items() if state is None], ("system.compaction_status",)):
+                try:
+                    newest = session_event_store.last(cursor, sid, ("event_type",), types=_COMPACTION_TYPES,
+                                                      match=_COMPACTION, text={"state": ("state",)})
+                except session_event_store.DamagedBlockError as exc:
+                    session_event_store.leave_out(sid, "Showing which chats compact", exc)
+                    continue
+                if newest and newest["event_type"] == "system.compaction_status":
+                    states[sid] = newest["state"]
+            return {sid for sid, state in states.items() if state == "started"}
     except Exception:
         logger.warning("[streaming_status] compacting_session_ids read failed", exc_info=True)
         return set()

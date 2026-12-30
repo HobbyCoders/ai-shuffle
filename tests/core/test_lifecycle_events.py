@@ -1,6 +1,5 @@
 """Exercise lifecycle wiring without providers, live connectors, or delivery."""
 import asyncio
-from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -8,7 +7,7 @@ import pytest
 from app.core import lifecycle_events, session_runtime, interaction_events
 from app.core.automation_manager import AutomationManager, automation_manager
 from app.core.connectors.manager import ConnectorManager, connector_manager
-from app.db import turns
+from app.db import session_events, turns
 
 
 @pytest.fixture(autouse=True)
@@ -148,20 +147,18 @@ async def test_automation_lifecycle_does_not_recursively_start_models(monkeypatc
     ("aborted", "interrupt_escalation", {}, None),
     ("aborted", "drain_stale_result", {}, None),
 ])
-def test_terminal_payload_uses_turn_identity_and_distinguishes_failure(monkeypatch, outcome, reason, payload, event):
+def test_terminal_payload_uses_turn_identity_and_distinguishes_failure(
+        monkeypatch, mock_db, outcome, reason, payload, event):
+    lifecycle_events.database.create_session(session_id="s", profile_id="default")
     monkeypatch.setattr(lifecycle_events.database, "get_session", lambda sid: {"profile_id": "p", "title": "fixture"})
     monkeypatch.setattr(lifecycle_events.database, "get_connector_sessions_for_ai_session", lambda sid: [{"connector_id": "c"}])
     monkeypatch.setattr(turns, "get_turn", lambda tid: {"source": "user", "stop_reason": reason, "error": "fixture failure"})
-    cursor = MagicMock()
-    cursor.fetchone.return_value = {"payload": payload}
-    connection = MagicMock()
-    connection.cursor.return_value = cursor
-    @contextmanager
-    def fake_db():
-        yield connection
-    monkeypatch.setattr(lifecycle_events, "get_db", fake_db)
+    # A queued follow-up ended the other way before this one is delivered.
+    other = {"usage": {"tokens_in": 99, "duration_ms": 1}} if event == "session.error" else {"is_error": True}
+    session_events.append_events("s", [
+        {"type": f"turn.{outcome}", "turn_id": "specific-turn", "payload": payload},
+        {"type": f"turn.{outcome}", "turn_id": "follow-up", "payload": other}])
     result = lifecycle_events._payload(outcome, "s", "specific-turn", {})
-    assert cursor.execute.call_args.args[1] == ("s", "specific-turn")
     if event is None:
         assert result is None
     else:

@@ -10,7 +10,8 @@ loop in :func:`watch_api_key`, which re-validates the principal every
 :func:`close_paired_client_sockets`, and closes the socket with 4001 when the
 key is disabled, rotated or deleted, or the device is unpaired or its session
 token replaced. The live chat feed over HTTP ends the same way
-(``app.api.sse_utils.PassiveEventResponse``).
+(``app.api.sse_utils.PassiveEventResponse``). A WebRTC call holds no socket of
+ours, so its bridge runs the same watch through :func:`watch_call`.
 """
 
 from __future__ import annotations
@@ -56,11 +57,13 @@ def watch_key(principal: object) -> Optional[str]:
 
 
 class _KeyWatch:
-    def __init__(self, websocket: WebSocket, principal: dict,
-                 on_revoke: Optional[Callable[[], Awaitable[None]]]) -> None:
+    def __init__(self, websocket: Optional[WebSocket], principal: Optional[dict],
+                 on_revoke: Optional[Callable[[], Awaitable[None]]],
+                 refusal: Optional[Callable[[], Optional[str]]] = None) -> None:
         self.websocket = websocket
         self.principal = principal
         self.on_revoke = on_revoke
+        self.refusal = refusal
         self.loop = asyncio.get_running_loop()
         self.wake = asyncio.Event()
         self.revoked = False
@@ -76,9 +79,16 @@ class _KeyWatch:
         elif not self.loop.is_closed():
             self.loop.call_soon_threadsafe(self.wake.set)
 
-    async def run(self) -> None:
+    def _check(self) -> None:
+        """Raise ``PermissionError`` once the access is gone. Blocking."""
         from app.core.mobile_tool_identity import revalidate
 
+        revalidate(self.principal)
+        reason = self.refusal() if self.refusal is not None else None
+        if reason:
+            raise PermissionError(reason)
+
+    async def run(self) -> None:
         while True:
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=RECHECK_SECONDS)
@@ -86,7 +96,7 @@ class _KeyWatch:
                 pass
             self.wake.clear()
             try:
-                await run_sync(revalidate, self.principal)
+                await run_sync(self._check)
             except PermissionError as exc:
                 await self._close(str(exc))
                 return
@@ -95,12 +105,14 @@ class _KeyWatch:
 
     async def _close(self, reason: str) -> None:
         self.revoked = True
-        logger.info("Closing a socket of %s %s: %s", self.principal.get("kind"),
-                    self.principal.get("principal_id"), reason)
-        try:
-            await self.websocket.close(code=REVOKED_CLOSE_CODE, reason=reason[:120])
-        except Exception:  # noqa: BLE001 - already closing or closed
-            pass
+        principal = self.principal or {}
+        logger.info("Closing a %s of %s %s: %s", "socket" if self.websocket is not None else "call",
+                    principal.get("kind"), principal.get("principal_id"), reason)
+        if self.websocket is not None:
+            try:
+                await self.websocket.close(code=REVOKED_CLOSE_CODE, reason=reason[:120])
+            except Exception:  # noqa: BLE001 - already closing or closed
+                pass
         if self.on_revoke is not None:
             try:
                 await self.on_revoke()
@@ -137,25 +149,56 @@ def close_paired_client_sockets(client_id: str) -> None:
             logger.warning("Could not signal the paired device's open sockets", exc_info=True)
 
 
+def _unregister(key: str, watch: _KeyWatch) -> None:
+    watches = _watches.get(key)
+    if watches is not None:
+        watches.discard(watch)
+        if not watches:
+            _watches.pop(key, None)
+
+
+async def watch_call(
+    api_user_id: str,
+    principal: Optional[dict],
+    *,
+    refusal: Callable[[], Optional[str]],
+    on_revoke: Callable[[], Awaitable[None]],
+) -> None:
+    """Run until ``api_user_id``'s call loses its access, then ``on_revoke``.
+
+    For a call with no socket here. Checks at once, so a key revoked while the
+    call was connecting is caught.
+    """
+    watch = _KeyWatch(None, principal, on_revoke, refusal)
+    watch.wake.set()
+    _watches.setdefault(api_user_id, weakref.WeakSet()).add(watch)
+    try:
+        await watch.run()
+    finally:
+        _unregister(api_user_id, watch)
+
+
 @contextlib.asynccontextmanager
 async def watch_api_key(
     websocket: WebSocket,
     *,
     on_revoke: Optional[Callable[[], Awaitable[None]]] = None,
+    refusal: Optional[Callable[[], Optional[str]]] = None,
 ) -> AsyncIterator[None]:
     """Close ``websocket`` with 4001 once its API key or paired device is revoked.
 
     A no-op for the owner.
 
     ``on_revoke`` runs after the close, for sockets that hold more than the
-    socket (an upstream provider connection).
+    socket (an upstream provider connection). ``refusal`` (blocking) is a
+    further reason to close, for a socket tied to one session's access.
     """
     principal = getattr(websocket.state, "mobile_tool_principal", None)
     key = watch_key(principal)
     if key is None:
         yield
         return
-    watch = _KeyWatch(websocket, principal, on_revoke)
+    watch = _KeyWatch(websocket, principal, on_revoke, refusal)
     _watches.setdefault(key, weakref.WeakSet()).add(watch)
     task = asyncio.create_task(watch.run())
     try:
@@ -167,8 +210,4 @@ async def watch_api_key(
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
-        watches = _watches.get(key)
-        if watches is not None:
-            watches.discard(watch)
-            if not watches:
-                _watches.pop(key, None)
+        _unregister(key, watch)

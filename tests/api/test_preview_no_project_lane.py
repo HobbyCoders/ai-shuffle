@@ -294,6 +294,7 @@ def test_a_preview_message_never_steers_into_another_callers_turn(
 
     runtime = SessionRuntime.__new__(SessionRuntime)
     runtime.turn = {"profile_id": "default", "payload": {}, "overrides": overrides(live_caller)}
+    runtime.api_user_id = None
     runtime.caller_gated_lane = gated
     reason = runtime._steer_refusal(
         {"profile_id": "default", "payload": {}, "prompt": "hi",

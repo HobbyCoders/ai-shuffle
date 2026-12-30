@@ -182,7 +182,7 @@ async def test_retirement_preserves_real_writer_recall_and_both_session_lists(mo
         # Explicit legacy maintenance is also a no-op after projection readiness.
         schema_postgres.create_session_recall_text(cur)
         for table, *_ in SHAPES:
-            assert base.column_exists(cur, table, "recall_text")
+            assert not base.column_exists(cur, table, "recall_text")
         # A stale saved history definition must never resurrect a retired GIN.
         cur.execute("CREATE TABLE IF NOT EXISTS history_index_migrations (name text PRIMARY KEY, tail text NOT NULL)")
         cur.execute("INSERT INTO history_index_migrations VALUES ('idx_fluid_nodes_trgm',"
@@ -259,6 +259,103 @@ def test_waiting_drop_allows_insert_update_and_search(monkeypatch, ready_project
         assert future.result(timeout=15)
     assert drops
     assert set(retirement.INDEXES).isdisjoint(names())
+
+
+def columns_left():
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        return [table for table, *_ in SHAPES if base.column_exists(cur, table, "recall_text")]
+
+
+def test_stored_copies_stay_until_the_projection_is_ready(ready_projection):
+    seed_old_indexes()
+    with base.get_db() as conn:  # one source has rows left to copy
+        cur = conn.cursor()
+        cur.execute("UPDATE session_recall_backfill SET done = FALSE WHERE source = 'n'")
+        assert cur.rowcount == 1
+    try:
+        assert retirement.run_pass(seconds=10) is False
+        assert columns_left() == [table for table, *_ in SHAPES]
+        assert {cached for *_, cached in SHAPES} <= names()
+    finally:
+        assert session_recall.run_backfill(max_seconds=5, pause_seconds=0)
+    assert retirement.run_pass(seconds=10)
+    assert columns_left() == []
+
+
+def test_a_busy_table_keeps_its_copy_until_a_later_pass(ready_projection):
+    """The pass must not queue for the lock: everyone else would wait behind it."""
+    with base.get_db() as conn:
+        for table, column, predicate, *_ in SHAPES:
+            conn.cursor().execute(f"ALTER TABLE {table} ADD COLUMN recall_text text GENERATED ALWAYS AS "
+                                  f"(CASE WHEN {predicate} THEN {column}::text END) STORED")
+    with base.get_db() as reader:
+        reader.cursor().execute("SELECT 1 FROM fluid_session_nodes LIMIT 1")
+        time.sleep(1.1)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            passing = executor.submit(retirement.run_pass, seconds=10)
+            with base.get_db() as writer:
+                cur = writer.cursor()
+                cur.execute("SET LOCAL statement_timeout = '500ms'")
+                for n in range(20):
+                    cur.execute("INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) "
+                                "VALUES ('retire-busy',%s,0,'{}')", (str(n),))
+            assert passing.result(timeout=15) is False
+        assert columns_left() == ["fluid_session_nodes"]
+    assert retirement.run_pass(seconds=10)
+    assert columns_left() == []
+    assert retirement._nothing_to_do() is True  # later passes only look
+
+
+def test_only_an_autovacuum_that_gives_way_is_ignored(ready_projection):
+    """Autovacuum itself cannot be summoned here: its lock and its missing role are
+    what the check reads, and a table's age decides whether it would give way."""
+    class AsAutovacuum:  # show every other session as PostgreSQL shows autovacuum
+        def __init__(self, cursor, limit):
+            self.cursor, self.limit = cursor, limit
+
+        def execute(self, sql, params=None):
+            self.cursor.execute(sql.replace("a.usesysid IS NULL", "TRUE").replace(
+                "current_setting('autovacuum_freeze_max_age')::bigint", str(self.limit)), params)
+
+        def fetchone(self):
+            return self.cursor.fetchone()
+
+    with base.get_db() as vacuum, base.get_db() as conn:
+        vacuum.cursor().execute("LOCK TABLE session_events IN SHARE UPDATE EXCLUSIVE MODE")
+        cur = conn.cursor()
+        young, old = AsAutovacuum(cur, 2 ** 31), AsAutovacuum(cur, -1)
+        assert history_indexing.long_lock(young, "session_events") is True
+        assert history_indexing.long_lock(young, "session_events", autovacuum=False) is False
+        assert history_indexing.long_lock(old, "session_events", autovacuum=False) is True
+        assert history_indexing.long_lock(old, "fluid_session_nodes", autovacuum=False) is False
+
+
+def test_a_search_that_saw_the_stored_copy_survives_its_removal(monkeypatch, ready_projection):
+    """The copy goes between a fallback search's check and its first query."""
+    from app.core.provider import fluid_pg_store as recall
+    from app.db import schema_postgres
+
+    monkeypatch.setattr(recall, "_my_device_id", lambda: "test-local")
+    seed_old_indexes()
+    with base.get_db() as conn:
+        conn.cursor().execute(
+            "INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES ('retire-race','one',0,%s)",
+            (Json({"role": "user", "content": [{"kind": "text", "text": "raceneedle"}]}),))
+    ready, cache_ready, answers = session_recall.ready, schema_postgres.session_recall_cache_ready, []
+
+    def checked(cur, *, legacy_only=False):
+        answers.append(cache_ready(cur, legacy_only=legacy_only))
+        if len(answers) == 1:
+            with monkeypatch.context() as patch:
+                patch.setattr(session_recall, "ready", ready)
+                assert retirement.run_pass(seconds=10)
+        return answers[-1]
+
+    monkeypatch.setattr(schema_postgres, "session_recall_cache_ready", checked)
+    monkeypatch.setattr(session_recall, "ready", lambda cur: False)
+    assert [hit.session_id for hit in recall._search_sync(["raceneedle"], 10, None)] == ["retire-race"]
+    assert answers == [True, False]
 
 
 def _wait_for_pg(cur, sql, params=()):
@@ -612,7 +709,7 @@ def test_pg_trgm_install_failure_keeps_unindexed_search_correct(monkeypatch):
             return getattr(self.cursor, name)
 
     monkeypatch.setattr(recall, "_my_device_id", lambda: "test-local")
-    session_recall.uninstall(lock_timeout_ms=250)
+    session_recall.uninstall()  # long enough for PostgreSQL to end an autovacuum in the way
     try:
         with base.get_db() as conn:
             cur = conn.cursor()

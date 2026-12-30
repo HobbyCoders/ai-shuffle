@@ -34,7 +34,7 @@ async def test_live_ask_bypass_ask_without_interrupt_or_reconnect(live):
         assert state.callback_refs["permission_mode"] == mode
         assert state.connect_options.permission_mode == mode
         assert state.is_streaming
-        save.assert_called_with(SID, permission_mode=mode)
+        save.assert_called_with(SID, permission_mode=mode, set_by="owner")
     assert state.adapter.set_permission_mode.await_count == 2
 
 
@@ -47,7 +47,7 @@ async def test_live_change_cannot_loosen_a_dispatch_ceiling(live, monkeypatch):
     monkeypatch.setattr(session_runtime, "get_live_runtime", lambda sid: runtime)
     assert await api.apply_permission_mode(SID, "bypassPermissions") == {"permission_mode": "default"}
     state.adapter.set_permission_mode.assert_awaited_once_with("default")
-    save.assert_called_with(SID, permission_mode="default")
+    save.assert_called_with(SID, permission_mode="default", set_by="owner")
     assert runtime.turn["overrides"]["_permission_explicit"] is False
 
 
@@ -82,7 +82,7 @@ async def test_idle_session_saves_without_spawning(live, monkeypatch):
     state.is_connected = False
     monkeypatch.setattr("app.core.session_runtime.get_live_runtime", lambda sid: None)
     await api.apply_permission_mode(SID, "acceptEdits")
-    save.assert_called_once_with(SID, permission_mode="acceptEdits")
+    save.assert_called_once_with(SID, permission_mode="acceptEdits", set_by="owner")
     state.adapter.set_permission_mode.assert_not_awaited()
 
 

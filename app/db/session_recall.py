@@ -47,6 +47,9 @@ Maintenance:
   batch share-locks just the rows it copies (``NOWAIT``: a busy row makes the
   batch retry rather than wait), so a concurrent delete or update cannot
   interleave with the copy and waits at most for that batch.
+- An event that is packed into a compressed block (``session_event_store``)
+  keeps its text here. The backfill reads the blocks where they lie between
+  the rows.
 - SessionSearch reads the projection only while :func:`ready` holds: current
   version, every function and trigger present, every source backfilled.
 - ``VERSION`` names the triggers and tags the table. Changing the projection's
@@ -80,6 +83,7 @@ from typing import Callable, Iterable, Iterator
 import psycopg2.errors
 from fluid.store.base import searchable
 
+from app.db import session_event_store
 from app.db.base import get_db, table_exists
 
 logger = logging.getLogger(__name__)
@@ -359,6 +363,9 @@ def _sync_function(source: str, name: str, old_key: str, put: str, needs: tuple,
                 RETURN NULL;
             END IF;
         END IF;
+        IF TG_OP = 'DELETE' AND current_setting('{session_event_store.FLAG}', true) = 'on' THEN
+            RETURN NULL; -- The event moves into a block and stays searchable.
+        END IF;
         """
     return f"""
     CREATE OR REPLACE FUNCTION {name}() RETURNS trigger
@@ -381,6 +388,14 @@ def _sync_function(source: str, name: str, old_key: str, put: str, needs: tuple,
     """
 
 
+_EVENTS_SYNC = _sync_function(
+    EVENT, "session_recall_events_sync", "OLD.id",
+    f"{_S}session_recall_put('e', NEW.session_id, NEW.id, COALESCE(EXTRACT(EPOCH FROM NEW.created_at), 0), "
+    f"lower({_S}recall_event_raw(NEW.event_type, NEW.payload)), NEW.seq, NEW.event_type, "
+    f"{_S}recall_event_raw(NEW.event_type, NEW.payload), NEW.payload->>'timestamp', {MAX_ROW_CHARS})",
+    ("recall_event_raw(text, jsonb)", "recall_pieces(text)", _PUT_SIGNATURE),
+)
+
 _DDL += [
     _sync_function(
         NATIVE, "session_recall_nodes_sync", "OLD.node_id",
@@ -395,13 +410,7 @@ _DDL += [
         ("recall_entry_text(jsonb)", "recall_pieces(text)", _PUT_SIGNATURE),
         put_when="NEW.subpath IS NULL",
     ),
-    _sync_function(
-        EVENT, "session_recall_events_sync", "OLD.id",
-        f"{_S}session_recall_put('e', NEW.session_id, NEW.id, COALESCE(EXTRACT(EPOCH FROM NEW.created_at), 0), "
-        f"lower({_S}recall_event_raw(NEW.event_type, NEW.payload)), NEW.seq, NEW.event_type, "
-        f"{_S}recall_event_raw(NEW.event_type, NEW.payload), NEW.payload->>'timestamp', {MAX_ROW_CHARS})",
-        ("recall_event_raw(text, jsonb)", "recall_pieces(text)", _PUT_SIGNATURE),
-    ),
+    _EVENTS_SYNC,
 ]
 
 _TRIGGER_DDL = {
@@ -505,6 +514,39 @@ def install_objects(cursor, *, lock_timeout_ms: int = LOCK_TIMEOUT_MS) -> bool:
                     exc_info=True)
         return False
     return True
+
+
+# ─── Packed events (app/db/session_event_store.py) ───────────────────────────
+#
+# Packing deletes an event's row and keeps its text here, so a search needs no
+# block. The trigger function of a projection built before packing would erase
+# it. Replacing that one function needs no rebuild, unlike a new ``VERSION``.
+
+def keeps_text_of_packed_events(cursor) -> bool:
+    """Whether deleting a row while packing leaves its text; also without a projection."""
+    cursor.execute("SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('session_recall_events_sync()')")
+    row = cursor.fetchone()
+    return row is None or f"'{session_event_store.FLAG}'" in row["prosrc"]
+
+
+def keep_text_of_packed_events(cursor) -> None:
+    if not keeps_text_of_packed_events(cursor):
+        cursor.execute("SELECT quote_ident(current_schema()) AS s")
+        cursor.execute(_EVENTS_SYNC.replace(_S, f"{cursor.fetchone()['s']}."))
+
+
+def forget_events(cursor, session_id: str, within: tuple[int, int] | None = None) -> None:
+    """A chat's log was deleted, or its events ``within`` two seqs: packed ones
+    have no row whose trigger would remove their text."""
+    if not session_event_store.table_exists(cursor, TABLE):
+        return
+    own = f"source = '{EVENT}' AND session_id = %s"
+    if within is None:
+        cursor.execute(f"DELETE FROM {TABLE} WHERE {own}", (session_id,))
+    else:  # Only the first piece of a long text has the seq.
+        cursor.execute(f"DELETE FROM {TABLE} WHERE {own} AND row_key IN "
+                       f"(SELECT row_key FROM {TABLE} WHERE {own} AND seq BETWEEN %s AND %s)",
+                       (session_id, session_id, *within))
 
 
 def _source_triggers(cursor, table: str) -> set:
@@ -832,15 +874,35 @@ def backfill_step(cursor, source: str, batch: int | None = None, max_bytes: int 
     keys_desc = ", ".join(f"{c} DESC" for c in columns)
     aliases = ", ".join(f"{c} AS k{i}" for i, c in enumerate(columns))
     size = _SIZE[source]
+    # Packed events lie between the rows, in the same order (chat, seq): the rows
+    # up to the next block, then that block.
+    block = session_event_store.next_block(cursor, *key) if source == EVENT else None
+    before_block = f" AND {_row(columns)} < {_params(block)}" if block else ""
     cursor.execute(
         f"SELECT {aliases} FROM ("
         f"SELECT {order}, SUM({size}) OVER (ORDER BY {order}) - {size} AS before FROM {_SOURCE_TABLE[source]} "
-        f"WHERE {_row(columns)} > {_params(key)} AND {_FILTER[source]} ORDER BY {order} LIMIT %s"
+        f"WHERE {_row(columns)} > {_params(key)}{before_block} AND {_FILTER[source]} ORDER BY {order} LIMIT %s"
         f") w WHERE before < %s ORDER BY {keys_desc} LIMIT 1",
-        [*key, int(batch or _BATCH[source]), int(max_bytes or _BATCH_BYTES)],
+        [*key, *(block or ()), int(batch or _BATCH[source]), int(max_bytes or _BATCH_BYTES)],
     )
     last = cursor.fetchone()
+
+    def packed_meanwhile() -> bool:
+        """Whether a range past ``key`` was packed since ``block`` was looked
+        up. Its rows may have been gone from a statement above, and packing
+        writes no text, so this batch must be done again. Asked last: packing
+        after this waits for the rows that the batch copied and locked."""
+        return source == EVENT and session_event_store.next_block(cursor, *key) != block
+
+    if last is None and block is not None:
+        reached = _copy_block(cursor, *block)
+        if not packed_meanwhile():
+            cursor.execute("UPDATE session_recall_backfill SET last_key = %s WHERE source = %s",
+                           (json.dumps([block[0], reached]), source))
+        return False
     if last is None:
+        if packed_meanwhile():
+            return False
         cursor.execute("UPDATE session_recall_backfill SET done = TRUE WHERE source = %s", (source,))
         return True
     new_key = [last[f"k{i}"] for i in range(len(columns))]
@@ -870,11 +932,35 @@ def backfill_step(cursor, source: str, batch: int | None = None, max_bytes: int 
     done = cursor.fetchone()
     if done is not None:
         new_key = [done[f"k{i}"] for i in range(len(columns))]  # the rest next time
+    if packed_meanwhile():
+        return False
     cursor.execute(
         "UPDATE session_recall_backfill SET last_key = %s WHERE source = %s",
         (json.dumps(new_key), source),
     )
     return False
+
+
+def _copy_block(cursor, session_id: str, first_seq: int) -> int:
+    """Write the text of one block of packed events; returns the block's last seq."""
+    try:
+        last_seq, events = session_event_store.hold_block(cursor, session_id, first_seq)
+    except session_event_store.DamagedBlockError as exc:
+        # Its text cannot be had; the search over all other chats must not wait for it.
+        session_event_store.leave_out(session_id, "Rebuilding search", exc)
+        return next((last for first, last in session_event_store.ranges(cursor, session_id) if first == first_seq),
+                    first_seq)
+    for start in range(0, len(events), 500):
+        values = [value for event, event_id, created_at, state in events[start:start + 500]
+                  for value in (event_id, event.seq, event.event_type, event.payload_text, created_at, state)]
+        cursor.execute(
+            f"SELECT COUNT({_put(EVENT)}) AS n FROM (SELECT {_ARGS[EVENT]}, x.history_state FROM ("
+            "SELECT %s::text AS session_id, v.* FROM (VALUES "
+            + ", ".join(["(%s::text, %s::bigint, %s::text, %s::jsonb, %s::timestamptz, %s::integer)"]
+                        * (len(values) // 6))
+            + ") v(id, seq, event_type, payload, created_at, history_state)) x) b", [session_id, *values])
+        cursor.fetchone()
+    return last_seq
 
 
 def promote_overflow(*, max_seconds: float = 10.0, pause_seconds: float = 0.1,

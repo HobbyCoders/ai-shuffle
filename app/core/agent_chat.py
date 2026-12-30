@@ -84,6 +84,7 @@ from typing import Any
 
 from app.db import agent_chat as store
 from app.db.async_database import run_sync
+from app.db.event_blocks import DamagedBlockError
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,7 @@ BUSY = "Couldn't pass that to the agent just now. Send it again in a moment."
 REFUSED = "The agent can't take messages right now. Open the app to see why."
 RETIRED_NOTICE = "Your agent was retired, so this chat is no longer linked to it."
 EMPTY_REPLY = "The agent finished without a written reply. The details are in the app."
+UNREADABLE_REPLY = "The agent's reply can't be read: the stored chat is damaged. The app's log says where."
 FAILED_REPLY = "The agent couldn't answer that. The details are in the app."
 STOPPED_REPLY = "The agent was stopped before it answered."
 CUT = "\n\n… The rest is in the app."
@@ -606,10 +608,15 @@ def _reply_text(link: dict[str, Any], ref_id: str) -> str | None:
     if turn is None:
         return None
     session_id = turn["session_id"]
-    text = turn_outcome.extract_final_assistant_text(session_id, turn["id"])
-    if text:
-        return text
-    outcome = turn_outcome.final_turn_outcome(session_id, turn["id"])
+    try:
+        text = turn_outcome.extract_final_assistant_text(session_id, turn["id"])
+        if text:
+            return text
+        outcome = turn_outcome.final_turn_outcome(session_id, turn["id"])
+    except DamagedBlockError as exc:
+        # The rest of the outbox waits behind this reply.
+        logger.error("Agent chat reply of %s: %s", session_id, exc)
+        return UNREADABLE_REPLY
     if outcome["interrupted"]:
         return STOPPED_REPLY
     return FAILED_REPLY if outcome["error"] or turn.get("state") == "aborted" else EMPTY_REPLY

@@ -1,7 +1,7 @@
 # Transcript sync-log retention
 
 For the current read-only measurements, remaining missing-materialization leak,
-and an approval-gated offline file-shrink runbook, see
+and the online rebuild that gives freed space back to the disk, see
 [database-retention.md](database-retention.md). Ordinary settled rows are still
 eligible; settling is not a retention pin. Do not infer a whole-table plateau
 from the bounded policy while fragments of runs merged before `merged_from_seq`
@@ -330,9 +330,9 @@ both peers caught up, measured:
 The 22 left are the last hour of transcript ops plus the stream head, and one
 catalog and one runtime envelope per chat. The lab had no idle delta
 compaction; for ops of merged runs see rule 4. This is a count lab, not a field
-measurement; the space already held on disk only returns after a one-time
-`VACUUM FULL sync_ops` with the app stopped (the daily `VACUUM ANALYZE` reuses
-freed space but does not shrink the file).
+measurement; `VACUUM` reuses the freed space but does not shrink the file. Database
+maintenance rebuilds `sync_ops` online once enough of it is free (see
+[database-retention.md](database-retention.md#giving-free-space-back-to-the-disk)).
 
 ## A peer that holds part of a merged delta run (#1278)
 
@@ -528,6 +528,10 @@ reference using another device's signing key. Do not change the signed payload
 or erase its sole retrievable object in this PR.
 
 ## One-time physical space reclaim — owner approval required
+
+**Not needed to shrink the sync log any more:** database maintenance rebuilds it
+online (see [database-retention.md](database-retention.md#giving-free-space-back-to-the-disk)).
+The steps below remain for moving the whole database to a new volume.
 
 **Not run by this change or by its author.** Deletes free PostgreSQL space for
 reuse; they do not immediately shrink the files or the next physical update

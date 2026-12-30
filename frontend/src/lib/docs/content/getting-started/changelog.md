@@ -21,7 +21,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - A chat you are watching stays at its newest line. It could stop following by itself when a run of tool calls folded, and then open far above the end the next time.
 - A long chat opens on its newest messages and brings in the earlier ones a page at a time, before you reach them. Scrolling up no longer stops or jumps at the top of what is loaded. A page that cannot be read is tried again by itself, then **Try again** appears.
 - While an agent thinks or works, the chat shows a small pill with an animated dot grid in your theme's colours. Thinking pulses outwards; working draws sparks inwards. It is one pill with one timer: while the agent thinks it says **Thinking for**, and pressing it opens the thought as it is written. A finished thought joins the turn's other steps.
-- The running tasks list names each swarm agent as it finishes, without opening the swarm. An agent or swarm that has run for ten minutes shows its last activity, and a warning after 30 quiet minutes.
+- The running tasks list names each swarm agent as it finishes, without opening the swarm. An agent or swarm that has run for ten minutes shows its last activity, and a warning after 30 quiet minutes. One that waits for its own background work, such as a long test run, says so and gets no warning.
 - Tool calls, agents, plans, swarms, git steps and chats share one set of state icons, and each draws itself in when its state changes.
 - The usage panel starts with the answer: what is left of the plan this chat runs on, and when it resets. **All accounts** lists the rest. The chat's own context has a separate part below, so it no longer looks like part of the plan. Open it from **Context** on the line above the message box.
 - The effort picker is one filled bar. **Auto** is gone: the picker shows the level that runs, which is the model's default until you pick one.
@@ -81,6 +81,11 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Signing out of such a browser, or revoking it, ends its access at once, open chats and terminals included. Removing a paired phone now closes its open chats and terminals at once too.
 - A browser that cannot sign in where it is now offers **Connect with a code** and says where it can sign in.
 - Settings on a browser or phone paired with a code say that the device is not the owner, instead of asking for an approval that nothing can give.
+- Deleting, disabling or rotating an API key ends its voice calls and live chat feeds. Work it already has running goes on, and requests and their follow-ups stay with whoever made them, with their agent, instructions and permission mode.
+- In a chat an API key started, you and the key each have your own permission mode and Away mode. After the update, a mode saved there that asks, or is stricter than the agent's own, still applies to you too.
+- A Task worker in such a chat works for whoever it was started for. Only you can write to or change the ones you started. One of the key's keeps the agent, instructions and tools it was started with, whoever writes to it. To use another agent, start a new chat.
+- A voice call you take over on another device stays up when the first device hangs up, and so does a call there when you cancel one here before it connects.
+- A chat where you never picked a permission mode shows the one it runs in: the agent's own.
 
 ### Updates
 

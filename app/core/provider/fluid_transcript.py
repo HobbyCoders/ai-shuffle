@@ -510,18 +510,14 @@ def _splice_compaction_cards(
     Older/missing anchors fall back to engine time (after tied user entries),
     not the time recovery appended the recorder row.
     """
+    from app.db import session_event_store
     from app.db.base import get_cursor, get_db
 
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT e.id, e.payload, e.created_at FROM session_events e "
-            "JOIN sessions s ON s.id = e.session_id "
-            "WHERE s.sdk_session_id = %s "
-            "AND e.event_type = 'system.compaction_boundary' ORDER BY e.seq",
-            (sdk_session_id,),
-        )
-        rows = cursor.fetchall()
+        cursor.execute("SELECT id FROM sessions WHERE sdk_session_id = %s", (sdk_session_id,))
+        rows = [row for session in cursor.fetchall() for row in session_event_store.read(
+            cursor, session["id"], ("id", "payload", "created_at"), types=("system.compaction_boundary",))]
     cards: List[Dict[str, Any]] = []
     node_indexes: Dict[str, int] = {}
     source_node = None
@@ -595,16 +591,13 @@ def recorded_compaction_cards(app_session_id: str) -> List[Dict[str, Any]]:
     """The session's recorded ``system.compaction_boundary`` rows: ``id``,
     the card's ``compaction_event_id`` and ``compaction_event_ts`` (None on a
     card recorded without them) and ``created_at``."""
+    from app.db import session_event_store
     from app.db.base import get_cursor, get_db
 
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT id, payload, created_at FROM session_events "
-            "WHERE session_id = %s AND event_type = 'system.compaction_boundary'",
-            (app_session_id,),
-        )
-        rows = cursor.fetchall()
+        rows = session_event_store.read(cursor, app_session_id, ("id", "payload", "created_at"),
+                                        types=("system.compaction_boundary",))
     out: List[Dict[str, Any]] = []
     for row in rows:
         data = _as_dict(_as_dict(row["payload"]).get("data"))

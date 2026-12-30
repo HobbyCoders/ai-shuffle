@@ -116,9 +116,10 @@ async def update_api_user_endpoint(
     result = await run_sync(database.update_api_user, user_id, **kwargs)
     if not result:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API user not found")
+    if kwargs.keys() & {"is_active", "profile_ids", "project_id"}:
+        # Each decides for itself: a change that leaves it its access closes nothing.
+        _close_key_sockets(user_id)
     if "is_active" in kwargs:
-        if not kwargs["is_active"]:
-            _close_key_sockets(user_id)
         event = (audit_service.AuditEventType.API_KEY_ENABLED if kwargs["is_active"]
                  else audit_service.AuditEventType.API_KEY_DISABLED)
         await _audit_key_change(request, event, result)
@@ -127,7 +128,7 @@ async def update_api_user_endpoint(
 
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_api_user_endpoint(user_id: str, token: str = Depends(require_admin), request: Request = None):
-    """Delete an API user."""
+    """Delete an API user. Its row stays, switched off for good, so its chats stay its own."""
     def _delete():
         user = database.get_api_user(user_id)
         if not user or not database.delete_api_user(user_id):
@@ -170,7 +171,7 @@ async def rotate_api_user_key(user_id: str, token: str = Depends(require_admin),
 
 
 def _close_key_sockets(user_id: str) -> None:
-    """Make the key's open sockets re-check it now; a revoked key's close with 4001.
+    """Make the key's open sockets and calls re-check it now; a revoked key's close with 4001.
 
     Chat sockets (``chat_ws_handler``) and every other key socket
     (``ws_key_watch``: sync, browser panel, voice, transcription). Without

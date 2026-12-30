@@ -240,6 +240,8 @@ def create_postgres_schema(cursor: Any) -> None:
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             last_used_at TIMESTAMP WITH TIME ZONE,
+            -- Deleted by the owner. The row stays, so its chats keep naming it.
+            removed_at TIMESTAMP WITH TIME ZONE,
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL,
             FOREIGN KEY (profile_id) REFERENCES agents(id) ON DELETE SET NULL
         )
@@ -399,6 +401,19 @@ def create_postgres_schema(cursor: Any) -> None:
             -- with their recommended option instead of parking, and approval
             -- prompts are deferred (never granted). NULL/FALSE = present.
             away_mode BOOLEAN,
+            -- What the owner set in an API key's chat, where permission_mode
+            -- and away_mode are the key's (app/db/sessions.settings_for).
+            -- NULL = the owner set nothing there.
+            owner_permission_mode TEXT,
+            owner_away_mode BOOLEAN,
+            -- TRUE on a Task worker the owner started from an API key's chat.
+            -- Written once, with the row (app/core/api_user_scope.worker_side).
+            -- NULL = the key's, or not such a worker.
+            owner_worker BOOLEAN,
+            -- The agent, role and tool limits a Task worker of the key's was
+            -- started with. Written once, with the row
+            -- (app/core/api_user_scope.worker_launch). NULL = not such a worker.
+            worker_launch JSONB,
             -- A delegated worker whose fast mode the owner set in its own
             -- chat; a parent's fast-mode toggle skips it. NULL/FALSE =
             -- follows its parent.
@@ -1051,7 +1066,9 @@ def create_postgres_schema(cursor: Any) -> None:
             instance_id TEXT,
             fire_at DOUBLE PRECISION NOT NULL,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-            stop_seq BIGINT
+            stop_seq BIGINT,
+            owner_asked BOOLEAN,
+            overrides JSONB
         )
     """)
     cursor.execute("""
@@ -1161,6 +1178,7 @@ def create_postgres_schema(cursor: Any) -> None:
             remote_stop_scope JSONB,
             turn_order_invalid_through BIGINT NOT NULL DEFAULT -1,
             restart_note_owed BOOLEAN NOT NULL DEFAULT FALSE,
+            owner_asked BOOLEAN,
             PRIMARY KEY (task_id, session_id)
         )
     """)
@@ -1947,6 +1965,9 @@ def create_postgres_schema(cursor: Any) -> None:
             rewrite_token TEXT
         )
     """)
+    from app.db.session_event_store import create_schema as create_session_event_blocks
+
+    create_session_event_blocks(cursor)
 
     # ------------------------------------------------------------------
     # 51. runs — fenced, leased ownership of a session by a runner (v2 core).
@@ -2254,7 +2275,9 @@ def create_postgres_schema(cursor: Any) -> None:
             resume_exported BOOLEAN NOT NULL DEFAULT FALSE,
             wakes_superseded BOOLEAN NOT NULL DEFAULT FALSE,
             stop_seq BIGINT,
-            resume_attempted BOOLEAN NOT NULL DEFAULT FALSE
+            resume_attempted BOOLEAN NOT NULL DEFAULT FALSE,
+            owner_asked BOOLEAN,
+            superseded_by JSONB
         )
     """)
 

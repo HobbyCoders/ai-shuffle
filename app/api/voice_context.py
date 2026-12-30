@@ -7,10 +7,13 @@ from pydantic import BaseModel, Field
 
 from app.api.auth import require_auth
 from app.api.sessions_helpers import check_session_access
+from app.api.sessions_permissions import request_sender
+from app.core import api_user_scope
 from app.core.generation_options import VALID_EFFORTS
 from app.core.query_options import decode_provider_model
 from app.db import database
 from app.db.async_database import run_sync
+from app.db.sessions import settings_for
 
 
 router = APIRouter(prefix="/api/v1/voice", tags=["Voice"])
@@ -92,7 +95,7 @@ def _validate_patch(body: VoiceContextPatch) -> None:
             )
 
 
-def _persist_patch(session_id: str, body: VoiceContextPatch) -> dict:
+def _persist_patch(session_id: str, body: VoiceContextPatch, set_by: Optional[str] = None) -> dict:
     """Persist supplied fields and return a fresh row.
 
     ``provider_id`` is preserved for voice rows: it funds the
@@ -116,11 +119,11 @@ def _persist_patch(session_id: str, body: VoiceContextPatch) -> dict:
     row = database.get_session(session_id) or {}
     if kwargs:
         if row.get("mode") == "voice":
-            database.patch_voice_session_context(session_id, kwargs)
+            database.patch_voice_session_context(session_id, kwargs, set_by=set_by)
         else:
             # Normal conversation binding semantics; voice funding lives only
             # in voice_config and cannot replace its text provider.
-            database.patch_voice_session_context(session_id, kwargs)
+            database.patch_voice_session_context(session_id, kwargs, set_by=set_by)
             if kwargs.get("model") is not None:
                 database.set_session_run_binding(session_id, model=kwargs["model"])
     if window is not None:
@@ -154,6 +157,7 @@ async def update_voice_session_context(
     _validate_patch(body)
     if session.get("mode") == "chat" and body.permission_mode not in (None, "default"):
         raise HTTPException(400, "Chat conversations use the default permission ceiling.")
+    set_by = await run_sync(api_user_scope.set_by, request_sender(request), session)
     if "fast" in body.model_fields_set:
         # A speed change is saved and announced under the chat's settings lock,
         # in order with live picks and sends (sessions_permissions.settings_lock).
@@ -166,12 +170,13 @@ async def update_voice_session_context(
 
         async with settings_lock(session_id):
             before = tier(await run_sync(database.get_session, session_id) or {})
-            updated = await _to_the_end(run_sync(_persist_patch, session_id, body))
+            updated = await _to_the_end(run_sync(_persist_patch, session_id, body, set_by))
             if tier(updated) != before:  # a cleared pair announces Standard
                 await _announce_run_settings(session_id, updated,
                                              effort_asked=False, speed_asked=True)
     else:
-        updated = await run_sync(_persist_patch, session_id, body)
+        updated = await run_sync(_persist_patch, session_id, body, set_by)
+    updated = settings_for(updated, owner=set_by is not None)
     return VoiceContextResponse(
         session_id=session_id,
         model=updated.get("model"),

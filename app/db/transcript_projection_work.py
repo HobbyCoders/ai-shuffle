@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from app.db.base import get_db, rows_to_list
+from app.db.base import get_db
+from app.db import session_event_store as events
 from app.db import session_events as source
 from app.db import transcript_projections as store
 
@@ -12,9 +13,8 @@ from app.db import transcript_projections as store
 SCAN_ROWS = 128
 CLEANUP_ROWS = 512
 GARBAGE_ROWS = 128
-# UTF-8 needs at most four bytes per character. Select a prefix by size in
-# the same statement/snapshot that fetches bodies; LIMIT alone is not a byte
-# bound for historical tool results. Never skip an oversized first event.
+# UTF-8 needs at most four bytes per character. Select a prefix by size before
+# fetching bodies; LIMIT alone is not a byte bound for historical tool results. Never skip an oversized first event.
 SOURCE_CHARS = 2 * 1024 * 1024
 
 
@@ -52,34 +52,31 @@ def source_index(session_id: str, after: int, through: int) -> list[dict[str, An
     # Narrow projection avoids fetching progress/tool-result TOAST bodies.
     with get_db() as connection:
         cursor = connection.cursor()
-        cursor.execute(
-            "SELECT id,seq,turn_id,event_type,CASE WHEN event_type='tool.use' "
-            "THEN payload->>'tool_use_id' END AS tool_use_id FROM session_events "
-            "WHERE session_id=%s AND seq>%s AND seq<=%s ORDER BY seq LIMIT %s",
-            (session_id, after, through, SCAN_ROWS),
-        )
-        return [dict(row) for row in cursor.fetchall()]
+        rows = events.read(cursor, session_id, ("id", "seq", "turn_id", "event_type"),
+                           after=after, through=through, limit=SCAN_ROWS)
+        tools = {} if not rows else {row["seq"]: row["tool_use_id"] for row in events.read(
+            cursor, session_id, ("seq",), after=after, through=rows[-1]["seq"], types=("tool.use",),
+            text={"tool_use_id": ("tool_use_id",)})}
+        return [{**row, "tool_use_id": tools.get(row["seq"])} for row in rows]
 
 
 def source_rows(session_id: str, after: int, through: int) -> list[dict[str, Any]]:
     """A bounded contiguous source prefix, with the serving DAO's decoding."""
     with get_db() as connection:
         cursor = connection.cursor()
-        cursor.execute(
-            "WITH bounded AS (SELECT id,seq,COALESCE(length(CAST(payload AS TEXT)),0) AS chars "
-            "FROM session_events WHERE session_id=%s AND seq>%s AND seq<=%s ORDER BY seq LIMIT %s), "
-            "budget AS (SELECT id,seq,SUM(chars) OVER (ORDER BY seq) AS used,"
-            "ROW_NUMBER() OVER (ORDER BY seq) AS ordinal FROM bounded) "
-            "SELECT s.id,s.session_id,s.seq,s.run_id,s.turn_id,s.event_type,"
-            "CASE WHEN b.used<=%s THEN s.payload ELSE NULL END AS payload,s.command_id,s.created_at,"
-            "(b.used<=%s) AS readable FROM budget b JOIN session_events s ON s.id=b.id "
-            "WHERE b.used<=%s OR b.ordinal=1 ORDER BY s.seq",
-            (session_id, after, through, SCAN_ROWS, SOURCE_CHARS, SOURCE_CHARS, SOURCE_CHARS),
-        )
-        result = rows_to_list(cursor.fetchall())
+        used, last = 0, None
+        for row in events.read(cursor, session_id, ("seq",), after=after, through=through, size="chars",
+                               limit=SCAN_ROWS):
+            used += int(row["size"] or 0)
+            if used > SOURCE_CHARS:
+                if last is None:
+                    raise store.ProjectionStoreUnavailable('source_row_limit')
+                break
+            last = row["seq"]
+        if last is None:
+            return []
+        result = events.read(cursor, session_id, after=after, through=last)
     for row in result:
-        if not row.pop('readable'):
-            raise store.ProjectionStoreUnavailable('source_row_limit')
         row['payload'] = source._parse_payload(row['payload'])
     return result
 

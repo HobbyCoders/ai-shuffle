@@ -278,13 +278,10 @@ def _app_turns(cursor, session_id: str) -> List[Dict[str, Any]]:
 
 
 def _app_call_indices(cursor, session_id: str) -> Dict[str, set]:
-    cursor.execute(
-        "SELECT turn_id, payload FROM session_events "
-        "WHERE session_id = %s AND event_type = 'turn.usage'",
-        (session_id,),
-    )
+    from app.db import session_event_store
+
     indices: Dict[str, set] = {}
-    for row in cursor.fetchall():
+    for row in session_event_store.read(cursor, session_id, ("turn_id", "payload"), types=("turn.usage",)):
         usage = _as_dict(row["payload"]).get("usage")
         if not isinstance(usage, dict):
             continue

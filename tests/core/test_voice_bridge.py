@@ -887,6 +887,7 @@ async def test_respond_approval_passes_through_to_the_handler(
         "session_id": SID,
         "decision": "allow",
         "broadcast_func": None,
+        "sender": {"user_id": "admin"},
     }]
     payload = json.loads(_items(sock, "function_call_output")[0]["output"])
     assert payload == {
@@ -1319,7 +1320,7 @@ async def test_a_keys_call_offers_only_its_assigned_agents(
     await bridge.stop()
 
 
-async def test_a_key_removed_during_its_call_does_not_make_it_the_owners(
+async def test_a_deleted_keys_call_is_offered_nothing(
     mock_db, fake_dispatch, monkeypatch
 ):
     from app.db import database
@@ -1329,9 +1330,8 @@ async def test_a_key_removed_during_its_call_does_not_make_it_the_owners(
     owners = vb.VoiceBridge(SID, CALL, api_key=KEY, model=MODEL, max_call_minutes=60)
     assert "Reader" in await call._agent_roster()
 
-    # Deleting the key sets sessions.api_user_id to NULL, which reads as the owner.
     database.delete_api_user("limited")
-    assert database.get_session(SID)["api_user_id"] is None
+    assert database.get_session(SID)["api_user_id"] == "limited"
     assert await call._agent_roster() == ""
     assert (await call._tool_list_agents())["agents"] == []
     for agent in ("archive", "reader", ""):
@@ -1639,7 +1639,7 @@ async def test_message_agent_rechecks_what_the_calls_key_may_use(
         database.update_api_user("limited", is_active=False)
     elif change == "deleted":
         database.delete_api_user("limited")
-        assert database.get_session("worker-1")["api_user_id"] is None
+        assert database.get_session("worker-1")["api_user_id"] == "limited"
 
     bridge = vb.VoiceBridge(SID, CALL, api_key=KEY, model=MODEL, max_call_minutes=60, api_user_id=key)
     result = await bridge._tool_message_agent({"task_id": "worker-1", "message": "more"})

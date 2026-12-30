@@ -367,11 +367,13 @@ export function attachVoiceCall(sessionId: string, callId: string, computerContr
 
 /**
  * Tell the backend the call ended. `reason` is a short label (the End button,
- * a dropped connection...) that only reaches the server log.
+ * a dropped connection...) that only reaches the server log. `callIds` are the
+ * calls this page attached: the server ends the session's call only if it is one.
  */
-export function hangupVoiceCall(sessionId: string, reason?: string): Promise<{ ok: boolean } | null> {
+export function hangupVoiceCall(sessionId: string, reason?: string, callIds: string[] = []): Promise<{ ok: boolean } | null> {
 	return optional('hangup', () =>
-		api.post<{ ok: boolean }>(`/voice/sessions/${sessionId}/hangup`, reason ? { reason } : undefined)
+		api.post<{ ok: boolean }>(`/voice/sessions/${sessionId}/hangup`,
+			reason || callIds.length ? { ...(reason && { reason }), ...(callIds.length && { call_ids: callIds }) } : undefined)
 	);
 }
 

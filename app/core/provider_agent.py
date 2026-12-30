@@ -35,8 +35,10 @@ from typing import (
 )
 
 from app.core import rate_limit_breaker
+from app.core.api_user_scope import OWNER_ASKED_KEY
 from app.core.db_polling import DB_POLL_ERRORS, DBPollWarnings
 from app.core.model_effort import EFFORT_LEVELS
+from app.db.event_blocks import DamagedBlockError
 from app.db.session_questions import surviving_events
 
 if TYPE_CHECKING:  # pragma: no cover — annotation-only; the DB imports in this
@@ -190,9 +192,15 @@ def is_provider_agent_worker(session_id: Optional[str]) -> bool:
     process-local :func:`is_worker_session` set. Either alone has a hole; the
     union has neither: the persisted turn source covers other runners and
     restarts, and the in-process set covers the window before the worker's turn
-    row goes live.
+    row goes live. A worker an API key started is one in every turn, by what its
+    row keeps of its launch.
     """
-    return is_worker_session(session_id) or is_worker_turn(session_id)
+    if is_worker_session(session_id) or is_worker_turn(session_id):
+        return True
+    from app.core import api_user_scope
+    from app.db import database
+
+    return bool(session_id) and api_user_scope.worker_launch(database.get_session(session_id)) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -516,7 +524,8 @@ def _load_session_events(
     to an earlier turn still. :func:`closing_text` answers the same from this
     as from the whole log. A log that does not say where to start is read whole.
 
-    Never raises — a reader error yields ``[]`` (no derivable outcome).
+    A reader error yields ``[]`` (no derivable outcome). A log with a damaged
+    block raises ``DamagedBlockError``: it is not an empty one.
     """
     from app.db import session_events as session_events_db
 
@@ -534,9 +543,16 @@ def _load_session_events(
         first = min(started[turn] for turn in needed) if needed <= started.keys() else 0
         return [ev for ev in bounds if ev["seq"] < first] + session_events_db.read_events(
             session_id, max(first - 1, 0), _REPORT_EVENT_TYPES)
+    except DamagedBlockError:
+        raise
     except Exception:  # noqa: BLE001
         logger.debug("ProviderAgent: event log read failed for %s", session_id, exc_info=True)
         return []
+
+
+def unreadable_report(exc: DamagedBlockError) -> str:
+    """What a worker's report says when its chat's log cannot be read."""
+    return f"The work ended, but its report cannot be read: {exc}"
 
 
 def _last_completed_turn(events: Sequence[Mapping[str, Any]]) -> Optional[str]:
@@ -563,6 +579,8 @@ def final_turn_outcome(session_id: str) -> Dict[str, Any]:
     try:
         terminal = session_events_db.get_last_lifecycle_event(
             session_id, ("turn.completed", "turn.aborted", "turn.parked"))
+    except DamagedBlockError:
+        raise
     except Exception:  # noqa: BLE001 — unreadable is "no derivable outcome"
         logger.debug("ProviderAgent: event log read failed for %s", session_id, exc_info=True)
         terminal = None
@@ -789,25 +807,43 @@ def _parent_cwd(parent_row: Optional[Mapping[str, Any]]) -> Optional[str]:
 _EFFORT_UNSET = object()
 
 
-def _caller_effort(caller_row: Optional[Mapping[str, Any]]) -> Optional[str]:
+def _caller_overrides(
+    row: Mapping[str, Any], for_owner: Optional[bool], *, live_only: bool = False,
+) -> Mapping[str, Any]:
+    """The settings of the caller's running turn, else of its latest configured
+    one. In an API key's chat only a turn of whoever asked for the worker counts
+    (``for_owner``; None is whoever the chat works for now)."""
+    from app.db import turns
+
+    turn = turns.get_live_turn(str(row["id"]))
+    if turn is None:
+        turn = {} if live_only else (turns.get_latest_turn(str(row["id"])) or {})
+        # A queued user message has not configured an engine yet.
+        if turn.get("state") == "queued":
+            turn = {}
+    if turn and row.get("api_user_id") and not live_only:
+        from app.core import api_user_scope
+        from app.core.turn_scheduler import requester_context
+
+        if for_owner is None:
+            for_owner = api_user_scope.owner_asks(str(row["id"]), row)
+        turn, _ = requester_context(str(row["id"]), for_owner, turn)
+    return turn.get("overrides") or {}
+
+
+def _caller_effort(caller_row: Optional[Mapping[str, Any]], *, for_owner: Optional[bool] = None) -> Optional[str]:
     """Snapshot the direct caller's selected effort, before a worker queues.
 
     The running turn overrides the session binding; voice uses its live binding.
     Legacy caller profiles are only a fallback. Target-model validation stays
     in the adapter, since a worker may run on a different model or provider.
     """
-    from app.db import database, turns
+    from app.db import database
 
     row = caller_row or {}
     if row.get("id") and row.get("mode") != "voice":
         try:
-            turn = turns.get_live_turn(str(row["id"]))
-            if turn is None:
-                turn = turns.get_latest_turn(str(row["id"])) or {}
-                # A queued user message has not configured an engine yet.
-                if turn.get("state") == "queued":
-                    turn = {}
-            value = (turn.get("overrides") or {}).get("effort")
+            value = _caller_overrides(row, for_owner).get("effort")
             if isinstance(value, str) and value in EFFORT_LEVELS:
                 return value
         except Exception:  # noqa: BLE001 — legacy/session fallback
@@ -837,7 +873,7 @@ def _positive_window(value: Any) -> Optional[int]:
     return window if window > 0 else None
 
 
-def _caller_context_window(caller_row: Optional[Mapping[str, Any]]) -> Optional[int]:
+def _caller_context_window(caller_row: Optional[Mapping[str, Any]], *, for_owner: Optional[bool] = None) -> Optional[int]:
     """The direct caller's selected input window, for worker inheritance.
 
     Resolved like :func:`_caller_effort`: the running turn's override, else the
@@ -845,17 +881,10 @@ def _caller_context_window(caller_row: Optional[Mapping[str, Any]]) -> Optional[
     live binding). ``None`` means the caller never chose one, so the worker
     keeps its model's default window.
     """
-    from app.db import turns
-
     row = caller_row or {}
     if row.get("id") and row.get("mode") != "voice":
         try:
-            turn = turns.get_live_turn(str(row["id"]))
-            if turn is None:
-                turn = turns.get_latest_turn(str(row["id"])) or {}
-                if turn.get("state") == "queued":
-                    turn = {}
-            window = _positive_window((turn.get("overrides") or {}).get("context_window"))
+            window = _positive_window(_caller_overrides(row, for_owner).get("context_window"))
             if window is not None:
                 return window
         except Exception:  # noqa: BLE001 — session binding fallback
@@ -863,7 +892,8 @@ def _caller_context_window(caller_row: Optional[Mapping[str, Any]]) -> Optional[
     return _positive_window(row.get("context_window"))
 
 
-def _caller_speed(caller_row: Optional[Mapping[str, Any]], *, live_only: bool = False) -> Optional[str]:
+def _caller_speed(caller_row: Optional[Mapping[str, Any]], *, for_owner: Optional[bool] = None,
+                  live_only: bool = False) -> Optional[str]:
     """The direct caller's speed tier, for worker inheritance.
 
     Resolved like :func:`_caller_effort`: the running turn's override (a live
@@ -875,17 +905,11 @@ def _caller_speed(caller_row: Optional[Mapping[str, Any]], *, live_only: bool = 
     writes only the binding, so a parent's switch is read from there.
     """
     from app.core.model_speed import normalize_speed, resolve_speed
-    from app.db import turns
 
     row = caller_row or {}
     if row.get("id") and row.get("mode") != "voice":
         try:
-            turn = turns.get_live_turn(str(row["id"]))
-            if turn is None:
-                turn = {} if live_only else (turns.get_latest_turn(str(row["id"])) or {})
-                if turn.get("state") == "queued":
-                    turn = {}
-            overrides = turn.get("overrides") or {}
+            overrides = _caller_overrides(row, for_owner, live_only=live_only)
             tier = normalize_speed(overrides.get("speed"))
             if tier is not None:
                 return tier
@@ -1032,7 +1056,9 @@ def worker_context_window(
     return min(max(window, standard), extended)
 
 
-def _caller_permission_mode(caller_row: Optional[Mapping[str, Any]]) -> Optional[str]:
+def _caller_permission_mode(
+    caller_row: Optional[Mapping[str, Any]], *, for_owner: bool = False,
+) -> Optional[str]:
     """The caller's EFFECTIVE permission mode, for worker inheritance.
 
     Workers inherit the parent's permission level rather than their own agent's
@@ -1058,9 +1084,16 @@ def _caller_permission_mode(caller_row: Optional[Mapping[str, Any]]) -> Optional
     A caller that is itself a worker is capped by its own ceiling. Retired
     ``plan`` settings are ignored. Returns ``None`` (no override — the worker
     runs at Ask) when nothing resolves.
+
+    In an API key's chat the mode is that of whoever asked (``for_owner``); the
+    engine's counts only while it is at work for them.
     """
     if not caller_row:
         return None
+    from app.db.sessions import settings_for
+
+    keyed = bool(caller_row.get("api_user_id"))
+    caller_row = settings_for(caller_row, owner=for_owner)
 
     from app.core.session_modes import (
         permission_ceiling,
@@ -1074,7 +1107,8 @@ def _caller_permission_mode(caller_row: Optional[Mapping[str, Any]]) -> Optional
         from app.core.session_pool import get_session_pool
 
         live = get_session_pool().peek(str(session_id))
-        if live is not None and live.is_connected:
+        if live is not None and live.is_connected and (
+                not keyed or bool(live.callback_refs.get("for_owner")) == for_owner):
             candidate = live.callback_refs.get("permission_mode")
             if isinstance(candidate, str) and candidate.strip():
                 return candidate.strip() if candidate != "plan" else None
@@ -1135,6 +1169,8 @@ def worker_session_fields(
     permission_mode: Optional[str] = None,
     context_window: Optional[int] = None,
     permission_ceiling: Optional[str] = None,
+    owner_worker: bool = False,
+    worker_launch: Optional[Mapping[str, Any]] = None,
     fast: Optional[bool] = None,
     speed: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -1186,6 +1222,10 @@ def worker_session_fields(
         fields["permission_mode"] = permission_mode
     if permission_ceiling:
         fields["permission_ceiling"] = permission_ceiling
+    if owner_worker:
+        fields["owner_worker"] = True
+    if worker_launch:
+        fields["worker_launch"] = worker_launch
     if context_window:
         fields["context_window"] = context_window
     fields.update(_speed_pair(fast, speed))
@@ -2815,6 +2855,7 @@ async def _dispatch_worker(
     base_commit: Optional[str] = None,
     project_override: Optional[str] = None,
     sync_handoff: Optional[SyncHandoff] = None,
+    for_owner: bool = False,
 ) -> WorkerOutcome:
     """Run ``prompt`` in a fresh session bound to ``provider_id``/``model_id``.
 
@@ -3009,22 +3050,22 @@ async def _dispatch_worker(
         # Other dispatch producers (voice, jobs, direct calls) resolve it here.
         if inherited_effort is _EFFORT_UNSET:
             selected_effort = resolve_child_effort(
-                model_id, provider_id, explicit=effort, parent=_caller_effort(parent_row),
+                model_id, provider_id, explicit=effort, parent=_caller_effort(parent_row, for_owner=for_owner),
                 caller=parent_row)
         elif isinstance(effort, str) and effort in EFFORT_LEVELS:
             selected_effort = resolve_child_effort(model_id, provider_id, explicit=effort)
         else:
             selected_effort = inherited_effort
         worker_window = worker_context_window(
-            _caller_context_window(parent_row), provider_id, model_id,
+            _caller_context_window(parent_row, for_owner=for_owner), provider_id, model_id,
         )
-        dispatch_mode = _caller_permission_mode(parent_row)
+        dispatch_mode = _caller_permission_mode(parent_row, for_owner=for_owner)
         # The owner's last speed pick for this worker's model, else the
         # caller's tier as it stands now (a worker started after the owner
         # turned on Ultrafast runs it too), fitted to what the worker can run.
         from app.core.model_effort import resolve_child_speed
         selected_speed = resolve_child_speed(
-            model_id, provider_id, parent=_caller_speed(parent_row), caller=parent_row,
+            model_id, provider_id, parent=_caller_speed(parent_row, for_owner=for_owner), caller=parent_row,
             profile_id=profile_id)
         selected_fast = speed_is_fast(selected_speed)
         project_v2_id = (parent_row or {}).get("project_v2_id")
@@ -3040,7 +3081,7 @@ async def _dispatch_worker(
         provider_tag = _provider_display_name(provider_id)
 
         create_error: Optional[BaseException] = None
-        refusal = api_user_scope.worker_refusal(api_user_id, profile_id)
+        refusal = api_user_scope.worker_refusal(api_user_id, profile_id, for_owner=for_owner)
         if not refusal:
             # The owner's daily spending limit for the assistant and its jobs.
             from app.core import spending_limits
@@ -3082,6 +3123,11 @@ async def _dispatch_worker(
                 # ceiling from birth, as on a remote child, so every later
                 # turn (wake, resume, message) resolves from the row.
                 permission_mode=dispatch_mode or "default",
+                owner_worker=bool(api_user_id and for_owner),
+                worker_launch=api_user_scope.launch_record(profile_id, {
+                    "system_prompt_append": system_prompt_append, "tool_allowlist": tool_allowlist,
+                    "tool_denylist": tool_denylist,
+                }, worker_checkout) if api_user_id and not for_owner else None,
                 permission_ceiling=dispatch_mode or "default",
                 fast=selected_fast,
                 speed=selected_speed,
@@ -3201,6 +3247,7 @@ async def _dispatch_worker(
         tool_use_id=launch_key,
         agent=agent_name,
         name=roster_name,
+        owner_asked=for_owner,
     )
     if nested:
         # A SECOND row, on the session that dispatched it. The root's row above
@@ -3219,6 +3266,7 @@ async def _dispatch_worker(
             tool_use_id=launch_key,
             agent=agent_name,
             name=roster_name,
+            owner_asked=for_owner,
         )
     if _admission is not None:
         _admission.release()  # registered: active_session_ids() counts it now
@@ -3323,6 +3371,9 @@ async def _dispatch_worker(
     worker_payload: Dict[str, Any] = {}
     if api_user_id:
         worker_payload["api_user_id"] = api_user_id
+        if for_owner:
+            # It runs as the key, for the owner: so do the workers it starts.
+            worker_payload[OWNER_ASKED_KEY] = True
     if origin:
         worker_payload[loop_guard.ORIGIN_KEY] = origin
     try:

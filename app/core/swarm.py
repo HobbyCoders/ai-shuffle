@@ -816,17 +816,22 @@ def make_handler(session_id_supplier):
         try:
             if data.get("action") == "start":
                 from app.core.agent_provider_models import caller_subagents_refusal
+                from app.core.api_user_scope import session_api_user_id
+                from app.core.provider import session_admission
                 from app.db import database, turns
 
                 # The input this start came from, read before any await: a
                 # Stop of it, or a newer turn going live, may land meanwhile.
                 origin = _queued_turn_order(session_id)
+                # Who asked for the run, kept with the workflow for every later step.
+                asked = session_admission.owner_asked(session_id)
                 caller = await asyncio.to_thread(database.get_session, session_id)
                 refusal = caller_subagents_refusal(await asyncio.to_thread(
                     turns.running_agent, session_id, (caller or {}).get("profile_id")))
                 if refusal is not None:
                     return ToolOutcome(text=refusal[1], is_error=True)
                 validate(data)
+                requester = asked if await asyncio.to_thread(session_api_user_id, caller) else None
                 coordinator = coordinators.get(session_id)
                 if coordinator is None:
                     from app.core.task_registry import task_registry
@@ -834,7 +839,8 @@ def make_handler(session_id_supplier):
                         await persist(snapshot)
                         if snapshot["status"] == "queued":
                             key = snapshot["id"]
-                            task_registry.start_task(session_id, key, "agent", snapshot["title"], tool_use_id=key)
+                            task_registry.start_task(session_id, key, "agent", snapshot["title"], tool_use_id=key,
+                                                     owner_asked=bool(coordinator.requester_of(key)))
                             task_registry.mark_background_launch(session_id, key)
                             if stopped_by_scope(session_id, key):
                                 # Registered after a Stop of the input it came
@@ -871,7 +877,7 @@ def make_handler(session_id_supplier):
                         # ``input_cutoff`` places (``latch_started_by``).
                         origin=lambda: _queued_turn_order(session_id))
                     coordinators[session_id] = coordinator
-                snapshot, receipt = await coordinator.start(data, ctx, origin=origin)
+                snapshot, receipt = await coordinator.start(data, ctx, origin=origin, requester=requester)
                 return ToolOutcome(text=json.dumps({"swarm": snapshot}), ui={"swarm": snapshot}, background_task=receipt)
             key = data.get("swarm_id")
             if data.get("action") == "cancel":

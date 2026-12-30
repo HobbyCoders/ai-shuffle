@@ -33,7 +33,8 @@ import { getDefaultModel } from '$lib/constants/models';
 import { markChatUnavailable } from '../unavailable-chat';
 import { dismissSettledSessionPrompts } from './settle-prompts';
 import { sessionEphemeralCache } from '../session-cache';
-import { markBindingHydrated } from './composer-binding';
+import { fixedAgentChats } from '../subagent-chats';
+import { dropBindingPick, markBindingHydrated } from './composer-binding';
 import { unmarkQuestionSent } from './sent-questions';
 import { serverAttention, withAttention, withQueue, type AttentionMap, type SessionAttention } from './attention';
 import { keepStopRecovery } from '$lib/utils/not-sent-hold';
@@ -129,6 +130,8 @@ export interface MessageHandlerDeps {
 	// Callbacks for complex side effects that remain in active-session.ts
 	onNewChat: () => void;
 	onPersistSession: () => void;
+	/** The open chat's saved agent is now another one than its composer shows or last sent. */
+	onAgentChanged?: (sessionId: string) => void;
 	onNotifySessionComplete: (info: {
 		sessionId: string;
 		sessionTitle: string | null;
@@ -633,17 +636,24 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				}
 				// The agent a send changed this chat to, from any tab or device: a
 				// composer still showing the earlier one would send it and put it
-				// back. An unsent pick here is newer and stays.
+				// back. An unsent pick here is newer and stays, except in a subagent
+				// that keeps this agent from now on.
 				if (updatedSessionId && typeof updates.profile_id === 'string' && updates.profile_id) {
 					const profile = updates.profile_id;
+					const fixed = updates.agent_fixed === true;
+					if (fixed) fixedAgentChats.mark(updatedSessionId, true);
 					const cached = sessionEphemeralCache.restore(updatedSessionId);
-					if (cached && !cached.bindingPicks?.profile) sessionEphemeralCache.save(updatedSessionId, {
-						...cached, profile, bindingHydrated: { ...cached.bindingHydrated, profile: true },
+					if (cached && (fixed || !cached.bindingPicks?.profile)) sessionEphemeralCache.save(updatedSessionId, {
+						...cached, profile, ...dropBindingPick(cached, 'profile'), bindingHydrated: { ...cached.bindingHydrated, profile: true },
 					});
 					const current = getState();
-					if (updatedSessionId === current.sessionId && !current.bindingPicks?.profile) {
-						update(s => ({ ...s, profile, ...markBindingHydrated(s, 'profile') }));
+					const picked = !fixed && current.bindingPicks?.profile;
+					if (updatedSessionId === current.sessionId && !picked) {
+						update(s => ({ ...s, profile, ...dropBindingPick(s, 'profile'), ...markBindingHydrated(s, 'profile') }));
 						onPersistSession();
+					}
+					if (updatedSessionId === current.sessionId && (picked || current.profile !== profile)) {
+						deps.onAgentChanged?.(updatedSessionId);
 					}
 				}
 				// A settle dismisses the session's waits server-side (#2324);

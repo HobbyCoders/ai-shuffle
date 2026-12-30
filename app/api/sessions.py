@@ -67,6 +67,7 @@ from app.api.sessions_helpers import (  # noqa: F401 — re-exports
     enrich_sessions_with_tags,
     fetch_and_enrich_sessions,
     fetch_and_enrich_search_results,
+    show_settings,
     build_detail_messages,
     build_live_messages,
     load_event_messages,
@@ -634,6 +635,7 @@ async def list_sessions(
     return await run_sync(
         fetch_and_enrich_sessions,
         database.get_sessions,
+        viewer=get_api_user_from_request(request),
         project_id=project_id,
         profile_id=profile_id,
         status=status_filter,
@@ -674,6 +676,7 @@ async def list_sessions_paginated(
     sessions, total = await run_sync(
         fetch_and_enrich_sessions,
         database.get_sessions_paginated,
+        viewer=get_api_user_from_request(request),
         project_id=project_id,
         profile_id=profile_id,
         status=status_filter,
@@ -755,6 +758,7 @@ async def list_sessions_cursor(
     sessions, next_cursor, next_cursor_id, has_more = await run_sync(
         fetch_and_enrich_sessions,
         database.get_sessions_cursor,
+        viewer=get_api_user_from_request(request),
         project_id=project_id,
         profile_id=profile_id,
         status=status_filter,
@@ -812,6 +816,7 @@ async def search_sessions(
     results = await run_sync(
         fetch_and_enrich_search_results,
         database.search_sessions,
+        viewer=api_user,
         query=q,
         project_id=project_id,
         profile_id=profile_id,
@@ -837,7 +842,8 @@ async def _search_while_connected(request: Request, **filters):
     stop = database.SearchStop()
     # Query + enrichment in ONE thread hop (see list_sessions).
     search = asyncio.create_task(run_sync(
-        fetch_and_enrich_search_results, database.search_sessions_paginated, stop=stop, **filters))
+        fetch_and_enrich_search_results, database.search_sessions_paginated, stop=stop,
+        viewer=get_api_user_from_request(request), **filters))
     gone = asyncio.create_task(disconnected())
     try:
         await asyncio.wait({search, gone}, return_when=asyncio.FIRST_COMPLETED)
@@ -1125,6 +1131,8 @@ async def get_session(
                 messages, message_pagination, has_events = event_window
             else:
                 messages, has_events = await run_sync(load_event_messages, session["id"])
+        except DamagedBlockError:
+            raise  # An empty chat would look like a lost one.
         except Exception:
             logger.exception("Failed to read event transcript for %s", session["id"])
             has_events = await run_sync(_event_history_blocks_legacy_rescue, session["id"])
@@ -1179,6 +1187,7 @@ async def get_session(
     # Annotate owning device + controllability so the chat view can gate live
     # send/interrupt when the session belongs to another (possibly offline) install.
     await run_sync(_annotate_cluster_fields, [session])
+    show_settings([session], get_api_user_from_request(request))
 
     logger.debug(f"Returning session {session_id} with {len(messages)} messages")
     return session
@@ -1363,6 +1372,11 @@ async def get_live_session(
     # paths so the frontend can correct any stale state on switch.
     from app.core.workspace_folders import normalize_workspace_project_ids
     from app.core.model_speed import resolve_speed
+    from app.core.api_user_scope import worker_side
+    api_user = get_api_user_from_request(request)
+    agent_fixed = (api_user is None and bool(session.get("profile_id"))
+                   and await run_sync(worker_side, session) is False)
+    show_settings([session], api_user)
     session_meta = {
         "updated_at": serialize_session_updated_at(session.get("updated_at")),
         "mode": session.get("mode"),
@@ -1389,6 +1403,9 @@ async def get_live_session(
         "status": session.get("status"),
         # A subagent's chat shows no Git or Vault controls.
         "is_worker": bool(session.get("is_worker")),
+        # What the viewer sends to such a worker runs with the worker's own agent
+        # and model (``api_user_scope.worker_payload``), so neither can be picked.
+        "agent_fixed": agent_fixed,
         # Read the user-message revision without loading the transcript (#2259).
         "last_user_message_at": _serialize_last_user_message_at(session.get("last_user_message_at")),
         "last_user_message_seq": session.get("last_user_message_seq"),
@@ -1492,6 +1509,8 @@ async def get_live_session(
     if include_messages and not messages:
         try:
             messages, has_events = await run_sync(load_event_messages, session_id)
+        except DamagedBlockError:
+            raise  # As in GET /{id}.
         except Exception:
             logger.exception("Failed to read event transcript for live %s", session_id)
             has_events = await run_sync(_event_history_blocks_legacy_rescue, session_id)
@@ -1674,7 +1693,8 @@ async def update_session(
         raise HTTPException(503, str(exc)) from exc
     except (control.ControlRefused, PermissionError) as exc:  # PermissionError: the agent's conversation (#2261)
         raise HTTPException(409, str(exc)) from exc
-    return client_view(await write_title_and_status(existing, title, session_status))
+    return client_view(await write_title_and_status(existing, title, session_status),
+                       viewer=get_api_user_from_request(request))
 
 
 async def write_title_and_status(existing: dict, title: Optional[str],
@@ -1816,7 +1836,7 @@ async def stop_session_background_task(
     A chat that runs on another worker is a mirror here, with none of its
     tasks: the stop is forwarded to that worker, as the chat's Stop is.
     """
-    session = await require_session(request, session_id)
+    session = await require_session(request, session_id, changes=False)
 
     from app.api.task_stop_owner import forward_task_stop
     from app.core.query_engine import stop_session_task
@@ -2173,25 +2193,33 @@ async def resume_session(
             detail="resume needs a fluid session",
         )
 
+    from app.core import api_user_scope
+
+    payload: dict = {}
+    api_user = get_api_user_from_request(request)
+    if api_user:
+        payload["api_user_id"] = api_user["id"]
+    elif await run_sync(api_user_scope.session_api_user_id, existing):
+        payload[api_user_scope.OWNER_ASKED_KEY] = True
+
     if busy:
         # Already one resume waiting? Hand back that turn instead of stacking a
         # second. A resume carries no prompt, so two of them are the same
         # request — and re-running the head twice is exactly the duplicate the
-        # old 409 existed to prevent.
+        # old 409 existed to prevent. The owner's takes the place of a key's,
+        # which only starts while that key is in use.
         queued = await run_sync(turns_db.get_queued_turns, session_id)
         for row in queued or []:
             if (row or {}).get("source") == "resume":
+                if not api_user and (row.get("payload") or {}).get("api_user_id"):
+                    await run_sync(turns_db.remove_queued_turn, row["id"])
+                    continue
                 return {
                     "turn_id": row.get("id"),
                     "session_id": session_id,
                     "queued": True,
                     "duplicate": True,
                 }
-
-    payload: dict = {}
-    api_user = get_api_user_from_request(request)
-    if api_user:
-        payload["api_user_id"] = api_user["id"]
 
     from app.api.chat_query import request_person_entry
     profile_id = existing.get("profile_id")
@@ -2433,8 +2461,9 @@ async def set_session_active(
 
     from app.network import control, session_active
     try:
-        return await session_active.update_membership(
+        updated = await session_active.update_membership(
             existing, payload.is_active, payload.archived, snoozed_until=snoozed_until)
+        return client_view(updated, viewer=get_api_user_from_request(request))
     except session_active.MembershipUpdateFailed as exc:
         raise HTTPException(500, str(exc)) from exc
     except control.RunnerUnreachable as exc:  # maybe-applied: setting a value again is harmless

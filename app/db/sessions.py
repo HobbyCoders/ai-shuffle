@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import threading
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, TypedDict
 
 from app.core.session_modes import normalize_session_mode, storage_session_mode
+from app.db import session_event_store
 from app.db.base import get_db, get_cursor, row_to_dict, rows_to_list, logger
 from app.db.compat import ph, sql_ilike
 
@@ -512,6 +514,10 @@ def create_session(
     voice_config: Optional[Dict[str, Any]] = None,
     work_session: Optional[Mapping[str, str]] = None,
     away_mode: Optional[bool] = None,
+    owner_permission_mode: Optional[str] = None,
+    owner_away_mode: Optional[bool] = None,
+    owner_worker: bool = False,
+    worker_launch: Optional[Mapping[str, Any]] = None,
     _conn=None,
     _self_device_id: Any = _LOOKUP,
 ) -> SessionRow:
@@ -611,7 +617,7 @@ def create_session(
         # the key's project, exactly as the REST create routes do. Every
         # create path — chat WebSocket, REST, workers — goes through here.
         from app.db.api_users import get_api_user
-        _api_user = get_api_user(api_user_id, _conn=_conn)
+        _api_user = get_api_user(api_user_id, _conn=_conn, include_removed=True)
         if _api_user and _api_user.get("project_id"):
             project_id = _api_user["project_id"]
     instance_id = target_instance_id or settings.effective_instance_id
@@ -691,6 +697,17 @@ def create_session(
     if away_mode is not None:
         columns.append("away_mode")
         params.append(bool(away_mode))
+    if api_user_id:
+        for column, value in (("owner_permission_mode", owner_permission_mode), ("owner_away_mode", owner_away_mode)):
+            if value is not None:
+                columns.append(column)
+                params.append(value)
+        if owner_worker and is_worker:
+            columns.append("owner_worker")
+            params.append(True)
+        elif worker_launch and is_worker:
+            columns.append("worker_launch")
+            params.append(json.dumps(worker_launch))
     if voice_config is not None:
         columns.append("voice_config")
         params.append(json.dumps(voice_config))
@@ -972,6 +989,72 @@ def _provider_for_model_pick(
     return None, True
 
 
+#: Who sets a chat's permission mode or Away mode, for :func:`settings_for`.
+SET_BY_OWNER = "owner"  # for the whole chat
+SENT_BY_OWNER = "owner_message"  # with a message, for the owner's own requests
+
+
+def settings_for(row: Optional[Mapping[str, Any]], *, owner: bool) -> Optional[Mapping[str, Any]]:
+    """``row`` with the permission mode and Away mode of whoever asked.
+
+    In an API key's chat ``permission_mode`` and ``away_mode`` are for the key's
+    requests; the owner's use what the owner set there, else the defaults. Every
+    other chat has one of each, and so does a worker, which has one requester."""
+    if not owner or not row or not row.get("api_user_id") or row.get("is_worker"):
+        return row
+    return {**row, "permission_mode": row.get("owner_permission_mode"),
+            "away_mode": row.get("owner_away_mode")}
+
+
+_AGENT_MODE = "(SELECT a.config->>'permission_mode' FROM agents a WHERE a.id = sessions.profile_id)"
+
+
+def keep_owner_permission_mode(cursor: Any) -> None:
+    """Upgrade: a mode stored in a key's chat before each had their own is the
+    key's, and the owner's too where it asks or the agent's own mode is looser."""
+    from app.core.session_modes import PERMISSION_MODE_STRICTNESS
+
+    whens = " ".join(f"WHEN '{mode}' THEN {i}" for i, mode in enumerate(PERMISSION_MODE_STRICTNESS))
+    cursor.execute(
+        "UPDATE sessions SET owner_permission_mode = permission_mode "
+        "WHERE api_user_id IS NOT NULL AND COALESCE(permission_mode, '') <> '' AND NOT COALESCE(is_worker, FALSE) "
+        f"AND (CASE permission_mode {whens} ELSE 0 END = 0 "
+        f"OR CASE permission_mode {whens} ELSE 0 END < CASE {_AGENT_MODE} {whens} ELSE 0 END)")
+
+
+def owner_mode_from_older(cursor: Any, record: Mapping[str, Any]) -> Optional[str]:
+    """The owner's mode in a key's chat for a ``record`` from a worker that
+    keeps one mode per chat: as here, unless the record's asks or is stricter."""
+    from app.core.session_modes import strictest_permission_mode
+
+    cursor.execute("SELECT owner_permission_mode AS mode FROM sessions WHERE id = %s", (record["id"],))
+    row = cursor.fetchone()
+    held = row["mode"] if row else None
+    stored = record.get("permission_mode")
+    if not stored or not record.get("api_user_id") or record.get("is_worker"):
+        return held
+    if strictest_permission_mode(stored) == "default":
+        return stored
+    runs = held
+    if not runs:
+        cursor.execute("SELECT config->>'permission_mode' AS mode FROM agents WHERE id = %s", (record.get("profile_id"),))
+        row = cursor.fetchone()
+        runs = (row["mode"] if row else None) or "default"
+    return stored if strictest_permission_mode(stored, runs) != strictest_permission_mode(runs) else held
+
+
+def _set_for(column: str, value: Any, set_by: Optional[str]) -> tuple:
+    """``(assignments, values)`` that store ``column`` for whoever set it. A
+    setting that does not say is the key's, in a key's chat. A worker's is its
+    own (:func:`settings_for`)."""
+    if set_by is None:
+        return [f"{column} = %s"], [value]
+    owners = f"owner_{column} = CASE WHEN api_user_id IS NULL OR is_worker THEN NULL ELSE %s END"
+    if set_by == SENT_BY_OWNER:
+        return [f"{column} = CASE WHEN api_user_id IS NULL OR is_worker THEN %s ELSE {column} END", owners], [value, value]
+    return [f"{column} = %s", owners], [value, value]
+
+
 def set_session_run_binding(
     session_id: str,
     *,
@@ -986,6 +1069,7 @@ def set_session_run_binding(
     away_mode: Optional[bool] = None,
     fast_pinned: Optional[bool] = None,
     speed: Optional[str] = None,
+    set_by: Optional[str] = None,
 ) -> None:
     """Persist the run binding a turn actually used onto its session.
 
@@ -1012,6 +1096,8 @@ def set_session_run_binding(
     effort binding (the live settings endpoint's model-default choice).
     ``fast_pinned`` marks a delegated worker whose fast mode the owner set in
     the worker's own chat, so a parent's later toggle leaves it alone.
+    ``set_by`` (:data:`SET_BY_OWNER`, :data:`SENT_BY_OWNER`) is who chose the
+    permission mode and Away mode; None is the key, in a key's chat.
     """
     updates: List[str] = []
     values: List[Any] = []
@@ -1031,8 +1117,9 @@ def set_session_run_binding(
         values.append(clean_effort or None)
     clean_permission = (permission_mode or "").strip()
     if clean_permission:
-        updates.append("permission_mode = %s")
-        values.append(clean_permission)
+        columns, stored = _set_for("permission_mode", clean_permission, set_by)
+        updates += columns
+        values += stored
     try:
         clean_context_window = int(context_window) if context_window else None
     except (TypeError, ValueError):
@@ -1063,8 +1150,9 @@ def set_session_run_binding(
         values += [False, "standard"]
     # Away mode is boolean the same way: False is "the owner is back".
     if away_mode is not None:
-        updates.append("away_mode = %s")
-        values.append(bool(away_mode))
+        columns, stored = _set_for("away_mode", bool(away_mode), set_by)
+        updates += columns
+        values += stored
     if fast_pinned is not None:
         updates.append("fast_pinned = %s")
         values.append(bool(fast_pinned))
@@ -1086,15 +1174,18 @@ def set_session_run_binding(
         )
 
 
-def set_session_agent(session_id: str, agent_id: str) -> bool:
+def set_session_agent(session_id: str, agent_id: str, *, by_key: bool = False) -> bool:
     """Make ``agent_id`` the chat's agent; True when that changed the row.
 
-    An agent that no longer exists changes nothing.
+    An agent that no longer exists changes nothing. ``by_key``: an API key
+    picked it, so the owner's requests keep the permission mode they had.
     """
+    keep = (", owner_permission_mode = CASE WHEN api_user_id IS NULL OR is_worker THEN owner_permission_mode "
+            f"ELSE COALESCE(owner_permission_mode, {_AGENT_MODE}, 'default') END" if by_key else "")
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            "UPDATE sessions SET profile_id = %s WHERE id = %s "
+            f"UPDATE sessions SET profile_id = %s{keep} WHERE id = %s "
             "AND (profile_id IS NULL OR profile_id <> %s) "
             "AND EXISTS (SELECT 1 FROM agents WHERE id = %s)",
             (agent_id, session_id, agent_id, agent_id),
@@ -1112,11 +1203,12 @@ def set_session_voice_binding(session_id: str, config: Dict[str, Any]) -> None:
         )
 
 
-def patch_voice_session_context(session_id: str, changes: Dict[str, Any]) -> None:
+def patch_voice_session_context(session_id: str, changes: Dict[str, Any], *, set_by: Optional[str] = None) -> None:
     """Apply a validated sparse voice PATCH: missing is unchanged, null clears.
 
     The Realtime funding provider is deliberately outside this allowlist. Turn
-    binding retains its separate None-means-inherit contract.
+    binding retains its separate None-means-inherit contract. ``set_by`` is as
+    in :func:`set_session_run_binding`.
     """
     allowed = {"model", "effort", "permission_mode", "context_window", "fast"}
     if changes.keys() - allowed:
@@ -1133,12 +1225,16 @@ def patch_voice_session_context(session_id: str, changes: Dict[str, Any]) -> Non
         from app.core.model_speed import stored_pair
 
         changes = {**changes, **stored_pair(changes["fast"])}
-    assignments = ", ".join([f"{field} = %s" for field in changes] + kept)
+    assignments, values = list(kept), []
+    for field, value in changes.items():
+        columns, stored = _set_for(field, value, set_by if field == "permission_mode" else None)
+        assignments += columns
+        values += stored
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            f"UPDATE sessions SET {assignments} WHERE id = %s",
-            [*changes.values(), session_id],
+            f"UPDATE sessions SET {', '.join(assignments)} WHERE id = %s",
+            [*values, session_id],
         )
 
 
@@ -1420,7 +1516,9 @@ def attach_session_project(
             raise AttachBusy(session_id, background_only=states == {"parked"})
         cursor.execute(
             "UPDATE sessions SET project_id = %s, project_v2_id = %s, mode = NULL, "
-            "permission_mode = 'default', updated_at = %s WHERE id = %s AND mode = 'chat' "
+            "permission_mode = 'default', "
+            "owner_permission_mode = CASE WHEN api_user_id IS NULL THEN NULL ELSE 'default' END, "
+            "updated_at = %s WHERE id = %s AND mode = 'chat' "
             "AND project_id IS NULL AND project_v2_id IS NULL RETURNING *",
             (project_id, project_v2_id, now, session_id),
         )
@@ -2090,9 +2188,8 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
         mirror = (worker[0] is not None and row is not None
                   and row.get("owner_device_id") not in (None, worker[0]))
         for table in _SESSION_RUNTIME_TABLES:
-            if mirror and table == "session_events":
-                from app.db import network as network_store
-                network_store.delete_mirrored_session_events(cursor, session_id)
+            if table == "session_events":
+                session_event_store.delete(cursor, session_id, keep_versions=not mirror)
                 continue
             # Table names are a module-level literal tuple, never user input.
             cursor.execute(
@@ -2737,14 +2834,14 @@ def clear_session_conversation(session_id: str) -> Optional[str]:
         # changes the log epoch (``session_events.get_log_epoch``, the id of the
         # first row), which is how a tab resuming with ``from_seq`` + ``epoch``
         # learns its cursor is stale and gets a ``reset`` instead of silence.
-        cursor.execute(
-            "DELETE FROM session_events WHERE session_id = %s",
-            (session_id,),
-        )
+        session_event_store.delete(cursor, session_id, keep_versions=True)
         cursor.execute(
             "DELETE FROM session_event_counters WHERE session_id = %s",
             (session_id,),
         )
+        # A reinstall queued for the old log would bring the conversation back.
+        from app.db.network import clear_transcript_repair
+        clear_transcript_repair(cursor, session_id)
         # The worker network publishes only ``seq > published_seq``; with the
         # log restarting at seq 1 the cursor must restart too, or mirrors stay
         # frozen until the new transcript outgrows the old one.
@@ -3192,7 +3289,7 @@ def _search_piece_patterns(query: str) -> tuple[str, List[str], bool]:
     return f"%{pattern(head)}%", cuts, re.search(r"[0-9a-z]{3}", head) is not None
 
 
-def _search_batches(chats: List[str], stop: Optional[SearchStop]) -> Iterator[List[str]]:
+def _search_batches(chats: List[Any], stop: Optional[SearchStop]) -> Iterator[List[Any]]:
     """``chats`` in batches for one statement each. The time one takes sets the size of the next."""
     size, largest = _SEARCH_BATCH_CHATS
     while chats:
@@ -3213,20 +3310,22 @@ def _search_joined_prompts(
     joins nothing. The projection has a newline there, at no known place of the
     query, so these prompts take the test of :func:`_native_search_cte`: the
     first word. The app writes none; other users of the engine may.
+
+    ``search_index`` knows them. Until that index is built, PostgreSQL reads every
+    message of these chats.
     """
+    from app.db.search_index import JOINED_PROMPT
+
     # A statement of its own: PostgreSQL shares no scan among its workers in one that
-    # calls sse_entry_text(). It does here because the first condition, which says no
-    # more than the CASE, tells it that few rows match.
-    boundary = "jsonb_typeof(n.message->'submitted_prompt') = 'number'"
+    # calls sse_entry_text(). Without the index it does here because the first condition
+    # of JOINED_PROMPT, which says no more than its CASE, tells it that few rows match.
     sql = f"""
         WITH prompts AS MATERIALIZED (
-            SELECT n.session_id, n.node_id, n.ts FROM fluid_session_nodes n
-            WHERE n.session_id = ANY(%s) AND {boundary} AND CASE WHEN {boundary}
-                THEN (n.message->>'submitted_prompt')::numeric > COALESCE(length(jsonb_path_query_first(
-                    n.message, '$.content[*] ? (@.kind == "text")')->>'text'), 0) END
+            SELECT session_id, node_id AS row_key, ts FROM fluid_session_nodes
+            WHERE session_id = ANY(%s) AND {JOINED_PROMPT}
         )
         SELECT * FROM prompts p WHERE EXISTS (
-            SELECT 1 FROM {pieces} WHERE r.source = 'n' AND r.session_id = p.session_id AND r.row_key = p.node_id
+            SELECT 1 FROM {pieces} WHERE r.source = 'n' AND r.session_id = p.session_id AND r.row_key = p.row_key
             AND r.part >= 0 AND r.body LIKE %s OFFSET 0)
         """
     prompts: List[Any] = []
@@ -3254,8 +3353,13 @@ def _search_content_page(
     first; the caller's snapshot makes the statements one search. Either way every
     message that can match is tested, so these limits change the time and never the
     answer. Rows the projection holds only in part are always candidates.
+
+    Once ``search_index.SESSION_INDEX`` is there, the pieces are listed for a batch of
+    chats at a time as well. Most pieces in a list of all chats are of no use: their chat
+    is older than the page ends, or one that search never returns. What no index can look
+    up for a batch alone is listed once for all of them.
     """
-    from app.db import session_recall
+    from app.db import history_indexing, search_index, session_recall
     from app.db.history_indexing import search_table
 
     if not session_recall.native_search_ready(cursor):
@@ -3277,11 +3381,19 @@ def _search_content_page(
         "n": " OR ".join(["r.body LIKE %(phrase)s", *(f"r.body LIKE %(cut{i})s" for i in range(len(cuts)))]),
     }
 
-    def listed(source: str) -> str:
-        arms = [f"r.part >= 0 AND ({holds[source]})", f"r.part = {session_recall.PENDING}",
-                f"r.part >= {session_recall.NATIVE_CAPPED_PART}"]
+    def rows_of(source: str, *arms: str) -> str:
         return " UNION ALL ".join(
             f"SELECT r.session_id, r.row_key, r.ts FROM {pieces} WHERE r.source = '{source}' AND {arm}" for arm in arms)
+
+    in_part = (f"r.part = {session_recall.PENDING}", f"r.part >= {session_recall.NATIVE_CAPPED_PART}")
+
+    def listed(source: str, by_batch: bool) -> str:
+        text = f"r.part >= 0 AND ({holds[source]})"
+        if not by_batch:
+            return rows_of(source, text, *in_part)
+        # Patterns that PostgreSQL cannot see when it plans. It would expect next to no
+        # piece to hold a phrase, and read those of all chats that have its words anywhere.
+        return rows_of(source, re.sub(r"%\(\w+\)s", r"(SELECT \g<0>)", text) + " AND r.session_id = ANY(%(transcripts)s)")
 
     def within_chat(source: str, every_piece: str, matching: str) -> str:
         # OFFSET keeps the text conditions away from the trigram index, which
@@ -3292,36 +3404,71 @@ def _search_content_page(
                 OFFSET 0
             ) r WHERE {every_piece} OR (r.part >= 0 AND ({holds[source]})) OR {partial}"""
 
+    entry_words = f"""
+            SELECT e.session_id, e.id::text AS row_key, EXTRACT(EPOCH FROM e.created_at)::float8 AS ts
+            FROM {search_table(cursor, "session_store_entries", "e")}
+            WHERE e.subpath IS NULL AND to_tsvector('english', sse_entry_text(e.entry)) @@ {ts_query}"""
     untitled = f"FROM sessions s WHERE (s.title ILIKE %(literal)s) IS NOT TRUE{scope}"
     largest = _SEARCH_BATCH_CHATS[1]
+    prompts: List[Any] = []
     params = {
         **params, "query": query, "phrase": phrase,
-        "prompt_chats": [], "prompt_keys": [], "prompt_times": [],
         **{f"cut{i}": cut for i, cut in enumerate(cuts)},
         "listed": _SEARCH_LIST_ROWS, "near": _SEARCH_NEAR_CHATS, "largest": largest,
     }
 
-    def page(wanted: int, batch: Optional[List[str]] = None) -> tuple[List[Any], bool]:
-        """The first ``wanted`` matches among all chats, or in ``batch`` with each chat searched
-        by itself; and whether the search ended after the ``largest`` newest chats."""
-        by_chat = batch is not None
+    by_batch = indexed and history_indexing._valid(cursor, search_index.SESSION_INDEX)
+
+    @functools.cache
+    def once() -> Dict[str, Optional[List[Any]]]:
+        """The candidates no index can look up for a batch alone: entries by their words, and rows
+        the projection holds only in part. For every batch PostgreSQL would read those of all
+        chats: it does not combine two indexes that rest on the same condition, here
+        ``subpath IS NULL``. By source; None for ``_SEARCH_LIST_ROWS`` or more."""
+        cursor.execute(f"""
+            (SELECT 's' AS source, x.* FROM ({entry_words} UNION ALL {rows_of("s", *in_part)}) x LIMIT %(listed)s)
+            UNION ALL
+            (SELECT 'n', x.* FROM ({rows_of("n", *in_part)}) x LIMIT %(listed)s)""", params)
+        found: Dict[str, Optional[List[Any]]] = {"s": [], "n": []}
+        for row in cursor.fetchall():
+            found[row["source"]].append(row)
+        return {source: rows if len(rows) < _SEARCH_LIST_ROWS else None for source, rows in found.items()}
+
+    def page(wanted: int, batch: Optional[List[Any]] = None) -> tuple[List[Any], bool]:
+        """The first ``wanted`` matches among all chats, or in ``batch``, with its candidates
+        listed (``by_batch``) or each chat searched by itself; and whether the search ended
+        after the ``largest`` newest chats."""
+        by_chat = batch is not None and not by_batch
+        if batch is None:
+            entries, all_entries, all_nodes = entry_words, "(SELECT COUNT(*) FROM ew) = %(listed)s", False
+            near = """SELECT COUNT(*) BETWEEN 1 AND %(near)s AS yes
+                FROM chats c INNER JOIN last_known k ON (c.updated_at, c.id) >= (k.updated_at, k.id)"""
+            given = {"entry": [], "node": prompts}
+        else:
+            entries = """SELECT * FROM unnest(%(entry_chats)s::text[], %(entry_keys)s::text[],
+                %(entry_times)s::float8[]) e(session_id, row_key, ts)"""
+            all_entries, all_nodes = (once()[source] is None for source in "sn")
+            near = f"SELECT {by_chat} AS yes"
+            ours = {row["sdk_session_id"] for row in batch}
+            params["transcripts"] = list(ours)
+            given = {name: [row for row in rows if row["session_id"] in ours]
+                     for name, rows in (("entry", once()["s"] or []), ("node", prompts + (once()["n"] or [])))}
+        for name, rows in given.items():
+            for column, key in (("chats", "session_id"), ("keys", "row_key"), ("times", "ts")):
+                params[f"{name}_{column}"] = [row[key] for row in rows]
         # MATERIALIZED: planned as if read to the end. With the LIMIT in view PostgreSQL
         # may choose to read the whole table for a word it wrongly expects to be common.
         cursor.execute(f"""
         WITH chats AS MATERIALIZED (
             SELECT s.id, s.sdk_session_id, s.updated_at,
                 ROW_NUMBER() OVER (ORDER BY s.updated_at DESC, s.id DESC) AS place
-            {untitled}{" AND s.id = ANY(%(batch)s)" if by_chat else ""}
+            {untitled}{" AND s.id = ANY(%(batch)s)" if batch is not None else ""}
         ),
         message_words AS MATERIALIZED (
             SELECT sm.session_id FROM {messages}
             WHERE sm.role IN ('user', 'assistant') AND sm.content_tsv @@ {ts_query}
         ),
-        entry_words AS MATERIALIZED (
-            SELECT e.session_id, e.id::text AS row_key, EXTRACT(EPOCH FROM e.created_at)::float8 AS ts
-            FROM {search_table(cursor, "session_store_entries", "e")}
-            WHERE e.subpath IS NULL AND to_tsvector('english', sse_entry_text(e.entry)) @@ {ts_query}
-        ),
+        entry_words AS MATERIALIZED ({entries}),
         mw AS MATERIALIZED (SELECT * FROM message_words LIMIT %(listed)s),
         ew AS MATERIALIZED (SELECT * FROM entry_words LIMIT %(listed)s),
         -- The chat that would fill the page if only the full-text matches counted.
@@ -3331,28 +3478,25 @@ def _search_content_page(
             WHERE c.id IN (SELECT session_id FROM mw) OR c.sdk_session_id IN (SELECT session_id FROM ew)
             ORDER BY c.updated_at DESC, c.id DESC LIMIT 1 OFFSET %(wanted)s - 1
         ),
-        near AS MATERIALIZED (
-            SELECT {by_chat} OR COUNT(*) BETWEEN 1 AND %(near)s AS yes
-            FROM chats c INNER JOIN last_known k ON (c.updated_at, c.id) >= (k.updated_at, k.id)
-        ),
+        near AS MATERIALIZED ({near}),
         message_literal AS MATERIALIZED (
             SELECT sm.session_id FROM {messages}
             WHERE sm.role IN ('user', 'assistant') AND sm.content ILIKE %(literal)s
         ),
-        entry_pieces AS MATERIALIZED ({listed("s")}),
-        prompts AS (SELECT * FROM unnest(%(prompt_chats)s::text[], %(prompt_keys)s::text[], %(prompt_times)s::float8[])
+        entry_pieces AS MATERIALIZED ({listed("s", by_batch)}),
+        prompts AS (SELECT * FROM unnest(%(node_chats)s::text[], %(node_keys)s::text[], %(node_times)s::float8[])
                     p(session_id, row_key, ts)),
-        node_pieces AS MATERIALIZED ({listed("n")} UNION ALL SELECT * FROM prompts),
-        ml AS MATERIALIZED (SELECT * FROM message_literal WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
+        node_pieces AS MATERIALIZED ({listed("n", by_batch)} UNION ALL SELECT * FROM prompts),
+        ml AS MATERIALIZED (SELECT * FROM message_literal WHERE NOT ({by_batch} OR (SELECT yes FROM near)) LIMIT %(listed)s),
         ep AS MATERIALIZED (SELECT * FROM entry_pieces WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
         np AS MATERIALIZED (SELECT * FROM node_pieces WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
         in_each_chat AS MATERIALIZED (
             SELECT entries OR entry_pieces OR node_pieces OR messages AS some, w.*
             FROM (
-                SELECT (SELECT COUNT(*) FROM ew) = %(listed)s AS entries,
+                SELECT {all_entries} AS entries,
                     near.yes OR (SELECT COUNT(*) FROM ep) = %(listed)s AS entry_pieces,
-                    near.yes OR (SELECT COUNT(*) FROM np) = %(listed)s AS node_pieces,
-                    near.yes OR (SELECT COUNT(*) FROM mw) = %(listed)s
+                    {all_nodes} OR near.yes OR (SELECT COUNT(*) FROM np) = %(listed)s AS node_pieces,
+                    {by_batch} OR near.yes OR (SELECT COUNT(*) FROM mw) = %(listed)s
                         OR (SELECT COUNT(*) FROM ml) = %(listed)s AS messages
                 FROM near
             ) w
@@ -3424,20 +3568,20 @@ def _search_content_page(
         SELECT s.*, 'content' AS match_type, page.match_snippet, page.match_time, each.some AS ended_early
         FROM in_each_chat each LEFT JOIN page ON TRUE LEFT JOIN sessions s ON s.id = page.id
         ORDER BY page.updated_at DESC, page.id DESC
-        """, {**params, "wanted": wanted, "batch": batch})
+        """, {**params, "wanted": wanted, "batch": [row["id"] for row in batch or ()]})
         found = rows_to_list(cursor.fetchall())
         ended_early = [row.pop("ended_early") for row in found][0]
         return [row for row in found if row["id"]], ended_early
 
     def search() -> List[Any]:
         rows: List[Any] = []
-        if indexed:
+        ended_early = False
+        if indexed and not by_batch:
             rows, ended_early = page(wanted)
             if len(rows) == wanted or not ended_early:
                 return rows
-        cursor.execute(f"SELECT s.id {untitled} ORDER BY s.updated_at DESC, s.id DESC", params)
-        chats = [row["id"] for row in cursor.fetchall()][largest if indexed else 0:]
-        for batch in _search_batches(chats, stop):
+        cursor.execute(f"SELECT s.id, s.sdk_session_id {untitled} ORDER BY s.updated_at DESC, s.id DESC", params)
+        for batch in _search_batches(cursor.fetchall()[largest if ended_early else 0:], stop):
             rows += page(wanted - len(rows), batch)[0]
             if len(rows) == wanted:
                 break
@@ -3453,8 +3597,6 @@ def _search_content_page(
     word = _search_literal_pattern(words[0][:session_recall.CHUNK_OVERLAP + 1])
     prompts = _search_joined_prompts(cursor, pieces, word, [row["id"] for row in cursor.fetchall()], stop)
     if prompts:
-        for name, column in ("prompt_chats", "session_id"), ("prompt_keys", "node_id"), ("prompt_times", "ts"):
-            params[name] = [row[column] for row in prompts]
         rows = search()
     return rows
 

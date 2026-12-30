@@ -70,8 +70,8 @@ def test_remote_websocket_never_attaches_local_hub(client, monkeypatch):
     local = AsyncMock()
     monkeypatch.setattr(api, "serve_browser_panel", local)
 
-    async def forward(ws, owner, session):
-        assert (owner, session) == ("remote", "session")
+    async def forward(ws, owner, session, *, sender):
+        assert (owner, session, sender) == ("remote", "session", {"user_id": "admin"})
         await ws.send_json({"type": "hello", "viewer_id": "remote-viewer"})
         assert await ws.receive_json() == {"type": "control", "op": "take"}
         await ws.send_json({"type": "workspace", "runtime_id": "remote-runtime"})
@@ -286,10 +286,10 @@ async def test_peer_stream_stops_on_revocation_and_cleans_viewer(monkeypatch):
             stopped.set()
 
     monkeypatch.setattr(tokens, "require_worker_device", authorize)
-    monkeypatch.setattr(remote, "require_owned", AsyncMock())
+    monkeypatch.setattr(remote, "require_owned", AsyncMock(return_value={"id": "session"}))
     monkeypatch.setattr(api, "serve_browser_panel", serve)
     monkeypatch.setattr(remote, "AUTH_CHECK_SECONDS", 0)
-    ws = SimpleNamespace(accept=AsyncMock(), close=AsyncMock())
+    ws = SimpleNamespace(accept=AsyncMock(), close=AsyncMock(), headers={})
     await asyncio.wait_for(remote.serve_peer(ws, "session"), 1)
     assert stopped.is_set()
     assert ws.close.await_args.kwargs["code"] == 1013

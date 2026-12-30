@@ -318,7 +318,7 @@ async def test_a_voice_context_speed_save(mock_db, monkeypatch, mode, start, fas
                         AsyncMock(return_value={"id": "voiced", "mode": mode}))
     monkeypatch.setattr(voice_context, "check_session_access", lambda request, session: None)
     await voice_context.update_voice_session_context(
-        None, "voiced", voice_context.VoiceContextPatch(fast=fast))
+        SimpleNamespace(state=SimpleNamespace()), "voiced", voice_context.VoiceContextPatch(fast=fast))
     row = db.get_session("voiced")
     assert {"fast": row["fast"], "speed": row["speed"]} == stored
     assert sent == announced

@@ -885,7 +885,15 @@ class VoiceProgress:
             # keeps for later questions. Routine progress stays quiet.
             kind = "session.commentary.append" if urgent else "session.thinking.append"
             for piece in pieces:
-                await self.send({"type": kind, "delegation_id": did, "content": piece})
+                event = {"type": kind, "delegation_id": did, "content": piece}
+                if key.startswith("approval:"):
+                    # Asked once the voice can say it, never held for later.
+                    event[EPHEMERAL] = True
+                if await self.send(event) is False:
+                    # It did not go out: it waits its turn again.
+                    self.pending.setdefault(key, (text, did, urgent))
+                    self.last_sent = now
+                    return
             self.last_sent, self.last_note = now, fingerprint
         if key.startswith("approval:") and self.approvals is not None:
             # The question has reached the voice: the caller's speech from now

@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.jsonl_rewind import jsonl_rewind_service
 from app.db import database
+from app.db.event_blocks import DamagedBlockError
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,8 @@ def _load_transcript_entries(
     returned None whenever the JSONL was absent and the legacy row survived
     every rewind (the e2e "rewind leftover" bug).
 
-    Returns ``[]`` when neither source has entries. Never raises.
+    Returns ``[]`` when neither source has entries. Raises only for a
+    transcript with a damaged block (``DamagedBlockError``).
 
     A fluid-harness session has neither source: its transcript is fluid's node
     tree. The facade projects those nodes onto the same entry shape, so every
@@ -129,6 +131,8 @@ def _load_transcript_entries(
 
         if is_fluid_session(sdk_session_id):
             return fluid_transcript_entries(sdk_session_id)
+    except DamagedBlockError:
+        raise  # Not an empty transcript.
     except Exception as e:
         logger.debug("Fluid transcript load failed for %s: %s", sdk_session_id, e)
 

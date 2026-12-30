@@ -70,7 +70,8 @@ def command_id(call_key: str, request_key: str) -> str:
 
 async def submit(owner: str, row: Dict[str, Any], transcript: str, *, instructions: str,
                  spoken: Optional[str] = None, command: Optional[str] = None,
-                 caller: Optional[str] = None, uploads: Optional[Dict[str, Any]] = None) -> Optional[str]:
+                 caller: Optional[str] = None, uploads: Optional[Dict[str, Any]] = None,
+                 api_user_id: Optional[str] = None) -> Optional[str]:
     """Forward one voice request to the owner. Returns the owner's turn id.
 
     Nothing is written here except ending a snooze (shared sidebar state).
@@ -80,6 +81,7 @@ async def submit(owner: str, row: Dict[str, Any], transcript: str, *, instructio
     The call's context rides the engine-only voice note, never the stored
     message. ``command`` (:func:`command_id`) makes a repeat safe.
     ``uploads`` are the payload fields a chat send forwards for its attachments.
+    ``api_user_id`` is the key that opened the call, None on the owner's.
 
     ``caller`` is who started the call as this worker authenticated them
     (``session_modes.caller_of``). It is the top-level field a typed send
@@ -90,8 +92,9 @@ async def submit(owner: str, row: Dict[str, Any], transcript: str, *, instructio
     Raises ``control.MaybeApplied`` (it may have been queued),
     ``control.RunnerUnreachable`` or ``ControlRefused``.
     """
-    from app.core import turn_manager
+    from app.core import api_user_scope, turn_manager
     from app.core.voice_prompts import VOICE_INSTRUCTIONS
+    from app.db.async_database import run_sync
     from app.network import control
 
     prompt = request_prompt(spoken, transcript)
@@ -100,6 +103,7 @@ async def submit(owner: str, row: Dict[str, Any], transcript: str, *, instructio
         note = f"{instructions}\n\n{transcript.strip()}"
     payload: Dict[str, Any] = {
         turn_manager.VOICE_DELEGATION: True, VOICE_INSTRUCTIONS: note, "forwarded_voice": True, **(uploads or {}),
+        **await run_sync(api_user_scope.call_stamp, api_user_id, row),
     }
     # The owner's spoken request ends a snooze here too, as a forwarded typed
     # send does; a plain settled chat stays settled. The owner does the same
@@ -120,7 +124,8 @@ async def submit(owner: str, row: Dict[str, Any], transcript: str, *, instructio
     return (result or {}).get("turn_id")
 
 
-async def answer_permission(owner: str, session_id: str, request_id: str, decision: str) -> Dict[str, Any]:
+async def answer_permission(owner: str, session_id: str, request_id: str, decision: str,
+                            *, sender: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Forward a spoken yes or no to the owner, as a tap on the card would be.
 
     Returns the owner's ``permission_handler.respond`` result (``{"error": ...}``
@@ -134,7 +139,7 @@ async def answer_permission(owner: str, session_id: str, request_id: str, decisi
     ctx = engine.context()
     forwarded = await control.answer_permission(
         owner, request_id=request_id, session_id=session_id, decision=decision,
-        remember=None, pattern=None, answered_by_device=ctx.device_id if ctx else None)
+        remember=None, pattern=None, answered_by_device=ctx.device_id if ctx else None, sender=sender)
     result = (forwarded or {}).get("result")
     return result if isinstance(result, dict) else {"error": "No answer from the owning worker."}
 

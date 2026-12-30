@@ -379,6 +379,8 @@ class Action:
     away_deferred: bool = False
     # Asked in every permission mode: Bypass neither skips nor releases it.
     always: bool = False
+    # In an API key's chat, whether the owner's request needs it; None elsewhere.
+    owner_asked: bool | None = None
 
     def public(self):
         return {key: getattr(self, key) for key in (
@@ -428,6 +430,7 @@ class AccessRequest:
     timer: asyncio.TimerHandle | None = None
     attention_id: str | None = None
     away_deferred: bool = False
+    owner_asked: bool | None = None  # As on an Action.
 
     def model_pending(self):
         return {"status": "awaiting_user", "request_id": self.id,
@@ -510,6 +513,18 @@ def owner_from_row(row: dict | None) -> tuple:
     # Legacy worker rows inherit their principal from the delegation parent,
     # exactly as session authorization does; NULL is not necessarily the owner.
     return (row.get("owner_device_id"), row.get("instance_id"), session_api_user_id(row))
+
+
+async def _owner_asked(session_id: str, owner: tuple) -> bool | None:
+    """Whether the turn running in ``session_id`` is the owner's request, in the
+    chat of an API key (the third part of ``owner``, :func:`owner_from_row`)."""
+    key = owner[2] if len(owner) > 2 else None
+    if not key:
+        return None
+    from app.core.api_user_scope import owner_asks
+    from app.db import database
+    from app.db.async_database import run_sync
+    return await run_sync(lambda: owner_asks(session_id, database.get_session(session_id)))
 
 
 async def _tool_attention_id(session_id: str) -> str | None:
@@ -605,8 +620,11 @@ def delegation_ancestors(session_id: str, parents: dict[str, tuple[str, str]]) -
     return []
 
 
-async def session_bypasses_confirmation(session_id: str) -> bool:
-    """Use the running adapter's effective mode, never a tool's build-time mode."""
+async def session_bypasses_confirmation(session_id: str, *, owner_asked: bool | None = None) -> bool:
+    """Use the running adapter's effective mode, never a tool's build-time mode.
+    In an API key's chat the mode is that of whoever asked: ``owner_asked``, else
+    the running turn, says."""
+    from app.db.sessions import settings_for
     from app.core.session_modes import permission_mode_for_session_mode
     from app.core.session_pool import get_session_pool
     from app.db import database
@@ -615,9 +633,11 @@ async def session_bypasses_confirmation(session_id: str) -> bool:
     row = await run_sync(database.get_session, session_id)
     if not row:
         return False
-    mode = row.get("permission_mode")
+    owners = owner_asked if owner_asked is not None else await _owner_asked(session_id, (None, None, row.get("api_user_id")))
+    mode = settings_for(row, owner=bool(owners)).get("permission_mode")
     state = get_session_pool().peek(session_id)
-    if state is not None and state.is_connected:
+    if state is not None and state.is_connected and (
+            owners is None or bool(state.callback_refs.get("for_owner")) == owners):
         live = getattr(state.adapter, "permission_mode", None)
         # Older adapters expose the live mode through the callback references.
         mode = live if isinstance(live, str) else state.callback_refs.get("permission_mode")
@@ -720,7 +740,9 @@ def outcome_frame(request: AccessRequest, grant: Grant | None, *, for_main: bool
     else:
         status, summary = "granted", (
             f"The user approved {asked}. Usable handle: {json.dumps(grant.model_public())}")
-    return {"task_id": f"access-{request.id}", "kind": "access", "status": status, "summary": summary}
+    from app.core.api_user_scope import OWNER_ASKED_KEY
+    asker = {} if request.owner_asked is None else {OWNER_ASKED_KEY: request.owner_asked}
+    return {"task_id": f"access-{request.id}", "kind": "access", "status": status, "summary": summary, **asker}
 
 
 def _outcome_target(session_id: str) -> tuple[str | None, bool]:
@@ -1004,8 +1026,10 @@ class Broker:
                 if suggested_url and suggested_url != CLOUDFLARE_API_URL:
                     raise AccessDenied("suggested_url: The Cloudflare preset uses its official API base address.")
                 suggested_url = CLOUDFLARE_API_URL
+        owner_asked = await _owner_asked(session_id, owner)
         for pending in self._live_requests(session_id, owner):
             if (kind == "service" and pending.kind == kind and pending.purpose == purpose.strip()
+                    and pending.owner_asked == owner_asked
                     and pending.service_provider == service_provider and pending.suggested_url == suggested_url
                     and pending.plugin_id == plugin and pending.plugin_service == service
                     and pending.saved_id == saved_id):
@@ -1022,7 +1046,8 @@ class Broker:
                                 suggested_path=suggested_path, service_provider=service_provider,
                                 suggested_url=suggested_url, plugin_id=plugin, plugin_service=service,
                                 suggested_host=suggested_host, suggested_port=suggested_port,
-                                suggested_username=suggested_username, saved_id=saved_id)
+                                suggested_username=suggested_username, saved_id=saved_id,
+                                owner_asked=owner_asked)
         with self._pending_lock:
             self.requests[request.id] = request
         self._track_attention(request)
@@ -1274,13 +1299,14 @@ class Broker:
 
         # Both the registration recheck and a toggle sweep consume the same
         # futures. One wins, so a race cannot record the same deferral twice.
-        if not item.away_deferred and await answers_questions_async(item.session_id):
-            await self.defer_pending_away(item.session_id)
+        if not item.away_deferred and await answers_questions_async(item.session_id, owner=item.owner_asked):
+            await self.defer_pending_away(item.session_id, owner=item.owner_asked)
         if item.away_deferred:
             raise AccessDenied(DEFERRED_MESSAGE)
 
-    async def defer_pending_away(self, session_id: str) -> int:
+    async def defer_pending_away(self, session_id: str, *, owner: bool | None = None) -> int:
         """Refuse this consumer's live private-input/action cards, never grants.
+        ``owner`` limits it to the owner's requests, or to the key's.
 
         These waits are memory-only, not pending_interactions. Service setup
         cards are nonblocking, but must also disappear without granting access.
@@ -1290,12 +1316,14 @@ class Broker:
 
         deferred = []
         for request in list(self.requests.values()):
-            if request.session_id == session_id and not request.result.done():
+            if (request.session_id == session_id and not request.result.done()
+                    and owner in (None, request.owner_asked)):
                 request.away_deferred = True
                 self._finish_request(request)
                 deferred.append(f"private {request.kind} access request")
         for action in list(self.actions.values()):
-            if action.session_id == session_id and not action.decision.done():
+            if (action.session_id == session_id and not action.decision.done()
+                    and owner in (None, action.owner_asked)):
                 action.away_deferred = True
                 action.decision.set_result(False)
                 grant = self.grants.get(action.grant_id)
@@ -1706,20 +1734,23 @@ class Broker:
             # Asked in every mode and refused in Away: a card left open when
             # the chat went Away is refused, not approved.
             from app.core.away_mode import answers_questions_async, DEFERRED_MESSAGE
-            if await answers_questions_async(session_id):
-                await self.defer_pending_away(session_id)
+            if await answers_questions_async(session_id, owner=action.owner_asked):
+                await self.defer_pending_away(session_id, owner=action.owner_asked)
                 raise AccessDenied(DEFERRED_MESSAGE)
             if action.decision.done():
                 raise AccessDenied("This action is no longer awaiting approval.")
         action.decision.set_result(allow)
 
     async def resolve_mode_actions(self, session_id: str):
-        """Release existing confirmations after an owner-applied switch to Bypass."""
+        """Release existing confirmations after a switch to Bypass, each by the
+        mode of whoever asked for it."""
         pending = [a for a in self.actions.values()
                    if a.session_id == session_id and not a.decision.done() and not a.always]
-        if not pending or not await session_bypasses_confirmation(session_id):
-            return
+        released = {asked for asked in {a.owner_asked for a in pending}
+                    if await session_bypasses_confirmation(session_id, owner_asked=asked)}
         for action in pending:
+            if action.owner_asked not in released:
+                continue
             try:
                 await self.decide(session_id, action.id, True)
             except AccessDenied:
@@ -1731,13 +1762,16 @@ class Broker:
         # The consumer owns this one-shot decision, not the session that granted
         # access. Inheriting a bypass parent's handle never inherits its bypass.
         session_id = session_id or grant.session_id
-        if not always and await session_bypasses_confirmation(session_id):
+        # Read before the limit below, so nothing waits between it and registering.
+        owner_asked = await _owner_asked(session_id, grant.owner)
+        if not always and await session_bypasses_confirmation(session_id, owner_asked=owner_asked):
             return
         if sum(a.session_id == session_id for a in self.actions.values()) >= 8:
             raise AccessDenied("Too many pending actions; resolve them in the Vault.")
         action = Action(uuid.uuid4().hex, grant.id, session_id, operation,
                         dict(arguments), min(grant.expires_at, time.time() + 240),
-                        asyncio.get_running_loop().create_future(), always=always)
+                        asyncio.get_running_loop().create_future(), always=always,
+                        owner_asked=owner_asked)
         with self._pending_lock:
             self.actions[action.id] = action
         self._track_attention(action)

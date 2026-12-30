@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from app.db import session_event_store
 from app.db.base import get_db, parse_jsonb
 from fluid.tools.builtins.plan import apply_update, empty_plan, validate_input
 
@@ -30,10 +31,7 @@ def projection(session_id: str) -> dict:
     """Read-only UI projection; mirrored transcript events never authorize writes."""
     current = read(session_id)
     with get_db() as conn:
-        cur = conn.cursor()
-        cur.execute("SELECT payload FROM session_events WHERE session_id=%s AND event_type=%s ORDER BY seq DESC LIMIT 1",
-                    (session_id, "plan.updated"))
-        row = cur.fetchone()
+        row = session_event_store.last(conn.cursor(), session_id, ("payload",), types=("plan.updated",))
     latest = (parse_jsonb(row["payload"]) or {}).get("plan") if row else None
     if isinstance(latest, dict) and type(latest.get("revision")) is int and latest["revision"] > current["plan"]["revision"]:
         current["plan"] = latest

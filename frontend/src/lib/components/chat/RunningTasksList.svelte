@@ -404,7 +404,7 @@
 
 	// When each running agent last did something, read once a minute while the
 	// list is on screen, so a long wait never looks like a lost one.
-	let activity = $state.raw<ActivityReading>({ times: {}, readAt: 0 });
+	let activity = $state.raw<ActivityReading>({ times: {}, waiting: new Set(), readAt: 0 });
 	const readActivity = $derived(
 		onScreen && rows.some((r) => r.kind === 'agent' && r.type !== 'chat' && r.state === 'running')
 	);
@@ -413,7 +413,7 @@
 		if (!id || !readActivity) return;
 		let current = true;
 		const read = () => backgroundActivity(id).then(
-			(times) => { if (current) activity = { times, readAt: Date.now() }; },
+			(reading) => { if (current) activity = { ...reading, readAt: Date.now() }; },
 			() => { /* keep the last reading; it never turns into a warning */ }
 		);
 		void read();

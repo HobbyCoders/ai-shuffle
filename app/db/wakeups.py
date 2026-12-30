@@ -16,12 +16,13 @@ double-firing.
 
 from __future__ import annotations
 
+import json
 import logging
 from contextlib import nullcontext
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.db import generation_jobs
-from app.db.base import get_db, get_cursor, rows_to_list
+from app.db.base import get_cursor, get_db, parse_jsonb, rows_to_list
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,8 @@ def create_wakeup(
     instance_id: Optional[str] = None,
     created_at: Any = None,
     stop_seq: Optional[int] = None,
+    owner_asked: Optional[bool] = None,
+    overrides: Any = None,
     _conn: Any = None,
 ) -> Dict[str, Any]:
     """Insert a pending wakeup and return the persisted row as a dict.
@@ -91,23 +94,28 @@ def create_wakeup(
 
     ``created_at`` and ``stop_seq`` are when the wake was first armed, for a retry
     of it: every rule that sets a wake against a person's message or a Stop reads
-    them. ``_conn`` writes it in the caller's transaction.
+    them. ``owner_asked``: the owner asked for the work that armed it, in a
+    key's chat (``api_user_scope.OWNER_ASKED_KEY``), and ``overrides`` all the
+    settings of that work there (:func:`run_settings`). ``_conn`` writes it in the
+    caller's transaction.
     """
     with (nullcontext(_conn) if _conn is not None else get_db()) as conn:
         cursor = get_cursor(conn)
         cursor.execute(
             f"""INSERT INTO pending_wakeups
                 (id, session_id, profile_id, project_id, prompt, reason, model,
-                 source, instance_id, fire_at, created_at, stop_seq)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                 source, instance_id, fire_at, owner_asked, overrides, created_at, stop_seq)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                         COALESCE(%s, NOW()), COALESCE(%s, {CURRENT_STOP_SEQ}))""",
             (id, session_id, profile_id, project_id, prompt, reason, model,
-             source, instance_id, float(fire_at), created_at, stop_seq, session_id),
+             source, instance_id, float(fire_at), owner_asked, stored_settings(overrides), created_at, stop_seq, session_id),
         )
         cursor.execute("SELECT created_at, stop_seq FROM pending_wakeups WHERE id = %s", (id,))
         armed = cursor.fetchone()
     return {
         "id": id,
+        "owner_asked": owner_asked,
+        "overrides": overrides,
         "session_id": session_id,
         "profile_id": profile_id,
         "project_id": project_id,
@@ -120,6 +128,20 @@ def create_wakeup(
         "created_at": armed["created_at"],
         "stop_seq": armed["stop_seq"],
     }
+
+
+def stored_settings(overrides: Any) -> Optional[str]:
+    overrides = parse_jsonb(overrides)
+    return None if overrides is None else json.dumps(overrides)
+
+
+def run_settings(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The settings a wake's turn runs with: all those of the work that armed it in
+    an API key's chat, else its model."""
+    stored = parse_jsonb(row.get("overrides"))
+    if isinstance(stored, dict):
+        return stored
+    return {"model": row["model"]} if row.get("model") else None
 
 
 def claim_wakeup(wakeup_id: str) -> bool:
@@ -186,11 +208,48 @@ def _cancelled_by_stop(cursor: Any, row: Dict[str, Any]) -> bool:
     return latest is not None and int(row["stop_seq"]) < int(latest["stop_seq"])
 
 
+#: Only one requester's wakes, in an API key's chat.
+_REQUESTERS = (" AND (COALESCE(owner_asked, FALSE) = %s OR NOT EXISTS (SELECT 1 FROM sessions s "
+               "WHERE s.id = pending_wakeups.session_id AND s.api_user_id IS NOT NULL))")
+
+
+#: Released after the messages held for a move, whoever sent one.
+_AFTER_HELD = ("handoff_resume", "held_peer_promotion")
+
+
+def outlasting(wakes: Any, sides: Any) -> List[Dict[str, Any]]:
+    """The moved ``wakes`` of an API key's chat that messages leave alone: a message
+    supersedes the timers of its own requester (``sides``: whether each was the
+    owner's), as in :func:`pop_session_wakeups`."""
+    return [wake for wake in wakes or []
+            if wake.get("source") in _AFTER_HELD or bool(wake.get("owner_asked")) not in sides]
+
+
+def _supersede_staged(cursor: Any, session_id: str, keep_peer: bool, asked: Optional[bool]) -> None:
+    """Supersession also covers wakes staged by a moving chat. This serializes with
+    receiver finalization, which locks the same row."""
+    if asked is not None:
+        cursor.execute(
+            "SELECT token, wakes, (SELECT s.api_user_id FROM sessions s WHERE s.id = handoff_wakes.session_id) AS api_key "
+            "FROM handoff_wakes WHERE session_id=%s AND finalized=FALSE ORDER BY token FOR UPDATE", (session_id,))
+        staged = rows_to_list(list(cursor.fetchall() or []))
+        if not staged:
+            return
+        if staged[0]["api_key"]:
+            for row in staged:
+                cursor.execute("UPDATE handoff_wakes SET wakes=%s, resume_wait=TRUE WHERE token=%s",
+                               (json.dumps(outlasting(parse_jsonb(row["wakes"]), [asked])), row["token"]))
+            return
+    cursor.execute("UPDATE handoff_wakes SET superseded=TRUE, keep_peer=keep_peer AND %s "
+                   "WHERE session_id=%s AND finalized=FALSE", (keep_peer, session_id))
+
+
 def pop_session_wakeups(
     session_id: str,
     source: Optional[str] = None,
     *,
     exclude_source: Optional[str] = None,
+    asked: Optional[bool] = None,
 ) -> List[str]:
     """Delete a session's pending wakeups and return the deleted row ids.
 
@@ -207,23 +266,23 @@ def pop_session_wakeups(
     A human input (which excludes held_peer_promotion) supersedes timers, not
     the note-bearing handoff_resume or a failed hand-off's notice (sent after the
     held messages it would see as newer). Delete uses no exclusion and retires it.
+
+    ``asked``: in an API key's chat, only wakes the owner asked for (True) or did
+    not (False); a chat of the owner's has one requester, so all of them.
     """
+    whose, who = ("", ()) if asked is None else (_REQUESTERS, (asked,))
     with get_db() as conn:
         cursor = get_cursor(conn)
         if source is None:
-            # Supersession also covers wakes staged by a moving chat. This
-            # serializes with receiver finalization, which locks the same row.
-            cursor.execute("UPDATE handoff_wakes SET superseded=TRUE, keep_peer=keep_peer AND %s "
-                           "WHERE session_id=%s AND finalized=FALSE",
-                           (exclude_source == "held_peer_promotion", session_id))
+            _supersede_staged(cursor, session_id, exclude_source == "held_peer_promotion", asked)
         if source is None and exclude_source is not None:
             cursor.execute(
                 "SELECT id FROM pending_wakeups WHERE session_id = %s "
                 "AND (source IS NULL OR source <> %s) "
                 + ("AND (source IS NULL OR (source NOT IN ('handoff_resume', 'handoff_failed') "
                    f"AND {_NOT_GENERATION.format(column='source')}))"
-                   if exclude_source == "held_peer_promotion" else ""),
-                (session_id, exclude_source),
+                   if exclude_source == "held_peer_promotion" else "") + whose,
+                (session_id, exclude_source, *who),
             )
             ids = [r["id"] for r in rows_to_list(list(cursor.fetchall() or []))]
             for wakeup_id in ids:
@@ -233,14 +292,14 @@ def pop_session_wakeups(
             return ids
         if source is None:
             cursor.execute(
-                "SELECT id FROM pending_wakeups WHERE session_id = %s",
-                (session_id,),
+                "SELECT id FROM pending_wakeups WHERE session_id = %s " + whose,
+                (session_id, *who),
             )
         else:
             cursor.execute(
                 "SELECT id FROM pending_wakeups WHERE session_id = %s "
-                "AND source = %s",
-                (session_id, source),
+                "AND source = %s " + whose,
+                (session_id, source, *who),
             )
         ids = [r["id"] for r in rows_to_list(list(cursor.fetchall() or []))]
         if not ids:
@@ -276,29 +335,41 @@ def superseded_by_person(wakeup_id: str) -> bool:
 
     Their send cancels the wake, but that delete can time out behind a held row
     and the send goes on. This is the same rule read at the wake's own firing,
-    with the same exemptions as the send's cancel. A plain read, so no row lock
-    holds it up.
+    with the same exemptions as the send's cancel, and in an API key's chat the
+    same rule: only a message of the wake's own requester. A plain read, so no row
+    lock holds it up.
     """
+    newer = ("FROM pending_wakeups w JOIN turns t ON t.session_id=w.session_id "
+             "LEFT JOIN sessions s ON s.id=w.session_id "
+             "WHERE w.id=%s AND t.created_at>w.created_at "
+             "AND t.payload ->> 'person_input' IS NOT NULL "
+             "AND (w.source IS NULL OR (w.source NOT IN ('held_peer_promotion', 'handoff_resume', 'handoff_failed') "
+             f"AND {_NOT_GENERATION.format(column='w.source')})) ")
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT 1 AS newer FROM pending_wakeups w JOIN turns t ON t.session_id=w.session_id "
-            "WHERE w.id=%s AND t.created_at>w.created_at "
-            "AND t.payload ->> 'person_input' IS NOT NULL "
-            "AND (w.source IS NULL OR (w.source NOT IN ('held_peer_promotion', 'handoff_resume', 'handoff_failed') "
-            f"AND {_NOT_GENERATION.format(column='w.source')})) "
-            "LIMIT 1",
-            (wakeup_id,),
-        )
-        return cursor.fetchone() is not None
+        cursor.execute(f"SELECT s.api_user_id, w.owner_asked {newer} LIMIT 1", (wakeup_id,))
+        found = cursor.fetchone()
+        if found is None or not found["api_user_id"]:
+            return found is not None
+        from app.core.api_user_scope import owner_asked
+
+        cursor.execute(f"SELECT t.source, t.payload {newer}", (wakeup_id,))
+        return any(owner_asked(parse_jsonb(row["payload"]) or {}, row["source"]) == bool(found["owner_asked"])
+                   for row in cursor.fetchall())
 
 
-def take_session_wakeups(session_id: str, source: str) -> List[Dict[str, Any]]:
+def take_session_wakeups(
+    session_id: str, source: str, split: Optional[Callable[[str], Tuple[str, str]]] = None,
+) -> List[Dict[str, Any]]:
     """Delete a session's pending wakeups of one ``source``; return the rows.
 
     Oldest ``fire_at`` first. Each row is deleted by id, so a row inserted
     after the read is left for the next caller, and a row a timer already
     claimed is simply not returned. Nor is one a Stop cancelled.
+
+    ``split`` divides a prompt into ``(taken, left)``. A row with something left
+    stays with that as its prompt, and is returned with what was taken and
+    ``left`` set. All of it is one transaction: a failure takes nothing.
     """
     with get_db() as conn:
         cursor = get_cursor(conn)
@@ -310,6 +381,14 @@ def take_session_wakeups(session_id: str, source: str) -> List[Dict[str, Any]]:
         rows = rows_to_list(list(cursor.fetchall() or []))
         taken = []
         for row in rows:
+            part, left = split(str(row.get("prompt") or "")) if split else (None, "")
+            if left and not _cancelled_by_stop(cursor, row):
+                if part:
+                    cursor.execute("UPDATE pending_wakeups SET prompt = %s WHERE id = %s AND prompt = %s",
+                                   (left, row["id"], row["prompt"]))
+                    if cursor.rowcount and cursor.rowcount > 0:
+                        taken.append({**row, "prompt": part, "left": True})
+                continue
             cursor.execute(
                 "DELETE FROM pending_wakeups WHERE id = %s", (row["id"],)
             )
@@ -331,6 +410,7 @@ def merge_session_wakeup(
     reason: Optional[str] = None,
     model: Optional[str] = None,
     instance_id: Optional[str] = None,
+    clean: Callable[[str], str] = str,
     _conn: Any = None,
 ) -> tuple[Dict[str, Any], List[str]]:
     """Fold a session's pending wakeups of one ``source`` into one new row.
@@ -343,7 +423,8 @@ def merge_session_wakeup(
     written twice; no crash between the delete and the insert can lose the
     old text. A row a Stop cancelled is deleted without being folded in: the new
     row belongs after that Stop, and the old text must not come back with it.
-    Returns the new row and the ids of the rows it replaced.
+    Returns the new row and the ids of the rows it replaced. ``clean`` is applied
+    to each row's own prompt before it is joined with another.
     ``_conn`` joins a caller's transaction (a queued row moved into the store).
     """
     with (nullcontext(_conn) if _conn is not None else get_db()) as conn:
@@ -370,7 +451,7 @@ def merge_session_wakeup(
                 if (row.get("source") == "profile_cancelled" or row.get("stop_seq") is None
                         or int(row["stop_seq"]) >= stop_seq):
                     kept.append(row)
-        texts = [str(r.get("prompt") or "") for r in kept]
+        texts = [clean(str(r.get("prompt") or "")) for r in kept]
         parts = [prompt, *texts] if prepend else [*texts, prompt]
         text = "\n\n".join(p.strip() for p in parts if p and p.strip())
         if kept:

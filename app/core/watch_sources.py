@@ -13,7 +13,7 @@ from datetime import datetime, time, timedelta, timezone
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from app.db import database, watches as store
+from app.db import database, session_event_store, watches as store
 from app.db.async_database import run_sync
 from app.core import watch_values as values
 from app.db.base import get_db
@@ -327,17 +327,18 @@ def session_poll(watch: dict[str, Any]) -> tuple[list[tuple[str, dict[str, Any]]
 
             # Replay durable transitions, even if the chat has already moved
             # on to another turn while this worker was down.
-            c.execute(
-                "SELECT * FROM session_events WHERE session_id=%s AND seq>%s AND created_at>=%s AND"
-                " event_type IN ('turn.completed','turn.aborted','interaction.requested') ORDER BY"
-                " seq LIMIT 100",
-                (sid, int(cursor.get(sid, 0)), watch["created_at"]),
-            )
-            for event in c.fetchall():
+            try:
+                missed = session_event_store.read(
+                    c, sid, ("id", "seq", "turn_id", "event_type", "payload"), after=int(cursor.get(sid, 0)),
+                    types=("turn.completed", "turn.aborted", "interaction.requested"), limit=100,
+                    match=session_event_store.written_since(watch["created_at"]), packed_since=watch["created_at"],
+                )
+            except session_event_store.DamagedBlockError as exc:
+                session_event_store.leave_out(sid, "Watching chats", exc)
+                missed = []
+            for event in missed:
                 cursor[sid] = event["seq"]
                 payload = event["payload"]
-                if isinstance(payload, str):
-                    payload = json.loads(payload)
                 if state == "finished" and event["event_type"] in (
                     "turn.completed",
                     "turn.aborted",

@@ -166,7 +166,7 @@ def test_rewind_follows_the_same_rule_as_reading(client, monkeypatch, runs_here)
 
     reached = []
 
-    async def forward(session, operation, params=None):
+    async def forward(session, operation, params=None, *, sender=None):
         reached.append(session["id"])
         return None if runs_here else commands.RewindResponseV2(success=True, message="owner").model_dump()
 

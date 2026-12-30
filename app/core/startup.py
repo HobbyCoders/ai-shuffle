@@ -283,6 +283,13 @@ def init_core() -> None:
     # One worker at a time from here to the end of seeding: two workers
     # booting on one database would otherwise race the seeds below.
     with database.boot_init_lock():
+        # Before anything alters or fills a table that a killed process was
+        # rebuilding: until this ran, every write to it is written twice.
+        try:
+            from app.db import table_rebuild
+            table_rebuild.clean_up()
+        except Exception:  # noqa: BLE001 - maintenance tries again; the app works meanwhile
+            logger.warning("Could not check for an unfinished table rebuild", exc_info=True)
         init_database()
         # Publisher sender keys belong only in the account-hub relay. Run on
         # every boot, even when schema migrations have already been applied.
@@ -709,8 +716,9 @@ def start_background_tasks() -> List[asyncio.Task]:
                 ready = await asyncio.to_thread(
                     session_recall.run_backfill, can_work=_no_foreground_turn,
                 )
-                from app.db import history_indexing, recall_index_retirement, sync_record_index
+                from app.db import history_indexing, recall_index_retirement, search_index, sync_record_index
                 await asyncio.to_thread(sync_record_index.run_pass)
+                await asyncio.to_thread(search_index.run_pass)
                 if ready:
                     await asyncio.to_thread(recall_index_retirement.run_pass)
                 history_ready = await asyncio.to_thread(

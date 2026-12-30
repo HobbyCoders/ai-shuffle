@@ -299,9 +299,12 @@ _register(Collection(
 _register(Collection(
     name="api_users", table="api_users", keys=("id",),
     fields=("id", "name", "username", "password_hash", "api_key_hash", "project_id", "profile_id",
-            "is_active", "web_login_allowed", "description", "model", "effort", "created_at", "updated_at"),
-    resource="api_users", priority=40,
-    local_fields=("last_used_at",)))
+            "is_active", "web_login_allowed", "description", "model", "effort", "created_at", "updated_at",
+            "removed_at"),
+    resource="api_users", priority=40, late_fields=("removed_at",),
+    local_fields=("last_used_at",),
+    notes="A deleted key keeps its row, switched off, with removed_at set. No record without removed_at "
+          "(an older peer's, or an edit made before the deletion arrived) undoes that."))
 
 _register(Collection(
     name="api_user_credentials", table="api_user_credentials", keys=("id",),
@@ -483,15 +486,17 @@ _register(Collection(
             "mode", "hidden", "is_worker", "pr_number", "pr_url", "pr_state", "pull_requests", "work_ms",
             "work_started_at", "last_user_message_at", "last_user_message_seq", "last_user_message_epoch",
             "last_assistant_question_seq", "last_assistant_question_epoch", "away_mode", "provenance_owner", "fast_pinned",
-            "push_attention_state", "speed", "google_data_at", "work_baseline_ms"),
-    json_fields=("placement", "workspace_project_ids", "pull_requests", "push_attention_state"),
+            "push_attention_state", "speed", "google_data_at", "work_baseline_ms",
+            "owner_permission_mode", "owner_away_mode", "owner_worker", "worker_launch"),
+    json_fields=("placement", "workspace_project_ids", "pull_requests", "push_attention_state", "worker_launch"),
     mode=MODE_OWNER_ORDERED, resource="sessions", priority=90,
     materialize_hook=_materialize_session_questions,
     # ``speed`` (Standard/Fast/Ultrafast) refines ``fast``; older builds read
     # only ``fast``, which is on for Ultrafast too, so they run it on Fast.
     # ``google_data_at`` (the Google fence's fact) travels so that a copy made
     # from a mirror ("Fork here") is fenced too.
-    late_fields=("speed", "google_data_at", "work_baseline_ms"),
+    late_fields=("speed", "google_data_at", "work_baseline_ms", "owner_permission_mode", "owner_away_mode",
+                 "owner_worker", "worker_launch"),
     local_fields=("instance_id", "sdk_session_id", "worktree_id", "worktree_branch", "worktree_path",
                   "cloud_branch", "working_set_ref", "context_usage_json", "v2_stream",
                   "workspace_facts"),
@@ -499,7 +504,12 @@ _register(Collection(
     notes="Session catalog. Owner-ordered: only the owner device publishes. speed (standard|fast|ultrafast) "
           "is optional and refines fast; an older owner's row omits it, which clears it. google_data_at "
           "(set once the chat has held Google's tools) is optional and never cleared by a record without it. "
-          "work_baseline_ms (the chat timer's start) is optional; an older owner's row omits it, which clears it."))
+          "work_baseline_ms (the chat timer's start) is optional; an older owner's row omits it, which clears it. "
+          "owner_permission_mode and owner_away_mode (the owner's own settings in an API key's chat) are "
+          "optional; a row without them leaves them as they are here, and the owner also keeps an older "
+          "owner's permission_mode where it is stricter. owner_worker (a worker the owner started in an API "
+          "key's chat) and worker_launch (what one of the key's was started with) are optional too, and set "
+          "only when the worker is created."))
 
 _register(Collection(
     name="session_runtime", table="network_session_runtime", keys=("session_id",),

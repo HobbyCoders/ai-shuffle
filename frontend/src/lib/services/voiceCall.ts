@@ -214,6 +214,16 @@ interface Connection {
 
 let sessionId: string | null = null;
 let connection: Connection | null = null;
+/** Every call id this page attached during the call, newest last. A hangup names
+ *  them, so it cannot end a call another page has started since. */
+let attachedCalls: string[] = [];
+/** This page's streamed call was connected, so ending it is told to the server. */
+let streamOpened = false;
+
+function attachCall(...args: Parameters<typeof attachVoiceCall>) {
+	attachedCalls = [...attachedCalls, args[1]].slice(-64);
+	return attachVoiceCall(...args);
+}
 
 /** Owned by the controller (survives re-handshakes), stopped only on hangup. */
 let micStream: MediaStream | null = null;
@@ -782,7 +792,7 @@ async function reconnectWithMic(): Promise<void> {
 		connection = next;
 		watchForDrop(next, sessionId, myGeneration);
 		applyMicMuted(get(voiceCallState).micMuted);
-		if (next.callId) await attachVoiceCall(sessionId, next.callId);
+		if (next.callId) await attachCall(sessionId, next.callId);
 		if (myGeneration !== generation) {
 			closeConnection(previous);
 			closeConnection(next);
@@ -1068,6 +1078,7 @@ export async function startCall(
 			const stream = await open(false, abort.signal);
 			if (myGeneration !== generation) { await stream.close(); return; }
 			audioStream = stream;
+			streamOpened = true;
 			applyMicMuted(get(voiceCallState).micMuted);
 			patch({ status: 'live', startedAt: Date.now() });
 			return;
@@ -1091,10 +1102,10 @@ export async function startCall(
 				throw new Error('Could not connect PC control.');
 			}
 			watchForDrop(conn, sessionIdIn, myGeneration, true);
-			const result = await attachVoiceCall(sessionIdIn, conn.callId, true);
+			const result = await attachCall(sessionIdIn, conn.callId, true);
 			if (result?.ok !== true) throw new Error('PC control is unavailable on this worker.');
 		} else {
-			if (conn.callId) await attachVoiceCall(sessionIdIn, conn.callId);
+			if (conn.callId) await attachCall(sessionIdIn, conn.callId);
 			watchForDrop(conn, sessionIdIn, myGeneration);
 		}
 		if (myGeneration !== generation) return;
@@ -1197,6 +1208,12 @@ async function teardown(opts: {
 	reason?: VoiceEndReason;
 }): Promise<void> {
 	generation++;
+	const callIds = attachedCalls;
+	// An attempt that reached no call here has none to end on the server, where
+	// another page may be on one in this conversation.
+	const reached = callIds.length > 0 || streamOpened;
+	attachedCalls = [];
+	streamOpened = false;
 	streamRestoring = false;
 	endVideo();
 	micHandover = Promise.resolve();
@@ -1225,9 +1242,9 @@ async function teardown(opts: {
 	voiceCallState.set({ ...INITIAL, sessionId: endedSession, status: opts.status, endReason: opts.reason ?? null });
 	if (opts.reason) console.info('[voice] call ended:', opts.reason);
 
-	if (opts.notifyBackend && endedSession) {
+	if (opts.notifyBackend && reached && endedSession) {
 		try {
-			await hangupVoiceCall(endedSession, opts.reason);
+			await hangupVoiceCall(endedSession, opts.reason, ...(callIds.length ? [callIds] : []));
 		} catch (e) {
 			console.warn('[voice] hangup notification failed:', e);
 		}

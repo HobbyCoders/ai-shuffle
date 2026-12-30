@@ -33,6 +33,7 @@ class ApiUserRow(TypedDict):
     created_at: str
     updated_at: str
     last_used_at: Optional[str]
+    removed_at: Optional[str]
     profile_ids: Optional[List[str]]
 
 
@@ -165,21 +166,60 @@ def create_api_user(
         return _enrich_api_user_with_profiles(cursor, user)
 
 
+# Rows that exist only for a usable key. A test checks this list against the
+# schema's foreign keys.
+_KEY_OWNED_TABLES = ("api_user_profiles", "api_key_sessions", "api_user_credentials",
+                     "api_user_github_config", "user_credential_policies")
+
+
+def removed_key_fields(user_id: str, removed_at: Any) -> Dict[str, Any]:
+    """What the row of a deleted key holds, whatever it held before."""
+    return {
+        "is_active": False, "web_login_allowed": False, "removed_at": removed_at,
+        # Never a SHA-256, so no key matches it; the username is free again.
+        "api_key_hash": f"removed:{user_id}", "username": None, "password_hash": None,
+    }
+
+
+def delete_key_owned_rows(cursor, user_id: str) -> None:
+    for table in _KEY_OWNED_TABLES:
+        cursor.execute(f"DELETE FROM {table} WHERE api_user_id = %s", (user_id,))
+
+
+def remove_key_row(cursor, user_id: str) -> bool:
+    """Switch the key ``user_id`` off for good and delete what belonged to it.
+
+    The row stays, so the key's chats keep naming it. A connector without a key
+    takes no messages. False when there is no such key or it was already removed."""
+    now = datetime.now(timezone.utc).isoformat()
+    fields = {**removed_key_fields(user_id, now), "updated_at": now}
+    cursor.execute(
+        f"UPDATE api_users SET {', '.join(f'{name} = %s' for name in fields)} WHERE id = %s AND removed_at IS NULL",
+        (*fields.values(), user_id),
+    )
+    removed = cursor.rowcount > 0
+    delete_key_owned_rows(cursor, user_id)
+    cursor.execute("UPDATE connectors SET api_user_id = NULL WHERE api_user_id = %s", (user_id,))
+    return removed
+
+
 def delete_api_user(user_id: str) -> bool:
-    """Delete an API user by ID. Cascade handles junction tables."""
+    """Delete an API user by ID (:func:`remove_key_row`)."""
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM api_user_profiles WHERE api_user_id = %s", (user_id,))
-        cursor.execute("DELETE FROM api_users WHERE id = %s", (user_id,))
-        return cursor.rowcount > 0
+        return remove_key_row(conn.cursor(), user_id)
 
 
-def get_api_user(user_id: str, _conn=None) -> Optional[ApiUserRow]:
-    """Get an API user by ID (on ``_conn`` when the caller holds a transaction)."""
+def get_api_user(user_id: str, _conn=None, *, include_removed: bool = False) -> Optional[ApiUserRow]:
+    """Get an API user by ID (on ``_conn`` when the caller holds a transaction).
+
+    A deleted key is not found. ``include_removed`` finds it too, for what still
+    runs under its limits or must tell it from no key at all."""
     with nullcontext(_conn) if _conn is not None else get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM api_users WHERE id = %s", (user_id,))
         user = row_to_dict(cursor.fetchone())
+        if user and user.get("removed_at") and not include_removed:
+            return None
         return _enrich_api_user_with_profiles(cursor, user)
 
 
@@ -188,7 +228,7 @@ def get_api_user_by_key_hash(key_hash: str) -> Optional[ApiUserRow]:
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT * FROM api_users WHERE api_key_hash = %s AND is_active = TRUE",
+            "SELECT * FROM api_users WHERE api_key_hash = %s AND is_active = TRUE AND removed_at IS NULL",
             (key_hash,)
         )
         user = row_to_dict(cursor.fetchone())
@@ -233,9 +273,10 @@ def get_all_api_users(active_only: bool = False) -> List[ApiUserRow]:
     with get_db() as conn:
         cursor = conn.cursor()
         if active_only:
-            cursor.execute("SELECT * FROM api_users WHERE is_active = TRUE ORDER BY created_at DESC")
+            cursor.execute("SELECT * FROM api_users WHERE is_active = TRUE AND removed_at IS NULL "
+                           "ORDER BY created_at DESC")
         else:
-            cursor.execute("SELECT * FROM api_users ORDER BY created_at DESC")
+            cursor.execute("SELECT * FROM api_users WHERE removed_at IS NULL ORDER BY created_at DESC")
         users = rows_to_list(cursor.fetchall())
         for user in users:
             profile_ids = _get_api_user_profile_ids(cursor, user["id"])
@@ -277,9 +318,11 @@ def update_api_user(user_id: str, **kwargs) -> Optional[ApiUserRow]:
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            f"UPDATE api_users SET {', '.join(updates)} WHERE id = %s",
+            f"UPDATE api_users SET {', '.join(updates)} WHERE id = %s AND removed_at IS NULL",
             tuple(values),
         )
+        if cursor.rowcount == 0:
+            return None  # deleted since the read above
 
         if profile_ids is not None:
             cursor.execute("DELETE FROM api_user_profiles WHERE api_user_id = %s", (user_id,))

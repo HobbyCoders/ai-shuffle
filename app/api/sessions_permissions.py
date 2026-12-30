@@ -7,8 +7,10 @@ from weakref import WeakValueDictionary
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from app.api.auth import require_auth
+from app.api.auth import get_api_user_from_request, require_auth
 from app.api.sessions_helpers import require_session
+from app.core import api_user_scope
+from app.core.provider import session_admission
 from app.db import database
 from app.db.async_database import run_sync
 from app.network import control
@@ -181,7 +183,7 @@ async def _hand_down_remote_latest(session_id: str, owner: Any, child_id: str, f
 
 
 async def propagate_fast(session_id: str, fast: bool = False, _seen: Optional[set] = None, *,
-                         speed: Optional[str] = None) -> None:
+                         speed: Optional[str] = None, by_key: bool = False) -> None:
     """Hand a speed change down to the subagents ``session_id`` dispatched.
 
     Each one takes ``session_id``'s tier as it stands when this hand-down
@@ -199,7 +201,8 @@ async def propagate_fast(session_id: str, fast: bool = False, _seen: Optional[se
     worker gets it through that worker's ``run-settings`` action, which hands
     it on to its own subagents there; that send runs in its own task, outside
     the parent's lock (:func:`_hand_down_remote_latest`). Never raises: a
-    subagent that cannot take the change keeps its setting.
+    subagent that cannot take the change keeps its setting. A worker the owner
+    started keeps it too when an API key made the change (``by_key``).
     """
     from app.core.model_speed import normalize_speed, resolve_speed
 
@@ -225,6 +228,8 @@ async def propagate_fast(session_id: str, fast: bool = False, _seen: Optional[se
                 continue
             seen.add(child_id)
             try:
+                if by_key and await run_sync(api_user_scope.worker_side, child):
+                    continue
                 owner = await run_sync(control.owner_of, child)
                 if owner is not None:
                     remote.append(_spawn(_hand_down_remote_latest(session_id, owner, child_id, tier)))
@@ -255,12 +260,12 @@ def _spawn(coro) -> asyncio.Task:
     return task
 
 
-def _start_propagation(session_id: str, fast: bool, speed: Optional[str] = None) -> None:
-    _spawn(propagate_fast(session_id, fast, speed=speed))
+def _start_propagation(session_id: str, fast: bool, speed: Optional[str] = None, *, by_key: bool = False) -> None:
+    _spawn(propagate_fast(session_id, fast, speed=speed, by_key=by_key))
 
 
 async def apply_run_settings(session_id: str, body: RunSettingsUpdate, *, inherited: bool = False,
-                             propagate: bool = True, announce: bool = False) -> dict:
+                             propagate: bool = True, announce: bool = False, by_key: bool = False) -> dict:
     """Change a session's live run settings.
 
     A speed change is then handed down to the session's subagents in the
@@ -279,11 +284,11 @@ async def apply_run_settings(session_id: str, body: RunSettingsUpdate, *, inheri
     ``HarnessAdapter.set_run_settings``). ``GET /live`` reports the same, so a
     reload or another device can say so too. ``announce`` tells this worker's
     clients of the chat what was saved (:func:`_announce_run_settings`) before
-    the chat's lock is let go.
+    the chat's lock is let go. ``by_key``: an API key asks, not the owner.
     """
     result = await _apply_run_settings(session_id, body, inherited=inherited, announce=announce)
     if propagate and ({"fast", "speed"} & body.model_fields_set) and "skipped" not in result:
-        _start_propagation(session_id, bool(result["fast"]), result.get("speed"))
+        _start_propagation(session_id, bool(result["fast"]), result.get("speed"), by_key=by_key)
     return result
 
 
@@ -493,21 +498,38 @@ async def handle_run_settings(body: dict, from_device: str) -> dict:
     session_id = body.get("session_id")
     if not isinstance(session_id, str) or not session_id:
         raise ValueError("session_id is required")
+    inherited = body.get("inherited") is True
+    sender = control._sender(body)
+    if not inherited:
+        await run_sync(refuse_owners_worker, sender, await run_sync(control._require_owned, session_id))
     result = await apply_run_settings(session_id, RunSettingsUpdate.model_validate(
-        {key: value for key, value in body.items() if key not in ("session_id", "inherited")}),
-        inherited=body.get("inherited") is True, announce=True)
+        {key: value for key, value in body.items() if key not in ("session_id", "inherited", "sender")}),
+        inherited=inherited, announce=True,
+        by_key=await run_sync(api_user_scope.sender_key, sender, session_id) is not None)
     return result
 
 
-def _older_owner_refused_speed(exc: Exception) -> bool:
-    """Did an owner that predates ``speed`` refuse it as an unknown field?
+def refuse_owners_worker(sender: Optional[dict], session: dict) -> None:
+    """Refuse a key's change to a worker the owner started, and one that does not
+    say who asks (an older worker forwarded it). Blocking."""
+    refusal = api_user_scope.worker_refusal_for(sender, session)
+    if refusal:
+        raise ValueError(refusal)
 
-    Its ``RunSettingsUpdate`` forbids extra fields, so pydantic names the field
-    on one line and "Extra inputs are not permitted" on the next.
+
+def _older_owner_refused(exc: Exception, field: str) -> bool:
+    """Did an owner that predates ``field`` refuse it as an unknown field?
+
+    Its model forbids extra fields, so pydantic names the field on one line
+    and "Extra inputs are not permitted" on the next.
     """
     lines = [line.strip().lower() for line in str(exc).splitlines()]
-    return any(line == "speed" and "extra inputs are not permitted" in following
+    return any(line == field and "extra inputs are not permitted" in following
                for line, following in zip(lines, lines[1:]))
+
+
+def _older_owner_refused_speed(exc: Exception) -> bool:
+    return _older_owner_refused(exc, "speed")
 
 
 async def _call_owner_run_settings(owner: Any, session_id: str, changes: dict) -> dict:
@@ -515,18 +537,20 @@ async def _call_owner_run_settings(owner: Any, session_id: str, changes: dict) -
 
     A ``speed`` pick also sends the ``fast`` it implies. An owner older than
     ``speed`` refuses the field, so it is asked again with ``fast`` alone: it
-    runs an Ultrafast pick on Fast rather than failing the change.
+    runs an Ultrafast pick on Fast rather than failing the change. One older
+    than ``sender`` (who asks) is asked again without it.
     """
     if changes.get("speed") is not None:
         changes = {**changes, "fast": changes["speed"] != "standard"}
-    try:
-        return await control.call(owner, "run-settings", {"session_id": session_id, **changes})
-    except (control.ControlRefused, ValueError) as exc:
-        if "speed" not in changes or not _older_owner_refused_speed(exc):
-            raise
-        logger.info("Owner of %s predates the speed setting; sending fast only", session_id)
-        legacy = {key: value for key, value in changes.items() if key != "speed"}
-        return await control.call(owner, "run-settings", {"session_id": session_id, **legacy})
+    while True:
+        try:
+            return await control.call(owner, "run-settings", {"session_id": session_id, **changes})
+        except (control.ControlRefused, ValueError) as exc:
+            unknown = {field for field in ("speed", "sender") if field in changes and _older_owner_refused(exc, field)}
+            if not unknown:
+                raise
+            logger.info("Owner of %s predates %s; sending the change without", session_id, sorted(unknown))
+            changes = {key: value for key, value in changes.items() if key not in unknown}
 
 
 @router.put("/{session_id}/run-settings")
@@ -538,9 +562,13 @@ async def update_run_settings(
     owner = await run_sync(control.owner_of, session)
     try:
         if owner is not None:
-            result = await _call_owner_run_settings(owner, session_id, _checked_changes(body))
+            changes = _checked_changes(body)
+            if await run_sync(api_user_scope.session_api_user_id, session):
+                changes["sender"] = request_sender(request)
+            result = await _call_owner_run_settings(owner, session_id, changes)
         else:
-            return await apply_run_settings(session_id, body, announce=True)
+            return await apply_run_settings(session_id, body, announce=True,
+                                            by_key=get_api_user_from_request(request) is not None)
     except (control.ControlRefused, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
     except Exception as exc:
@@ -556,7 +584,21 @@ class PermissionModeUpdate(BaseModel):
     permission_mode: Literal["default", "acceptEdits", "bypassPermissions", "auto"]
 
 
-async def apply_permission_mode(session_id: str, mode: str) -> dict:
+async def _setting_sender(request: Request, session: dict) -> dict:
+    """The ``sender`` field of a forwarded change to an API key's chat: who this
+    worker authenticated. Left out for the owner's own chats, which need none."""
+    if await run_sync(api_user_scope.session_api_user_id, session) is None:
+        return {}
+    return {"sender": request_sender(request)}
+
+
+def request_sender(request: Request) -> dict:
+    return api_user_scope.call_sender((get_api_user_from_request(request) or {}).get("id"))
+
+
+async def apply_permission_mode(session_id: str, mode: str, sender: Optional[dict] = None) -> dict:
+    """``sender`` is who asked, as the host authenticated them. What a key sets is
+    for the key's requests: the owner's running one keeps its own mode."""
     from app.core.session_modes import (
         permission_ceiling, permission_mode_for_session_mode, strictest_permission_mode,
     )
@@ -566,9 +608,18 @@ async def apply_permission_mode(session_id: str, mode: str) -> dict:
 
     async with settings_lock(session_id):
         session = await run_sync(control._require_owned, session_id)
+        await run_sync(refuse_owners_worker, sender, session)
+        set_by = await run_sync(api_user_scope.set_by, sender, session)
         mode = permission_mode_for_session_mode(mode, session.get("mode"))
         state = get_session_pool().peek(session_id)
         runtime = get_live_runtime(session_id)
+        if set_by is None and await run_sync(_engine_is_owners, session, state, runtime):
+            ceiling = permission_ceiling({}, session)
+            mode = strictest_permission_mode(mode, ceiling) if ceiling else mode
+            await run_sync(database.set_session_run_binding, session_id, permission_mode=mode)
+            if state is not None and state.is_connected:
+                await permission_handler.resolve_mode_permissions(session_id, state, sender or {}, mode=mode)
+            return {"permission_mode": mode}
         context = runtime.turn if runtime else None
         if context is None and session.get("is_worker"):
             from app.db import turns
@@ -584,7 +635,7 @@ async def apply_permission_mode(session_id: str, mode: str) -> dict:
             # Do not hold the turn's execution lock: it may be awaiting approval.
             await state.adapter.set_permission_mode(mode)
         try:
-            await run_sync(database.set_session_run_binding, session_id, permission_mode=mode)
+            await run_sync(database.set_session_run_binding, session_id, permission_mode=mode, set_by=set_by)
         except Exception:
             if connected:
                 await state.adapter.set_permission_mode(old_mode)
@@ -598,7 +649,7 @@ async def apply_permission_mode(session_id: str, mode: str) -> dict:
             if state.connect_options is not None:
                 state.connect_options.permission_mode = mode
             try:
-                await permission_handler.resolve_mode_permissions(session_id, state)
+                await permission_handler.resolve_mode_permissions(session_id, state, sender)
             except Exception:
                 # The mode is applied. A failed prompt sweep must not make the
                 # UI claim otherwise; remaining prompts can still be answered.
@@ -613,12 +664,27 @@ async def apply_permission_mode(session_id: str, mode: str) -> dict:
         return {"permission_mode": mode}
 
 
+def _engine_is_owners(session: dict, state: Any, runtime: Any) -> bool:
+    """Whether the engine of this key's chat is at work for the owner: the turn
+    that runs, else the last one that did. Blocking."""
+    from app.db import turns
+
+    if not session.get("api_user_id"):
+        return False
+    if runtime is None and session_admission.keys_run(session["id"]):
+        return False
+    turn = runtime.turn if runtime is not None else turns.get_live_turn(session["id"])
+    if turn:
+        return api_user_scope.requester_of(turn.get("payload"), turn.get("source"), session) is None
+    return state is not None and state.callback_refs.get("for_owner") is True
+
+
 async def handle(body: dict, from_device: str) -> dict:
     update = PermissionModeUpdate.model_validate(body)
     session_id = body.get("session_id")
     if not isinstance(session_id, str) or not session_id:
         raise ValueError("session_id is required")
-    return await apply_permission_mode(session_id, update.permission_mode)
+    return await apply_permission_mode(session_id, update.permission_mode, control._sender(body))
 
 
 @router.put("/{session_id}/permission-mode")
@@ -631,9 +697,9 @@ async def update_permission_mode(
     try:
         if owner is not None:
             return await control.call(owner, "permission-mode", {
-                "session_id": session_id, **body.model_dump(),
+                "session_id": session_id, **body.model_dump(), **await _setting_sender(request, session),
             })
-        return await apply_permission_mode(session_id, body.permission_mode)
+        return await apply_permission_mode(session_id, body.permission_mode, request_sender(request))
     except control.RunnerUnreachable as exc:  # maybe-applied: "not confirmed"; setting it again is harmless
         raise HTTPException(503, "The session's device is unreachable; permissions were not confirmed.") from exc
     except (control.ControlRefused, ValueError) as exc:
@@ -648,14 +714,18 @@ class AwayModeUpdate(BaseModel):
     away: StrictBool
 
 
-async def apply_away_mode(session_id: str, away: bool) -> dict:
+async def apply_away_mode(session_id: str, away: bool, sender: Optional[dict] = None) -> dict:
     """Persist Away mode on the owning worker; read per question, so no reconnect.
 
     Turning it on also answers questions already waiting on the owner with their
     recommended options, so a session parked before the owner left resumes.
+    ``sender`` is who asked, as the host authenticated them. What a key sets is
+    for the key's requests.
     """
-    await run_sync(control._require_owned, session_id)
-    await run_sync(database.set_session_run_binding, session_id, away_mode=away)
+    session = await run_sync(control._require_owned, session_id)
+    await run_sync(refuse_owners_worker, sender, session)
+    set_by = await run_sync(api_user_scope.set_by, sender, session)
+    await run_sync(database.set_session_run_binding, session_id, away_mode=away, set_by=set_by)
     released = 0
     if away:
         try:
@@ -672,7 +742,8 @@ async def handle_away_mode(body: dict, from_device: str) -> dict:
     if not isinstance(session_id, str) or not session_id:
         raise ValueError("session_id is required")
     return await apply_away_mode(session_id, AwayModeUpdate.model_validate(
-        {key: value for key, value in body.items() if key != "session_id"}).away)
+        {key: value for key, value in body.items() if key not in ("session_id", "sender")}).away,
+        control._sender(body))
 
 
 @router.put("/{session_id}/away-mode")
@@ -684,8 +755,19 @@ async def update_away_mode(
     owner = await run_sync(control.owner_of, session)
     try:
         if owner is not None:
-            return await control.call(owner, "away-mode", {"session_id": session_id, "away": body.away})
-        return await apply_away_mode(session_id, body.away)
+            change = {"session_id": session_id, "away": body.away}
+            sender = await _setting_sender(request, session)
+            try:
+                return await control.call(owner, "away-mode", {**change, **sender})
+            except (control.ControlRefused, ValueError) as exc:
+                if not sender or not _older_owner_refused(exc, "sender"):
+                    raise
+                # A worker older than ``sender`` takes the owner's change without it.
+                if await run_sync(api_user_scope.sender_key, sender["sender"], session_id):
+                    raise ValueError("Update the worker this chat runs on to change Away mode "
+                                     "with an API key.") from exc
+                return await control.call(owner, "away-mode", change)
+        return await apply_away_mode(session_id, body.away, request_sender(request))
     except control.RunnerUnreachable as exc:
         if control.may_have_applied(exc):
             # Turning Away on also answers waiting questions there.

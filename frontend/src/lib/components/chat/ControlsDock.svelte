@@ -53,7 +53,8 @@
 	} from '$lib/stores/rate-limit';
 	import { usageTargetInstance } from '$lib/stores/usage-target';
 	import { awayMode } from '$lib/stores/away-mode.svelte';
-	import { sessions } from '$lib/stores/app-data.svelte';
+	import { profiles, sessions } from '$lib/stores/app-data.svelte';
+	import { FIXED_AGENT_NOTE, fixedAgentChats, subagentChats } from '$lib/stores/subagent-chats';
 	import { accessModes, effectiveAccessMode } from './session-scope';
 
 	interface Props {
@@ -121,7 +122,12 @@
 	const fastPending = $derived(!!$activeSession.sessionId && !!$activeSession.bindingUnhydrated?.fast);
 	// Display the direct-request default without writing a grant to the shared chat.
 	const agentDefault = $derived(ownerAgent.isConversation($activeSession.sessionId) && $activeSession.permissionModeOverride == null);
-	const permissionValue = $derived(permissionPending ? null : agentDefault ? 'bypassPermissions' : effectiveAccessMode($activeSession.permissionModeOverride, accessContext));
+	// A chat that saved no mode runs in its agent's own: shown, never picked. A
+	// subagent's chat keeps to what it was given, so without one it is on Ask.
+	const agentMode = $derived($subagentChats.has($activeSession.sessionId ?? '') ? null
+		: $profiles.find((p) => p.id === $activeSession.profile)?.config?.permission_mode);
+	const permissionValue = $derived(permissionPending ? null : agentDefault ? 'bypassPermissions'
+		: effectiveAccessMode($activeSession.permissionModeOverride ?? agentMode, accessContext));
 
 	// ── Model override ──────────────────────────────────────────────
 	// Live model-switch options — the FULL provider-grouped library (PA13), built
@@ -147,7 +153,9 @@
 	// must not clear and reload the voice engine (or close the model picker).
 	const voiceSessionId = $derived($activeSession.sessionId);
 	let configSessionId: string | null | undefined;
-	const modelLocked = $derived(voiceLane && (!voiceEngine || !usesDelegation(voiceEngine, voiceOptions)));
+	const voiceModelLocked = $derived(voiceLane && (!voiceEngine || !usesDelegation(voiceEngine, voiceOptions)));
+	const agentFixed = $derived($fixedAgentChats.has($activeSession.sessionId ?? ''));
+	const modelLocked = $derived(voiceModelLocked || agentFixed);
 	$effect(() => {
 		const id = voiceSessionId;
 		const voice = voiceLane;
@@ -235,7 +243,7 @@
 	const requestedModelLabel = $derived(getModelLabel(liveRequestedModel));
 	// When rerouted the model text shows the ACTUAL model (what's really
 	// running); otherwise it shows the selection.
-	const modelButtonLabel = $derived(modelLocked ? (voiceEngine ? voiceModelLabel(voiceEngine) : 'Voice model…') : voiceLane ? selectedModelLabel : rerouted ? actualModelLabel : selectedModelLabel);
+	const modelButtonLabel = $derived(voiceModelLocked ? (voiceEngine ? voiceModelLabel(voiceEngine) : 'Voice model…') : voiceLane ? selectedModelLabel : rerouted ? actualModelLabel : selectedModelLabel);
 	const modelWarnTitle = $derived(
 		rerouted
 			? rerouteTooltip(actualModelLabel, requestedModelLabel, $activeSession.liveRerouteReason)
@@ -494,7 +502,8 @@
 	modelGroups={modelCatalog.groups}
 	{modelValue}
 	modelLabel={modelButtonLabel}
-		{modelLocked}
+	{modelLocked}
+	modelLockedNote={agentFixed ? FIXED_AGENT_NOTE : undefined}
 	modelNotice={modelNotice}
 	onModelSelect={(value) => activeSession.setModelOverride(value)}
 	contextChoice={$activeSession.contextWindowChoice}

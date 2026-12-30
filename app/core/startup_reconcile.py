@@ -53,6 +53,7 @@ import traceback
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from app.core import api_user_scope
 from app.core.config import settings
 from app.db.base import get_db
 from app.db.compat import ph
@@ -700,13 +701,14 @@ def _agent_evidence(
     if not worker_id:
         return None
     if remote:
-        from app.core.background_activity import remote_idle_beyond
+        from app.core.background_activity import remote_idle_beyond, waiting_agents
         from app.db.remote_tasks import running_contact_within
 
         # Its device answering says that it exists, not that it gets anywhere.
-        if (not running_contact_within(str(worker_id), window_seconds)
-                or remote_idle_beyond(str(worker_id), window_seconds)):
+        if not running_contact_within(str(worker_id), window_seconds):
             return None
+        if remote_idle_beyond(str(worker_id), window_seconds):
+            return "parked_on_own_work" if waiting_agents([worker_id]) else None
         return "running_on_another_device"
     from app.db.background_tasks import worker_progress_evidence
 
@@ -862,6 +864,8 @@ def _last_step(entry: Optional[dict]) -> str:
     if not entry or not entry.get("last_active"):
         return "no activity can be read from here"
     text = f"last active {idle_text(entry['last_active'])}"
+    if entry.get("waiting_for"):
+        text += f", waiting for {entry['waiting_for']}"
     return f"{text}; latest step: {entry['doing']}" if entry.get("doing") else text
 
 
@@ -953,8 +957,13 @@ async def _check_in(
         f"{body}\n"
         "</system-reminder>"
     )
+    # Whose check-in it is: the owner's when they asked for all it lists.
+    marked = await asyncio.to_thread(
+        api_user_scope.mark_frames, session_id, [{"task_id": str(_row_value(row, "task_id", 0))} for row in rows])
+    asked = api_user_scope.follow_up({"payload": {"pending_frames": marked}, "source": "unpark"})
     async with turn_scheduler._terminal_delivery_lock(session_id):
-        turn = await turn_scheduler._enqueue_context_wake(session_id, "unpark", [], [], prompt)
+        turn = await turn_scheduler._enqueue_context_wake(
+            session_id, "unpark", [], [], prompt, extra_payload=asked)
     if not turn.get("id"):
         return False
     _park_checked_in.update(told_key(r) for r in rows)

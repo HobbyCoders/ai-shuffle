@@ -169,6 +169,11 @@
     "reason": "Default-on updater rollback switch for compiling an update's bytecode during preparation; 0/false/off leaves compilation to each app start as before.",
     "base_settings": false
   },
+  "AI_SHUFFLE_PERF_TABLE_REBUILD": {
+    "kind": "internal",
+    "reason": "Default-on kill switch for the automatic online table rebuild that returns free database space to the disk; 0/false/off/no starts no new rebuild. Start-up still removes what an interrupted one left.",
+    "base_settings": false
+  },
   "AI_SHUFFLE_PERF_DATABASE_CLONE": {
     "kind": "internal",
     "reason": "Default-on supervisor rollback switch for the copy-on-write database copy an update takes; 0/false/off copies with CREATE DATABASE as before. Restoring an existing clone is unaffected.",

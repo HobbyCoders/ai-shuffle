@@ -75,15 +75,19 @@ def statements():
 
 
 PLAN_RECONCILIATION_LOOKUP = "SELECT id FROM session_plans WHERE session_id=%s"
+PACKED_BLOCKS_LOOKUP = "SELECT first_seq, last_seq FROM session_event_blocks WHERE session_id = %s ORDER BY first_seq"
 
 
 def assert_bulk_statement_budget(calls):
     # Exactly one indexed Plan lookup is new, even for an empty snapshot: it
-    # finds stale local Plan rows to prune. Nothing else is exempt, including
-    # any Plan DELETE/INSERT or a second/per-row lookup.
+    # finds stale local Plan rows to prune. So is exactly one primary-key lookup
+    # of this worker's packed events, which have to be rows before the import.
+    # Nothing else is exempt, including any Plan DELETE/INSERT or a
+    # second/per-row lookup.
     plan_lookups = calls.count(PLAN_RECONCILIATION_LOOKUP)
-    assert plan_lookups == 1
-    assert len(calls) - plan_lookups <= 189
+    block_lookups = calls.count(PACKED_BLOCKS_LOOKUP)
+    assert (plan_lookups, block_lookups) == (1, 1)
+    assert len(calls) - plan_lookups - block_lookups <= 189
 
 
 @pytest.mark.parametrize("mirrored", [False, True])

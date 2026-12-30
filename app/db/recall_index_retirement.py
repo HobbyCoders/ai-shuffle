@@ -1,14 +1,20 @@
-"""Retire superseded transcript GINs online, only after projection backfill.
+"""Retire the superseded transcript search copies online, only after projection backfill.
 
-Keep generated recall_text columns: removing them needs ACCESS EXCLUSIVE and
-saves no index write I/O. No source-table rewrite or startup DDL belongs here.
+First the legacy GINs, then the generated ``recall_text`` columns only they made
+usable: a second copy of every message, still written with each row. Dropping a
+column needs ACCESS EXCLUSIVE, but only changes the catalog, so each table gets
+one short statement that gives up quickly and is tried again on a later pass.
+The space comes back when ``app.db.table_rebuild`` rewrites the table. No
+source-table rewrite or startup DDL belongs here.
 """
 from __future__ import annotations
 
 import logging
 import time
+from typing import Any
 
 import psycopg2
+import psycopg2.errors
 
 from app.db import history_indexing, session_recall
 from app.db.base import get_db
@@ -21,6 +27,8 @@ INDEXES = (
 )
 # Every index name a pass drops, in drop order.
 _RETIRED = tuple(f"{name}{suffix}" for name in INDEXES for suffix in ("", "_h0", "_h2"))
+COLUMN = "recall_text"
+COLUMN_TABLES = ("fluid_session_nodes", "session_store_entries", "session_events")
 
 
 def _nothing_to_do() -> bool | None:
@@ -42,7 +50,41 @@ def _nothing_to_do() -> bool | None:
             return None
         cur.execute("SELECT bool_or(to_regclass(name) IS NOT NULL) AS left "
                     "FROM unnest(%s::text[]) AS name", (list(_RETIRED),))
-        return None if cur.fetchone()["left"] else True
+        if cur.fetchone()["left"]:
+            return None
+        return None if _column_tables(cur) else True
+
+
+def _column_tables(cur: Any) -> list[str]:
+    """The tables that still store the second copy of their transcript JSON."""
+    cur.execute("SELECT t AS name FROM unnest(%s::text[]) AS t JOIN pg_attribute a "
+                "ON a.attrelid = to_regclass(t) AND a.attname = %s AND NOT a.attisdropped",
+                (list(COLUMN_TABLES), COLUMN))
+    return [row["name"] for row in cur.fetchall()]
+
+
+def _drop_columns(cur: Any) -> bool:
+    """Drop the stored copies; False while a table is too busy for the lock."""
+    left = _column_tables(cur)
+    finished = True
+    for table in COLUMN_TABLES:
+        if table not in left:
+            continue
+        # A lock request waiting behind a long transaction would make every
+        # other reader and writer of the table wait behind it too. Autovacuum may
+        # work on a large, busy table nearly all the time; it does give way.
+        if history_indexing.long_lock(cur, table, autovacuum=False):
+            finished = False
+            continue
+        cur.execute("SET lock_timeout = '2s'")
+        try:
+            cur.execute(f"ALTER TABLE {table} DROP COLUMN IF EXISTS recall_text")
+            logger.info("Removed the unused stored search copy from %s", table)
+        except psycopg2.errors.LockNotAvailable:
+            finished = False
+        finally:
+            cur.execute("SET lock_timeout = '0'")
+    return finished
 
 
 def run_pass(*, seconds: float = 2.0) -> bool:
@@ -89,9 +131,9 @@ def run_pass(*, seconds: float = 2.0) -> bool:
                 if time.monotonic() >= deadline:
                     return False
                 cur.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
-            return True
+            return _drop_columns(cur)
     except psycopg2.Error:
         # Lock contention, cancellation, or missing DDL privileges: the next
         # background pass retries. The ready projection remains authoritative.
-        logger.info("Transcript GIN retirement deferred; will retry", exc_info=True)
+        logger.info("Transcript search copy retirement deferred; will retry", exc_info=True)
         return False

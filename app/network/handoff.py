@@ -15,10 +15,11 @@ from app.core import checkout_transfer, project_resolver, checkout_manager
 from app.core.config import settings
 from app.core.worktree_manager import WorktreeError
 from app.db import database, fluid_event_store, runs, checkouts, network as network_store, turns as turns_db
+from app.db import session_event_store
 from app.db.base import get_db
 from app.db.session_locks import HANDOFF_HOLD_PREFIX, lock_handoff_holds
 from app.db.async_database import run_sync
-from app.db.wakeups import CURRENT_STOP_SEQ
+from app.db.wakeups import CURRENT_STOP_SEQ, outlasting, stored_settings
 from app.network import control, crypto, engine
 
 logger = logging.getLogger(__name__)
@@ -371,7 +372,8 @@ def _idle(cursor, sid):
 # and accepts the ``note`` operation of ``session-move`` (session_handoff).
 # Version 2 also takes the turn that resumes a chat the agent handed off
 # (``resume_carry``, #2012) and drops it while the chat is stopped there.
-WAKE_COLUMNS = ("id", "prompt", "fire_at", "profile_id", "project_id", "reason", "model", "source")
+WAKE_COLUMNS = ("id", "prompt", "fire_at", "profile_id", "project_id", "reason", "model", "source",
+                "owner_asked", "overrides")
 
 
 def _travels(row):
@@ -464,7 +466,8 @@ def _resume_wake(sid, queued, target):
     return {"id": "handoff-resume-" + pending.handoff_id,
             "prompt": resume["prompt"], "fire_at": time.time(),
             "profile_id": resume["profile_id"], "project_id": resume["project_id"],
-            "source": "handoff_resume"}
+            "model": (resume.get("overrides") or {}).get("model"), "overrides": resume.get("overrides"),
+            "source": "handoff_resume", "owner_asked": pending.owner_asked}
 
 
 def wake_label(row):
@@ -522,11 +525,23 @@ def install_wakes(sid, wakes):
                 id=str(wake["id"]), session_id=sid, prompt=str(wake.get("prompt") or ""),
                 fire_at=float(wake.get("fire_at") or 0), profile_id=wake.get("profile_id"),
                 project_id=wake.get("project_id"), reason=wake.get("reason"), model=wake.get("model"),
-                source=str(wake.get("source") or "schedule_wakeup"),
-                instance_id=settings.effective_instance_id))
+                source=str(wake.get("source") or "schedule_wakeup"), owner_asked=wake.get("owner_asked"),
+                overrides=wake.get("overrides"), instance_id=settings.effective_instance_id))
         except Exception:  # noqa: BLE001 — already here (a shared database); keep the rest
             logger.warning("Could not install moved wake %s for %s", wake.get("id"), sid, exc_info=True)
     return rows
+
+
+def _publish_wake(cur, sid, wake):
+    """Insert one staged wake with all it was exported with, unless it is here."""
+    cur.execute("INSERT INTO pending_wakeups "
+                "(id,session_id,profile_id,project_id,prompt,reason,model,source,instance_id,fire_at,"
+                f"owner_asked,overrides,stop_seq) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,{CURRENT_STOP_SEQ}) "
+                "ON CONFLICT (id) DO NOTHING",
+                (wake["id"], sid, wake.get("profile_id"), wake.get("project_id"),
+                 wake.get("prompt") or "", wake.get("reason"), wake.get("model"),
+                 wake.get("source") or "schedule_wakeup", settings.effective_instance_id,
+                 float(wake.get("fire_at") or 0), wake.get("owner_asked"), stored_settings(wake.get("overrides")), sid))
 
 
 def _stage_wakes(sid, owner, data, branch):
@@ -673,7 +688,7 @@ def _finalize_wakes(sid, source, payload, *, recovery_reason=None, discard_all=F
         # Already-published wake release is short and still shares the owner
         # lock with admission. Only cold publication needs an optimistic read.
         owner_lock = " FOR UPDATE" if row["finalized"] else ""
-        cur.execute("SELECT owner_device_id,placement FROM sessions WHERE id=%s" + owner_lock, (sid,))
+        cur.execute("SELECT owner_device_id,placement,api_user_id FROM sessions WHERE id=%s" + owner_lock, (sid,))
         session = cur.fetchone()
         owner = session["owner_device_id"] if session else None
         if row["finalized"] and owner != device:
@@ -704,6 +719,11 @@ def _finalize_wakes(sid, source, payload, *, recovery_reason=None, discard_all=F
             cur.execute("UPDATE handoff_wakes SET finalized=TRUE,wakes='[]' "
                         "WHERE session_id=%s AND token<>%s AND finalized=FALSE", (sid, token))
             superseded = row["superseded"] or payload.get("superseded") is True
+            sides = payload.get("superseded_by")
+            if superseded and not row["superseded"] and session["api_user_id"] and isinstance(sides, list):
+                # Only the timers of whoever sent the messages held for the move.
+                wakes, superseded = outlasting(wakes, sides), False
+                cur.execute("UPDATE handoff_wakes SET wakes=%s WHERE token=%s", (json.dumps(wakes), token))
             if superseded:
                 cur.execute("UPDATE handoff_wakes SET superseded=TRUE WHERE token=%s", (token,))
             if payload.get("release") is not True:
@@ -717,14 +737,7 @@ def _finalize_wakes(sid, source, payload, *, recovery_reason=None, discard_all=F
                     cur.execute("DELETE FROM pending_wakeups WHERE id=%s AND session_id=%s", (wake["id"], sid))
                 elif (not superseded or (row["keep_peer"] and wake.get("source") == "handoff_resume")
                       or (row["keep_peer"] and wake.get("source") == HELD_PEER_SOURCE)):
-                    cur.execute("INSERT INTO pending_wakeups "
-                                "(id,session_id,profile_id,project_id,prompt,reason,model,source,instance_id,fire_at,"
-                                f"stop_seq) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,{CURRENT_STOP_SEQ}) "
-                                "ON CONFLICT (id) DO NOTHING",
-                                (wake["id"], sid, wake.get("profile_id"), wake.get("project_id"),
-                                 wake.get("prompt") or "", wake.get("reason"), wake.get("model"),
-                                 wake.get("source") or "schedule_wakeup", settings.effective_instance_id,
-                                 float(wake.get("fire_at") or 0), sid))
+                    _publish_wake(cur, sid, wake)
             cur.execute("UPDATE handoff_wakes SET finalized=TRUE,recovery_reason=%s WHERE token=%s",
                         (recovery_reason, token))
         # Return only surviving rows, including on retries. Re-arming a pending
@@ -1049,6 +1062,9 @@ def _history(session):
                 # Packed events travel as plain rows: the receiver may run a
                 # version that cannot read blocks.
                 rows[table] = fluid_event_store.read(cur, sid)
+                continue
+            if table == "session_events":
+                rows[table] = session_event_store.read(cur, sid, columns)
                 continue
             order = " ORDER BY id" if table in ("session_messages", "session_store_entries") else ""
             receipt_filter = _TRANSFER_FILTERS.get(table, "")
@@ -1714,6 +1730,8 @@ def _publish_history(cur, sid, token):
         metrics = {"statements": 0, "execute_seconds": 0.0, "max_statement_seconds": 0.0}
         measured = _HistoryCursor(cur, metrics)
         if table == "session_events":
+            # The copy that arrives replaces this worker's, row by row.
+            session_event_store.make_writable(cur, sid)
             # A move staged before turn_id was exported has the old positional
             # shape. The new field is appended so those receipts stay readable.
             snapshot = [
@@ -2198,12 +2216,7 @@ def _accept_owner(sid, device_id, branch=None, token=None, held_messages=None, *
                     continue  # An explicit Stop/delete permanently retires it.
                 # Removing it from staging is the durable receipt: a source
                 # finalize/retry cannot recreate this wake after it has fired.
-                cur.execute("INSERT INTO pending_wakeups "
-                            "(id,session_id,profile_id,project_id,prompt,source,instance_id,fire_at,stop_seq) "
-                            f"VALUES (%s,%s,%s,%s,%s,%s,%s,%s,{CURRENT_STOP_SEQ}) ON CONFLICT (id) DO NOTHING",
-                            (wake["id"], sid, wake.get("profile_id"), wake.get("project_id"),
-                             wake["prompt"], "handoff_resume", settings.effective_instance_id, wake["fire_at"],
-                             sid))
+                _publish_wake(cur, sid, wake)
                 cur.execute("SELECT * FROM pending_wakeups WHERE id=%s", (wake["id"],))
                 row = cur.fetchone()
                 if row:

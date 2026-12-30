@@ -52,6 +52,7 @@ from typing import Optional
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from app.core.api_user_scope import OWNER_ASKED_KEY, message_asked
 from app.core.generation_budget import NotSent, ensure_wanted
 from app.db import generation_jobs as store
 from app.db.async_database import run_sync
@@ -342,6 +343,7 @@ async def _new_row(tool: str, candidate, prompt: str, context, *, raw: bool, job
         "tool": tool, "kind": candidate.kind, "endpoint": candidate.model, "status": "submitting",
         "spec": {"choice": candidate.choice(), "price": candidate.price, "raw": raw, "asked": _asked(candidate, prompt),
                  "version": _version(candidate, run_by),
+                 **await run_sync(message_asked, context.session_id, context.session_id),
                  **({"account": account} if account else {})},
         "stop_seq": await run_sync(current_stop_seq, context.session_id) if context.session_id else 0,
         "created_at": time.time(),
@@ -829,7 +831,7 @@ async def _deliver(job_id: str) -> None:
 
 
 async def _deliver_once(job_id: str) -> None:
-    from app.core import wakeup_service
+    from app.core import turn_scheduler, wakeup_service
     from app.core.session_handoff import _owner_now
     from app.core.turn_recorder import _translate_shared
     from app.db import database, session_events, turns, wakeups
@@ -858,11 +860,17 @@ async def _deliver_once(job_id: str) -> None:
         if await run_sync(store.claim_delivery, job_id, None, (sid, note)):
             await run_sync(session_events.notify_session_write, sid, "session_events")
         return
-    turn = await run_sync(turns.get_latest_started_turn, sid)
+    asked = row["spec"].get(OWNER_ASKED_KEY) is True
+    run = await run_sync(turn_scheduler.follow_up_run, session, asked)
+    # In the owner's own chat: its agent, on the model it last started with.
+    settings = run.get("overrides")
+    if settings is None:
+        settings = (await run_sync(turns.get_latest_started_turn, sid) or {}).get("overrides") or {}
     wake = {
         "id": f"{store.WAKE}{job_id}:{uuid4().hex}", "session_id": sid, "prompt": _wake_prompt(row), "fire_at": time.time(),
-        "profile_id": session.get("profile_id"), "project_id": session.get("project_id"),
-        "reason": "generation finished", "model": ((turn or {}).get("overrides") or {}).get("model"),
+        "profile_id": run["profile_id"], "project_id": session.get("project_id"),
+        "reason": "generation finished", "model": settings.get("model"), "overrides": run.get("overrides"),
+        "owner_asked": row["spec"].get(OWNER_ASKED_KEY),
         "source": wakeups.GENERATION_SOURCE + job_id, "instance_id": _instance(),
     }
     armed = await run_sync(store.claim_delivery, job_id, wake)

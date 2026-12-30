@@ -54,7 +54,7 @@ def pair(workers, monkeypatch):
         return await real_stop(session_id, task_id, **kwargs)
     monkeypatch.setattr(query_engine, "stop_session_task", spy)
 
-    async def require_session(request, session_id):
+    async def require_session(request, session_id, **_):
         return database.get_session(session_id)
     monkeypatch.setattr(sessions_api, "require_session", require_session)
     try:

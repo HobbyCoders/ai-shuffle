@@ -316,7 +316,8 @@ async def test_voice_follow_up_to_a_worker_runs_as_the_key(seeded, monkeypatch):
     out = await bridge._tool_message_agent({"task_id": "legacy-worker", "message": "more"})
 
     assert out["ok"] is True and captured["source"] == "queue"
-    assert captured["payload"] == {"api_user_id": "u1", "voice_delegation": True}
+    # Asked by the owner, run as the chat's key.
+    assert captured["payload"] == {"api_user_id": "u1", "user_id": "admin", "voice_delegation": True}
     principal = await _engine_principal("legacy-worker", "queue", captured["payload"])
     _assert_key_surface("legacy-worker", principal)
 

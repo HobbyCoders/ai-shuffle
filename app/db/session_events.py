@@ -40,6 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import psycopg2
 import psycopg2.extensions
 
+from app.db import session_event_store as store
 from app.db.base import get_db, get_event_db, rows_to_list
 
 # Same Postgres-illegal code-point scrub the Postgres session store applies at its
@@ -445,7 +446,12 @@ def append_events(
             "ON CONFLICT (id) DO NOTHING"
         )
         user_params, other_params = [], []
+        # A stable-id replay of an event that is only in a block: the primary key
+        # cannot refuse it. The counter lock keeps the packer out meanwhile.
+        packed = store.packed_ids(cursor, session_id, [event["id"] for event in events if event.get("id")])
         for event, values in zip(events, params):
+            if values[0] in packed:
+                continue
             target = user_params if (
                 event["type"] == "message.user"
                 and is_user_message("user", event.get("payload"))
@@ -472,7 +478,10 @@ def append_events(
                         "AND event_type = 'task.updated' AND payload->>'task_id' = %s",
                         (session_id, payload["task_id"]),
                     )
-                    current = cursor.fetchone()["incarnation"]
+                    known = [cursor.fetchone()["incarnation"]] + [
+                        row.at(("task_incarnation",)) for row in store.packed_events(
+                            cursor, session_id, ("task.updated",), store.payload_is(task_id=payload["task_id"]))]
+                    current = max((value for value in known if value), default=None)
                     if current and incarnation < current:
                         continue
             cursor.execute(insert_sql + " RETURNING seq", values)
@@ -562,12 +571,12 @@ def can_backfill_events(session_id: str, *, allow_empty: bool = True, _conn: Any
     populated = "" if allow_empty else (
         " AND EXISTS (SELECT 1 FROM session_events WHERE session_id = %s)"
     )
-    params = (session_id,) if allow_empty else (session_id, session_id)
+    params = (session_id, *store.NOT_HISTORY) + (() if allow_empty else (session_id,))
     with (get_db() if _conn is None else nullcontext(_conn)) as conn:
         cursor = conn.cursor()
         cursor.execute(
             "SELECT NOT EXISTS (SELECT 1 FROM session_events WHERE session_id = %s "
-            "AND event_type NOT IN ('queue.cancelled', 'queued_message.withdrawn', 'artifact.created'))"
+            f"AND event_type NOT IN ({', '.join(['%s'] * len(store.NOT_HISTORY))}))"
             + populated + " AS eligible", params,
         )
         return bool(cursor.fetchone()["eligible"])
@@ -651,20 +660,9 @@ def get_events(
 ) -> List[Dict[str, Any]]:
     """Return events with ``seq > from_seq`` ordered ascending, up to ``limit``,
     of ``event_types`` only when given."""
-    of_types = f"AND event_type IN ({', '.join(['%s'] * len(event_types))}) " if event_types else ""
     with get_db() as conn:
-        # Plain tuples: a full replay reads every row of the log, and the dict
-        # cursor's per-key writes were a third of that time.
-        cursor = conn.cursor(cursor_factory=psycopg2.extensions.cursor)
-        cursor.execute(
-            f"SELECT {', '.join(_EVENT_COLUMNS)} FROM session_events "
-            f"WHERE session_id = %s AND seq > %s {of_types}ORDER BY seq ASC LIMIT %s",
-            (session_id, from_seq, *(event_types or ()), limit),
-        )
-        rows = [
-            dict(zip(_EVENT_COLUMNS, row)) if isinstance(row, tuple) else dict(row)
-            for row in cursor.fetchall()
-        ]
+        rows = store.read(conn.cursor(), session_id, _EVENT_COLUMNS, after=from_seq, types=event_types or None,
+                          limit=limit)
     for row in rows:
         row["payload"] = _parse_payload(row.get("payload"))
     return rows
@@ -703,51 +701,34 @@ def _oldest_open_owner(session_id: str) -> Optional[int]:
     ]
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute(
-            "SELECT MIN(first_seq) AS seq FROM ("
-            "SELECT payload->>'state' AS state, "
-            "MIN(seq) OVER (PARTITION BY payload->>'task_id') AS first_seq, "
-            "ROW_NUMBER() OVER (PARTITION BY payload->>'task_id' ORDER BY seq DESC) AS position "
-            "FROM session_events WHERE session_id = %s AND event_type = 'task.updated'"
-            ") AS tasks WHERE position = 1 AND state NOT IN ("
-            + ", ".join(["%s"] * len(_ENDED_TASK_STATES)) + ")",
-            (session_id, *_ENDED_TASK_STATES),
-        )
-        task_seq = cursor.fetchone()["seq"]
-        seqs = [] if task_seq is None else [int(task_seq)]
+        firsts: Dict[Optional[str], int] = {}
+        states: Dict[Optional[str], Optional[str]] = {}
+        for row in store.read(cursor, session_id, ("seq",), types=("task.updated",),
+                              text={"task_id": ("task_id",), "state": ("state",)}):
+            firsts.setdefault(row["task_id"], int(row["seq"]))
+            states[row["task_id"]] = row["state"]
+        seqs = [first for task_id, first in firsts.items()
+                if states[task_id] is not None and states[task_id] not in _ENDED_TASK_STATES]
         if pending:
-            cursor.execute(
-                "SELECT seq FROM session_events WHERE session_id = %s AND id IN ("
-                + ", ".join(["%s"] * len(pending)) + ")",
-                (session_id, *pending),
-            )
-            asked = [int(row["seq"]) for row in cursor.fetchall()]
+            asked = [int(row["seq"]) for row in store.by_id(cursor, session_id, pending, ("seq",))]
             seqs += asked if len(asked) == len(pending) else [0]
     return min(seqs, default=None)
 
 
 def _first_turn_starts(session_id: str) -> Dict[str, int]:
     """Where each turn began: its first ``turn.started``, not a re-run's."""
+    firsts: Dict[str, int] = {}
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT turn_id, MIN(seq) AS seq FROM session_events "
-            "WHERE session_id = %s AND event_type = 'turn.started' GROUP BY turn_id",
-            (session_id,),
-        )
-        return {row["turn_id"]: int(row["seq"]) for row in cursor.fetchall()}
+        for row in store.read(conn.cursor(), session_id, ("turn_id", "seq"), types=("turn.started",)):
+            firsts.setdefault(row["turn_id"], int(row["seq"]))
+    return firsts
 
 
 def _earliest_cut_since(session_id: str, seq: int) -> Optional[int]:
     """The lowest prompt a rewind at or after ``seq`` went back to."""
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT payload FROM session_events "
-            "WHERE session_id = %s AND seq >= %s AND event_type = 'transcript.rewound'",
-            (session_id, seq),
-        )
-        cuts = [_parse_payload(row["payload"]).get("from_seq") for row in cursor.fetchall()]
+        cuts = [_parse_payload(row["payload"]).get("from_seq") for row in store.read(
+            conn.cursor(), session_id, ("payload",), after=int(seq) - 1, types=("transcript.rewound",))]
     return min((cut for cut in cuts if isinstance(cut, int)), default=None)
 
 
@@ -798,18 +779,10 @@ def get_tail_window_start(
     first_scan = True
     while True:
         with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT seq, event_type, turn_id, "
-                "octet_length(CAST(payload AS TEXT)) AS size, "
-                "CASE WHEN event_type IN ('turn.started', 'message.user', 'transcript.rewound') "
-                "THEN payload END AS payload "
-                "FROM session_events WHERE session_id = %s"
-                + (" AND seq < %s" if before is not None else "")
-                + " ORDER BY seq DESC LIMIT %s",
-                (session_id, *(() if before is None else (before,)), _TAIL_SCAN_PAGE),
-            )
-            rows = rows_to_list(cursor.fetchall())
+            rows = store.read(
+                conn.cursor(), session_id, ("seq", "event_type", "turn_id", "payload"), size="bytes",
+                payload_of=("turn.started", "message.user", "transcript.rewound"),
+                through=None if before is None else int(before) - 1, limit=_TAIL_SCAN_PAGE, newest_first=True)
         if first_scan:
             if not rows or int(rows[0]["seq"]) <= least_skipped:
                 return None
@@ -857,13 +830,12 @@ def get_launches_before(session_id: str, before_seq: int) -> List[Dict[str, Any]
     """
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute(
-            f"SELECT {', '.join(_EVENT_COLUMNS)} FROM session_events WHERE session_id = %s AND seq < %s "
-            "AND (event_type = 'subagent.started' "
-            "OR (event_type = 'tool.use' AND payload->>'name' LIKE '%%StartSession')) ORDER BY seq",
-            (session_id, before_seq),
-        )
-        launches = rows_to_list(cursor.fetchall())
+        launches = store.read(
+            cursor, session_id, _EVENT_COLUMNS, through=int(before_seq) - 1, types=("subagent.started", "tool.use"),
+            match=store.Match(
+                "event_type = 'subagent.started' OR payload->>'name' LIKE %s", ("%StartSession",),
+                lambda row: row.event_type == "subagent.started"
+                or (row.at(("name",)) or "").endswith("StartSession")))
         if not launches:
             return []
         for row in launches:
@@ -872,23 +844,16 @@ def get_launches_before(session_id: str, before_seq: int) -> List[Dict[str, Any]
         results: Dict[str, Dict[str, Any]] = {}
         if uses:
             tool_ids = [str(row["payload"].get("tool_use_id")) for row in uses]
-            cursor.execute(
-                "SELECT payload FROM session_events WHERE session_id = %s AND seq > %s "
-                "AND event_type = 'tool.result' AND payload->>'tool_use_id' IN ("
-                + ", ".join(["%s"] * len(tool_ids)) + ") ORDER BY seq",
-                (session_id, uses[0]["seq"], *tool_ids),
-            )
-            for row in cursor.fetchall():
+            wanted = store.Match(
+                "payload->>'tool_use_id' IN (" + ", ".join(["%s"] * len(tool_ids)) + ")", tuple(tool_ids),
+                lambda row: row.at(("tool_use_id",)) in tool_ids)
+            for row in store.read(cursor, session_id, ("payload",), after=int(uses[0]["seq"]),
+                                  types=("tool.result",), match=wanted):
                 payload = _parse_payload(row["payload"])
                 results[str(payload.get("tool_use_id"))] = payload
-        cursor.execute(
-            "SELECT seq, payload FROM session_events "
-            "WHERE session_id = %s AND event_type = 'transcript.rewound'",
-            (session_id,),
-        )
         cuts = [
             (_parse_payload(row["payload"]).get("from_seq"), int(row["seq"]))
-            for row in cursor.fetchall()
+            for row in store.read(cursor, session_id, ("seq", "payload"), types=("transcript.rewound",))
         ]
     kept: List[Dict[str, Any]] = []
     for row in launches:
@@ -937,27 +902,16 @@ def get_last_lifecycle_event(
 ) -> Optional[Dict[str, Any]]:
     """The newest turn boundary of ``event_types`` (of turn ``turn_id`` when given)."""
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT seq, turn_id, event_type, payload FROM session_events WHERE session_id = %s "
-            f"AND event_type IN ({', '.join(['%s'] * len(event_types))}) "
-            f"{'AND turn_id = %s ' if turn_id is not None else ''}ORDER BY seq DESC LIMIT 1",
-            (session_id, *event_types, *(() if turn_id is None else (turn_id,))),
-        )
-        row = cursor.fetchone()
-    return {**dict(row), "payload": _parse_payload(row["payload"])} if row else None
+        row = store.last(conn.cursor(), session_id, ("seq", "turn_id", "event_type", "payload"),
+                         types=event_types, turn_id=turn_id)
+    return {**row, "payload": _parse_payload(row["payload"])} if row else None
 
 
 def get_turn_terminal(session_id: str, turn_id: str) -> Optional[Dict[str, Any]]:
     """The payload of turn ``turn_id``'s ``turn.completed`` or ``turn.aborted`` event."""
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT payload FROM session_events WHERE session_id=%s AND turn_id=%s"
-            " AND event_type IN ('turn.completed','turn.aborted') ORDER BY seq DESC LIMIT 1",
-            (session_id, turn_id),
-        )
-        row = cursor.fetchone()
+        row = store.last(conn.cursor(), session_id, ("payload",), types=("turn.completed", "turn.aborted"),
+                         turn_id=turn_id)
     return _parse_payload(row["payload"]) if row else None
 
 
@@ -965,15 +919,10 @@ def get_latest_task_updates(session_id: str) -> List[Dict[str, Any]]:
     """Latest durable task projection per id, including pre-fix stale starts."""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute(
-            "SELECT payload FROM ("
-            "SELECT payload, ROW_NUMBER() OVER ("
-            "PARTITION BY payload->>'task_id' ORDER BY seq DESC) AS position "
-            "FROM session_events WHERE session_id = %s AND event_type = 'task.updated'"
-            ") AS tasks WHERE position = 1",
-            (session_id,),
-        )
-        return [_parse_payload(row["payload"]) for row in cursor.fetchall()]
+        newest = {row["task_id"]: int(row["seq"]) for row in store.read(
+            cursor, session_id, ("seq",), types=("task.updated",), text={"task_id": ("task_id",)})}
+        return [_parse_payload(row["payload"]) for row in store.read(
+            cursor, session_id, ("payload",), seqs=newest.values())]
 
 
 def newest_event_times(session_ids: list[str]) -> dict[str, str]:
@@ -997,23 +946,19 @@ def newest_event_times(session_ids: list[str]) -> dict[str, str]:
 def get_latest_swarm_snapshots(session_id: str) -> list[dict[str, Any]]:
     """Latest durable publication per workflow, without replaying the transcript.
 
-    Rank only swarm events in SQL and transfer/parse only the winning payloads.
+    Rank by id and seq alone and transfer/parse only the winning payloads.
     First-publication order matches the historical replay reader, including for
     mirrored sessions and after process restarts. No in-memory projection can
     hide a publication from another process.
     """
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute(
-            "SELECT payload FROM ("
-            "SELECT payload, ROW_NUMBER() OVER ("
-            "PARTITION BY payload->'swarm'->>'id' ORDER BY seq DESC) AS position, "
-            "MIN(seq) OVER (PARTITION BY payload->'swarm'->>'id') AS first_seq "
-            "FROM session_events WHERE session_id = %s AND event_type = 'swarm.updated'"
-            ") AS swarms WHERE position = 1 ORDER BY first_seq",
-            (session_id,),
-        )
-        payloads = [_parse_payload(row["payload"]) for row in cursor.fetchall()]
+        # A dict keeps the order of first publication and the newest seq.
+        newest = {row["swarm_id"]: int(row["seq"]) for row in store.read(
+            cursor, session_id, ("seq",), types=("swarm.updated",), text={"swarm_id": ("swarm", "id")})}
+        held = {int(row["seq"]): row["payload"] for row in store.read(
+            cursor, session_id, ("seq", "payload"), seqs=newest.values())}
+        payloads = [_parse_payload(held[seq]) for seq in newest.values() if seq in held]
     return [payload["swarm"] for payload in payloads if isinstance(payload.get("swarm"), dict)]
 
 
@@ -1023,15 +968,9 @@ def get_compaction_events_before(session_id: str, before_seq: int) -> List[Dict[
     Hydration is bounded even when a session has years of compactions.
     """
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT id, session_id, seq, run_id, turn_id, event_type, payload, "
-            "command_id, created_at FROM session_events "
-            "WHERE session_id = %s AND seq < %s "
-            "AND event_type = 'system.compaction_boundary' ORDER BY seq DESC LIMIT %s",
-            (session_id, before_seq, COMPACTION_AUDIT_PREFIX_LIMIT),
-        )
-        rows = rows_to_list(cursor.fetchall())
+        rows = store.read(conn.cursor(), session_id, _EVENT_COLUMNS, through=int(before_seq) - 1,
+                          types=("system.compaction_boundary",), limit=COMPACTION_AUDIT_PREFIX_LIMIT,
+                          newest_first=True)
     for row in rows:
         row["payload"] = _parse_payload(row.get("payload"))
     return list(reversed(rows))
@@ -1040,14 +979,8 @@ def get_compaction_events_before(session_id: str, before_seq: int) -> List[Dict[
 def get_latest_system_note(session_id: str, subtype: str) -> Optional[Dict[str, Any]]:
     """Read the last note of a subtype, including across runtime restarts."""
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT payload FROM session_events "
-            "WHERE session_id = %s AND event_type = 'system.note' "
-            "AND payload ->> 'subtype' = %s ORDER BY seq DESC LIMIT 1",
-            (session_id, subtype),
-        )
-        row = cursor.fetchone()
+        row = store.last(conn.cursor(), session_id, ("payload",), types=("system.note",),
+                         match=store.payload_is(subtype=subtype))
     return _parse_payload(row["payload"]) if row else None
 
 
@@ -1074,21 +1007,9 @@ def get_events_multi(
     """
     if not cursors:
         return []
-    clauses = " OR ".join(["(session_id = %s AND seq > %s)"] * len(cursors))
-    params: List[Any] = []
-    for session_id, from_seq in cursors.items():
-        params.append(session_id)
-        params.append(int(from_seq or 0))
-    params.append(int(limit))
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT id, session_id, seq, run_id, turn_id, event_type, payload, "
-            "command_id, created_at FROM session_events "
-            f"WHERE {clauses} ORDER BY seq ASC, session_id ASC LIMIT %s",
-            tuple(params),
-        )
-        rows = rows_to_list(cursor.fetchall())
+        rows = store.read_many(conn.cursor(), {session_id: int(from_seq or 0)
+                                               for session_id, from_seq in cursors.items()}, int(limit))
     for row in rows:
         row["payload"] = _parse_payload(row.get("payload"))
     return rows
@@ -1107,14 +1028,8 @@ def has_subagent_started(session_id: str, task_id: str) -> bool:
     (native ``->>`` on JSON stored as TEXT, sqlite3 ≥ 3.46).
     """
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT 1 FROM session_events "
-            "WHERE session_id = %s AND event_type = 'subagent.started' "
-            "AND payload->>'task_id' = %s LIMIT 1",
-            (session_id, task_id),
-        )
-        return cursor.fetchone() is not None
+        return store.has(conn.cursor(), session_id, types=("subagent.started",),
+                         match=store.payload_is(task_id=task_id))
 
 
 def get_user_seq_for_turn(session_id: str, turn_id: str) -> Optional[int]:
@@ -1130,22 +1045,10 @@ def get_user_seq_for_turn(session_id: str, turn_id: str) -> Optional[int]:
         return None
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute(
-            "SELECT 1 FROM session_events "
-            "WHERE session_id = %s AND event_type = 'transcript.rewound' LIMIT 1",
-            (session_id,),
-        )
-        if cursor.fetchone() is not None:
+        if store.has(cursor, session_id, types=("transcript.rewound",)):
             return None
-        cursor.execute(
-            "SELECT MIN(seq) AS seq FROM session_events "
-            "WHERE session_id = %s AND event_type = 'message.user' "
-            "AND turn_id = %s",
-            (session_id, turn_id),
-        )
-        row = cursor.fetchone() or {}
-    seq = row.get("seq")
-    return int(seq) if seq is not None else None
+        first = store.read(cursor, session_id, ("seq",), types=("message.user",), turn_id=turn_id, limit=1)
+    return int(first[0]["seq"]) if first else None
 
 
 # Epoch reported for a session whose log holds no rows (new, or just cleared).
@@ -1247,14 +1150,9 @@ def redact_note(cur: Any, session_id: str, event_id: str, fields: Dict[str, Any]
     """
     cur.execute(
         "SELECT next_seq FROM session_event_counters WHERE session_id = %s FOR UPDATE", (session_id,))
-    cur.execute(
-        "SELECT * FROM session_events WHERE session_id = %s AND id = %s AND event_type = 'system.note'",
-        (session_id, event_id),
-    )
-    row = cur.fetchone()
-    if row is None:
+    row = next(iter(store.by_id(cur, session_id, [event_id])), None)
+    if row is None or row["event_type"] != "system.note":
         return None
-    row = dict(row)
     payload = dict(_parse_payload(row.get("payload")))
     held = payload.get("data") if isinstance(payload.get("data"), dict) else {}
     data = {**held, **fields, REDACTED_KEY: True}
@@ -1262,6 +1160,7 @@ def redact_note(cur: Any, session_id: str, event_id: str, fields: Dict[str, Any]
         return None
     payload["data"] = data
     row["payload"] = _scrub_pg_illegal(payload)
+    store.make_writable(cur, session_id, low=int(row["seq"]), high=int(row["seq"]))
     cur.execute(
         "UPDATE session_events SET payload = %s WHERE session_id = %s AND seq = %s",
         (json.dumps(row["payload"]), session_id, row["seq"]),
@@ -1281,8 +1180,7 @@ def _note_mirrored_redaction(cur: Any, session_id: str, seq: int, record: Dict[s
     data = payload.get("data") if isinstance(payload, dict) else None
     if record.get("event_type") != "system.note" or not isinstance(data, dict) or data.get(REDACTED_KEY) is not True:
         return
-    cur.execute("SELECT payload FROM session_events WHERE session_id = %s AND seq = %s", (session_id, seq))
-    held = cur.fetchone()
+    held = store.last(cur, session_id, ("payload",), seqs=(int(seq),))
     if held is not None and _parse_payload(held["payload"]) != payload:
         note_log_rewritten(cur, session_id)
 
@@ -1299,16 +1197,11 @@ def notify_log_recheck(cur: Any, session_id: str, max_seq: int) -> None:
 def has_event_at(session_id: str, seq: int) -> bool:
     """True if the log still holds a row at exactly ``seq``."""
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT 1 FROM session_events WHERE session_id = %s AND seq = %s",
-            (session_id, seq),
-        )
-        return cursor.fetchone() is not None
+        return store.has(conn.cursor(), session_id, seqs=(int(seq),))
 
 
 def get_log_check(session_id: str, seq: int) -> Tuple[str, bool]:
-    """``(get_reader_epoch, has_event_at(seq))`` in one statement.
+    """``(get_reader_epoch, has_event_at(seq))``, in one statement unless ``seq`` has no row.
 
     The live SSE reader's probe after a mirror write: a mirror replacing the
     held fragments of a merged run (:func:`fit_mirrored_delta`) keeps the
@@ -1324,9 +1217,10 @@ def get_log_check(session_id: str, seq: int) -> Tuple[str, bool]:
             (session_id, session_id, session_id, seq),
         )
         row = cursor.fetchone()
-    if row is None or row["epoch"] is None:
-        return EMPTY_LOG_EPOCH, False
-    return reader_epoch(str(row["epoch"]), row["token"]), row["present"] is not None
+        if row is None or row["epoch"] is None:
+            return EMPTY_LOG_EPOCH, False
+        present = row["present"] is not None or store.has(cursor, session_id, seqs=(int(seq),))
+    return reader_epoch(str(row["epoch"]), row["token"]), present
 
 
 def get_tool_use_seqs(
@@ -1339,14 +1233,8 @@ def get_tool_use_seqs(
     payload read.
     """
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT seq, turn_id, payload->>'tool_use_id' AS tool_use_id "
-            "FROM session_events WHERE session_id = %s AND seq > %s "
-            "AND event_type = 'tool.use'",
-            (session_id, from_seq),
-        )
-        rows = rows_to_list(cursor.fetchall())
+        rows = store.read(conn.cursor(), session_id, ("seq", "turn_id"), after=from_seq, types=("tool.use",),
+                          text={"tool_use_id": ("tool_use_id",)})
     seqs: Dict[Tuple[Optional[str], str], int] = {}
     for row in rows:
         tool_use_id = row.get("tool_use_id")
@@ -1379,7 +1267,14 @@ def get_watermark(session_id: str, *, at_seq: Optional[int] = None) -> Optional[
             params,
         )
         row = cursor.fetchone()
-    return {"seq": int(row["seq"]), "epoch": str(row["epoch"]), "tail_id": str(row["tail_id"])} if row else None
+        if row is None:
+            return None
+        tail_id = row["tail_id"]
+        if at_seq is not None and tail_id == "0":
+            # No row there: the chat may have gone on since, and packed it.
+            packed = store.last(cursor, session_id, ("id",), seqs=(int(at_seq),))
+            tail_id = packed["id"] if packed else tail_id
+    return {"seq": int(row["seq"]), "epoch": str(row["epoch"]), "tail_id": str(tail_id)}
 
 
 def get_reader_watermark(session_id: str, *, at_seq: Optional[int] = None) -> Optional[Dict[str, Any]]:
@@ -1471,12 +1366,8 @@ def copy_session_events(
 
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute(
-            "SELECT seq, turn_id, event_type, payload, command_id, created_at "
-            "FROM session_events WHERE session_id = %s ORDER BY seq",
-            (source_session_id,),
-        )
-        rows = [row for row in rows_to_list(cursor.fetchall())
+        rows = [row for row in store.read(cursor, source_session_id,
+                                          ("seq", "turn_id", "event_type", "payload", "command_id", "created_at"))
                 if carry_artifacts or row["event_type"] != "artifact.created"]
         if not rows:
             return 0
@@ -1704,6 +1595,10 @@ def _compact_session_deltas(
         (session_id, ceiling, _MAX_SCAN_ROWS),
     )
     scanned = rows_to_list(cur.fetchall())
+    # Rows on the two sides of a packed range are not consecutive: a block ends a run.
+    blocks = [{"seq": first} for first, _ in store.ranges(cur, session_id)]
+    if blocks:
+        scanned = sorted(scanned + blocks, key=lambda row: int(row["seq"]))
     runs = _delta_runs(scanned, max_runs)
     if not runs:
         return 0, 0
@@ -1815,12 +1710,8 @@ def _delta_text(row: Dict[str, Any]) -> str:
 
 
 def _held_rows(cur: Any, session_id: str, low: int, high: int) -> List[Dict[str, Any]]:
-    cur.execute(
-        "SELECT id, seq, event_type, turn_id, run_id, payload FROM session_events "
-        "WHERE session_id = %s AND seq >= %s AND seq <= %s ORDER BY seq ASC",
-        (session_id, int(low), int(high)),
-    )
-    return rows_to_list(cur.fetchall())
+    return store.read(cur, session_id, ("id", "seq", "event_type", "turn_id", "run_id", "payload"),
+                      after=int(low) - 1, through=int(high))
 
 
 def _contiguous_run(rows: Sequence[Dict[str, Any]], key: Tuple[Any, Any, Any], expected: int) -> bool:
@@ -1870,6 +1761,8 @@ def _covered_under_held_merge(
 
 
 def _delete_seqs(cur: Any, session_id: str, seqs: Sequence[int]) -> None:
+    if seqs:
+        store.make_writable(cur, session_id, low=min(seqs), high=max(seqs))
     for start in range(0, len(seqs), 500):
         part = seqs[start:start + 500]
         cur.execute(
@@ -1879,17 +1772,22 @@ def _delete_seqs(cur: Any, session_id: str, seqs: Sequence[int]) -> None:
         )
 
 
-def _queue_reinstall(cur: Any, session_id: str, seq: int, reason: str) -> None:
-    """Leave the log as it is and ask for the owner's copy of the whole of it."""
-    logger.warning(
-        "Session %s: cannot reconcile the mirrored delta at seq %s (%s); "
-        "keeping the held rows and queueing a reinstall from the owner",
-        session_id, seq, reason)
+def queue_reinstall(cur: Any, session_id: str, reason: str) -> None:
+    """Leave the log as it is and ask for the owner's copy of the whole of it
+    (``app.network.transcripts``). Part of the caller's transaction."""
     cur.execute(
         "INSERT INTO network_transcript_repairs (session_id, reason, token) VALUES (%s, %s, %s) "
         "ON CONFLICT (session_id) DO UPDATE SET token = EXCLUDED.token",
         (session_id, reason, uuid.uuid4().hex),
     )
+
+
+def _queue_reinstall(cur: Any, session_id: str, seq: int, reason: str) -> None:
+    logger.warning(
+        "Session %s: cannot reconcile the mirrored delta at seq %s (%s); "
+        "keeping the held rows and queueing a reinstall from the owner",
+        session_id, seq, reason)
+    queue_reinstall(cur, session_id, reason)
 
 
 def fit_mirrored_delta(
@@ -1910,13 +1808,9 @@ def fit_mirrored_delta(
     key = _run_key(record)
     text = _delta_text(record)
     incoming_first = _merged_from(record)
-    cur.execute(
-        "SELECT id, session_id, seq, event_type, turn_id, run_id, payload FROM session_events "
-        "WHERE id = %s",
-        (record.get("id"),),
-    )
-    same_id = next((dict(row) for row in cur.fetchall()
-                    if row["session_id"] == session_id and _run_key(row) == key), None)
+    same_id = next((row for row in store.by_id(
+        cur, session_id, [record.get("id") or ""], ("id", "seq", "event_type", "turn_id", "run_id", "payload"))
+        if _run_key(row) == key), None)
     if same_id is not None and int(same_id["seq"]) > seq:
         # The head of a run held merged. A run's id is its first fragment's,
         # so this seq is where the held row starts, whatever it says so far.
@@ -1930,6 +1824,7 @@ def fit_mirrored_delta(
                 _delete_seqs(cur, session_id, seqs)
                 if seqs:
                     note_log_rewritten(cur, session_id)
+                store.make_writable(cur, session_id, low=held_seq, high=held_seq)
                 cur.execute(
                     "UPDATE session_events SET payload = %s WHERE session_id = %s AND seq = %s",
                     (json.dumps(_scrub_pg_illegal(_with_merged_from(same_id, start)["payload"])),
@@ -1947,14 +1842,9 @@ def fit_mirrored_delta(
             known.append(int(same_id["seq"]))
         first = min((value for value in known if value is not None), default=None)
 
-    cur.execute(
-        "SELECT id, seq, event_type, turn_id, run_id, payload FROM session_events "
-        "WHERE session_id = %s AND seq >= %s ORDER BY seq ASC LIMIT 1",
-        (session_id, seq),
-    )
-    above = cur.fetchone()
+    above = next(iter(store.read(cur, session_id, ("id", "seq", "event_type", "turn_id", "run_id", "payload"),
+                                 after=seq - 1, limit=1)), None)
     if above is not None:
-        above = dict(above)
         if (above.get("event_type") in COMPACTABLE_DELTA_TYPES and _run_key(above) == key
                 and above["id"] != record.get("id")):
             held_first = _merged_from(above)
@@ -1967,12 +1857,7 @@ def fit_mirrored_delta(
                 # one of the two is a merge from before runs named their first
                 # seq. Keep the held row; ask for the owner's copy unless it
                 # plainly contains this one and nothing was written beneath it.
-                cur.execute(
-                    "SELECT event_type, turn_id, run_id FROM session_events "
-                    "WHERE session_id = %s AND seq < %s ORDER BY seq DESC LIMIT 1",
-                    (session_id, seq),
-                )
-                below = cur.fetchone()
+                below = store.last(cur, session_id, ("event_type", "turn_id", "run_id"), through=seq - 1)
                 if text not in _delta_text(above):
                     _queue_reinstall(cur, session_id, seq, "merged run of unknown start")
                 elif below is not None and below["event_type"] in COMPACTABLE_DELTA_TYPES \
@@ -1986,8 +1871,7 @@ def fit_mirrored_delta(
         _queue_reinstall(cur, session_id, seq, "held rows without a proven place in the run")
         return None
     _delete_seqs(cur, session_id, [held for held in seqs if held != seq])
-    cur.execute("SELECT 1 FROM session_events WHERE session_id = %s AND seq > %s LIMIT 1", (session_id, seq))
-    if cur.fetchone() is not None:
+    if store.last_seq(cur, session_id) > seq:
         note_log_rewritten(cur, session_id)
     return record if incoming_first == first else _with_merged_from(record, first)
 
@@ -2011,27 +1895,19 @@ def delta_rows_need_fitting(cur: Any, records: Sequence[Dict[str, Any]]) -> bool
                     + ") LIMIT 1", tuple(part))
         if cur.fetchone() is not None:
             return True
-    by_session: Dict[str, List[int]] = {}
+    by_session: Dict[str, List[Dict[str, Any]]] = {}
     for r in deltas:
-        by_session.setdefault(r["session_id"], []).append(int(r["seq"]))
-    types = ", ".join(["%s"] * len(COMPACTABLE_DELTA_TYPES))
-    for session_id, seqs in by_session.items():
+        by_session.setdefault(r["session_id"], []).append(r)
+    for session_id, own in by_session.items():
+        if store.packed_ids(cur, session_id, [r["id"] for r in own if r.get("id")]):
+            return True
+        seqs = [int(r["seq"]) for r in own]
         low, high = min(seqs), max(seqs)
         # A merged row covering seq s is the first row held at or above s.
-        cur.execute(
-            "SELECT seq, payload FROM session_events WHERE session_id = %s AND seq >= %s "
-            f"AND seq <= %s AND event_type IN ({types})",
-            (session_id, low, high, *COMPACTABLE_DELTA_TYPES),
-        )
-        rows = rows_to_list(cur.fetchall())
-        cur.execute(
-            "SELECT seq, event_type, payload FROM session_events WHERE session_id = %s AND seq > %s "
-            "ORDER BY seq ASC LIMIT 1",
-            (session_id, high),
-        )
-        after = cur.fetchone()
-        if after is not None and after["event_type"] in COMPACTABLE_DELTA_TYPES:
-            rows.append(dict(after))
+        rows = store.read(cur, session_id, ("seq", "payload"), after=low - 1, through=high,
+                          types=COMPACTABLE_DELTA_TYPES)
+        rows += [row for row in store.read(cur, session_id, ("seq", "event_type", "payload"), after=high, limit=1)
+                 if row["event_type"] in COMPACTABLE_DELTA_TYPES]
         if any((_merged_from(row) or high + 1) <= high for row in rows):
             return True
     return False

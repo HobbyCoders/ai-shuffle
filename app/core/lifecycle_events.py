@@ -12,7 +12,7 @@ import json
 import logging
 from typing import Any
 
-from app.db import database, turns
+from app.db import database, session_event_store, turns
 from app.db.async_database import run_sync
 from app.db.base import get_db
 
@@ -79,13 +79,8 @@ def _payload(kind: str, session_id: str, identity: str, extra: dict) -> tuple[st
             # Scope the terminal lookup to this turn, never the latest session
             # event: a queued follow-up may already have started by delivery.
             with get_db() as conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT payload FROM session_events WHERE session_id=%s AND turn_id=%s "
-                    "AND event_type IN ('turn.completed','turn.aborted') ORDER BY seq DESC LIMIT 1",
-                    (session_id, identity),
-                )
-                row = cursor.fetchone()
+                row = session_event_store.last(conn.cursor(), session_id, ("payload",), turn_id=identity,
+                                               types=("turn.completed", "turn.aborted"))
             payload = row["payload"] if row else {}
             if isinstance(payload, str):
                 payload = json.loads(payload)

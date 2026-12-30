@@ -342,9 +342,11 @@ export const ACTIVITY_AFTER_MS = 10 * 60_000;
 /** Silence this long reads as a warning (the app's own first check, too). */
 export const QUIET_AFTER_MS = 30 * 60_000;
 
-/** Each running agent's last activity, and when that was read. */
+/** Each running agent's last activity, who only waits for background work of
+ *  its own, and when that was read. */
 export interface ActivityReading {
 	times: Readonly<Record<string, number>>;
+	waiting: ReadonlySet<string>;
 	readAt: number;
 }
 
@@ -352,15 +354,18 @@ export interface ActivityReading {
  * The line that tells a long wait from a lost one, or null while it says
  * nothing useful: a young row, a command, or no reading for it. Silence is
  * measured up to the reading: while reads fail, nobody knows if it goes on.
+ * An agent that waits for its own background work is silent by design.
  */
 export function activityNote(
 	row: RunRow,
-	{ times, readAt }: ActivityReading,
+	{ times, waiting, readAt }: ActivityReading,
 	now: number
 ): { text: string; quiet: boolean } | null {
 	const at = times[row.id];
 	if (row.state !== 'running' || row.type === 'chat' || at === undefined) return null;
 	if (row.startedAt === null || now - row.startedAt < ACTIVITY_AFTER_MS) return null;
+	if (waiting.has(row.id))
+		return { text: `Waiting for background work, last activity ${formatAgo(at, now)}`, quiet: false };
 	const quiet = readAt - at >= QUIET_AFTER_MS;
 	return { text: quiet ? `No activity for ${formatElapsed(at, readAt)}` : `Last activity ${formatAgo(at, now)}`, quiet };
 }

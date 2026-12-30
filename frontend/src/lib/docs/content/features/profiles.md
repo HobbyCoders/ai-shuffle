@@ -66,7 +66,7 @@ A read-only reviewer, for example, uses **Allow** with only the read and search 
 
 ## Permission modes
 
-The permission mode decides when the agent asks you before using a tool. Pick it under **Permission** behind the button with the wrench beside the message box. You can change it while the agent is working, and it applies at once.
+The permission mode decides when the agent asks you before using a tool. Pick it under **Permission** behind the button with the wrench beside the message box. You can change it while the agent is working, and it applies at once. A chat where you never picked one runs in the agent's own mode, and shows that mode.
 
 | Mode | What happens |
 | --- | --- |

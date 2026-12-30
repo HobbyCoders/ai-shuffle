@@ -18,6 +18,7 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.db import session_event_store
 from app.db.base import (background_database_work, fetch_dicts, get_db, row_to_dict, rows_to_list,
                          utc_now_iso as _now)
 
@@ -1498,6 +1499,8 @@ def insert_published_events(cursor, envelopes: List[dict], hashes: List[str]) ->
 
 
 def get_record(cursor, collection: str, record_id: str) -> Optional[dict]:
+    if collection == "session_events":
+        return records_for_ids(cursor, collection, [record_id]).get(record_id)
     cursor.execute("SELECT * FROM sync_records WHERE collection = %s AND record_id = %s", (collection, record_id))
     row = cursor.fetchone()
     return row_to_dict(row) if row else None
@@ -1565,34 +1568,6 @@ def owed_session_tombstones(cursor, session_ids: Optional[List[str]] = None, *, 
     return [row["session_id"] for row in cursor.fetchall()]
 
 
-_EVENT_RECORD_BATCH = 500
-
-
-def delete_mirrored_session_events(cursor, session_id: str) -> int:
-    """Delete a mirrored chat's events and their sync records together.
-
-    For a copy of another worker's chat only: once its events are gone no one
-    can name their versions again, so they go in the same transaction. The
-    owner keeps its own for the 30-day prune. A local delete calls it holding
-    the chat's C; a tombstone's apply, holding N, X, H and S (see
-    app/db/session_locks.py). Publishes nothing.
-    """
-    from app.network import policy
-
-    events = policy.collection("session_events")
-    # Rows in seq order, as compaction takes them (it deletes an earlier delta,
-    # then updates the later survivor): a heap-order DELETE could deadlock it.
-    cursor.execute("SELECT seq FROM session_events WHERE session_id = %s ORDER BY seq FOR UPDATE", (session_id,))
-    cursor.fetchall()
-    cursor.execute("DELETE FROM session_events WHERE session_id = %s RETURNING seq", (session_id,))
-    ids = [events.record_id({"session_id": session_id, "seq": row["seq"]}) for row in cursor.fetchall()]
-    for start in range(0, len(ids), _EVENT_RECORD_BATCH):
-        part = ids[start:start + _EVENT_RECORD_BATCH]
-        cursor.execute("DELETE FROM sync_records WHERE collection = %s AND record_id IN ("
-                       + ", ".join(["%s"] * len(part)) + ")", (events.name, *part))
-    return len(ids)
-
-
 def forget_session_deletion(cursor, session_id: str) -> None:
     cursor.execute("DELETE FROM network_session_deletions WHERE session_id = %s", (session_id,))
 
@@ -1626,10 +1601,17 @@ def records_for_collection(cursor, collection: str) -> Dict[str, dict]:
     return {r["record_id"]: r for r in fetch_dicts(cursor)}
 
 
-def records_for_ids(cursor, collection: str, record_ids: List[str]) -> Dict[str, dict]:
-    """The records among ``record_ids`` (primary-key lookups, not a collection walk)."""
+def records_for_ids(cursor, collection: str, record_ids: List[str], *, hashes: bool = True) -> Dict[str, dict]:
+    """The records among ``record_ids`` (primary-key lookups, not a collection walk).
+
+    An event's version may be in a compressed block; without ``hashes`` such a
+    record comes without its ``content_hash``, which is far cheaper.
+    """
     if not record_ids:
         return {}
+    if collection == "session_events":
+        return {record_id: row_to_dict(row) for record_id, row in
+                session_event_store.records(cursor, record_ids, hashes=hashes).items()}
     placeholders = ", ".join(["%s"] * len(record_ids))
     cursor.execute(f"SELECT * FROM sync_records WHERE collection = %s AND record_id IN ({placeholders})",
                    (collection, *record_ids))
@@ -1637,14 +1619,22 @@ def records_for_ids(cursor, collection: str, record_ids: List[str]) -> Dict[str,
 
 
 def records_with_prefixes(cursor, collection: str, prefixes: List[str]) -> Dict[str, dict]:
-    """Records whose id starts with one of ``prefixes`` (``session_id|`` for session children)."""
+    """Records whose id starts with one of ``prefixes`` (``session_id|`` for session children).
+
+    For ``session_events`` the prefixes are whole chats, the caller holds their
+    counter rows, and a packed record has no ``content_hash``.
+    """
     if not prefixes:
         return {}
+    packed: Dict[str, dict] = {}
+    if collection == "session_events":
+        for prefix in prefixes:
+            packed.update(session_event_store.packed_records(cursor, prefix.removesuffix("|")))
     likes = " OR ".join(["record_id LIKE %s ESCAPE '!'"] * len(prefixes))
     patterns = [prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%" for prefix in prefixes]
     cursor.execute(f"SELECT * FROM sync_records WHERE collection = %s AND ({likes})", (collection, *patterns))
-    return {r["record_id"]: row_to_dict(r) for r in cursor.fetchall()
-            if any(r["record_id"].startswith(prefix) for prefix in prefixes)}
+    return {**packed, **{r["record_id"]: row_to_dict(r) for r in cursor.fetchall()
+                         if any(r["record_id"].startswith(prefix) for prefix in prefixes)}}
 
 
 def count_records(_conn=None) -> Dict[str, int]:
@@ -2269,10 +2259,7 @@ def clear_transcript_repair(cursor, session_id: str) -> None:
 def max_event_seq(session_id: str) -> int:
     """The highest seq this worker holds for a session (0 for none)."""
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT MAX(seq) AS s FROM session_events WHERE session_id = %s", (session_id,))
-        row = cursor.fetchone()
-        return int(row["s"] or 0) if row else 0
+        return session_event_store.last_seq(conn.cursor(), session_id)
 
 
 def finish_backfill(generation: int, _conn=None) -> bool:
