@@ -113,7 +113,7 @@ async function harness(viewport, touch) {
 	await shot(run.page, '2-ready');
 	await button(run.page).click();
 	await run.page.waitForTimeout(150);
-	check(JSON.stringify(run.state.posts) === JSON.stringify([{ action: 'install' }]), 'second click installs once', run.state.posts);
+	check(JSON.stringify(run.state.posts) === JSON.stringify([{ action: 'install', targets: { app: ['local', 'unraid'], providers: [] } }]), 'second click installs once, on the two workers shown', run.state.posts);
 	check(run.errors.length === 0, 'no page errors', run.errors);
 	await run.context.close();
 

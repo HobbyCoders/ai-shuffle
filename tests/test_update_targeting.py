@@ -630,7 +630,9 @@ def test_work_that_starts_at_the_last_moment_keeps_the_restart_waiting(waiting):
             return await answer(device, kind, body, **kwargs)
         waiting.remote.side_effect = call
         waiting.work.clear()
-        await asyncio.sleep(0.1)
+        async with asyncio.timeout(10):
+            while len(waiting.told) < 2:  # it started, and took that back
+                await asyncio.sleep(0.01)
         await asyncio.gather(*fleet._change_tasks)
         assert not task.done() and updates._desktop_request is None and fleet.progress.load() is None
         assert waiting.told[1][0]["discarded"] == waiting.told[0][0]["install"]["id"]
