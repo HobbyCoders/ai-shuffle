@@ -178,13 +178,13 @@ def _read_all_again(world: World) -> int:
 
 
 def test_more_in_constant_use_than_fits_is_not_read_over_and_over(world: World) -> None:
-    for index in range(60):  # 1,920 MB
+    for index in range(45):  # 1,440 MB: more than the ceiling, less than the bound
         world.file(f"piece-{index:03}", 32)
     read = []
     for _ in range(4 * 60):
         world.step()
         read.append(_read_all_again(world))
-    learnt = 60 * 32 * MB  # each piece has to come back once before it is known to be in use
+    learnt = 45 * 32 * MB  # each piece has to come back once before it is known to be in use
     assert sum(read) <= learnt + len(read) * 64 * MB
     assert max(read[60:]) <= 64 * MB
     for _ in range(4 * 60 * 6):  # the first line said what was given back while it learnt
@@ -198,13 +198,13 @@ def test_more_in_constant_use_than_fits_is_not_read_over_and_over(world: World) 
 
 
 def test_a_set_too_large_to_visit_in_an_hour_stays_known_to_be_in_use(world: World) -> None:
-    for index in range(200):
+    for index in range(45):  # two of them a pass
         world.file(f"piece-{index:03}", 32)
     read = []
     for _ in range(4 * 60):
-        world.step(60)
+        world.step(300)
         read.append(_read_all_again(world))
-    assert sum(read[:7]) >= 200 * 32 * MB  # by now each came back once
+    assert sum(read[:7]) >= 45 * 32 * MB  # by now each came back once
     assert max(read[7:]) <= 64 * MB
     # The kernel lets go of nothing, then of a part: what stays is still known to be in use.
     world.kept = 32 * MB
@@ -244,14 +244,13 @@ def test_a_fast_scan_is_noticed_and_held_while_it_reads(world: World) -> None:
 
 
 def test_passes_one_after_the_other_share_one_budget(world: World) -> None:
-    for index in range(200):  # 6,400 MB in constant use
+    for index in range(45):  # 1,440 MB in constant use: below the bound
         world.file(f"piece-{index:03}", 32)
     read, looks = [], []
     for _ in range(600):
         looks.append(_looks(world))
         read.append(_read_all_again(world))
-    learnt = next(second for second in range(600) if sum(read[:second]) >= 200 * 32 * MB)
-    assert learnt <= 10  # at once: nothing was known to be in use yet
+    learnt = next(second for second in range(600) if sum(read[:second]) >= 45 * 32 * MB)
     after = read[learnt + 15:]
     assert all(sum(after[at:at + 15]) <= 64 * MB for at in range(0, len(after) - 15, 15))
     assert sum(looks[learnt + 15:]) <= len(after) // 15 + 1
@@ -304,6 +303,34 @@ def test_holds_until_it_is_told_to_stop_and_survives_its_errors(
     stopping.set()
     thread.join(10)
     assert not thread.is_alive() and failures
+
+
+def _read_some_again(world: World, megabytes: int, start: int) -> int:
+    """The next missing pieces from ``start`` on, as a reader that goes round and round. Returns where it stopped."""
+    names = sorted(world.cached)
+    for index in range(start, start + len(names)):
+        name = names[index % len(names)]
+        if megabytes <= 0:
+            return index
+        megabytes -= (32 * MB - world.cached[name]) // MB
+        world.cached[name] = 32 * MB
+    return start
+
+
+def test_a_reader_faster_than_the_budget_cannot_push_the_cache_past_the_bound(world: World) -> None:
+    for index in range(200):  # 6,400 MB in constant use
+        world.file(f"piece-{index:03}", 32)
+    after, given, place = [], [], 0
+    for _ in range(200):
+        before = world.total()
+        world.step()
+        after.append(world.total())
+        given.append(before - world.total())
+        place = _read_some_again(world, 300, place)  # between two passes, and the budget is 64
+    assert all(total <= CEILING * 3 // 2 for total in after[6:])
+    # Only what is over the bound goes beyond the budget: no more than was read, and one piece.
+    assert max(given[7:]) <= 320 * MB + 32 * MB
+    assert min(after[7:]) >= CEILING * 3 // 2 - 64 * MB - 32 * MB
 
 
 def test_all_that_was_given_back_counts_until_it_is_read_again(world: World) -> None:

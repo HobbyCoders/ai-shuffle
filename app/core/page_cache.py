@@ -52,7 +52,8 @@ PASS_SECONDS = 3.0
 PASS_BYTES = 1024**3
 # And what it may cost the disk: bytes that were read again after they were last
 # given back, and so probably will be once more. This bounds repeated reading on any
-# disk. A worker that keeps reading more than that may stand above the ceiling.
+# disk. A worker that keeps reading more than that may stand above the ceiling, by up
+# to half of it: what is over that goes at any cost.
 # Per INTERVAL_SECONDS, however many passes there are in it.
 READ_AGAIN_BYTES = 64 * 1024**2
 # How long to wait for what was given back to be read again.
@@ -264,7 +265,7 @@ class FileCacheCeiling:
         for key in sorted((key for key in seen if pieces[key].clean), key=lambda key: (
                 pieces[key].again / pieces[key].clean, pieces[key].grew, -pieces[key].clean)):
             piece = pieces[key]
-            in_use = self._cost + piece.again > READ_AGAIN_BYTES
+            in_use = self._cost + piece.again > READ_AGAIN_BYTES and total - freed <= self._limit
             if in_use or freed >= wanted or freed + piece.cached > PASS_BYTES:
                 break
             if given := self._drop(key, now):

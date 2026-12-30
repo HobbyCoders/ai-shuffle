@@ -256,7 +256,8 @@ the app and run until it stops.
   to be read again after the last time. The second limit keeps any disk, a slow one included,
   from reading the same pages over and over. So the cache may stand above the ceiling
   for minutes after a large scan, and for as long as the app really keeps reading
-  more than fits. A pass takes 3 seconds at most and goes on where it stopped.
+  more than fits, but only up to 1.5 GB: what is over that is given back whatever it
+  costs. A pass takes 3 seconds at most and goes on where it stopped.
 
 The first two apply on every platform (huge pages exist on Linux only), the last two in
 Linux containers, the ceiling only with cgroup v2.
