@@ -15,7 +15,7 @@ from psycopg2.extras import Json, RealDictCursor
 
 from app.core.harness_reminders import _CLOSE_LINE, _OPEN_LINE
 from app.db import base, history_indexing, search_index, session_recall, sessions
-from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401
+from tests.db.postgres_harness import build_search_indexes, pg_schema, requires_real_pg  # noqa: F401
 from tests.db.test_session_recall_postgres import PREFIX, _backfill_all, clean  # noqa: F401
 
 pytestmark = requires_real_pg
@@ -112,7 +112,7 @@ def test_several_words_do_not_read_the_messages():
     found, before = _pages_read("zebra qxwvk")
     assert found == [] and before["fluid_session_nodes"] > 10 * CHATS * MESSAGES  # correct while the index is missing
 
-    assert search_index.run_pass() and search_index.ready()
+    build_search_indexes()
     found, several = _pages_read("zebra qxwvk")
     assert found == [] and several.get("fluid_session_nodes", 0) <= 3 * CHATS, several  # looked up per chat
     found, one = _pages_read("qxwvk")
@@ -144,7 +144,7 @@ def test_only_the_newest_chats_are_looked_up_when_they_fill_the_page(query):
     newest = [f"{PREFIX}chat{chat:03}" for chat in reversed(range(chats))][:20]
     found, before = _pages_read(query)
     assert found == newest and before["session_recall_text"] > table * 0.9
-    assert search_index.run_pass()
+    build_search_indexes()
     found, after = _pages_read(query)
     assert found == newest and after["session_recall_text"] < table * 0.4, (table, before, after)
 
@@ -160,7 +160,7 @@ def test_a_page_that_fills_later_does_not_list_all_older_chats(monkeypatch):
         cur = conn.cursor()
         cur.execute("UPDATE sessions SET updated_at = to_timestamp(right(id, 3)::int) WHERE id LIKE %s", (PREFIX + "%",))
         cur.execute("VACUUM ANALYZE session_recall_text")
-    assert search_index.run_pass()
+    build_search_indexes()
 
     class Listing(RealDictCursor):
         def execute(self, sql, params=None):
@@ -199,7 +199,7 @@ def test_more_batches_do_not_repeat_the_reads(monkeypatch, query):
                     "SELECT 's', %s || (%s + 1 + n %% %s), 'unfinished' || n, %s, 0, %s FROM generate_series(1, 3000) n",
                     (PREFIX, ours, theirs, session_recall.PENDING, "y" * 700))
     try:
-        assert search_index.run_pass()
+        build_search_indexes()
         with closing(_autocommit()) as conn:
             for table in ("session_store_entries", "session_messages", "session_recall_text"):
                 conn.cursor().execute(f"VACUUM ANALYZE {table}")
@@ -234,7 +234,7 @@ def test_words_that_are_not_together_are_looked_up_a_few_times_only(monkeypatch,
         cur.execute("UPDATE sessions SET updated_at = to_timestamp(right(id, 3)::int) WHERE id LIKE %s", (PREFIX + "%",))
         # Pieces that wait in the list of new ones would be read by every use of the index.
         cur.execute("VACUUM ANALYZE session_recall_text")
-    assert search_index.run_pass()
+    build_search_indexes()
 
     read = {}
     for size in (chats, 5):  # one batch, and forty
@@ -256,7 +256,7 @@ def test_candidates_are_not_gone_through_again_for_every_chat(message):
     with closing(_autocommit()) as conn:
         for table in ("fluid_session_nodes", "session_recall_text"):
             conn.cursor().execute(f"VACUUM ANALYZE {table}")
-    assert search_index.run_pass()
+    build_search_indexes()
 
     found, nodes = _executed("zebra crossing")
     assert found == []
@@ -281,7 +281,7 @@ ODD = [None, 1, "text", [], [1], {}, {"content": None}, {"content": 5}, {"conten
 
 def test_any_message_can_be_written_and_the_index_knows_the_right_ones():
     ends = [None, True, "4", [], {}, -1, 0, 0.5, 3, 4, 10 ** 30, -10 ** 30]
-    assert search_index.run_pass()
+    build_search_indexes()
     messages = [*ODD, *({"role": "user", "submitted_prompt": end, **(odd if isinstance(odd, dict) else {})}
                         for end in ends for odd in [*ODD, {"content": [{"kind": "text", "text": "one"}, {"kind": "text", "text": "two"}]}])]
     _write(*(("odd", message) for message in messages))
@@ -298,6 +298,23 @@ def test_any_message_can_be_written_and_the_index_knows_the_right_ones():
     assert listed["indexscan"] == listed["seqscan"]
     both = [n for n, m in enumerate(messages) if isinstance(m, dict) and str(m.get("content")).count("'two'")]
     assert [messages[n]["submitted_prompt"] for n in both if n in listed["indexscan"]] == [4, 10 ** 30]
+
+
+def test_a_set_up_outlasts_a_table_that_is_busy(monkeypatch):
+    """``build_search_indexes`` goes on where the one pass of a set-up would have failed the test."""
+    one_pass, passes = search_index.run_pass, []
+    with closing(_autocommit()) as other:
+        other.autocommit = False
+        other.cursor().execute("LOCK TABLE session_recall_text IN SHARE UPDATE EXCLUSIVE MODE")  # as autovacuum does
+
+        def run_pass():
+            passes.append(one_pass())
+            other.rollback()
+            return passes[-1]
+
+        monkeypatch.setattr(search_index, "run_pass", run_pass)
+        build_search_indexes()
+    assert passes[0] is False and passes[-1] is True
 
 
 def test_the_build_waits_while_the_table_is_rebuilt():

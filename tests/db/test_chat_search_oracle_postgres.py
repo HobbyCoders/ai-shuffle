@@ -18,7 +18,7 @@ from psycopg2.extras import Json, execute_values
 
 from app.core.harness_reminders import HARNESS_REMINDER_OPENERS, search_visible_text
 from tests.db import chat_search_before
-from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401
+from tests.db.postgres_harness import build_search_indexes, pg_schema, requires_real_pg  # noqa: F401
 from tests.db.test_session_recall_postgres import PREFIX, _backfill_all, clean  # noqa: F401
 from tests.db.test_session_search_oracle_postgres import cut  # noqa: F401
 
@@ -218,7 +218,7 @@ def search_indexes(clean, request):
     _backfill_all()
     assert recall_index_retirement.run_pass(seconds=10)
     if request.param.startswith("with "):
-        assert search_index.run_pass() and search_index.ready()
+        build_search_indexes()
     yield
     drop()
 
