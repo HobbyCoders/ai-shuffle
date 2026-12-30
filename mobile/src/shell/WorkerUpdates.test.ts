@@ -721,6 +721,16 @@ describe('Claude Code and Antigravity', () => {
 		expect(bell.success).not.toHaveBeenCalled();
 	});
 
+	it('names only the worker that checks before it downloads', async () => {
+		await openSheet(snap([pc(), nas({ phase: 'checking', version: null, role: 'preparing', label: 'Checking for updates…' })]));
+		expect((await next(/^Checking…/)).textContent).toMatch(/Checking…\s*ServerWorker\s*$/);
+	});
+
+	it('say in one line that several are being updated', async () => {
+		await openSheet(snap([pc(), nas({ providers: [claude({ state: 'updating' }), claude({ provider: 'antigravity', name: 'Antigravity', state: 'updating' })] })]));
+		expect(row('ServerWorker').textContent).toContain('Claude Code Updating… Antigravity Updating…');
+	});
+
 	it('go along with a download, whose step names their workers too', async () => {
 		await openSheet(snap([pc(offer), nas({ providers: [claude()] })]));
 		expect((await next(/^Download update/)).textContent).toMatch(/DesktopWorker and ServerWorker\s*$/);

@@ -80,7 +80,8 @@ export function updateStep(u: UpdateControl, workers: Listed): UpdateStep | null
 		const checks = preparing.length ? preparing.every((row) => row.worker.phase === 'checking' || u.checking) : !u.available;
 		const restarts = !preparing.length && (u.ready || u.restartWaits.length > 0);
 		return step(restarts ? 'Requesting restart…' : checks ? 'Checking…' : 'Downloading update…', { busy: true, note: '',
-			scope: !checks && preparing.length ? list(preparing.map((row) => updateName(row.worker, workers))) : updateScope(u, workers, restarts ? 'install' : checks ? 'check' : 'download') });
+			// A download begins with a check: only the workers it was sent to are at it, unless this screen asked all to check.
+			scope: preparing.length && !(checks && u.checking) ? list(preparing.map((row) => updateName(row.worker, workers))) : updateScope(u, workers, restarts ? 'install' : checks ? 'check' : 'download') });
 	}
 	const answer = answerText(u, workers);
 	// Downloading or restarting again would fail the same way.
@@ -151,7 +152,7 @@ export function updateLine(u: UpdateControl, worker: ConnectionWorker): string {
 		return target.status === 'waiting' ? 'Restarting…' : target.status === 'error' ? target.message : '';
 	}
 	const providers = (row.worker.providers ?? []).filter((item) => outstanding(item) || item.state === 'updating').map(providerLine);
-	return [appLine(row), ...providers].filter(Boolean).map(sentence).join('. ');
+	return [appLine(row), ...providers].filter(Boolean).map(sentence).join('. ').replaceAll('…. ', '… ');
 }
 /** AI Shuffle's own update there. */
 function appLine(row: WorkerRow): string {
