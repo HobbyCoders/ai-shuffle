@@ -405,6 +405,16 @@ describe('a reader scrolling up while a reply streams', () => {
 		expect(v.savedTop()).toBe(300);
 	});
 
+	it('keeps a jump up without any input once the turn has ended', async () => {
+		const v = await shortAnchoredTurn();
+		await v.update({ ...turn(4, 0), isStreaming: false, liveTurnId: null });
+		await v.drag(0);
+		await v.frame();
+		await v.jumpTo(300);
+		await v.frame();
+		expect(v.read()).toMatchObject({ scrollTop: 300, following: false });
+	});
+
 	/** A long reply followed at its end, both scroll baselines taken there and our own scrolling over. */
 	async function longFollowedTurn() {
 		const v = view({ clientHeight: 600, scrollTop: 0, proseEnd: 4000, anchorTop: 100, bubbles: [], banner: 0 }, false);

@@ -1507,7 +1507,8 @@
 	}
 
 
-	/** Bumped on every change to the transcript's DOM (the MutationObserver below). */
+	/** Bumped when the transcript may have folded or grown: every change to its DOM
+	 *  while a turn runs, and each new row, start and end of one. */
 	let transcriptRevision = 0;
 	// Read the current scroll geometry as plain metrics for the pure decision
 	// helpers in auto-scroll.ts.
@@ -1870,12 +1871,14 @@
 		if (!currentTurnAnchorId && !shouldAutoScroll) return;
 		// The reader is moving the transcript up (Tab to a button above, find in
 		// page) and its scroll event is still to come. Following now would undo the
-		// move before anything saw it. Only their input says so, never the position:
-		// this runs because the transcript changed, and a fold whose room the next
-		// words fill again leaves the view just as far up at the same height.
+		// move before anything saw it. While a turn runs only their input says so,
+		// never the position: a run that folds and the next words filling its room
+		// leave the view just as far up at the same height. At rest nothing folds,
+		// and a move without input (voice control, a screen reader) is theirs too.
 		const metrics = readScrollMetrics();
 		if (metrics && !windowShifting && !pendingScrollToBottom &&
-			readerIsScrolling() && isReaderScrollUp(lastKnownScrollTop, metrics)) {
+			((readerIsScrolling() && isReaderScrollUp(lastKnownScrollTop, metrics)) ||
+				(!$activeSession.isStreaming && lastScrollMetrics && !nextStickToBottom(true, lastScrollMetrics, metrics)))) {
 			readerMoved = true; // handleScroll saves the place and pages for it.
 			return disengageAutoScroll();
 		}
@@ -2263,6 +2266,7 @@
 			// selecting text past the top edge scrolls too.
 			pointerScrolling = e.pointerType !== 'touch' && e.button <= 1 &&
 				e.target instanceof Node && !!containerRef?.contains(e.target);
+			finding = false;
 			// Autoscroll goes on after its button is released, until the next press.
 			autoscrolling = pointerScrolling && e.button === 1;
 		};
@@ -2273,7 +2277,7 @@
 				(e.target.isContentEditable || !!e.target.closest('input, textarea, select'));
 			// Tab scrolls to what it focuses, from a text field too.
 			if (e.key === 'Tab' || isScrollUpKey(e, editing)) keyScrollingUntil = performance.now() + KEY_SCROLL_MS;
-			// A later key that reaches the page says the find bar is not in use.
+			// A later key or press that reaches the page says the find bar is not in use.
 			finding = isFindKey(e);
 		};
 		const focused = () => { finding = false; };
@@ -3237,6 +3241,7 @@
 		}
 		const boundary = `${s.sessionId}:${s.messages.length}:${s.isStreaming}:${s.liveTurnId}:${bannerError}:${tailSendRevision}:${s.queuedMessages.map(m => `${m.id}:${m.status ?? ''}`).join(',')}`;
 		const unchanged = boundary === layoutBoundary;
+		if (!unchanged) transcriptRevision++;
 		layoutBoundary = boundary;
 		// lastKnownScrollTop still belongs to the outgoing/cleared slice here.
 		const follow = !unchanged && !resetFloor && untrack(() => isMounted && shouldAutoScroll) && !!containerRef;
@@ -3265,7 +3270,7 @@
 	$effect(() => {
 		if (!chatColumnRef) return;
 		const observer = new MutationObserver(() => {
-			transcriptRevision++;
+			if ($activeSession.isStreaming) transcriptRevision++;
 			if (windowShifting || settleReaderDisclosure()) return;
 			// Size controls for scrolled-up readers too, without moving them.
 			if (!currentTurnAnchorId) refreshLatestTurnTailReserve();

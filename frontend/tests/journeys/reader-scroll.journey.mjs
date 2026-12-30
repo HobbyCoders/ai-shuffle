@@ -195,6 +195,7 @@ const back = {
 
 const longTurn = {
 	name: 'long-turn', throttles: ['fast'],
+	allow: [{ kind: 'layout_shift', reason: 'the working pill moves a little with each of seventy rounds, which adds up over a turn this long' }],
 	async setup(ctx) {
 		await openNewChat(ctx, { project: PROJECT });
 		await pickAccess(ctx.page, 'Bypass');
