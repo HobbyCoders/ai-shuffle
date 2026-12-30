@@ -869,9 +869,11 @@ Claude Code transcripts as well, and stops at a full page:
     searchable chats. PostgreSQL uses it only while the query has exactly its condition,
     `search_index.JOINED_PROMPT`. Its build waits while `fluid_session_nodes__rebuild` exists.
   - `idx_session_recall_text_session` finds the pieces of given chats. With it the
-    candidates are listed per batch of chats too, newest first, instead of over all chats.
+    pieces are listed per batch of chats too, newest first, instead of over all chats.
     PostgreSQL combines it with a trigram index; it never does so with the table's other
     indexes, because they share the condition `source = 'n'` with the trigram index.
+    For the same reason Claude Code entries cannot be looked up by word for a few chats.
+    They, and the rows held only in part, are listed once per search for all its batches.
 
   What stays expensive is a phrase of common words that few chats hold: a trigram index
   knows that the words are in a piece, not that they are next to each other, so every piece

@@ -14,7 +14,7 @@ import pytest
 from psycopg2.extras import Json, RealDictCursor
 
 from app.core.harness_reminders import _CLOSE_LINE, _OPEN_LINE
-from app.db import base, history_indexing, search_index, sessions
+from app.db import base, history_indexing, search_index, session_recall, sessions
 from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401
 from tests.db.test_session_recall_postgres import PREFIX, _backfill_all, clean  # noqa: F401
 
@@ -65,7 +65,7 @@ def _joined_prompt(*texts):
             "content": [{"kind": "text", "text": text} for text in (*texts, NOTE)]}
 
 
-def _pages_read(query):
+def _pages_read(query, **filters):
     """``{table: pages}`` of all statements of one search, stored-aside long values included."""
     pages = {}
 
@@ -79,14 +79,14 @@ def _pages_read(query):
 
     class Explaining(RealDictCursor):
         def execute(self, sql, params=None):
-            if sql.lstrip().startswith(("SELECT", "WITH")) and "set_config" not in sql:
+            if sql.lstrip(" \n(").startswith(("SELECT", "WITH")) and "set_config" not in sql:
                 super().execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params)
                 add(self.fetchone()["QUERY PLAN"][0]["Plan"])
             super().execute(sql, params)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sessions, "get_cursor", lambda conn: conn._conn.cursor(cursor_factory=Explaining))
-        rows, _ = sessions.search_sessions_paginated(query)
+        rows, _ = sessions.search_sessions_paginated(query, **filters)
     return [row["id"] for row in rows], pages
 
 
@@ -135,6 +135,48 @@ def test_only_the_newest_chats_are_looked_up_when_they_fill_the_page(query):
     assert search_index.run_pass()
     found, after = _pages_read(query)
     assert found == newest and after["session_recall_text"] < table * 0.4, (table, before, after)
+
+
+@pytest.mark.parametrize("query", ["zebra", "zebra crossing"])
+def test_more_batches_do_not_repeat_the_reads(monkeypatch, query):
+    """Another project's Claude Code entries, messages and unfinished pieces are candidates. The
+    searched project has none, so every batch is looked at, and none may list those again."""
+    ours, theirs, project = 40, 30, PREFIX + "project"
+    text = "a zebra crossing " + "x" * 700
+    entry = {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("INSERT INTO projects(id, name, path) VALUES (%s, 'p', %s) ON CONFLICT DO NOTHING", (project,) * 2)
+        cur.execute("INSERT INTO sessions(id, sdk_session_id, title, status, project_id) "
+                    "SELECT %s || n, %s || n, 'Untitled', 'active', CASE WHEN n <= %s THEN %s END FROM generate_series(1, %s) n",
+                    (PREFIX, PREFIX, ours, project, ours + theirs))
+        cur.execute("INSERT INTO session_store_entries(project_key, session_id, entry) "
+                    "SELECT 'p', %s || (%s + 1 + n %% %s), %s FROM generate_series(1, 3000) n",
+                    (PREFIX, ours, theirs, Json(entry)))
+        cur.execute("INSERT INTO session_messages(session_id, role, content) "
+                    "SELECT %s || (%s + 1 + n %% %s), 'assistant', %s FROM generate_series(1, 3000) n",
+                    (PREFIX, ours, theirs, text))
+        # Still to be cut into pieces: a candidate of its chat, whatever it holds.
+        cur.execute("INSERT INTO session_recall_text(source, session_id, row_key, part, ts, body) "
+                    "SELECT 's', %s || (%s + 1 + n %% %s), 'unfinished' || n, %s, 0, %s FROM generate_series(1, 3000) n",
+                    (PREFIX, ours, theirs, session_recall.PENDING, "y" * 700))
+    try:
+        assert search_index.run_pass()
+        with closing(_autocommit()) as conn:
+            for table in ("session_store_entries", "session_messages", "session_recall_text"):
+                conn.cursor().execute(f"VACUUM ANALYZE {table}")
+        read = {}
+        for size in (ours, 4):  # one batch, and ten
+            monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", (size, size))
+            found, read[size] = _pages_read(query, project_id=project)
+            assert found == []
+        for table in ("session_store_entries", "session_messages", "session_recall_text"):
+            assert 0 < read[4][table] < 2 * read[ours][table], (table, read)
+        assert len(_pages_read(query)[0]) == 20
+    finally:
+        with base.get_db() as conn:
+            conn.cursor().execute("DELETE FROM sessions WHERE project_id = %s", (project,))
+            conn.cursor().execute("DELETE FROM projects WHERE id = %s", (project,))
 
 
 ODD = [None, 1, "text", [], [1], {}, {"content": None}, {"content": 5}, {"content": [None, 3, "x", [], {}]},
