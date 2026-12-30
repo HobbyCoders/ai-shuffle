@@ -525,11 +525,34 @@ describe('HTML preview fit to content', () => {
 		const s = sizer();
 		const frames: number[] = [];
 		if (late) s.giveUp();
-		for (let now = 0; now < 3000; now += 50) {
-			if (s.report(orientation(s.height), s.height, now) !== 'none') frames.push(s.height);
+		for (let turn = 0; turn < 60; turn++) {
+			if (s.report(orientation(s.height), s.height, 360) !== 'none') frames.push(s.height);
 		}
 		expect(frames).toEqual(late ? [260, 440, 260, 440, 260, 440, 540] : [440, 260, 440, 260, 440, 260, 540]);
 		expect(state(s)).toEqual(pinned);
+	});
+
+	// A grid of squares beside a panel moved in steps, then more of the same.
+	const reflows = [1792, 1144, 1232, 1320, 922, 980, 1037, 710, 747, 1320, 747, 1320, 747, 1320, 747];
+	it('never pins a page that agrees with each new width it is given', () => {
+		const s = sizer();
+		reflows.forEach((height, i) => {
+			s.report(height, s.height, 720 - 32 * i);
+			while (s.mode === 'probing') s.report(height, s.height, 720 - 32 * i);
+			s.report(height, s.height, 720 - 32 * i);
+			expect(state(s)).toEqual(['fit', height, false]);
+		});
+	});
+
+	it('never pins a page dragged to a new width on every report', () => {
+		const s = sizer({ height: 1792 });
+		let width = 720;
+		for (let i = 0; i < 60; i++) {
+			s.report(reflows[i % reflows.length], s.height, --width);
+			expect(s.mode).not.toBe('fixed');
+		}
+		for (let i = 0; i < 3; i++) s.report(1144, s.height, width);
+		expect(state(s)).toEqual(['fit', 1144, false]);
 	});
 
 	it('never pins a page that animates one way', () => {
@@ -537,20 +560,21 @@ describe('HTML preview fit to content', () => {
 			const s = sizer(), from = step < 0 ? 900 : 200;
 			// Each report is in a frame one step behind, so the sizer keeps probing.
 			let probes = 0;
-			for (let i = 0; i <= 60; i++) if (s.report(from + step * i, s.height, i * 16) === 'probe') probes++;
-			s.report(from + step * 60, s.height, 1000);
+			for (let i = 0; i <= 60; i++) if (s.report(from + step * i, s.height, 720) === 'probe') probes++;
+			s.report(from + step * 60, s.height, 720);
 			expect(probes, `step ${step}`).toBeGreaterThan(step > 0 ? 2 : 0);
 			expect(state(s), `step ${step}`).toEqual(['fit', from + step * 60, false]);
 		}
 	});
 
-	it('never pins a page whose reader opens and closes a section', () => {
+	it.each([[620, 300], [300.4, 20]])('never pins a page whose section opens and closes (%d, %d)', (open, closed) => {
+		// No clock here: only that each size is confirmed before the next.
 		const s = sizer();
-		for (let second = 0; second < 30; second++) {
-			const height = second % 2 ? 620 : 300;
-			s.report(height, s.height, second * 1000);
-			s.report(height, s.height, second * 1000 + 20);
-			expect(state(s)).toEqual(['fit', height, false]);
+		for (let turn = 0; turn < 60; turn++) {
+			const height = turn % 2 ? open : closed;
+			s.report(height, s.height, 720);
+			s.report(height, s.height, 720);
+			expect(state(s)).toEqual(['fit', Math.max(HTML_PREVIEW_MIN_HEIGHT, Math.ceil(height)), false]);
 		}
 	});
 
@@ -562,7 +586,7 @@ describe('HTML preview fit to content', () => {
 			t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
 			return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
 		};
-		type Page = { at: (viewport: number, now: number) => number; grows?: number[]; ends: number | 'pinned'; mayPin?: boolean; slowLoop?: boolean };
+		type Page = { at: (viewport: number, now: number) => number; grows?: number[]; ends: number | 'pinned'; mayPin?: boolean; };
 		const kinds: Record<string, (r: () => number) => Page> = {
 			fixed: (r) => { const h = 20 + Math.floor(r() * (r() < 0.1 ? 40_000 : 3000)); return { at: () => h, ends: h }; },
 			'100vh': () => ({ at: (viewport) => viewport, ends: 'pinned' }),
@@ -573,7 +597,7 @@ describe('HTML preview fit to content', () => {
 			},
 			'flips with its frame': (r) => {
 				const width = 330 + Math.floor(r() * 700), low = 40 + Math.floor(r() * (width - 41)), high = width + Math.floor(r() * 1500);
-				return { at: (viewport) => (viewport >= width ? low : high), ends: 'pinned', slowLoop: true };
+				return { at: (viewport) => (viewport >= width ? low : high), ends: 'pinned' };
 			},
 			growing: (r) => {
 				const from = 40 + Math.floor(r() * 400);
@@ -593,7 +617,7 @@ describe('HTML preview fit to content', () => {
 				const viewport = frame, height = page.at(viewport, now);
 				if (height <= 0 || reported === `${height}/${viewport}`) return;
 				reported = `${height}/${viewport}`;
-				later(r() * 30, () => apply(s.report(height, viewport, now)));
+				later(r() * 30, () => apply(s.report(height, viewport, 720)));
 			});
 			const apply = (action: string) => {
 				if (s.height !== frame) { frame = s.height; moves++; measure(); }
@@ -609,9 +633,7 @@ describe('HTML preview fit to content', () => {
 				now = next.when;
 				next.run();
 			}
-			// A flip answered seconds late is no faster than a reader's click, so a
-			// loop can outlast a few slow answers before it is caught.
-			expect(moves, `${kind}, seed ${seed}: frame moves`).toBeLessThanOrEqual(page.slowLoop ? 60 : 8);
+			expect(moves, `${kind}, seed ${seed}: frame moves`).toBeLessThanOrEqual(kind.startsWith('flips') ? 9 : 8);
 			// Content that grows while its probe is unanswered looks like a page that
 			// follows its frame: it may end in the scrollable pin, never cut short.
 			if (page.mayPin && s.mode === 'fixed') continue;

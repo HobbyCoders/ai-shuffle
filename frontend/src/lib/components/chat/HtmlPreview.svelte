@@ -103,7 +103,7 @@
 
 	function onSize(reported: number, viewport?: number) {
 		answered = true;
-		sync(sizer.report(reported, viewport));
+		sync(sizer.report(reported, viewport, clip?.clientWidth));
 	}
 	let clip = $state<HTMLElement | null>(null);
 	/** Bring an #anchor inside the (non-scrolling) inline page into view. */

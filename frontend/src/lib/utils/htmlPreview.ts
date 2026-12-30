@@ -441,9 +441,8 @@ export const HTML_PREVIEW_PROBE_STEP = 96;
 /** Generous: browsers throttle offscreen cross-origin frames, which answer late. */
 export const HTML_PREVIEW_PROBE_MS = 600;
 const SUSPICION_STREAK = 3;
-/** This many changes of direction within this long is a page and its frame chasing each other. */
+/** This many changes of direction, none of them settled on, is a page and its frame chasing each other. */
 const LOOP_REVERSALS = 6;
-const LOOP_MS = 3000;
 /** Sub-pixel layout can put innerHeight a pixel or two off the frame height. */
 const STALE_TOLERANCE = 2;
 
@@ -466,7 +465,8 @@ const clampHeight = (height: number) => Math.min(HTML_PREVIEW_MAX_HEIGHT, Math.m
  * and scrolls inside, for good: moving a pinned frame again could move the page
  * and start over. One that does not follow (an animation, a chart drawing in)
  * goes on fitting, and needs a longer streak to be probed again. A page that
- * answers every fit with a size on the other side of it is pinned too.
+ * answers every fit with a size on the other side of it is pinned too; one that
+ * settled reports the height it was just given, however soon it changes again.
  */
 export class HtmlPreviewSizer {
 	height: number;
@@ -478,9 +478,11 @@ export class HtmlPreviewSizer {
 	private threshold = SUSPICION_STREAK;
 	/** Started from a remembered pin: the first mismatch is probed at once. */
 	private suspect = false;
-	/** The last fitted height, whether it was a move up, and when fits last changed direction. Probes are the sizer's own moves and do not count. */
+	/** The last fitted height and whether it was a move up. Probes are the sizer's own moves and do not count. */
 	private fitted: { height: number; up?: boolean };
-	private reversals: number[] = [];
+	/** Changes of direction since the page last agreed with its frame, or was given another width. */
+	private reversals = 0;
+	private width?: number;
 
 	/**
 	 * `height` reserves a remembered size and starts fitting from it. A
@@ -515,12 +517,15 @@ export class HtmlPreviewSizer {
 	/**
 	 * Apply a size report. `viewport` is the frame height the page measured
 	 * against (it can lag behind resizes); without it, the current height.
-	 * `now` is in milliseconds.
+	 * `width` is the frame's now: a page being resized reflows to a new height
+	 * each time, before it could agree with any.
 	 */
-	report(raw: number, viewport?: number, now = performance.now()): HtmlPreviewSizerAction {
+	report(raw: number, viewport?: number, width?: number): HtmlPreviewSizerAction {
 		// Zero (height or viewport) is a document that has not laid out in its
 		// frame yet, not a real measurement.
 		if (this.mode === 'fixed' || !Number.isFinite(raw) || raw <= 0 || viewport === 0) return 'none';
+		if (width !== this.width) this.reversals = 0;
+		this.width = width;
 		const height = Math.ceil(raw);
 		const measured = viewport !== undefined && Number.isFinite(viewport) && viewport > 0 ? Math.round(viewport) : this.height;
 		// Measured in a frame size that has since changed: the page measures
@@ -535,12 +540,12 @@ export class HtmlPreviewSizer {
 			this.threshold *= 2;
 			this.mode = 'fit';
 			this.streak = 0;
-			return this.fit(height, now);
+			return this.fit(height);
 		}
 		if (this.mode === 'measuring' || this.mode === 'holding') {
 			if (Math.abs(height - measured) <= 1 || (this.suspect && height !== measured) || this.tallerThan(height, measured)) return this.probe(height, measured);
 			this.mode = 'fit';
-			return this.fit(height, now);
+			return this.fit(height);
 		}
 		// Two signatures of a page that follows its frame (or of content still
 		// growing): it is taller than the frame it was measured in, or it moved
@@ -554,14 +559,14 @@ export class HtmlPreviewSizer {
 		// Moving with the frame is the stronger sign, and a page that shrinks with
 		// it runs out of height within a few fits: probe that one at once.
 		this.streak = tracks ? Math.max(this.streak + 1, SUSPICION_STREAK) : height > measured + 1 ? this.streak + 1 : 0;
-		if (Math.abs(height - this.height) <= 1) return 'none';
+		if (Math.abs(height - this.height) <= 1) return this.agreed();
 		// A tall page jumping far past its frame is what a viewport follower
 		// does on every fit; content that loads late or a section opening on
 		// a long report grows by much less and is simply fitted.
 		if (this.streak >= this.threshold || (this.tallerThan(height, measured) && height > measured * 1.5)) {
 			return this.probe(height, measured);
 		}
-		return this.fit(height, now);
+		return this.fit(height);
 	}
 
 	/**
@@ -590,20 +595,23 @@ export class HtmlPreviewSizer {
 		return height > HTML_PREVIEW_TALL_HEIGHT && height > measured + 1;
 	}
 
-	private fit(height: number, now: number): HtmlPreviewSizerAction {
+	/** The page is as tall as its frame, or as the least a frame can be. */
+	private agreed(): HtmlPreviewSizerAction {
+		this.reversals = 0;
+		return 'none';
+	}
+
+	private fit(height: number): HtmlPreviewSizerAction {
 		// Past the ceiling a fitted frame would cut the page off with no way
 		// to reach the rest: scroll it inside instead.
 		if (height > HTML_PREVIEW_MAX_HEIGHT) return this.pin();
 		const next = clampHeight(height);
 		if (next !== this.fitted.height) {
 			const up = next > this.fitted.height;
-			if (this.fitted.up === !up) {
-				this.reversals = [...this.reversals.filter((at) => now - at < LOOP_MS), now];
-				if (this.reversals.length >= LOOP_REVERSALS) return this.pin();
-			}
+			if (this.fitted.up === !up && ++this.reversals >= LOOP_REVERSALS) return this.pin();
 			this.fitted = { height: next, up };
 		}
-		if (next === this.height) return 'none';
+		if (next === this.height) return this.agreed();
 		this.height = next;
 		return 'resize';
 	}
