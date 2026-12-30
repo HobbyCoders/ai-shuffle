@@ -46,7 +46,8 @@ def _saved_status(status, accepted):
 
 
 def _entries():
-    """{device_id: entry}. A file from before there were entries holds one install: its rows are their workers' number 0."""
+    """{device_id: entry}. A file from before there were entries holds one install: its rows are their workers' number 0.
+    A copy (``origin``) in that format is left out: the worker that was asked knows more, and tells."""
     # Under Docker agent isolation the service account owns what atomic_json wrote.
     with _lock, service_files():
         try:
@@ -54,7 +55,9 @@ def _entries():
             entries = {}
             for row in [*saved.get("workers", ()), *saved.get("cleared", ())]:
                 if "install" not in row:
-                    row = {**{key: saved[key] for key in ("completed_at", "origin") if key in saved}, **row,
+                    if saved.get("origin"):
+                        continue
+                    row = {**({"completed_at": saved["completed_at"]} if "completed_at" in saved else {}), **row,
                            "install": str(saved["id"]), "number": 0, "started_at": saved["started_at"] + 0,
                            "all_workers": len(saved["workers"]) > 1}
                     row["status"] = _saved_status(row.get("status"), row.get("accepted"))
@@ -70,9 +73,17 @@ def _save(entries):
     atomic_json(_path(), {**(_view(_shown(entries)) or {}), "cleared": cleared})
 
 
-def _shown(entries, known=None):
-    """``known``: the workers there are. One that was removed is neither shown nor passed on."""
-    return [row for row in entries.values() if row.get("status") != "cleared" and (known is None or row["device_id"] in known)]
+def _shown(entries):
+    return [row for row in entries.values() if row.get("status") != "cleared"]
+
+
+def prune(known):
+    """Forget the workers that are not ``known`` (None: cannot say), or one paired again would bring its old restart back."""
+    with _lock:
+        entries = _entries()
+        kept = {device: row for device, row in entries.items() if known is None or device in known}
+        if kept != entries:
+            _save(kept)
 
 
 def _view(rows):
@@ -106,9 +117,9 @@ def _again(row, held):
     return row
 
 
-def load(known=None, *, copies=True):
+def load(*, copies=True):
     """``copies``: also what was only heard of from other workers."""
-    return _view([row for row in _shown(_entries(), known) if copies or not row.get("origin")])
+    return _view([row for row in _shown(_entries()) if copies or not row.get("origin")])
 
 
 def begin(install, rows, *, all_workers=False, number=0, asking=False):
@@ -191,11 +202,11 @@ class SharedInstall(BaseModel):
     workers: list[SharedWorker] = Field(min_length=1, max_length=256)
 
 
-def shared(known=None, *, asking=False):
+def shared():
     """What this worker shows, for its peers. A restart asked of one worker alone is
-    nobody else's. ``asking``: with those that have not answered yet."""
+    nobody else's, and one that was not answered yet may never start."""
     now = time.time()
-    value = _view([row for row in _shown(_entries(), known) if row["all_workers"] and (asking or row.get("status") or not row.get("asking"))])
+    value = _view([row for row in _shown(_entries()) if row["all_workers"] and (row.get("status") or not row.get("asking"))])
 
     def age(row, key):
         return max(0, now - row[key]) if row.get(key) else None
@@ -210,10 +221,10 @@ def shared(known=None, *, asking=False):
                     for row in value["workers"]]}
 
 
-def cleared(known=None):
+def cleared():
     """What this worker shows no more, for its peers."""
     return [{key: row[key] for key in ("device_id", "install", "number")} for row in _entries().values()
-            if row.get("status") == "cleared" and row["all_workers"] and (known is None or row["device_id"] in known)]
+            if row.get("status") == "cleared" and row["all_workers"]]
 
 
 def follow(origin, offered, names, *, asked_at, cleared=None, me=None):
@@ -221,7 +232,7 @@ def follow(origin, offered, names, *, asked_at, cleared=None, me=None):
 
     A version from before there were entries sends no ``cleared`` and no numbers. Its install counts as a
     worker's next restart if it began after the one known here, by its age when it arrives; and when it has
-    none any more, what it had said goes, unless it was asked (``asked_at``) before that was known here.
+    none any more, what it had said goes, unless that began after it was asked (``asked_at``).
     """
     try:
         install = SharedInstall.model_validate(offered) if offered is not None else None
@@ -234,12 +245,12 @@ def follow(origin, offered, names, *, asked_at, cleared=None, me=None):
         entries = {device: dict(row) for device, row in before.items() if not names or device in names}
         if offered is None and cleared is None:
             entries = {device: row for device, row in entries.items()
-                       if row.get("origin") != origin or row.get("status") in _RANK or row["followed_at"] > asked_at}
+                       if row.get("origin") != origin or row.get("status") in _RANK or row["started_at"] > asked_at}
         for worker in heard:
             held = entries.get(worker.device_id)
             if names and worker.device_id not in names:
                 continue
-            row = {**worker.model_dump(exclude={"age", "completed_age"}), "all_workers": True, "origin": origin, "followed_at": now,
+            row = {**worker.model_dump(exclude={"age", "completed_age"}), "all_workers": True, "origin": origin,
                    "started_at": now - (install.age if worker.age is None and install else worker.age or 0),
                    "status": _saved_status(worker.status, worker.accepted),
                    "device_name": names.get(worker.device_id) or (
@@ -253,9 +264,9 @@ def follow(origin, offered, names, *, asked_at, cleared=None, me=None):
                                  or not row["target_version"] or (held and (
                                      worker.device_id == me or held["started_at"] >= row["started_at"]))):
                     continue  # history, or older than the restart known here
-                row["number"] = held["number"] + (not same) if held else 1
+                row["number"] = held["number"] + (not same) if held else 0
             if held and held["install"] == row["install"]:
-                row.update({key: held.get(key) for key in ("started_at", "origin", "followed_at", "shown_as")})
+                row.update({key: held.get(key) for key in ("started_at", "origin", "shown_as")})
             elif held and worker.device_id == me:
                 # This worker knows its own last restart. A higher number is from before its file was lost.
                 held["number"] = max(held["number"], row["number"] + 1)

@@ -617,8 +617,8 @@ def _known(listing):
 
 
 def _shared():
-    known = _known(runners.directory())
-    return {"install": progress.shared(known), "cleared": progress.cleared(known)}
+    progress.prune(_known(runners.directory()))
+    return {"install": progress.shared(), "cleared": progress.cleared()}
 
 
 async def _follow(device_id, install, asked_at, cleared=None):
@@ -638,7 +638,8 @@ async def _follow(device_id, install, asked_at, cleared=None):
 def _load_operation():
     """The install to show and to wait for. What only peers told counts only
     while this worker takes part in all-worker updates."""
-    return progress.load(known=_known(runners.directory()), copies=updates.all_workers())
+    progress.prune(_known(runners.directory()))
+    return progress.load(copies=updates.all_workers())
 
 
 async def _show_change():
@@ -1305,8 +1306,7 @@ async def _send(action, mode=None, scope=None, targets=None):
                     if mode:
                         body["mode"] = mode
                     if action == "install":
-                        body.update(number=numbers[row["device_id"]],  # and for a version without numbers, the install
-                                    install=await run_sync(lambda: progress.shared(asking=True)))
+                        body["number"] = numbers[row["device_id"]]
                     result = await _remote(row, body)
                     if action == "install":
                         await run_sync(progress.record, request_id, row["device_id"], result=result)

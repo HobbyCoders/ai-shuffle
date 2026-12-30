@@ -1,0 +1,307 @@
+{
+ "immediate": {
+  "asked_file": {
+   "id": "aed909db19f74fd1adb35be6a5595461",
+   "started_at": -0.168,
+   "phase": "waiting",
+   "origin": "peer",
+   "followed_at": -0.13,
+   "workers": [
+    {
+     "device_id": "self",
+     "device_name": "Current worker",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": null,
+     "reason": ""
+    },
+    {
+     "device_id": "peer",
+     "device_name": "Peer",
+     "target_version": null,
+     "from_version": null,
+     "accepted": null,
+     "reason": ""
+    }
+   ]
+  },
+  "asker_file": {
+   "id": "aed909db19f74fd1adb35be6a5595461",
+   "started_at": -0.168,
+   "phase": "waiting",
+   "workers": [
+    {
+     "device_id": "self",
+     "device_name": "Local",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": true,
+     "reason": "Request queued"
+    },
+    {
+     "device_id": "peer",
+     "device_name": "Current worker",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": true,
+     "reason": "Request queued"
+    }
+   ]
+  },
+  "asker_sends": {
+   "id": "aed909db19f74fd1adb35be6a5595461",
+   "age": 0.15259623527526855,
+   "complete": false,
+   "completed_age": null,
+   "workers": [
+    {
+     "device_id": "self",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": true,
+     "status": null,
+     "device_name": "Local",
+     "reason": "Request queued",
+     "message": ""
+    },
+    {
+     "device_id": "peer",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": true,
+     "status": null,
+     "device_name": "Current worker",
+     "reason": "Request queued",
+     "message": ""
+    }
+   ]
+  },
+  "asker_file_settled": {
+   "id": "aed909db19f74fd1adb35be6a5595461",
+   "started_at": -0.168,
+   "phase": "complete",
+   "workers": [
+    {
+     "device_id": "self",
+     "device_name": "Local",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": true,
+     "reason": "Request queued",
+     "status": "verified",
+     "message": "Updated and verified"
+    },
+    {
+     "device_id": "peer",
+     "device_name": "Current worker",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": true,
+     "reason": "Request queued",
+     "status": "verified",
+     "message": "Updated and verified"
+    }
+   ],
+   "outcome": "complete",
+   "refused_workers": [],
+   "completed_at": -0.016
+  },
+  "asker_sends_settled": {
+   "id": "aed909db19f74fd1adb35be6a5595461",
+   "age": 0.16788911819458008,
+   "complete": true,
+   "completed_age": 0.015152931213378906,
+   "workers": [
+    {
+     "device_id": "self",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": true,
+     "status": "verified",
+     "device_name": "Local",
+     "reason": "Request queued",
+     "message": "Updated and verified"
+    },
+    {
+     "device_id": "peer",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": true,
+     "status": "verified",
+     "device_name": "Current worker",
+     "reason": "Request queued",
+     "message": "Updated and verified"
+    }
+   ]
+  }
+ },
+ "scheduled": {
+  "asked_file": {
+   "id": "d0808ab199a5474e9d157a62cf0a9492",
+   "started_at": -0.111,
+   "phase": "waiting",
+   "origin": "peer",
+   "followed_at": -0.08,
+   "workers": [
+    {
+     "device_id": "self",
+     "device_name": "Current worker",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": null,
+     "reason": ""
+    },
+    {
+     "device_id": "peer",
+     "device_name": "Peer",
+     "target_version": null,
+     "from_version": null,
+     "accepted": null,
+     "reason": ""
+    }
+   ]
+  },
+  "asker_file": {
+   "id": "d0808ab199a5474e9d157a62cf0a9492",
+   "started_at": -0.111,
+   "phase": "waiting",
+   "workers": [
+    {
+     "device_id": "self",
+     "device_name": "Local",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": true,
+     "reason": "Request queued"
+    },
+    {
+     "device_id": "peer",
+     "device_name": "Current worker",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": false,
+     "reason": "Restarts when running work finishes"
+    }
+   ]
+  },
+  "asker_sends": {
+   "id": "d0808ab199a5474e9d157a62cf0a9492",
+   "age": 0.09490776062011719,
+   "complete": false,
+   "completed_age": null,
+   "workers": [
+    {
+     "device_id": "self",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": true,
+     "status": null,
+     "device_name": "Local",
+     "reason": "Request queued",
+     "message": ""
+    },
+    {
+     "device_id": "peer",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": false,
+     "status": null,
+     "device_name": "Current worker",
+     "reason": "Restarts when running work finishes",
+     "message": ""
+    }
+   ]
+  },
+  "asker_file_settled": {
+   "id": "d0808ab199a5474e9d157a62cf0a9492",
+   "started_at": -0.111,
+   "phase": "complete",
+   "workers": [
+    {
+     "device_id": "self",
+     "device_name": "Local",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": true,
+     "reason": "Request queued",
+     "status": "verified",
+     "message": "Updated and verified"
+    },
+    {
+     "device_id": "peer",
+     "device_name": "Current worker",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": false,
+     "reason": "Restarts when running work finishes",
+     "status": "skipped",
+     "message": "Restarts when running work finishes"
+    }
+   ],
+   "outcome": "partial",
+   "refused_workers": [
+    {
+     "device_id": "peer",
+     "device_name": "Current worker",
+     "reason": "Restarts when running work finishes"
+    }
+   ],
+   "completed_at": -0.016
+  },
+  "asker_sends_settled": {
+   "id": "d0808ab199a5474e9d157a62cf0a9492",
+   "age": 0.11035299301147461,
+   "complete": true,
+   "completed_age": 0.015322446823120117,
+   "workers": [
+    {
+     "device_id": "self",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": true,
+     "status": "verified",
+     "device_name": "Local",
+     "reason": "Request queued",
+     "message": "Updated and verified"
+    },
+    {
+     "device_id": "peer",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": false,
+     "status": "skipped",
+     "device_name": "Current worker",
+     "reason": "Restarts when running work finishes",
+     "message": "Restarts when running work finishes"
+    }
+   ]
+  }
+ },
+ "provisional": {
+  "asked_file": {
+   "id": "9643a1b732e14e83b36d3a95463073e6",
+   "started_at": -0.094,
+   "phase": "waiting",
+   "origin": "peer",
+   "followed_at": -0.015,
+   "workers": [
+    {
+     "device_id": "self",
+     "device_name": "Current worker",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": null,
+     "reason": ""
+    },
+    {
+     "device_id": "peer",
+     "device_name": "Peer",
+     "target_version": "bbbbbbbbbbbb",
+     "from_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "accepted": null,
+     "reason": ""
+    }
+   ]
+  }
+ }
+}

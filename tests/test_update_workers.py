@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -1220,7 +1221,8 @@ def test_an_all_worker_request_tells_peers_and_a_solo_one_does_not(pair):
     updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
     asyncio.run(scenario(None))
     sent = next(call.args[2] for call in pair.remote.await_args_list if call.args[2].get("action") == "install")
-    assert sent["install"]["id"] == sent["request_id"] == told()[0]["install"]["id"]
+    assert "install" not in sent  # nobody restarts yet: the others are told once each has answered
+    assert sent["request_id"] == told()[0]["install"]["id"]
     accepted = {row["device_id"]: row["accepted"] for row in told()[0]["install"]["workers"]}
     assert accepted == {"self": True, "peer": True}
 
@@ -1381,7 +1383,8 @@ def test_a_later_install_elsewhere_does_not_end_the_wait_for_an_earlier_one(pair
     # Each is judged from its own beginning.
     hear("peer", "late", "fifth", age=fleet.progress.STARTUP_TIMEOUT + 1)
     assert show() == {"third": "waiting", "fourth": "verified", "fifth": "error"}
-    assert fleet.progress.load(known={"third"})["workers"][0]["device_id"] == "third"
+    fleet.progress.prune({"third"})
+    assert [row["device_id"] for row in fleet.progress.load()["workers"]] == ["third"]
 
 
 def test_two_requests_for_the_same_workers_are_celebrated_once(pair):
@@ -1403,6 +1406,112 @@ def test_two_requests_for_the_same_workers_are_celebrated_once(pair):
     later = fleet.progress.load()
     assert (later["id"], later["phase"]) == (done["id"], "complete")
     assert {row["device_id"]: row["install"] for row in later["workers"]} == {"self": "mine", "peer": "theirs"}
+
+
+def _main_wrote(case):
+    """Files and messages of the update code before there were entries, as that code wrote them on two workers: "peer"
+    was asked, and "self" was sent the install and restarted. ``provisional``: "peer" had entries already, and its own
+    restart was only planned. Times are seconds from now."""
+    def at_now(value):
+        if isinstance(value, dict):
+            return {key: time.time() + item if key.endswith("_at") else at_now(item) for key, item in value.items()}
+        return [at_now(item) for item in value] if isinstance(value, list) else value
+    return at_now(json.loads((Path(__file__).parent / "fixtures/update_progress_main.json").read_text())[case])
+
+
+@pytest.fixture
+def upgraded(pair, monkeypatch):
+    """This worker runs its new version, and only it is opened. ``peer`` says what the other one, the one asked, is doing."""
+    def save(value):
+        fleet.progress.atomic_json(fleet.progress._path(), value)
+
+    def peer(file=None, *, sends=None, runs=B):
+        """Upgraded too, with ``file`` from before; or not yet, and then it ``sends`` what it always did."""
+        pair.a_state.update({"phase": "idle", "version": None, "running_version": B} if runs == B else
+                            {"phase": "ready", "version": B[:12], "running_version": A})
+        if file:
+            pair.on_a(lambda: save(file))
+            return
+        answer = {**pair.a_state, "shared_install": sends}
+        pair.remote.side_effect = lambda _device, _kind, body, **_: answer if body["operation"] == "status" else {"accepted": True}
+
+    async def poll():
+        monkeypatch.setattr(fleet, "_peer_status", {})
+        return _statuses((await fleet.snapshot(fresh=True))["operation"])
+    updates.desktop_exchange({"phase": "idle", "running_version": B})
+    return SimpleNamespace(save=save, peer=peer, poll=lambda: asyncio.run(poll()), pair=pair)
+
+
+@pytest.mark.parametrize("file", ["asker_file", "asker_file_settled"])
+@pytest.mark.parametrize("case", ["immediate", "scheduled"])
+def test_two_workers_upgraded_together_agree_when_only_the_asked_one_is_opened(upgraded, case, file):
+    wrote = _main_wrote(case)
+    upgraded.save(wrote["asked_file"])
+    upgraded.peer(wrote[file])
+    assert upgraded.poll() == ("complete", {"self": "verified", "peer": "verified"})
+
+
+def test_a_worker_upgraded_first_waits_only_for_what_really_restarts(upgraded):
+    """The one that was asked still runs the earlier version: its own restart waits for its work, or was cancelled."""
+    wrote = _main_wrote("scheduled")
+    upgraded.save(wrote["asked_file"])
+    upgraded.peer(sends=wrote["asker_sends"], runs=A)
+    assert upgraded.poll() == ("complete", {"self": "verified"})
+    upgraded.peer(sends=wrote["asker_sends_settled"], runs=A)
+    assert upgraded.poll() == ("complete", {"self": "verified"})
+
+
+@pytest.mark.parametrize("case", ["immediate", "scheduled"])
+def test_an_install_the_one_that_was_asked_no_longer_has_is_not_waited_for(upgraded, case):
+    """It settled, or was moved past, while this worker restarted."""
+    wrote = _main_wrote(case)
+    for sends in (None, wrote["asker_sends_settled"]):
+        upgraded.save(wrote["asked_file"])
+        upgraded.peer(sends=sends, runs=A)
+        assert upgraded.poll() is None
+
+
+def test_a_restart_that_was_only_planned_is_not_brought_back_by_an_upgraded_worker(upgraded):
+    upgraded.save(_main_wrote("provisional")["asked_file"])
+    upgraded.pair.a_state.update(phase="ready", version=B[:12], running_version=A)
+
+    def restarted():
+        fleet.progress.begin("op", [{"device_id": "self", "device_name": "Local", "target_version": B[:12], "from_version": A}],
+                             all_workers=True)
+    upgraded.pair.on_a(restarted)
+    assert upgraded.poll() == ("complete", {"self": "verified"})
+    told = [call.args[2] for call in upgraded.pair.remote.await_args_list]
+    assert not any(row["device_id"] == "peer" for body in told for row in (body.get("install") or {"workers": ()})["workers"])
+
+
+def test_what_was_heard_before_an_upgrade_gives_way_to_what_the_upgraded_worker_knows(upgraded):
+    """This one hears of the install from the earlier version, then the other one is upgraded and has seen the end."""
+    wrote, names = _main_wrote("immediate"), {"self": "Current worker", "peer": "Peer"}
+    fleet.progress.follow("peer", wrote["asker_sends"], names, asked_at=time.time(), me="self")
+    assert {row.get("status") for row in fleet.progress.load()["workers"]} == {None}
+    upgraded.peer(wrote["asker_file_settled"])
+    fleet.progress.follow("peer", _share(upgraded.pair), names, asked_at=time.time(), cleared=[], me="self")
+    assert {row["device_id"]: row["status"] for row in fleet.progress.load()["workers"]} == {"self": "verified", "peer": "verified"}
+
+
+@pytest.mark.parametrize("action", ["snapshot", "check"])
+def test_a_worker_removed_and_paired_again_brings_nothing_back(pair, monkeypatch, action):
+    """The only other worker. Its answer to the last restart was lost, so that one was never confirmed."""
+    listing = fleet.runners.directory()
+    everyone, alone = [[row for row in listing["runners"] if row["device_id"] in ids] for ids in (("self", "peer"), ("self",))]
+
+    def paired(rows):
+        monkeypatch.setattr(fleet, "_peer_status", {})
+        monkeypatch.setattr(fleet.runners, "directory", lambda: {**listing, "runners": rows})
+    paired(everyone)
+    pair.remote.side_effect = RuntimeError("no answer")
+    fleet.progress.begin("lost", [{"device_id": "peer", "device_name": "Peer", "target_version": B[:12], "from_version": A}], all_workers=True)
+    assert _statuses(asyncio.run(fleet.snapshot(fresh=True))["operation"]) == ("waiting", {"peer": "waiting"})
+    paired(alone)
+    asyncio.run(fleet.snapshot() if action == "snapshot" else fleet.dispatch("check"))
+    paired(everyone)
+    assert asyncio.run(fleet.snapshot(fresh=True))["operation"] is None
+    assert fleet.progress.shared() is None
 
 
 def test_the_same_update_installed_again_later_is_news_again(pair):
