@@ -7,7 +7,8 @@
  * knows. Neither list holds the other, so a step names the workers it reaches.
  */
 import { outstanding, providerLine } from '$lib/components/settings/pages/update-providers';
-import { checkError, resultText, resultTrouble, list } from '$lib/components/layout/sidebar/update-check-result';
+import { checkError } from '$lib/components/settings/pages/update-check';
+import { resultText, resultTrouble, list } from '$lib/components/layout/sidebar/update-check-result';
 import { alongsideText, reached, type UpdateAction } from '$lib/components/layout/sidebar/update-reach';
 import type { UpdateControl, Worker, WorkerRow } from '$lib/components/layout/sidebar/update-control.svelte';
 import type { ConnectionWorker } from './worker-connection';

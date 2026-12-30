@@ -13,9 +13,9 @@
 		type BlockerView
 	} from '$lib/components/settings/pages/update-waiting';
 	import { providerLine, providerNames, providerText } from '$lib/components/settings/pages/update-providers';
-	import { CHECK_ANSWER_MS, CHECK_TIMEOUT_MS } from '$lib/components/settings/pages/update-check';
-	import { checkEnded, checkResult, list, resultText, resultTrouble, checkedAt, refusedCheck, type SentCheck } from './update-check-result';
-	import { alongsideText, reached, shownTargets, type Targets } from './update-reach';
+	import { CHECK_TIMEOUT_MS, checkAwaited, checkedAt, sentCheck } from '$lib/components/settings/pages/update-check';
+	import { checkResult, list, resultText, resultTrouble } from './update-check-result';
+	import { alongsideText, narrowed, pressed, reached } from './update-reach';
 	import { updateControl, type BusyGroup, type Panel, type Receipt, type Role, type Snapshot, type UpdateControl, type Worker } from './update-control.svelte';
 
 	/** States in which the restart is held or already requested. */
@@ -96,15 +96,13 @@
 	// answered (the same rule as Settings > Updates): an offered update shows the
 	// button, and nothing found says so instead of leaving the user guessing.
 	let manualCheckAt = $state(0);
-	// Workers seen queued or checking since the request.
-	let checkSeen = new Set<string>();
 	// A worker picks a check up within seconds; never call a check finished sooner.
 	const MANUAL_CHECK_SETTLE_MS = 5000;
 	const STILL_CHECKING = 'Still checking. The update button appears here if an update is found.';
 	// The phone's Workers sheet, while open, shows the answer itself.
 	let sheetOpen = false;
-	let checkedBefore = new Map<string, number | null>();
-	let sentCheck: SentCheck = { before: checkedBefore, refused: new Map(), seen: checkSeen };
+	let checkedBefore = checkedAt([]);
+	let lastCheck = sentCheck(checkedBefore, []);
 	let answered = $state(false);
 	let restartNotSent = $state('');
 	const operation = $derived(snapshot?.operation);
@@ -145,7 +143,7 @@
 	const ownProviders = $derived(inState('available', 'updating').filter(row => row.staged));
 	const providerNote = $derived(ownProviders.length
 		? `Restart waits for the ${providerNames(ownProviders.map(row => row.item))} update${snapshot?.update_all_workers ? ` on ${[...new Set(ownProviders.map(row => row.worker.device_name))].join(', ')}` : ''}.` : '');
-	const answer = $derived(answered ? checkResult(rows.filter(row => snapshot!.update_all_workers || row.worker.is_self !== false), sentCheck) : null);
+	const answer = $derived(answered ? checkResult(rows.filter(row => snapshot!.update_all_workers || row.worker.is_self !== false), lastCheck) : null);
 	// Restarts held by running work, scheduled for when it ends, being stopped, or requested.
 	// Staged workers only: a newer offer elsewhere is never hidden behind the waiting panel.
 	const restartWaits = $derived(targets.flatMap(row => row.role === 'staged' && row.wait && RESTART_WAITS.has(row.wait.state) ? [{ worker: row.worker, view: row.wait }] : []));
@@ -224,7 +222,9 @@
 	// A manual check is held only by a restart in flight. A worker that is downloading
 	// declines the check itself; every other worker still reads its feed.
 	const checkBlocked = $derived(pending || waiting || celebrating || restartLocked);
-	const providerNamesFound = $derived(providerNames((providersFound.length ? providersFound : providersFailed).map(row => row.item)));
+	// One click runs every one of them: the failed ones are tried again.
+	const providersToRun = $derived([...providersFound, ...providersFailed].map(row => row.item));
+	const providerNamesFound = $derived(providerNames(providersToRun));
 	const providerAction = $derived(providersFound.length ? `Update ${providerNamesFound}` : providersFailed.length ? `Retry ${providerNamesFound} update` : '');
 	const action = $derived(ready ? 'Update and restart' : available ? 'Download update' : checkFirst ? 'Check for updates' : providerAction || 'Check for updates');
 	const nameOf = (w: Worker) => w.device_name;
@@ -259,8 +259,8 @@
 	const checkText = $derived(`${checkWhy} Click to check for updates.`);
 	const progressNote = $derived(targets.length > 1 ? ` ${staged} of ${targets.length} staged.` : '');
 	const waitText = $derived(restartWaits.map(w => `${named ? `${w.worker.device_name}: ` : ''}${waitingSummary(w.view)}`).join(' '));
-	const providerSummary = $derived(providersFound.map(({ item }) => item).filter((item, i, all) => all.findIndex(other => other.provider === item.provider) === i)
-		.map(item => `${item.name} ${item.latest_version}`).join(' and '));
+	const providerSummary = $derived(providersToRun.filter((item, i, all) => all.findIndex(other => other.provider === item.provider) === i)
+		.map(item => [item.name, item.latest_version].filter(Boolean).join(' ')).join(' and '));
 	const summary = $derived(error || (prepareFirst ? (available ? '' : `${providerNote} Click to update it.`) : waitText) || (updatingProviders && !pending ? headline : busy ? `Preparing updates…${progressNote}`
 		: ready ? `Update ready. Click to install and restart.${alsoUpdates ? ` ${alsoUpdates}.` : ''}` : partialNote || (checkFirst ? checkText
 		: available ? `Update available. Click to download.${providerSummary ? ` Also updates to ${providerSummary}.` : ''}` : providerSummary ? `${providerSummary} available. Click to update.` : 'Update available. Click to download.')));
@@ -466,7 +466,12 @@
 	}
 	function closePanel() { panel = null; if (!onOpen) restartNotSent = ''; }
 	const CHANGED = 'The workers changed. Nothing was sent.';
-	const shown = (action: Parameters<typeof shownTargets>[2]) => shownTargets(rows, !!snapshot?.update_all_workers, action);
+	/** Call it at the press: what is sent later stays within what is on screen now. */
+	function press(notice = false) {
+		const may = pressed(rows, !!snapshot?.update_all_workers, notice);
+		return (action: Parameters<typeof may>[0]) => may(action, rows, !!snapshot?.update_all_workers);
+	}
+	type Press = ReturnType<typeof press>;
 	/** The server found more workers than were shown, or none of them: show how it is now. */
 	async function showChanged(result: Receipt) {
 		installRequested = false;
@@ -511,12 +516,13 @@
 		if (!workers.length) return false;
 		openPanel({ kind: 'busy', workers });
 		// The notice can be pressed later: it is about these workers.
-		const targets = { app: workers.flatMap(w => w.device_id ?? []), providers: [] };
-		const named = targets.app.length === workers.length ? targets : undefined;
+		const named = { app: workers.flatMap(w => w.device_id ?? []), providers: [] };
+		const listed = press();
+		const may: Press = action => named.app.length === workers.length ? narrowed(named, listed(action)) : listed(action);
 		tell('warning', `Restart would stop running work: ${busyText(workers)}.`, {
 			title: 'Restart is waiting', persist: false,
-			action: { label: 'Restart when work finishes', onClick: () => void restartLater('when_idle', named) },
-			secondaryAction: { label: 'Stop running work and restart', onClick: () => void restartLater('stop', named) }
+			action: { label: 'Restart when work finishes', onClick: () => void restartLater('when_idle', may) },
+			secondaryAction: { label: 'Stop running work and restart', onClick: () => void restartLater('stop', may) }
 		});
 		return true;
 	}
@@ -550,13 +556,13 @@
 		return false;
 	}
 	/** "Restart when work finishes" or "Stop running work and restart". */
-	async function restartLater(mode: 'when_idle' | 'stop', targets: Targets = shown('install')) {
+	async function restartLater(mode: 'when_idle' | 'stop', may: Press = press()) {
 		if (onOpen && !(await reachesOnlyNamed())) return;
 		closePanel();
 		if (pending || restartLocked) return;
 		pending = true; requestError = ''; answered = false;
 		try {
-			const result = await api.post<Receipt>('/settings/application-updates', { action: 'install', mode, targets });
+			const result = await api.post<Receipt>('/settings/application-updates', { action: 'install', mode, targets: may('install') });
 			if (!active) return;
 			if (result.changed) { await showChanged(result); return; }
 			const refused = result.results.filter(w => !w.accepted);
@@ -718,7 +724,7 @@
 		}
 		if (pending) return;
 		// The notice speaks for this worker; the button may have shown others that take part.
-		const listed = new Set([...targets.map(row => row.worker), ...providerRows.map(row => row.worker)].map(w => w.device_id));
+		const may = press(true);
 		pending = true;
 		try {
 			const next = await api.get<Snapshot>('/settings/application-updates/workers');
@@ -738,39 +744,18 @@
 		}
 		// Retrying in the app would fail the same way.
 		if (installer.length) { openPanel({ kind: 'installer' }); return; }
-		await activate(true, undefined, (w) => w.is_self !== false || listed.has(w.device_id));
+		await activate(true, undefined, may);
 	}
 	/** Start watching a check the server sent. */
 	function startManualCheck(result: Receipt) {
 		manualCheckAt = Date.now();
-		checkSeen = new Set();
-		sentCheck = { before: checkedBefore, refused: refusedCheck(result), seen: checkSeen };
-	}
-	/** Whether every worker has answered: queued or checking is not done, afterwards its own word
-	 *  that the check ran is, or a reason why not. One that says neither is waited for as long as
-	 *  a kept reading of a peer can hide its answer. */
-	function checkSettled(next: Snapshot, elapsed: number): boolean {
-		let settled = true;
-		for (const w of inScope(next)) {
-			if (!w.online) continue;
-			// A worker already checking refuses a second check ("already in progress"),
-			// but its check can still find an update: wait for it either way.
-			if (w.phase === 'checking' || w.request_pending) {
-				checkSeen.add(w.device_id);
-				if (!checkedBefore.has(w.device_id)) checkedBefore.set(w.device_id, w.checked_at ?? null);
-				settled = false;
-				continue;
-			}
-			// Waited for, but no sign that the app's own check ran.
-			if (w.providers_checking) { settled = false; continue; }
-			if (!checkEnded(w, sentCheck) && elapsed < CHECK_ANSWER_MS) settled = false;
-		}
-		return settled;
+		lastCheck = sentCheck(checkedBefore, result.results);
 	}
 	function settleManualCheck(next: Snapshot) {
 		if (!manualCheckAt) return;
 		const elapsed = Date.now() - manualCheckAt;
-		const settled = checkSettled(next, elapsed);
+		// Each is asked, not only up to the first: it also notes who was seen at it.
+		const settled = !inScope(next).filter(w => checkAwaited(w, lastCheck, elapsed)).length;
 		if (elapsed < MANUAL_CHECK_SETTLE_MS || (!settled && elapsed < CHECK_TIMEOUT_MS)) return;
 		manualCheckAt = 0;
 		if (onOpen) { reportCheck(); return; }
@@ -785,7 +770,7 @@
 		else {
 			// Workers the update leaves out for a reason of their own (no updater, switched off, a new image) say it in their row.
 			const result = checkResult(rows.filter(({ worker: w }) => w.online && (next.update_all_workers || w.is_self !== false)
-				&& (w.phase === 'unknown' || (w.supported && w.allow_updates && w.phase !== 'image-required'))), sentCheck);
+				&& (w.phase === 'unknown' || (w.supported && w.allow_updates && w.phase !== 'image-required'))), lastCheck);
 			if (resultTrouble(result, nameOf)) tell('warning', `${resultText(result, nameOf)}.`, { title: 'Update check needs attention', persist: false });
 			else tell('info', snapshot?.update_all_workers ? 'Every included worker is up to date.' : 'This worker is up to date.', { title: 'No updates found', persist: false });
 		}
@@ -833,14 +818,13 @@
 			tell('warning', receipt || 'No worker accepted the check.', { title: 'Update check needs attention', persist: false });
 		}
 	}
-	/** `listed`: which of the workers shown now were shown when this was pressed, if not all. */
-	async function activate(announce = false, forced?: 'check' | 'update-providers', listed: (w: Worker) => boolean = () => true): Promise<Receipt | null> {
+	async function activate(announce = false, forced?: 'check' | 'update-providers', may = press()): Promise<Receipt | null> {
 		const providersWaiting = providersFound.length > 0 || providersFailed.length > 0;
 		if ((forced === 'check' ? checkBlocked : busy) || !snapshot || !(snapshot.allow_updates || providersWaiting)) return null;
 		// "download" prepares everything a worker is behind on, its providers included.
 		const requestedAction = forced ?? (ready ? 'install' : available ? 'download' : providersWaiting ? 'update-providers' : 'check');
-		const targets = requestedAction === 'check' ? undefined : shownTargets(rows.filter(row => listed(row.worker)), snapshot.update_all_workers, requestedAction === 'update-providers' ? 'providers' : requestedAction);
 		if (onOpen && requestedAction === 'install' && (!(await reachesOnlyNamed()) || busy)) return null;
+		const targets = requestedAction === 'check' ? undefined : may(requestedAction === 'update-providers' ? 'providers' : requestedAction);
 		watchUntil = Date.now() + REQUEST_WATCH_MS;
 		pending = true; requested = requestedAction; installRequested = requestedAction === 'install'; requestError = ''; receipt = ''; refusals = {}; answered = false; restartNotSent = '';
 		checkedBefore = checkedAt(snapshot.workers);

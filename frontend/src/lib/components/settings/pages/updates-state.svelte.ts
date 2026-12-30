@@ -23,14 +23,7 @@ import { isForbidden } from '$lib/settings/access.svelte';
 import { flashSaved } from '$lib/settings/save-status.svelte';
 import type { StatusTone } from '$lib/settings/types';
 import { INSTALLER_LINK, installerHint } from './update-remedy';
-import {
-	CHECK_ANSWER_MS,
-	CHECK_IDLE_SETTLE_MS,
-	CHECK_POLL_MS,
-	CHECK_TIMEOUT_MS,
-	IN_PROGRESS_REASON,
-	OUTCOME_PHASES
-} from './update-check';
+import { CHECK_ANSWER_MS, CHECK_POLL_MS, CHECK_TIMEOUT_MS, checkAwaited, checkedAt, checkError, checkRan, sentCheck } from './update-check';
 import { providerLine, providerNames, type ProviderUpdate } from './update-providers';
 import { waitingSummary, waitingView, type WaitingFields } from './update-waiting';
 
@@ -53,6 +46,8 @@ export interface UpdateWorker extends WaitingFields, UpdateRuntimeStatus {
 	reason?: string | null;
 	/** Its first status read is still under way. */
 	reading?: boolean | null;
+	/** When its last check ended; older workers report none. */
+	checked_at?: number | null;
 	/** The check request is queued and the worker has not taken it yet. */
 	request_pending?: boolean;
 	/** A coming update needs a newer Docker image (docker/application_updates.py). */
@@ -270,7 +265,6 @@ interface Snapshot extends UpdatePolicy {
 }
 
 export const POLICY_POLL_MS = 5_000;
-export { CHECK_IDLE_SETTLE_MS, CHECK_POLL_MS, CHECK_TIMEOUT_MS } from './update-check';
 export const POLICY_EVENT = 'application-update-policy';
 
 export class UpdatesState {
@@ -341,6 +335,10 @@ export class UpdatesState {
 		this.checking = true;
 		this.checkError = '';
 		this.rows = [];
+		const workersNow = () => api.get<Snapshot>('/settings/application-updates/workers');
+		// Without it, a worker's time counts from when it is first seen queued.
+		const before = checkedAt(await workersNow().then((now) => now.workers, () => []));
+		if (!this.#alive || run !== this.#run) return;
 		const started = Date.now();
 		let receipts: UpdateReceipt[] = [];
 		try {
@@ -354,18 +352,12 @@ export class UpdatesState {
 			this.rows = null;
 			return;
 		}
-		// A worker that refused because its own check or download was running has
-		// started: its result, not the refusal, answers this check.
-		const seenChecking = new Set<string>(
-			receipts
-				.filter((r) => r.accepted === false && r.reason === IN_PROGRESS_REASON && r.device_id)
-				.map((r) => r.device_id!)
-		);
+		const sent = sentCheck(before, receipts);
 		const poll = async () => {
 			if (!this.#alive || run !== this.#run) return;
 			let snapshot: Snapshot | null = null;
 			try {
-				snapshot = await api.get<Snapshot>('/settings/application-updates/workers');
+				snapshot = await workersNow();
 			} catch {
 				// A worker restarting mid-check: keep polling until the deadline.
 			}
@@ -397,22 +389,19 @@ export class UpdatesState {
 						});
 						continue;
 					}
-					// Queued counts as started: once it is neither queued nor checking, the check ran.
-					const ownCheck = worker.online && (worker.phase === 'checking' || !!worker.request_pending);
-					if (ownCheck) seenChecking.add(worker.device_id);
-					// The vendors' answers are waited for, but say nothing about the app's own check.
-					const busy = ownCheck || (worker.online && !!worker.providers_checking);
+					const awaited = checkAwaited(worker, sent, elapsed);
 					// A refusal from a worker seen checking is not its answer; its own check is.
-					const own = receipt && !receipt.accepted && seenChecking.has(worker.device_id) ? undefined : receipt;
-					const refused = (own && !own.accepted) || !worker.online;
-					const done =
-						!busy &&
-						(refused ||
-							(seenChecking.has(worker.device_id) && worker.phase !== 'unknown') ||
-							OUTCOME_PHASES.has(worker.phase) ||
-							elapsed >= (worker.phase === 'unknown' ? CHECK_ANSWER_MS : CHECK_IDLE_SETTLE_MS));
+					const own = receipt && !receipt.accepted && sent.seen.has(worker.device_id) ? undefined : receipt;
+					let said = describeWorker(worker, own);
+					let silent = false;
+					if (said.tone === 'ok' && !checkRan(worker, sent)) {
+						const error = checkError(worker);
+						silent = !error;
+						said = error ? { tone: 'err', text: error } : { tone: 'off', text: 'No answer' };
+					}
+					const done = !awaited && !(silent && elapsed < CHECK_ANSWER_MS);
 					if (!done) settled = false;
-					const view = done ? withProviders(describeWorker(worker, own), worker) : { tone: 'busy' as const, text: 'Checking' };
+					const view = done ? withProviders(said, worker) : { tone: 'busy' as const, text: 'Checking' };
 					const hint = done ? (installerHint(worker) ?? imageHint(worker)) : undefined;
 					const link = done && installerHint(worker) ? INSTALLER_LINK : undefined;
 					rows.push({ id, name, ...view, ...('updater' in worker || 'diagnostics' in worker ? { runtime: normalizeUpdateRuntimeStatus(worker) } : {}), ...(hint ? { hint } : {}), ...(link ? { link } : {}) });

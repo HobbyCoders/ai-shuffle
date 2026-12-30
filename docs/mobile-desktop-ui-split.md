@@ -328,9 +328,10 @@ have a provider update, a restart only those that are ready, and one that is up 
 date neither (`sidebar/update-reach.ts`). Before a
 restart is sent every worker is asked again: if it would reach one that was not named at
 the tap, nothing is sent and the choices show the new names. Every request also carries
-the workers that were shown (`shownTargets`), and the server acts on no other, so one
-that joins after that reading is safe too. How a check ended is decided in one
-place for the sheet, the bell and the desktop button's notice (`sidebar/update-check-result.ts`): a worker is up
+the workers that were shown (`pressed` in `update-reach.ts`), and the server acts on no
+other, so one that joins after that reading is safe too. How a check ended is decided in one
+place for the sheet, the bell and the desktop button's notice (`sidebar/update-check-result.ts`),
+by evidence Settings shares (`settings/pages/update-check.ts`): a worker is up
 to date only when it shows that this check ran. Otherwise the check failed there, with
 the reason, or it gave no answer.
 

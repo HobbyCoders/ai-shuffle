@@ -995,6 +995,34 @@ describe('a press acts on what was shown', () => {
   window.dispatchEvent(new Event('application-update-request'));
   await waitFor(() => expect(posted()).toEqual([{action:'install',targets:{app:['local'],providers:[]}}]));
  });
+ const updated = {...claude,state:'updated'};
+ it.each([
+  ['whose provider update just ended is not restarted', {providers:[updated]}, {...staged,providers:[updated]}, [], []],
+  ['listed for its provider update is not restarted', {providers:[claude]}, {...staged}, [], []],
+  ['listed for its restart gets no provider update', {...staged}, {providers:[claude]}, [], []],
+  ['listed for its download is not restarted', {...staged,phase:'available'}, {...staged}, [], []],
+  ['listed for its restart is', {...staged}, {...staged}, ['peer'], []],
+  ['listed for its provider update gets that', {providers:[claude]}, {providers:[claude]}, [], ['peer']]
+ ])('from the desktop notice, a worker %s', async (_, then, now, app, providers) => {
+  api.get.mockResolvedValue(snap({...self,...staged},{...b,...then}));
+  render(DesktopUpdateButton);
+  await screen.findByRole('button',{name:/^Update and restart$|^Download update$/});
+  api.get.mockResolvedValue(snap({...self,...staged},{...b,...now}));
+  window.dispatchEvent(new Event('application-update-request'));
+  await waitFor(() => expect(posted()).toEqual([{action:'install',targets:{app:['local',...app],providers}}]));
+ });
+ const agy = {...claude,provider:'antigravity',name:'Antigravity',state:'failed',message:'Network down'};
+ it('names every provider update the workers will run, the failed ones they try again too', async () => {
+  api.get.mockResolvedValue(snap({...self,...staged},{...b,providers:[claude,agy]}));
+  render(DesktopUpdateButton);
+  await screen.findByRole('button',{name:'Update and restart'});
+  expect(announcedStatus()).toContain('Also updates Claude Code and Antigravity on ServerWorker, without a restart.');
+  cleanup();
+  api.get.mockResolvedValue(snap(self,{...b,providers:[claude,agy]}));
+  render(DesktopUpdateButton);
+  await fireEvent.click(await screen.findByRole('button',{name:'Update Claude Code and Antigravity'}));
+  expect(posted()).toEqual([{action:'update-providers',targets:{app:[],providers:['peer']}}]);
+ });
  it('never calls a worker that gave no answer up to date', async () => {
   vi.useFakeTimers();
   try {

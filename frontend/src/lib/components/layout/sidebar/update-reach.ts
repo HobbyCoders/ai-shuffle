@@ -37,9 +37,10 @@ export function reached(rows: Row[], all: boolean, action: UpdateAction): { sure
 	};
 }
 
-/** Provider updates a restart takes along, on workers that do not restart themselves. */
-const alongside = (rows: Row[], all: boolean) => inScope(rows, all).filter(({ role }) => role !== 'staged')
-	.flatMap(({ worker }) => { const items = (worker.providers ?? []).filter((item) => item.state === 'available'); return items.length ? [{ worker, items }] : []; });
+/** Provider updates a restart takes along, on workers that do not restart themselves. A new one takes it there; that
+ *  worker then runs all it has, those that failed before too (app/core/provider_updates.py start). */
+const alongside = (rows: Row[], all: boolean) => inScope(rows, all).filter(({ role, worker }) => role !== 'staged' && worker.providers?.some((item) => item.state === 'available'))
+	.map(({ worker }) => ({ worker, items: worker.providers!.filter(outstanding) }));
 export function alongsideText(rows: Row[], all: boolean, name: (worker: Worker) => string): string {
 	const each = alongside(rows, all).map(({ worker, items }) => `${providerNames(items)} on ${name(worker)}`);
 	return each.length ? `Also updates ${new Intl.ListFormat('en').format(each)}, without a restart` : '';
@@ -51,7 +52,8 @@ export interface Targets {
 	app: string[];
 	providers: string[];
 }
-export function shownTargets(rows: Row[], all: boolean, action: Exclude<UpdateAction, 'check'>): Targets {
+type Sends = Exclude<UpdateAction, 'check'>;
+function shownTargets(rows: Row[], all: boolean, action: Sends): Targets {
 	const ids = (workers: Worker[]) => workers.map((w) => w.device_id);
 	const online = inScope(rows, all);
 	return {
@@ -59,3 +61,20 @@ export function shownTargets(rows: Row[], all: boolean, action: Exclude<UpdateAc
 		providers: ids((action === 'install' ? alongside(rows, all) : online.filter(provides)).map(({ worker }) => worker))
 	};
 }
+/**
+ * What a press may send. Every request that updates or restarts something gets its targets here
+ * (DesktopUpdateButton): from the workers on screen at the press, by the reading there is once it is sent.
+ * That reading can only take workers out of either list, and being in one list allows nothing in the other.
+ * `notice`: the desktop's own notice, which offers this worker's update whatever else was on screen.
+ */
+export function pressed(rows: Row[], all: boolean, notice = false) {
+	return (action: Sends, now: Row[], allNow: boolean): Targets => {
+		const shown = shownTargets(rows, all, action);
+		const own = notice ? now.filter(({ worker: w }) => w.is_self !== false).map(({ worker }) => worker.device_id) : [];
+		return narrowed({ ...shown, app: [...shown.app, ...own] }, shownTargets(now, allNow, action));
+	};
+}
+export const narrowed = (shown: Targets, now: Targets): Targets => ({
+	app: now.app.filter((id) => shown.app.includes(id)),
+	providers: now.providers.filter((id) => shown.providers.includes(id))
+});

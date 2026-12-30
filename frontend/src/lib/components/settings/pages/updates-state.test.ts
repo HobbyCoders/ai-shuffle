@@ -204,11 +204,14 @@ describe('check for updates', () => {
 
 	it('reports a refused request and does not poll', async () => {
 		await ready();
+		snapshots = [[self('idle')]];
 		transport.post.mockRejectedValueOnce({ detail: 'Application updates are disabled in Account settings' });
 		await state.check();
 		expect(state.checkError).toBe('Application updates are disabled in Account settings');
 		expect(state.rows).toBeNull();
-		expect(transport.get).not.toHaveBeenCalledWith('/settings/application-updates/workers');
+		await vi.advanceTimersByTimeAsync(20_000);
+		// Only the reading from before it was sent.
+		expect(transport.get.mock.calls.filter(([path]) => path === '/settings/application-updates/workers')).toHaveLength(1);
 	});
 
 	it('does nothing while updates are off', async () => {
@@ -271,6 +274,45 @@ describe('a worker that gave no answer', () => {
 		await state.check();
 		await vi.advanceTimersByTimeAsync(20_000);
 		expect(state.rows?.[0].text).toContain('Worker unavailable');
+	});
+});
+
+/** The same evidence as the update button and the phone (update-check.ts): a newer `checked_at`. */
+describe('a check that never ran', () => {
+	const old = { checked_at: 100 };
+	it.each([
+		['was queued and expired', [[self('idle', old)], [self('idle', { ...old, request_pending: true })], [self('idle', old)]]],
+		['was never seen queued', [[self('idle', old)]]]
+	])('is no answer when it %s', async (_, seen) => {
+		await ready();
+		snapshots = seen;
+		await state.check();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'busy', text: 'Checking' });
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(state.checking).toBe(false);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'off', text: 'No answer' });
+	});
+	it('is told from one that did, also when that was too quick to be seen', async () => {
+		await ready();
+		snapshots = [[self('idle', old)], [self('idle', { checked_at: 200 })]];
+		await state.check();
+		expect(state.checking).toBe(false);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'ok', text: 'Up to date' });
+	});
+	it('takes a worker that reports no time at its word when it was seen checking', async () => {
+		await ready();
+		snapshots = [[self('idle')], [self('checking')], [self('idle')]];
+		await state.check();
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'ok', text: 'Up to date' });
+	});
+	it('says why a desktop that went back to idle could not check', async () => {
+		await ready();
+		snapshots = [[self('idle', old)], [self('checking', old)], [self('idle', { ...old, error: 'Feed unreachable' })]];
+		await state.check();
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'err', text: 'Feed unreachable' });
 	});
 });
 

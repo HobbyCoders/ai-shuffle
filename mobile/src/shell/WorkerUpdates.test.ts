@@ -676,7 +676,17 @@ describe('which workers a step reaches', () => {
 		api.get.mockResolvedValue(snap([pc(staged), away]));
 		await fireEvent.click(restart);
 		await vi.advanceTimersByTimeAsync(0);
-		expect(sent()).toEqual([{ action: 'install', ...to(['pc', 'nas']) }]);
+		expect(sent()).toEqual([{ action: 'install', ...to(['pc']) }]);
+	});
+
+	it('takes no provider update along that was only found by that last reading', async () => {
+		await openSheet(snap([pc(staged), nas()]));
+		const restart = await next(/^Update and restart/);
+		const claude = { provider: 'claude', name: 'Claude Code', installed_version: '2.1.3', latest_version: '2.1.9', state: 'available', message: null };
+		api.get.mockResolvedValue(snap([pc(staged), nas({ providers: [claude] })]));
+		await fireEvent.click(restart);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(sent()).toEqual([{ action: 'install', ...to(['pc']) }]);
 	});
 
 	it('sends nothing when the workers cannot be read first', async () => {
@@ -787,6 +797,14 @@ describe('Claude Code and Antigravity', () => {
 		await fireEvent.click(await next('Stop running work and restart'));
 		await vi.advanceTimersByTimeAsync(0);
 		expect(api.post.mock.calls[0][1]).toEqual({ action: 'install', mode: 'stop', targets: { app: ['pc'], providers: ['nas'] } });
+	});
+
+	it('are all named when a failed one is tried again with a new one', async () => {
+		const items = [claude(), claude({ provider: 'antigravity', name: 'Antigravity', state: 'failed', message: 'Network down' })];
+		await openSheet(snap([pc(staged), nas({ providers: items })]));
+		expect((await next(/^Update and restart/)).textContent).toContain('Also updates Claude Code and Antigravity on ServerWorker, without a restart');
+		await becomes(snap([pc(), nas({ providers: items })]));
+		expect(await next(/^Update Claude Code and Antigravity/)).toBeTruthy();
 	});
 
 	it('say why one failed and offer it again, also for a worker the phone does not list', async () => {
