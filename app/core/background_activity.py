@@ -12,7 +12,7 @@ from typing import Any, Iterable
 
 #: What the worker running an agent last answered about it (``task-status``).
 #: Asked again every minute, so it is not kept across a restart.
-_remote: dict[str, dict[str, str]] = {}
+_remote: dict[str, dict[str, Any]] = {}
 
 _DOING_CHARS = 160
 #: The input field that says most about a call, best first.
@@ -63,7 +63,7 @@ def agent_activity(worker_ids: Iterable[str]) -> dict[str, dict[str, str]]:
     for worker_id in ids:
         answer = _remote.get(worker_id)
         if answer and _newer(times.get(worker_id), answer["last_active"]):
-            found[worker_id] = dict(answer)
+            found[worker_id] = {k: v for k, v in answer.items() if k != "waiting"}
         elif worker_id in times:
             found[worker_id] = {"last_active": times[worker_id]}
             doing = _doing(*steps[worker_id]) if worker_id in steps else ""
@@ -76,29 +76,38 @@ def waiting_agents(worker_ids: Iterable[str]) -> set[str]:
     """Those of these agents whose turn ended to wait for work of their own.
 
     A command, an agent or a timer they started wakes them, so their silence
-    is expected. For an agent on this worker that work must still exist: the
-    parked marker alone can outlive a lost wake. For one on another worker the
-    state that worker last published counts. Blocking DB reads.
+    is expected. That work must still exist: the parked marker, which is also
+    what other workers see, can outlive a lost wake. The worker running an
+    agent says so in its answer. Without one (this chat is a copy) the agent's
+    copied transcript must show running work. Blocking DB reads.
     """
     from app.db.background_tasks import sessions_with_live_work
+    from app.db.session_events import get_latest_task_updates
     from app.network import runners, session_runtime
 
     ids = sorted({str(i) for i in worker_ids if i})
     if not ids:
         return set()
     here = session_runtime.owned_states(runners.own_device_id(), session_ids=ids)
-    published = session_runtime.for_sessions([i for i in ids if i not in here])
-    return sessions_with_live_work([i for i in ids if here.get(i) == "parked"]) | {
-        i for i, row in published.items() if row["state"] == "parked"}
+    waiting = sessions_with_live_work([i for i in ids if here.get(i) == "parked"])
+    elsewhere = [i for i in ids if i not in here]
+    waiting.update(i for i in elsewhere if i in _remote and _remote[i].get("waiting"))
+    published = session_runtime.for_sessions([i for i in elsewhere if i not in _remote])
+    waiting.update(
+        i for i, row in published.items() if row["state"] == "parked"
+        and any(t.get("state") in ("started", "running") for t in get_latest_task_updates(i)))
+    return waiting
 
 
 def activity_answer(worker_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
     """:func:`agent_activity` for another worker: an age, as clocks differ."""
     now = datetime.now(timezone.utc).timestamp()
+    activity = agent_activity(worker_ids)
+    waiting = waiting_agents(activity)
     return {
         worker_id: {"idle_seconds": max(0, int(now - _instant(entry["last_active"]))),
-                    "doing": entry.get("doing", "")}
-        for worker_id, entry in agent_activity(worker_ids).items()
+                    "doing": entry.get("doing", ""), "waiting": worker_id in waiting}
+        for worker_id, entry in activity.items()
     }
 
 
@@ -107,7 +116,10 @@ def note_remote(worker_id: str, answer: Any) -> None:
     idle = answer.get("idle_seconds") if isinstance(answer, dict) else None
     if type(idle) is not int or not 0 <= idle <= 10 ** 8:
         return
-    entry = {"last_active": (datetime.now(timezone.utc) - timedelta(seconds=idle)).isoformat()}
+    entry: dict[str, Any] = {
+        "last_active": (datetime.now(timezone.utc) - timedelta(seconds=idle)).isoformat(),
+        # Absent from an earlier release: nothing is known to wait.
+        "waiting": answer.get("waiting") is True}
     doing = answer.get("doing")
     if isinstance(doing, str) and doing.strip():
         entry["doing"] = " ".join(doing.split())[:_DOING_CHARS]

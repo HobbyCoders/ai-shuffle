@@ -87,8 +87,37 @@ def test_an_agent_that_waits_for_its_own_work_is_told_from_a_silent_one(mock_db)
     assert last_activity("chat")[1] == set()
 
 
-def test_an_agent_on_another_worker_waits_when_that_worker_says_so(mock_db):
+def test_the_worker_running_an_agent_says_whether_it_waits(mock_db, monkeypatch):
+    import json
+
+    from app.core import background_activity
+
     _chat()
+    monkeypatch.setattr(background_activity, "_remote", {})
+
+    def far_waits():
+        answer = json.loads(json.dumps(background_activity.activity_answer(["solo"])))["solo"]
+        background_activity.note_remote("far", answer)
+        assert "waiting" not in background_activity.agent_activity(["far"])["far"]
+        return background_activity.waiting_agents(["far"]) == {"far"}
+
+    assert not far_waits()
+    _starts_work("solo")
+    assert far_waits()
+    # A lost wake there: only the parked marker is left, and it is published.
+    _starts_work("solo", "completed")
+    sessions.set_session_parked_task_kind("solo", "shell")
+    assert not far_waits()
+    # An earlier release does not say.
+    background_activity.note_remote("far", {"idle_seconds": 9})
+    assert background_activity.waiting_agents(["far"]) == set()
+
+
+def test_in_a_copied_chat_the_copied_transcript_must_show_the_work(mock_db, monkeypatch):
+    from app.core import background_activity
+
+    _chat()
+    monkeypatch.setattr(background_activity, "_remote", {})
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("UPDATE sessions SET owner_device_id='dev-b' WHERE id IN ('solo', 'busy')")
@@ -96,7 +125,15 @@ def test_an_agent_on_another_worker_waits_when_that_worker_says_so(mock_db):
             "INSERT INTO network_session_runtime (session_id, owner_device_id, state) "
             "VALUES ('solo', 'dev-b', 'parked'), ('busy', 'dev-b', 'working')")
 
+    def tests_are(state):
+        for session_id in ("solo", "busy"):
+            session_events.append_events(session_id, [{"type": "task.updated", "payload": {
+                "task_id": f"{session_id}-tests", "state": state, "kind": "shell"}}])
+
+    tests_are("running")
     assert last_activity("chat")[1] == {"solo"}
+    tests_are("completed")
+    assert last_activity("chat")[1] == set()
 
 
 def test_the_endpoint_answers_for_the_chat_and_refuses_strangers(mock_db, monkeypatch):
