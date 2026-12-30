@@ -569,11 +569,6 @@ async def _fire(row: Dict[str, Any]) -> None:
         await limit_resume.fire(row)
         return
 
-    # The wake must run on the scheduling turn's effective model, not the
-    # profile default — otherwise it re-primes the prompt cache on the wrong
-    # model. Rows without a model keep the default path.
-    overrides = wakeups_db.run_settings(row)
-
     try:
         if row.get("source") == HELD_PEER_SOURCE:
             # Held peer messages run as a context wake (the parked turn's
@@ -588,6 +583,10 @@ async def _fire(row: Dict[str, Any]) -> None:
             # any key's agent can arm one (ScheduleWakeup). The row says whether
             # the owner asked for it.
             api_user_id = await asyncio.to_thread(_session_api_user_id, session_id)
+            # The wake must run on the scheduling turn's effective model, not the
+            # profile default — otherwise it re-primes the prompt cache on the wrong
+            # model. Rows without a model keep the default path.
+            overrides = await asyncio.to_thread(wakeups_db.run_settings, row)
             turn_id = await turn_manager.submit_async(
                 session_id,
                 "wakeup",

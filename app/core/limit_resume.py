@@ -1266,7 +1266,6 @@ async def _resume_chat(row: Dict[str, Any], meta: Dict[str, Any]) -> Optional[st
         await wakeup_service._announce_dropped_wake(row, "no agent profile could be resolved")
         return None
     api_user_id = await asyncio.to_thread(wakeup_service._session_api_user_id, session_id)
-    overrides = wakeups_db.run_settings(row)
     # Marked, so the hold on automatic turns lets them through and a limit
     # they hit again is not resumed a second time.
     payload: Dict[str, Any] = {PAYLOAD_KEY: {"limit_key": meta.get("limit_key"),
@@ -1282,6 +1281,7 @@ async def _resume_chat(row: Dict[str, Any], meta: Dict[str, Any]) -> Optional[st
         # a claimant never sees one without the other.
         payload["compact_first"] = True
     try:
+        overrides = await asyncio.to_thread(wakeups_db.run_settings, row)
         turn_id = await turn_manager.submit_async(
             session_id, "wakeup", prompt=RESUME_PROMPT, profile_id=profile_id,
             project_id=row.get("project_id"), overrides=overrides,

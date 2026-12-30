@@ -268,3 +268,35 @@ def test_the_steer_origin_check_is_pure(payload, expected, monkeypatch):
     monkeypatch.setattr(turns, "get_db", no_db)
     monkeypatch.setattr(turns, "get_lease_db", no_db)
     assert _steer_automatic({"payload": payload}) == expected
+
+
+@pytest.mark.parametrize(("imports", "call", "expected"), [
+    ("from app.db.sessions import settings_for", "settings_for(row, owner=True)", []),
+    ("from app.db.sessions import get_session as settings_for", "settings_for('s')", ["settings_for()"]),
+    ("from app.db import sessions as store", "store.settings_of('s')", ["store.settings_of"]),
+])
+def test_only_the_settings_pick_of_a_row_in_hand_is_exempt(imports, call, expected):
+    assert _calls(f"{imports}\n\nasync def handler(row):\n    {call}\n") == expected
+
+
+_KEYS_CHAT = {"api_user_id": "k", "permission_mode": "plan", "away_mode": None,
+              "owner_permission_mode": "acceptEdits", "owner_away_mode": "on"}
+
+
+@pytest.mark.parametrize(("row", "owner", "expected"), [
+    (_KEYS_CHAT, True, ("acceptEdits", "on")),
+    (_KEYS_CHAT, False, ("plan", None)),
+    ({**_KEYS_CHAT, "is_worker": True}, True, ("plan", None)),
+    ({**_KEYS_CHAT, "api_user_id": None}, True, ("plan", None)),
+    ({"api_user_id": "k"}, True, (None, None)),
+])
+def test_the_settings_of_a_session_row_are_pure(row, owner, expected, monkeypatch):
+    from app.db import base, sessions
+
+    def no_db(*args, **kwargs):
+        pytest.fail("the exempt settings pick must not access the database")
+    monkeypatch.setattr(base, "get_db", no_db)
+    monkeypatch.setattr(sessions, "get_db", no_db)
+    settings = sessions.settings_for(row, owner=owner)
+    assert (settings["permission_mode"], settings["away_mode"]) == expected
+    assert sessions.settings_for(None, owner=owner) is None

@@ -228,8 +228,8 @@ FROM_RUN = "follow_up_run"
 FROM_ROW = "overrides"  # A row passed on whole, its settings among the rest.
 FROM_WAKE = "_enqueue_context_wake("
 RUNS = {
-    "app/core/limit_resume.py::_resume_chat": "run_settings(row)",
-    "app/core/wakeup_service.py::_fire": "run_settings(row)",
+    "app/core/limit_resume.py::_resume_chat": "run_settings, row)",
+    "app/core/wakeup_service.py::_fire": "run_settings, row)",
     "app/core/owner_confirm.py::_wake": FROM_RUN,
     "app/core/pr_watch.py::_wake": FROM_RUN,
     "app/core/session_handoff.py::_resume_turn": FROM_RUN,

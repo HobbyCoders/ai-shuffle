@@ -35,11 +35,14 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture
-def env(mock_db, fake_sockets, monkeypatch):
-    """The voice and key routes over a private registry; ``env.key`` is live."""
+def env(mock_db, fake_sockets, monkeypatch, tmp_path):
+    """The voice and key routes over a private registry and workspace; ``env.key`` is live."""
     from app.api import api_users, auth, voice
-    from app.core import turn_manager, voice_progress
+    from app.core import config, turn_manager, voice_progress
 
+    workspace = tmp_path / "workspace"
+    (workspace / "p-1").mkdir(parents=True)  # The folder of the project tests create as "p-1".
+    monkeypatch.setitem(config._runtime_overrides, "workspace_dir", workspace)
     monkeypatch.setattr(vb, "registry", vb.VoiceCallRegistry())
     monkeypatch.setattr(voice, "_require_voice_enabled", AsyncMock(return_value={
         "voice_max_call_minutes": 60, "voice_model": MODEL, "voice_voice": "marin"}))
