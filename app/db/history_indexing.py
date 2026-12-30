@@ -156,11 +156,14 @@ class _OnlineCursorComplete(Exception):
 
 
 @contextmanager
-def _online_cursor() -> Iterator[Any]:
+def _online_cursor(lock: str = "history_indexing_v1", *, schema_lock: bool = True) -> Iterator[Any]:
     """Borrow only the initialized database; never bypass test/shim routing.
 
+    Yields None while another process holds the advisory lock named ``lock``.
     Concurrent DDL needs autocommit. Take startup's schema lock too: otherwise
     startup's plain index DDL can queue behind us and indirectly block DML.
+    Work that runs for many minutes passes ``schema_lock=False`` and takes that
+    lock only around its own short DDL, so it never holds up a start.
     Always close before returning the pool slot: startup may already have
     selected this backend for cancellation, even after its tag/locks are gone.
     """
@@ -175,10 +178,10 @@ def _online_cursor() -> Iterator[Any]:
                 raw.autocommit = True
                 with raw.cursor(cursor_factory=RealDictCursor) as cur:
                     cur.execute("SELECT pg_try_advisory_lock(hashtext(current_database()), "
-                                "hashtext(current_schema() || '.history_indexing_v1')) AS ok")
+                                "hashtext(current_schema() || '.' || %s)) AS ok", (lock,))
                     locked = cur.fetchone()["ok"]
-                    schema_locked = False
-                    if locked:
+                    schema_locked = not schema_lock
+                    if locked and schema_lock:
                         from app.db.database import SCHEMA_INIT_LOCK_KEY, ONLINE_DDL_APPLICATION_NAME
                         cur.execute("SELECT pg_try_advisory_lock(%s) AS ok", (SCHEMA_INIT_LOCK_KEY,))
                         schema_locked = cur.fetchone()["ok"]
@@ -222,6 +225,27 @@ def _concurrent_ddl(cur: Any, table: str, statement: str) -> None:
     finally:
         cur.execute("SET lock_timeout = '250ms'")
         cur.execute("SET statement_timeout = '1h'")
+
+
+def long_lock(cur: Any, table: str, *, autovacuum: bool = True) -> bool:
+    """Whether a transaction older than a second holds a lock on ``table``.
+
+    Ask before requesting ACCESS EXCLUSIVE: the request would wait for that
+    transaction, and everyone else who needs the table would wait behind it.
+    ``autovacuum=False`` leaves autovacuum out: PostgreSQL ends it for the
+    request after about a second. It never ends one that prevents transaction
+    ID wraparound, so on a table old enough for that it always counts.
+    """
+    cur.execute("SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_locks l ON l.relation IN (c.oid, NULLIF(c.reltoastrelid, 0)) "
+                "JOIN pg_class held ON held.oid = l.relation JOIN pg_stat_activity a USING (pid) "
+                "WHERE c.oid = to_regclass(%s) AND l.locktype = 'relation' AND l.granted "
+                "AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+                "AND l.pid <> pg_backend_pid() AND CASE WHEN a.usesysid IS NULL THEN %s "
+                "OR age(held.relfrozenxid) > current_setting('autovacuum_freeze_max_age')::bigint "
+                "OR mxid_age(held.relminmxid) > current_setting('autovacuum_multixact_freeze_max_age')::bigint "
+                "ELSE a.xact_start < clock_timestamp() - interval '1 second' END) AS busy",
+                (table, autovacuum))
+    return bool(cur.fetchone()["busy"])
 
 
 def _rebuild_size(cur: Any, name: str) -> int | None:

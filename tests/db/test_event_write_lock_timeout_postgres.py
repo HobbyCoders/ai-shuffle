@@ -1132,13 +1132,14 @@ def test_an_install_on_the_previous_schema_upgrades_and_a_stop_cancels_its_wake(
 # ─── Transcript nodes behind a table lock longer than lock_timeout ────────────
 # Seen on a real install: one connection held a SHARE-class lock on
 # fluid_session_nodes for about 25 s, longer than the 5 s lock_timeout, and every
-# turn that saved a message meanwhile ended on LockNotAvailable.
+# turn that saved a message meanwhile ended on LockNotAvailable. The swap of a table
+# rebuild can do the same to fluid_session_events when its commit meets a slow disk.
 
 @contextmanager
-def held_nodes_table(connect, seconds: float):
-    """Hold a lock that blocks every INSERT into fluid_session_nodes for ``seconds``."""
+def held_table(connect, seconds: float, table: str):
+    """Hold a lock that blocks every INSERT into ``table`` for ``seconds``."""
     holder = connect()
-    holder.cursor().execute("LOCK TABLE fluid_session_nodes IN SHARE MODE")
+    holder.cursor().execute(f"LOCK TABLE {table} IN SHARE MODE")
     timer = threading.Timer(seconds, holder.rollback)
     timer.start()
     try:
@@ -1152,7 +1153,8 @@ def _fluid_session_id() -> str:
     return "ses_lock_" + uuid4().hex[:12]
 
 
-async def test_native_turn_survives_a_table_lock_longer_than_lock_timeout(connect):
+@pytest.mark.parametrize("table", ["fluid_session_nodes", "fluid_session_events"])
+async def test_native_turn_survives_a_table_lock_longer_than_lock_timeout(connect, table):
     from app.core.provider.fluid_pg_store import PgFluidStore
     from fluid.engine.native import NativeLoop
     from fluid.events import UserTurn
@@ -1163,7 +1165,7 @@ async def test_native_turn_survives_a_table_lock_longer_than_lock_timeout(connec
     loop = NativeLoop(provider=scripted_provider(4), store=PgFluidStore(),
                       model="scripted-native", session_id=sid)
     try:
-        with held_nodes_table(connect, LOCK_TIMEOUT_SECONDS * 1.5):
+        with held_table(connect, LOCK_TIMEOUT_SECONDS * 1.5, table):
             await loop.submit(UserTurn(content="go"))
             await asyncio.wait_for(loop.wait_turn(), 60)
         events = loop.bus.log(sid)
@@ -1173,3 +1175,65 @@ async def test_native_turn_survives_a_table_lock_longer_than_lock_timeout(connec
     assert [e.stop_reason for e in events if isinstance(e, TurnComplete)] == ["end_turn"]
     path = await PgFluidStore().load_path(sid)
     assert [n.message.role for n in path] == ["user", "assistant"]
+
+
+async def test_a_resent_event_append_keeps_every_event_once_and_in_order(connect, monkeypatch):
+    from app.core.provider import fluid_pg_store as module
+    from fluid.events.model import TextDelta, Usage
+
+    sid = _fluid_session_id()
+    store = module.PgFluidStore()
+    await store.create_session(sid)
+    attempts, write = [], module._append_events_sync
+
+    def counted(session_id, events, **kwargs):
+        attempts.append([event.seq for event in events])
+        return write(session_id, events, **kwargs)
+
+    monkeypatch.setattr(module, "_append_events_sync", counted)
+    for seq in (1, 2):
+        await store.append_stream_event(sid, TextDelta(session_id=sid, seq=seq, index=0, text=str(seq)))
+    with held_table(connect, LOCK_TIMEOUT_SECONDS * 1.5, "fluid_session_events"):
+        first = asyncio.create_task(store.append_event(sid, Usage(session_id=sid, seq=3)))
+        await asyncio.sleep(0.2)
+        later = [asyncio.create_task(store.append_event(sid, Usage(session_id=sid, seq=seq))) for seq in (4, 5)]
+        await asyncio.gather(first, *later)
+    assert attempts == [[1, 2, 3], [1, 2, 3], [4], [5]]
+    assert [event.seq for event in await store.events_since(sid, 0)] == [1, 2, 3, 4, 5]
+    assert [event.seq async for event in module.PgFluidStore().iter_events(sid, 0)] == [1, 2, 3, 4, 5]
+
+
+async def test_a_resent_event_append_is_refused_after_a_takeover(connect, monkeypatch):
+    from app.core.provider import fluid_pg_store as module
+    from fluid.events.model import Usage
+
+    sid = _fluid_session_id()
+    old, new = module.PgFluidStore(), module.PgFluidStore()
+    await old.create_session(sid)
+    with held_table(connect, LOCK_TIMEOUT_SECONDS * 1.5, "fluid_session_events"):
+        blocked = asyncio.create_task(old.append_event(sid, Usage(session_id=sid, seq=1)))
+        await asyncio.sleep(0.2)
+        await new.claim_session(sid)  # waits for the first attempt, not for the lock
+        await blocked
+    assert old.lost_ownership()
+    assert await new.last_event_seq(sid) == 0
+
+
+@pytest.mark.parametrize("error", [psycopg2.OperationalError, psycopg2.errors.QueryCanceled])
+async def test_only_a_lock_timeout_is_resent(monkeypatch, error):
+    """After anything else the events may be stored already."""
+    from app.core.provider import fluid_pg_store as module
+    from fluid.events.model import Usage
+
+    sid, attempts = _fluid_session_id(), []
+    store = module.PgFluidStore()
+    await store.create_session(sid)
+
+    def fail(*args, **kwargs):
+        attempts.append(args)
+        raise error("lost")
+
+    monkeypatch.setattr(module, "_append_events_sync", fail)
+    with pytest.raises(error):
+        await store.append_event(sid, Usage(session_id=sid, seq=1))
+    assert len(attempts) == 1

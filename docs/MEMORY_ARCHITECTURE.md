@@ -887,6 +887,8 @@ Online maintenance closes its backend before returning the pool slot, so even
 an already-selected, delayed cancellation cannot hit a subsequent request.
 The two-second pass budget is checked between statements; drops may run for
 up to three minutes.
+After the last index, the pass drops the generated `recall_text` columns too, one
+short lock per table (see [database retention](internal/database-retention.md#dropping-the-second-copy-of-every-message)).
 The one-time concurrent cap-row index build has no statement timeout, so slow
 workers can finish its heap scans instead of restarting them every pass. Lock
 timeout is disabled for concurrent DDL so waits for existing writers can

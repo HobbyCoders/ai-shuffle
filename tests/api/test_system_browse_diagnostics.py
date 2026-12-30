@@ -129,7 +129,7 @@ class TestDiagnostics:
 
 
 def test_db_maintenance_is_owner_only(owner, monkeypatch):
-    monkeypatch.setattr(database, "run_database_maintenance", lambda: {"analyzed": True})
+    monkeypatch.setattr(database, "run_database_maintenance", lambda *, stop: {"analyzed": not stop.is_set()})
     assert owner.post("/api/v1/system/db-maintenance", headers=AUTH).status_code == 403
     r = owner.post("/api/v1/system/db-maintenance")
     assert r.status_code == 200

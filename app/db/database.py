@@ -4051,6 +4051,8 @@ def run_database_maintenance(
     - PostgreSQL: ANALYZE, VACUUM ANALYZE
     - Cleanup of unbounded log tables (older than 7 days)
     - Cleanup of the usage ledger (older than USAGE_LOG_RETENTION_DAYS)
+    - An online rebuild of at most one table whose free space is worth returning
+      to the disk (app/db/table_rebuild.py), reported as ``table_rebuild``
 
     Args:
         skip_vacuum: Legacy streaming hint. If True, run a light plain VACUUM
@@ -4146,8 +4148,9 @@ def run_database_maintenance(
     if stop is not None and stop.is_set():
         return results
 
-    # Plain VACUUM frees pages for reuse, not disk space. Disable tail truncation
-    # so streaming can never starve it out of fear of an exclusive table lock.
+    # Plain VACUUM frees pages for reuse, not disk space (table_rebuild below does
+    # that). Disable tail truncation so streaming can never starve it out of fear
+    # of an exclusive table lock.
     try:
         vacuum_conn = get_connection()
         vacuum_cursor = None
@@ -4187,6 +4190,16 @@ def run_database_maintenance(
     except Exception as e:
         results["vacuum"] = f"error: {e}"
         logger.warning(f"VACUUM failed: {e}")
+
+    if stop is not None and stop.is_set():
+        return results
+    # The one step that gives space back to the disk. Usually only a size check.
+    try:
+        from app.db import table_rebuild
+        results["table_rebuild"] = table_rebuild.run_pass(stop=stop)
+    except Exception as e:
+        results["table_rebuild"] = f"error: {e}"
+        logger.warning("Table rebuild pass failed: %s", e)
 
     logger.info(f"Database maintenance completed: {results}")
     return results
