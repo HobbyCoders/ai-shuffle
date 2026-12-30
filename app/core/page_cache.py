@@ -288,7 +288,8 @@ class FileCacheCeiling:
             os.posix_fadvise(fd, offset, PIECE_BYTES, os.POSIX_FADV_DONTNEED)
             left = self._measured(fd, offset, length)[0]
             freed = max(0, cached - left)
-            self._pieces[key] = _Piece(cached=left, grew=now, given=freed)
+            if freed:  # what the kernel kept, it may not have written yet
+                self._pieces[key] = _Piece(cached=left, grew=now, given=freed, again=max(0, seen.again - freed))
             return freed
         return 0
 

@@ -31,6 +31,7 @@ class World:
         self.cache = lambda: self.others + self.total()
         self.cached: dict[str, int] = {}
         self.dirty: dict[str, int] = {}
+        self.kept = 0  # of each piece, what the kernel does not let go of
         self.given: list[str] = []
         self.opened: list[tuple[str, int]] = []
         self.lines: list[str] = []
@@ -49,9 +50,9 @@ class World:
             real_close(fd)
 
         def advise(fd, offset, length, advice):
-            if advice == os.POSIX_FADV_DONTNEED and self.cached.get(names[fd]):
+            if advice == os.POSIX_FADV_DONTNEED and self.cached.get(names[fd], 0) > self.kept:
                 self.given.append(names[fd])
-                self.cached[names[fd]] = 0
+                self.cached[names[fd]] = self.kept
 
         monkeypatch.setattr(page_cache.os, "open", opening)
         monkeypatch.setattr(page_cache.os, "close", closing)
@@ -203,6 +204,12 @@ def test_a_set_too_large_to_visit_in_an_hour_stays_known_to_be_in_use(world: Wor
         read.append(_read_all_again(world))
     assert sum(read[:7]) >= 200 * 32 * MB  # by now each came back once
     assert max(read[7:]) <= 64 * MB
+    # The kernel lets go of nothing, then of a part: what stays is still known to be in use.
+    world.kept = 32 * MB
+    assert [world.step() for _ in range(3)] == [[]] * 3
+    world.kept = 24 * MB
+    assert all(world.step() for _ in range(5))
+    world.kept = 0
     # Read again once and then left alone: it goes, within the same budget.
     totals = [world.total()]
     while world.step():
