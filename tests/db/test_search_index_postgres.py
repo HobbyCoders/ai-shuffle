@@ -107,7 +107,10 @@ def test_several_words_do_not_read_the_messages():
     found, several = _pages_read("zebra qxwvk")
     assert found == [] and several.get("fluid_session_nodes", 0) <= 3 * CHATS, several  # looked up per chat
     found, one = _pages_read("qxwvk")
-    assert found == [] and sum(several.values()) < sum(one.values()) + 5 * CHATS, (one, several)
+    assert found == []
+    # Not ``sessions``: its pages are what earlier suites left in this database, read once more.
+    for table in ("fluid_session_nodes", "session_store_entries", "session_messages", "session_recall_text"):
+        assert several.get(table, 0) < one.get(table, 0) + 5 * CHATS, (table, one, several)
 
     # One such prompt is found, and costs its own pages.
     _write(("joined", _joined_prompt("zebra qx", "wvk")))
