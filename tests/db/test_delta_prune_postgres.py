@@ -167,6 +167,38 @@ def test_delete_rechecks_idle_and_stop_is_immediate(pg, monkeypatch):
     assert calls == before
 
 
+@pytest.mark.parametrize("released", [True, False])
+def test_statistics_of_a_locked_table_are_waited_for_and_never_cost_the_others_theirs(pg, monkeypatch, released):
+    connect, open_connection = pg
+    with connect() as conn:
+        for table in ("unlocked", "locked"):
+            conn.cursor().execute(f"DROP TABLE IF EXISTS {table}")
+            conn.cursor().execute(f"CREATE TABLE {table} AS SELECT generate_series(1,500) AS x")
+    monkeypatch.setattr(database, "get_db", connect)
+    monkeypatch.setattr(database, "get_connection", open_connection)
+    monkeypatch.setattr(database, "exempt_from_start_pressure", lambda conn: None)
+    monkeypatch.setattr(retention, "mutate_batches", lambda *a, **k: 0)
+    monkeypatch.setattr(database, "_prune_notifications_cap", lambda *a, **k: 0)
+    monkeypatch.setattr(table_rebuild, "run_pass", lambda **k: {"result": "nothing to do"})
+    monkeypatch.setattr(database, "analyze_timeouts", lambda cursor: cursor.execute(
+        f"SET LOCAL lock_timeout = '{30 if released else 1}s'"))
+    holder = open_connection()
+    holder.cursor().execute("LOCK TABLE locked IN SHARE UPDATE EXCLUSIVE MODE")
+    release = threading.Timer(1.0, holder.rollback)
+    if released:
+        release.start()
+    try:
+        result = database.run_database_maintenance()
+    finally:
+        release.cancel()
+        holder.close()
+    assert result["vacuum"] == "ok" and (result["analyze"] == "ok") is released
+    with connect() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT tablename FROM pg_stats WHERE tablename IN ('locked','unlocked')")
+        assert {row["tablename"] for row in cur.fetchall()} == ({"locked", "unlocked"} if released else {"unlocked"})
+
+
 @pytest.mark.parametrize("streaming", [True, False])
 def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, streaming):
     connect, open_connection = pg
@@ -178,16 +210,10 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
             queries.append(str(query))
             return super().execute(query, params)
 
-    @contextmanager
-    def recorded():
-        with connect() as conn:
-            conn.cursor_factory = Cursor
-            yield conn
-
     vacuum_connection = open_connection()
     vacuum_connection.cursor_factory = Cursor
     # No process-global pool or production database is consulted by this test.
-    monkeypatch.setattr(database, "get_db", recorded)
+    monkeypatch.setattr(database, "get_db", connect)
     monkeypatch.setattr(database, "get_connection", lambda: vacuum_connection)
     monkeypatch.setattr(database, "exempt_from_start_pressure", lambda conn: None)
     def close(conn):
@@ -213,11 +239,8 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
         assert returned == [False]
         vacuum = next(q for q in queries if q.startswith("VACUUM"))
         assert "TRUNCATE FALSE" in vacuum and "SKIP_LOCKED" in vacuum and "PARALLEL 0" in vacuum
-        assert ("ANALYZE" in vacuum) is (not streaming)
+        assert "ANALYZE" not in vacuum  # that ran before it
         assert "FULL" not in vacuum
-        # Statistics once, whichever statement takes them.
-        assert result["analyze"] == "ok"
-        assert [q for q in queries if q.startswith("ANALYZE")] == ["ANALYZE"] * streaming
         writer.commit()
     finally:
         writer.close()

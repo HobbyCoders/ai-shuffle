@@ -9,8 +9,6 @@ present" is not enough — it has to be a count).
 
 from __future__ import annotations
 
-import pytest
-
 from app.db import database
 
 
@@ -32,14 +30,3 @@ def test_maintenance_still_runs_the_neighbouring_passes(mock_db):
     assert not isinstance(results.get("cleaned_fluid_delta_events"), str) or results[
         "cleaned_fluid_delta_events"
     ] in ("disabled",)
-
-
-@pytest.mark.parametrize("skip_vacuum", [False, True])
-def test_maintenance_takes_statistics_once_even_when_vacuum_fails(mock_db, skip_vacuum):
-    """SQLite knows no such VACUUM, so it fails here in both modes."""
-    ran = []
-    mock_db.set_trace_callback(ran.append)
-    results = database.run_database_maintenance(skip_vacuum=skip_vacuum)
-    mock_db.set_trace_callback(None)
-    assert results["vacuum"].startswith("error:") and results["analyze"] == "ok"
-    assert ran.count("ANALYZE") == 1

@@ -4089,15 +4089,15 @@ def run_database_maintenance(
     """Run periodic database maintenance to prevent progressive slowdown.
 
     Should be called every few hours. Handles:
-    - PostgreSQL: VACUUM ANALYZE, or while a chat streams ANALYZE and a plain VACUUM
+    - PostgreSQL: ANALYZE, then VACUUM
     - Cleanup of unbounded log tables (older than 7 days)
     - Cleanup of the usage ledger (older than USAGE_LOG_RETENTION_DAYS)
     - An online rebuild of at most one table whose free space is worth returning
       to the disk (app/db/table_rebuild.py), reported as ``table_rebuild``
 
     Args:
-        skip_vacuum: Legacy streaming hint. If True, run a light plain VACUUM
-            without ANALYZE instead of skipping reclamation indefinitely. Both
+        skip_vacuum: Legacy streaming hint. If True, VACUUM never takes the
+            statistics, not even when ANALYZE could not. Both
             modes disable tail truncation (the part that needs an exclusive lock)
             and skip relations whose maintenance lock is busy. Never VACUUM FULL.
 
@@ -4173,23 +4173,18 @@ def run_database_maintenance(
 
     if stop is not None and stop.is_set():
         return results
+    with get_db() as conn:
+        exempt_from_start_pressure(conn)
+        cursor = conn.cursor()
 
-    def analyze() -> None:
-        with get_db() as conn:
-            exempt_from_start_pressure(conn)
-            cursor = conn.cursor()
-            # Statistics scans need longer than ordinary retention batches.
-            analyze_timeouts(cursor)
-            try:
-                with _savepoint(cursor, "sp_maint_analyze"):
-                    cursor.execute("ANALYZE")
-                results["analyze"] = "ok"
-            except Exception as e:
-                results["analyze"] = f"error: {e}"
-
-    # The full VACUUM below samples every table itself: once is enough.
-    if skip_vacuum:
-        analyze()
+        # 1. Statistics scans need longer than ordinary retention batches.
+        analyze_timeouts(cursor)
+        try:
+            with _savepoint(cursor, "sp_maint_analyze"):
+                cursor.execute("ANALYZE")
+            results["analyze"] = "ok"
+        except Exception as e:
+            results["analyze"] = f"error: {e}"
 
     if stop is not None and stop.is_set():
         return results
@@ -4212,11 +4207,12 @@ def run_database_maintenance(
                 if isinstance(vacuum_cursor, psycopg2.extensions.cursor):
                     vacuum_cursor.execute("SET max_parallel_maintenance_workers = 0")
                 options = "SKIP_LOCKED, TRUNCATE FALSE, PARALLEL 0"
-                if not skip_vacuum:
+                # Sampling the tables a second time would read about 1 GB again. But one
+                # table that stays locked fails ANALYZE for all; this skips only that one.
+                if results["analyze"] != "ok" and not skip_vacuum:
                     options += ", ANALYZE"
                 vacuum_cursor.execute(f"VACUUM ({options})")
             results["vacuum"] = "ok"
-            results.setdefault("analyze", "ok")
         finally:
             # Cleanup belongs only to this checkout, even if initialization
             # failed before creating a cursor. Never reuse ANALYZE's cursor.
@@ -4240,8 +4236,6 @@ def run_database_maintenance(
 
     if stop is not None and stop.is_set():
         return results
-    if "analyze" not in results:  # that VACUUM failed
-        analyze()
     # The one step that gives space back to the disk. Usually only a size check.
     try:
         from app.db import table_rebuild
