@@ -260,7 +260,9 @@ def test_candidates_are_not_gone_through_again_for_every_chat(message):
 
     found, nodes = _executed("zebra crossing")
     assert found == []
-    tested = sum(node["Actual Rows"] * node["Actual Loops"] for node in nodes if node.get("Alias") == "n")
+    # Not by alias: once a message was imported, the table is read in two halves.
+    tested = sum(node["Actual Rows"] * node["Actual Loops"] for node in nodes
+                 if node.get("Index Name") == "fluid_session_nodes_pkey")
     assert tested >= chats * each  # all are candidates
     scans = {}
     for node in nodes:
