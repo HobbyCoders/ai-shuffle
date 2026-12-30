@@ -565,9 +565,9 @@ def test_a_search_stops_while_it_looks_for_joined_prompts(between_batches):
             between_batches.stop._stopped = True  # what stop() does first
 
     last = None
-    # The words are looked up in one statement, or with the search indexes in batches too:
-    # these are nine, and there is a list of pieces before the first and before the others.
-    before = 11 if search_index.ready() else 0
+    # The words are looked up in one statement, or with the search indexes in three steps:
+    # the pieces of the newest chat, that chat, and the pieces of all others with those chats.
+    before = 3 if search_index.ready() else 0
     assert between_batches("zebra qx", leave) == []
     assert batches == [*range(1, before + 10)]
     batches.clear()
