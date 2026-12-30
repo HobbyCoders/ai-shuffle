@@ -481,17 +481,21 @@ async def close_abandoned_pages(records: dict[str, set[str]], live: set[str]) ->
         for target, page in pages.items():
             if target in records[runtime] or page["url"] == _PAGE_MARK + runtime:
                 owners[target] = runtime
-    # A popup nobody recorded yet belongs to the page that opened it.
+    # A popup nobody recorded yet belongs to the page that opened it. Only that
+    # page can tell, so it stays until a later pass finds the popup gone.
+    openers = set()
     popups = True
     while popups:
         popups = {target: owners[page["openerId"]] for target, page in pages.items()
                   if target not in owners and page.get("openerId") in owners}
         owners.update(popups)
-    abandoned = [target for target, runtime in owners.items() if runtime not in live]
+        openers |= {pages[target]["openerId"] for target in popups}
+    abandoned = [target for target, runtime in owners.items()
+                 if runtime not in live and target not in openers]
     if abandoned and len(owners) == len(pages):
         # Chromium exits with its last page, and the runtimes' own pages will go.
         await _cdp_command(url, "Target.createTarget", {"url": "about:blank"})
-    for target in reversed(abandoned):  # popups first: an opener's close hides the link
+    for target in abandoned:
         try:
             await _cdp_command(url, "Target.closeTarget", {"targetId": target})
         except Exception:

@@ -598,3 +598,39 @@ def test_cold_config_default_cwd_is_effective_workspace(monkeypatch, tmp_path):
     result = runtime.resolve_config("orphan")
     assert seen == [chosen]
     assert result["cwd"] == str(chosen)
+
+
+@pytest.mark.asyncio
+async def test_dead_runtime_is_disposed_while_a_viewer_watches(fake, monkeypatch):
+    """No tool call notices the death, and the viewer must not keep it alive."""
+    monkeypatch.setattr(runtime, "IDLE_SECONDS", 0.05)
+    messages = []
+
+    async def viewer(message):
+        messages.append(message)
+
+    broker = control.get("runtime-test")
+    broker.attach("viewer", viewer)
+    first = await runtime.start("runtime-test")
+    instance = runtime.get("runtime-test")
+    await asyncio.sleep(0.3)
+    assert not instance.closed  # a live runtime outlasts the idle limit while watched
+
+    broker.last_poll -= control.TTL + 1  # it stopped polling: the machine slept
+    async with asyncio.timeout(5):
+        while broker.runtime_id is not None:
+            await asyncio.sleep(0.02)
+    await asyncio.sleep(0.3)
+    assert not instance.closed  # its process still answers, so its tabs stay
+
+    fake[0].fail = True  # its process was killed
+    async with asyncio.timeout(5):
+        while not instance.closed or fake[0].closed is False:
+            await asyncio.sleep(0.02)
+    assert "runtime-test" not in runtime._runtimes
+    assert messages[-1]["state"]["available"] is False
+    assert "viewer" in broker.viewers
+
+    reopened = await runtime.start("runtime-test")
+    assert reopened["available"] and reopened["runtime_id"] != first["runtime_id"]
+    await broker.detach("viewer")

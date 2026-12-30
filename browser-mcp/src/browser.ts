@@ -18,8 +18,8 @@ import {
   type Route,
 } from "playwright-core";
 import { promises as dns } from "node:dns";
-import { appendFileSync } from "node:fs";
-import { basename } from "node:path";
+import { appendFileSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import {
   compilePolicy,
   classifyIp,
@@ -32,6 +32,9 @@ import {
 } from "./ssrf.js";
 
 export const BROWSER_RESTARTING = "browser_restarting";
+
+/** A new tab's URL until it is recorded; read by app/core/native_chrome.py (_PAGE_MARK). */
+const PAGE_MARK = "about:blank#ais-";
 
 /** Schemes we classify. Everything else (file:, data:, about:, blob:) is passed
  * through untouched — they have no network host to guard. WebSocket upgrades are
@@ -387,7 +390,7 @@ export class BrowserManager {
    * back, and that tab would otherwise be a blank page nobody can place.
    */
   private async newMarkedPage(browser: Browser, context: BrowserContext, pagesFile: string): Promise<Page> {
-    const url = `about:blank#ais-${basename(pagesFile)}`;
+    const url = PAGE_MARK + basename(pagesFile);
     const opened = context.waitForEvent("page", { predicate: (page) => page.url() === url });
     opened.catch(() => undefined); // createTarget may fail first
     const cdp = await browser.newBrowserCDPSession();
@@ -431,12 +434,40 @@ export class BrowserManager {
     }
   }
 
+  /**
+   * Is there a page that no runtime will close? Chromium exits with its last
+   * page, and session sign-ins go with it. Another runtime's page does not
+   * count: that one may be ending at this same moment.
+   */
+  private async hasSparePage(browser: Browser, context: BrowserContext): Promise<boolean> {
+    if (!this.pagesFile) return context.pages().some((page) => !this.ownedPages.has(page));
+    const dir = dirname(this.pagesFile);
+    const recorded = new Set<string>();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      try {
+        for (const id of readFileSync(join(dir, entry.name), "utf8").split("\n")) recorded.add(id);
+      } catch { /* its runtime ended and the app removed it */ }
+    }
+    const cdp = await browser.newBrowserCDPSession();
+    const { targetInfos } = await cdp.send("Target.getTargets");
+    // A popup is some runtime's even before it is recorded.
+    return targetInfos.some((t) => t.type === "page" && !t.openerId && !recorded.has(t.targetId) && !t.url.startsWith(PAGE_MARK));
+  }
+
   /** Close only this process's pages and their popups; leave the browser/profile alone. */
   async cleanup(): Promise<void> {
     this.closed = true;
     const pages = [...this.ownedPages];
+    try {
+      if (pages.length && this.browser && this.context && !(await this.hasSparePage(this.browser, this.context))) {
+        await this.context.newPage();
+      }
+      await Promise.allSettled(pages.map((p) => p.close()));
+    } catch {
+      /* the browser does not answer; the app closes the recorded pages later */
+    }
     this.ownedPages.clear();
-    await Promise.allSettled(pages.map((p) => p.close()));
     // Close a context we created ourselves (leave a reused persistent one).
     if (this.ownsContext && this.context) {
       try {

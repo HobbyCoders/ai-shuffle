@@ -4,7 +4,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { spawn, execSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stopBrowser } from "./browser-process.js";
@@ -56,7 +56,7 @@ describe.skipIf(!browserPath)("tabs a runtime owns", () => {
     expect(page.url()).toBe("about:blank");
     expect(await page.evaluate(() => history.length)).toBe(1);
     await page.setContent('<a href="about:blank" target="_blank" rel="noopener">open</a>');
-    await page.click("a");
+    await page.evaluate(() => document.querySelector("a")!.click()); // a mouse click waits for frames
     await expect.poll(() => session.eventsSince(0).length).toBe(1);
     const opened = (await pages()).filter((id) => !before.includes(id));
     expect(opened).toHaveLength(2);
@@ -64,5 +64,33 @@ describe.skipIf(!browserPath)("tabs a runtime owns", () => {
     else expect(existsSync(file)).toBe(false);
     await manager.cleanup();
     await expect.poll(pages).toEqual(before);
+  }, 30000);
+
+  it("keeps one page no runtime owns, also when two runtimes end together", async () => {
+    const records = join(dir, "records");
+    mkdirSync(records);
+    const chat = async (name: string) => {
+      process.env._AIS_BROWSER_PAGES_FILE = join(records, name);
+      const manager = new BrowserManager({ endpoint });
+      delete process.env._AIS_BROWSER_PAGES_FILE;
+      await new Session(manager).ensurePage();
+      return manager;
+    };
+    const version = async () => ((await (await fetch(`${endpoint}/json/version`)).json()) as { webSocketDebuggerUrl: string }).webSocketDebuggerUrl;
+    const browser = await version();
+    const initial = await pages();
+    const first = await Promise.all([chat("a"), chat("b")]);
+    for (const id of initial) await fetch(`${endpoint}/json/close/${id}`);
+    await expect.poll(async () => (await pages()).length).toBe(2);
+    await Promise.all(first.map((manager) => manager.cleanup()));
+    await expect.poll(async () => (await pages()).length).toBeLessThanOrEqual(2);
+    const spare = await pages();
+    expect(spare.length).toBeGreaterThan(0);
+    // The page stays, so later runtimes do not add another one.
+    for (const names of [["c", "d"], ["e", "f"]]) {
+      await Promise.all((await Promise.all(names.map(chat))).map((manager) => manager.cleanup()));
+      await expect.poll(pages).toEqual(spare);
+    }
+    expect(await version()).toBe(browser);
   }, 30000);
 });

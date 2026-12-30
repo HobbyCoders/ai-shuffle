@@ -14,7 +14,7 @@ import os
 import time
 from contextlib import suppress
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fluid.tools.mcp.client import McpClient
 
@@ -207,7 +207,8 @@ def _pages_dir():
     """
     from app.core.config import settings
 
-    return settings.effective_data_dir / "browser-pages"
+    # Absolute: the runtime that writes here runs in the chat's project folder.
+    return (settings.effective_data_dir / "browser-pages").resolve()
 
 
 def _open_record(runtime_id):
@@ -220,11 +221,22 @@ def _open_record(runtime_id):
     return str(path)
 
 
-def _read_records():
+def _is_record(path):
     try:
-        return {path.name: set(path.read_text().split()) for path in _pages_dir().iterdir()}
-    except FileNotFoundError:
-        return {}
+        return str(UUID(path.name)) == path.name and path.is_file() and not path.is_symlink()
+    except ValueError:
+        return False
+
+
+def _read_records():
+    records = {}
+    if _pages_dir().is_dir():
+        for path in filter(_is_record, _pages_dir().iterdir()):
+            try:
+                records[path.name] = set(path.read_text().split())
+            except (OSError, ValueError) as exc:
+                logger.warning("Skipped an unreadable browser tab record (%s)", type(exc).__name__)
+    return records
 
 
 class Runtime:
@@ -261,7 +273,7 @@ class Runtime:
         try:
             # Start the native browser first: the server env built below flags
             # BROWSER_EGRESS_PROXY only while its supervisor is running.
-            from app.core.native_chrome import ensure_started
+            from app.core.native_chrome import _cdp_port, ensure_started
             await ensure_started()
             config = await run_sync(resolve_config, self.session_id)
             if self.closed:
@@ -270,7 +282,11 @@ class Runtime:
             # initialization never returns. Never adopt an identity from status.
             self.runtime_id = str(uuid4())
             config.setdefault("env", {})["_AIS_BROWSER_RUNTIME_ID"] = self.runtime_id
-            config["env"]["_AIS_BROWSER_PAGES_FILE"] = await run_sync(_open_record, self.runtime_id)
+            # A profile may point its runtime at another browser. The app does not
+            # manage that one, so its tabs are not recorded or closed for it.
+            port = str(_cdp_port())
+            if config["env"].get("CHROME_CDP_PORT", port) == port:
+                config["env"]["_AIS_BROWSER_PAGES_FILE"] = await run_sync(_open_record, self.runtime_id)
             self.client = RawMcpClient("browser", config)
             await self.client.start()
             await self._require_handshake_tools()
@@ -385,20 +401,37 @@ class Runtime:
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
 
+    async def _gone(self):
+        """Has the process ended? The broker drops one that stopped polling, for
+        good, but one that only stalled (the machine slept) still owns its tabs."""
+        broker = browser_control.get(self.session_id)
+        if self.active or self.client is None or broker.runtime_id == self.runtime_id:
+            return False
+        try:
+            async with asyncio.timeout(2):
+                await self.client.call_tool("browser_status", {})
+        except TimeoutError:
+            return False
+        except Exception:
+            return True
+        return False
+
     async def _idle(self):
         try:
             while not self.closed:
                 await asyncio.sleep(min(IDLE_SECONDS, 30))
+                # No viewer can use or keep what an ended process left.
+                gone = await self._gone()
                 broker = browser_control.get(self.session_id)
-                if (
-                    not self.active and not broker.viewers
+                if not self.active and (gone or (
+                    not broker.viewers
                     # A viewer can stay longer than the last agent call.
                     # Start its grace at the actual final disconnect, not at
                     # that old call; duplicate disconnects cannot extend it.
                     and time.monotonic() - max(
                         self.touched, broker.last_viewer_detached
                     ) >= IDLE_SECONDS
-                ):
+                )):
                     await self.close()
         except asyncio.CancelledError:
             pass
