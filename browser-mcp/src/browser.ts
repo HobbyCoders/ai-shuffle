@@ -35,6 +35,8 @@ export const BROWSER_RESTARTING = "browser_restarting";
 
 /** A new tab's URL until it is recorded; read by app/core/native_chrome.py (_PAGE_MARK). */
 const PAGE_MARK = "about:blank#ais-";
+/** A record's file name: a runtime id, the same rule as app/core/browser_runtime.py (_is_record). */
+const RECORD_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** Schemes we classify. Everything else (file:, data:, about:, blob:) is passed
  * through untouched — they have no network host to guard. WebSocket upgrades are
@@ -300,8 +302,8 @@ export class BrowserManager {
   private ownsContext = false;
   private reconnecting = false;
   private closed = false;
-  /** Pages this process created and their popups, for cleanup on shutdown. */
-  private readonly ownedPages = new Set<Page>();
+  /** Targets this process created and their popups, for cleanup on shutdown. */
+  private readonly targets = new Set<string>();
   /** The app's record of this runtime's targets, for when cleanup never runs. */
   private readonly pagesFile = process.env._AIS_BROWSER_PAGES_FILE;
 
@@ -377,10 +379,9 @@ export class BrowserManager {
     if (this.closed) throw new Error("browser manager closed");
     await this.ensureBrowser();
     if (!this.browser || !this.context) throw new BrowserRestartingError();
-    const page = this.pagesFile && !this.ownsContext
-      ? await this.newMarkedPage(this.browser, this.context, this.pagesFile)
-      : await this.context.newPage();
-    this.own(page);
+    if (this.pagesFile && !this.ownsContext) return this.newMarkedPage(this.browser, this.context, this.pagesFile);
+    const page = await this.context.newPage();
+    await this.adopt(page);
     return page;
   }
 
@@ -406,12 +407,10 @@ export class BrowserManager {
     return page;
   }
 
-  /** A tracked page opened `popup`: it is this runtime's to close as well. */
-  async adoptPopup(popup: Page): Promise<void> {
-    this.own(popup);
-    if (!this.pagesFile) return;
+  /** `page` is this runtime's to close: it opened it, or one of its pages did. */
+  async adopt(page: Page): Promise<void> {
     try {
-      const cdp = await popup.context().newCDPSession(popup);
+      const cdp = await page.context().newCDPSession(page);
       try {
         this.record((await cdp.send("Target.getTargetInfo")).targetInfo.targetId);
       } finally {
@@ -420,54 +419,56 @@ export class BrowserManager {
     } catch { /* already closed */ }
   }
 
-  private own(page: Page): void {
-    this.ownedPages.add(page);
-    page.on("close", () => this.ownedPages.delete(page));
-  }
-
-  /** Tell the app which target is ours, so it can close it if we cannot. */
+  /** Note a target as ours, also for the app, which closes it if we cannot. */
   private record(targetId: string): void {
+    if (this.targets.has(targetId)) return;
+    this.targets.add(targetId);
+    if (!this.pagesFile) return;
     try {
-      appendFileSync(this.pagesFile!, `${targetId}\n`);
+      appendFileSync(this.pagesFile, `${targetId}\n`);
     } catch (err) {
       process.stderr.write(`[browser-mcp] could not record a tab: ${err instanceof Error ? err.message : String(err)}\n`);
     }
   }
 
-  /**
-   * Is there a page that no runtime will close? Chromium exits with its last
-   * page, and session sign-ins go with it. Another runtime's page does not
-   * count: that one may be ending at this same moment.
-   */
-  private async hasSparePage(browser: Browser, context: BrowserContext): Promise<boolean> {
-    if (!this.pagesFile) return context.pages().some((page) => !this.ownedPages.has(page));
-    const dir = dirname(this.pagesFile);
-    const recorded = new Set<string>();
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      try {
-        for (const id of readFileSync(join(dir, entry.name), "utf8").split("\n")) recorded.add(id);
-      } catch { /* its runtime ended and the app removed it */ }
-    }
+  /** The targets of every runtime on record; none when the records cannot be read. */
+  private recordedTargets(): Set<string> {
+    const ids = new Set<string>();
+    try {
+      const dir = dirname(this.pagesFile!);
+      for (const name of readdirSync(dir).filter((entry) => RECORD_NAME.test(entry))) {
+        try {
+          for (const id of readFileSync(join(dir, name), "utf8").split("\n")) ids.add(id);
+        } catch { /* its runtime ended and the app removed it */ }
+      }
+    } catch { /* no records */ }
+    return ids;
+  }
+
+  private async closeTargets(browser: Browser): Promise<void> {
     const cdp = await browser.newBrowserCDPSession();
-    const { targetInfos } = await cdp.send("Target.getTargets");
-    // A popup is some runtime's even before it is recorded.
-    return targetInfos.some((t) => t.type === "page" && !t.openerId && !recorded.has(t.targetId) && !t.url.startsWith(PAGE_MARK));
+    const pages = (await cdp.send("Target.getTargets")).targetInfos.filter((t) => t.type === "page");
+    // Playwright reports a popup only once its server answers. Until then only
+    // its opener tells whose it is, so note it before any opener closes. The
+    // loop also visits what it adds: a popup's own popups.
+    for (const id of this.targets) {
+      for (const page of pages) if (page.openerId === id) this.record(page.targetId);
+    }
+    const mine = pages.filter((t) => this.targets.has(t.targetId));
+    if (!mine.length) return;
+    // Chromium exits with its last page, and session sign-ins go with it. A page
+    // of another runtime does not count: that one may be ending right now too.
+    const taken = this.recordedTargets();
+    const spare = pages.some((t) => !mine.includes(t) && !taken.has(t.targetId) && !t.openerId && !t.url.startsWith(PAGE_MARK));
+    if (!spare) await cdp.send("Target.createTarget", { url: "about:blank" }).catch(() => undefined);
+    await Promise.allSettled(mine.map(({ targetId }) => cdp.send("Target.closeTarget", { targetId })));
   }
 
   /** Close only this process's pages and their popups; leave the browser/profile alone. */
   async cleanup(): Promise<void> {
     this.closed = true;
-    const pages = [...this.ownedPages];
-    try {
-      if (pages.length && this.browser && this.context && !(await this.hasSparePage(this.browser, this.context))) {
-        await this.context.newPage();
-      }
-      await Promise.allSettled(pages.map((p) => p.close()));
-    } catch {
-      /* the browser does not answer; the app closes the recorded pages later */
-    }
-    this.ownedPages.clear();
+    // If the browser does not answer, the app closes the recorded pages later.
+    if (this.browser && this.targets.size) await this.closeTargets(this.browser).catch(() => undefined);
     // Close a context we created ourselves (leave a reused persistent one).
     if (this.ownsContext && this.context) {
       try {

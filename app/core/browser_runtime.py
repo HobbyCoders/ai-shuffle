@@ -218,6 +218,7 @@ def _open_record(runtime_id):
         path.touch()
     except OSError:
         logger.warning("Browser tabs of runtime %s cannot be recorded", runtime_id, exc_info=True)
+        return None
     return str(path)
 
 
@@ -286,7 +287,8 @@ class Runtime:
             # manage that one, so its tabs are not recorded or closed for it.
             port = str(_cdp_port())
             if config["env"].get("CHROME_CDP_PORT", port) == port:
-                config["env"]["_AIS_BROWSER_PAGES_FILE"] = await run_sync(_open_record, self.runtime_id)
+                if record := await run_sync(_open_record, self.runtime_id):
+                    config["env"]["_AIS_BROWSER_PAGES_FILE"] = record
             self.client = RawMcpClient("browser", config)
             await self.client.start()
             await self._require_handshake_tools()

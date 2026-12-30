@@ -187,6 +187,14 @@ def test_the_record_path_does_not_depend_on_the_working_folder(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_a_runtime_whose_record_cannot_be_created_gets_none(records, failing_runtime):
+    records.write_text("in the way")
+    with pytest.raises(runtime.RuntimeUnavailable):
+        await runtime.start("chat")
+    assert failing_runtime["runtime"] and failing_runtime["file"] is None
+
+
+@pytest.mark.asyncio
 async def test_only_records_are_read_or_deleted(browser, records):
     browser.page("anchor", "about:blank")
     browser.page("dead-tab")
