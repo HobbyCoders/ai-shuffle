@@ -282,8 +282,12 @@
 	const outcomeOnly = $derived(!!partialNote && !busy && !ready && !available && !error && !restartWaits.length);
 	// The click shows what the restart waits for, so the button stays operable while it is busy.
 	const opensPanel = $derived(restartWaits.length > 0 && !waiting && !celebrating && !prepareFirst);
+	// What the busy button is doing: a check, or a click on provider updates alone, downloads no update.
+	const providersAsked = $derived(pending && requested !== 'check' && !available && !downloading && !ready && providersFound.length + providersFailed.length > 0);
+	const busyName = $derived(providersAsked ? `Updating ${providerNamesFound}…`
+		: requested !== 'download' && downloading && targets.every(row => row.role !== 'preparing' || row.worker.phase === 'checking') ? 'Checking for updates' : 'Downloading update');
 	const signal = $derived(waiting || celebrating || deferred || restartLocked || outcomeOnly || updatingProviders || blocked || error ? headline
-		: busy ? 'Downloading update' : ready ? 'Update ready' : available ? 'Update available' : providersFound.length ? `${providerNamesFound} update available` : action);
+		: busy ? busyName : ready ? 'Update ready' : available ? 'Update available' : providersFound.length ? `${providerNamesFound} update available` : action);
 	const leftBehind = $derived(operation && partialNote ? refusedWorkers(operation) : []);
 	// A panel showing live restart state closes once nothing waits any more.
 	$effect(() => { if (panel?.kind === 'waiting' && !restartWaits.length) panel = null; });
@@ -926,7 +930,7 @@
 		<button class="update-button" class:ready class:failed={!!error && !waiting && !celebrating && !deferred}
 			class:held={(blocked || deferred) && !error && !waiting && !celebrating} class:attention={outcomeOnly}
 			type="button" onclick={clicked} aria-disabled={busy && !opensPanel && !onOpen} aria-busy={busy && !celebrating} bind:this={buttonEl}
-			aria-label={onOpen ? signal : waiting || celebrating || deferred || restartLocked || outcomeOnly || updatingProviders || (blocked && !error) ? headline : busy ? 'Downloading update' : installer.length ? 'Update needs the latest installer' : action}
+			aria-label={onOpen ? signal : waiting || celebrating || deferred || restartLocked || outcomeOnly || updatingProviders || (blocked && !error) ? headline : busy ? busyName : installer.length ? 'Update needs the latest installer' : action}
 			aria-haspopup="dialog" aria-expanded={!!panel} aria-controls={panel ? panelId : undefined}
 			aria-describedby={tipOpen ? tooltipId : undefined}
 			onmouseenter={() => { buttonHovered = true; showTip(); }} onmouseleave={(event) => { buttonHovered = false; leaveTip(event, tipEl); }}

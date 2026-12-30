@@ -753,6 +753,21 @@ describe('only the workers that need it', () => {
   await waitFor(() => expect(screen.queryByRole('button')).toBeNull(), { timeout: 3500 });
  });
 
+ it('never says it downloads an update for a provider update or a check', async () => {
+  let answer = (_: unknown) => {};
+  api.get.mockResolvedValue(all(current, { ...behind, phase: 'idle', role: 'excluded', label: 'Already up to date', providers: [claude] }));
+  api.post.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+  render(DesktopUpdateButton);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Update Claude Code' }));
+  expect(screen.getByRole('button', { name: 'Updating Claude Code…' })).toBeTruthy();
+  answer({ results: [] });
+  cleanup();
+  // A desktop worker names no version while it checks.
+  api.get.mockResolvedValue(all({ ...current, phase: 'checking', role: 'preparing', label: 'Checking for updates…' }));
+  render(DesktopUpdateButton);
+  expect(await screen.findByRole('button', { name: 'Checking for updates' })).toBeTruthy();
+ });
+
  it('names the workers a restart waits on when the others were not part of it', async () => {
   api.get.mockResolvedValue({ ...all(current, { ...behind, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart' }),
    operation: { id: 'i1', phase: 'waiting', workers: [{ device_id: 'peer', device_name: 'Laptop', status: 'waiting', message: 'Waiting for startup…' }] } });

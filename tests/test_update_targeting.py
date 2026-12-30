@@ -114,6 +114,23 @@ def test_an_action_does_not_make_a_slow_peer_unavailable(all_workers):
 
 # ---- providers -----------------------------------------------------------
 
+@pytest.mark.parametrize("state, seconds", [("updating", fleet.PEER_STATUS_BUSY_TTL), ("available", fleet.PEER_STATUS_TTL)])
+def test_a_peer_updating_a_provider_is_read_again_soon(all_workers, state, seconds):
+    _, remote = all_workers
+    row = {"provider": "claude", "installed_version": "2.1.3", "latest_version": "2.1.9", "state": state, "message": None}
+
+    async def scenario():
+        peer_sends(remote, {**CURRENT, "providers": [row]})
+        await fleet.snapshot(fresh=True)
+        peer_sends(remote, {**CURRENT, "providers": [{**row, "state": "updated"}]})
+        for age, told in ((seconds - 1, state), (seconds + 1, "updated")):
+            fleet._peer_status["peer"]["at"] = time.monotonic() - age
+            await fleet.snapshot()
+            await asyncio.sleep(0.01)  # the refresh lands behind the reply
+            assert fleet._peer_status["peer"]["value"]["providers"][0]["state"] == told
+    asyncio.run(scenario())
+
+
 @pytest.fixture
 def claude(setup, monkeypatch):
     """Claude Code 2.1.3 installed here with 2.1.9 published; ``started`` records jobs."""

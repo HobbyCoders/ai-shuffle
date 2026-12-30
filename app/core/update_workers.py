@@ -700,7 +700,8 @@ async def _peer_status_for(device_id, *, fresh):
     entry = _peer_entry(device_id)
     value = entry["value"]
     if not fresh and value is not None:
-        busy = value.get("phase") in ("checking", "downloading") or value.get("request_pending") or value.get("providers_checking")
+        busy = (value.get("phase") in ("checking", "downloading") or value.get("request_pending") or value.get("providers_checking")
+                or provider_updates.outstanding(value, "updating"))
         ttl = PEER_STATUS_BUSY_TTL if busy else PEER_STATUS_TTL
         if time.monotonic() - entry["at"] < ttl:
             return value
