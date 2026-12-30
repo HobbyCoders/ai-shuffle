@@ -1,4 +1,6 @@
 """Admin-only lifecycle API; the payload is shared by reads and actions."""
+import asyncio
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
@@ -89,8 +91,7 @@ def test_update_still_starts_here_when_other_workers_cannot_be_asked(client, mon
 
 
 def test_updates_found_at_start_are_listed_and_nothing_is_started(client, monkeypatch):
-    client.app.dependency_overrides[auth.require_admin] = lambda: "owner"
-    from app.core import antigravity, claude_cli_status
+    from app.core import antigravity, claude_cli_status, provider_updates
     monkeypatch.setattr(cli_update_check, "_found", {})
     start = []
     monkeypatch.setattr(ci, "start", lambda kind: start.append(kind))
@@ -103,24 +104,26 @@ def test_updates_found_at_start_are_listed_and_nothing_is_started(client, monkey
     async def version(binary):
         return agy["version"]
     monkeypatch.setattr(antigravity, "binary_version", version)
-    url = "/api/v1/settings/cli-updates"
-    assert client.get(url).json() == {"updates": []}
+
+    def found():
+        return asyncio.run(provider_updates.found())
+    assert found() == []
 
     cli_update_check.record("claude", "2.1.323", "2.1.330")
     cli_update_check.record("antigravity", "1.5.7", "1.5.13")
-    assert client.get(url).json() == {"updates": [
+    assert found() == [
         {"provider": "claude", "name": "Claude Code", "installed_version": "2.1.323", "latest_version": "2.1.330"},
         {"provider": "antigravity", "name": "Antigravity", "installed_version": "1.5.7", "latest_version": "1.5.13"},
-    ]}
+    ]
     # Each one goes away once its install has caught up, however that happened.
     cli.cli_version = "2.1.330"
-    assert [u["provider"] for u in client.get(url).json()["updates"]] == ["antigravity"]
+    assert [u["provider"] for u in found()] == ["antigravity"]
     agy["version"] = "1.5.13"
-    assert client.get(url).json() == {"updates": []}
+    assert found() == []
     # And when the binary was removed outside the app.
     cli_update_check.record("antigravity", "1.5.7", "1.5.13")
     agy["binary"] = None
-    assert client.get(url).json() == {"updates": []}
+    assert found() == []
     assert start == []
 
 
@@ -157,8 +160,7 @@ from app.api.auth import hash_api_key
 from app.core import preview_access
 from app.db import database
 
-ROUTES = [("get", ""), ("put", ""), ("post", "/install"), ("post", "/update"), ("post", "/remove"),
-          ("get", "/../cli-updates")]
+ROUTES = [("get", ""), ("put", ""), ("post", "/install"), ("post", "/update"), ("post", "/remove")]
 
 
 @pytest.fixture

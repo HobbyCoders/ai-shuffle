@@ -1,7 +1,7 @@
-"""Update notices for the two delegated CLIs: Claude Code and Antigravity.
+"""Update checks for the two delegated CLIs: Claude Code and Antigravity.
 
 A worker asks each vendor once per start which version is current and keeps
-the answer in memory for the notice the app shows. Nothing here downloads,
+the answer in memory for the update button (provider_updates.py). Nothing here downloads,
 installs or removes anything: that happens only when the owner asks for it,
 in Settings > Providers or outside the app.
 """
@@ -152,10 +152,10 @@ def checked_at(provider: str) -> float:
 
 
 def available() -> List[Dict[str, Any]]:
-    """The updates to tell the owner about, for the notice the app shows."""
+    """The updates to tell the owner about, for the update button."""
     with _lock:
         found = {provider: dict(entry) for provider, entry in _found.items()}
-    notices = []
+    updates = []
     for provider in (CLAUDE, ANTIGRAVITY):
         entry = found.get(provider)
         if not entry:
@@ -167,7 +167,7 @@ def available() -> List[Dict[str, Any]]:
             if not installed or latest_version(provider, installed) is None:
                 continue
             entry["installed_version"] = installed
-        notices.append({"provider": provider, "name": NAMES[provider],
+        updates.append({"provider": provider, "name": NAMES[provider],
                         "installed_version": entry["installed_version"],
                         "latest_version": entry["latest_version"]})
-    return notices
+    return updates

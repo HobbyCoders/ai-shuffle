@@ -547,14 +547,6 @@ async def put_claude_cli(request: ClaudeCliUpdate, token: str = Depends(require_
     return await run_sync(_claude_cli_payload)
 
 
-@router.get("/cli-updates")
-async def get_cli_updates(token: str = Depends(require_admin)):
-    """Newer Claude Code and Antigravity versions this worker found when it
-    started, for the notice the app shows. Nothing is installed by asking."""
-    from app.core import provider_updates
-    return {"updates": await provider_updates.found()}
-
-
 @router.post("/claude-cli/{kind}")
 async def manage_claude_cli(kind: Literal["install", "update", "remove"], local: bool = False,
                             token: str = Depends(require_admin)):

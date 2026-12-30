@@ -647,7 +647,7 @@ def check_on_startup() -> bool:
     """Ask whether a newer Antigravity exists when the worker starts. True when asked.
 
     Only a check: it reads Google's manifest and downloads nothing. The answer
-    becomes a notice with an Update button. Not for a binary the owner pinned
+    becomes an offer in the update button. Not for a binary the owner pinned
     with the override, not when the owner turned the check off for this
     worker, and never from the test suite.
     """

@@ -363,7 +363,7 @@ def _ask(installed):
 def check_on_startup(cli):
     """Ask whether a newer Claude Code exists when the worker starts. True when asked.
 
-    Only a check: the answer becomes a notice with an Update button, and
+    Only a check: the update button offers the answer, and
     nothing is downloaded until the owner presses it. Off when the owner turned
     the check off for this worker, and never from the test suite.
     """
