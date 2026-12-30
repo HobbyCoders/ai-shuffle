@@ -159,6 +159,28 @@ def _import_events(cursor, rows: List[Dict[str, Any]]) -> int:
     return inserted
 
 
+def _raise_counters_to_log(cursor) -> None:
+    """Raise every missing or lagging counter to its session's highest ``seq``.
+
+    The next append takes its seq from it. A counter that is ahead stays. Only
+    for a database nothing else writes to: a chat cleared meanwhile would get
+    its old counter back.
+    """
+    cursor.execute("""
+        INSERT INTO session_event_counters (session_id, next_seq)
+        WITH heads AS MATERIALIZED (
+            SELECT s.id AS session_id,
+                (SELECT MAX(e.seq) FROM session_events e WHERE e.session_id = s.id) AS top
+            FROM sessions s)
+        SELECT h.session_id, h.top FROM heads h
+        LEFT JOIN session_event_counters k ON k.session_id = h.session_id
+        WHERE h.top > COALESCE(k.next_seq, -1)
+        ORDER BY h.session_id
+        ON CONFLICT (session_id) DO UPDATE SET next_seq = CASE
+            WHEN session_event_counters.next_seq > EXCLUDED.next_seq THEN session_event_counters.next_seq
+            ELSE EXCLUDED.next_seq END""")
+
+
 def import_bundle(bundle: Dict[str, Any], *, dry_run: bool = False) -> Dict[str, int]:
     from app.db.base import get_db
     if bundle.get("version") != BUNDLE_VERSION:
@@ -205,6 +227,10 @@ def import_bundle(bundle: Dict[str, Any], *, dry_run: bool = False) -> Dict[str,
                         )
             counts[table] = inserted
         counts[EVENT_LOG] = _import_events(cursor, bundle.get("tables", {}).get(EVENT_LOG) or [])
+        if bundle.get("tables", {}).get("session_events"):
+            # A session already here keeps its own counter row above, and an
+            # older bundle may carry none. Replays repair an earlier import too.
+            _raise_counters_to_log(cursor)
         if dry_run:
             conn.rollback()
     return counts

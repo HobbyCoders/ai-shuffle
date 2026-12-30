@@ -1,8 +1,14 @@
-"""Local, durable observation of an install, never a queue of restart commands.
+"""Local, durable observation of restarts, never a queue of restart commands.
 
-The worker an all-worker install was requested on owns its record. The other
-workers keep a copy naming that worker in ``origin`` (``shared``, ``follow``), so
-their screens show the same install.
+One entry per worker: its latest restart into an update, asked for here or heard
+of from another worker (``follow``). Everything a screen shows is derived from the
+entries (``_view``), and every worker passes on what it knows (``shared``).
+
+Two entries for one worker are compared by ``_order`` alone, so what is kept does
+not depend on which came first, how often, or by whom. ``number`` counts that
+worker's restarts and is its own to give (``begin`` there); no clock is compared
+with another worker's. An entry goes from waiting to settled to cleared and is
+never deleted: a late report would bring it back.
 """
 import json
 import re
@@ -22,62 +28,169 @@ STARTUP_TIMEOUT = 10 * 60
 # a worker that moved on. After this long, a worker running another version
 # than the target has moved on as far as this install is concerned.
 LEGACY_SETTLE = 24 * 60 * 60
-# Installs forgotten here: a reply a peer sent before it heard must not bring one back.
-_discarded = set()
+# Saved outcomes, later ones final. Waiting and failed are not saved: they are read off the worker each time.
+_RANK = {"skipped": 1, "replaced": 2, "verified": 3, "cleared": 4}
+DONE = ("verified", "replaced")
 
 
 def _path():
     return settings.data_dir / "application-update-progress.json"
 
 
-def load():
+def _order(row):
+    return row["number"], row["install"], _RANK.get(row.get("status"), 0)
+
+
+def _saved_status(status, accepted):
+    return status if status in _RANK else "skipped" if accepted is False else None
+
+
+def _entries():
+    """{device_id: entry}. A file from before there were entries holds one install: its rows are their workers' number 0.
+    A copy (``origin``) in that format is left out: the worker that was asked knows more, and tells."""
     # Under Docker agent isolation the service account owns what atomic_json wrote.
     with _lock, service_files():
         try:
-            value = json.loads(_path().read_text(encoding="utf-8"))
-            if (isinstance(value, dict) and isinstance(value.get("id"), str)
-                    and isinstance(value.get("started_at"), (int, float))
-                    and isinstance(value.get("workers"), list)):
-                return value
-        except (OSError, ValueError):
-            pass
-    return None
+            saved = json.loads(_path().read_text(encoding="utf-8"))
+            entries = {}
+            for row in [*saved.get("workers", ()), *saved.get("cleared", ())]:
+                if "install" not in row:
+                    if saved.get("origin"):
+                        continue
+                    row = {**({"completed_at": saved["completed_at"]} if "completed_at" in saved else {}), **row,
+                           "install": str(saved["id"]), "number": 0, "started_at": saved["started_at"] + 0,
+                           "all_workers": len(saved["workers"]) > 1}
+                    row["status"] = _saved_status(row.get("status"), row.get("accepted"))
+                entries[row["device_id"]] = row
+            return entries
+        except (OSError, ValueError, LookupError, TypeError, AttributeError):
+            return {}
 
 
-def begin(request_id, rows):
-    # from_version is present from the start (None until recorded), so a record
-    # without the key is one saved before it existed (moved_on).
-    value = {"id": request_id, "started_at": time.time(), "phase": "waiting", "workers": [
-        {"device_id": row["device_id"], "device_name": row["device_name"],
-         "target_version": None, "from_version": None, "accepted": None} for row in rows
-    ]}
+def _save(entries):
+    # The view is what a worker put back on an earlier version reads.
+    cleared = [row for row in entries.values() if row.get("status") == "cleared"]
+    atomic_json(_path(), {**(_view(_shown(entries)) or {}), "cleared": cleared})
+
+
+def _shown(entries):
+    return [row for row in entries.values() if row.get("status") != "cleared"]
+
+
+def prune(known):
+    """Forget the workers that are not ``known`` (None: cannot say), or one paired again would bring its old restart back."""
     with _lock:
-        atomic_json(_path(), value)
+        entries = _entries()
+        kept = {device: row for device, row in entries.items() if known is None or device in known}
+        if kept != entries:
+            _save(kept)
 
 
-def _forget():
-    with service_files():
-        _path().unlink(missing_ok=True)
+def _view(rows):
+    """Several entries as the one install a screen shows, named after the last one begun."""
+    if not rows:
+        return None
+    last = max(rows, key=lambda row: (row["started_at"], row["install"]))
+    rows = sorted(rows, key=lambda row: row["install"] != last["install"])
+    refused = [{"device_id": row["device_id"], "device_name": row.get("device_name") or row["device_id"],
+                "reason": row.get("message") or row.get("reason") or "Restart not queued"}
+               for row in rows if row.get("status") == "skipped"]
+    included = [row.get("status") for row in rows if row.get("status") != "skipped"]
+    if not included or "error" in included:
+        phase, outcome = "error", "failed" if included else "refused"
+    elif all(status in DONE for status in included):
+        phase, outcome = "complete", "partial" if refused else "complete"
+    else:
+        phase = outcome = "waiting"
+    completed = [row["completed_at"] for row in rows if row.get("completed_at")] if phase == "complete" else []
+    return {"id": last.get("shown_as") or last["install"], "started_at": last["started_at"], "phase": phase, "workers": rows,
+            "outcome": outcome, "refused_workers": refused, **({"origin": last["origin"]} if last.get("origin") else {}),
+            **({"completed_at": max(completed)} if completed else {})}
 
 
-def discard(request_id):
-    """Forget an operation that never started any install (every worker busy),
-    or a failed one the owner moved past by asking for a new check."""
+def _again(row, held):
+    """One restart asked for twice, as when pressed on two workers at once, stays the one that was shown: not news twice."""
+    if (held and held.get("status") not in ("skipped", "cleared") and row["started_at"] < held.get("completed_at", float("inf"))
+            and same_version(held.get("target_version"), row["target_version"])
+            and same_version(held.get("from_version"), row["from_version"])):
+        row["shown_as"] = held.get("shown_as") or held["install"]
+    return row
+
+
+def load(*, copies=True):
+    """``copies``: also what was only heard of from other workers."""
+    return _view([row for row in _shown(_entries()) if copies or not row.get("origin")])
+
+
+def begin(install, rows, *, all_workers=False, number=0, asking=False):
+    """Returns each worker's number. ``number``: the lowest it may be, from the worker that asks.
+    ``asking``: until the answer is recorded this is kept here only, and a refusal undoes it."""
     with _lock:
-        _discarded.add(request_id)
-        value = load()
-        if value and value["id"] == request_id:
-            _forget()
+        entries, now = _entries(), time.time()
+        for row in rows:
+            held = entries.get(row["device_id"])
+            if held and held["install"] == install:
+                continue
+            # from_version is present from the start (None until recorded), so an entry
+            # without the key is one saved before it existed (moved_on).
+            entries[row["device_id"]] = _again({
+                "device_id": row["device_id"], "device_name": row["device_name"], "install": install,
+                "number": max(held["number"] + 1 if held else 1, number), "started_at": now, "all_workers": all_workers,
+                "target_version": row.get("target_version"), "from_version": row.get("from_version"), "accepted": None,
+                **({"asking": True, "before": held.get("before") if held and held.get("asking") else held} if asking else {})}, held)
+        _save(entries)
+        return {row["device_id"]: entries[row["device_id"]]["number"] for row in rows}
+
+
+def record(install, device_id, *, target_version=None, from_version=None, result=None):
+    # Persist the target BEFORE enqueueing. A lost reply must not lose the cohort.
+    with _lock:
+        entries = _entries()
+        row = entries.get(device_id)
+        if not row or row["install"] != install:
+            return
+        row.update({key: value for key, value in (("target_version", target_version), ("from_version", from_version)) if value})
+        if result is not None:
+            asking, before = row.pop("asking", False), row.pop("before", None)
+            refused = result.get("accepted") is False or bool(result.get("deferred"))
+            row.update(accepted=result.get("accepted") if isinstance(result.get("accepted"), bool) else None,
+                       reason=result.get("reason", ""), number=max(row["number"], result.get("number") or 0),
+                       target_version=result.get("version") or row["target_version"])
+            if refused and asking:  # nothing starts there: no restart to follow
+                entries.pop(device_id)
+                entries.update({device_id: before} if before else {})
+            elif refused and row.get("status") not in _RANK:
+                row["status"] = "skipped"
+        _save(entries)
+
+
+def discard(*installs, workers=()):
+    """Nobody is shown these again: an install that never started, or ``workers`` of one that settled.
+    Returns the installs of which nothing is left to show."""
+    chosen = {(row["device_id"], row["install"]) for row in workers}
+    with _lock:
+        entries = _entries()
+        for device, row in entries.items():
+            if row["install"] in installs or (device, row["install"]) in chosen:
+                entries[device] = {**{key: row[key] for key in ("device_id", "install", "number", "started_at", "all_workers")},
+                                   "status": "cleared"}
+        _save(entries)
+        return {install for _, install in chosen} - {row["install"] for row in _shown(entries)}
 
 
 class SharedWorker(BaseModel):
     device_id: str = Field(min_length=1, max_length=200)
-    device_name: str = Field(max_length=200)
+    device_name: str = Field(default="", max_length=200)
+    # Its entry. A version from before there were entries sends neither.
+    install: str | None = Field(default=None, min_length=1, max_length=100)
+    number: int | None = Field(default=None, ge=0, le=2**53)
+    age: float | None = Field(default=None, ge=0, le=2**40, allow_inf_nan=False)
+    completed_age: float | None = Field(default=None, ge=0, le=2**40, allow_inf_nan=False)
     target_version: str | None = Field(default=None, max_length=100)
     from_version: str | None = Field(default=None, max_length=100)
     accepted: bool | None = None
     reason: str = Field(default="", max_length=2000)
-    status: Literal["waiting", "verified", "replaced", "skipped", "error"] | None = None
+    status: Literal["waiting", "verified", "replaced", "skipped", "error", "cleared"] | None = None
     message: str = Field(default="", max_length=2000)
 
 
@@ -86,94 +199,82 @@ class SharedInstall(BaseModel):
     id: str = Field(min_length=1, max_length=100)
     age: float = Field(ge=0, le=2**40, allow_inf_nan=False)
     complete: bool = False
-    completed_age: float | None = Field(default=None, ge=0, le=2**40, allow_inf_nan=False)
-    workers: list[SharedWorker] = Field(min_length=2, max_length=256)
+    workers: list[SharedWorker] = Field(min_length=1, max_length=256)
 
 
-def shared(value):
-    """This worker's own all-worker install, for its peers to show. None when it
-    has none: a copy of a peer's is that peer's to share, and an install on this
-    worker alone is nobody else's."""
-    if not value or value.get("origin") or len(value["workers"]) < 2:
-        return None
+def shared():
+    """What this worker shows, for its peers. A restart asked of one worker alone is
+    nobody else's, and one that was not answered yet may never start."""
     now = time.time()
-    completed = value.get("completed_at")
-    return {"id": value["id"], "age": max(0, now - value["started_at"]), "complete": value.get("phase") == "complete",
-            "completed_age": max(0, now - completed) if isinstance(completed, (int, float)) else None,
-            "workers": [{**{key: row.get(key) for key in ("device_id", "target_version", "from_version", "accepted", "status")},
-                         "device_name": str(row.get("device_name") or "")[:200],
-                         "reason": str(row.get("reason") or "")[:2000], "message": str(row.get("message") or "")[:2000]}
-                        for row in value["workers"]]}
+    value = _view([row for row in _shown(_entries()) if row["all_workers"] and (row.get("status") or not row.get("asking"))])
+
+    def age(row, key):
+        return max(0, now - row[key]) if row.get(key) else None
+    return value and {
+        "id": value["id"], "age": age(value, "started_at"), "complete": value["phase"] == "complete",
+        "completed_age": age(value, "completed_at"),
+        "workers": [{**{key: row.get(key) for key in (
+            "device_id", "install", "number", "target_version", "from_version", "accepted", "status")},
+                     "age": age(row, "started_at"), "completed_age": age(row, "completed_at"),
+                     "device_name": str(row.get("device_name") or "")[:200],
+                     "reason": str(row.get("reason") or "")[:2000], "message": str(row.get("message") or "")[:2000]}
+                    for row in value["workers"]]}
 
 
-def follow(origin, offered, names, *, asked_at):
-    """Keep this worker's copy in step with the install its ``origin`` reports.
+def cleared():
+    """What this worker shows no more, for its peers."""
+    return [{key: row[key] for key in ("device_id", "install", "number")} for row in _entries().values()
+            if row.get("status") == "cleared" and row["all_workers"]]
 
-    ``offered`` is that worker's ``shared()``, ``names`` what this worker calls
-    each device, ``asked_at`` when the report was requested. The newest install
-    wins. A copy is dropped once its origin no longer has it, and one settled
-    here stays settled.
+
+def follow(origin, offered, names, *, asked_at, cleared=None, me=None):
+    """Take over what ``origin`` shares. ``names`` is what this worker, ``me``, calls each worker there is.
+
+    A version from before there were entries sends no ``cleared`` and no numbers. Its install counts as a
+    worker's next restart if it began after the one known here, by its age when it arrives; and when it has
+    none any more, what it had said goes, unless that began after it was asked (``asked_at``).
     """
+    try:
+        install = SharedInstall.model_validate(offered) if offered is not None else None
+        heard = [*(install.workers if install else ()),
+                 *(SharedWorker.model_validate({**row, "status": "cleared"}) for row in cleared or ())]
+    except (ValidationError, TypeError):
+        return
     with _lock:
-        held = load()
-        if offered is None:
-            if (held and held.get("origin") == origin and held.get("phase") != "complete"
-                    and held.get("followed_at", 0) <= asked_at):
-                _forget()
-            return
-        try:
-            install = SharedInstall.model_validate(offered)
-        except ValidationError:
-            return
-        if install.id in _discarded:
-            return
-        now = time.time()
-        value = {"id": install.id, "started_at": now - install.age, "phase": "waiting", "origin": origin,
-                 "followed_at": now, "workers": []}
-        before = {}
-        if held and held["id"] == install.id:
-            if held.get("origin") != origin or held.get("phase") == "complete":
-                return
-            value.update(started_at=held["started_at"], followed_at=held.get("followed_at", now))
-            before = {row["device_id"]: row for row in held["workers"]}
-        elif install.complete or install.age >= STARTUP_TIMEOUT or (held and held["started_at"] >= value["started_at"]):
-            return  # history, or older than the install known here
-        for row in install.workers:
-            target = row.model_dump(exclude=None if install.complete else {"status", "message"})
-            target["device_name"] = names.get(row.device_id) or (
-                "Another worker" if row.device_name == "Current worker" else row.device_name)
-            known = before.get(row.device_id, {})
-            if known.get("accepted") is False and row.accepted is not False:
-                # Refused after its reply (a stop that failed): seen here first.
-                target.update(accepted=False, reason=known.get("reason", ""))
-            value["workers"].append(target)
-        if install.complete:
-            value["phase"] = "complete"
-            if install.completed_age is not None:
-                value["completed_at"] = now - install.completed_age
-        if value != held:
-            atomic_json(_path(), value)
-
-
-def record(request_id, device_id, *, target_version=None, from_version=None, result=None):
-    # Persist the target BEFORE enqueueing. A lost reply must not lose the cohort.
-    with _lock:
-        value = load()
-        if not value or value["id"] != request_id:
-            return
-        for row in value["workers"]:
-            if row["device_id"] != device_id:
+        now, before = time.time(), _entries()
+        entries = {device: dict(row) for device, row in before.items() if not names or device in names}
+        if offered is None and cleared is None:
+            entries = {device: row for device, row in entries.items()
+                       if row.get("origin") != origin or row.get("status") in _RANK or row["started_at"] > asked_at}
+        for worker in heard:
+            held = entries.get(worker.device_id)
+            if names and worker.device_id not in names:
                 continue
-            if target_version:
-                row["target_version"] = target_version
-            if from_version:
-                row["from_version"] = from_version
-            if result is not None:
-                row["accepted"] = result.get("accepted") if isinstance(result.get("accepted"), bool) else None
-                row["reason"] = result.get("reason", "")
-                if result.get("version"):
-                    row["target_version"] = result["version"]
-        atomic_json(_path(), value)
+            row = {**worker.model_dump(exclude={"age", "completed_age"}), "all_workers": True, "origin": origin,
+                   "started_at": now - (install.age if worker.age is None and install else worker.age or 0),
+                   "status": _saved_status(worker.status, worker.accepted),
+                   "device_name": names.get(worker.device_id) or (
+                       "Another worker" if worker.device_name == "Current worker" else worker.device_name)}
+            if worker.completed_age is not None:
+                row["completed_at"] = now - worker.completed_age
+            if row["number"] is None or not row["install"]:
+                row["install"] = install.id if install else ""
+                same = held and held["install"] == row["install"]
+                if not same and (not install or install.complete or install.age >= STARTUP_TIMEOUT or row["status"]
+                                 or not row["target_version"] or (held and (
+                                     worker.device_id == me or held["started_at"] >= row["started_at"]))):
+                    continue  # history, or older than the restart known here
+                row["number"] = held["number"] + (not same) if held else 0
+            if held and held["install"] == row["install"]:
+                row.update({key: held.get(key) for key in ("started_at", "origin", "shown_as")})
+            elif held and worker.device_id == me:
+                # This worker knows its own last restart. A higher number is from before its file was lost.
+                held["number"] = max(held["number"], row["number"] + 1)
+                continue
+            if not held or _order(row) > _order(held):
+                entries[worker.device_id] = row if held and held["install"] == row["install"] else _again(row, held)
+        if entries != before:
+            _save(entries)
 
 
 def _commit(value):
@@ -228,78 +329,44 @@ def put_back(current, target):
             and not same_version(current.get("running_version"), target.get("target_version")))
 
 
-def _with_outcome(operation):
-    """Add truthful display semantics without changing the legacy progress phase."""
-    if not operation:
-        return None
-    workers = operation["workers"]
-    refused = [{"device_id": row["device_id"], "device_name": row.get("device_name") or row["device_id"],
-                "reason": row.get("message") or row.get("reason") or "Restart not queued"}
-               for row in workers if row.get("status") == "skipped"]
-    if workers and len(refused) == len(workers):
-        outcome = "refused"
-    elif operation["phase"] == "complete":
-        outcome = "partial" if refused else "complete"
-    else:
-        outcome = "failed" if operation["phase"] == "error" else "waiting"
-    return {**operation, "outcome": outcome, "refused_workers": refused}
+def _judge(target, current):
+    """Where a worker that is not done stands, by its live row."""
+    age = time.time() - target["started_at"]
+    # A duplicate request can be refused while an earlier install succeeds.
+    # Verify the running commit before considering that request's receipt;
+    # accepting a command is not required to observe its target running.
+    if (current.get("online") and current.get("supported")
+            and same_version(current.get("running_version"), target.get("target_version"))):
+        return {"status": "verified", "message": "Updated and verified", "completed_at": time.time()}
+    if replaced(current, target) or moved_on(current, target, age):
+        return {"status": "replaced", "message": f"Now runs {current['running_version'][:12]}; nothing left to install"}
+    if target.get("accepted") is False:
+        return {"status": "skipped", "message": target.get("reason") or "Not queued"}
+    if put_back(current, target):
+        return {"status": "error", "message": "The update did not finish starting, so this worker went back to "
+                                              "its previous version with its data as it was. Download it to try again."}
+    if (current.get("error") or age >= STARTUP_TIMEOUT) and superseded(current, target):
+        # Only once this install has failed or timed out: while it runs, a
+        # newer offer does not end the wait for its restart.
+        return {"status": "replaced", "message": f"Update {current['version'][:12]} replaces this one"}
+    if current.get("error"):
+        return {"status": "error", "message": current["error"]}
+    if age >= STARTUP_TIMEOUT:
+        return {"status": "error", "message": "Startup not confirmed. Check this worker before retrying."}
+    return {"status": "waiting", "message": "Verifying updated version…" if current.get("supported") else "Waiting for startup…"}
 
 
 def observe(operation, rows):
     if not operation:
         return None
-    # Once complete, a later disconnect cannot restart the celebration.
-    if operation["phase"] == "complete":
-        return _with_outcome(operation)
     live = {row["device_id"]: row for row in rows}
-    age = time.time() - operation["started_at"]
-    workers = []
-    for target in operation["workers"]:
-        current = live.get(target["device_id"], {})
-        worker = dict(target)
-        # A duplicate request can be refused while an earlier install succeeds.
-        # Verify the running commit before considering that request's receipt;
-        # accepting a command is not required to observe its target running.
-        if (current.get("online") and current.get("supported")
-                and same_version(current.get("running_version"), target.get("target_version"))):
-            worker.update(status="verified", message="Updated and verified")
-        elif replaced(current, target) or moved_on(current, target, age):
-            worker.update(status="replaced", message=f"Now runs {current['running_version'][:12]}; nothing left to install")
-        elif put_back(current, target):
-            worker.update(status="error", message="The update did not finish starting, so this worker went back to "
-                                                  "its previous version with its data as it was. Download it to try again.")
-        elif target["accepted"] is False:
-            worker.update(status="skipped", message=target.get("reason") or "Not queued")
-        elif (current.get("error") or age >= STARTUP_TIMEOUT) and superseded(current, target):
-            # Only once this install has failed or timed out: while it runs, a
-            # newer offer does not end the wait for its restart.
-            worker.update(status="replaced", message=f"Update {current['version'][:12]} replaces this one")
-        elif current.get("error"):
-            worker.update(status="error", message=current["error"])
-        else:
-            worker.update(status="waiting", message=("Verifying updated version…" if current.get("supported")
-                                                      else "Waiting for startup…"))
-        workers.append(worker)
-    included = [worker for worker in workers if worker["status"] != "skipped"]
-    if included and all(worker["status"] in ("verified", "replaced") for worker in included):
-        phase = "complete"
-    elif not included or any(worker["status"] == "error" for worker in included):
-        phase = "error"
-    elif age >= STARTUP_TIMEOUT:
-        phase = "error"
-        for worker in included:
-            if worker["status"] == "waiting":
-                worker.update(status="error", message="Startup not confirmed. Check this worker before retrying.")
-    else:
-        phase = "waiting"
-    result = _with_outcome({**operation, "phase": phase, "workers": workers})
-    if phase == "complete":
-        # The UI only celebrates a recent completion, never one replayed from
-        # history into a fresh browser, and never one this install did not make.
-        if any(worker["status"] == "verified" for worker in included):
-            result["completed_at"] = time.time()
-        with _lock:
-            current = load()
-            if current and current["id"] == operation["id"]:
-                atomic_json(_path(), result)
-    return result
+    # Once done, a later disconnect cannot restart the celebration.
+    workers = [row if row.get("status") in DONE else {**row, **_judge(row, live.get(row["device_id"], {}))}
+               for row in operation["workers"]]
+    with _lock:
+        entries = _entries()
+        settled = {row["device_id"]: row for row in workers if row["status"] in DONE and row["device_id"] in entries
+                   and row["install"] == entries[row["device_id"]]["install"] and _order(row) > _order(entries[row["device_id"]])}
+        if settled:
+            _save({**entries, **settled})
+    return _view(workers)

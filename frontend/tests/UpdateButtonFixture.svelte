@@ -1,5 +1,6 @@
 <script lang="ts">
 	import DesktopUpdateButton from '../src/lib/components/layout/sidebar/DesktopUpdateButton.svelte';
+	import NotificationDock from '../src/lib/components/NotificationDock.svelte';
 </script>
 
 <!-- A sidebar-header-sized strip: the button sits where Sidebar.svelte puts it. -->
@@ -7,6 +8,8 @@
 	<span class="brand">AI Shuffle</span>
 	<DesktopUpdateButton />
 </header>
+<!-- Where the app draws the button's panels. -->
+<NotificationDock />
 
 <style>
 	:global(body) { margin: 0; background: var(--background); color: var(--foreground); font-family: 'Inter Variable', sans-serif; }

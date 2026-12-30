@@ -113,7 +113,7 @@ async function harness(viewport, touch) {
 	await shot(run.page, '2-ready');
 	await button(run.page).click();
 	await run.page.waitForTimeout(150);
-	check(JSON.stringify(run.state.posts) === JSON.stringify([{ action: 'install' }]), 'second click installs once', run.state.posts);
+	check(JSON.stringify(run.state.posts) === JSON.stringify([{ action: 'install', targets: { app: run.state.snapshot.workers.map((w) => w.device_id), providers: [] } }]), 'second click installs once, on the two workers shown', run.state.posts);
 	check(run.errors.length === 0, 'no page errors', run.errors);
 	await run.context.close();
 
@@ -126,6 +126,23 @@ async function harness(viewport, touch) {
 	check(/ServerWorker\s+Status unavailable/.test(text), 'unknown worker row', text);
 	await inViewport(run.page, tip, 'held tooltip');
 	await shot(run.page, '2b-held');
+	await run.context.close();
+
+	// 2c. The same with work running on the staged worker: a check, never a restart the server refuses.
+	run = await open(all([{ ...self, phase: 'ready', install_state: 'blocked', wait_reason: 'running_work', blocked_by: [{ session_id: 's1', title: 'Fix login', kind: 'turn', live: true }] },
+		{ ...unraid, phase: 'unknown', supported: false }], { plan: { action: 'check', ready: false } }));
+	await button(run.page).waitFor();
+	await button(run.page).click();
+	const panel = run.page.getByRole('dialog');
+	await panel.waitFor();
+	text = await panel.innerText();
+	check(text.includes('Restart waits for ServerWorker (Status unavailable)'), 'waiting panel names the unknown worker', text);
+	check(!/Stop running work|Restart when work/.test(text), 'no refused restart offered', text);
+	await inViewport(run.page, panel, 'waiting panel');
+	await shot(run.page, '2c-waiting-panel');
+	await panel.getByRole('button', { name: 'Check for updates' }).click();
+	await run.page.waitForTimeout(150);
+	check(JSON.stringify(run.state.posts) === JSON.stringify([{ action: 'check' }]), 'panel sends one check', run.state.posts);
 	await run.context.close();
 
 	// 3. Fresh profile, staged update, an older completed install on record: no pop.

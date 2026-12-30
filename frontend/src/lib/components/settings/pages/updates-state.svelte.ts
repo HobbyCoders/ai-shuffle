@@ -12,7 +12,8 @@
  * because its own check was already running (the sidebar's rule, #519);
  * otherwise it counts as settled once it has left "checking" after being
  * seen in it, reports an outcome (available, ready, error...), or has stayed
- * idle for 10 s (a check that finished before the first poll). A worker that
+ * idle for 10 s (a check that finished before the first poll). One whose
+ * status cannot be read has 45 s to answer. A worker that
  * refused because a check or download was already running then shows its
  * own result; other refusals show the reason given. The sidebar update
  * button re-reads when the check is sent and when it ends.
@@ -22,13 +23,8 @@ import { isForbidden } from '$lib/settings/access.svelte';
 import { flashSaved } from '$lib/settings/save-status.svelte';
 import type { StatusTone } from '$lib/settings/types';
 import { INSTALLER_LINK, installerHint } from './update-remedy';
-import {
-	CHECK_IDLE_SETTLE_MS,
-	CHECK_POLL_MS,
-	CHECK_TIMEOUT_MS,
-	IN_PROGRESS_REASON,
-	OUTCOME_PHASES
-} from './update-check';
+import { CHECK_ANSWER_MS, CHECK_POLL_MS, CHECK_TIMEOUT_MS, checkAwaited, checkedAt, checkError, checkRan, sentCheck } from './update-check';
+import { providerLine, providerNames, type ProviderUpdate } from './update-providers';
 import { waitingSummary, waitingView, type WaitingFields } from './update-waiting';
 
 export { DATA_KEPT, INSTALLER_ACTION, INSTALLER_LINK, INSTALLER_RECOMMENDED, INSTALLER_URL, installerHint } from './update-remedy';
@@ -48,6 +44,10 @@ export interface UpdateWorker extends WaitingFields, UpdateRuntimeStatus {
 	message?: string | null;
 	error?: string | null;
 	reason?: string | null;
+	/** Its first status read is still under way. */
+	reading?: boolean | null;
+	/** When its last check ended; older workers report none. */
+	checked_at?: number | null;
 	/** The check request is queued and the worker has not taken it yet. */
 	request_pending?: boolean;
 	/** A coming update needs a newer Docker image (docker/application_updates.py). */
@@ -56,6 +56,10 @@ export interface UpdateWorker extends WaitingFields, UpdateRuntimeStatus {
 	remedy?: 'installer' | null;
 	/** The launcher said the previous files and data were kept. */
 	data_kept?: boolean;
+	/** Claude Code and Antigravity updates there; older workers omit them. */
+	providers?: ProviderUpdate[] | null;
+	/** The vendors have not answered that worker yet. */
+	providers_checking?: boolean | null;
 }
 
 /** One worker's answer to POST /settings/application-updates {action: 'check'}. */
@@ -102,7 +106,8 @@ export function describeWorker(worker: UpdateWorker, receipt?: UpdateReceipt): {
 	if (worker.online && worker.remedy === 'installer' && !worker.request_pending && worker.phase !== 'checking') {
 		return { tone: 'err', text: 'Needs the latest installer' };
 	}
-	if (receipt && receipt.accepted === false) return { tone: 'off', text: receipt.reason || 'Not checked' };
+	// Refused, or (null) the request never reached it: what it reports since says nothing about this check.
+	if (receipt && !receipt.accepted) return { tone: 'off', text: receipt.reason || 'Not checked' };
 	if (!worker.online) return { tone: 'off', text: 'Offline' };
 	if (worker.request_pending) return { tone: 'busy', text: 'Checking' };
 	// The container updater reports the running revision with this phase (#1901).
@@ -110,10 +115,13 @@ export function describeWorker(worker: UpdateWorker, receipt?: UpdateReceipt): {
 	// A downloaded update held by running work, or a retained download behind a newer offer (#344).
 	const wait = worker.phase !== 'checking' ? waitingView(worker) : null;
 	if (wait && wait.state !== 'ready') return { tone: wait.tone, text: waitingSummary(wait) };
-	if (worker.phase !== 'checking' && sameVersion(worker.version, worker.running_version)) {
+	// A container names the running version after an error too: a failed check or download is not "up to date".
+	if (worker.phase !== 'checking' && worker.phase !== 'error' && sameVersion(worker.version, worker.running_version)) {
 		return { tone: 'ok', text: 'Up to date' };
 	}
 	switch (worker.phase) {
+		case 'unknown':
+			return worker.reading ? { tone: 'busy', text: 'Checking' } : { tone: 'off', text: 'Status unavailable' };
 		case 'checking':
 			return { tone: 'busy', text: 'Checking' };
 		case 'downloading':
@@ -129,6 +137,18 @@ export function describeWorker(worker: UpdateWorker, receipt?: UpdateReceipt): {
 		default:
 			return { tone: 'ok', text: 'Up to date' };
 	}
+}
+
+/** Adds the provider updates the same check found; the update button installs both. */
+export function withProviders(view: { tone: StatusTone; text: string }, worker: UpdateWorker): { tone: StatusTone; text: string } {
+	const items = (worker.online && worker.providers) || [];
+	const found = items.filter((item) => item.state === 'available');
+	const said = [
+		...(found.length ? [`${providerNames(found)} update available`] : []),
+		...items.filter((item) => item.state === 'updating' || item.state === 'failed').map(providerLine)
+	];
+	if (!said.length) return view;
+	return { tone: view.tone === 'ok' || view.tone === 'off' ? 'warn' : view.tone, text: [view.text, ...said].join('. ') };
 }
 
 /** A build's version and the running one match (either may carry a suffix). */
@@ -245,7 +265,6 @@ interface Snapshot extends UpdatePolicy {
 }
 
 export const POLICY_POLL_MS = 5_000;
-export { CHECK_IDLE_SETTLE_MS, CHECK_POLL_MS, CHECK_TIMEOUT_MS } from './update-check';
 export const POLICY_EVENT = 'application-update-policy';
 
 export class UpdatesState {
@@ -316,6 +335,10 @@ export class UpdatesState {
 		this.checking = true;
 		this.checkError = '';
 		this.rows = [];
+		const workersNow = () => api.get<Snapshot>('/settings/application-updates/workers');
+		// Without it, a worker's time counts from when it is first seen queued.
+		const before = checkedAt(await workersNow().then((now) => now.workers, () => []));
+		if (!this.#alive || run !== this.#run) return;
 		const started = Date.now();
 		let receipts: UpdateReceipt[] = [];
 		try {
@@ -329,18 +352,12 @@ export class UpdatesState {
 			this.rows = null;
 			return;
 		}
-		// A worker that refused because its own check or download was running has
-		// started: its result, not the refusal, answers this check.
-		const seenChecking = new Set<string>(
-			receipts
-				.filter((r) => r.accepted === false && r.reason === IN_PROGRESS_REASON && r.device_id)
-				.map((r) => r.device_id!)
-		);
+		const sent = sentCheck(before, receipts);
 		const poll = async () => {
 			if (!this.#alive || run !== this.#run) return;
 			let snapshot: Snapshot | null = null;
 			try {
-				snapshot = await api.get<Snapshot>('/settings/application-updates/workers');
+				snapshot = await workersNow();
 			} catch {
 				// A worker restarting mid-check: keep polling until the deadline.
 			}
@@ -366,26 +383,25 @@ export class UpdatesState {
 						rows.push({
 							id,
 							name,
-							...(receipt?.accepted === false
+							...(receipt && !receipt.accepted
 								? { tone: 'off' as const, text: receipt.reason || 'Not checked' }
 								: { tone: 'off' as const, text: 'Status unavailable' })
 						});
 						continue;
 					}
-					// Queued counts as started: once it is neither queued nor checking, the check ran.
-					const busy = worker.online && (worker.phase === 'checking' || !!worker.request_pending);
-					if (busy) seenChecking.add(worker.device_id);
+					const awaited = checkAwaited(worker, sent, elapsed);
 					// A refusal from a worker seen checking is not its answer; its own check is.
-					const own = receipt?.accepted === false && seenChecking.has(worker.device_id) ? undefined : receipt;
-					const refused = own?.accepted === false || !worker.online;
-					const done =
-						!busy &&
-						(refused ||
-							seenChecking.has(worker.device_id) ||
-							OUTCOME_PHASES.has(worker.phase) ||
-							elapsed >= CHECK_IDLE_SETTLE_MS);
+					const own = receipt && !receipt.accepted && sent.seen.has(worker.device_id) ? undefined : receipt;
+					let said = describeWorker(worker, own);
+					let silent = false;
+					if (said.tone === 'ok' && !checkRan(worker, sent)) {
+						const error = checkError(worker);
+						silent = !error;
+						said = error ? { tone: 'err', text: error } : { tone: 'off', text: 'No answer' };
+					}
+					const done = !awaited && !(silent && elapsed < CHECK_ANSWER_MS);
 					if (!done) settled = false;
-					const view = done ? describeWorker(worker, own) : { tone: 'busy' as const, text: 'Checking' };
+					const view = done ? withProviders(said, worker) : { tone: 'busy' as const, text: 'Checking' };
 					const hint = done ? (installerHint(worker) ?? imageHint(worker)) : undefined;
 					const link = done && installerHint(worker) ? INSTALLER_LINK : undefined;
 					rows.push({ id, name, ...view, ...('updater' in worker || 'diagnostics' in worker ? { runtime: normalizeUpdateRuntimeStatus(worker) } : {}), ...(hint ? { hint } : {}), ...(link ? { link } : {}) });

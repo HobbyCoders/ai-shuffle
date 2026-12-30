@@ -80,6 +80,7 @@
 		MIN_TRANSCRIPT_TAIL_RESERVE,
 		distanceFromBottom,
 		isNearBottom,
+		isFindKey,
 		isReaderScrollUp,
 		isScrollUpKey,
 		isUserScrollUpGesture,
@@ -137,6 +138,7 @@
 	import { beforeTranscriptCovered, exposedReadingViewport } from './transcript-reading-area';
 	import { classifyTranscriptRender } from '$lib/components/layout/chat-empty-state';
 	import { pendingDeepLink, deepLinkLoading } from '$lib/stores/pending-deep-link';
+	import { READER_JUMP_UP } from '$lib/utils/transcript-reveal';
 	import { pendingFocus, agentPostCard, focusAgentPost, type PendingFocus } from '$lib/stores/deep-link-focus';
 	import { applyPerformanceProfile } from '$lib/utils/perf-profile';
 	import {
@@ -263,6 +265,8 @@
 	// nextStickToBottom() so it can measure scroll direction against the same
 	// geometry the user actually saw.
 	let lastScrollMetrics: ScrollMetrics | null = null;
+	/** A clamp whose place the anchor's maintenance is about to restore. */
+	let clampToRestore: ScrollMetrics | null = null;
 	// Set on session switch — ensures scroll-to-bottom fires after messages load,
 	// even if intermediate DOM changes set shouldAutoScroll to false.
 	let pendingScrollToBottom = false;
@@ -1506,6 +1510,9 @@
 	}
 
 
+	/** Bumped when the transcript may have folded or grown: every change to its DOM
+	 *  while a turn runs, and each new row, start and end of one. */
+	let transcriptRevision = 0;
 	// Read the current scroll geometry as plain metrics for the pure decision
 	// helpers in auto-scroll.ts.
 	function readScrollMetrics(): ScrollMetrics | null {
@@ -1513,7 +1520,8 @@
 		return {
 			scrollTop: containerRef.scrollTop,
 			scrollHeight: containerRef.scrollHeight,
-			clientHeight: containerRef.clientHeight
+			clientHeight: containerRef.clientHeight,
+			revision: transcriptRevision
 		};
 	}
 
@@ -1815,7 +1823,7 @@
 		// grow back under must not read as the reader moving up (followGrowthNow).
 		// lastKnownScrollTop stays: it is the place to restore (beforeShrink).
 		const clamped = followerClamp();
-		if (clamped) lastScrollMetrics = clamped;
+		if (clamped) lastScrollMetrics = clampToRestore = clamped;
 		tailReservePx = Math.max(readingFloorReserve(), resolveAnchoredTailReserve({
 			clientHeight: containerRef.clientHeight - roomUnderReserve(),
 			contentAfterAnchor,
@@ -1825,6 +1833,7 @@
 		// taller queue, say) has no owner left to shrink it.
 		if (latestTurnTailPx > tailReservePx) latestTurnTailPx = tailReservePx;
 		await tick();
+		if (clampToRestore === clamped) clampToRestore = null;
 		if (!containerRef || currentTurnAnchorId !== maintainedTurnId
 			|| maintainedWindowVersion !== windowShiftVersion || windowShifting) return;
 
@@ -1864,18 +1873,25 @@
 		// Error row (#1341) still leaves that slot docked at the bottom.
 		if (restingOnNotSentRows(notSentHold.messages) && !$activeSession.error) return;
 		if (!currentTurnAnchorId && !shouldAutoScroll) return;
-		// The transcript moved up and nothing in it changed size: the reader did
-		// that (Tab to a button above, find in page), and its scroll event is still
-		// to come. Following now would undo the move before anything saw it.
+		// The reader is moving the transcript up (Tab to a button above, find in
+		// page) and its scroll event is still to come. Following now would undo the
+		// move before anything saw it. While a turn runs only their input says so,
+		// never the position: a run that folds and the next words filling its room
+		// leave the view just as far up at the same height. At rest nothing folds,
+		// and a move without input (voice control, a screen reader) is theirs too.
 		const metrics = readScrollMetrics();
-		if (metrics && lastScrollMetrics && !windowShifting && !pendingScrollToBottom &&
-			!nextStickToBottom(true, lastScrollMetrics, metrics)) {
+		if (metrics && !windowShifting && !pendingScrollToBottom &&
+			((readerIsScrolling() && isReaderScrollUp(clampToRestore?.scrollTop ?? lastKnownScrollTop, metrics)) ||
+				(!$activeSession.isStreaming && lastScrollMetrics && !nextStickToBottom(true, lastScrollMetrics, metrics)))) {
 			readerMoved = true; // handleScroll saves the place and pages for it.
 			return disengageAutoScroll();
 		}
 		const contentEnd = renderedFollowEnd();
 		const delta = resolveAnchoredRevealDelta(containerRef.scrollTop, containerRef.clientHeight, contentEnd);
 		if (delta > 0) setProgrammaticScrollTop(containerRef.scrollTop + delta);
+		// Nothing moved, so no scroll event will take this layout as the baseline.
+		// A shorter pane stays unseen: followPaneHeight still has to act on it.
+		else if (metrics?.scrollTop === lastKnownScrollTop && metrics.clientHeight >= (lastScrollMetrics?.clientHeight ?? 0)) lastScrollMetrics = metrics;
 	}
 
 	/** Refresh the reserve first: at the bottom of a stale one, the next refresh scrolls the reader straight back. */
@@ -2230,12 +2246,14 @@
 	// our own scrolling and layout.
 	let pointerScrolling = false;
 	let keyScrollingUntil = 0;
+	/** The browser's find bar has the keyboard: until the page gets it back. */
+	let finding = false;
 	/** An upward move by the reader that the next scroll frame still has to handle. */
 	let readerMoved = false;
 	/** Outlasts a smooth key scroll; a held key repeats and extends it. */
 	const KEY_SCROLL_MS = 1000;
 	function readerIsScrolling(): boolean {
-		return pointerScrolling || performance.now() < keyScrollingUntil;
+		return pointerScrolling || finding || performance.now() < keyScrollingUntil;
 	}
 	/**
 	 * An open thought scrolls inside its own box, and scrolling up in there is not
@@ -2255,6 +2273,7 @@
 			// selecting text past the top edge scrolls too.
 			pointerScrolling = e.pointerType !== 'touch' && e.button <= 1 &&
 				e.target instanceof Node && !!containerRef?.contains(e.target);
+			finding = false;
 			// Autoscroll goes on after its button is released, until the next press.
 			autoscrolling = pointerScrolling && e.button === 1;
 		};
@@ -2263,18 +2282,33 @@
 		const keydown = (e: KeyboardEvent) => {
 			const editing = e.target instanceof HTMLElement &&
 				(e.target.isContentEditable || !!e.target.closest('input, textarea, select'));
-			if (isScrollUpKey(e, editing)) keyScrollingUntil = performance.now() + KEY_SCROLL_MS;
+			// Tab scrolls to what it focuses, from a text field too.
+			if (e.key === 'Tab' || isScrollUpKey(e, editing)) keyScrollingUntil = performance.now() + KEY_SCROLL_MS;
+			// A later key or press that reaches the page says the find bar is not in use.
+			finding = isFindKey(e);
+		};
+		const focused = () => { finding = false; };
+		// A click takes the reader up in the chat (revealInTranscript). Its scroll may
+		// be one event, so it counts as theirs like a key's: saved, and paged for.
+		const jumpUp = (e: Event) => {
+			if (!containerRef?.scrollTop || !(e.target instanceof Node) || !containerRef.contains(e.target)) return;
+			readerMoved = true;
+			disengageAutoScroll();
 		};
 		const passive = { capture: true, passive: true };
 		document.addEventListener('pointerdown', pointerdown, passive);
 		document.addEventListener('pointermove', released, passive);
 		document.addEventListener('pointerup', released, passive);
 		document.addEventListener('keydown', keydown, passive);
+		document.addEventListener(READER_JUMP_UP, jumpUp);
+		window.addEventListener('focus', focused);
 		return () => {
 			document.removeEventListener('pointerdown', pointerdown, passive);
 			document.removeEventListener('pointermove', released, passive);
 			document.removeEventListener('pointerup', released, passive);
 			document.removeEventListener('keydown', keydown, passive);
+			document.removeEventListener(READER_JUMP_UP, jumpUp);
+			window.removeEventListener('focus', focused);
 		};
 	});
 
@@ -2324,11 +2358,14 @@
 			const currentMetrics = readScrollMetrics();
 
 			// Shift only in the reader's direction, never in response to our own
-			// anchor restoration or a rail jump.
+			// anchor restoration or a rail jump. Loading older rows ends following,
+			// so a follower the layout moved up a little must not ask for them.
 			if (!windowShifting && Date.now() >= manualNavigationReleaseUntil) {
 				const previousTop = lastScrollMetrics?.scrollTop ?? currentScrollTop;
 				const lead = pagingLead(containerRef.clientHeight);
-				if (currentScrollTop < previousTop && earlierShown && olderEdgeDistance(currentScrollTop) < lead) {
+				const readingUp = currentScrollTop < previousTop && (!shouldAutoScroll ||
+					(!!lastScrollMetrics && !!currentMetrics && !nextStickToBottom(true, lastScrollMetrics, currentMetrics)));
+				if (readingUp && earlierShown && olderEdgeDistance(currentScrollTop) < lead) {
 					loadOlderItems(true);
 				} else if (currentScrollTop > previousTop && mountedEnd < displayItems.length &&
 					containerRef.scrollHeight - currentScrollTop - containerRef.clientHeight < lead) {
@@ -3220,6 +3257,7 @@
 		}
 		const boundary = `${s.sessionId}:${s.messages.length}:${s.isStreaming}:${s.liveTurnId}:${bannerError}:${tailSendRevision}:${s.queuedMessages.map(m => `${m.id}:${m.status ?? ''}`).join(',')}`;
 		const unchanged = boundary === layoutBoundary;
+		if (!unchanged) transcriptRevision++;
 		layoutBoundary = boundary;
 		// lastKnownScrollTop still belongs to the outgoing/cleared slice here.
 		const follow = !unchanged && !resetFloor && untrack(() => isMounted && shouldAutoScroll) && !!containerRef;
@@ -3248,6 +3286,7 @@
 	$effect(() => {
 		if (!chatColumnRef) return;
 		const observer = new MutationObserver(() => {
+			if ($activeSession.isStreaming) transcriptRevision++;
 			if (windowShifting || settleReaderDisclosure()) return;
 			// Size controls for scrolled-up readers too, without moving them.
 			if (!currentTurnAnchorId) refreshLatestTurnTailReserve();

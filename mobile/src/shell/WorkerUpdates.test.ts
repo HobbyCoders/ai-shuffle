@@ -5,7 +5,7 @@ const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api, getErrorMessage: (error: Error) => error.message }));
 const preview = vi.hoisted(() => ({ current: { status: { preview_access: false } } }));
 vi.mock('$lib/stores/auth.svelte', () => ({ auth: preview }));
-const bell = vi.hoisted(() => ({ info: vi.fn(), warning: vi.fn(), error: vi.fn() }));
+const bell = vi.hoisted(() => ({ info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() }));
 vi.mock('$lib/stores/notifications', () => ({ notify: bell }));
 vi.mock('$lib/api/installs', () => ({ listInstalls: vi.fn() }));
 vi.mock('$lib/stores/app-data.svelte', async () => {
@@ -24,6 +24,7 @@ vi.mock('$lib/services/voiceCall', async () => {
 import { listInstalls, type Install } from '$lib/api/installs';
 import { resetWorkerPresence } from '$lib/stores/worker-presence';
 import type { Snapshot, Worker } from '$lib/components/layout/sidebar/update-control.svelte';
+import type { ProviderUpdate } from '$lib/components/settings/pages/update-providers';
 import { platform } from '$lib/stores/platform.svelte';
 import { TAP_SHIELD_MS } from '$lib/components/ui/tap-shield';
 import Harness from './test-fixtures/WorkerUpdatesHarness.svelte';
@@ -51,6 +52,8 @@ const verifying = { id: 'op', phase: 'waiting', workers: [
 const both = [install('pc'), install('nas')];
 
 const URL = '/settings/application-updates';
+/** The workers a request is bound to: those whose app it updates, and those whose providers. */
+const to = (app: string[], providers: string[] = []) => ({ targets: { app, providers } });
 const sent = () => api.post.mock.calls.map(([url, body]) => (url === URL ? body : url));
 const sheet = () => screen.getByRole('dialog');
 const next = (name: RegExp | string) => within(sheet()).findByRole('button', { name });
@@ -173,6 +176,19 @@ describe('checking from the phone', () => {
 		expect(answer).not.toMatch(/every/i);
 	});
 
+	it('gives a worker that was seen checking time to answer when one reading of it fails', async () => {
+		const silent = nas({ phase: 'unknown', supported: false, checked_at: undefined });
+		await openSheet(snap([pc(), nas()]));
+		await fireEvent.click(await next(/^Check for updates/));
+		await becomes(snap([pc(ran), nas({ phase: 'checking' })]));
+		await becomes(snap([pc(ran), silent]));
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(await next(/^Checking…/)).toBeTruthy();
+		await becomes(snap([pc(ran), nas(ran)]));
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect((await next(/^Check for updates/)).textContent).toContain('Every worker is up to date');
+	});
+
 	it.each([
 		['could not be read', { phase: 'unknown', supported: false, checked_at: null }],
 		['was offline', { phase: 'unsupported', supported: false, online: false, checked_at: null }]
@@ -286,7 +302,7 @@ describe('the steps of an update', () => {
 		await waitFor(() => expect(row('DesktopWorker').textContent).toContain('45%'));
 		await fireEvent.click(await next(/^Downloading update…/));
 		expect(row('ServerWorker').textContent).toContain('Downloaded and ready to restart');
-		expect(sent()).toEqual([{ action: 'download' }]);
+		expect(sent()).toEqual([{ action: 'download', ...to(['pc', 'nas']) }]);
 		await becomes(snap([pc(staged), nas(staged)]));
 		const restart = await next(/^Update and restart/);
 		api.post.mockImplementationOnce(async () => {
@@ -295,7 +311,7 @@ describe('the steps of an update', () => {
 		});
 		await fireEvent.click(restart);
 		await fireEvent.click(await next(/^Restarting…/));
-		expect(sent()).toEqual([{ action: 'download' }, { action: 'install' }]);
+		expect(sent()).toEqual([{ action: 'download', ...to(['pc', 'nas']) }, { action: 'install', ...to(['pc', 'nas']) }]);
 	});
 
 	it('shows who restarts while the update is verified', async () => {
@@ -309,7 +325,7 @@ describe('the steps of an update', () => {
 	it('still offers a download while another worker waits for its work', async () => {
 		await openSheet(snap([pc(busy), nas(offer)]));
 		await fireEvent.click(await next(/^Download update/));
-		expect(sent()).toEqual([{ action: 'download' }]);
+		expect(sent()).toEqual([{ action: 'download', ...to(['nas']) }]);
 	});
 
 	it('says which worker refused, and that restart waits for it', async () => {
@@ -361,7 +377,7 @@ describe('the installer comes first', () => {
 		const download = await next(/^Download update/);
 		expect(download.textContent).toMatch(/DesktopWorker\s*$/);
 		await fireEvent.click(download);
-		expect(sent()).toEqual([{ action: 'download' }]);
+		expect(sent()).toEqual([{ action: 'download', ...to(['pc']) }]);
 	});
 
 	it('shows how a check ended beside it, also when it failed on a worker the phone does not list', async () => {
@@ -397,7 +413,7 @@ describe('running work', () => {
 		expect(screen.getByRole('dialog', { name: 'Work is still running' })).toBeTruthy();
 		await vi.advanceTimersByTimeAsync(TAP_SHIELD_MS);
 		await touch(await next('Stop running work and restart'));
-		expect(sent()).toEqual([{ action: 'install', mode: 'stop' }]);
+		expect(sent()).toEqual([{ action: 'install', mode: 'stop', ...to(['pc']) }]);
 	});
 
 	it.each([50, 2500])('nor for a tap made as a refusal opens the choices, %d ms after the first', async (ms) => {
@@ -409,7 +425,7 @@ describe('running work', () => {
 		await touch(await next(/^Update and restart/));
 		await vi.advanceTimersByTimeAsync(ms);
 		await touch(await next('Stop running work and restart'));
-		expect(sent()).toEqual([{ action: 'install' }]);
+		expect(sent()).toEqual([{ action: 'install', ...to(['pc']) }]);
 	});
 
 	it('nor for a tap made as the download it was meant for turns into a restart', async () => {
@@ -423,10 +439,10 @@ describe('running work', () => {
 		api.get.mockResolvedValue(snap([pc(staged), nas(staged)]));
 		await touch(download);
 		await touch(await next(/^Update and restart/));
-		expect(sent()).toEqual([{ action: 'download' }]);
+		expect(sent()).toEqual([{ action: 'download', ...to(['nas']) }]);
 		await vi.advanceTimersByTimeAsync(TAP_SHIELD_MS);
 		await touch(await next(/^Update and restart/));
-		expect(sent()).toEqual([{ action: 'download' }, { action: 'install' }]);
+		expect(sent()).toEqual([{ action: 'download', ...to(['nas']) }, { action: 'install', ...to(['pc', 'nas']) }]);
 	});
 
 	it('lists two refusing workers of the same name, each with its own work', async () => {
@@ -454,7 +470,7 @@ describe('running work', () => {
 		action!.onClick();
 		await fireEvent.click(await next(/^Update and restart/));
 		expect(screen.getByRole('dialog', { name: 'Work is still running' }).textContent).toContain('Restarts: DesktopWorker');
-		expect(sent()).toEqual([{ action: 'install' }]);
+		expect(sent()).toEqual([{ action: 'install', ...to(['pc']) }]);
 	});
 
 	it.each([
@@ -468,7 +484,7 @@ describe('running work', () => {
 		const button = await next(choice);
 		await fireEvent.click(button);
 		await fireEvent.click(button);
-		expect(sent()).toEqual([request]);
+		expect(sent()).toEqual([{ ...request, ...to(['pc', 'nas']) }]);
 	});
 
 	it('goes back to the workers without sending anything', async () => {
@@ -488,9 +504,9 @@ describe('running work', () => {
 		await fireEvent.click(await next(/^Update and restart/));
 		const asked = await screen.findByRole('dialog', { name: 'Work is still running' });
 		expect(asked.textContent).toContain('Run tests');
-		expect(sent()).toEqual([{ action: 'install' }]);
+		expect(sent()).toEqual([{ action: 'install', ...to(['pc']) }]);
 		await fireEvent.click(await next('Restart when work finishes'));
-		expect(sent()[1]).toEqual({ action: 'install', mode: 'when_idle' });
+		expect(sent()[1]).toEqual({ action: 'install', mode: 'when_idle', ...to(['pc']) });
 	});
 
 	it('shows a scheduled restart and cancels it', async () => {
@@ -559,13 +575,13 @@ describe('which workers a step reaches', () => {
 		expect(sheet().textContent).toContain('Restarts: DesktopWorker and ServerWorker');
 	});
 
-	it('names an idle worker a download reaches too, not one that is staged or out of it', async () => {
-		await openSheet(snap([pc(offer), nas(), nas({ device_id: 'a', device_name: 'Staged', ...staged }), nas({ device_id: 'b', device_name: 'Off', allow_updates: false }), nas({ device_id: 'c', device_name: 'Image', phase: 'image-required' })]));
+	it('names only the workers a download reaches: not one that is up to date, staged or out of it', async () => {
+		await openSheet(snap([pc(offer), nas({ checked_at: 50 }), nas({ device_id: 'cur', device_name: 'Current' }), nas({ device_id: 'a', device_name: 'Staged', ...staged }), nas({ device_id: 'b', device_name: 'Off', allow_updates: false }), nas({ device_id: 'c', device_name: 'Image', phase: 'image-required' })]));
 		expect((await next(/^Download update/)).textContent).toMatch(/DesktopWorker and ServerWorker\s*$/);
 	});
 
 	it('says so beside the installer as well', async () => {
-		await openSheet(snap([pc(offer), nas(), nas({ device_id: 'b', device_name: 'Laptop', phase: 'unsupported', supported: false, remedy: 'installer' })]));
+		await openSheet(snap([pc(offer), nas({ checked_at: 50 }), nas({ device_id: 'b', device_name: 'Laptop', phase: 'unsupported', supported: false, remedy: 'installer' })]));
 		await fireEvent.click(await next(/^Update needs the latest installer/));
 		expect((await next(/^Download update/)).textContent).toMatch(/DesktopWorker and ServerWorker\s*$/);
 	});
@@ -603,7 +619,7 @@ describe('which workers a step reaches', () => {
 		expect(api.post).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(TAP_SHIELD_MS);
 		await touch(await next(choice));
-		expect(sent()).toEqual([{ action: 'install', mode }]);
+		expect(sent()).toEqual([{ action: 'install', mode, ...to(['pc', 'nas']) }]);
 	});
 
 	it('does the same for a plain restart, also for a worker that cannot be read', async () => {
@@ -628,11 +644,30 @@ describe('which workers a step reaches', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(api.post).not.toHaveBeenCalled();
 		expect(sheet().textContent).toContain('The workers changed. Nothing was sent.');
-		expect(sheet().textContent).toContain('Restarts: DesktopWorker. ServerWorker may be included');
+		// The server restarts nobody until the other one is ready, so neither choice is there.
+		expect(sheet().textContent).toContain('Restart controls return once every worker is staged.');
+		expect(within(sheet()).queryByRole('button', { name: choice })).toBeNull();
+		await becomes(snap([pc(busy), nas(staged)]));
+		expect(sheet().textContent).toContain('Restarts: DesktopWorker and ServerWorker');
 		await vi.advanceTimersByTimeAsync(TAP_SHIELD_MS);
 		await fireEvent.click(await next(choice));
 		await vi.advanceTimersByTimeAsync(0);
-		expect(sent()).toEqual([{ action: 'install', mode }]);
+		expect(sent()).toEqual([{ action: 'install', mode, ...to(['pc', 'nas']) }]);
+	});
+
+	it('leaves out one that joins after that last reading, and shows it', async () => {
+		await openSheet(snap([pc(busy), away]));
+		await fireEvent.click(await next(/^Update and restart/));
+		api.post.mockImplementationOnce(async () => {
+			api.get.mockResolvedValue(snap([pc(busy), nas({ ...busy, blocked_by: [{ ...running, title: 'Nightly run' }] })]));
+			return { changed: true, sent: null, request_state: 'not_sent', reason: 'The workers changed. Nothing was sent.', results: [] };
+		});
+		await fireEvent.click(await next('Stop running work and restart'));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(api.post.mock.calls[0][1]).toEqual({ action: 'install', mode: 'stop', targets: { app: ['pc'], providers: [] } });
+		expect(sheet().textContent).toContain('The workers changed. Nothing was sent.');
+		expect(sheet().textContent).toContain('Restarts: DesktopWorker and ServerWorker');
+		expect(sheet().textContent).toContain('Nightly run');
 	});
 
 	it('goes ahead when a named worker is only gone', async () => {
@@ -641,7 +676,17 @@ describe('which workers a step reaches', () => {
 		api.get.mockResolvedValue(snap([pc(staged), away]));
 		await fireEvent.click(restart);
 		await vi.advanceTimersByTimeAsync(0);
-		expect(sent()).toEqual([{ action: 'install' }]);
+		expect(sent()).toEqual([{ action: 'install', ...to(['pc']) }]);
+	});
+
+	it('takes no provider update along that was only found by that last reading', async () => {
+		await openSheet(snap([pc(staged), nas()]));
+		const restart = await next(/^Update and restart/);
+		const claude = { provider: 'claude', name: 'Claude Code', installed_version: '2.1.3', latest_version: '2.1.9', state: 'available', message: null };
+		api.get.mockResolvedValue(snap([pc(staged), nas({ providers: [claude] })]));
+		await fireEvent.click(restart);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(sent()).toEqual([{ action: 'install', ...to(['pc']) }]);
 	});
 
 	it('sends nothing when the workers cannot be read first', async () => {
@@ -674,7 +719,137 @@ describe('which workers a step reaches', () => {
 	it('names only the ones that restart when others are already current', async () => {
 		await openSheet(snap([pc(), nas(staged)]));
 		expect((await next(/^Update and restart/)).textContent).toMatch(/restart\s*ServerWorker\s*$/);
+		await becomes(snap([pc(staged), nas()]));
+		expect((await next(/^Update and restart/)).textContent).toMatch(/restart\s*DesktopWorker\s*$/);
 	});
+
+	it('asks every worker anew before a restart, so one that got ready since is named first', async () => {
+		await openSheet(snap([pc(staged), nas()]));
+		const restart = await next(/^Update and restart/);
+		api.get.mockResolvedValue(snap([pc(staged), nas(staged)]));
+		await fireEvent.click(restart);
+		expect(api.get).toHaveBeenLastCalledWith(`${URL}/workers?fresh=true`);
+		expect((await next(/^Update and restart/)).textContent).toContain('The workers changed. Nothing was sent.');
+		expect(api.post).not.toHaveBeenCalled();
+	});
+
+	it('says which worker is awaited when this one is no part of the update', async () => {
+		const operation = { ...verifying, workers: [verifying.workers[1]] };
+		await openSheet(snap([pc(), nas(staged)], { operation }));
+		expect((await next(/^Restarting…/)).textContent).toMatch(/ServerWorker\s*$/);
+		expect(row('DesktopWorker').textContent).not.toMatch(/restart/i);
+	});
+});
+
+describe('Claude Code and Antigravity', () => {
+	const claude = (extra: Partial<ProviderUpdate> = {}): ProviderUpdate => ({ provider: 'claude', name: 'Claude Code', installed_version: '2.1.3', latest_version: '2.1.9', state: 'available', message: null, ...extra });
+
+	it('are updated by the same step when nothing else is new, on the workers that have them', async () => {
+		await openSheet(snap([pc(), nas({ providers: [claude()] })]));
+		expect(within(screen.getByTestId('home')).getByRole('button', { name: 'Claude Code update available' })).toBeTruthy();
+		expect(row('ServerWorker').textContent).toContain('Claude Code 2.1.3 → 2.1.9');
+		expect(row('DesktopWorker').textContent).not.toContain('Claude Code');
+		const update = await next(/^Update Claude Code/);
+		expect(update.textContent).toMatch(/Claude Code\s*ServerWorker\s*$/);
+		api.get.mockResolvedValue(snap([pc(), nas({ providers: [claude({ state: 'updating' })] })]));
+		await fireEvent.click(update);
+		await fireEvent.click(await next(/^Updating Claude Code…/));
+		expect(sent()).toEqual([{ action: 'update-providers', ...to([], ['nas']) }]);
+		await becomes(snap([pc(), nas({ providers: [claude({ state: 'updated' })] })]));
+		expect(row('ServerWorker').textContent).not.toContain('Claude Code');
+		// The sheet shows it.
+		expect(bell.success).not.toHaveBeenCalled();
+	});
+
+	it('names only the worker that checks before it downloads', async () => {
+		await openSheet(snap([pc(), nas({ phase: 'checking', version: null, role: 'preparing', label: 'Checking for updates…' })]));
+		expect((await next(/^Checking…/)).textContent).toMatch(/Checking…\s*ServerWorker\s*$/);
+	});
+
+	it('say in one line that several are being updated', async () => {
+		await openSheet(snap([pc(), nas({ providers: [claude({ state: 'updating' }), claude({ provider: 'antigravity', name: 'Antigravity', state: 'updating' })] })]));
+		expect(row('ServerWorker').textContent).toContain('Claude Code Updating… Antigravity Updating…');
+	});
+
+	it('go along with a download, whose step names their workers too', async () => {
+		await openSheet(snap([pc(offer), nas({ providers: [claude()] })]));
+		expect((await next(/^Download update/)).textContent).toMatch(/DesktopWorker and ServerWorker\s*$/);
+		expect(within(sheet()).queryByRole('button', { name: /^Update Claude Code/ })).toBeNull();
+	});
+
+	it('come before the restart of the same worker, and hold no other', async () => {
+		await openSheet(snap([pc({ ...busy, providers: [claude()] }), nas()]));
+		expect((await next(/^Update Claude Code/)).textContent).toMatch(/Claude Code\s*DesktopWorker\s*$/);
+		await becomes(snap([pc(staged), nas({ providers: [claude()] })]));
+		expect((await next(/^Update and restart/)).textContent).toMatch(/restart\s*DesktopWorker\. Also updates Claude Code on ServerWorker, without a restart\s*$/);
+	});
+
+	it('are named apart from the restart they go along with, on a worker the phone does not list too', async () => {
+		inApp();
+		await openSheet(snap([pc(busy), nas({ providers: [claude()] })]));
+		await appKnows('DesktopWorker');
+		const restart = await next(/^Update and restart/);
+		const along = 'Also updates Claude Code on ServerWorker, without a restart';
+		expect(restart.textContent).toContain(`DesktopWorker. ${along}`);
+		await fireEvent.click(restart);
+		expect(sheet().textContent).toMatch(/Restarts: DesktopWorker(?! and)/);
+		expect(sheet().textContent).toContain(along);
+		await fireEvent.click(await next('Stop running work and restart'));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(api.post.mock.calls[0][1]).toEqual({ action: 'install', mode: 'stop', targets: { app: ['pc'], providers: ['nas'] } });
+	});
+
+	it('are all named when a failed one is tried again with a new one', async () => {
+		const items = [claude(), claude({ provider: 'antigravity', name: 'Antigravity', state: 'failed', message: 'Network down' })];
+		await openSheet(snap([pc(staged), nas({ providers: items })]));
+		expect((await next(/^Update and restart/)).textContent).toContain('Also updates Claude Code and Antigravity on ServerWorker, without a restart');
+		await becomes(snap([pc(), nas({ providers: items })]));
+		expect(await next(/^Update Claude Code and Antigravity/)).toBeTruthy();
+	});
+
+	it('say why one failed and offer it again, also for a worker the phone does not list', async () => {
+		inApp();
+		const failed = snap([pc(), nas({ providers: [claude({ state: 'failed', message: 'Claude Code could not be updated. No space left.' })] })]);
+		await openSheet(failed);
+		await appKnows('DesktopWorker', 'ServerWorker');
+		expect(row('ServerWorker').textContent).toContain('No space left');
+		expect((await next(/^Retry Claude Code update/)).textContent).not.toContain('No space left');
+		await appKnows('DesktopWorker');
+		expect((await next(/^Retry Claude Code update/)).textContent).toContain('ServerWorker: Claude Code could not be updated. No space left.');
+	});
+
+	it('are what a check found', async () => {
+		await openSheet(snap([pc(), nas()]));
+		await check(snap([pc(ran), nas({ ...ran, providers: [claude()] })]));
+		expect(await next(/^Update Claude Code/)).toBeTruthy();
+		await fireEvent.click(within(sheet()).getByRole('button', { name: 'Close' }));
+		expect(sent()).toEqual([{ action: 'check' }]);
+	});
+
+	it('are offered while updates of AI Shuffle are off, and nothing else is', async () => {
+		await openSheet(snap([pc({ allow_updates: false, providers: [claude()] })], { allow_updates: false }), { installs: [install('pc')] });
+		await fireEvent.click(await next(/^Update Claude Code/));
+		expect(sent()).toEqual([{ action: 'update-providers', ...to([], ['pc']) }]);
+		await becomes(snap([pc({ allow_updates: false, providers: [claude({ state: 'updated' })] })], { allow_updates: false }));
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(within(sheet()).queryByRole('button', { name: /check for updates/i })).toBeNull();
+	});
+
+	it('are still there beside a worker that needs the installer', async () => {
+		await openSheet(snap([pc({ phase: 'error', version: NEW, remedy: 'installer', error: 'Install the latest AI Shuffle installer.', providers: [claude()] })]), { installs: [install('pc')] });
+		await fireEvent.click(await next(/^Update needs the latest installer/));
+		await fireEvent.click(await next(/^Update Claude Code/));
+		expect(sent()).toEqual([{ action: 'update-providers', ...to([], ['pc']) }]);
+	});
+});
+
+it('says what holds the restart, with a check, while another worker cannot be read', async () => {
+	await openSheet(snap([pc(busy), nas({ phase: 'unknown', supported: false })]));
+	await fireEvent.click(await next(/^Update and restart/));
+	expect(sheet().textContent).toContain('Restart waits for ServerWorker (Status unavailable)');
+	expect(within(sheet()).queryByRole('button', { name: 'Stop running work and restart' })).toBeNull();
+	await fireEvent.click(await next(/^Check for updates/));
+	expect(sent()).toEqual([{ action: 'check' }]);
 });
 
 describe('after an earlier update', () => {

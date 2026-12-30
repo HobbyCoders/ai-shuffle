@@ -1,44 +1,19 @@
 /**
- * What a manual check found out, for the phone: its Workers sheet and its bell
- * both say what is decided here. A worker is up to date only on evidence that
- * this check ran for it; anything else is named as failed or not answered.
+ * What a manual check found out: the button's notice, the phone's Workers sheet
+ * and its bell all say what is decided here. A worker is up to date only on evidence that
+ * this check ran for it (update-check.ts); anything else is named as failed or not answered.
  */
-import { IN_PROGRESS_REASON, OUTCOME_PHASES } from '$lib/components/settings/pages/update-check';
-import type { Receipt, Worker, WorkerRow } from './update-control.svelte';
+import { checkError, checkRan, type SentCheck } from '$lib/components/settings/pages/update-check';
+import { outstanding } from '$lib/components/settings/pages/update-providers';
+import type { Worker, WorkerRow } from './update-control.svelte';
 
-export interface SentCheck {
-	/** Each worker's `checked_at` when the check was sent, or when it was first seen queued if its status could not be read then. */
-	before: ReadonlyMap<string, number | null>;
-	/** Why a worker did not take it. One that is already checking still answers. */
-	refused: ReadonlyMap<string, string>;
-	/** Workers seen queued or checking since. */
-	seen: ReadonlySet<string>;
-}
 export interface CheckResult {
-	/** Has an update to take. */
+	/** Has an update to take: AI Shuffle's, or a provider's. */
 	offered: Worker[];
 	failed: { worker: Worker; reason: string }[];
 	silent: Worker[];
 	current: Worker[];
 }
-
-export const checkedAt = (workers: Worker[]) => new Map(workers.filter((w) => w.online && w.phase !== 'unknown').map((w) => [w.device_id, w.checked_at ?? null]));
-export const refusedCheck = ({ results }: Receipt) =>
-	new Map(results.flatMap((w) => (!w.accepted && w.device_id && w.reason !== IN_PROGRESS_REASON ? [[w.device_id, w.reason] as const] : [])));
-
-/** What went wrong, in any phase: a desktop goes back to idle, a container to "ready" when one is staged. */
-export const checkError = (w: Worker) =>
-	w.error || (w.phase === 'error' ? 'Update check failed' : w.phase === 'image-required' ? w.message || 'Needs a new Docker image' : '');
-
-/** The worker's own word for it: a newer `checked_at`, or having been seen at it when it reports none. */
-function ran(w: Worker, sent: SentCheck): boolean {
-	const before = sent.before.get(w.device_id);
-	return typeof w.checked_at === 'number' ? before !== undefined && w.checked_at > (before ?? 0) : sent.seen.has(w.device_id);
-}
-
-/** Nothing more to wait for, from a worker that is neither queued nor checking. */
-export const checkEnded = (w: Worker, sent: SentCheck) =>
-	OUTCOME_PHASES.has(w.phase) || !!checkError(w) || sent.refused.has(w.device_id) || ran(w, sent);
 
 /** `rows`: the workers in scope. */
 export function checkResult(rows: WorkerRow[], sent: SentCheck): CheckResult {
@@ -47,8 +22,8 @@ export function checkResult(rows: WorkerRow[], sent: SentCheck): CheckResult {
 		const reason = checkError(worker) || (!sent.seen.has(worker.device_id) && sent.refused.get(worker.device_id)) || '';
 		if (!worker.online || worker.phase === 'unknown') result.silent.push(worker);
 		else if (reason) result.failed.push({ worker, reason });
-		else if (role === 'staged' || (role !== 'excluded' && ['available', 'downloading'].includes(worker.phase))) result.offered.push(worker);
-		else if (role === 'excluded' && !worker.request_pending && ran(worker, sent)) result.current.push(worker);
+		else if (role === 'staged' || (worker.providers ?? []).some(outstanding) || (role !== 'excluded' && ['available', 'downloading'].includes(worker.phase))) result.offered.push(worker);
+		else if (role === 'excluded' && !worker.request_pending && !worker.providers_checking && checkRan(worker, sent)) result.current.push(worker);
 		else result.silent.push(worker);
 	}
 	return result;

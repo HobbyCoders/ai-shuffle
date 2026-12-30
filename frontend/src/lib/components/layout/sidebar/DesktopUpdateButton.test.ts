@@ -4,13 +4,15 @@ const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api, getErrorMessage: (error: Error) => error.message }));
 const updateAuth = vi.hoisted(() => ({current: {status: {preview_access: false}}}));
 vi.mock('$lib/stores/auth.svelte', () => ({auth: updateAuth}));
-const notice = vi.hoisted(() => ({ info: vi.fn(), warning: vi.fn(), error: vi.fn() }));
+const notice = vi.hoisted(() => ({ info: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn() }));
 vi.mock('$lib/stores/notifications', () => ({ notify: notice }));
 import DesktopUpdateButton from './DesktopUpdateButton.svelte';
 import { resourceSync } from '$lib/services/resource-sync';
 import DesktopUpdateButtonHarness from '$lib/test-stubs/DesktopUpdateButtonHarness.svelte';
 const worker = { device_id:'local', device_name:'Current worker', online:true, supported:true, allow_updates:true, phase:'available', version:'abc123' };
 const state = { allow_updates:true, update_all_workers:false, workers:[worker] };
+/** The workers a request is bound to: those whose app it updates, and those whose providers. */
+const to = (app: string[], providers: string[] = []) => ({ targets: { app, providers } });
 beforeEach(() => { localStorage.clear(); updateAuth.current.status.preview_access = false; vi.resetAllMocks(); api.get.mockResolvedValue(state); api.post.mockResolvedValue({results:[{device_name:'Current worker',accepted:true,reason:'Request queued'}]}); });
 
 // The condensed summary is announced, not rendered as a second native tooltip.
@@ -32,7 +34,7 @@ it('produces the ready bell action from the desktop bridge and executes canonica
   await waitFor(()=>expect(notice.info).toHaveBeenCalledWith(expect.any(String),expect.objectContaining({category:'desktop-update'})));
   const options=notice.info.mock.calls.find(call=>call[1]?.category==='desktop-update')![1];
   options.action.onClick();
-  await waitFor(()=>expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates',{action:'install'}));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates',{action:'install',...to(['local'])}));
   expect(install).not.toHaveBeenCalled();
  } finally {stop();delete window.shuffleDesktop;}
 });
@@ -41,13 +43,15 @@ it.each([false, true])('routes a desktop ready notification through fresh canoni
  api.get.mockResolvedValue({...state, workers:[{...worker,phase:'ready'}]});
  render(DesktopUpdateButton);
  await screen.findByRole('button',{name:'Update and restart'});
- // Policy changes after mount: a ready local shell must prepare a newly selected peer.
+ // Policy changes after mount: the peer it brings was not shown yet, so the press does nothing there and shows it.
  api.get.mockResolvedValue({...state, update_all_workers:all, workers:all
-  ? [{...worker,phase:'ready'}, {...worker,device_id:'peer',device_name:'Peer',phase:'available'}]
+  ? [{...worker,phase:'ready'}, {...worker,is_self:false,device_id:'peer',device_name:'Peer',phase:'available'}]
   : [{...worker,phase:'ready'}]});
+ if (all) api.post.mockResolvedValue({changed:true,sent:null,request_state:'not_sent',reason:'The workers changed. Nothing was sent.',results:[]});
  window.dispatchEvent(new Event('application-update-request'));
- await waitFor(()=>expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates',{action:all?'download':'install'}));
- expect(notice.info).toHaveBeenCalledWith(expect.stringContaining(all?'All online workers':'Current worker'),expect.anything());
+ await waitFor(()=>expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates',all?{action:'download',...to([])}:{action:'install',...to(['local'])}));
+ if (all) await waitFor(()=>expect(notice.warning).toHaveBeenCalledWith('The workers changed. Nothing was sent.',expect.anything()));
+ else await waitFor(()=>expect(notice.info).toHaveBeenCalledWith(expect.stringContaining('Current worker'),expect.anything()));
 });
 it('shows per-worker refusals from a notification request', async () => {
  api.get.mockResolvedValue({...state, update_all_workers:true, workers:[{...worker,phase:'ready'}]});
@@ -92,10 +96,10 @@ it('uses the same button for Docker or desktop and only restarts on a ready clic
  expect(announcedStatus()).toContain('Current worker');
  api.get.mockResolvedValue({...state,workers:[{...worker,phase:'ready'}]});
  await fireEvent.click(download);
- expect(api.post).toHaveBeenLastCalledWith('/settings/application-updates',{action:'download'});
+ expect(api.post).toHaveBeenLastCalledWith('/settings/application-updates',{action:'download',...to(['local'])});
  const restart = await screen.findByRole('button',{name:'Update and restart'});
  await fireEvent.click(restart);
- expect(api.post).toHaveBeenLastCalledWith('/settings/application-updates',{action:'install'});
+ expect(api.post).toHaveBeenLastCalledWith('/settings/application-updates',{action:'install',...to(['local'])});
 });
 it('blocks duplicate clicks and preserves transport failures for retry',async()=>{
  let reject!: (error:Error)=>void;
@@ -200,7 +204,7 @@ it('shows startup failures for retry without a success animation', async()=>{
  render(DesktopUpdateButton);const button=await screen.findByRole('button',{name:'Update and restart'});
  expect(announcedStatus()).toContain('startup could not be confirmed');
  expect(document.querySelector('.complete')).toBeNull();
- await fireEvent.click(button);expect(api.post).toHaveBeenCalledWith('/settings/application-updates',{action:'install'});
+ await fireEvent.click(button);expect(api.post).toHaveBeenCalledWith('/settings/application-updates',{action:'install',...to(['local'])});
 });
 
 it('offers a newly staged update plainly once the worker settled an old failed install as replaced', async()=>{
@@ -403,7 +407,7 @@ it('uses the worker’s own role and label when the snapshot carries them', asyn
  const button = await screen.findByRole('button', { name: 'Download update' });
  expect(announcedStatus()).toContain('ServerWorker: Not checked yet; will check and download');
  await fireEvent.click(button);
- await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action:'download' }));
+ await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action:'download', ...to(['peer']) }));
 });
 
 // #1623: the sidebar's More menu offers a manual check through the button.
@@ -462,7 +466,7 @@ it('shows the reason, the running work and both actions when a restart is refuse
    secondaryAction:expect.objectContaining({label:'Stop running work and restart'})}));
  api.post.mockResolvedValue({results:[{device_name:'Current worker',accepted:true,reason:'Restarts when running work finishes',deferred:true}]});
  await fireEvent.click(screen.getByRole('button',{name:'Restart when work finishes'}));
- expect(api.post).toHaveBeenLastCalledWith('/settings/application-updates',{action:'install',mode:'when_idle'});
+ expect(api.post).toHaveBeenLastCalledWith('/settings/application-updates',{action:'install',mode:'when_idle',...to(['local'])});
  await waitFor(()=>expect(notice.info).toHaveBeenCalledWith('Restarts when running work finishes.',expect.objectContaining({title:'Restart scheduled'})));
  expect(screen.queryByRole('dialog')).toBeNull();
 });
@@ -474,7 +478,7 @@ it('stops the running work and restarts from the bell action', async () => {
  await waitFor(()=>expect(notice.warning).toHaveBeenCalled());
  api.post.mockResolvedValue({results:[{device_name:'Current worker',accepted:true,reason:'Stopping running work, then restarting'}]});
  notice.warning.mock.calls.at(-1)![1].secondaryAction.onClick();
- await waitFor(()=>expect(api.post).toHaveBeenLastCalledWith('/settings/application-updates',{action:'install',mode:'stop'}));
+ await waitFor(()=>expect(api.post).toHaveBeenLastCalledWith('/settings/application-updates',{action:'install',mode:'stop',...to(['local'])}));
 });
 
 // A failed desktop update that only the latest installer can finish says so,
@@ -535,7 +539,7 @@ describe('restart waiting state', () => {
   expect(screen.queryByRole('button',{name:/force/i})).toBeNull();
   api.post.mockResolvedValue({results:[{device_name:'Current worker',accepted:true,reason:'Stopping running work, then restarting'}]});
   await fireEvent.click(screen.getByRole('button',{name:'Stop running work and restart'}));
-  expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates',{action:'install',mode:'stop'});
+  expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates',{action:'install',mode:'stop',...to(['local'])});
  });
  it('treats a queued restart as a delivery wait and sends nothing more', async () => {
   api.get.mockResolvedValue({...state,workers:[{...ready,install_state:'queued',wait_reason:'updater_acknowledgement',blocked_by:[]}]});
@@ -591,7 +595,7 @@ describe('review fixes (#355)', () => {
   render(DesktopUpdateButton);
   await fireEvent.click(await screen.findByRole('button',{name:'Download update'}));
   expect(screen.queryByRole('dialog')).toBeNull();
-  expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates',{action:'download'});
+  expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates',{action:'download',...to(['local'])});
  });
  it('never marks a worker with unknown blockers as verified', async () => {
   api.get.mockResolvedValue({...state,workers:[{...worker,phase:'ready',install_state:'blocked',wait_reason:'running_work',blocked_by:null}]});
@@ -693,5 +697,351 @@ describe('aggregate outcome', () => {
    await vi.advanceTimersByTimeAsync(0);
    expect(screen.queryByRole('button')).toBeNull();
   } finally { cleanup();vi.useRealTimers(); }
+ });
+});
+
+describe('only the workers that need it', () => {
+ const work = [{ session_id: 's1', title: 'Fix login', kind: 'turn', live: true }];
+ const current = { ...worker, device_name: 'Studio', phase: 'idle', version: null, checked_at: 5, role: 'excluded', label: 'Already up to date', install_state: 'idle', providers: [] };
+ const behind = { ...worker, device_id: 'peer', device_name: 'Laptop', role: 'available', label: 'Update available; not downloaded', providers: [] };
+ const claude = { provider: 'claude', name: 'Claude Code', installed_version: '2.1.3', latest_version: '2.1.9', state: 'available', message: null };
+ const all = (...workers: object[]) => ({ allow_updates: true, update_all_workers: true, workers });
+ const refresh = () => window.dispatchEvent(new Event('application-update-policy'));
+
+ it('names the one outdated worker and folds the others into one line', async () => {
+  api.get.mockResolvedValue(all(current, behind));
+  render(DesktopUpdateButton);
+  await fireEvent.focus(await screen.findByRole('button', { name: 'Download update' }));
+  const tip = await screen.findByRole('tooltip');
+  expect(tip.querySelectorAll('.worker-row')).toHaveLength(1);
+  expect(tip.textContent).toContain('Up to date: Studio');
+  expect(announcedStatus()).toMatch(/^Laptop: /);
+ });
+
+ it('never offers to stop work on a worker that had nothing to install', async () => {
+  // The answer of an older worker: up to date, refused, and still listing its running work.
+  api.get.mockResolvedValue(all({ ...current, blocked_by: work }, { ...behind, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart' }));
+  api.post.mockResolvedValue({ results: [
+   { device_id: 'local', device_name: 'Studio', accepted: false, reason: 'No staged update; current version left running', install_state: 'idle', blocked_by: work },
+   { device_id: 'peer', device_name: 'Laptop', accepted: true, reason: 'Request queued' }] });
+  render(DesktopUpdateButton);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Update and restart' }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
+  await waitFor(() => expect(screen.queryByText(/Fix login/)).toBeNull());
+  expect(screen.queryByRole('button', { name: /Stop/ })).toBeNull();
+ });
+
+ it('updates providers from the same button and says once how it ended', async () => {
+  api.get.mockResolvedValue(all({ ...current, providers: [claude] }));
+  render(DesktopUpdateButton);
+  const button = await screen.findByRole('button', { name: 'Update Claude Code' });
+  await fireEvent.focus(button);
+  expect((await screen.findByRole('tooltip')).textContent).toMatch(/Claude Code\s*2\.1\.3 → 2\.1\.9/);
+  await fireEvent.click(button);
+  await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action: 'update-providers', ...to([], ['local']) }));
+  api.get.mockResolvedValue(all({ ...current, providers: [{ ...claude, state: 'updating' }] }));
+  refresh();
+  // The app's own download is the longer story while both run.
+  api.get.mockResolvedValue(all({ ...current, providers: [{ ...claude, state: 'updating' }] }, { ...behind, phase: 'downloading', role: 'preparing', label: 'Building frontend…' }));
+  refresh();
+  expect(await screen.findByRole('button', { name: 'Downloading update' })).toBeTruthy();
+  api.get.mockResolvedValue(all({ ...current, providers: [{ ...claude, state: 'updating' }] }));
+  refresh();
+  expect((await screen.findByRole('button', { name: 'Updating Claude Code…' })).getAttribute('aria-disabled')).toBe('true');
+  api.get.mockResolvedValue(all({ ...current, providers: [{ ...claude, state: 'updated', message: 'Claude Code updated from 2.1.3 to 2.1.9.' }] }));
+  refresh();
+  await waitFor(() => expect(notice.success).toHaveBeenCalledExactlyOnceWith('Studio: Claude Code updated from 2.1.3 to 2.1.9.', expect.anything()));
+  // It ends like an app update: a moment of "Update complete", then the button goes away.
+  expect(screen.getByRole('button', { name: 'Update complete' })).toBeTruthy();
+  expect(announcedStatus()).toContain('Studio: Already up to date');
+  await waitFor(() => expect(screen.queryByRole('button')).toBeNull(), { timeout: 3500 });
+ });
+
+ it('never says it downloads an update for a provider update or a check', async () => {
+  let answer = (_: unknown) => {};
+  api.get.mockResolvedValue(all(current, { ...behind, phase: 'idle', role: 'excluded', label: 'Already up to date', providers: [claude] }));
+  api.post.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+  render(DesktopUpdateButton);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Update Claude Code' }));
+  expect(screen.getByRole('button', { name: 'Updating Claude Code…' })).toBeTruthy();
+  answer({ results: [] });
+  cleanup();
+  // A desktop worker names no version while it checks.
+  api.get.mockResolvedValue(all({ ...current, phase: 'checking', role: 'preparing', label: 'Checking for updates…' }));
+  render(DesktopUpdateButton);
+  expect(await screen.findByRole('button', { name: 'Checking for updates' })).toBeTruthy();
+ });
+
+ it('names the workers a restart waits on when the others were not part of it', async () => {
+  api.get.mockResolvedValue({ ...all(current, { ...behind, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart' }),
+   operation: { id: 'i1', phase: 'waiting', workers: [{ device_id: 'peer', device_name: 'Laptop', status: 'waiting', message: 'Waiting for startup…' }] } });
+  render(DesktopUpdateButton);
+  expect(await screen.findByRole('button', { name: 'Waiting for Laptop to finish startup' })).toBeTruthy();
+ });
+
+ it('offers a failed provider update again and works while app updates are off', async () => {
+  api.get.mockResolvedValue({ ...all({ ...current, providers: [{ ...claude, state: 'failed', message: 'Claude Code installation or update failed.' }] }, { ...current, device_id: 'peer', device_name: 'Laptop' }), allow_updates: false });
+  render(DesktopUpdateButton);
+  const button = await screen.findByRole('button', { name: /Retry Claude Code update/ });
+  expect(announcedStatus()).toMatch(/^Studio: Claude Code installation or update failed\. /);
+  await fireEvent.click(button);
+  await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action: 'update-providers', ...to([], ['local']) }));
+ });
+
+ it('updates a staged worker’s provider before its restart, even while work runs there', async () => {
+  const staged = { ...behind, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart', install_state: 'blocked', wait_reason: 'running_work', blocked_by: work };
+  api.get.mockResolvedValue(all(current, { ...staged, providers: [claude] }));
+  render(DesktopUpdateButton);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Update Claude Code' }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action: 'update-providers', ...to([], ['peer']) }));
+  expect(screen.queryByRole('button', { name: /Stop/ })).toBeNull();
+ });
+
+ it('downloads for another worker first when a staged one is busy', async () => {
+  const staged = { ...behind, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart', install_state: 'blocked', wait_reason: 'running_work', blocked_by: work };
+  api.get.mockResolvedValue(all({ ...current, phase: 'available', role: 'available', version: 'bbbb', label: 'Update available; not downloaded' }, staged));
+  render(DesktopUpdateButton);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Download update' }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action: 'download', ...to(['local']) }));
+  expect(screen.queryByRole('button', { name: /Stop|Restart when/ })).toBeNull();
+ });
+
+ it('retries only the provider from the installer panel, also with an update staged', async () => {
+  api.get.mockResolvedValue(all({ ...current, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart', remedy: 'installer', installer_recommended: true, error: 'No restore point',
+   providers: [{ ...claude, state: 'failed', message: 'Network down' }] }));
+  render(DesktopUpdateButton);
+  await waitFor(() => expect(screen.queryAllByRole('button').length).toBeGreaterThan(0));
+  await fireEvent.click(screen.getAllByRole('button')[0]);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Update Claude Code' }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action: 'update-providers', ...to([], ['local']) }));
+ });
+
+ it('shows why a container update failed, with roles or without', async () => {
+  const failed = { ...current, role: undefined, label: undefined, phase: 'error', error: 'Build failed', version: 'aaaa', running_version: 'aaaa', channel: 'nightly', checked_at: 12 };
+  const found = { ...behind, role: undefined, label: undefined, phase: 'ready', version: 'bbbb', running_version: 'aaaa', channel: 'nightly', checked_at: 9 };
+  api.get.mockResolvedValue(all(failed, found));
+  render(DesktopUpdateButton);
+  expect(await screen.findByRole('button', { name: 'Download update' })).toBeTruthy();
+  expect(announcedStatus()).toContain('Build failed');
+  api.get.mockResolvedValue(all(failed));
+  refresh();
+  expect(await screen.findByRole('button', { name: 'Check for updates' })).toBeTruthy();
+  expect(announcedStatus()).toContain('Build failed');
+ });
+
+ it.each([
+  ['a failed check', { phase: 'error', role: 'unknown', label: 'Feed unreachable', error: 'Feed unreachable', version: 'bbbb', running_version: 'bbbb' }, 'Feed unreachable'],
+  ['no answer', { phase: 'unknown', supported: false, role: 'unknown', label: 'Status unavailable' }, 'Status unavailable']
+ ])('offers a check, not a restart the server refuses, while %s holds it', async (_name, other, why) => {
+  const staged = { ...behind, version: 'bbbb', running_version: 'aaaa', phase: 'ready', role: 'staged', label: 'Staged, awaiting restart', install_state: 'blocked', wait_reason: 'running_work', blocked_by: work };
+  api.get.mockResolvedValue({ ...all({ ...current, ...other }, staged), plan: { action: 'check', ready: false, held: `Restart waits for Studio (${why}).` } });
+  render(DesktopUpdateButton);
+  await fireEvent.click((await screen.findAllByRole('button'))[0]);
+  const panel = await screen.findByRole('dialog');
+  expect(panel.textContent).toContain(`Restart waits for Studio (${why}).`);
+  expect(screen.queryByRole('button', { name: /^Stop|^Restart when/ })).toBeNull();
+  await fireEvent.click([...panel.querySelectorAll('button')].find(b => b.textContent === 'Check for updates')!);
+  await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/settings/application-updates', { action: 'check' }));
+ });
+
+ it('links the installer instead of a check that cannot help', async () => {
+  const staged = { ...behind, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart', install_state: 'blocked', wait_reason: 'running_work', blocked_by: work };
+  const old = { ...current, phase: 'error', role: 'unknown', label: 'Launcher too old', error: 'Launcher too old', remedy: 'installer' };
+  api.get.mockResolvedValue({ ...all(old, staged), plan: { action: 'check', ready: false } });
+  render(DesktopUpdateButton);
+  await fireEvent.click((await screen.findAllByRole('button'))[0]);
+  const panel = await screen.findByRole('dialog');
+  expect([...panel.querySelectorAll('a.panel-primary')]).toHaveLength(1);
+  expect([...panel.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Close']);
+  expect(api.post).not.toHaveBeenCalled();
+ });
+
+ it('says a scheduled restart still happens while another worker is unknown', async () => {
+  const scheduled = { ...behind, phase: 'ready', role: 'staged', label: 'Restarts when work finishes', deferred: true, install_state: 'waiting_for_idle', wait_reason: 'running_work', blocked_by: work };
+  api.get.mockResolvedValue({ ...all({ ...current, phase: 'unknown', supported: false, role: 'unknown', label: 'Status unavailable' }, scheduled), plan: { action: 'check', ready: false } });
+  render(DesktopUpdateButton);
+  const button = (await screen.findAllByRole('button'))[0];
+  await fireEvent.focus(button);
+  for (const said of [announcedStatus(), (await screen.findByRole('tooltip')).textContent]) {
+   expect(said).toContain('The scheduled restart still happens when its work finishes.');
+   expect(said).not.toContain('Restart waits for');
+  }
+  await fireEvent.click(button);
+  const panel = await screen.findByRole('dialog');
+  expect(panel.textContent).toContain('The scheduled restart still happens when its work finishes. Restarting sooner waits for Studio (Status unavailable).');
+  expect(panel.textContent).not.toContain('Restart waits for');
+  expect([...panel.querySelectorAll('button')].map(b => b.textContent)).toContain('Cancel schedule');
+  expect(screen.queryByRole('button', { name: /^Stop/ })).toBeNull();
+ });
+
+ it('counts a container as current only once it read the feed', async () => {
+  // An older server sends no roles; the container names its running version while idle.
+  const container = { ...current, role: undefined, label: undefined, version: 'aaaa', running_version: 'aaaa', channel: 'nightly', checked_at: 5 };
+  const found = { ...behind, role: undefined, label: undefined, phase: 'ready', version: 'bbbb', running_version: 'aaaa', channel: 'nightly', checked_at: 9 };
+  api.get.mockResolvedValue(all(container, found));
+  render(DesktopUpdateButton);
+  await fireEvent.focus(await screen.findByRole('button', { name: 'Download update' }));
+  expect((await screen.findByRole('tooltip')).textContent).toContain('Not checked yet; will check and download');
+ });
+
+ it('does not report a worker whose first status read is still on its way', async () => {
+  api.get.mockResolvedValue(all({ ...current, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart' },
+   { ...behind, phase: 'unknown', role: 'unknown', label: 'Checking worker status…', reading: true }));
+  render(DesktopUpdateButton);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  await new Promise(done => setTimeout(done));
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  api.get.mockResolvedValue(all({ ...current, phase: 'ready', role: 'staged', label: 'Staged, awaiting restart' }, { ...current, device_id: 'peer', device_name: 'Laptop' }));
+  refresh();
+  expect(await screen.findByRole('button', { name: 'Update and restart' })).toBeTruthy();
+ });
+});
+
+it('stays busy after a click until a status read made after it lands', async () => {
+ render(DesktopUpdateButton);
+ const button = await screen.findByRole('button', { name: 'Download update' });
+ // A read already on its way when the click happens answers with the state before it.
+ let before!: (value: unknown) => void, after!: (value: unknown) => void;
+ api.get.mockImplementationOnce(() => new Promise(done => { before = done; }))
+  .mockImplementationOnce(() => new Promise(done => { after = done; }));
+ window.dispatchEvent(new Event('application-update-policy'));
+ await fireEvent.click(button);
+ await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
+ before(state);
+ await waitFor(() => expect(after).toBeTypeOf('function'));
+ expect(button.getAttribute('aria-disabled')).toBe('true');
+ after({ ...state, workers: [{ ...worker, phase: 'ready' }] });
+ expect(await screen.findByRole('button', { name: 'Update and restart' })).toBeTruthy();
+});
+
+describe('a press acts on what was shown', () => {
+ const claude = {provider:'claude',name:'Claude Code',installed_version:'2.1.3',latest_version:'2.1.9',state:'available',message:null};
+ const self = {...worker,is_self:true,phase:'idle',version:null,checked_at:50};
+ const b = {...self,is_self:false,device_id:'peer',device_name:'ServerWorker'};
+ const staged = {phase:'ready',version:'bbbbbbbbbbbb',running_version:'a'.repeat(40)};
+ const work = {install_state:'blocked',wait_reason:'running_work',staged_version:'bbbbbbbbbbbb',blocked_by:[{session_id:'s',title:'Fix login',kind:'turn',live:true}]};
+ const snap = (...workers: unknown[]) => ({...state,update_all_workers:true,workers});
+ const refused = {changed:true,sent:null,request_state:'not_sent',reason:'The workers changed. Nothing was sent.',results:[]};
+ const posted = () => api.post.mock.calls.map(call => call[1]);
+
+ it('only the provider updates, beside a worker whose check failed', async () => {
+  api.get.mockResolvedValue(snap({...self,phase:'error',error:'Update check failed'},{...b,providers:[claude]}));
+  render(DesktopUpdateButton);
+  await fireEvent.click(await screen.findByRole('button',{name:'Update Claude Code'}));
+  expect(posted()).toEqual([{action:'update-providers',targets:{app:[],providers:['peer']}}]);
+ });
+ it('never says it downloads an update meanwhile', async () => {
+  api.get.mockResolvedValue(snap(self,{...b,providers:[claude]}));
+  render(DesktopUpdateButton);
+  let answer = (_: unknown) => {};
+  api.post.mockResolvedValue({sent:'update-providers',results:[{device_id:'peer',device_name:'ServerWorker',accepted:true,reason:'Updating Claude Code',providers_only:true}]});
+  const button = await screen.findByRole('button',{name:'Update Claude Code'});
+  api.get.mockReturnValue(new Promise(resolve => { answer = resolve; }));
+  await fireEvent.click(button);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(button.getAttribute('aria-label')).toBe('Updating Claude Code…');
+  answer(snap(self,{...b,providers:[claude]}));
+ });
+ it('sends the workers it showed, and shows the new list when the server says they changed', async () => {
+  api.get.mockResolvedValue(snap({...self,...staged,...work},{...b,online:false,supported:false,phase:'unsupported'}));
+  render(DesktopUpdateButton);
+  await fireEvent.click(await screen.findByRole('button',{name:'Ready; waiting for running work'}));
+  api.post.mockResolvedValue(refused);
+  api.get.mockResolvedValue(snap({...self,...staged,...work},{...b,...staged}));
+  await fireEvent.click(await screen.findByRole('button',{name:'Stop running work and restart'}));
+  expect(posted()).toEqual([{action:'install',mode:'stop',targets:{app:['local'],providers:[]}}]);
+  const panel = await screen.findByRole('dialog',{name:'Work is still running'});
+  await waitFor(() => expect(panel.isConnected && panel.textContent || screen.getByRole('dialog').textContent).toContain('The workers changed. Nothing was sent.'));
+  expect(screen.getByRole('dialog').textContent).toContain('Also restarts: ServerWorker');
+  expect(screen.queryByRole('button',{name:/^Stopping/})).toBeNull();
+  await fireEvent.click(screen.getByRole('button',{name:'Restart when work finishes'}));
+  expect(posted()[1]).toEqual({action:'install',mode:'when_idle',targets:{app:['local','peer'],providers:[]}});
+ });
+ it('says so in the panel too when the new worker takes the restart choices away', async () => {
+  api.get.mockResolvedValue(snap({...self,...staged,...work}));
+  render(DesktopUpdateButton);
+  await fireEvent.click(await screen.findByRole('button',{name:'Ready; waiting for running work'}));
+  api.post.mockResolvedValue(refused);
+  api.get.mockResolvedValue(snap({...self,...staged,...work},{...b,phase:'downloading',version:'bbbbbbbbbbbb',running_version:'a'.repeat(40)}));
+  await fireEvent.click(await screen.findByRole('button',{name:'Stop running work and restart'}));
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('The workers changed. Nothing was sent.'));
+  expect(screen.queryByRole('button',{name:'Stop running work and restart'})).toBeNull();
+ });
+ it('acts on the workers the notice named, also when it is pressed later', async () => {
+  api.get.mockResolvedValue(snap({...self,...staged},{...b,...staged}));
+  render(DesktopUpdateButton);
+  api.post.mockResolvedValue({results:[{device_id:'peer',device_name:'ServerWorker',accepted:false,reason:'Busy',busy:[{session_id:'s',title:'Fix login',tasks:[]}]}]});
+  await fireEvent.click(await screen.findByRole('button',{name:'Update and restart'}));
+  await waitFor(() => expect(notice.warning).toHaveBeenCalled());
+  const [,options] = notice.warning.mock.calls.at(-1)!;
+  options.secondaryAction.onClick();
+  await waitFor(() => expect(posted()).toHaveLength(2));
+  expect(posted()[1]).toEqual({action:'install',mode:'stop',targets:{app:['peer'],providers:[]}});
+ });
+ it('says apart from the restart which workers only get a provider update', async () => {
+  api.get.mockResolvedValue(snap({...self,...staged},{...b,providers:[claude]}));
+  render(DesktopUpdateButton);
+  const button = await screen.findByRole('button',{name:'Update and restart'});
+  expect(announcedStatus()).toContain('Current worker: Update ready. Click to install and restart. Also updates Claude Code on ServerWorker, without a restart.');
+  await fireEvent.click(button);
+  expect(posted()).toEqual([{action:'install',targets:{app:['local'],providers:['peer']}}]);
+ });
+ it('from the desktop notice, restarts no worker this window had not listed', async () => {
+  api.get.mockResolvedValue(snap({...self,...staged},{...b,online:false,supported:false,phase:'unsupported'}));
+  render(DesktopUpdateButton);
+  await screen.findByRole('button',{name:'Update and restart'});
+  api.get.mockResolvedValue(snap({...self,...staged},{...b,...staged}));
+  window.dispatchEvent(new Event('application-update-request'));
+  await waitFor(() => expect(posted()).toEqual([{action:'install',targets:{app:['local'],providers:[]}}]));
+ });
+ const updated = {...claude,state:'updated'};
+ it.each([
+  ['whose provider update just ended is not restarted', {providers:[updated]}, {...staged,providers:[updated]}, [], []],
+  ['listed for its provider update is not restarted', {providers:[claude]}, {...staged}, [], []],
+  ['listed for its restart gets no provider update', {...staged}, {providers:[claude]}, [], []],
+  ['listed for its download is not restarted', {...staged,phase:'available'}, {...staged}, [], []],
+  ['listed for its restart is', {...staged}, {...staged}, ['peer'], []],
+  ['listed for its provider update gets that', {providers:[claude]}, {providers:[claude]}, [], ['peer']]
+ ])('from the desktop notice, a worker %s', async (_, then, now, app, providers) => {
+  api.get.mockResolvedValue(snap({...self,...staged},{...b,...then}));
+  render(DesktopUpdateButton);
+  await screen.findByRole('button',{name:/^Update and restart$|^Download update$/});
+  api.get.mockResolvedValue(snap({...self,...staged},{...b,...now}));
+  window.dispatchEvent(new Event('application-update-request'));
+  await waitFor(() => expect(posted()).toEqual([{action:'install',targets:{app:['local',...app],providers}}]));
+ });
+ const agy = {...claude,provider:'antigravity',name:'Antigravity',state:'failed',message:'Network down'};
+ it('names every provider update the workers will run, the failed ones they try again too', async () => {
+  api.get.mockResolvedValue(snap({...self,...staged},{...b,providers:[claude,agy]}));
+  render(DesktopUpdateButton);
+  await screen.findByRole('button',{name:'Update and restart'});
+  expect(announcedStatus()).toContain('Also updates Claude Code and Antigravity on ServerWorker, without a restart.');
+  cleanup();
+  api.get.mockResolvedValue(snap(self,{...b,providers:[claude,agy]}));
+  render(DesktopUpdateButton);
+  await fireEvent.click(await screen.findByRole('button',{name:'Update Claude Code and Antigravity'}));
+  expect(posted()).toEqual([{action:'update-providers',targets:{app:[],providers:['peer']}}]);
+ });
+ it('never calls a worker that gave no answer up to date', async () => {
+  vi.useFakeTimers();
+  try {
+   api.get.mockResolvedValue(snap(self,b));
+   const {component} = render(DesktopUpdateButton);
+   await vi.advanceTimersByTimeAsync(0);
+   api.post.mockResolvedValue({results:[{device_id:'peer',device_name:'ServerWorker',accepted:true,reason:'Request queued'},{device_id:'local',device_name:'Current worker',accepted:true,reason:'Request queued'}]});
+   api.get.mockResolvedValue(snap({...self,checked_at:60},{...b,supported:false,phase:'unknown',reason:'Worker unavailable'}));
+   await component.checkForUpdates();
+   await vi.advanceTimersByTimeAsync(60_000);
+   const said = [...notice.info.mock.calls,...notice.warning.mock.calls].map(call => call[0]).join(' ');
+   expect(said).not.toMatch(/every included worker is up to date/i);
+   expect(notice.warning).toHaveBeenCalledWith(expect.stringContaining('No answer from ServerWorker'),expect.anything());
+  } finally { cleanup(); vi.useRealTimers(); }
+ });
+ it('names the one worker it waits for, also once that one no longer counts as online', async () => {
+  const starting = {...operation,all_workers:true,workers:[{device_id:'peer',device_name:'ServerWorker',status:'waiting',message:'Waiting for startup…'},{device_id:'third',device_name:'Laptop',status:'skipped',message:'Busy'}]};
+  api.get.mockResolvedValue({...snap(self,{...b,online:false,supported:false,phase:'unsupported'}),operation:starting});
+  render(DesktopUpdateButton);
+  expect(await screen.findByRole('button',{name:'Waiting for ServerWorker to finish startup'})).toBeTruthy();
  });
 });

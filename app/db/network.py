@@ -1616,7 +1616,13 @@ def prune_session_deletions(cursor) -> int:
 
 
 def records_for_collection(cursor, collection: str) -> Dict[str, dict]:
-    cursor.execute("SELECT * FROM sync_records WHERE collection = %s", (collection,))
+    """What a whole scan compares a collection's rows with: origin, content hash and deleted.
+
+    Only the columns ``idx_sync_records_catalog`` carries
+    (``app.db.sync_record_index``): any other one costs a table page per row.
+    """
+    cursor.execute("SELECT record_id, origin_device_id, content_hash, deleted FROM sync_records "
+                   "WHERE collection = %s", (collection,))
     return {r["record_id"]: r for r in fetch_dicts(cursor)}
 
 
@@ -1642,8 +1648,14 @@ def records_with_prefixes(cursor, collection: str, prefixes: List[str]) -> Dict[
 
 
 def count_records(_conn=None) -> Dict[str, int]:
+    """Live records per collection, without the transcript's.
+
+    Counting ``session_events`` would read the whole table, gigabytes on a
+    worker with a long history, for every status request.
+    """
     def _query(cursor):
-        cursor.execute("SELECT collection, COUNT(*) AS n FROM sync_records WHERE deleted = FALSE GROUP BY collection")
+        cursor.execute("SELECT collection, COUNT(*) AS n FROM sync_records "
+                       "WHERE deleted = FALSE AND collection <> 'session_events' GROUP BY collection")
         return {r["collection"]: int(r["n"]) for r in cursor.fetchall()}
     if _conn is not None:
         return _query(_conn.cursor())

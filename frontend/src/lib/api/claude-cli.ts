@@ -139,26 +139,14 @@ export function getClaudeCliInstallation(): Promise<ClaudeCliInstallation> {
 export function installClaudeCli(): Promise<ClaudeCliInstallation> {
 	return api.post('/settings/claude-cli/install', {});
 }
-/** `local` keeps the update on this worker even when "Update all workers" is on. */
-export function updateClaudeCli(local = false): Promise<ClaudeCliInstallation> {
-	return api.post(`/settings/claude-cli/update${local ? '?local=true' : ''}`, {});
+export function updateClaudeCli(): Promise<ClaudeCliInstallation> {
+	return api.post('/settings/claude-cli/update', {});
 }
 export function removeClaudeCli(): Promise<ClaudeCliInstallation> {
 	return api.post('/settings/claude-cli/remove', {});
 }
 export function setClaudeCliUpdateCheck(check_updates: boolean): Promise<ClaudeCliInstallation> {
 	return api.put('/settings/claude-cli', { check_updates });
-}
-
-/** A newer provider CLI the worker found when it started. */
-export interface CliUpdate {
-	provider: 'claude' | 'antigravity';
-	name: string;
-	installed_version: string;
-	latest_version: string;
-}
-export function getCliUpdates(): Promise<{ updates: CliUpdate[] }> {
-	return api.get('/settings/cli-updates', { cache: 'no-store' });
 }
 
 /** Human name for the plan code the CLI prints, when it prints one. */

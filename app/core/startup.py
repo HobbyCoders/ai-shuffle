@@ -680,7 +680,8 @@ def start_background_tasks() -> List[asyncio.Task]:
                 ready = await asyncio.to_thread(
                     session_recall.run_backfill, can_work=_no_foreground_turn,
                 )
-                from app.db import history_indexing, recall_index_retirement
+                from app.db import history_indexing, recall_index_retirement, sync_record_index
+                await asyncio.to_thread(sync_record_index.run_pass)
                 if ready:
                     await asyncio.to_thread(recall_index_retirement.run_pass)
                 history_ready = await asyncio.to_thread(
