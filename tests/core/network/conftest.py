@@ -6,7 +6,7 @@ from fluid.codemode import transactions
 
 from app.api import network as network_api
 from app.api import pairing
-from app.network import engine, memory_records, tokens, transport
+from app.network import catalog, engine, memory_records, tokens, transport
 from tests.core.network.harness import _ACTIVE, Worker
 
 
@@ -97,3 +97,9 @@ def _isolate_memory_publisher(monkeypatch):
     monkeypatch.setattr(transactions, "_change_callback", None, raising=False)
     monkeypatch.setattr(memory_records, "_write_window", None)
     monkeypatch.setattr(memory_records, "_reconcile_owed", False)
+
+
+@pytest.fixture(autouse=True)
+def _distrust_event_counters(monkeypatch):
+    """One process has one database, so its counters are repaired once; every test has its own."""
+    monkeypatch.setattr(catalog, "_counters_trusted", False)

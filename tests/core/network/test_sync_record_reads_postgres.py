@@ -5,14 +5,19 @@ the ``session_events`` index on every pass, which kept gigabytes of page cache
 active. The page tests count the blocks PostgreSQL 16 really touches.
 Only hosts without server binaries skip; no configured database is consulted.
 """
+import asyncio
 import itertools
 import json
 import random
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import uuid4
 
+import psycopg2
 import pytest
 from psycopg2.extras import RealDictCursor
 
@@ -151,9 +156,9 @@ OWNERS = ((ME, INSTANCE), (ME, None), (None, INSTANCE), (None, None), (None, "ot
 RECORDS = (None, (ME, False), (PEER, False), (ME, True), (PEER, True))
 # (published cursor, counter, log seqs): never published, a cleared stream (its
 # cursor and counter are gone, or restarted), up to date, new events, a cursor
-# ahead of a log that lost its tail, a counter ahead of a merged tail, and a
-# log from before counters.
-LOGS = ((None, None, ()), (None, 3, (1, 2, 3)), (0, 2, (1, 2)), (0, None, ()), (3, 3, (1, 2, 3)), (2, 3, (1, 2, 3)),
+# ahead of a log that lost its tail, a counter ahead of a merged tail, a log
+# from before counters, and a counter an old import left behind its log.
+LOGS = ((1, 1, (1, 2, 3)), (1, 0, (1, 2, 3)), (None, None, ()), (None, 3, (1, 2, 3)), (0, 2, (1, 2)), (0, None, ()), (3, 3, (1, 2, 3)), (2, 3, (1, 2, 3)),
         (3, 1, (1,)), (3, 5, (1, 2, 3)), (3, 5, (1, 5)), (2, None, (1, 2, 3)), (3, None, (1, 2, 3)), (3, 0, ()))
 AGES = (1, 400, None)
 
@@ -186,21 +191,24 @@ def test_owned_and_unpublished_sessions_match_the_previous_queries(pg):
         cursor = conn.cursor()
         ids = seed_every_shape(cursor)
         picked = random.Random(5).sample(ids, 200) + ["missing"]
+        conn.commit()
         answers = set()
-        for recent, held, unpublished, tails, among in itertools.product(
-                (True, False), (True, False), (True, False), (True, False), (None, picked, [])):
-            options = dict(recent_only=recent, include_held=held, unpublished_only=unpublished,
-                           published_tails=tails, session_ids=among)
-            old = previous_owned_session_ids(cursor, ME, **options)
-            new = catalog._owned_session_ids(cursor, ME, **options)
-            if not unpublished:  # only the unpublished form promises an order
-                old, new = sorted(old), sorted(new)
-            assert new == old, options
-            answers.add(tuple(new))
+        for trusted in (False, True):  # every log, then only those the repaired counters leave
+            assert not trusted or catalog.trust_event_counters()
+            for recent, held, unpublished, tails, among in itertools.product(
+                    (True, False), (True, False), (True, False), (True, False), (None, picked, [])):
+                options = dict(recent_only=recent, include_held=held, unpublished_only=unpublished,
+                               published_tails=tails, session_ids=among)
+                old = previous_owned_session_ids(cursor, ME, **options)
+                new = catalog._owned_session_ids(cursor, ME, **options)
+                if not unpublished:  # only the unpublished form promises an order
+                    old, new = sorted(old), sorted(new)
+                assert new == old, (trusted, options)
+                answers.add(tuple(new))
         assert len(answers) > 10  # the options really select different sessions
 
 
-def test_backlog_answer_matches_the_previous_query(pg):
+def test_backlog_answer_matches_the_previous_query(pg, monkeypatch):
     ctx = SimpleNamespace(device_id=ME, bootstrap_state=engine.BOOTSTRAP_READY)
     answers = []
     with closing(pg()) as conn:
@@ -219,22 +227,130 @@ def test_backlog_answer_matches_the_previous_query(pg):
                                "VALUES (%s,'s',%s,'message.user','{}')", (f"s-{seq}", seq))
             expected = previous_backlog(cursor)
             conn.commit()
-            assert catalog.has_events_backlog(ctx=ctx) is expected, (owner, published, counter, seqs, age)
+            shape = (owner, published, counter, seqs, age)
+            monkeypatch.setattr(catalog, "_counters_trusted", False)
+            assert catalog.has_events_backlog(ctx=ctx) is expected, shape
+            assert catalog.trust_event_counters()
+            assert catalog.has_events_backlog(ctx=ctx) is expected, shape
             answers.append(expected)
     assert 10 < sum(answers) < len(answers) - 10
 
 
 def assert_counters_reach_the_log(worker):
-    """What lets the probe skip the log: no counter is below its session's highest seq."""
-    behind = worker.sql("SELECT k.session_id, k.next_seq FROM session_event_counters k WHERE k.next_seq < "
-                        "(SELECT MAX(e.seq) FROM session_events e WHERE e.session_id = k.session_id)")
+    """What lets the probe skip the log: no session's highest seq is past its counter, or has none."""
+    behind = worker.sql("SELECT h.session_id, h.top, k.next_seq FROM (SELECT session_id, MAX(seq) AS top "
+                        "FROM session_events GROUP BY session_id) h LEFT JOIN session_event_counters k "
+                        "ON k.session_id = h.session_id WHERE k.next_seq IS NULL OR k.next_seq < h.top")
     assert behind == []
+
+
+MESSAGE = {"type": "message.user", "payload": {"type": "message.user", "content": "hi"}}
+
+
+def leave_counter_behind(worker, sid, counter, first=2, last=3):
+    """What the old import script left: rows past the cursor, the counter not raised (None: no row)."""
+    for seq in range(first, last + 1):
+        worker.sql("INSERT INTO session_events (id, session_id, seq, event_type, payload) "
+                   "VALUES (?, ?, ?, 'message.user', '{\"type\": \"message.user\", \"content\": \"old\"}')",
+                   (f"{sid}-{seq}", sid, seq))
+    worker.sql("DELETE FROM session_event_counters WHERE session_id = ?", (sid,))
+    if counter is not None:
+        worker.sql("INSERT INTO session_event_counters (session_id, next_seq) VALUES (?, ?)", (sid, counter))
+    worker.raw.commit()
+
+
+@pytest.mark.parametrize("counter", [1, 0, None])
+async def test_events_an_old_import_hid_reach_the_other_worker_after_an_upgrade(workers, monkeypatch, counter):
+    from app.network import transport
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Upgrade")
+        for sid in ("chat", "ahead"):
+            database.create_session(session_id=sid, profile_id="default", project_id=None, title=sid)
+            events_db.append_events(sid, [MESSAGE])
+    join(a, b)
+    with a.active():
+        engine.scan_all(strict=True)
+    converge([a, b])
+    leave_counter_behind(a, "chat", counter)
+    a.sql("UPDATE session_event_counters SET next_seq = 9 WHERE session_id = 'ahead'")
+
+    # The upgraded app's own scanner, stopped after its first pass.
+    scan_all, passes = engine.scan_all, []
+
+    def one_pass(**kwargs):
+        passes.append(catalog._counters_trusted)
+        return scan_all(**kwargs)
+
+    async def rest(_delay):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(engine, "scan_all", one_pass)
+    monkeypatch.setattr(transport, "_scan_rest", rest)
+    monkeypatch.setattr(catalog, "take_events_backlog", lambda: False)
+    with a.active():
+        with pytest.raises(asyncio.CancelledError):
+            await transport.scan_loop()
+    assert passes == [True]  # repaired before the pass that relies on it
+    assert_counters_reach_the_log(a)
+    assert a.sql("SELECT next_seq FROM session_event_counters WHERE session_id = 'ahead'")[0]["next_seq"] == 9
+    converge([a, b])
+    assert [r["seq"] for r in b.sql("SELECT seq FROM session_events WHERE session_id = 'chat' ORDER BY seq")] == [1, 2, 3]
+
+
+def test_the_probes_stay_exact_while_the_counters_cannot_be_checked(workers, monkeypatch):
+    worker = workers("a")
+    with worker.active():
+        engine.create_network("Exact")
+        database.create_session(session_id="chat", profile_id="default", project_id=None, title="chat")
+        events_db.append_events("chat", [MESSAGE])
+        engine.scan_all(strict=True)
+        assert catalog.has_events_backlog() is False
+        leave_counter_behind(worker, "chat", 1)
+        with monkeypatch.context() as patch:
+            patch.setattr(events_db, "raise_counters_to_log", Mock(side_effect=RuntimeError("timed out")))
+            assert catalog.trust_event_counters() is False
+        assert catalog.has_events_backlog() is True
+        assert catalog.trust_event_counters() is True
+        assert catalog.has_events_backlog() is True
+
+
+def test_starts_at_the_same_time_never_lower_a_counter_a_writer_is_raising(pg):
+    with closing(pg()) as conn:
+        cursor = conn.cursor()
+        for sid, counter in (("busy", 1), ("behind", 1), ("missing", None), ("ahead", 9), ("empty", None)):
+            cursor.execute("INSERT INTO sessions (id, owner_device_id) VALUES (%s,%s)", (sid, ME))
+            for seq in (1, 2, 3) if sid != "empty" else ():
+                cursor.execute("INSERT INTO session_events (id, session_id, seq, event_type, payload) "
+                               "VALUES (%s,%s,%s,'message.user','{}')", (f"{sid}-{seq}", sid, seq))
+            if counter is not None:
+                cursor.execute("INSERT INTO session_event_counters (session_id, next_seq) VALUES (%s,%s)",
+                               (sid, counter))
+        conn.commit()
+
+        def start():
+            with closing(pg()) as other:
+                raised = events_db.raise_counters_to_log(other.cursor())
+                other.commit()
+                return raised
+
+        with ThreadPoolExecutor(2) as pool:
+            cursor.execute("UPDATE session_event_counters SET next_seq = 7 WHERE session_id = 'busy'")
+            starts = [pool.submit(start), pool.submit(start)]
+            time.sleep(0.5)
+            assert not any(s.done() for s in starts)  # both wait for the writer's row
+            conn.commit()
+            assert all(s.result(timeout=20) for s in starts)
+        cursor.execute("SELECT session_id, next_seq FROM session_event_counters ORDER BY session_id")
+        assert {r["session_id"]: r["next_seq"] for r in cursor.fetchall()} == {
+            "ahead": 9, "behind": 3, "busy": 7, "missing": 3}
+        assert start() == 0  # a later start has nothing to write
 
 
 def test_every_transcript_writer_keeps_the_counter_at_the_log_head(workers):
     a, b, late = workers("a"), workers("b"), workers("late")
     delta = {"type": "assistant.text_delta", "payload": {"type": "assistant.text_delta", "content": "x"}}
-    message = {"type": "message.user", "payload": {"type": "message.user", "content": "hi"}}
+    message = MESSAGE
 
     def settle(*network):
         for worker in network:
@@ -267,21 +383,31 @@ def test_every_transcript_writer_keeps_the_counter_at_the_log_head(workers):
             == [1, 2]
 
 
-def test_a_migrated_transcript_longer_than_the_mirror_raises_the_counter(workers):
+@pytest.mark.parametrize("before", ["mirrored", "absent", "imported by the old script"])
+@pytest.mark.parametrize("bundled_counter", [True, False])
+def test_an_imported_transcript_always_raises_its_counter(workers, before, bundled_counter):
     from scripts import network_migrate
-    message = {"type": "message.user", "payload": {"type": "message.user", "content": "hi"}}
     source, target = workers("source"), workers("target")
-    for worker, count in ((source, 3), (target, 1)):
-        with worker.active():
-            database.create_session(session_id="chat", profile_id="default", project_id=None, title="chat")
-            worker.sql("UPDATE sessions SET instance_id = 'lab' WHERE id = 'chat'")
-            events_db.append_events("chat", [message] * count)
+
+    def chat(count):
+        database.create_session(session_id="chat", profile_id="default", project_id=None, title="chat")
+        events_db.append_events("chat", [MESSAGE] * count)
+
     with source.active():
+        chat(3)
+        source.sql("UPDATE sessions SET instance_id = 'lab' WHERE id = 'chat'")
         bundle = network_migrate.export_bundle("lab")
+    if not bundled_counter:
+        del bundle["tables"]["session_event_counters"]
     with target.active():
+        if before == "mirrored":
+            chat(1)
+        elif before == "imported by the old script":
+            network_migrate.import_bundle(bundle)
+            leave_counter_behind(target, "chat", 1, first=4, last=3)  # its rows are all there already
         network_migrate.import_bundle(bundle)
         assert_counters_reach_the_log(target)
-        assert events_db.append_events("chat", [message])[1] == 4
+        assert events_db.append_events("chat", [MESSAGE])[1] == 4
 
 
 TURNS = (("completed", "end_turn", None), ("completed", "end_turn", ""), ("completed", None, "provider error"),
@@ -344,12 +470,17 @@ def test_a_whole_collection_is_read_from_the_index_with_the_same_versions(pg):
         wanted = {rid: {k: r[k] for k in ("record_id", "origin_device_id", "content_hash", "deleted")}
                   for rid, r in full.items()}
         before = {rid: dict(r) for rid, r in store.records_for_collection(cursor, "sessions").items()}
-        counts = store.count_records(_conn=engine._CursorConn(cursor))
+        cursor.execute("SELECT collection, COUNT(*) AS n FROM sync_records WHERE deleted = FALSE GROUP BY collection")
+        counts = {r["collection"]: r["n"] for r in cursor.fetchall()}
+        assert counts.pop("session_events") > 0  # the transcript's are left out
+        assert store.count_records(_conn=engine._CursorConn(cursor)) == counts
         assert before == wanted  # correct while the index is still missing
 
         assert sync_record_index.run_pass() and sync_record_index.ready()
         assert {rid: dict(r) for rid, r in store.records_for_collection(cursor, "sessions").items()} == wanted
         assert store.count_records(_conn=engine._CursorConn(cursor)) == counts
+        sql, = statements(cursor, lambda c: store.count_records(_conn=engine._CursorConn(c)))
+        assert blocks(cursor, sql)[0] < 100
 
         sql, = statements(cursor, lambda c: store.records_for_collection(c, "sessions"))
         used, plan = blocks(cursor, sql)
@@ -366,26 +497,6 @@ def test_a_whole_collection_is_read_from_the_index_with_the_same_versions(pg):
         # The transcript's own versions are never in it.
         events = store.records_for_collection(cursor, "session_events")
         assert len(events) == EVENT_ROWS - 2 * CATALOG_ROWS
-
-
-def test_status_counts_leave_a_large_transcript_to_the_row_estimate(pg, monkeypatch):
-    with autocommit(pg) as cursor:
-        seed_scattered_records(cursor)
-        conn = engine._CursorConn(cursor)
-        cursor.execute("VACUUM ANALYZE sync_records")
-        exact = store.count_records(_conn=conn)
-        assert store.count_records(_conn=conn, estimate_events=True) == exact  # small enough to count
-        assert sync_record_index.run_pass()
-        monkeypatch.setattr(store, "_COUNT_EVENTS_MAX_PAGES", 100)
-        estimate = store.count_records(_conn=conn, estimate_events=True)
-        assert {k: v for k, v in estimate.items() if k != "session_events"} \
-            == {k: v for k, v in exact.items() if k != "session_events"}
-        deleted_events = EVENT_ROWS - 2 * CATALOG_ROWS - exact["session_events"]
-        assert abs(estimate["session_events"] - exact["session_events"]) <= deleted_events + 2 * CATALOG_ROWS
-        used = sum(blocks(cursor, sql)[0] for sql in statements(
-            cursor, lambda c: store.count_records(_conn=engine._CursorConn(c), estimate_events=True)))
-        cursor.execute("SELECT relpages FROM pg_class WHERE oid = 'sync_records'::regclass")
-        assert used < 150 < cursor.fetchone()["relpages"] / 5
 
 
 SESSIONS = 1500
@@ -410,6 +521,7 @@ def test_a_quiet_transcript_probe_reads_neither_the_log_nor_the_records(pg):
     probe = dict(recent_only=True, include_held=True, unpublished_only=True)
     with autocommit(pg) as cursor:
         seed_published_sessions(cursor)
+        assert catalog.trust_event_counters()
         cursor.execute("SELECT SUM(relpages) AS n FROM pg_class WHERE oid IN ('sessions'::regclass, "
                        "'session_event_counters'::regclass, 'network_catalog_cursors'::regclass)")
         tables = int(cursor.fetchone()["n"])
@@ -425,49 +537,71 @@ def test_a_quiet_transcript_probe_reads_neither_the_log_nor_the_records(pg):
         assert catalog._owned_session_ids(cursor, ME, **probe) == ["s-1"]
 
 
-def test_expiring_conflicts_stops_at_the_first_kept_one(pg):
-    now = datetime.now(timezone.utc)
+def test_a_catalog_wide_failure_read_goes_over_the_turns_once(pg):
+    """The scanner asks for every idle chat; ranking all their turns read each page many times."""
+    chats = 2500
     with autocommit(pg) as cursor:
+        cursor.execute("INSERT INTO sessions (id, owner_device_id) SELECT 's-' || n, %s FROM generate_series(1, %s) n",
+                       (ME, chats))
+        cursor.execute("INSERT INTO turns (id, session_id, state, source, prompt, insert_order, position) "
+                       "SELECT 's-' || n || '-' || k, 's-' || n, CASE WHEN n %% 50 = 0 THEN 'aborted' ELSE 'completed' "
+                       "END, 'user', repeat('p', 900), k, k FROM generate_series(1, 4) k, generate_series(1, %s) n",
+                       (chats,))
+        cursor.execute("VACUUM ANALYZE turns, sessions")
+        cursor.execute("SELECT SUM(relpages) AS n FROM pg_class WHERE oid IN ('turns'::regclass, 'sessions'::regclass)")
+        pages = int(cursor.fetchone()["n"])
+
+        @contextmanager
+        def same_connection():
+            yield SimpleNamespace(cursor=lambda: recording)
+
+        def read(_recording):
+            nonlocal recording
+            recording = _recording
+            assert turns.sessions_with_failed_latest_turn([f"s-{n}" for n in range(1, chats + 1)]) == {
+                f"s-{n}" for n in range(50, chats + 1, 50)}
+
+        recording = None
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(turns, "get_db", same_connection)
+            sent = statements(cursor, read)
+        # Once over both tables, and the few chats that can have failed.
+        assert sum(blocks(cursor, sql)[0] for sql in sent) < 1.5 * pages
+
+
+def test_every_due_conflict_and_its_kept_bytes_go_without_reading_the_kept_ones(pg, workers, monkeypatch):
+    from app.network import blobs
+    monkeypatch.setattr(blobs, "KEPT_GRACE_SECONDS", 0)
+    now = datetime.now(timezone.utc)
+    kept, due = "a" * 64, "b" * 64
+    with workers("reader").active(), pytest.MonkeyPatch.context() as patch, autocommit(pg) as cursor:
+        for module, name, value in ((base, "get_connection", pg), (database, "get_connection", pg),
+                                    (base, "_close_connection", lambda conn: conn.close())):
+            patch.setattr(module, name, value)
+        network_id = engine.create_network("Expiry").network_id
         cursor.execute("INSERT INTO sync_conflicts (collection, record_id, losing_clock, losing_device_id, "
                        "losing_record, winning_clock, winning_device_id, expires_at) "
                        "SELECT 'sessions', 'r' || n, n, 'd', to_jsonb(repeat(md5(n::text), 10)), n, 'd', "
                        "%s + n * interval '1 minute' FROM generate_series(-20, 8000) n", (now,))
+        for digest, expires in ((kept, now + timedelta(days=9)), (due, now - timedelta(days=1))):
+            # The newest ids of all: the clock was wrong when the due one was written.
+            store.add_conflict(cursor, collection="note_attachments", record_id=digest, losing_clock=1,
+                               losing_device_id="d", losing_record={"blob_hash": digest}, winning_clock=2,
+                               winning_device_id="d")
+            cursor.execute("UPDATE sync_conflicts SET expires_at = %s WHERE record_id = %s", (expires, digest))
+            path = blobs._kept_path(digest, network_id)
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"bytes")
         cursor.execute("VACUUM ANALYZE sync_conflicts")
-        seen = []
-        original = base.get_connection
+        assert sync_record_index.run_pass() and sync_record_index.ready()
 
-        class Recording:
-            def __init__(self, conn):
-                self.conn = conn
-
-            def __getattr__(self, name):
-                return getattr(self.conn, name)
-
-            def cursor(self, *args, **kwargs):
-                inner = self.conn.cursor(*args, **kwargs)
-
-                class Cursor:
-                    def execute(self, sql, params=()):
-                        inner.execute(sql, params)
-                        seen.append(inner.query.decode())
-
-                    def __getattr__(self, name):
-                        return getattr(inner, name)
-                return Cursor()
-
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(base, "get_connection", lambda: Recording(original()))
-            assert store.expire_conflicts() == 21
-        cursor.execute("SELECT COUNT(*) AS n FROM sync_conflicts")
-        assert cursor.fetchone()["n"] == 8000
-        reads = [sql for sql in seen if sql.startswith("SELECT") and "sync_conflicts" in sql]
-        assert reads and sum(blocks(cursor, sql)[0] for sql in reads) < 50
-        # Out of order: it waits behind the kept ones, unlisted, and goes with the last of them.
-        cursor.execute("UPDATE sync_conflicts SET expires_at = %s WHERE id = (SELECT MAX(id) FROM sync_conflicts)",
-                       (now - timedelta(days=1),))
-        assert store.expire_conflicts() == 0
-        cursor.execute("UPDATE sync_conflicts SET expires_at = %s", (now - timedelta(days=1),))
-        assert store.expire_conflicts() == 8000
+        used, plan = blocks(cursor, "SELECT id FROM sync_conflicts WHERE (expires_at <= %s) ORDER BY id LIMIT 5000",
+                            (now,))
+        assert sync_record_index.CONFLICT_INDEX in plan and used < 50, plan
+        assert store.expire_conflicts() == 22
+        cursor.execute("SELECT COUNT(*) AS n FROM sync_conflicts WHERE expires_at <= %s", (now,))
+        assert cursor.fetchone()["n"] == 0
+        assert not blobs._kept_path(due, network_id).exists() and blobs._kept_path(kept, network_id).exists()
 
 
 def touched(cursor):
@@ -494,6 +628,7 @@ def test_a_whole_quiet_cycle_does_not_grow_with_the_transcript(pg, workers):
                            (ctx.device_id, INSTANCE, chats))
             while engine.scan_all(strict=True):
                 pass
+            assert catalog.trust_event_counters()
 
             def grow(first, last):
                 """Published transcript rows, between and around the catalog's own."""
@@ -514,13 +649,13 @@ def test_a_whole_quiet_cycle_does_not_grow_with_the_transcript(pg, workers):
                 assert engine.scan_all(strict=True) == 0
                 assert catalog.publish_owned(ctx=ctx, session_ids=["chat-1"]) == 0
                 assert catalog.has_events_backlog(ctx=ctx) is False
-                store.count_records(estimate_events=True)
+                store.count_records()
+                assert store.expire_conflicts() == 0
                 after = touched(cursor)
                 return {name: after[name] - before[name] for name in after}
 
             grow(1, filler)
             assert sync_record_index.run_pass()
-            patch.setattr(store, "_COUNT_EVENTS_MAX_PAGES", 100)
             small = cycle()
             grow(filler + 1, 4 * filler)
             large = cycle()
@@ -548,7 +683,7 @@ def test_the_build_waits_its_turn_and_repairs_an_interrupted_one(pg, private_clu
                                     "VALUES ('tags', 'open', 1, 'd')")
             cursor.execute("SET statement_timeout = '500ms'")
             with pytest.raises(Exception, match="statement timeout"):
-                cursor.execute(sync_record_index._DDL)
+                cursor.execute(sync_record_index._ddl(sync_record_index.INDEX))
             cursor.execute("SET statement_timeout = 0")
             writer.commit()
         cursor.execute("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)", (sync_record_index.INDEX,))
@@ -565,7 +700,7 @@ def test_the_build_waits_its_turn_and_repairs_an_interrupted_one(pg, private_clu
 
 def test_changed_records_are_cleaned_up_at_a_fixed_number_of_pages(pg, monkeypatch):
     """VACUUM alone leaves them until 2% of the table, a limit that grows with it."""
-    monkeypatch.setattr(sync_record_index, "_last_cleanup", None)
+    monkeypatch.setattr(sync_record_index, "_next_cleanup", 0.0)
     monkeypatch.setattr(sync_record_index, "_UNMARKED_PAGES_MAX", 10)
 
     def unmarked(cursor):
@@ -575,7 +710,7 @@ def test_changed_records_are_cleaned_up_at_a_fixed_number_of_pages(pg, monkeypat
     with autocommit(pg) as cursor:
         seed_scattered_records(cursor)
         cursor.execute("VACUUM ANALYZE sync_records")
-        assert sync_record_index.run_pass() and sync_record_index._last_cleanup is None  # nothing to clean
+        assert sync_record_index.run_pass() and sync_record_index._next_cleanup == 0.0  # nothing to clean
 
         def change(number):
             cursor.execute("UPDATE sync_records SET content_hash = md5(content_hash) WHERE collection = 'sessions' "
@@ -585,7 +720,30 @@ def test_changed_records_are_cleaned_up_at_a_fixed_number_of_pages(pg, monkeypat
 
         change(16)
         assert unmarked(cursor) > 10  # the regular VACUUM went by and left them
-        assert sync_record_index.run_pass()
-        assert unmarked(cursor) == 0 and sync_record_index._last_cleanup is not None
+
+        # Another maintenance job holds the table: nothing ran, so the next pass tries again.
+        with closing(pg()) as other:
+            other.cursor().execute("LOCK TABLE sync_records IN SHARE UPDATE EXCLUSIVE MODE")
+            assert sync_record_index.run_pass() is False
+        assert unmarked(cursor) > 10 and sync_record_index._next_cleanup <= time.monotonic()
+
+        # A cleanup that was cut short is not tried again on every pass.
+        ddl = sync_record_index.history_indexing._concurrent_ddl
+
+        def cancelled(cur, table, statement):
+            if statement.startswith("VACUUM"):
+                raise psycopg2.errors.QueryCanceled("startup needs the lock")
+            ddl(cur, table, statement)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sync_record_index.history_indexing, "_concurrent_ddl", cancelled)
+            assert sync_record_index.run_pass() is False
+        left = sync_record_index._next_cleanup - time.monotonic()
+        assert 0 < left <= sync_record_index._CLEANUP_RETRY_SECONDS
+        assert sync_record_index.run_pass() and unmarked(cursor) > 10
+
+        monkeypatch.setattr(sync_record_index, "_next_cleanup", 0.0)  # that hour later
+        assert sync_record_index.run_pass() and unmarked(cursor) == 0
         change(16)
         assert sync_record_index.run_pass() and unmarked(cursor) > 10  # once a day, no more
+        assert sync_record_index._next_cleanup - time.monotonic() > sync_record_index._CLEANUP_RETRY_SECONDS

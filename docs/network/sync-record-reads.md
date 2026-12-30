@@ -12,16 +12,17 @@ memory settles at. Two tables grow with every transcript event: `sync_records`
   `session_events` rows. `app/db/sync_record_index.py` builds it online after
   startup. Every query is correct without it, only slower. Reading another
   column there costs one table page per record again: add it to the index first.
-- **Unpublished events** (`app/network/catalog.py`, `_MAYBE_UNPUBLISHED`) are
+- **Unpublished events** (`app/network/catalog.py`, `_maybe_unpublished`) are
   looked for only where `session_event_counters.next_seq` is past the published
   cursor. This needs every writer of `session_events` to raise the counter in the
-  same transaction to at least the highest `seq` it inserts.
+  same transaction to at least the highest `seq` it inserts. Each app start
+  first raises any missing or lagging counter (`trust_event_counters`); until
+  that has succeeded the probes look at every log, as they did before.
 - **Failed chats** (`app/db/turns.py`, `sessions_with_failed_latest_turn`) ranks
   only the turns of chats that have an aborted turn, an error or a failed baseline.
-- **Status counts** (`count_records(estimate_events=True)`) count every
-  collection but `session_events`, which comes from PostgreSQL's row estimate
-  once the table passes 64 MB.
-- **Conflict expiry** stops at the first conflict it still keeps.
+- **Status counts** (`count_records`) leave `session_events` out.
+- **Conflict expiry** finds due conflicts through `idx_sync_conflicts_expires`,
+  built in the same online pass.
 
 An index entry needs its table page until VACUUM marks that page all-visible.
 Database maintenance vacuums every four hours. PostgreSQL leaves pages with a

@@ -180,16 +180,11 @@ def import_bundle(bundle: Dict[str, Any], *, dry_run: bool = False) -> Dict[str,
                             tuple(_decode(row.get(c)) for c in local_columns) + (row["id"],),
                         )
             counts[table] = inserted
-        if counts.get("session_events"):
-            # A session this worker already mirrored keeps its own counter row
-            # above. The counter must still reach the imported tail: the next
-            # append takes its seq from it, and the catalog reads it to see
-            # which transcripts have unpublished events.
-            cursor.execute(
-                "UPDATE session_event_counters SET next_seq = "
-                "(SELECT MAX(e.seq) FROM session_events e WHERE e.session_id = session_event_counters.session_id) "
-                "WHERE EXISTS (SELECT 1 FROM session_events e WHERE e.session_id = session_event_counters.session_id "
-                "AND e.seq > session_event_counters.next_seq)")
+        if bundle.get("tables", {}).get("session_events"):
+            # A session already here keeps its own counter row above, and an
+            # older bundle may carry none. Replays repair an earlier import too.
+            from app.db.session_events import raise_counters_to_log
+            raise_counters_to_log(cursor)
         if dry_run:
             conn.rollback()
     return counts
