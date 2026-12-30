@@ -61,6 +61,7 @@ async def fake(monkeypatch):
     monkeypatch.setattr(runtime, "resolve_config", lambda sid: {})
     from app.core import native_chrome
     monkeypatch.setattr(native_chrome, "ensure_started", AsyncMock())
+    monkeypatch.setattr(native_chrome, "close_abandoned_pages", AsyncMock(return_value=set()))
     yield clients
     await runtime.shutdown()
     registry.clear("runtime-test")

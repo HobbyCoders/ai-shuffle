@@ -2931,6 +2931,11 @@
     "reason": "Enable internal editor typography metadata",
     "base_settings": false
   },
+  "_AIS_BROWSER_PAGES_FILE": {
+    "kind": "internal",
+    "reason": "Record browser tabs a runtime opened, so the app can close leftovers",
+    "base_settings": false
+  },
   "_AIS_BROWSER_RUNTIME_ID": {
     "kind": "internal",
     "reason": "Correlate browser runtime with its app-owned workspace",

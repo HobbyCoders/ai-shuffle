@@ -18,6 +18,8 @@ import {
   type Route,
 } from "playwright-core";
 import { promises as dns } from "node:dns";
+import { appendFileSync } from "node:fs";
+import { basename } from "node:path";
 import {
   compilePolicy,
   classifyIp,
@@ -295,8 +297,10 @@ export class BrowserManager {
   private ownsContext = false;
   private reconnecting = false;
   private closed = false;
-  /** Pages this process created, for cleanup on shutdown. */
+  /** Pages this process created and their popups, for cleanup on shutdown. */
   private readonly ownedPages = new Set<Page>();
+  /** The app's record of this runtime's targets, for when cleanup never runs. */
+  private readonly pagesFile = process.env._AIS_BROWSER_PAGES_FILE;
 
   private readonly endpoint: string;
   private readonly baseBackoffMs: number;
@@ -369,14 +373,65 @@ export class BrowserManager {
   async newPage(): Promise<Page> {
     if (this.closed) throw new Error("browser manager closed");
     await this.ensureBrowser();
-    if (!this.context) throw new BrowserRestartingError();
-    const page = await this.context.newPage();
-    this.ownedPages.add(page);
-    page.on("close", () => this.ownedPages.delete(page));
+    if (!this.browser || !this.context) throw new BrowserRestartingError();
+    const page = this.pagesFile && !this.ownsContext
+      ? await this.newMarkedPage(this.browser, this.context, this.pagesFile)
+      : await this.context.newPage();
+    this.own(page);
     return page;
   }
 
-  /** Close only the pages this process opened; leave the browser/profile alone. */
+  /**
+   * A new tab whose URL names this runtime until its target id is recorded.
+   * Chromium creates the target even if this process is killed before it hears
+   * back, and that tab would otherwise be a blank page nobody can place.
+   */
+  private async newMarkedPage(browser: Browser, context: BrowserContext, pagesFile: string): Promise<Page> {
+    const url = `about:blank#ais-${basename(pagesFile)}`;
+    const opened = context.waitForEvent("page", { predicate: (page) => page.url() === url });
+    opened.catch(() => undefined); // createTarget may fail first
+    const cdp = await browser.newBrowserCDPSession();
+    try {
+      const { targetId } = await cdp.send("Target.createTarget", { url });
+      this.record(targetId);
+    } finally {
+      await cdp.detach().catch(() => undefined);
+    }
+    const page = await opened;
+    // Same document, no history entry: the tab reads as a plain about:blank.
+    await page.evaluate(() => history.replaceState(null, "", "about:blank")).catch(() => undefined);
+    return page;
+  }
+
+  /** A tracked page opened `popup`: it is this runtime's to close as well. */
+  async adoptPopup(popup: Page): Promise<void> {
+    this.own(popup);
+    if (!this.pagesFile) return;
+    try {
+      const cdp = await popup.context().newCDPSession(popup);
+      try {
+        this.record((await cdp.send("Target.getTargetInfo")).targetInfo.targetId);
+      } finally {
+        await cdp.detach().catch(() => undefined);
+      }
+    } catch { /* already closed */ }
+  }
+
+  private own(page: Page): void {
+    this.ownedPages.add(page);
+    page.on("close", () => this.ownedPages.delete(page));
+  }
+
+  /** Tell the app which target is ours, so it can close it if we cannot. */
+  private record(targetId: string): void {
+    try {
+      appendFileSync(this.pagesFile!, `${targetId}\n`);
+    } catch (err) {
+      process.stderr.write(`[browser-mcp] could not record a tab: ${err instanceof Error ? err.message : String(err)}\n`);
+    }
+  }
+
+  /** Close only this process's pages and their popups; leave the browser/profile alone. */
   async cleanup(): Promise<void> {
     this.closed = true;
     const pages = [...this.ownedPages];

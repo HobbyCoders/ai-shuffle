@@ -209,6 +209,14 @@ On native installs there are two moving parts, both handled for you:
    DevTools/CDP port (default 9221, localhost only — never published), restarting
    it if it exits. The tool server attaches to that same port.
 
+A chat's tabs close with its browser runtime (after 15 idle minutes, or when the
+chat or the app ends). Every runtime also lists the tabs it opened in
+`<data dir>/browser-pages/`. If it was killed before it could close them, the app
+closes the listed tabs at its next start or when the next runtime ends. A tab on
+no list (opened by another instance sharing the port, by a person or by a script)
+is never closed, and one blank page always stays because Chromium exits with its
+last page. Cookies and sign-ins live in the browser profile and are not affected.
+
 The integration is on by default. Toggle it off via the `browser` entry in the
 MCP admin UI (**Settings → Browser automation**).
 

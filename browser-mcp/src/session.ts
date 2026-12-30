@@ -654,6 +654,7 @@ export class Session {
    */
   private adoptPopup(popup: Page): void {
     if ([...this.pages.values()].some((entry) => entry.page === popup)) return;
+    void this.manager.adoptPopup(popup);
     if (this.pages.size >= 128) return;
     const work = this.trackPage(popup, true).then(
       (entry) => {
