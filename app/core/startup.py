@@ -257,6 +257,13 @@ def init_core() -> None:
     # One worker at a time from here to the end of seeding: two workers
     # booting on one database would otherwise race the seeds below.
     with database.boot_init_lock():
+        # Before anything alters or fills a table that a killed process was
+        # rebuilding: until this ran, every write to it is written twice.
+        try:
+            from app.db import table_rebuild
+            table_rebuild.clean_up()
+        except Exception:  # noqa: BLE001 - maintenance tries again; the app works meanwhile
+            logger.warning("Could not check for an unfinished table rebuild", exc_info=True)
         init_database()
         # Publisher sender keys belong only in the account-hub relay. Run on
         # every boot, even when schema migrations have already been applied.

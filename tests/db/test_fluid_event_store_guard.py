@@ -17,6 +17,8 @@ OWNER = "app/db/fluid_event_store.py"
 ALLOWED = {
     "app/db/schema_postgres.py": (2, "creates the two tables"),
     "app/db/database.py": (1, "the v77 rename, which runs before the tables are created"),
+    "app/db/table_rebuild.py": (1, "the list of tables whose files it shrinks: it copies whole rows, proves the copy "
+                                   "equal, and answers no question about a chat"),
     "app/network/handoff.py": (2, "the log's name in the hand-off format; the store reads and writes it"),
     "scripts/network_migrate.py": (2, "the log's name in a bundle, and whether an old database has blocks at all"),
 }

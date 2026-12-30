@@ -57,6 +57,8 @@ Disabling tail truncation avoids its exclusive table lock. This is never
 and reclaimed pages are reusable **inside the existing files**. Autovacuum still
 matters, and these options do not promise zero I/O or zero index-lock contention.
 Session SQL budgets and pooled autocommit state are restored on success/failure.
+When enough of a table is free space, the same maintenance pass then gives it back
+to the disk; see [Giving free space back to the disk](#giving-free-space-back-to-the-disk).
 
 ## Packed events
 
@@ -116,8 +118,8 @@ workers, so a worker that is on for a few hours a day gets there too. More than
 20 minutes between two records counts for nothing: the machine slept. Until then
 maintenance reports `packed_fluid_events: waiting (N of 24 healthy hours)`; after
 that, the sessions, blocks and rows packed in the pass, their bytes before and
-after, and the sessions that failed. `app/db/compatibility.json` is at level 2, so
-an update from an older version takes a copy of the database first.
+after, and the sessions that failed. Level 2 of `app/db/compatibility.json` is this
+change, so an update from an older version takes a copy of the database first.
 
 **Going back to an older version on purpose.** First run, with the installed
 worker's interpreter:
@@ -132,7 +134,9 @@ row. It can run while the worker runs, and can be run again if interrupted.
 from that moment.
 
 **Space.** Packing frees pages inside the files of `fluid_session_events`, which
-PostgreSQL reuses. The files themselves shrink only when the table is rebuilt.
+PostgreSQL reuses. The files themselves shrink when the table is
+[rebuilt](#giving-free-space-back-to-the-disk), later in the same maintenance pass or
+in a following one. Packing and rebuilding can run at the same time.
 
 **Measured** on a disposable PostgreSQL 16 with synthetic chats whose tool calls
 and results are excerpts of this repository's source: 219,518 events in 81 chats.
@@ -362,83 +366,200 @@ suggest roughly 66,000 such rows but do not prove why each row is missing.
 Do not describe the entire table as steady until #1328 is solved and successive
 maintenance counts/bytes are measured. See [sync-log-retention.md](sync-log-retention.md).
 
-## One-time physical shrink: operator-controlled, app stopped
+## Dropping the second copy of every message
 
-**Design/runbook, not an automatic startup action. Owner approval is required
-before any real database is compacted. No live database was compacted for this
-change.** PostgreSQL's file rewrite is transactional per relation and keeps all
-logical rows, but takes `ACCESS EXCLUSIVE`, temporarily needs a second relation
-copy and can generate substantial WAL. Cancelling it rolls that relation back;
-earlier completed relations stay compacted.
+Older workers could store `message::text` again in a generated `recall_text` column
+on `fluid_session_nodes`, `session_store_entries` and `session_events`. The search
+projection (`session_recall_text`) replaced it. Once `session_recall.ready()` holds
+and the legacy search indexes are gone, `app/db/recall_index_retirement.py` drops the
+column from one table at a time. That only changes the catalog, so it is quick. It
+does not ask for the lock while a transaction older than a second uses the table,
+because everyone else would then wait behind the request; it tries again a minute
+later. An ordinary autovacuum gives way to the request, one that prevents transaction
+ID wraparound does not, and only the second is waited for.
 
-1. Deploy the retention repair and let normal maintenance run. Record row counts,
-   database/table/index/TOAST sizes and exact candidate bytes before scheduling
-   downtime. Do not change retention ages or membership to manufacture savings.
-2. Stop the app **and its restart/readiness supervisor** cleanly; disable automatic
-   restart for the maintenance window. Never issue FULL through the serving pool,
-   an app startup hook or a readiness-limited startup migration.
-3. Use the installed runtime's database-only maintenance lifecycle (the same
-   `Database` owner used by offline `dump`/`restore`) under the correct OS identity
-   and PostgreSQL major version. It must acquire `postgres/lifecycle.lock`
-   nonblocking and refuse an existing server. Open only the retained cluster
-   (`purpose='dump'` refuses to initialize a missing one), never another data root.
-   The app must not start. Use its private admin socket; never print descriptors,
-   put passwords on a command line, or copy an environment file.
-4. Before changing anything, create a new custom-format logical archive with the
-   existing offline `dump --file <new-backup-file>` path. It refuses overwrites and
-   uses private permissions. Verify `pg_restore --list`, and rehearse restoration
-   into a separate empty disposable cluster, including row counts and a chat,
-   tool result, fork/resume/search and worker-history read. Also retain a clean
-   cold filesystem backup of the complete original data root for exact rollback.
-   Abort on timeout or insufficient backup space; the source is unchanged.
-5. Inspect `pg_stat_activity` and refuse every other client, prepared transaction
-   or replication slot that could pin cleanup. Isolate app access for the whole
-   rewrite (private socket / stopped restart supervisor). A database-only executor
-   should temporarily refuse new app connections, then restore that setting even
-   on failure; never kill sessions to force admission.
-6. For actual free/dead bytes, use `pgstattuple` on the offline cluster's heaps,
-   TOAST relations and indexes (install the extension **only in this approved
-   offline window**, if needed). `n_dead_tup` is an estimate of dead tuples, not
-   free bytes; after VACUUM it can be zero while gigabytes remain reusable. The
-   live read-only audit could not get an exact dead-space number because neither
-   `pgstattuple` nor free-space inspection was installed. Do not call the gap
-   between sampled payload sizes and relation size exact bloat.
-7. Confirm filesystem free space **after backup** is at least the largest chosen
-   total relation size plus 20%/1 GB headroom, plus separately budgeted WAL and
-   concurrent filesystem needs. On the measured database, `sync_ops` alone was
-   19.63 GB: reserve at least about 24 GB for that rewrite, excluding backup/WAL.
-   Sequential table rewrites reuse headroom; do not compact all tables in one
-   giant transaction. Fail closed if the volume, backup or WAL budget is unknown.
-8. From an autocommit admin connection, set `lock_timeout='5s'` and an explicit
-   offline-only statement deadline sized to the approved maintenance window
-   (or zero under a separately bounded operator process). Run **one** at a time:
+A search that still uses the stored text takes a shared lock on the three tables and
+checks again before it names the column. With an unfinished projection the column
+stays, and a worker that never had it does nothing. The manual command
+`app.maintenance.session_recall_cache` adds nothing on a worker whose projection is
+ready.
 
-   ```sql
-   VACUUM (FULL, ANALYZE) sync_ops;
-   VACUUM (FULL, ANALYZE) fluid_session_events;
-   VACUUM (FULL, ANALYZE) session_events;
-   ```
+## Giving free space back to the disk
 
-   Choose only tables justified by the exact measurements. FULL rebuilds their
-   indexes too; do not add a redundant REINDEX. Never rewrite required nodes just
-   because their files are large. No retention deletes are part of these SQLs.
-9. Record each table's before/after bytes, elapsed time and unchanged logical row
-   counts. Recheck final free space, restore connection admission, stop PostgreSQL
-   cleanly through its owner, release the lifecycle lock, then restart normally.
-   Check readiness, old chat/tool detail, Stats, fork/rewind/resume/search and peer
-   handoff. Keep the backups until those checks and subsequent maintenance pass.
-   If interrupted, inspect which table completed and resume only the remaining
-   work. If forced termination left connection admission disabled, restore it
-   from the private admin maintenance connection before restarting the app.
+`app/db/table_rebuild.py` runs at the end of every database maintenance pass (30
+seconds after a start, then every four hours, and from `POST
+/api/v1/system/db-maintenance`). It replaces a table by a compact copy while the app
+keeps working. There is no `VACUUM FULL` and nothing for an operator to do. Locking
+steps aim to hold writers for only a few seconds, and on a slow disk a reply can stall for
+some seconds (measured under "Disk load" below).
 
-**Time/savings budget:** the synthetic 3.95 GB relation rewrote in 16.84 seconds
-and saved 264.83 MiB after pruning 7% of all rows. This validates the distinction
-between reusable free pages and returned file space; it is not the field savings
-percentage. The field `sync_ops` envelope sample extrapolates to about 8.73 GB
-inside 19.63 GB total files, but headers/indexes/TOAST, sampling variance and live
-updates make the difference only a planning clue, not a promised 10.9 GB saving.
-Plan an initial **30–60 minute app outage**, plus backup/restore rehearsal outside
-that outage where possible, and allow a longer window on slow disks. Use measured
-clone throughput and exact free-space scans to approve the final duration and
-savings. Disk space is returned only after each successful rewrite; any final
-production estimate remains pending those measurements.
+**When.** Only for the tables in `TABLES`: `fluid_session_nodes`,
+`fluid_session_events`, `session_events`, `sync_ops` and `sync_records`. It estimates
+the live bytes from the existing columns in at most 4,000 sampled pages, and rebuilds
+when at least 512 MB **and** a quarter of heap plus TOAST would come back. At most one
+table per pass, the one that returns the most. The outcome and the earliest next
+attempt per table are in `system_settings` under `migration:table_rebuild_v1`: 7 days
+after a rebuild, 30 days when it returned less than that limit (the estimate is wrong
+for this table), a day after a failure. A stop or a crash starts the table over next time,
+so each one in a row makes that table wait longer: an hour, a day, 3 days, then 7. A
+rebuild that ends by itself is no interruption, even if its clean-up has to wait. Tables
+interrupted less often go first. A computer that is on for 40 minutes a day thus neither
+copies the same rows every day nor keeps the smaller tables from their turn. A finished
+rebuild resets the count (`interrupted` in that setting).
+
+**When not.** It skips a table, with one log line that says why, when the data and WAL
+volumes do not have room for the copy, its log and the temporary files of the largest
+index sort plus a reserve, when PostgreSQL is not this worker's own managed database,
+while a prepared (two-phase) transaction exists, or when the table has something the
+rebuild would not reproduce exactly (a foreign key, view, generated column, row
+security, a statistics target on a table or index column, a write grant to another role,
+a grant made by another role, and so on; the app creates none of these).
+
+The disk check is repeated for what is still to be written during every wait (at most
+every ten seconds), before each index and before the `VACUUM`. The long statements are
+watched every two seconds and cancelled when the reserve is reached.
+
+**How.**
+
+1. In one short transaction: an empty copy of the table (the shadow) with its primary
+   key, a log for deleted keys, and a row trigger on the original. From here every
+   write reaches both tables in the writer's own transaction.
+2. Existing rows are copied from the highest primary key down, at most 2,000 rows or 8 MB
+   at a time. In `fluid_session_events` and `sync_ops` new rows get higher keys than the old
+   ones of the same chat or log, so they land where the copy has been, and the trigger has
+   mirrored them; on the way up, one busy chat could keep the copy in the same place for
+   ever. (The ids in `fluid_session_nodes` and `session_events` are random, so new rows land
+   anywhere.) Within a batch the rows are written
+   upwards, so reading a chat afterwards is as fast. After each batch the rebuild waits
+   until the disk has it, so a turn's commit never has to. Then it rests ten times as long
+   as the disk needed for that (a minute at most), and longer while turns wait for the
+   database. Its connection also hands written pages to the disk at once
+   (`backend_flush_after`, Linux only) instead of letting them pile up in the system's
+   cache. See "Disk load" below. A row the trigger already wrote is newer and wins.
+3. A delete can commit while the batch that read its row has not; the batch then brings
+   the row back. The trigger logged the key, so once every transaction from the time of
+   the copy has ended, logged keys the original no longer has are removed from the
+   shadow. That holds off writers, because one of them may be inserting the same key
+   again, so it is done in steps of about 0.2 s, however many rows were deleted. A delete
+   that starts after the copy sees every copied row and takes it out of the shadow
+   itself. The keys to remove are therefore all in the log by then, and emptying the log
+   afterwards loses nothing.
+4. The other indexes are built with `CREATE INDEX CONCURRENTLY` from the original's own
+   definitions, then `VACUUM (ANALYZE)` at a fifth of autovacuum's pace. One index build or
+   `VACUUM` cannot rest once it has started, whatever the disk does. Each therefore starts
+   only when a flush takes less than half a second (or after waiting ten minutes for that).
+5. Both tables are compared: every key and the stored bytes of every column, one key
+   range per statement, also from the top down. There are no gaps between the ranges; the
+   first has no upper end and the last no lower one. A statement sees one snapshot, and in
+   any snapshot the tables are equal, because the trigger writes in the writer's own
+   transaction. A write after its range was
+   compared is the trigger's work, as every write is until the swap. No transaction stays
+   open between two ranges, so the rests keep no `VACUUM` in the database from cleaning.
+   Any difference ends the rebuild with an error in the log.
+6. In one short transaction (2 s lock timeout, tried again for up to 30 minutes): keep
+   autovacuum off the two helper tables, so writers never wait for it, then lock
+   the original, check that its columns, indexes, constraints and triggers are what they
+   were at the start and that it still has the same files and mirror trigger, apply the
+   last deletes, move the sequence, drop the original, rename the copy, and restore
+   names, triggers, grants and comments. The transaction
+   commits only if the complete definition then equals the one from the start.
+
+**How long writers wait.** A writer gives up five seconds after it began to wait. Every
+step that locks the original (adding the trigger, removing keys, the swap) therefore has
+2.5 seconds for all its statements together, counted from asking for the lock. A step that
+needs more is rolled back and tried again, at most three times. The rest of the five
+seconds is for the commit, which PostgreSQL does not let anyone cancel: it waits for the
+disk. So each step first flushes the log and starts only when that took less than half a
+second. Clean-up has to work on a slow disk too, so it waits for no quick one: it drops the
+trigger in a transaction of its own whose commit does not wait for the disk
+(`synchronous_commit = off`), and the shadow, which no writer uses then, in the next one. A
+crash in between can bring the trigger back, together with the shadow, and the next start
+removes both. Should a commit still meet a slow disk, node and event appends are sent again after
+a lock timeout (`_LOCK_RETRY_DELAYS_SECONDS` in `fluid_pg_store.py`, the recorder has the
+same), which cannot store anything twice because the refused transaction was rolled back.
+
+The daily index cleanup of `sync_records` (`app/db/sync_record_index.py`) holds the
+schema lock and a table lock for as long as its `VACUUM` takes. The short steps do not
+queue behind it; they try again every second until it is done.
+
+An index or column that is added, removed or still being built meanwhile ends the
+rebuild, and the original stays. So does everything that changes rows without firing the
+trigger: `TRUNCATE`, `VACUUM FULL`, `CLUSTER`, a rewriting `ALTER TABLE`, or switching
+the trigger off, even for a moment. A session that turns ordinary triggers off for
+itself (`session_replication_role`, as some restores do) is still mirrored. The first
+reading of the table's files is taken in the transaction that creates the trigger, so there
+is no gap before it. A transaction that
+keeps a snapshot from before the copy for more than 30 minutes ends the rebuild too: it
+would not see the copied rows.
+
+**Interruptions.** Until step 6 commits, the original is the only table anyone reads,
+so a crash or stop at any moment loses nothing. What is left behind (the trigger, the
+shadow, the log and a function, all named `<table>__rebuild...`) is removed at the next
+start before migrations run, or by the next maintenance pass. An advisory lock allows
+one rebuild at a time and protects a running one from another process's cleanup. The
+schema lock that a start needs is held only during the short steps, never for the copy.
+The copy is not resumed: after a restart the table starts over.
+
+**Other maintenance waits.** The rebuild is the last part of a maintenance pass, and the
+next pass is due four hours after this one ends. Retention and packing work on a scale of
+days, so some hours of delay lose nothing. This is deliberate; a separate schedule would
+add more risk than it removes.
+
+**Where to look.** The maintenance log line and the endpoint's answer carry
+`table_rebuild`: the table, `result` (`nothing to do`, `rebuilt`, `skipped`, `kept the
+original`, `stopped`, `failed`, `already running`, `waiting to remove an unfinished
+rebuild`, `disabled`), `reason`, bytes before, after and returned, rows, seconds and
+`longest_lock_ms`: the longest try of a step that locks the table, clean-up included, from
+asking for the lock until the old files are deleted, so writers wait less than that. A pass
+that rebuilds a large table takes minutes, on a slow or busy disk hours, and so does the
+endpoint's answer then.
+`AI_SHUFFLE_PERF_TABLE_REBUILD=0` starts no new rebuild; it does not stop the clean-up
+at a start.
+
+**Adding a table.** Add it to `TABLES` and to `tests/db/test_table_rebuild_postgres.py`,
+then run `python scripts/ci/database_compatibility.py --pin`. The table needs a primary
+key and must not be the target of a foreign key. Code that regularly runs `TRUNCATE` on it
+loses nothing, but each one ends a rebuild that is under way.
+
+**Disk load.** Every commit of the app waits until PostgreSQL's log is on the disk, and the
+log is one queue: whoever fills the disk makes every turn wait. The rebuild therefore paces
+itself by the time a flush takes. These measurements are from an app under test (a reply
+streaming in the browser, disk flushes on, a disk shared with other heavy work); a probe
+beside it flushed a small file of its own, without PostgreSQL. No app connection waited for
+a table lock in any run. The rebuilt table was `fluid_session_nodes`.
+
+| 12.5 minutes, one after the other | Rebuild running | No rebuild |
+| --- | --- | --- |
+| Longest pause of the reply | 3.6 s | 15.3 s |
+| Small commits: median / p95 / p99 | 25 / 178 / 548 ms | 28 / 261 / 1,861 ms |
+| Slowest commit | 3.5 s | 15.2 s |
+| Slowest flush of the probe beside it | 3.4 s | 14.9 s |
+
+A later run went the other way: the reply stopped for 9.3 s in a rebuild of 3.5 minutes,
+while the probe's own flush took 8.5 s, and for 3.4 s at most in the 10 minutes after it.
+So the disk causes such pauses without a rebuild too, but these runs do not rule out that a
+rebuild adds to them. The longest lock of that run, with its commit, was 1.9 s. An earlier version
+that rested only as long as a batch took did add to them: the reply once stopped for 22.7 s
+while the pages it had written were on their way to the disk. One copy that switched its pace
+at random every 25 seconds shows the difference:
+
+| Small commits | No copy | Rest as long as the batch took | Rest by the flush |
+| --- | --- | --- | --- |
+| Median / p95 | 25 / 222 ms | 54 / 554 ms | 28 / 288 ms |
+| Copied in about 100 s | - | 596 MB | 120 MB |
+
+That rebuild took 12.4 minutes for 258,010 rows, 1,788 MB before and 803 MB after. A table of
+many gigabytes takes hours on a disk that slow. A stop or an update in between starts it over.
+
+**Correctness under load** was measured on disposable PostgreSQL 16 databases with the managed
+worker's settings and four clients inserting, updating and deleting in the table all the
+time, before the pacing above; no write failed.
+
+| Measurement | `fluid_session_nodes`, disk flushes on | `fluid_session_events`, disk flushes off |
+| --- | --- | --- |
+| Why there was free space | dropped `recall_text` | half of the rows deleted |
+| Rows | 300,805 | 3,502,287 |
+| Size before → after, with indexes | 2,421 MB → 1,320 MB | 2,794 MB → 1,427 MB |
+| Longest wait seen for a table lock | none seen | 52 ms |
+
+These are not forecasts for another disk.

@@ -34,6 +34,7 @@ ALLOWED = {
     "app/db/history_indexing.py": (0, 11, "indexes and marks the rows; one still to be marked is not packed"),
     "app/db/network.py": (3, 4, "inserts new events; operations are kept, never pruned, when their event is packed"),
     "app/db/profiles.py": (0, 1, "the variable holds three other tables"),
+    "app/db/recall_index_retirement.py": (0, 3, "drops an unused column and unused indexes; reads no event"),
     "app/db/schema_postgres.py": (3, 2, "creates the table and its indexes; the variables hold tables of transcripts"),
     "app/db/session_events.py": (23, 0, "appends; the first and the last row, which are always rows; and rewrites, "
                                         "each after make_writable or between two blocks"),
@@ -43,6 +44,8 @@ ALLOWED = {
     "app/db/session_recall.py": (3, 17, "the search projection's triggers and backfill; blocks have their own pass"),
     "app/db/sessions.py": (1, 18, "the first row, always a row; the variables hold other tables, and the event log is "
                                   "deleted through the store"),
+    "app/db/table_rebuild.py": (0, 31, "copies whole rows into a new table and proves the copy equal; it answers no "
+                                       "question about a chat"),
     "app/network/catalog.py": (3, 1, "the highest seq, always a row, and whether a row is past the published one; the "
                                      "variable is never the event log"),
     "app/network/engine.py": (3, 14, "is an arriving event here: blocks are asked too; a single event is changed after "

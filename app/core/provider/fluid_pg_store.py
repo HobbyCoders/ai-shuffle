@@ -120,14 +120,14 @@ def _as_dict(value: Any) -> Dict[str, Any]:
 # rather than leaving this update queued behind a caller that has gone.
 _CLAIM_LOCK_TIMEOUT_MS = 15_000
 
-# Waits between re-sends of a node append that PostgreSQL refused with a lock
+# Waits between re-sends of a node or event append that PostgreSQL refused with a lock
 # timeout (55P03). That is the server saying the whole transaction rolled back,
-# so a re-send cannot duplicate the node, and each attempt re-checks the writer
+# so a re-send cannot duplicate anything, and each attempt re-checks the writer
 # generation. The schedule is the event recorder's: about 43 s with a 5 s
 # lock_timeout, longer than the server's 30 s statement limit lets one lock
 # holder last. Before this, one ~25 s table lock ended every turn that saved a
 # message during it.
-_NODE_LOCK_RETRY_DELAYS_SECONDS = (0.1, 0.25, 0.5, 1.0, 2.0, 4.0)
+_LOCK_RETRY_DELAYS_SECONDS = (0.1, 0.25, 0.5, 1.0, 2.0, 4.0)
 
 
 class _ClaimAbandoned(Exception):
@@ -1962,6 +1962,13 @@ def _run_search(terms: List[str], limit: int, exclude_session_id: Optional[str],
         else:
             cached = session_recall_cache_ready(cur, legacy_only=True)
             if cached:
+                # The background may drop the stored text as soon as the projection
+                # is ready. With these locks it stays for this search, or it is gone
+                # already and the second look says so.
+                cur.execute("LOCK TABLE fluid_session_nodes, session_store_entries, session_events "
+                            "IN ACCESS SHARE MODE")
+                cached = session_recall_cache_ready(cur, legacy_only=True)
+            if cached:
                 # The heap can contain little but TOAST pointers. PG's default
                 # per-tuple cost misses fetching/scanning the stored transcript,
                 # making a selective GIN lookup look dearer than a full scan.
@@ -2520,10 +2527,23 @@ class PgFluidStore:
         self._events.pop(session_id, None)
         self._event_floor.pop(session_id, None)
         self._event_bytes.pop(session_id, None)
-        accepted = await run_event_write(
-            _append_events_sync, session_id, events,
-            generation=self._generations.get(session_id),
-        )
+        # The caller holds the event lock, so later events wait behind a re-send
+        # and the order stays.
+        for delay in (*_LOCK_RETRY_DELAYS_SECONDS, None):
+            try:
+                accepted = await run_event_write(
+                    _append_events_sync, session_id, events,
+                    generation=self._generations.get(session_id),
+                )
+                break
+            except psycopg2.errors.LockNotAvailable:
+                if delay is None:
+                    raise
+                logger.warning(
+                    "lock timeout saving %d event(s) of %s; rolled back, retrying in %.2fs",
+                    len(events), session_id, delay,
+                )
+                await asyncio.sleep(delay)
         if not accepted:
             self._note_replaced(session_id)
             return
@@ -2602,7 +2622,7 @@ class PgFluidStore:
     async def append(self, session_id: str, node: SessionNode) -> None:
         await self.flush_events(session_id)
         await self._ensure_loaded(session_id)
-        for delay in (*_NODE_LOCK_RETRY_DELAYS_SECONDS, None):
+        for delay in (*_LOCK_RETRY_DELAYS_SECONDS, None):
             try:
                 size = await run_sync(
                     _append_node_sync, session_id, node, measure_bytes=self.cache_nodes,
