@@ -28,6 +28,8 @@ import base64
 import json
 import sys
 from datetime import date, datetime
+from itertools import groupby, islice
+from operator import itemgetter
 from typing import Any, Dict, Iterable, List
 
 BUNDLE_VERSION = 1
@@ -51,8 +53,11 @@ SESSION_TABLES = (
 FLUID_TABLES = (
     ("fluid_sessions", "session_id"),
     ("fluid_session_nodes", "session_id"),
-    ("fluid_session_events", "session_id"),
 )
+# The fluid event log's name in a bundle. app.db.fluid_event_store reads and
+# writes it: older events are packed, and a bundle always carries plain rows.
+EVENT_LOG = "fluid_session_events"
+EVENT_BLOCKS = "fluid_session_event_blocks"
 
 
 def _encode(value: Any) -> Any:
@@ -128,11 +133,30 @@ def export_bundle(instance_id: str) -> Dict[str, Any]:
         for table, column in FLUID_TABLES:
             if _table_exists(cursor, table) and sdk_ids:
                 bundle["tables"][table] = _rows(cursor, table, column, sdk_ids)
+        if sdk_ids and not _table_exists(cursor, EVENT_BLOCKS):
+            # A shared database no version with packed events has started on:
+            # every event is a row. The store itself refuses such a database.
+            if _table_exists(cursor, EVENT_LOG):
+                bundle["tables"][EVENT_LOG] = _rows(cursor, EVENT_LOG, "session_id", sdk_ids)
+        elif sdk_ids:
+            from app.db import fluid_event_store
+            bundle["tables"][EVENT_LOG] = [
+                {"session_id": sdk_id, "seq": row["seq"], "event": _encode(row["event"])}
+                for sdk_id in sdk_ids for row in fluid_event_store.read(cursor, sdk_id)]
         for table in ("checkouts", "artifacts"):
             if _table_exists(cursor, table) and _column_exists(cursor, table, "runner_id"):
                 cursor.execute(f"SELECT * FROM {table} WHERE runner_id = %s", (instance_id,))
                 bundle["tables"][table] = [{k: _encode(v) for k, v in dict(r).items()} for r in cursor.fetchall()]
     return bundle
+
+
+def _import_events(cursor, rows: List[Dict[str, Any]]) -> int:
+    from app.db import fluid_event_store
+    inserted = 0
+    for session_id, log in groupby(rows, key=itemgetter("session_id")):
+        while part := [(row["seq"], json.loads(_decode(row["event"]))) for row in islice(log, 200)]:
+            inserted += len(part) - len(fluid_event_store.append(cursor, session_id, part))
+    return inserted
 
 
 def _raise_counters_to_log(cursor) -> None:
@@ -202,6 +226,7 @@ def import_bundle(bundle: Dict[str, Any], *, dry_run: bool = False) -> Dict[str,
                             tuple(_decode(row.get(c)) for c in local_columns) + (row["id"],),
                         )
             counts[table] = inserted
+        counts[EVENT_LOG] = _import_events(cursor, bundle.get("tables", {}).get(EVENT_LOG) or [])
         if bundle.get("tables", {}).get("session_events"):
             # A session already here keeps its own counter row above, and an
             # older bundle may carry none. Replays repair an earlier import too.

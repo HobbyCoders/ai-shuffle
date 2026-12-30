@@ -85,6 +85,31 @@ def create_session_recall_text(cursor) -> None:
     # part of this caller-owned transaction (even for legacy offline maintenance).
 
 
+def create_fluid_event_blocks(cursor) -> None:
+    """The packed rows of idle sessions' ``fluid_session_events``.
+
+    ``database._run_column_migrations`` calls this too: a database already at
+    SCHEMA_VERSION never replays the bootstrap. app/db/fluid_event_store.py is
+    the only reader and writer of both tables. ``raw_bytes`` is the size of the
+    rows' JSON text. The data is compressed already, so PostgreSQL must not try
+    again (EXTERNAL).
+    """
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS fluid_session_event_blocks (
+            session_id TEXT NOT NULL,
+            first_seq BIGINT NOT NULL,
+            last_seq BIGINT NOT NULL,
+            row_count INTEGER NOT NULL,
+            classes TEXT NOT NULL,
+            raw_bytes BIGINT NOT NULL,
+            codec TEXT NOT NULL,
+            checksum TEXT NOT NULL,
+            data BYTEA STORAGE EXTERNAL NOT NULL,
+            PRIMARY KEY (session_id, first_seq)
+        )
+    """)
+
+
 def create_postgres_schema(cursor: Any) -> None:
     """Create all PostgreSQL tables, indexes, triggers, and seed data.
 
@@ -1091,6 +1116,7 @@ def create_postgres_schema(cursor: Any) -> None:
             PRIMARY KEY (session_id, seq)
         )
     """)
+    create_fluid_event_blocks(cursor)
 
     # Transcript substring search uses the compact projection once backfilled.
     # Never build raw-JSON GINs in the bootstrap transaction; fallback search

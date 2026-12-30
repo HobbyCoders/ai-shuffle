@@ -25,6 +25,7 @@ from fastapi.responses import StreamingResponse
 from app.api.auth import require_admin
 from app.db import database
 from app.db.async_database import run_sync
+from app.db.event_blocks import DamagedBlockError
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +164,8 @@ async def _chat_files(session: dict) -> tuple[Optional[str], str, list[str]]:
         jsonl = await _load_jsonl_content(session, working_dir)
     except HTTPException as exc:
         problems.append(str(exc.detail))
+    except DamagedBlockError:
+        raise
     except Exception:
         logger.exception("Export all: JSONL failed for session %s", session.get("id"))
         problems.append("The transcript could not be read")
@@ -204,6 +207,9 @@ async def _export_zip(root: str, exported_at: str) -> AsyncIterator[bytes]:
             entry["files"] = {}
             try:
                 jsonl, markdown, problems = await _chat_files(session)
+            except DamagedBlockError as exc:
+                logger.exception("Export all: session %s has a damaged history", session.get("id"))
+                jsonl, markdown, problems = None, None, [str(exc)]
             except Exception:
                 logger.exception("Export all: session %s failed", session.get("id"))
                 jsonl, markdown, problems = None, None, ["The chat could not be exported"]

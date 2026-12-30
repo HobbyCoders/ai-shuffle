@@ -15,6 +15,14 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import pytest
 
+# As app/db/schema_postgres.py creates it, for a file that makes its own tables:
+# every read and write of fluid_session_events covers its blocks too.
+EVENT_BLOCKS_DDL = (
+    "CREATE TABLE IF NOT EXISTS fluid_session_event_blocks (session_id TEXT NOT NULL, first_seq BIGINT NOT NULL, "
+    "last_seq BIGINT NOT NULL, row_count INTEGER NOT NULL, classes TEXT NOT NULL, raw_bytes BIGINT NOT NULL, "
+    "codec TEXT NOT NULL, checksum TEXT NOT NULL, data BYTEA STORAGE EXTERNAL NOT NULL, "
+    "PRIMARY KEY (session_id, first_seq))")
+
 requires_real_pg = pytest.mark.skipif(os.environ.get("ALLOW_REAL_PG") != "1",
                                       reason="requires disposable TEST_POSTGRES_DSN")
 
@@ -78,10 +86,11 @@ def pg(cluster, monkeypatch):
 
     with connect() as conn:
         cur = conn.cursor()
-        cur.execute("DROP TABLE IF EXISTS fluid_session_events, sessions")
+        cur.execute("DROP TABLE IF EXISTS fluid_session_events, fluid_session_event_blocks, sessions")
         cur.execute("CREATE TABLE sessions(id TEXT PRIMARY KEY, sdk_session_id TEXT, updated_at TIMESTAMPTZ)")
         cur.execute("CREATE TABLE fluid_session_events(session_id TEXT, seq BIGINT, event JSONB, "
                     "PRIMARY KEY(session_id,seq))")
+        cur.execute(EVENT_BLOCKS_DDL)
     monkeypatch.setattr(retention, "get_db", connect)
     monkeypatch.setattr(fluid_events, "BATCH_SIZE", 2)
     return connect, open_connection

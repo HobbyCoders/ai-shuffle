@@ -4,7 +4,7 @@ from contextlib import contextmanager
 import pytest
 
 from tests.db import schema_lifecycle_helpers as lifecycle
-from tests.db.postgres_harness import requires_real_pg
+from tests.db.postgres_harness import EVENT_BLOCKS_DDL, requires_real_pg
 
 pytestmark = requires_real_pg
 
@@ -20,6 +20,7 @@ def private_pg(tmp_path_factory):
             with conn.cursor() as cur:
                 cur.execute("CREATE TABLE fluid_session_events "
                             "(session_id TEXT, seq BIGINT, event JSONB, PRIMARY KEY(session_id, seq))")
+                cur.execute(EVENT_BLOCKS_DDL)
         finally:
             conn.close()
         yield descriptor
