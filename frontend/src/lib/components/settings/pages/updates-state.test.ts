@@ -244,6 +244,36 @@ describe('describeWorker', () => {
 	});
 });
 
+describe('a worker that gave no answer', () => {
+	const peer = (phase: string, extra = {}) => ({ ...self(phase, extra), device_id: 'peer', device_name: 'ServerWorker' });
+	const answers = (accepted: boolean | null, reason = 'Request queued') =>
+		transport.post.mockResolvedValueOnce({ results: [{ device_id: 'peer', device_name: 'ServerWorker', accepted, reason }] });
+
+	it('is not up to date', () => {
+		expect(describeWorker(peer('unknown', { supported: false, reason: 'Worker unavailable' }))).toEqual({ tone: 'off', text: 'Status unavailable' });
+		expect(describeWorker(peer('unknown', { supported: false, reading: true }))).toEqual({ tone: 'busy', text: 'Checking' });
+	});
+	it('is given time to come back before that is said', async () => {
+		await ready();
+		answers(true);
+		snapshots = [[peer('unknown', { supported: false })]];
+		await state.check();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(state.checking).toBe(true);
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(state.checking).toBe(false);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'off', text: 'Status unavailable' });
+	});
+	it('is not up to date either when the check never reached it and it is back since', async () => {
+		await ready();
+		answers(null, 'Worker unavailable or does not support application updates');
+		snapshots = [[peer('idle')]];
+		await state.check();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(state.rows?.[0].text).toContain('Worker unavailable');
+	});
+});
+
 describe('newer Docker image hint (#1821)', () => {
 	it('shows the hint once under the results of a check', async () => {
 		await ready();

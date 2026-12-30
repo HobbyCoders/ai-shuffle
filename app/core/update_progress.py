@@ -61,14 +61,18 @@ def _forget():
         _path().unlink(missing_ok=True)
 
 
-def discard(request_id):
+def discard(request_id, before=None):
     """Forget an operation that never started any install (every worker busy),
-    or a failed one the owner moved past by asking for a new check."""
+    or a failed one the owner moved past by asking for a new check. ``before``:
+    the record it had replaced, put back."""
     with _lock:
         _discarded.add(request_id)
         value = load()
         if value and value["id"] == request_id:
-            _forget()
+            if before:
+                atomic_json(_path(), before)
+            else:
+                _forget()
 
 
 class SharedWorker(BaseModel):

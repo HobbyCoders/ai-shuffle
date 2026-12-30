@@ -12,7 +12,8 @@
  * because its own check was already running (the sidebar's rule, #519);
  * otherwise it counts as settled once it has left "checking" after being
  * seen in it, reports an outcome (available, ready, error...), or has stayed
- * idle for 10 s (a check that finished before the first poll). A worker that
+ * idle for 10 s (a check that finished before the first poll). One whose
+ * status cannot be read has 45 s to answer. A worker that
  * refused because a check or download was already running then shows its
  * own result; other refusals show the reason given. The sidebar update
  * button re-reads when the check is sent and when it ends.
@@ -23,6 +24,7 @@ import { flashSaved } from '$lib/settings/save-status.svelte';
 import type { StatusTone } from '$lib/settings/types';
 import { INSTALLER_LINK, installerHint } from './update-remedy';
 import {
+	CHECK_ANSWER_MS,
 	CHECK_IDLE_SETTLE_MS,
 	CHECK_POLL_MS,
 	CHECK_TIMEOUT_MS,
@@ -49,6 +51,8 @@ export interface UpdateWorker extends WaitingFields, UpdateRuntimeStatus {
 	message?: string | null;
 	error?: string | null;
 	reason?: string | null;
+	/** Its first status read is still under way. */
+	reading?: boolean | null;
 	/** The check request is queued and the worker has not taken it yet. */
 	request_pending?: boolean;
 	/** A coming update needs a newer Docker image (docker/application_updates.py). */
@@ -107,7 +111,8 @@ export function describeWorker(worker: UpdateWorker, receipt?: UpdateReceipt): {
 	if (worker.online && worker.remedy === 'installer' && !worker.request_pending && worker.phase !== 'checking') {
 		return { tone: 'err', text: 'Needs the latest installer' };
 	}
-	if (receipt && receipt.accepted === false) return { tone: 'off', text: receipt.reason || 'Not checked' };
+	// Refused, or (null) the request never reached it: what it reports since says nothing about this check.
+	if (receipt && !receipt.accepted) return { tone: 'off', text: receipt.reason || 'Not checked' };
 	if (!worker.online) return { tone: 'off', text: 'Offline' };
 	if (worker.request_pending) return { tone: 'busy', text: 'Checking' };
 	// The container updater reports the running revision with this phase (#1901).
@@ -120,6 +125,8 @@ export function describeWorker(worker: UpdateWorker, receipt?: UpdateReceipt): {
 		return { tone: 'ok', text: 'Up to date' };
 	}
 	switch (worker.phase) {
+		case 'unknown':
+			return worker.reading ? { tone: 'busy', text: 'Checking' } : { tone: 'off', text: 'Status unavailable' };
 		case 'checking':
 			return { tone: 'busy', text: 'Checking' };
 		case 'downloading':
@@ -384,7 +391,7 @@ export class UpdatesState {
 						rows.push({
 							id,
 							name,
-							...(receipt?.accepted === false
+							...(receipt && !receipt.accepted
 								? { tone: 'off' as const, text: receipt.reason || 'Not checked' }
 								: { tone: 'off' as const, text: 'Status unavailable' })
 						});
@@ -396,14 +403,14 @@ export class UpdatesState {
 					// The vendors' answers are waited for, but say nothing about the app's own check.
 					const busy = ownCheck || (worker.online && !!worker.providers_checking);
 					// A refusal from a worker seen checking is not its answer; its own check is.
-					const own = receipt?.accepted === false && seenChecking.has(worker.device_id) ? undefined : receipt;
-					const refused = own?.accepted === false || !worker.online;
+					const own = receipt && !receipt.accepted && seenChecking.has(worker.device_id) ? undefined : receipt;
+					const refused = (own && !own.accepted) || !worker.online;
 					const done =
 						!busy &&
 						(refused ||
-							seenChecking.has(worker.device_id) ||
+							(seenChecking.has(worker.device_id) && worker.phase !== 'unknown') ||
 							OUTCOME_PHASES.has(worker.phase) ||
-							elapsed >= CHECK_IDLE_SETTLE_MS);
+							elapsed >= (worker.phase === 'unknown' ? CHECK_ANSWER_MS : CHECK_IDLE_SETTLE_MS));
 					if (!done) settled = false;
 					const view = done ? withProviders(describeWorker(worker, own), worker) : { tone: 'busy' as const, text: 'Checking' };
 					const hint = done ? (installerHint(worker) ?? imageHint(worker)) : undefined;

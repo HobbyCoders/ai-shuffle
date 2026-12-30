@@ -1,6 +1,6 @@
 /**
- * What a manual check found out, for the phone: its Workers sheet and its bell
- * both say what is decided here. A worker is up to date only on evidence that
+ * What a manual check found out: the button's notice, the phone's Workers sheet
+ * and its bell all say what is decided here. A worker is up to date only on evidence that
  * this check ran for it; anything else is named as failed or not answered.
  */
 import { IN_PROGRESS_REASON, OUTCOME_PHASES } from '$lib/components/settings/pages/update-check';

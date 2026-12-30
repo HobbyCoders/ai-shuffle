@@ -401,6 +401,12 @@ def _desktop_return(installed):
     return signed
 
 
+def reported_channel(state):
+    """The channel a worker follows. The desktop shell names it only inside ``channel_config``."""
+    config = state.get("channel_config")
+    return state.get("channel") or (config.get("channel") if isinstance(config, dict) else None)
+
+
 def status():
     root = control_root()
     result = {"allow_updates": mirror_policy(), "update_all_workers": all_workers(), "supported": root is not None,
@@ -444,6 +450,7 @@ def status():
                 result.update(_desktop_state)
                 result["supported"] = _desktop_state.get("phase") != "unsupported"
                 result["kind"] = "desktop"
+                result["channel"] = reported_channel(_desktop_state)
                 result["request_pending"] = any(queued and queued["expires_at"] >= time.time()
                                                 for queued in (_desktop_request, _desktop_followup))
                 result["install_pending"] = bool(_desktop_request and _desktop_request["action"] == "install"

@@ -26,7 +26,8 @@ export type Busy = { session_id: string; title: string; tasks: string[] };
 export type ReceiptRow = ActionResult & { providers_only?: boolean; busy?: Busy[]; deferred?: boolean; blocked_by?: Blocker[] | null; monitor_serving_idle_seconds?: number | null };
 /** `request_state: 'not_sent'`: a preflight refusal; nothing reached any worker. */
 /** `sent` is what the server actually sent; `held` says why it sent less than asked (a check instead of an install). */
-export type Receipt = { request_state?: string | null; sent?: string | null; held?: string | null; results: ReceiptRow[] };
+/** `changed`: it would have gone past the workers that were shown, so nothing was sent. */
+export type Receipt = { changed?: boolean; reason?: string | null; request_state?: string | null; sent?: string | null; held?: string | null; results: ReceiptRow[] };
 export type BusyGroup = { device_id?: string | null; device_name: string; busy: Busy[]; blockers: BlockerView[] | null };
 /** The restart panel: work that kept a restart from running, what each worker's restart
  *  waits for now (live from the snapshot), the workers a finished update left behind,

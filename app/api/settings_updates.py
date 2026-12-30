@@ -1,7 +1,7 @@
 """Owner-controlled, account-synced application updates."""
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, Field, StrictBool
 from app.api.auth import require_admin, require_auth
 from app.core import application_updates, preview_access
 from app.db import database
@@ -22,6 +22,12 @@ class UpdatePolicy(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class UpdateTargets(BaseModel):
+    app: list[str] = Field(default=[], max_length=256)
+    providers: list[str] = Field(default=[], max_length=256)
+    model_config = {"extra": "forbid"}
+
+
 class UpdateAction(BaseModel):
     action: Literal["check", "download", "install", "cancel", "update-providers", "refresh-updater"]
     # Install only, when sessions are running: restart once they finish, or
@@ -30,6 +36,10 @@ class UpdateAction(BaseModel):
     # "current" acts on this worker only, even when "Update all workers" is on.
     # Omitted follows that setting.
     scope: Literal["current"] | None = None
+    # The workers the person was shown, by device id: those whose AI Shuffle is
+    # updated or restarted, and those whose providers are. Nothing else is acted
+    # on. Omitted: every worker the action concerns.
+    targets: UpdateTargets | None = None
 
 
 def require_update_owner(request: Request, token=Depends(require_admin)):
@@ -84,7 +94,7 @@ async def application_update_action(body: UpdateAction, _=Depends(require_update
             if not await run_sync(application_updates.allowed):
                 raise ValueError("Application updates are disabled in Account settings")
             raise ValueError(application_updates.UPDATER_REFRESH_UNAVAILABLE)
-        return await dispatch(body.action, body.mode, body.scope)
+        return await dispatch(body.action, body.mode, body.scope, body.targets.model_dump() if body.targets else None)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 

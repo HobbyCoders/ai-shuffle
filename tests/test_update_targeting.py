@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.api.internal import DesktopUpdateState
+from app.api.settings_updates import UpdateAction, application_update_action
 from app.core import claude_cli_install, cli_update_check, desktop_lifecycle, provider_updates
 from app.core import update_workers as fleet
 from tests.test_update_workers import A, B, STAGED, setup as setup, updates
@@ -280,6 +282,12 @@ def test_check_for_updates_also_asks_the_vendors(setup, monkeypatch):
 
 # ---- what a container reports ---------------------------------------------
 
+def desktop(channel, **state):
+    """What the desktop shell reports (desktop/src/main/updater.ts): the channel is inside ``channel_config``."""
+    config = {"channel": channel, "source": "file", "editable": True}
+    return DesktopUpdateState(**state, channel_config=config).model_dump()
+
+
 def container(phase="idle", **extra):
     """docker/application_updates.py names the running revision in ``version`` until a check finds another."""
     return {"supported": True, "allow_updates": True, "phase": phase, "version": A[:12], "running_version": A,
@@ -292,8 +300,7 @@ def container(phase="idle", **extra):
 def test_a_container_that_has_not_seen_the_update_is_not_left_out(all_workers, state):
     _, remote = all_workers
     sent = peer_sends(remote, state)
-    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A, "channel": "nightly",
-                              "checkedAt": "2026-01-01T00:00:00Z"})
+    updates.desktop_exchange(desktop("nightly", phase="ready", version=B[:12], running_version=A, checkedAt="2026-01-01T00:00:00Z"))
     seen = asyncio.run(fleet.snapshot(fresh=True))
     assert seen["workers"][1]["role"] == "available" and seen["plan"]["ready"] is False
     asyncio.run(fleet.dispatch("download"))
@@ -303,8 +310,7 @@ def test_a_container_that_has_not_seen_the_update_is_not_left_out(all_workers, s
 def test_a_container_that_read_the_feed_since_is_current(all_workers):
     _, remote = all_workers
     peer_sends(remote, container(checked_at=4_000_000_000.0))
-    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A, "channel": "nightly",
-                              "checkedAt": "2026-01-01T00:00:00Z"})
+    updates.desktop_exchange(desktop("nightly", phase="ready", version=B[:12], running_version=A, checkedAt="2026-01-01T00:00:00Z"))
     assert asyncio.run(fleet.snapshot(fresh=True))["workers"][1]["role"] == "excluded"
 
 
@@ -423,3 +429,238 @@ def test_the_provider_only_action_never_touches_the_app_update(claude):
     cli_update_check.forget("claude")
     with pytest.raises(fleet.UpdateNotSent, match="No provider update"):
         asyncio.run(fleet.dispatch("update-providers"))
+
+
+# ---- a press acts on what the person was shown --------------------------------
+
+CLAUDE = {"provider": "claude", "installed_version": "2.1.3", "latest_version": "2.1.9", "state": "available"}
+
+
+def press(action, mode=None, *, app=(), providers=()):
+    """What the button and the phone send: the action and the workers the person was shown."""
+    body = {"action": action, "targets": {"app": list(app), "providers": list(providers)}}
+    return asyncio.run(application_update_action(UpdateAction(**body, **({"mode": mode} if mode else {}))))
+
+
+def test_a_provider_press_downloads_no_app_update_when_its_offer_is_gone(all_workers):
+    _, remote = all_workers
+    sent = peer_sends(remote, CURRENT)  # updated itself since the button was drawn
+    updates.desktop_exchange({"phase": "idle", "running_version": B})
+    for action in ("update-providers", "download"):
+        result = press(action, providers=["peer"])
+        assert result["changed"] and result["request_state"] == "not_sent" and result["results"] == []
+    assert sent == [] and updates._desktop_request is None
+
+
+def test_a_provider_press_leaves_a_worker_whose_check_failed_alone(all_workers):
+    _, remote = all_workers
+    sent = peer_sends(remote, {**CURRENT, "providers": [CLAUDE]})
+    updates.desktop_exchange({"phase": "error", "running_version": B, "error": "Update check failed"})
+    result = press("download", providers=["peer"])
+    assert [row["device_id"] for row in result["results"]] == ["peer"] and sent == ["update-providers"]
+    assert updates._desktop_request is None
+
+
+@pytest.mark.parametrize("mode", [None, "stop", "when_idle"])
+@pytest.mark.parametrize("joined", [STAGED, {**STAGED, "phase": "available"}])
+def test_a_worker_that_joined_since_is_neither_stopped_restarted_nor_updated(all_workers, mode, joined):
+    _, remote = all_workers
+    sent = peer_sends(remote, {**joined, "providers": [CLAUDE]})
+    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
+    result = press("install", mode, app=["self"])
+    assert result["changed"] and result["reason"] == "The workers changed. Nothing was sent."
+    assert sent == [] and updates._desktop_request is None and fleet._deferred is None
+    assert fleet.progress.load() is None and fleet._refusals == {}
+    if joined is STAGED:
+        updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
+        peer_sends(remote, STAGED)
+        named = press("install", mode, app=["self", "peer"])  # shown now, so it goes ahead
+        assert {row["device_id"] for row in named["results"]} == {"self", "peer"}
+
+
+def test_a_restart_updates_only_the_providers_that_were_shown(all_workers):
+    _, remote = all_workers
+    sent = peer_sends(remote, {**CURRENT, "providers": [CLAUDE]})
+    for shown, reached in (([], []), (["peer"], ["update-providers"])):
+        updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
+        assert press("install", app=["self"], providers=shown)["results"][0]["accepted"]
+        assert sent == reached
+        fleet.progress.discard(fleet.progress.load()["id"])
+
+
+def test_a_named_worker_that_is_gone_or_done_does_not_hold_the_others(all_workers):
+    _, remote = all_workers
+    sent = peer_sends(remote, CURRENT)
+    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
+    assert [row["device_id"] for row in press("install", app=["self", "peer", "offline"])["results"]] == ["self"]
+    assert sent == []
+
+
+def test_a_download_reaches_only_the_workers_that_were_shown(all_workers):
+    _, remote = all_workers
+    sent = peer_sends(remote, {**STAGED, "phase": "available"})
+    updates.desktop_exchange({"phase": "available", "version": B[:12], "running_version": A})
+    assert [row["device_id"] for row in press("download", app=["self"])["results"]] == ["self"]
+    assert sent == []
+
+
+def test_one_worker_alone_is_bound_too(setup):
+    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
+    assert press("install", app=["other"])["changed"] and updates._desktop_request is None
+    assert press("install", app=["self"])["results"][0]["accepted"]
+
+
+# ---- the channel a desktop reports ----------------------------------------------
+
+@pytest.mark.parametrize("channel, role", [("nightly", "excluded"), ("stable", "available")])
+@pytest.mark.parametrize("desktop_is", ["here", "peer", "older peer"])
+def test_a_desktops_update_counts_only_for_workers_on_its_channel(all_workers, monkeypatch, desktop_is, channel, role):
+    """The desktop follows stable and found an update; ``channel`` is the container's."""
+    _, remote = all_workers
+    found = desktop("stable", phase="available", version=B[:12], running_version=A, checkedAt="2026-01-01T00:00:00Z")
+    behind = container(channel=channel)
+    if desktop_is == "here":
+        peer_sends(remote, behind)
+        updates.desktop_exchange(found)
+        row = 1
+    else:
+        updates.desktop_exchange(found)
+        state = updates.status()
+        if desktop_is == "older peer":
+            state.pop("channel", None)  # it relays only what its shell said
+        peer_sends(remote, state)
+        monkeypatch.setattr(updates, "status", lambda: {**behind, "update_all_workers": True})
+        row = 0
+    assert asyncio.run(fleet.snapshot(fresh=True))["workers"][row]["role"] == role
+
+
+# ---- a restart that waited for work to end -----------------------------------------
+
+@pytest.fixture
+def waiting(all_workers, monkeypatch):
+    """Work runs here until ``work.clear()``; ``told`` is what the other worker hears."""
+    _, remote = all_workers
+    work, told = ["s1"], []
+    monkeypatch.setattr(fleet, "DEFER_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(fleet, "_deferred", None)
+    monkeypatch.setattr(fleet.progress, "_discarded", set())
+    monkeypatch.setattr(fleet.engine, "context", lambda: SimpleNamespace(
+        member=lambda _: SimpleNamespace(kind="worker", status="active")))
+
+    async def busy():
+        return list(work)
+    monkeypatch.setattr(desktop_lifecycle, "active_session_ids", lambda: list(work))
+    monkeypatch.setattr(desktop_lifecycle, "reconciled_active_session_ids", busy)
+    monkeypatch.setattr(desktop_lifecycle, "busy_work", lambda: [{"session_id": s, "title": "Fix login", "tasks": []} for s in work])
+
+    async def call(_device, _kind, body, **_):
+        if body["operation"] == "changed":
+            told.append((body, updates._desktop_request))
+        return dict(CURRENT) if body["operation"] == "status" else {"accepted": True, "reason": "Noted"}
+    remote.side_effect = call
+    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
+    return SimpleNamespace(work=work, told=told, remote=remote)
+
+
+def scheduled_by_peer():
+    return fleet.peer_action({"operation": "action", "action": "install", "mode": "when_idle", "request_id": "op",
+                              "expires_at": time.time() + 10}, "peer")
+
+
+def test_a_scheduled_restart_is_shared_once_it_starts(waiting):
+    async def scenario():
+        assert (await scheduled_by_peer())["deferred"]
+        task = fleet._deferred["task"]
+        await asyncio.sleep(0.05)
+        assert fleet.progress.load() is None and waiting.told == []  # nothing to verify while it waits
+        waiting.work.clear()
+        await asyncio.wait_for(task, 2)
+        await asyncio.gather(*fleet._change_tasks)
+        body, queued = waiting.told[0]
+        assert queued is None  # they know before this worker can go away
+        install = body["install"]
+        assert [(row["device_id"], row["target_version"], row["from_version"]) for row in install["workers"]] == [("self", B[:12], A)]
+        assert updates._desktop_request["action"] == "install"
+        assert (await fleet.snapshot())["operation"]["outcome"] == "waiting"
+        updates.desktop_exchange({"phase": "idle", "running_version": B})
+        assert (await fleet.snapshot())["operation"]["outcome"] == "complete"
+        return install
+    install = asyncio.run(scenario())
+    # The worker that asked, also when it was away while it was told: the status it reads next has it.
+    fleet.progress.discard(install["id"])
+    fleet.progress._discarded.clear()
+    fleet.progress.follow("peer", {**install, "age": 5}, {}, asked_at=time.time())
+    assert fleet.progress.load()["origin"] == "peer"
+
+
+@pytest.mark.parametrize("when", ["waiting", "telling"])
+def test_a_scheduled_restart_that_is_cancelled_leaves_nothing_to_wait_for(waiting, when):
+    async def scenario():
+        await scheduled_by_peer()
+        task = fleet._deferred["task"]
+        if when == "telling":
+            hold, telling = asyncio.Event(), asyncio.Event()
+            answer = waiting.remote.side_effect
+
+            async def slow(device, kind, body, **kwargs):
+                if body["operation"] == "changed" and body.get("install"):
+                    telling.set()
+                    await hold.wait()
+                return await answer(device, kind, body, **kwargs)
+            waiting.remote.side_effect = slow
+            waiting.work.clear()
+            await asyncio.wait_for(telling.wait(), 2)
+        assert fleet.local_action("cancel", "stop-it")["accepted"]
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.gather(*fleet._change_tasks)
+        assert fleet.progress.load() is None and updates._desktop_request is None
+        assert [list(body) for body, _ in waiting.told] == ([] if when == "waiting" else [["operation", "discarded"]])
+    asyncio.run(scenario())
+
+
+def test_work_that_starts_at_the_last_moment_keeps_the_restart_waiting(waiting):
+    async def scenario():
+        await scheduled_by_peer()
+        task = fleet._deferred["task"]
+        answer = waiting.remote.side_effect
+
+        async def call(device, kind, body, **kwargs):
+            if body["operation"] == "changed" and body.get("install") and not waiting.told:
+                waiting.work.append("s2")
+            return await answer(device, kind, body, **kwargs)
+        waiting.remote.side_effect = call
+        waiting.work.clear()
+        await asyncio.sleep(0.1)
+        await asyncio.gather(*fleet._change_tasks)
+        assert not task.done() and updates._desktop_request is None and fleet.progress.load() is None
+        assert waiting.told[1][0]["discarded"] == waiting.told[0][0]["install"]["id"]
+        waiting.work.clear()
+        await asyncio.wait_for(task, 2)
+        assert updates._desktop_request["action"] == "install" and fleet.progress.load()["phase"] == "waiting"
+    asyncio.run(scenario())
+
+
+def test_a_scheduled_restart_asked_of_this_worker_alone_is_nobody_elses(waiting):
+    async def scenario():
+        await fleet.dispatch("install", "when_idle", "current")
+        task = fleet._deferred["task"]
+        waiting.work.clear()
+        await asyncio.wait_for(task, 2)
+        await asyncio.gather(*fleet._change_tasks)
+        assert waiting.told == [] and fleet.progress.load()["phase"] == "waiting"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("broken", ["directory", "record"])
+def test_a_scheduled_restart_goes_ahead_when_it_cannot_be_shown(waiting, monkeypatch, broken):
+    def fail(*_args, **_kwargs):
+        raise OSError("unavailable")
+
+    async def scenario():
+        await scheduled_by_peer()
+        task = fleet._deferred["task"]
+        monkeypatch.setattr(*((fleet.runners, "directory") if broken == "directory" else (fleet.progress, "begin")), fail)
+        waiting.work.clear()
+        await asyncio.wait_for(task, 2)
+        assert updates._desktop_request["action"] == "install"
+    asyncio.run(scenario())

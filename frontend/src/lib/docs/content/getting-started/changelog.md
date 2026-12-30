@@ -82,6 +82,9 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 ### Updates
 
 - The update button updates only the workers that are behind. A worker that is already up to date is not restarted, and you are no longer asked to stop the work running on it.
+- A click on the update button reaches only the workers it showed you. If another one needs the update by then, nothing is sent and you see the new list.
+- A restart that waited for work to finish shows on every worker from its start until the new version runs.
+- **Check for updates** no longer calls a worker up to date when that worker gave no answer.
 - When an update fails to download on a Docker worker, the update button says why instead of disappearing.
 - Claude Code and Antigravity updates are part of the same button instead of a separate notice. One click updates AI Shuffle and the providers on every worker in scope, and the card shows what each worker still needs. The phone's Workers list works the same way.
 - The update button no longer says **Status unavailable** for a worker it is still asking, or flips back to **Download update** for a moment after you click it.

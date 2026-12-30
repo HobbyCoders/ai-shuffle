@@ -1410,3 +1410,51 @@ def test_the_record_is_read_and_removed_as_the_account_that_wrote_it(pair, monke
     assert fleet.progress.load()["id"] == "op"
     fleet.progress.discard("op")
     assert fleet.progress.load() is None
+
+
+@pytest.mark.parametrize("asker", ["told", "away", "too late"])
+def test_a_scheduled_restart_of_another_worker_is_followed_to_its_end(pair, monkeypatch, asker):
+    """Seen from the worker it was asked on, which may itself restart meanwhile. The peer
+    is behind and busy; how it records and shares its start is in test_update_targeting.py."""
+    updates.desktop_exchange({"phase": "idle", "running_version": B, "checkedAt": "2099-01-01T00:00:00Z"})
+    answer = pair.remote.side_effect
+
+    async def scheduling(device, kind, body, **kwargs):
+        if body.get("mode") == "when_idle":
+            pair.a_state.update(deferred=True, install_state="waiting_for_idle")
+            return {"accepted": True, "deferred": True, "busy": [{"session_id": "s", "title": "Fix login"}], "reason": "Restarts when running work finishes"}
+        return await answer(device, kind, body, **kwargs)
+    pair.remote.side_effect = scheduling
+
+    async def seen():
+        state = await fleet.snapshot(fresh=True)
+        return (state["operation"] or {}).get("outcome"), next(w["label"] for w in state["workers"] if w["device_id"] == "peer")
+
+    async def scenario():
+        assert (await fleet.dispatch("install", "when_idle"))["results"][0]["deferred"]
+        await asyncio.gather(*fleet._change_tasks)
+        assert await seen() == (None, "Restarts when work finishes")  # nothing to verify yet
+
+        def start():
+            fleet.progress.begin("start", [{"device_id": "peer", "device_name": "Current worker"}], all_workers=True)
+            fleet.progress.record("start", "peer", target_version=B[:12], from_version=A)
+        pair.on_a(start)
+        pair.a_state.update(deferred=False, install_state="queued")
+        if asker == "told":
+            await fleet.peer_action({"operation": "changed", "install": _share(pair)}, "peer")
+            await asyncio.gather(*fleet._change_tasks)
+        else:  # it was restarting, and knows nothing but what the peer's status says
+            monkeypatch.setattr(fleet, "_peer_status", {})
+            monkeypatch.setattr(fleet.progress, "_discarded", set())
+        if asker != "too late":
+            assert (await seen())[0] == "waiting"
+            with pytest.raises(ValueError, match="previous update"):
+                await fleet.dispatch("install")
+            pair.remote.side_effect = RuntimeError("restarting")
+            assert (await seen())[0] == "waiting"
+            pair.remote.side_effect = scheduling
+        pair.a_state.update(phase="idle", version=None, running_version=B, install_state="idle", checked_at=4_000_000_000.0)
+        pair.on_a(lambda: fleet.progress.observe(fleet.progress.load(), [{"device_id": "peer", "online": True, **pair.a_state}]))
+        # Finished before it could be seen: up to date, and nothing left waiting.
+        assert await seen() == (None if asker == "too late" else "complete", "Already up to date")
+    asyncio.run(scenario())

@@ -8,7 +8,7 @@
 	import { refusedWorkers, STOP_STOPS_IT, type BlockerView } from '$lib/components/settings/pages/update-waiting';
 	import type { UpdateControl } from '$lib/components/layout/sidebar/update-control.svelte';
 	import type { ConnectionWorker } from './worker-connection';
-	import { updateName, updateOthers, updateScope } from './worker-updates';
+	import { updateAlong, updateName, updateOthers, updateScope } from './worker-updates';
 
 	interface Props {
 		updates: UpdateControl;
@@ -20,6 +20,7 @@
 	/** The first few say enough. */
 	const SHOWN = 3;
 	const scope = $derived(updateScope(u, workers, 'install'));
+	const along = $derived(updateAlong(u, workers));
 	const checks = $derived(updateScope(u, workers, 'check'));
 	const others = $derived(updateOthers(u, workers));
 	const waits = $derived(u.restartWaits);
@@ -38,7 +39,7 @@
 {/snippet}
 {#snippet later()}<button type="button" class="phone-sheet-row" disabled={off} onclick={() => u.restartLater('when_idle')}>Restart when work finishes</button>{/snippet}
 {#snippet stopNow()}<button type="button" class="phone-sheet-row danger" disabled={off} onclick={() => u.restartLater('stop')}>Stop running work and restart</button>{/snippet}
-{#snippet covers(offered: boolean)}{#if u.notSent}<p class="changed" role="alert">{u.notSent}</p>{/if}{#if scope && offered}<p>Restarts: {scope}</p>{/if}{/snippet}
+{#snippet covers(offered: boolean)}{#if u.notSent}<p class="changed" role="alert">{u.notSent}</p>{/if}{#if scope && offered}<p>Restarts: {scope}</p>{#if along}<p>{along}</p>{/if}{/if}{/snippet}
 {#snippet check(isOff: boolean)}
 	<button type="button" class="phone-sheet-row" disabled={isOff} onclick={() => { u.closePanel(); void u.check(); }}><span class="grow">Check for updates{#if checks}<small>{checks}</small>{/if}</span></button>
 {/snippet}

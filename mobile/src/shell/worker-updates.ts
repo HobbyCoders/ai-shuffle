@@ -8,7 +8,7 @@
  */
 import { outstanding, providerLine } from '$lib/components/settings/pages/update-providers';
 import { checkError, resultText, resultTrouble, list } from '$lib/components/layout/sidebar/update-check-result';
-import { reached, type UpdateAction } from '$lib/components/layout/sidebar/update-reach';
+import { alongsideText, reached, type UpdateAction } from '$lib/components/layout/sidebar/update-reach';
 import type { UpdateControl, Worker, WorkerRow } from '$lib/components/layout/sidebar/update-control.svelte';
 import type { ConnectionWorker } from './worker-connection';
 
@@ -49,6 +49,9 @@ export function updateScope(u: UpdateControl, workers: Listed, action: UpdateAct
 	const names = (some: Worker[]) => list(some.map((w) => updateName(w, workers)));
 	return [names(sure), maybe.length ? `${names(maybe)} may be included` : ''].filter(Boolean).join('. ');
 }
+
+/** The provider updates a restart takes along, on workers it does not restart. */
+export const updateAlong = (u: UpdateControl, workers: Listed) => alongsideText(u.rows, u.all, (w) => updateName(w, workers));
 
 function steps(u: UpdateControl, workers: Listed) {
 	// A listed worker that says it itself says it once.
@@ -103,7 +106,7 @@ function takeStep(u: UpdateControl, workers: Listed): UpdateStep | null {
 	if (u.available) return step('Download update', { scope: updateScope(u, workers, 'download'), next: true, run: () => void u.advance() });
 	// They need no restart, but one would end them: a worker's own come before its restart, others only when nothing waits for one.
 	if (u.providerAction && (u.providersFirst || (!u.ready && !u.checkFirst && !u.restartWaits.length))) return providerStep(u, workers, () => void u.advance());
-	const scope = updateScope(u, workers, 'install');
+	const scope = [updateScope(u, workers, 'install'), updateAlong(u, workers)].filter(Boolean).join('. ');
 	// The worker's own row says what it waits for; the tap asks before anything stops.
 	if (u.restartWaits.length) return step('Update and restart', { scope, restarts: true, ...open('waiting') });
 	if (u.ready) return step('Update and restart', { scope, restarts: true, next: true, run: () => void u.advance() });
