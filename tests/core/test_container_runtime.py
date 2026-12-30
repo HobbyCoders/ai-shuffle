@@ -822,9 +822,40 @@ def test_main_marks_the_supervisor_non_dumpable_after_dropping_privileges(monkey
     monkeypatch.setattr(runtime, "load_settings", lambda: order.append("settings") or cfg)
     monkeypatch.setattr(runtime, "drop_privileges", lambda settings, **kw: order.append("drop"))
     monkeypatch.setattr(runtime, "harden_process_introspection", lambda settings: order.append("harden"))
+    monkeypatch.setattr(runtime, "disable_huge_pages", lambda: order.append("huge pages"))
     monkeypatch.setattr(runtime, "run", lambda settings, action, filename=None: order.append(action) or 0)
     assert runtime.main(["run"]) == 0
-    assert order == ["drop", "settings", "harden", "run"]
+    assert order == ["drop", "settings", "harden", "huge pages", "run"]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="prctl is Linux-only")
+def test_everything_the_supervisor_starts_runs_without_huge_pages():
+    import subprocess
+
+    script = (
+        "import importlib.util, subprocess, sys\n"
+        "spec = importlib.util.spec_from_file_location('rt', sys.argv[1])\n"
+        "rt = importlib.util.module_from_spec(spec); spec.loader.exec_module(rt)\n"
+        "assert rt.disable_huge_pages()\n"
+        # A child of a child, in a session of its own, as PostgreSQL's backends are.
+        "subprocess.run(['sh', '-c', 'sh -c \"cat /proc/self/status\"'], start_new_session=True, check=True)\n"
+    )
+    path = Path(__file__).resolve().parents[2] / "docker" / "container_runtime.py"
+    out = subprocess.run([sys.executable, "-c", script, str(path)], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-2000:]
+    states = [line.split()[1] for line in out.stdout.splitlines() if line.startswith("THP_enabled:")]
+    if not states:
+        pytest.skip("this kernel does not report THP_enabled")
+    assert states == ["0"]
+
+
+def test_a_refused_huge_page_switch_never_fails_a_start(monkeypatch, capsys):
+    import ctypes
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(ctypes, "CDLL", lambda *a, **k: Mock(prctl=lambda *args: -1))
+    assert runtime.disable_huge_pages() is False
+    assert "transparent huge pages" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="prctl is Linux-only")

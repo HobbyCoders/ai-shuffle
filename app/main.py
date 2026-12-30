@@ -197,7 +197,7 @@ async def lifespan(app: FastAPI):
     from app.core.startup import (
         StartupClock, init_core, init_encryption_and_sessions, init_workspace,
         check_prerequisites, start_services, start_background_tasks,
-        shutdown_services, harden_process_introspection,
+        shutdown_services, harden_process_introspection, disable_huge_pages,
     )
     # One content-free "perf.app_startup" line per start: where boot time goes.
     startup_clock = StartupClock()
@@ -241,6 +241,7 @@ async def lifespan(app: FastAPI):
     # Before any child is spawned: same-uid children must not be able to read
     # this process's /proc environ (its start-up secrets).
     harden_process_introspection()
+    disable_huge_pages()  # inherited by every child as well
     # Also before any child is spawned: every child inherits this run's id, so
     # the next boot can stop what this run leaves behind if it dies (#1711).
     if os.environ.get("TESTING") != "1":

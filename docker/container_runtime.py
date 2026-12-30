@@ -492,6 +492,32 @@ def harden_process_introspection(settings):
     return True
 
 
+PR_SET_THP_DISABLE = 41
+
+
+def disable_huge_pages():
+    """Keep this process and everything it starts on ordinary 4 KB pages.
+
+    With the host's transparent huge pages set to "always", one byte in use
+    keeps a whole 2 MB page, and the kernel rebuilds such pages out of memory an
+    allocator just gave back. The flag is inherited over fork and exec. Best
+    effort: a kernel or sandbox that refuses it changes nothing else. The app
+    sets it for itself too (app/core/startup.py), as it can be newer than this
+    supervisor.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "prctl failed")
+    except Exception as error:
+        log(f"could not turn off transparent huge pages ({type(error).__name__})")
+        return False
+    return True
+
+
 def client_env(url):
     # No inherited libpq service/password/options may silently redirect a
     # maintenance command. The normalized DSN is environment, never argv/logs.
@@ -2420,6 +2446,7 @@ def main(argv=None):
         settings = load_settings()
         # After the drop: setuid() resets the flag to suid_dumpable.
         harden_process_introspection(settings)
+        disable_huge_pages()  # before PostgreSQL, Chromium and the app, which inherit it
         if (args.action or "run") == "run":
             handover(settings)
         return run(settings, args.action or "run", getattr(args, "file", None))
