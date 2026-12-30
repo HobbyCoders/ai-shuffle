@@ -76,13 +76,12 @@ def waiting_agents(worker_ids: Iterable[str]) -> set[str]:
     """Those of these agents whose turn ended to wait for work of their own.
 
     A command, an agent or a timer they started wakes them, so their silence
-    is expected. That work must still exist: the parked marker, which is also
-    what other workers see, can outlive a lost wake. The worker running an
-    agent says so in its answer. Without one (this chat is a copy) the agent's
-    copied transcript must show running work. Blocking DB reads.
+    is expected. That work must still exist: the parked marker alone can
+    outlive a lost wake. The worker running an agent checks that and says so in
+    its answer. A copy of a chat on another worker gets no answer and shows the
+    published state, as the sidebar does. Blocking DB reads.
     """
     from app.db.background_tasks import sessions_with_live_work
-    from app.db.session_events import get_latest_task_updates
     from app.network import runners, session_runtime
 
     ids = sorted({str(i) for i in worker_ids if i})
@@ -93,9 +92,7 @@ def waiting_agents(worker_ids: Iterable[str]) -> set[str]:
     elsewhere = [i for i in ids if i not in here]
     waiting.update(i for i in elsewhere if i in _remote and _remote[i].get("waiting"))
     published = session_runtime.for_sessions([i for i in elsewhere if i not in _remote])
-    waiting.update(
-        i for i, row in published.items() if row["state"] == "parked"
-        and any(t.get("state") in ("started", "running") for t in get_latest_task_updates(i)))
+    waiting.update(i for i, row in published.items() if row["state"] == "parked")
     return waiting
 
 

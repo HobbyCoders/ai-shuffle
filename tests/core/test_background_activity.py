@@ -113,7 +113,7 @@ def test_the_worker_running_an_agent_says_whether_it_waits(mock_db, monkeypatch)
     assert background_activity.waiting_agents(["far"]) == set()
 
 
-def test_in_a_copied_chat_the_copied_transcript_must_show_the_work(mock_db, monkeypatch):
+def test_a_copied_chat_shows_the_state_the_running_worker_publishes(mock_db, monkeypatch):
     from app.core import background_activity
 
     _chat()
@@ -125,14 +125,10 @@ def test_in_a_copied_chat_the_copied_transcript_must_show_the_work(mock_db, monk
             "INSERT INTO network_session_runtime (session_id, owner_device_id, state) "
             "VALUES ('solo', 'dev-b', 'parked'), ('busy', 'dev-b', 'working')")
 
-    def tests_are(state):
-        for session_id in ("solo", "busy"):
-            session_events.append_events(session_id, [{"type": "task.updated", "payload": {
-                "task_id": f"{session_id}-tests", "state": state, "kind": "shell"}}])
-
-    tests_are("running")
     assert last_activity("chat")[1] == {"solo"}
-    tests_are("completed")
+
+    # An answer from that worker is checked against its live work, so it wins.
+    background_activity.note_remote("solo", {"idle_seconds": 9, "waiting": False})
     assert last_activity("chat")[1] == set()
 
 
