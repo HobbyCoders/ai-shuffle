@@ -397,10 +397,8 @@ def show_page(args: dict, files: PageFiles, *, cwd: Optional[str], session_id: s
         raise PageError("That file is not UTF-8 HTML. Save it as UTF-8 text, or pass the page as html.")
     result = {
         "page_id": store_page(session_id, data),
-        "note": "The reader sees the page here, in the chat. Some readers get only your text, so state "
-                "the answer and its key numbers in a sentence or two. Do not link the page, restate "
-                "the rest of it or put its numbers in a table as well. Call ShowPage again to show a revised version; earlier versions stay "
-                "in the chat.",
+        "note": "The reader sees the page here, in the chat. Do not link it. Call ShowPage again to show "
+                "a revised version; earlier versions stay in the chat.",
     }
     blocked = blocked_references(data.decode("utf-8", errors="replace"))
     if blocked:

@@ -1829,16 +1829,18 @@ def _build_show_page_tool(tool: Any, pages: PageFiles, *, session_id: Optional[s
     """ShowPage: a page rendered inline in the chat (``app.core.show_page``).
 
     Its description is the one place the page's layout and theme rules are
-    stated; the chat instructions say when to call it, and the result what to
-    do after.
+    stated, and the one place a call from inside ``run_python`` learns that the
+    reply still needs the answer in text: such a cell need not print the result.
+    The chat instructions say when to call it.
     """
     @tool(
         "ShowPage",
         "Show the reader a page inline in the chat, right where you call this: a chart, "
         "diagram, mockup, dashboard or small interactive demo. The app keeps its own copy, so "
-        "write no file for it. The page is as wide as the reply and as tall as its content: no "
-        "outer card, page background, vh or 100% heights, and wrap a wide table in "
-        "overflow-x:auto. Prefer theme CSS vars with fallbacks: var(--foreground, #111), "
+        "write no file for it. Some readers get only your text: also state the answer and its key "
+        "numbers there in a sentence or two, but put none of them in a table. The page is as wide "
+        "as the reply and as tall as its content: no outer card, page background, vh or 100% "
+        "heights, and wrap a wide table in overflow-x:auto. Prefer theme CSS vars with fallbacks: var(--foreground, #111), "
         "--background, --muted-foreground, --border, --primary, --chart-1 to --chart-5. It is "
         "sandboxed: inline CSS, JavaScript, SVG and data: images only, with system fonts; no "
         "external resources, sibling files, network requests, forms, popups or storage.",

@@ -201,6 +201,9 @@ async def test_a_top_level_chat_gets_the_shipped_prompt(db, tmp_path, monkeypatc
         if leg == "native":
             assert engine.system_sections is not None  # Not the fallback string.
             text = engine.system
+            # The tool's own rule for text-only readers is in the prompt, so it
+            # holds for a call inside run_python whose result is never printed.
+            assert text.count("state the answer and its key numbers") == 1
         elif leg == "delegated":
             # The compiled prompt replaces Claude Code's (--system-prompt).
             assert engine.append_system_prompt is None

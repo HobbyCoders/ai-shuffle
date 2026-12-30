@@ -403,3 +403,62 @@ def test_a_claude_code_fork_keeps_the_pages_shown_before_its_cut(fork_client, ar
     assert (_readable(fork, before), _readable(fork, after)) == (True, False)
     types = [event["event_type"] for event in se.get_events(fork)]
     assert types.count("artifact.created") == 1 and "tool.result" in types
+
+
+@pytest.mark.parametrize("message_index", [3, None], ids=["cut", "whole"])
+@pytest.mark.parametrize("path", ["here", "forwarded"])
+@pytest.mark.parametrize("login, allowed", [("account-A", True), ("account-B", False), (None, False)])
+def test_a_fork_is_no_way_round_the_chats_artifact_rule(
+    fork_client, artifacts_dir, monkeypatch, message_index, path, login, allowed,
+):
+    """A member's phone started the chat; the owner login may read and fork its
+    transcript, but its artifacts only when that account is its own."""
+    import asyncio
+
+    from app.api import sessions_fork
+    from app.core import preference_identity
+    from app.db import mobile_tool_identity
+    from app.db import session_events as se
+    from app.network import catalog, control
+
+    pages = _seed_pages()
+    se.append_events(PARENT_SID, [{"type": "message.user", "payload": {"content": "show me"}}])
+    mobile_tool_identity.init_schema()
+    mobile_tool_identity.bind(PARENT_SID, dict(owner="account:account-A", kind="paired", principal_id="phone-A",
+                                               account_id="account-A", credential_hash="fixture"), new=True)
+    monkeypatch.setattr(preference_identity, "local_owner_account", lambda: login)
+    assert _readable(PARENT_SID, pages["direct"]) is allowed
+
+    if path == "forwarded":
+        # The worker that shows the chat asks the one that runs it (this one, too).
+        sent = []
+
+        async def owner_answers(device, action, body=None, **_kw):
+            sent.append(body)
+            sessions_db.delete_session(body["new_session_id"])  # The asking worker's own copy.
+            with monkeypatch.context() as there:
+                there.setattr(control, "owner_of", lambda _row: None)
+                return await sessions_fork.handle_fork(body, "dev-viewer")
+
+        monkeypatch.setattr(control, "owner_of", lambda row: "dev-owner" if (row or {}).get("id") == PARENT_SID else None)
+        monkeypatch.setattr(control, "call", owner_answers)
+        monkeypatch.setattr(catalog, "publish_owned", lambda **_kw: 0)
+
+    resp = fork_client.post(f"/{PARENT_SID}/fork", json={"message_index": message_index})
+    assert resp.status_code == 200, resp.text
+    fork = resp.json()["session_id"]
+    shown = ("direct", "nested") if message_index else ("direct", "nested", "later")
+    assert {name: _readable(fork, pages[name]) for name in shown} == dict.fromkeys(shown, allowed)
+
+    from app.core.history_backfill import ensure_backfilled
+
+    asyncio.run(ensure_backfilled(fork))
+    types = [event["event_type"] for event in se.get_events(fork)]
+    assert "message.user" in types and ("artifact.created" in types) is allowed
+
+    if path == "forwarded" and allowed:
+        # An older worker does not say who asked: the fork is made without them.
+        silent = {k: v for k, v in sent[0].items() if k != "carry_artifacts"} | {"new_session_id": "ses-older0123456789"}
+        monkeypatch.setattr(control, "owner_of", lambda _row: None)
+        asyncio.run(sessions_fork.handle_fork(silent, "dev-viewer"))
+        assert not _readable("ses-older0123456789", pages["direct"])

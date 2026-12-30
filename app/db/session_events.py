@@ -1444,8 +1444,13 @@ def notify_session(session_id: str) -> None:
 def copy_session_events(
     source_session_id: str,
     dest_session_id: str,
+    *,
+    carry_artifacts: bool = True,
 ) -> int:
     """Copy the app event log onto a new session (fork).
+
+    ``carry_artifacts=False`` leaves out the ``artifact.created`` rows, which
+    let the copy's readers fetch the bytes they name.
 
     The V2 chat renders from ``session_events``, not from the fluid node tree
     or ``fluid_session_events``. A fork that only copies those leaves the dest
@@ -1471,7 +1476,8 @@ def copy_session_events(
             "FROM session_events WHERE session_id = %s ORDER BY seq",
             (source_session_id,),
         )
-        rows = rows_to_list(cursor.fetchall())
+        rows = [row for row in rows_to_list(cursor.fetchall())
+                if carry_artifacts or row["event_type"] != "artifact.created"]
         if not rows:
             return 0
 

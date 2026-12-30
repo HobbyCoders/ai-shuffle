@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.api.auth import require_auth
@@ -47,12 +47,16 @@ def client(app):
 
 @pytest.fixture
 def fork_client(mock_db):
-    """A client for the fork router alone, signed in as user ``t``."""
+    """A client for the fork router alone, signed in as the owner."""
     from app.api.sessions_fork import fork_router
+
+    def owner_login(request: Request):
+        request.state.is_admin = True
+        return "t"
 
     application = FastAPI()
     application.include_router(fork_router)
-    application.dependency_overrides[require_auth] = lambda: "t"
+    application.dependency_overrides[require_auth] = owner_login
     with TestClient(application) as c:
         yield c
 

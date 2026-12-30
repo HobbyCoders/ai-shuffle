@@ -208,6 +208,19 @@ def authorize_session_artifact(request, row, digest, session_id=None):
                         break
             if not referenced:
                 raise HTTPException(404, 'Not found')
+    if not may_read_artifacts(request, session):
+        raise HTTPException(404, 'Not found')
+
+
+def may_read_artifacts(request, session):
+    """Whether the request's principal may read the artifacts ``session`` references.
+
+    The account half of :func:`authorize_session_artifact`, the same for every
+    artifact of one chat. A fork carries artifact references only on this
+    answer: the fork is the caller's own chat, so a reference in it is a grant.
+    Blocking.
+    """
+    target = session.get('id')
     provenance = session_provenance(session, target)
     api_user = getattr(request.state, 'api_user', None)
     client = getattr(request.state, 'paired_client', None)
@@ -234,5 +247,4 @@ def authorize_session_artifact(request, row, digest, session_id=None):
             # is unset on network mirrors. Keep explicit account provenance
             # above authoritative, but allow the same session's screenshots.
             allowed = True
-    if not allowed:
-        raise HTTPException(404, 'Not found')
+    return allowed

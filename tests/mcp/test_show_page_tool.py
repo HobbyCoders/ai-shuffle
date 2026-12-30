@@ -68,8 +68,7 @@ def test_inline_html_is_stored_and_the_agent_told_what_to_do_next(chat):
     failed, body = show(chat, html=PAGE, path="  ")
     assert not failed and body["success"]
     assert stored(body) == PAGE.encode()
-    assert "state the answer and its key numbers in a sentence or two" in body["note"]
-    assert "Do not link the page, restate the rest of it" in body["note"] and "again" in body["note"]
+    assert "Do not link it" in body["note"] and "again" in body["note"]
     assert "will_not_load" not in body
     assert "/" not in body["page_id"]  # Not a URL the agent could embed as well.
     assert [p for p in chat.iterdir() if p.name != ".git"] == []

@@ -251,7 +251,7 @@ def _seed_cli_fork_events(new_session_id: str, new_sdk_session_id: str, working_
 
 
 def _copy_app_event_log(source_session_id: str, dest_session_id: str, *, at_head: bool,
-                        kept_entries: Callable[[], list]) -> None:
+                        kept_entries: Callable[[], list], carry_artifacts: bool) -> None:
     """Copy the V2 chat event log onto the fork when the fork is the whole session.
 
     Mid-session forks keep the existing backfill reconstruction (the live log
@@ -259,8 +259,13 @@ def _copy_app_event_log(source_session_id: str, dest_session_id: str, *, at_head
     shown in ``kept_entries``, their own transcript. A failed copy is
     non-fatal: the fork stays driveable and backfill will seed a lossy
     single-turn log instead.
+
+    ``carry_artifacts``: whether whoever forks may read the source chat's
+    artifacts. Without it the fork gets no reference to any of them.
     """
     if not at_head:
+        if not carry_artifacts:
+            return
         try:
             from app.core.show_page import carry_page_references
 
@@ -271,7 +276,8 @@ def _copy_app_event_log(source_session_id: str, dest_session_id: str, *, at_head
     try:
         from app.db import session_events as session_events_db
 
-        copied = session_events_db.copy_session_events(source_session_id, dest_session_id)
+        copied = session_events_db.copy_session_events(
+            source_session_id, dest_session_id, carry_artifacts=carry_artifacts)
         logger.debug(
             "Copied %d session_events from %s to fork %s",
             copied, source_session_id, dest_session_id,
@@ -281,6 +287,20 @@ def _copy_app_event_log(source_session_id: str, dest_session_id: str, *, at_head
             "Failed to copy session_events from %s to fork %s",
             source_session_id, dest_session_id,
         )
+
+
+def _carries_artifacts(request: Request, original_session: dict) -> bool:
+    """Whether a fork ``request`` makes may keep the chat's artifact references.
+
+    Reading a chat's transcript is not enough: the owner login may fork a chat
+    another account member's phone started, but not see its artifacts. Blocking.
+    """
+    from app.core.artifact_access import may_read_artifacts
+
+    try:
+        return may_read_artifacts(request, original_session)
+    except HTTPException:
+        return False
 
 
 def _reseed_fork_cli(
@@ -327,6 +347,7 @@ async def _fork_fluid_session(
     new_session_id: str,
     api_user_id: Optional[str],
     on_created: Callable[[str], Any],
+    carry_artifacts: bool,
     checkout=None,
 ) -> ForkSessionResponse:
     """Fork a fluid-harness session through its node tree.
@@ -427,6 +448,7 @@ async def _fork_fluid_session(
         new_session_id,
         at_head=(fork_message_index == len(entries) - 1),
         kept_entries=lambda: fluid_transcript_entries(new_sdk_session_id, include_inner_calls=True),
+        carry_artifacts=carry_artifacts,
     )
 
     # Reseed where the FORK's runtime resumes, read from its written row (its
@@ -502,6 +524,7 @@ async def fork_session(
             new_session_id=f"ses-{uuid.uuid4().hex[:16]}",
             api_user_id=api_user_id,
             on_created=lambda sid: record_creator(sid, request),
+            carry_artifacts=await run_sync(_carries_artifacts, request, original_session),
         )
     if target is not None:
         result = await _move_fork(result, target)
@@ -595,11 +618,13 @@ async def _fork_owned(
     new_session_id: str,
     api_user_id: Optional[str],
     on_created: Callable[[str], Any],
+    carry_artifacts: bool,
 ) -> ForkSessionResponse:
     """Fork a session this worker runs, under ``new_session_id``.
 
     ``on_created(new_session_id)`` runs (blocking) right after the fork's row
-    is written: it records who created the chat.
+    is written: it records who created the chat. ``carry_artifacts`` is
+    :func:`_carries_artifacts` for that caller.
     """
     sdk_session_id = original_session.get("sdk_session_id")
     if not sdk_session_id:
@@ -613,7 +638,7 @@ async def _fork_owned(
         result = await _fork_owned_copy(
             session_id=session_id, original_session=original_session, sdk_session_id=sdk_session_id,
             message_index=message_index, new_session_id=new_session_id, api_user_id=api_user_id,
-            on_created=on_created, checkout=checkout,
+            on_created=on_created, checkout=checkout, carry_artifacts=carry_artifacts,
         )
     except BaseException:
         await run_sync(_discard_fork_checkout, checkout)
@@ -635,6 +660,7 @@ async def _fork_owned_copy(
     api_user_id: Optional[str],
     on_created: Callable[[str], Any],
     checkout,
+    carry_artifacts: bool,
 ) -> ForkSessionResponse:
     """The transcript copy and row of ``_fork_owned``, bound to ``checkout``."""
     import json
@@ -664,6 +690,7 @@ async def _fork_owned_copy(
             api_user_id=api_user_id,
             on_created=on_created,
             checkout=checkout,
+            carry_artifacts=carry_artifacts,
         )
 
     # Find the original JSONL file
@@ -812,6 +839,7 @@ async def _fork_owned_copy(
         new_session_id,
         at_head=(fork_message_index == len(display_entries) - 1),
         kept_entries=lambda: written_entries,
+        carry_artifacts=carry_artifacts,
     )
     await run_sync(_seed_cli_fork_events, new_session_id, new_sdk_session_id, working_dir, written_entries)
 
@@ -910,6 +938,8 @@ async def _fork_on_owner(
         "api_user_id": api_user_id,
         # Who forked it; the worker that runs it labels it (#1877).
         "provenance_owner": (principal or {}).get("owner"),
+        # Decided here, where the caller is known, like its transcript access.
+        "carry_artifacts": await run_sync(_carries_artifacts, request, original_session),
     }
     reached = False  # Whether an attempt may have forked it there.
     try:
@@ -1079,6 +1109,8 @@ async def _fork_for_peer(
             new_session_id=new_session_id,
             api_user_id=api_user_id,
             on_created=lambda sid: control.stamp_provenance(sid, label),
+            # A worker on an older version does not say: leave them out.
+            carry_artifacts=body.get("carry_artifacts") is True,
         )
     except HTTPException as exc:
         # The requesting worker shows the reason; never ask it to retry.

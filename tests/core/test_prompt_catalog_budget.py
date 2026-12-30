@@ -75,10 +75,10 @@ def test_vault_guidance_has_one_owner(native):
 # sends; each ceiling is the measured size plus a small allowance for text that
 # varies by install. A description that grows past one is a cost every request
 # (eager/loaded tiers) or every load (deferred docs) pays: trim, don't raise.
-# ShowPage joined both tiers (+1,024 rendered, +1,135 JSON); the chat
+# ShowPage joined both tiers (+1,160 rendered, +1,271 JSON); the chat
 # instructions gave up 534 chars for it.
-NATIVE_EAGER_TOOLS_BUDGET = 21_174  # measured 20,872; was 20,150
-DELEGATED_LOADED_TOOLS_BUDGET = 7_035  # measured 6,866 JSON chars; was 5,900
+NATIVE_EAGER_TOOLS_BUDGET = 21_174  # measured 21,008; was 20,150
+DELEGATED_LOADED_TOOLS_BUDGET = 7_035  # measured 7,002 JSON chars; was 5,900
 # Native rendered docs of the descriptions this diet shortened; was 30,512 total.
 DEFERRED_DOC_BUDGETS = {
     "mcp__chat-access__RequestChatAccess": 4_190,
@@ -137,6 +137,9 @@ def test_tool_docs_stay_within_their_ceilings():
 # in the description plus its parameter descriptions, on every leg that sends
 # the tool (keys are bare tool names; "native"/"delegated" limit a leg).
 TOOL_RULE_PHRASES = {
+    # Stated here, not in the result: a code-mode cell need not print that, and
+    # connectors, voice and notifications deliver only the reply's text.
+    "ShowPage": ("Some readers get only your text", "state the answer and its key numbers"),
     "StartSession": (
         "Started on this worker from a Git branch",
         "it never works in your checkout and cannot switch your branch",
