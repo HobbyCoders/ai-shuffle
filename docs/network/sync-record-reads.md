@@ -44,6 +44,12 @@ backlog check and conflict expiry touch together.
 Block *hits* do not fall as far as distinct pages: an index-only scan looks up
 the same few visibility-map pages again and again.
 
+Under a write load it holds too. Sixty simulated days (each 29,000 events, 7,000
+catalog updates on about 40 chats, and maintenance every four hours) let the
+table grow by 20%. Reading eight collections just before a VACUUM fetched at
+most 3,440 table pages (27 MB), and the last weeks looked like the first. The
+fixed cleanup ran seven times.
+
 `tests/core/network/test_sync_record_reads_postgres.py` checks each read against
 the query it replaced, and fails when a whole quiet cycle reads more of the two
 large tables after they grow.
