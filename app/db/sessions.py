@@ -3622,27 +3622,28 @@ def _search_content_page(
             if len(rows) < wanted and (ended_early or not indexed):
                 rows += in_batches(wanted - len(rows), untitled_chats()[largest if ended_early else 0:])
             return rows
-        # Three lists at most, as each looks the phrase up in the whole index: the newest
-        # chats, as many as should fill the page going by those, and the rest. Chats that
-        # hold a phrase of rare words are likely too few for a page: one list of all.
+        # Four lists at most, as each looks the phrase up in the whole index: the newest
+        # chats, twice enough to fill the page going by those so far, with some to spare, and the rest.
+        # Chats that hold a phrase of rare words are likely too few for a page: one list of all.
         in_index = [word for word in words[:5] if re.search(r"[0-9a-z]{3}", word)]
         few = rare(in_index or words[:1])
-        rows = []
-        start, end = 0, None if few and in_index[1:] else _SEARCH_BATCH_CHATS[0]
-        while len(rows) < wanted and start is not None and start < len(untitled_chats()):
+        rows, total = [], len(untitled_chats())
+        start, end, lists = 0, None if few and in_index[1:] else _SEARCH_BATCH_CHATS[0], 0
+        while len(rows) < wanted and start < total:
             if stop:
                 stop.check()
-            known, chats = pieces_in(start, end, few), untitled_chats()[start:end]
+            known, chats, lists = pieces_in(start, end, few), untitled_chats()[start:end], lists + 1
             if end and not start:
                 rows = in_batches(wanted, chats, known)
-                likely = 2 * end * wanted // len(rows) if rows else len(untitled_chats())
-                start, end = end, end + likely if 2 * likely < len(untitled_chats()) else None
-                continue
-            found, ended_early = page(wanted - len(rows), chats, known)
-            rows += found
-            if ended_early and len(rows) < wanted:
-                rows += in_batches(wanted - len(rows), chats[largest:], known)
-            start, end = end, None
+            else:
+                found, ended_early = page(wanted - len(rows), chats, known)
+                rows += found
+                if ended_early and len(rows) < wanted:
+                    rows += in_batches(wanted - len(rows), chats[largest:], known)
+            if end is None:
+                break
+            likely = max(int(1.4 * end * wanted / len(rows)), end * 3 // 2) if rows else total
+            start, end = end, likely if lists < 3 and 2 * likely < total else None
         return rows
 
     rows = search()

@@ -141,6 +141,32 @@ def test_only_the_newest_chats_are_looked_up_when_they_fill_the_page(query):
     assert found == newest and after["session_recall_text"] < table * 0.4, (table, before, after)
 
 
+def test_a_page_that_fills_later_does_not_list_all_older_chats(monkeypatch):
+    """Every fifth chat holds the phrase, so a hundred chats fill the page, and the newest ten say
+    so. Counted in chats: in a table this small the index is most of the pages."""
+    chats, listed = 300, []
+    _write(*((f"chat{chat:03}", {"role": "assistant", "content": [
+                {"kind": "text", "text": "crossing a zebra" if chat % 5 else "a zebra crossing"}]})
+             for chat in range(chats) for _ in range(3)))
+    with closing(_autocommit()) as conn:
+        cur = conn.cursor()
+        cur.execute("UPDATE sessions SET updated_at = to_timestamp(right(id, 3)::int) WHERE id LIKE %s", (PREFIX + "%",))
+        cur.execute("VACUUM ANALYZE session_recall_text")
+    assert search_index.run_pass()
+
+    class Listing(RealDictCursor):
+        def execute(self, sql, params=None):
+            if isinstance(params, dict) and "transcripts" in params:
+                listed.append([chat for chat in params["transcripts"] if chat])
+            super().execute(sql, params)
+
+    monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", (10, 400))
+    monkeypatch.setattr(sessions, "get_cursor", lambda conn: conn._conn.cursor(cursor_factory=Listing))
+    rows, _ = sessions.search_sessions_paginated("zebra crossing")
+    assert [row["id"] for row in rows] == [f"{PREFIX}chat{chat:03}" for chat in reversed(range(0, chats, 5))][:20]
+    assert 2 <= len(listed) <= 4 and sum(map(len, listed)) < chats * 0.7, [len(part) for part in listed]
+
+
 @pytest.mark.parametrize("query", ["zebra", "zebra crossing"])
 def test_more_batches_do_not_repeat_the_reads(monkeypatch, query):
     """Another project's Claude Code entries, messages and unfinished pieces are candidates. The
