@@ -6,6 +6,7 @@ import asyncio
 import ctypes
 import itertools
 import os
+import random
 import sys
 import threading
 import time
@@ -54,6 +55,7 @@ class World:
                 self.given.append(names[fd])
                 self.cached[names[fd]] = self.kept
 
+        monkeypatch.setattr(page_cache, "PIECE_BYTES", 1024**4)  # every file is one piece here
         monkeypatch.setattr(page_cache.os, "open", opening)
         monkeypatch.setattr(page_cache.os, "close", closing)
         monkeypatch.setattr(page_cache.os, "posix_fadvise", advise)
@@ -65,7 +67,7 @@ class World:
     def file(self, name: str, cached_mb: int) -> Path:
         path = self.root / name
         with path.open("wb") as stream:
-            stream.truncate(MB)
+            stream.truncate(max(cached_mb, 32) * MB)
         self.cached[name] = cached_mb * MB
         return path
 
@@ -216,6 +218,53 @@ def test_a_set_too_large_to_visit_in_an_hour_stays_known_to_be_in_use(world: Wor
         totals.append(world.total())
     assert all(before - after <= 64 * MB for before, after in itertools.pairwise(totals))
     assert world.total() <= CEILING
+
+
+def test_all_that_was_given_back_counts_until_it_is_read_again(world: World) -> None:
+    world.bound._ceiling = 0
+    names = [world.file(f"piece-{index}", 32).name for index in range(3)]
+    assert len(world.step()) == 3
+    world.cached = dict.fromkeys(names, 1 * MB)
+    assert len(world.step()) == 3
+    world.cached = dict.fromkeys(names, 32 * MB)
+    assert len(world.step()) == 2  # 32 MB each, and not the 1 MB of the last time
+    assert [world.bound._pieces[str(world.root / name), 0].again for name in names if world.cached[name]] == [32 * MB]
+
+
+def test_never_counts_more_than_is_missing(world: World) -> None:
+    world.bound._ceiling, chance = 0, random.Random(1)
+    names = [world.file(f"piece-{index}", 32).name for index in range(4)]
+    for _ in range(3000):
+        for name in chance.sample(names, 2):  # read, or evicted by the kernel itself
+            world.cached[name] = chance.randrange(33) * MB
+        world.kept = chance.choice((0, 0, chance.randrange(33) * MB))
+        world.step(chance.choice((15, 15, 15, 2000)))
+        for piece in world.bound._pieces.values():
+            assert 0 <= piece.given <= 32 * MB - piece.cached
+            assert 0 <= piece.again <= 32 * MB - piece.given
+
+
+def test_a_shortened_or_replaced_file_is_not_held_to_its_past(world: World) -> None:
+    world.bound._ceiling = 0
+    names = [world.file(name, 32).name for name in ("released", "idle", "replaced")]
+    assert len(world.step()) == 3
+    for name in names[:2]:
+        os.truncate(world.root / name, 2 * MB)
+        world.cached[name] = 1 * MB
+    pieces = {name: (str(world.root / name), 0) for name in names}
+    world.kept = 0
+    world.step()
+    assert world.bound._pieces[pieces["released"]].given == 2 * MB  # all there is of it
+    # Below the ceiling nothing is given back, so only time can correct these.
+    world.bound._ceiling = CEILING
+    world.bound._pieces[pieces["idle"]] = page_cache._Piece(cached=1 * MB, clean=1 * MB, grew=world.now, given=31 * MB)
+    world.cached["idle"] = 1 * MB
+    (world.root / "replaced").unlink()
+    world.file("replaced", 0)
+    for _ in range(61):
+        world.step(60)
+    assert world.bound._pieces[pieces["idle"]].given == 0
+    assert set(world.bound._pieces) == {pieces["idle"]}
 
 
 def test_what_changed_since_the_look_waits_for_the_next(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

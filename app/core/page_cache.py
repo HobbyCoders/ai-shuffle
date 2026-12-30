@@ -49,7 +49,7 @@ PASS_BYTES = 1024**3
 # given back, and so probably will be once more. This bounds repeated reading on any
 # disk. A worker that keeps reading more than that may stand above the ceiling.
 PASS_READ_AGAIN_BYTES = 64 * 1024**2
-# How long to remember a piece that was given back and did not come back.
+# How long to wait for what was given back to be read again.
 _REMEMBER_SECONDS = 3600.0
 # Looked at less often while the cache is below half the ceiling.
 _QUIET_SECONDS = 60.0
@@ -262,8 +262,10 @@ class FileCacheCeiling:
             if piece.cached > before:
                 again = min(piece.cached - before, piece.given)
                 piece.grew, piece.given, piece.again = now, piece.given - again, piece.again + again
-            elif not piece.cached and now - piece.grew >= _REMEMBER_SECONDS:
-                del self._pieces[key]
+            elif now - piece.grew >= _REMEMBER_SECONDS:
+                piece.given = 0
+                if not piece.cached:
+                    del self._pieces[key]
 
     def _measured(self, fd: int, offset: int, length: int) -> tuple[int, int]:
         try:
@@ -289,7 +291,8 @@ class FileCacheCeiling:
             left = self._measured(fd, offset, length)[0]
             freed = max(0, cached - left)
             if freed:  # what the kernel kept, it may not have written yet
-                self._pieces[key] = _Piece(cached=left, grew=now, given=freed, again=max(0, seen.again - freed))
+                self._pieces[key] = _Piece(cached=left, grew=now, again=max(0, seen.again - freed),
+                                           given=min(seen.given + freed, length - left))
             return freed
         return 0
 
