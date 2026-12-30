@@ -18,6 +18,9 @@ from app.core.private_storage import service_files
 
 _lock = threading.RLock()
 STARTUP_TIMEOUT = 10 * 60
+# Installs begun this close together have no order: what a peer reports takes up
+# to a few seconds to arrive, and counts from then.
+SAME_MOMENT = 15
 # Records saved before ``from_version`` existed cannot tell a failed start from
 # a worker that moved on. After this long, a worker running another version
 # than the target has moved on as far as this install is concerned.
@@ -114,12 +117,24 @@ def shared(value):
                         for row in value["workers"]]}
 
 
+def _stays(held, install, started_at):
+    """Whether the install known here is kept over a peer's: the newest wins. Of two
+    begun in the same moment each worker keeps its own, or both would take the
+    other's and lose both. Once its own is complete it shows the other one,
+    if that still waits for a worker its own did not have."""
+    slack = 0 if held.get("origin") else SAME_MOMENT
+    if slack and held.get("phase") == "complete" and (
+            {row.device_id for row in install.workers} - {row["device_id"] for row in held["workers"]}):
+        slack = -SAME_MOMENT
+    return held["started_at"] + slack >= started_at
+
+
 def follow(origin, offered, names, *, asked_at):
     """Keep this worker's copy in step with the install its ``origin`` reports.
 
     ``offered`` is that worker's ``shared()``, ``names`` what this worker calls
     each device, ``asked_at`` when the report was requested. The newest install
-    wins. A copy is dropped once its origin no longer has it, and one settled
+    wins (``_stays``). A copy is dropped once its origin no longer has it, and one settled
     here stays settled.
     """
     with _lock:
@@ -144,7 +159,7 @@ def follow(origin, offered, names, *, asked_at):
                 return
             value.update(started_at=held["started_at"], followed_at=held.get("followed_at", now))
             before = {row["device_id"]: row for row in held["workers"]}
-        elif install.complete or install.age >= STARTUP_TIMEOUT or (held and held["started_at"] >= value["started_at"]):
+        elif install.complete or install.age >= STARTUP_TIMEOUT or (held and _stays(held, install, value["started_at"])):
             return  # history, or older than the install known here
         for row in install.workers:
             target = row.model_dump(exclude=None if install.complete else {"status", "message"})

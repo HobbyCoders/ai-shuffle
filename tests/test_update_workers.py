@@ -1330,6 +1330,43 @@ def test_which_install_a_worker_follows(pair):
     assert follow(age=5) == "mine"
 
 
+def test_installs_begun_in_the_same_moment_do_not_replace_each_other(pair):
+    """Two scheduled restarts whose work ended together. Each worker hears of the other's a
+    little later than it began, so to each the other's looks newer than its own."""
+    names = {"self": "Current worker", "peer": "Peer"}
+
+    def begin(name, device):
+        fleet.progress.begin(name, [{"device_id": device, "device_name": "Current worker"}], all_workers=True)
+        fleet.progress.record(name, device, target_version=B[:12], from_version=A)
+    begin("mine", "self")
+    pair.on_a(lambda: begin("theirs", "peer"))
+    mine, theirs = fleet.progress.shared(fleet.progress.load()), _share(pair)
+    pair.on_a(lambda: fleet.progress.follow("self", {**mine, "age": 0}, names, asked_at=time.time()))
+    fleet.progress.follow("peer", {**theirs, "age": 0}, names, asked_at=time.time())
+    held = []
+    pair.on_a(lambda: held.append(fleet.progress.load()["id"]))
+    assert [fleet.progress.load()["id"], *held] == ["mine", "theirs"]
+    # This worker is done first: it now shows the one still starting, to its end.
+    done = {"online": True, "supported": True, "running_version": B}
+    fleet.progress.observe(fleet.progress.load(), [{"device_id": "self", **done}])
+    fleet.progress.follow("peer", {**theirs, "age": 0}, names, asked_at=time.time())
+    assert fleet.progress.load()["id"] == "theirs"
+    assert fleet.progress.observe(fleet.progress.load(), [{"device_id": "peer", **done}])["outcome"] == "complete"
+
+
+def test_two_requests_for_the_same_workers_are_celebrated_once(pair):
+    """"Update and restart" pressed on two workers at once: both name everyone."""
+    rows = [{"device_id": "self", "device_name": "Current worker"}, {"device_id": "peer", "device_name": "Peer"}]
+    fleet.progress.begin("mine", rows, all_workers=True)
+    offered = {**fleet.progress.shared(fleet.progress.load()), "id": "theirs", "age": 0}
+    fleet.progress.record("mine", "self", target_version=B[:12], from_version=A)
+    fleet.progress.record("mine", "peer", target_version=B[:12], from_version=A)
+    fleet.progress.observe(fleet.progress.load(), [{**row, "online": True, "supported": True, "running_version": B} for row in rows])
+    fleet.progress.follow("peer", offered, {}, asked_at=time.time())
+    held = fleet.progress.load()
+    assert (held["id"], held["phase"]) == ("mine", "complete")
+
+
 def test_a_worker_that_updates_alone_follows_no_install(pair):
     pair.values[updates.ALL_KEY] = "false"
     asyncio.run(fleet.peer_action(_install_from_a(pair), "peer"))
