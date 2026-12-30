@@ -472,6 +472,9 @@ def _check_browser_mcp_prereqs() -> None:
         # Native Chrome is demand-started by browser_runtime.Runtime._connect
         # for both panel and agent use. Startup alone must not create a browser;
         # once started, it stays supervised while sessions may own pages.
+        # A browser that outlived the previous app may still hold its tabs.
+        from app.core.browser_runtime import reclaim_pages
+        reclaim_pages()
     except Exception:
         # Never let a best-effort prereq check break startup.
         logger.debug("Browser MCP prereq check skipped", exc_info=True)

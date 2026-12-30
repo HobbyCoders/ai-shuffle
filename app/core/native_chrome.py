@@ -456,6 +456,55 @@ async def _repair_pages(port: int, version: dict, targets: list) -> bool:
     return True
 
 
+# A new tab's URL names its runtime until its target id is on record; written by
+# browser-mcp/src/browser.ts (newMarkedPage).
+_PAGE_MARK = "about:blank#ais-"
+
+
+async def close_abandoned_pages(records: dict[str, set[str]], live: set[str]) -> set[str]:
+    """Close pages left behind by browser runtimes that have ended.
+
+    ``records`` maps a runtime id to the targets that runtime opened; ``live``
+    names the runtimes still in use. Returns the ended runtimes that had no page
+    left. Only a page that is traced to an ended runtime is closed: one that
+    another instance, a person or a sign-in flow opened is on no record and stays.
+    """
+    await wait_for_recovery()
+    version = await cdp_get("/json/version")
+    if not isinstance(version, dict):
+        return set()
+    url = version["webSocketDebuggerUrl"]
+    targets = (await _cdp_command(url, "Target.getTargets", {}))["targetInfos"]
+    pages = {t["targetId"]: t for t in targets if t["type"] == "page"}
+    owners = {}
+    for runtime in sorted(records, key=live.__contains__):  # one in use has the last word
+        for target, page in pages.items():
+            if target in records[runtime] or page["url"] == _PAGE_MARK + runtime:
+                owners[target] = runtime
+    # A popup nobody recorded yet belongs to the page that opened it. Only that
+    # page can tell, so it stays until a later pass finds the popup gone.
+    openers = set()
+    popups = True
+    while popups:
+        popups = {target: owners[page["openerId"]] for target, page in pages.items()
+                  if target not in owners and page.get("openerId") in owners}
+        owners.update(popups)
+        openers |= {pages[target]["openerId"] for target in popups}
+    abandoned = [target for target, runtime in owners.items()
+                 if runtime not in live and target not in openers]
+    if abandoned and len(owners) == len(pages):
+        # Chromium exits with its last page, and the runtimes' own pages will go.
+        await _cdp_command(url, "Target.createTarget", {"url": "about:blank"})
+    for target in abandoned:
+        try:
+            await _cdp_command(url, "Target.closeTarget", {"targetId": target})
+        except Exception:
+            logger.debug("browser: could not close abandoned page %s", target, exc_info=True)
+    if abandoned:
+        logger.info("browser: closed %d page(s) left by ended browser runtimes", len(abandoned))
+    return records.keys() - live - set(owners.values())
+
+
 async def wait_until_answering(port: int, task=None):
     """Bounded startup wait shared by tab creation and private sign-in."""
     async with asyncio.timeout(10):
