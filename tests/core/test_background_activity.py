@@ -115,11 +115,17 @@ def test_the_worker_running_an_agent_says_whether_it_waits(mock_db, monkeypatch)
 
 def test_a_copied_chat_shows_the_state_the_running_worker_publishes(mock_db, monkeypatch):
     from app.core import background_activity
+    from app.db import remote_tasks
 
     _chat()
+    # A copy: the chat and its agents belong to other workers.
+    task_registry.reset_all()
+    session_events.append_events("chat", [
+        {"type": "task.updated", "payload": {"task_id": "solo", "state": "running", "kind": "agent"}}])
     monkeypatch.setattr(background_activity, "_remote", {})
     with get_db() as conn:
         cursor = conn.cursor()
+        cursor.execute("UPDATE sessions SET owner_device_id='dev-c' WHERE id='chat'")
         cursor.execute("UPDATE sessions SET owner_device_id='dev-b' WHERE id IN ('solo', 'busy')")
         cursor.execute(
             "INSERT INTO network_session_runtime (session_id, owner_device_id, state) "
@@ -127,9 +133,20 @@ def test_a_copied_chat_shows_the_state_the_running_worker_publishes(mock_db, mon
 
     assert last_activity("chat")[1] == {"solo"}
 
-    # An answer from that worker is checked against its live work, so it wins.
-    background_activity.note_remote("solo", {"idle_seconds": 9, "waiting": False})
+    # The worker that sent the agent there asks about it. An earlier release
+    # answers with a state only, and its parked marker can be a lost wake.
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE sessions SET owner_device_id=NULL WHERE id='chat'")
+    task_registry.start_task("chat", "solo", "agent", "solo")
+    remote_tasks.record_dispatch(
+        worker_session_id="solo", target_device_id="dev-b", owner_session_id="chat",
+        root_session_id="chat", tool_use_id=None, mode="background", label="solo", agent="a")
+    background_activity.note_remote("solo", None)
     assert last_activity("chat")[1] == set()
+
+    for says in (True, False):
+        background_activity.note_remote("solo", {"idle_seconds": 9, "waiting": says})
+        assert last_activity("chat")[1] == ({"solo"} if says else set())
 
 
 def test_the_endpoint_answers_for_the_chat_and_refuses_strangers(mock_db, monkeypatch):

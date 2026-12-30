@@ -78,10 +78,12 @@ def waiting_agents(worker_ids: Iterable[str]) -> set[str]:
     A command, an agent or a timer they started wakes them, so their silence
     is expected. That work must still exist: the parked marker alone can
     outlive a lost wake. The worker running an agent checks that and says so in
-    its answer. A copy of a chat on another worker gets no answer and shows the
-    published state, as the sidebar does. Blocking DB reads.
+    its answer to the worker that sent it there. Only that worker asks, so a
+    copy of the chat elsewhere shows the published state, as the sidebar does.
+    Blocking DB reads.
     """
     from app.db.background_tasks import sessions_with_live_work
+    from app.db.remote_tasks import tracked_dispatches
     from app.network import runners, session_runtime
 
     ids = sorted({str(i) for i in worker_ids if i})
@@ -90,8 +92,12 @@ def waiting_agents(worker_ids: Iterable[str]) -> set[str]:
     here = session_runtime.owned_states(runners.own_device_id(), session_ids=ids)
     waiting = sessions_with_live_work([i for i in ids if here.get(i) == "parked"])
     elsewhere = [i for i in ids if i not in here]
-    waiting.update(i for i in elsewhere if i in _remote and _remote[i].get("waiting"))
-    published = session_runtime.for_sessions([i for i in elsewhere if i not in _remote])
+    if not elsewhere:
+        return waiting
+    waiting.update(i for i in elsewhere if _remote.get(i, {}).get("waiting"))
+    # An earlier release answers without saying: not a reason to trust the marker.
+    asked = {row["worker_session_id"] for row in tracked_dispatches()} | set(_remote)
+    published = session_runtime.for_sessions([i for i in elsewhere if i not in asked])
     waiting.update(i for i, row in published.items() if row["state"] == "parked")
     return waiting
 
