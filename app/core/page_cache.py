@@ -254,24 +254,26 @@ class FileCacheCeiling:
             if info is not None and info.st_size >= _SMALLEST_BYTES:
                 self._look_at(path, seen)
             yield
-        looked = now = self._clock()
+        now, looked = self._clock(), -math.inf
         self._compare(seen, now)
         pieces, freed, in_use = self._pieces, 0, False
         total = sum(piece.clean for piece in pieces.values())
         # A little below the ceiling, so that small steps follow and not one every pass.
         step = self._ceiling // 16
-        wanted = min(total - self._ceiling + step, PASS_BYTES) if total > self._ceiling else 0
         # First what costs the least reading for the memory it frees, and of that what
         # was not read for longest.
         for key in sorted((key for key in seen if pieces[key].clean), key=lambda key: (
                 pieces[key].again / pieces[key].clean, pieces[key].grew, -pieces[key].clean)):
             piece, now = pieces[key], self._clock()  # it may be a later part of this pass
+            if total > self._ceiling and now - looked > PASS_SECONDS:
+                # The look may have taken many parts, and some of what it found be gone.
+                total, looked = freed + self._still_there(seen), self._clock()
+            wanted = min(total - self._ceiling + step, PASS_BYTES) if total > self._ceiling else 0
             if now - self._cost_since >= INTERVAL_SECONDS:
                 self._cost, self._cost_since = 0, now
             if self._cost + piece.again > READ_AGAIN_BYTES:
                 in_use = total - freed <= self._limit
-                # Only a fresh look proves that the cache is still over the limit.
-                if in_use or now - looked > PASS_SECONDS:
+                if in_use:
                     break
             if freed >= wanted or freed + piece.cached > PASS_BYTES:
                 break
@@ -283,6 +285,14 @@ class FileCacheCeiling:
         self._wait = (0 if left > self._limit and freed >= step and not in_use
                       else _QUIET_SECONDS if total < self._ceiling // 2 else INTERVAL_SECONDS)
         self._note(freed, left, left > self._ceiling and in_use, now)
+
+    def _still_there(self, seen: dict[tuple[str, int], tuple[int, int]]) -> int:
+        """How much of what the look found. Only the files that had something cached, so
+        this is quick where walking the whole database is not, and is done in one go."""
+        current: dict[tuple[str, int], tuple[int, int]] = {}
+        for path in dict.fromkeys(path for path, _ in seen):
+            self._look_at(path, current)
+        return sum(min(clean, current.get(key, (0, 0))[1]) for key, (_, clean) in seen.items())
 
     def _look_at(self, path: str, seen: dict[tuple[str, int], tuple[int, int]]) -> None:
         # PostgreSQL may remove or shorten a file at any moment.

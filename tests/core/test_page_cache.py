@@ -325,6 +325,45 @@ def test_a_pass_that_goes_on_later_does_not_trust_its_old_numbers(world: World) 
     assert sum(name.startswith("busy") for name in given) * 32 <= 64
 
 
+def test_what_goes_away_while_a_pass_still_looks_does_not_count(world: World) -> None:
+    _known_in_use(world)
+    cold = [world.file(f"cold-{index}", 100).name for index in range(10)]
+    world.now += INTERVAL_SECONDS
+    world.opened.clear()
+    world.given.clear()
+    world.bound.run_once(lambda: len(world.opened) == 55)  # everything measured, nothing given back
+    assert len(world.opened) == 55 and not world.given
+    world.cached.update(dict.fromkeys(cold, 0))
+    given = world.step()
+    assert sum(name.startswith("busy") for name in given) * 32 <= 64
+
+
+def test_a_look_that_always_takes_several_parts_still_holds_the_bound(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow disk: walking the folders takes longer than a pass may, and all of it is in use."""
+    for index in range(70):  # 2,240 MB
+        world.file(f"busy-{index:02}", 32)
+    for _ in range(60):
+        world.step()
+        _read_all_again(world)
+    seconds, files = [0.0], page_cache._files
+
+    def slowly(root: Path):
+        for entry in files(root):
+            seconds[0] += 1
+            yield entry
+
+    monkeypatch.setattr(page_cache, "_files", slowly)
+    monkeypatch.setattr(page_cache.time, "monotonic", lambda: seconds[0])
+    totals = []
+    for _ in range(4 * 24):  # a look takes 24 parts, 6 minutes
+        _read_all_again(world)
+        world.step()
+        totals.append(world.total())
+    assert sum(total <= CEILING * 3 // 2 for total in totals) >= 3  # once per look
+
+
 def test_a_scan_is_noticed_from_the_lowest_point_on(world: World) -> None:
     world.others = 900 * MB
     world.file("small", 300)
@@ -586,7 +625,8 @@ def test_a_slow_pass_stops_in_time_and_goes_on_at_the_next(world: World, monkeyp
     for _ in range(200):
         world.opened.clear()
         world.step()
-        assert len(world.opened) <= page_cache.PASS_SECONDS
+        if not world.given:  # before the first is given back, all 40 are measured in one go
+            assert len(world.opened) <= page_cache.PASS_SECONDS
         looked += [name for name, _ in world.opened]
         if world.total() <= CEILING:
             break
@@ -607,11 +647,11 @@ def test_files_postgresql_removes_shortens_or_replaces_during_a_pass(
 ) -> None:
     for index in range(20):
         world.file(f"piece-{index:02}", 100)
-    compare = world.bound._compare
+    measured = world.bound._still_there
 
-    def meanwhile(*args) -> None:
-        """After the look, before anything is given back."""
-        compare(*args)
+    def meanwhile(*args) -> int:
+        """After the last measurement, before anything is given back."""
+        there = measured(*args)
         for index in range(5):
             (world.root / f"piece-{index:02}").unlink()
         for index in range(5, 10):
@@ -619,11 +659,12 @@ def test_files_postgresql_removes_shortens_or_replaces_during_a_pass(
         for index in range(10, 15):
             (world.root / f"piece-{index:02}").unlink()
             (world.root / f"piece-{index:02}").symlink_to(world.root / "piece-19")
+        return there
 
-    monkeypatch.setattr(world.bound, "_compare", meanwhile)
+    monkeypatch.setattr(world.bound, "_still_there", meanwhile)
     given = world.step()
     assert given and not {f"piece-{index:02}" for index in (*range(5), *range(10, 15))} & set(given)
-    monkeypatch.setattr(world.bound, "_compare", compare)
+    monkeypatch.setattr(world.bound, "_still_there", measured)
     world.step()  # and the next pass simply sees what there is
 
 
