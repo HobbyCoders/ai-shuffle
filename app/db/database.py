@@ -681,6 +681,9 @@ def _run_column_migrations(cursor: Any) -> None:
     from app.db.generation_jobs import create_schema as create_generation_jobs_schema
 
     create_generation_jobs_schema(cursor)
+    from app.db.schema_postgres import create_fluid_event_blocks
+
+    create_fluid_event_blocks(cursor)
 
     # Session messages profile tracking (v30)
     if table_exists(cursor, "session_messages"):
@@ -3357,9 +3360,10 @@ _ASSISTANT_HOME_RUNTIME_TABLES = (
     "turns", "session_events", "session_event_counters", "runs",
     "pending_interactions", "background_tasks", "pending_wakeups", "session_stops",
 )
-#: Transcript stores keyed by the session's ``sdk_session_id``.
+#: Transcript stores keyed by the session's ``sdk_session_id``. The fluid event
+#: log is one more; ``app.db.fluid_event_store`` deletes from it.
 _ASSISTANT_HOME_TRANSCRIPT_TABLES = (
-    "fluid_session_nodes", "fluid_session_events", "fluid_sessions",
+    "fluid_session_nodes", "fluid_sessions",
     "session_store_entries", "session_store_summaries",
 )
 
@@ -3475,10 +3479,14 @@ def _retire_assistant_home(cursor) -> List[str]:
                 cursor.execute(f"DELETE FROM {table} WHERE session_id IN ({marks})", params)
         if transcripts:
             transcript_marks = ", ".join(["%s"] * len(transcripts))
+            from app.db import fluid_event_store
+            fluid_event_store.lock(cursor, transcripts)
             for table in _ASSISTANT_HOME_TRANSCRIPT_TABLES:
                 if table_exists(cursor, table):
                     cursor.execute(f"DELETE FROM {table} WHERE session_id IN ({transcript_marks})",
                                    tuple(transcripts))
+            if fluid_event_store.installed(cursor):
+                fluid_event_store.delete(cursor, transcripts)
         cursor.execute(f"DELETE FROM sessions WHERE id IN ({marks})", params)
         applied.append(f"assistant_home.sessions({cursor.rowcount})")
     for table, columns in (("assistant_state", ("home_session_id",)),
@@ -4085,19 +4093,23 @@ def run_database_maintenance(
 
     try:
         from app.core.config import settings as _settings
-        from app.db.fluid_events import maintain_fluid_event_log
+        from app.db.fluid_events import maintain_fluid_event_log, packing_status
         retention_days = int(getattr(_settings, "fluid_event_retention_days", 7) or 0)
         if retention_days > 0:
             # One walk: prunes deltas and compacts Usage snapshots of idle sessions.
+            # What they leave is packed into blocks once this worker may pack.
             fluid = maintain_fluid_event_log(retention_days, stop=stop)
             results["cleaned_fluid_delta_events"] = fluid["pruned"]
             results["compacted_fluid_usage_snapshots"] = fluid["compacted"]
+            results["packed_fluid_events"] = fluid.get("packed") or packing_status()
         else:
             results["cleaned_fluid_delta_events"] = "disabled"
             results["compacted_fluid_usage_snapshots"] = "disabled"
+            results["packed_fluid_events"] = "disabled"
     except Exception as e:
-        results["cleaned_fluid_delta_events"] = f"error: {e}"
-        results["compacted_fluid_usage_snapshots"] = f"error: {e}"
+        results.setdefault("cleaned_fluid_delta_events", f"error: {e}")
+        results.setdefault("compacted_fluid_usage_snapshots", f"error: {e}")
+        results["packed_fluid_events"] = f"error: {e}"
 
     # Compaction is already row/run capped; do not share the log transaction.
     try:

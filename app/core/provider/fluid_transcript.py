@@ -149,20 +149,11 @@ def _event_rows(session_id: str) -> List[Dict[str, Any]]:
     pair per in-kernel call, and none of them reach the node tree (the model
     only ever emitted the enclosing ``run_python`` block).
     """
+    from app.db import fluid_event_store
     from app.db.base import get_cursor, get_db
 
     with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT seq, event FROM fluid_session_events "
-            "WHERE session_id = %s ORDER BY seq",
-            (session_id,),
-        )
-        rows = cursor.fetchall()
-    return [
-        {"seq": dict(r).get("seq"), "event": _as_dict(dict(r).get("event"))}
-        for r in rows
-    ]
+        return fluid_event_store.read(get_cursor(conn), session_id)
 
 
 def _event_rows_of_class(
@@ -173,28 +164,13 @@ def _event_rows_of_class(
     Same shape and same ``seq`` order — just filtered in the database. Callers
     that need two or three event classes out of a log with tens of thousands of
     rows must not pay to ship (and JSON-decode) the whole thing; the unfiltered
-    read sorts and materializes every payload, which spills to disk on a long
-    session. ``event ->> '_cls'`` is a single-key text extraction, which the
-    SQLite test shim rewrites to ``json_extract`` (see ``tests/pg_shim.py``).
+    read materializes every payload.
     """
+    from app.db import fluid_event_store
     from app.db.base import get_cursor, get_db
 
-    if not classes:
-        return []
-    slots = ", ".join("%s" for _ in classes)
     with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(
-            f"SELECT seq, event FROM fluid_session_events "
-            f"WHERE session_id = %s AND event ->> '_cls' IN ({slots}) "
-            f"ORDER BY seq",
-            (session_id, *classes),
-        )
-        rows = cursor.fetchall()
-    return [
-        {"seq": dict(r).get("seq"), "event": _as_dict(dict(r).get("event"))}
-        for r in rows
-    ]
+        return fluid_event_store.read(get_cursor(conn), session_id, classes=classes)
 
 
 def _has_event_of_class(session_id: str, cls: str) -> bool:
@@ -203,16 +179,11 @@ def _has_event_of_class(session_id: str, cls: str) -> bool:
     An existence probe, so the caller can bail before doing any of the real
     work. No ``ORDER BY``, no payloads returned, stops at the first hit.
     """
+    from app.db import fluid_event_store
     from app.db.base import get_cursor, get_db
 
     with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT 1 FROM fluid_session_events "
-            "WHERE session_id = %s AND event ->> '_cls' = %s LIMIT 1",
-            (session_id, cls),
-        )
-        return cursor.fetchone() is not None
+        return fluid_event_store.has(get_cursor(conn), session_id, cls)
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:
@@ -482,7 +453,8 @@ def _splice_inner_calls(
     if not has_cells:  # nothing to splice — don't pay for the event query
         return entries
 
-    calls = _inner_calls_by_block(_event_rows(sdk_session_id), outer_ids)
+    calls = _inner_calls_by_block(
+        _event_rows_of_class(sdk_session_id, ("ToolUse", "ToolResult")), outer_ids)
     if not calls:
         return entries
 
@@ -609,25 +581,14 @@ def latest_turn_compactions(sdk_session_id: str) -> List[Dict[str, Any]]:
     died between the engine persisting a compaction and the recorder writing
     its card, because the next turn starts with a connect.
     """
+    from app.db import fluid_event_store
     from app.db.base import get_cursor, get_db
 
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT seq, event FROM fluid_session_events "
-            "WHERE session_id = %s AND event ->> '_cls' = 'ContextCompaction' "
-            "AND seq > COALESCE((SELECT MAX(seq) FROM fluid_session_events "
-            "WHERE session_id = %s AND event ->> '_cls' = 'TurnStarted'), -1) "
-            "ORDER BY seq",
-            (sdk_session_id, sdk_session_id),
-        )
-        rows = cursor.fetchall()
-    out: List[Dict[str, Any]] = []
-    for row in rows:
-        event = dict(_as_dict(dict(row).get("event")))
-        event["seq"] = dict(row).get("seq")
-        out.append(event)
-    return out
+        started = fluid_event_store.last_seq_of(cursor, sdk_session_id, "TurnStarted")
+        rows = fluid_event_store.read(cursor, sdk_session_id, after=started, classes=("ContextCompaction",))
+    return [{**row["event"], "seq": row["seq"]} for row in rows]
 
 
 def recorded_compaction_cards(app_session_id: str) -> List[Dict[str, Any]]:
@@ -737,17 +698,17 @@ def _is_user_steer(steer: Any) -> bool:
 def steer_receipts(session_id: str, since: float) -> Dict[str, Dict[str, Any]]:
     """``steer id -> SteerDelivered`` for what chat ``session_id``'s engine has
     receipted since ``since`` (epoch seconds; a re-queued message keeps its id)."""
+    from app.db import fluid_event_store
     from app.db.base import get_cursor, get_db
 
     with get_db() as conn:
         cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT event FROM fluid_session_events WHERE session_id = "
-            "(SELECT sdk_session_id FROM sessions WHERE id = %s) "
-            "AND event ->> '_cls' = 'SteerDelivered' ORDER BY seq",
-            (session_id,),
-        )
-        events = [_as_dict(dict(row).get("event")) for row in cursor.fetchall()]
+        cursor.execute("SELECT sdk_session_id FROM sessions WHERE id = %s", (session_id,))
+        row = cursor.fetchone()
+        events = [] if row is None else [
+            found["event"] for found in fluid_event_store.read(
+                cursor, row["sdk_session_id"], classes=("SteerDelivered",))
+        ]
     return {
         steer["id"]: event for event in events if (event.get("ts") or 0) >= since
         for steer in event.get("steers") or [] if isinstance(steer, dict) and steer.get("id")
@@ -766,18 +727,14 @@ def _steer_anchor_rows(sdk_session_id: str) -> List[Dict[str, Any]]:
     """``ToolResult`` and ``TurnStarted`` rows reduced to the fields the steer
     placement needs. Extracted in SQL: a tool result's output can be large and
     a long session logs thousands of them."""
+    from app.db import fluid_event_store
     from app.db.base import get_cursor, get_db
 
     with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT seq, event ->> '_cls' AS cls, event ->> 'turn_id' AS turn_id, "
-            "event ->> 'tool_use_id' AS tool_use_id, event ->> 'node_id' AS node_id "
-            "FROM fluid_session_events WHERE session_id = %s "
-            "AND event ->> '_cls' IN ('ToolResult', 'TurnStarted') ORDER BY seq",
-            (sdk_session_id,),
-        )
-        return [dict(row) for row in cursor.fetchall()]
+        rows = fluid_event_store.read_fields(
+            get_cursor(conn), sdk_session_id, ("_cls", "turn_id", "tool_use_id", "node_id"),
+            ("ToolResult", "TurnStarted"))
+    return [{"cls": row.pop("_cls"), **row} for row in rows]
 
 
 def _logged_steers(
@@ -971,17 +928,13 @@ def get_all_fluid_prompts(sdk_session_id: str) -> List[Checkpoint]:
 
 def has_acp_turn(sdk_session_id: str) -> bool:
     """Whether any turn of the session ran on an ACP agent (Antigravity)."""
+    from app.db import fluid_event_store
     from app.db.base import get_cursor, get_db
 
     with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT 1 FROM fluid_session_events WHERE session_id = %s "
-            "AND event ->> '_cls' = 'TurnStarted' "
-            "AND event ->> 'provider' IN ('antigravity', 'acp') LIMIT 1",
-            (sdk_session_id,),
-        )
-        return cursor.fetchone() is not None
+        rows = fluid_event_store.read_fields(
+            get_cursor(conn), sdk_session_id, ("provider",), ("TurnStarted",))
+    return any(row["provider"] in ("antigravity", "acp") for row in rows)
 
 
 # ─── Rewind ──────────────────────────────────────────────────────────────────
@@ -1136,17 +1089,22 @@ def delete_fluid_session_data(sdk_session_id: str) -> int:
     if not looks_like_fluid_session_id(sdk_session_id):
         return 0
 
+    from app.db import fluid_event_store
     from app.db.base import get_cursor, get_db
 
     removed = 0
     with get_db() as conn:
         cursor = get_cursor(conn)
-        for table in ("fluid_session_nodes", "fluid_session_events", "fluid_sessions"):
+        fluid_event_store.lock(cursor, (sdk_session_id,))
+        # Then the session row: whoever stores this chat's events holds it, and
+        # is waited for here instead of halfway through.
+        for table in ("fluid_sessions", "fluid_session_nodes"):
             cursor.execute(
                 f"DELETE FROM {table} WHERE session_id = %s",
                 (sdk_session_id,),
             )
             removed += cursor.rowcount or 0
+        removed += fluid_event_store.delete(cursor, (sdk_session_id,))
     return removed
 
 
@@ -1745,20 +1703,14 @@ def _checkpoint_heads(session_id: str) -> List[Dict[str, Any]]:
     Only the node id is read here: a checkpoint's rows can be large, and only
     the one a re-seed starts from is fetched whole (:func:`_event_at`).
     """
+    from app.db import fluid_event_store
     from app.db.base import get_cursor, get_db
 
     with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT seq, event ->> 'through' AS through, "
-            "event ->> 'compaction_id' AS compaction_id FROM fluid_session_events "
-            "WHERE session_id = %s AND event ->> '_cls' = %s ORDER BY seq",
-            (session_id, "CompactionCheckpoint"),
-        )
-        rows = cursor.fetchall()
+        rows = fluid_event_store.read_fields(
+            get_cursor(conn), session_id, ("through", "compaction_id"), ("CompactionCheckpoint",))
     heads = []
-    for r in rows:
-        row = dict(r)
+    for row in rows:
         through = row.get("through")
         if not isinstance(through, str) or not through:
             continue
@@ -1773,19 +1725,13 @@ def _checkpoint_heads(session_id: str) -> List[Dict[str, Any]]:
 def _host_turns(session_id: str) -> frozenset[str]:
     """The nodes of the turns the host started, by what their first
     ``TurnStarted`` recorded (as ``DelegatedLoop._host_turns`` reads them)."""
+    from app.db import fluid_event_store
     from app.db.base import get_cursor, get_db
     from fluid.context.compaction import host_started
 
     with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT event ->> 'node_id' AS node_id, event ->> 'source' AS source, "
-            "event ->> 'automatic' AS automatic "
-            "FROM fluid_session_events WHERE session_id = %s AND event ->> '_cls' = %s "
-            "ORDER BY seq",
-            (session_id, "TurnStarted"),
-        )
-        rows = cursor.fetchall()
+        rows = fluid_event_store.read_fields(
+            get_cursor(conn), session_id, ("node_id", "source", "automatic"), ("TurnStarted",))
     host: Dict[str, bool] = {}
     for row in rows:
         host.setdefault(row["node_id"], host_started(row["source"], str(row["automatic"]).lower() in ("true", "1")))
@@ -1828,17 +1774,12 @@ def _paired_checkpoints(
 
 def _event_at(session_id: str, seq: Any) -> Dict[str, Any]:
     """The event stored at ``seq``; ``{}`` when there is none."""
+    from app.db import fluid_event_store
     from app.db.base import get_cursor, get_db
 
     with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT event FROM fluid_session_events "
-            "WHERE session_id = %s AND seq = %s",
-            (session_id, seq),
-        )
-        row = cursor.fetchone()
-    return _as_dict(dict(row).get("event")) if row is not None else {}
+        found = fluid_event_store.read(get_cursor(conn), session_id, after=seq - 1, through=seq)
+    return found[0]["event"] if found else {}
 
 
 def _checkpoint_entry(
@@ -2377,10 +2318,10 @@ def _append_archive(
     could otherwise take a seq its replacement has already issued.
     """
     from fluid.events.model import ContextArchived, event_to_dict
-    from psycopg2.extras import Json
 
     from app.core.pg_session_store import _scrub_pg_illegal
     from app.core.scrub import scrub_url_credentials
+    from app.db import fluid_event_store
     from app.db.base import get_cursor, get_db
 
     payload = event_to_dict(ContextArchived(
@@ -2392,21 +2333,10 @@ def _append_archive(
         with get_db() as conn:
             cursor = get_cursor(conn)
             _require_owner(cursor, sdk_session_id, generation)
-            cursor.execute(
-                "SELECT seq FROM fluid_session_events WHERE session_id = %s "
-                "ORDER BY seq DESC LIMIT 1",
-                (sdk_session_id,),
-            )
-            row = cursor.fetchone()
-            payload["seq"] = (int(dict(row)["seq"]) if row else 0) + 1
-            cursor.execute(
-                "INSERT INTO fluid_session_events (session_id, seq, event) "
-                "VALUES (%s, %s, %s) "
-                "ON CONFLICT (session_id, seq) DO NOTHING",
-                (sdk_session_id, payload["seq"],
-                 Json(_scrub_pg_illegal(scrub_url_credentials(payload)))),
-            )
-            if cursor.rowcount:
+            payload["seq"] = (fluid_event_store.last_seq(cursor, sdk_session_id) or 0) + 1
+            if not fluid_event_store.append(cursor, sdk_session_id, [
+                (payload["seq"], _scrub_pg_illegal(scrub_url_credentials(payload))),
+            ]):
                 return
     raise RuntimeError("no free event seq for the re-seed archive")
 
@@ -2861,6 +2791,7 @@ def fork_fluid_session(
     # there for why NUL and lone surrogates have to go before an INSERT.
     from app.core.pg_session_store import _scrub_pg_illegal
     from app.core.scrub import scrub_url_credentials
+    from app.db import fluid_event_store
 
     with get_db() as conn:
         cursor = get_cursor(conn)
@@ -2884,18 +2815,17 @@ def fork_fluid_session(
                     Json(_as_dict(node.get("message"))),
                 ),
             )
+        part = []
         for seq, row in enumerate(kept_events, start=1):
             event = json.loads(json.dumps(_as_dict(row.get("event"))))
             event["session_id"] = new_id
             event["seq"] = seq
-            cursor.execute(
-                "INSERT INTO fluid_session_events (session_id, seq, event) "
-                "VALUES (%s, %s, %s) "
-                "ON CONFLICT (session_id, seq) DO NOTHING",
-                # A row stored before tuple content was scrubbed (#685
-                # checkpoints) can still hold a URL password: scrub the copy.
-                (new_id, seq, Json(_scrub_pg_illegal(scrub_url_credentials(event)))),
-            )
+            # A row stored before tuple content was scrubbed (#685 checkpoints)
+            # can still hold a URL password: scrub the copy.
+            part.append((seq, _scrub_pg_illegal(scrub_url_credentials(event))))
+            if len(part) == 200 or seq == len(kept_events):
+                fluid_event_store.append(cursor, new_id, part)
+                part = []
 
     # Best-effort: the node/event copy is the source of truth. A failed CLI
     # re-seed leaves the fork driveable on the native path; the next delegated

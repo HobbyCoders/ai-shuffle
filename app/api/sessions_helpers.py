@@ -18,6 +18,7 @@ import time
 from app.core import streaming_status
 from app.db import database
 from app.db.async_database import run_sync
+from app.db.event_blocks import DamagedBlockError
 from app.db.api_users import get_api_users_by_ids
 from app.db.tags import get_tags_for_sessions
 from app.db.background_tasks import get_running_task_presence
@@ -1637,7 +1638,8 @@ def prepend_pre_move_history(session: dict, mirror_messages: List[dict], build) 
     """Lead a moved chat's mirror transcript with store-only earlier turns.
 
     ``build`` is the endpoint's transform (``build_detail_messages`` or
-    ``build_live_messages``). A failed store read keeps the mirror alone.
+    ``build_live_messages``). A failed store read keeps the mirror alone,
+    except for a damaged block, which is raised.
     An empty store returns at once (no JSONL heal on this read path), and a
     store answer is cached per store version and mirror seam. Message
     positions stay stable for ``paginate_messages``: the lead is fixed for a
@@ -1678,6 +1680,8 @@ def prepend_pre_move_history(session: dict, mirror_messages: List[dict], build) 
                     _pre_move_cache.pop(next(iter(_pre_move_cache)))
                 _pre_move_cache[key] = copy.deepcopy(built)
         return built + mirror_messages
+    except DamagedBlockError:
+        raise  # The mirror alone would look like the whole chat.
     except Exception:
         logger.exception("Failed to read pre-move history for %s", session.get("id"))
         return mirror_messages

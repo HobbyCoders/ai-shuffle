@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Depends, status, Request
 
 from app.db import database
 from app.db.async_database import run_sync
+from app.db.event_blocks import DamagedBlockError
 from app.core.mobile_tool_identity import record_creator
 from app.core.model_speed import stored_pair
 from app.api.auth import require_auth, get_api_user_from_request
@@ -384,6 +385,8 @@ async def _fork_fluid_session(
         new_sdk_session_id, node_count = await run_sync(
             fork_fluid_session, sdk_session_id, fork_node_id,
         )
+    except DamagedBlockError:
+        raise
     except Exception:
         logger.exception("Failed to fork fluid node tree for session %s", session_id)
         raise HTTPException(

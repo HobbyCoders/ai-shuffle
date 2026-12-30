@@ -12,6 +12,7 @@ import pytest
 from app.db import owner_state as assistant, auth, automations, background_tasks, database, fluid_events, git_ops, interactions, mobile_tools, network, retention, session_events, upload_blobs
 from app.core import startup_reconcile
 from app.network import engine, session_runtime
+from tests.db.postgres_harness import EVENT_BLOCKS_DDL
 from tests.db.schema_lifecycle_helpers import private_postgres, pg16_bindir
 
 COMPACT_IDLE = session_events.compact_idle_session_deltas
@@ -457,6 +458,7 @@ def test_fluid_prune_honours_stop_on_real_postgres(pg, monkeypatch, stopping):
     monkeypatch.setattr(fluid_events, "BATCH_SIZE", 2)
     sql("CREATE TABLE sessions(id TEXT PRIMARY KEY, sdk_session_id TEXT, updated_at TIMESTAMPTZ)")
     sql("CREATE TABLE fluid_session_events(session_id TEXT, seq BIGINT, event JSONB, PRIMARY KEY(session_id,seq))")
+    sql(EVENT_BLOCKS_DDL)
     sql("INSERT INTO sessions VALUES ('idle','sdk','2000-01-01')")
     for seq in range(6):
         sql("INSERT INTO fluid_session_events VALUES ('sdk',%s,%s)", (seq, '{"_cls":"ToolArgsDelta"}' if seq < 5 else '{"_cls":"Usage"}'))

@@ -15,7 +15,12 @@ back up. PostgreSQL resolves a cycle by aborting one side (DeadlockDetected).
   6. R   ``runs`` of the chat(s), by (session id, run id)
   7. C   ``session_event_counters``, by session id
   8. S   ``sessions`` rows, by session id
-  9.     everything else: turns, events, admission rows, mirrors, FK children
+  9.     everything else: turns, events, admission rows, mirrors, FK children.
+         Among them, a transcript's lock (``fluid_event_store.lock``, advisory,
+         by engine session id) comes before its ``fluid_*`` rows. Nobody waits
+         for one of 1 to 8 while holding it: packing and unpacking take none,
+         the hand-off discard has its H and S already, and the start-up
+         removal of the old assistant's chats runs before the app serves.
 
 Who takes what (keep this table and the code in step):
 

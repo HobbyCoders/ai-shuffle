@@ -221,6 +221,7 @@ class TestCheckoutRefusesTheAssumedDatabase:
 
     @pytest.mark.parametrize("command", [
         ("history_indexing", "--apply"), ("session_recall_cache", "--apply"), ("session_recall_projection", "--remove"),
+        ("fluid_event_blocks", "--unpack"),
     ], ids=lambda command: command[0])
     def test_a_maintenance_command_says_what_to_set(self, home, command):
         """It printed only the exception's type, and one advised a retry."""

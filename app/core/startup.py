@@ -601,8 +601,15 @@ def start_background_tasks() -> List[asyncio.Task]:
         from app.db.error_logs import prune_requested_errors
         from app.db.mobile_tools import purge_requested_commands, _PURGE_INTERVAL_S
         from app.db.async_database import run_maintenance
+        from app.db.fluid_events import record_running_time
         await asyncio.sleep(300)
         while True:
+            try:
+                await run_maintenance(record_running_time)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("Could not record running time for event packing", exc_info=True)
             try:
                 await run_maintenance(prune_requested_errors)
                 await run_maintenance(purge_requested_commands)
