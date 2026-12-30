@@ -1,5 +1,9 @@
 """Real PostgreSQL admission and row-lock races on a private disposable cluster."""
 from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import subprocess
+import sys
 import threading
 import time
 from uuid import uuid4
@@ -13,11 +17,16 @@ from tests.db import schema_lifecycle_helpers as lifecycle
 
 
 @pytest.fixture(scope="module")
-def private_pg(tmp_path_factory):
+def data_dir(tmp_path_factory):
+    return tmp_path_factory.mktemp("lease-pg")
+
+
+@pytest.fixture(scope="module")
+def private_pg(data_dir):
     bindir = lifecycle.pg16_bindir()
     if bindir is None:
         pytest.skip("PostgreSQL 16 server binaries not found")
-    with lifecycle.private_postgres(bindir, tmp_path_factory.mktemp("lease-pg")) as descriptor:
+    with lifecycle.private_postgres(bindir, data_dir) as descriptor:
         yield descriptor
 
 
@@ -67,6 +76,26 @@ def test_real_holders_leave_renewal_and_reaper_available(lease_pool, monkeypatch
         for future in holders:
             future.result(timeout=5)
     assert not lease_pool._used
+
+
+def test_the_apps_own_start_opens_connections_without_jit(private_pg, data_dir):
+    """Through init_pool and the endpoint file a real start reads; conftest blocks it in here."""
+    script = (
+        "from app.db import base\n"
+        "base.init_pool(min_conn=1, max_conn=4)\n"
+        "with base.get_db() as conn:\n"
+        "    cursor = conn.cursor()\n"
+        "    cursor.execute(\"SELECT current_setting('jit') AS jit, inet_server_port() AS port\")\n"
+        "    row = cursor.fetchone()\n"
+        "    print(row['jit'], row['port'])\n"
+        "base.close_pool()\n"
+    )
+    root = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "DATA_DIR": str(data_dir), "PYTHONPATH": f"{root}{os.pathsep}{root / 'fluid'}"}
+    done = subprocess.run([sys.executable, "-c", script], cwd=root, env=env,
+                          capture_output=True, text=True, timeout=90)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip().splitlines()[-1] == f"off {private_pg['port']}"
 
 
 def _settle(sid):

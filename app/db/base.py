@@ -693,12 +693,15 @@ def init_pool(min_conn: int = 2, max_conn: int = 10) -> None:
         logger.warning("PostgreSQL pool already initialized, closing old pool")
         _pg_pool.closeall()
 
+    connection = settings.get_database_connection()
     _pg_pool = _RetainingThreadedConnectionPool(
         min_conn,
         max_conn,
         reserved=2,
         background=settings.db_pool_background,
-        **settings.get_database_connection(),
+        # Compiling a query loads LLVM: 16 MB that stay in the backend for as long as
+        # the connection lives. It gains a fifth at best, on a scan of 2 million rows.
+        **{**connection, "options": f"{connection.get('options') or ''} -c jit=off".strip()},
     )
     logger.info(
         f"PostgreSQL connection pool initialized (min={min_conn}, max={max_conn})"
