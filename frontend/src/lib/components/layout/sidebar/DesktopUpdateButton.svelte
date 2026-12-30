@@ -286,7 +286,7 @@
 	// The click shows what the restart waits for, so the button stays operable while it is busy.
 	const opensPanel = $derived(restartWaits.length > 0 && !waiting && !celebrating && !prepareFirst);
 	// What the busy button is doing: a check, or a click on provider updates alone, downloads no update.
-	const providersAsked = $derived(pending && requested !== 'check' && !available && !downloading && !ready && providersFound.length + providersFailed.length > 0);
+	const providersAsked = $derived((pending || unconfirmed) && requested === 'update-providers' && !available && !downloading && !ready && providersFound.length + providersFailed.length > 0);
 	const busyName = $derived(providersAsked ? `Updating ${providerNamesFound}…`
 		: requested !== 'download' && downloading && targets.every(row => row.role !== 'preparing' || row.worker.phase === 'checking') ? 'Checking for updates' : 'Downloading update');
 	const signal = $derived(waiting || celebrating || deferred || restartLocked || outcomeOnly || updatingProviders || blocked || error ? headline

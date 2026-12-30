@@ -110,16 +110,19 @@ def test_action_accepts_only_known_verbs(c, updater, action):
 
 def test_current_scope_acts_on_this_worker_only(c, updater, monkeypatch):
     seen = []
-    async def dispatch(action, mode=None, scope=None):
-        seen.append((action, mode, scope))
+    async def dispatch(action, mode=None, scope=None, targets=None):
+        seen.append((action, mode, scope, targets))
         return {"scope": scope or "all", "sent": action, "results": []}
     monkeypatch.setattr("app.core.update_workers.dispatch", dispatch)
     r = c.post(URL, json={"action": "install", "mode": "when_idle", "scope": "current"})
     assert r.status_code == 200, r.text
-    assert seen == [("install", "when_idle", "current")]
+    assert seen == [("install", "when_idle", "current", None)]
     for scope in ("all", "peer", ""):
         assert c.post(URL, json={"action": "install", "scope": scope}).status_code == 422
     assert len(seen) == 1
+    c.post(URL, json={"action": "download", "targets": {"app": ["one"]}})
+    assert seen[1:] == [("download", None, None, {"app": ["one"], "providers": []})]
+    assert c.post(URL, json={"action": "download", "targets": {"apps": ["one"]}}).status_code == 422
 
 
 def test_workers_lists_this_worker_without_peer_endpoints(c):

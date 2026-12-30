@@ -931,6 +931,18 @@ describe('a press acts on what was shown', () => {
   await fireEvent.click(await screen.findByRole('button',{name:'Update Claude Code'}));
   expect(posted()).toEqual([{action:'update-providers',targets:{app:[],providers:['peer']}}]);
  });
+ it('never says it downloads an update meanwhile', async () => {
+  api.get.mockResolvedValue(snap(self,{...b,providers:[claude]}));
+  render(DesktopUpdateButton);
+  let answer = (_: unknown) => {};
+  api.post.mockResolvedValue({sent:'update-providers',results:[{device_id:'peer',device_name:'ServerWorker',accepted:true,reason:'Updating Claude Code',providers_only:true}]});
+  const button = await screen.findByRole('button',{name:'Update Claude Code'});
+  api.get.mockReturnValue(new Promise(resolve => { answer = resolve; }));
+  await fireEvent.click(button);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(button.getAttribute('aria-label')).toBe('Updating Claude Code…');
+  answer(snap(self,{...b,providers:[claude]}));
+ });
  it('sends the workers it showed, and shows the new list when the server says they changed', async () => {
   api.get.mockResolvedValue(snap({...self,...staged,...work},{...b,online:false,supported:false,phase:'unsupported'}));
   render(DesktopUpdateButton);
