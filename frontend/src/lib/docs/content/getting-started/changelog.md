@@ -99,7 +99,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 ### Memory
 
-- AI Shuffle on Docker now keeps its memory use down by itself: it gives database files and finished Claude Code transcripts that nobody is reading back to the system, and closes database connections it no longer needs. If you run with `AGENT_ISOLATION` turned on, pull the new image too; the in-app update alone does not limit the database files there.
+- AI Shuffle on Docker now keeps its memory use down by itself: it releases the memory used to cache database files and finished Claude Code transcripts that nobody is reading, and closes database connections it no longer needs. If you run with `AGENT_ISOLATION` turned on, pull the new image too; the in-app update alone does not limit the database files there.
 
 ### Files
 
