@@ -138,6 +138,7 @@
 	import { beforeTranscriptCovered, exposedReadingViewport } from './transcript-reading-area';
 	import { classifyTranscriptRender } from '$lib/components/layout/chat-empty-state';
 	import { pendingDeepLink, deepLinkLoading } from '$lib/stores/pending-deep-link';
+	import { READER_JUMP_UP } from '$lib/utils/transcript-reveal';
 	import { pendingFocus, agentPostCard, focusAgentPost, type PendingFocus } from '$lib/stores/deep-link-focus';
 	import { applyPerformanceProfile } from '$lib/utils/perf-profile';
 	import {
@@ -1889,7 +1890,8 @@
 		const delta = resolveAnchoredRevealDelta(containerRef.scrollTop, containerRef.clientHeight, contentEnd);
 		if (delta > 0) setProgrammaticScrollTop(containerRef.scrollTop + delta);
 		// Nothing moved, so no scroll event will take this layout as the baseline.
-		else if (metrics?.scrollTop === lastKnownScrollTop) lastScrollMetrics = metrics;
+		// A new pane height stays unseen: followPaneHeight still has to act on it.
+		else if (metrics?.scrollTop === lastKnownScrollTop && metrics.clientHeight === lastScrollMetrics?.clientHeight) lastScrollMetrics = metrics;
 	}
 
 	/** Refresh the reserve first: at the bottom of a stale one, the next refresh scrolls the reader straight back. */
@@ -2286,17 +2288,26 @@
 			finding = isFindKey(e);
 		};
 		const focused = () => { finding = false; };
+		// A click takes the reader up in the chat (revealInTranscript). Its scroll may
+		// be one event, so it counts as theirs like a key's: saved, and paged for.
+		const jumpUp = (e: Event) => {
+			if (!containerRef?.scrollTop || !(e.target instanceof Node) || !containerRef.contains(e.target)) return;
+			readerMoved = true;
+			disengageAutoScroll();
+		};
 		const passive = { capture: true, passive: true };
 		document.addEventListener('pointerdown', pointerdown, passive);
 		document.addEventListener('pointermove', released, passive);
 		document.addEventListener('pointerup', released, passive);
 		document.addEventListener('keydown', keydown, passive);
+		document.addEventListener(READER_JUMP_UP, jumpUp);
 		window.addEventListener('focus', focused);
 		return () => {
 			document.removeEventListener('pointerdown', pointerdown, passive);
 			document.removeEventListener('pointermove', released, passive);
 			document.removeEventListener('pointerup', released, passive);
 			document.removeEventListener('keydown', keydown, passive);
+			document.removeEventListener(READER_JUMP_UP, jumpUp);
 			window.removeEventListener('focus', focused);
 		};
 	});

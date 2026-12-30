@@ -58,7 +58,7 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 	class Node { closest() { return null; } }
 	const listeners: Record<string, (e: unknown) => void> = {};
 	const store: Record<string, unknown> = {
-		...autoScroll, landedFromQueue, layout, anchored, platform: { isMobile },
+		...autoScroll, landedFromQueue, READER_JUMP_UP: 'readerjumpup', layout, anchored, platform: { isMobile },
 		handoffPainted: false, heldBlankPx: 0, handoffHold: 0, tailErrorBaselinePx: 0, tailErrorWidthPx: 0, tailErrorDockedPx: 0, tailErrorPaintedDockedPx: 0, tailErrorDockedAt: '', handoffExcessFreed: false, transcriptChangedSinceFrame: false,
 		// handleScroll's surroundings: a fully mounted window, no rail jump or selection.
 		scrollRafPending: false, lastScrollMetrics: null, anchorRounding: null, manualNavigationReleaseUntil: 0,
@@ -269,6 +269,23 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 				handleScroll();
 				await settle();
 			},
+			/** A click that takes the reader to a row above (revealInTranscript), in one step. */
+			async revealUp(top) {
+				listeners.readerjumpup?.({ target: new Node() });
+				layout.scrollTop = top;
+				handleScroll();
+				await settle();
+			},
+			/** A card above the composer shortens the pane, and the row it changes reaches the observer first. */
+			async shortenedTo(height) {
+				layout.clientHeight = height;
+				clamp();
+				onMutation();
+				await settle();
+				onResize([{ contentRect: { height } }]);
+				await settle();
+				commit();
+			},
 			savedTop: () => scrollPositionCache.get('chat'),
 			/** The banner's dismiss button. */
 			dismiss() { dismissTailError(); },
@@ -299,6 +316,8 @@ function view(layout: Layout, anchored: boolean, isMobile = false) {
 		shrink(px: number): Promise<void>;
 		shrinkSeenTwice(px: number): Promise<void>;
 		jumpTo(top: number): Promise<void>;
+		revealUp(top: number): Promise<void>;
+		shortenedTo(height: number): Promise<void>;
 		savedTop(): number | undefined;
 		dismiss(): void;
 		start(id: string): void;
@@ -416,6 +435,24 @@ describe('a reader scrolling up while a reply streams', () => {
 		await v.frame();
 		expect(v.read()).toMatchObject({ scrollTop: 300, following: false });
 		expect(v.savedTop()).toBe(300);
+	});
+
+	it('keeps and saves a jump up that a click makes in one step', async () => {
+		const v = await shortAnchoredTurn();
+		await v.revealUp(300);
+		await v.frame();
+		expect(v.read()).toMatchObject({ scrollTop: 300, following: false });
+		expect(v.savedTop()).toBe(300);
+	});
+
+	it('cuts the room below to a shorter pane whose row changed first', async () => {
+		const v = view({ clientHeight: 800, scrollTop: 928, proseEnd: 1200, anchorTop: 944, bubbles: [], banner: 0 }, false);
+		await v.update(turn(4, 0));
+		await v.drag(99999);
+		await v.update(turn(5, 0));
+		expect(v.read()).toMatchObject({ scrollTop: 928, floor: 1728, following: true });
+		await v.shortenedTo(500);
+		expect(v.read()).toMatchObject({ scrollTop: 928, floor: 1428, following: true });
 	});
 
 	it('keeps a jump up without any input once the turn has ended', async () => {
