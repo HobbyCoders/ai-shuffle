@@ -63,7 +63,8 @@ class World:
 
     def file(self, name: str, cached_mb: int) -> Path:
         path = self.root / name
-        path.write_bytes(b"x" * MB)
+        with path.open("wb") as stream:
+            stream.truncate(MB)
         self.cached[name] = cached_mb * MB
         return path
 
@@ -89,7 +90,7 @@ def test_comes_down_from_far_above_in_even_passes(world: World) -> None:
     totals = [world.total()]
     while world.step():
         totals.append(world.total())
-    assert all(before - after <= 1024 * MB + 32 * MB for before, after in itertools.pairwise(totals))
+    assert all(before - after <= 1024 * MB for before, after in itertools.pairwise(totals))
     assert len(totals) <= 14
     assert CEILING * 0.9 <= world.total() <= CEILING
 
@@ -193,6 +194,47 @@ def test_more_in_constant_use_than_fits_is_not_read_over_and_over(world: World) 
     assert world.total() <= CEILING
 
 
+def test_a_set_too_large_to_visit_in_an_hour_stays_known_to_be_in_use(world: World) -> None:
+    for index in range(200):
+        world.file(f"piece-{index:03}", 32)
+    read = []
+    for _ in range(4 * 60):
+        world.step(60)
+        read.append(_read_all_again(world))
+    assert sum(read[:7]) >= 200 * 32 * MB  # by now each came back once
+    assert max(read[7:]) <= 64 * MB
+    # Read again once and then left alone: it goes, within the same budget.
+    totals = [world.total()]
+    while world.step():
+        totals.append(world.total())
+    assert all(before - after <= 64 * MB for before, after in itertools.pairwise(totals))
+    assert world.total() <= CEILING
+
+
+def test_what_changed_since_the_look_waits_for_the_next(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slow pass gives back some passes after it looked."""
+    for index in range(128):
+        world.file(f"piece-{index:03}", 16)
+    compare = world.bound._compare
+
+    def meanwhile(*args) -> None:
+        compare(*args)
+        for index in range(100):  # a scan of the database reads on
+            world.cached[f"piece-{index:03}"] = 32 * MB
+        for index in range(100, 110):
+            world.dirty[f"piece-{index:03}"] = 1 * MB  # a write starts
+        for index in range(110, 120):
+            world.cached[f"piece-{index:03}"] = 4 * MB  # the kernel took some itself
+
+    monkeypatch.setattr(world.bound, "_compare", meanwhile)
+    assert set(world.step()) == {f"piece-{index:03}" for index in range(110, 128)}
+    assert {world.bound._pieces[str(world.root / f"piece-{index:03}"), 0].given for index in range(110, 120)} == {4 * MB}
+    monkeypatch.setattr(world.bound, "_compare", compare)
+    before = world.total()
+    world.step()
+    assert 0 < before - world.total() <= 1024 * MB
+
+
 def test_read_in_part_and_then_idle_counts_once(world: World) -> None:
     """Pages that merely stay cached were not read again."""
     for index in range(40):
@@ -233,9 +275,10 @@ def test_only_read_only_descriptors_that_refuse_links(world: World, tmp_path: Pa
     (world.root / "link").symlink_to(outside / "target")
     (world.root / "folder").symlink_to(outside, target_is_directory=True)
     os.mkfifo(world.root / "pipe")
-    world.file("piece", 2000)
-    assert world.step() == ["piece"]
-    assert {name for name, _ in world.opened} == {"piece"}
+    for name in ("piece-1", "piece-2"):
+        world.file(name, 600)
+    assert len(world.step()) == 1
+    assert {name for name, _ in world.opened} == {"piece-1", "piece-2"}
     for _, flags in world.opened:
         assert flags & os.O_ACCMODE == os.O_RDONLY
         assert flags & os.O_NOFOLLOW
@@ -430,6 +473,22 @@ def test_a_transcript_is_given_back_once_when_its_turn_is_over(chats: Chats) -> 
     assert chats.step() == ["-project/mine.jsonl"]
 
 
+def test_a_transcript_that_could_not_be_given_back_is_tried_again(
+    chats: Chats, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chats.write("-project/a.jsonl", quiet=86400)
+    advise = page_cache.os.posix_fadvise
+
+    def failing(*_args) -> None:
+        raise OSError("not now")
+
+    monkeypatch.setattr(page_cache.os, "posix_fadvise", failing)
+    assert chats.step() == []
+    monkeypatch.setattr(page_cache.os, "posix_fadvise", advise)
+    assert chats.step() == ["-project/a.jsonl"]
+    assert chats.step() == []
+
+
 def test_only_transcripts_and_never_through_a_link_below_the_projects_folder(chats: Chats, tmp_path: Path) -> None:
     for name in ("-project/a.jsonl", "-project/a/subagents/agent-1.jsonl", "-project/a/subagents/deeper/agent-2.jsonl",
                  "-project/a/tool-results/image.png", "-project/a/tool-results/rows.jsonl", "-project/a.txt", "top.jsonl"):
@@ -475,7 +534,31 @@ def test_files_are_bounded_only_in_a_container(monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setattr(worker_memory, "container_marker_present", lambda: container)
     names = set(worker_memory._steps(lambda: False))
     assert "idle database connections" in names
-    assert ("cached database files" in names) is ("finished transcripts" in names) is container
+    assert ("cached database files" in names) is container
+    assert any(name.startswith("finished transcripts") for name in names) is container
+
+
+def test_transcripts_of_a_moved_cli_home_are_given_back_too(chats: Chats, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = chats.projects.parent / "home"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    monkeypatch.setattr(worker_memory.settings, "claude_projects_dir", chats.projects)
+    monkeypatch.setattr(worker_memory, "container_marker_present", lambda: True)
+
+    def sweep() -> list[str]:
+        chats.given.clear()
+        steps = [step for name, step in worker_memory._steps(lambda: False).items() if "transcripts" in name]
+        for step in steps:
+            step()
+        return sorted(chats.given)
+
+    chats.write("-project/a.jsonl", quiet=86400)
+    chats.write("../home/projects/-project/b.jsonl", quiet=86400)
+    assert sweep() == ["-project/a.jsonl", "../home/projects/-project/b.jsonl"]
+    # One folder by two names is looked at once.
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / "linked"))
+    (home / "linked").mkdir()
+    (home / "linked" / "projects").symlink_to(chats.projects, target_is_directory=True)
+    assert sweep() == ["-project/a.jsonl"]
 
 
 @pytest.mark.asyncio

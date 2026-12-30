@@ -246,7 +246,8 @@ the app and run until it stops.
   Opening one takes a few milliseconds.
 - **Finished transcripts** (`Transcripts` in `app/core/page_cache.py`). A Claude
   CLI transcript nobody wrote to for a minute has its cached pages given back, once
-  per change. After a start that includes all older ones.
+  per change. After a start that includes all older ones. It looks in the app's projects
+  folder and in the one below `CLAUDE_CONFIG_DIR`, where that is another.
 - **A ceiling on cached database files** (`FileCacheCeiling`, same file): 1 GB, looked
   at every 15 seconds. It gives back first what costs the least reading for the
   memory it frees: at most 1 GB per pass, and at most 64 MB of what had to be read

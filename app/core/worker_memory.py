@@ -8,10 +8,11 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import os
 import threading
 from collections.abc import Callable
 
-from app.core import page_cache
+from app.core import claude_cli_home, page_cache
 from app.core.config import settings
 from app.core.owner_auth import container_marker_present
 from app.db import base
@@ -24,8 +25,11 @@ def _steps(stop: Callable[[], bool]) -> dict[str, Callable[[], object]]:
     steps: dict[str, Callable[[], object]] = {"idle database connections": base.close_idle_connections}
     # Cached files count as a container's memory, and only there.
     if container_marker_present():
-        steps["finished transcripts"] = functools.partial(
-            page_cache.Transcripts().run_once, settings.get_claude_projects_dir, stop)
+        # The CLI writes to its own home, which CLAUDE_CONFIG_DIR may move. Often both are one folder.
+        for folder in {os.path.realpath(path): path for path in (
+                settings.get_claude_projects_dir, claude_cli_home.default_dir() / "projects")}.values():
+            steps[f"finished transcripts in {folder}"] = functools.partial(
+                page_cache.Transcripts().run_once, folder, stop)
         # With agent isolation on, this account cannot open the database's files and
         # finds nothing; the container supervisor holds the ceiling then.
         steps["cached database files"] = functools.partial(page_cache.FileCacheCeiling(

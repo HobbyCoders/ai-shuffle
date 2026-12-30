@@ -49,6 +49,7 @@ PASS_BYTES = 1024**3
 # given back, and so probably will be once more. This bounds repeated reading on any
 # disk. A worker that keeps reading more than that may stand above the ceiling.
 PASS_READ_AGAIN_BYTES = 64 * 1024**2
+# How long to remember a piece that was given back and did not come back.
 _REMEMBER_SECONDS = 3600.0
 # Looked at less often while the cache is below half the ceiling.
 _QUIET_SECONDS = 60.0
@@ -220,7 +221,7 @@ class FileCacheCeiling:
             yield
         now = self._clock()
         self._compare(seen, now)
-        pieces, freed, cost = self._pieces, 0, 0
+        pieces, freed, cost, in_use = self._pieces, 0, 0, False
         total = sum(piece.clean for piece in pieces.values())
         self._next_pass = now + (_QUIET_SECONDS if total < self._ceiling // 2 else 0)
         # A little below the ceiling, so that small steps follow and not one every pass.
@@ -229,13 +230,15 @@ class FileCacheCeiling:
         # was not read for longest.
         for key in sorted((key for key in seen if pieces[key].clean), key=lambda key: (
                 pieces[key].again / pieces[key].clean, pieces[key].grew, -pieces[key].clean)):
-            cost += pieces[key].again
-            if freed >= wanted or cost > PASS_READ_AGAIN_BYTES:
+            piece = pieces[key]
+            in_use = cost + piece.again > PASS_READ_AGAIN_BYTES
+            if in_use or freed >= wanted or freed + piece.cached > PASS_BYTES:
                 break
-            freed += self._drop(key, now)
+            if given := self._drop(key, now):
+                freed, cost = freed + given, cost + piece.again
             yield
         left = total - freed
-        self._note(freed, left, left > self._ceiling and cost > PASS_READ_AGAIN_BYTES, now)
+        self._note(freed, left, left > self._ceiling and in_use, now)
 
     def _look_at(self, path: str, seen: dict[tuple[str, int], tuple[int, int]]) -> None:
         # PostgreSQL may remove or shorten a file at any moment.
@@ -259,10 +262,8 @@ class FileCacheCeiling:
             if piece.cached > before:
                 again = min(piece.cached - before, piece.given)
                 piece.grew, piece.given, piece.again = now, piece.given - again, piece.again + again
-            elif now - piece.grew >= _REMEMBER_SECONDS:
-                piece.given = piece.again = 0
-                if not piece.cached:
-                    del self._pieces[key]
+            elif not piece.cached and now - piece.grew >= _REMEMBER_SECONDS:
+                del self._pieces[key]
 
     def _measured(self, fd: int, offset: int, length: int) -> tuple[int, int]:
         try:
@@ -274,13 +275,19 @@ class FileCacheCeiling:
             return _mincore(fd, offset, length)
 
     def _drop(self, key: tuple[str, int], now: float) -> int:
-        """What the kernel really let go of."""
-        (path, offset), before = key, self._pieces[key].cached
+        """What the kernel really let go of. The look may be some passes old: a piece that
+        was read or written since is in use, and waits for the next look."""
+        (path, offset), seen = key, self._pieces[key]
         with contextlib.suppress(OSError), _opened(path) as fd:
-            os.posix_fadvise(fd, offset, PIECE_BYTES, os.POSIX_FADV_DONTNEED)
             length = min(PIECE_BYTES, os.fstat(fd).st_size - offset)
-            left = self._measured(fd, offset, length)[0] if length > 0 else 0
-            freed = max(0, before - left)
+            if length <= 0:
+                return 0
+            cached, busy = self._measured(fd, offset, length)
+            if cached > seen.cached or busy > seen.cached - seen.clean:
+                return 0
+            os.posix_fadvise(fd, offset, PIECE_BYTES, os.POSIX_FADV_DONTNEED)
+            left = self._measured(fd, offset, length)[0]
+            freed = max(0, cached - left)
             self._pieces[key] = _Piece(cached=left, grew=now, given=freed)
             return freed
         return 0
@@ -316,9 +323,12 @@ class Transcripts:
         for path, info in _files(Path(projects)):
             if (info is not None and info.st_mtime < time.time() - _TRANSCRIPT_QUIET_SECONDS
                     and _TRANSCRIPT.fullmatch(os.path.relpath(path, projects))):
-                quiet[path] = info.st_mtime_ns
-                if self._given_back.get(path) != info.st_mtime_ns:
+                done = self._given_back.get(path) == info.st_mtime_ns
+                if not done:
                     with contextlib.suppress(OSError), _opened(path) as fd:
                         os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+                        done = True
+                if done:
+                    quiet[path] = info.st_mtime_ns
             yield
         self._given_back = quiet
