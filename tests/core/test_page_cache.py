@@ -282,27 +282,129 @@ def test_does_not_look_all_the_time_when_nothing_can_be_given_back(world: World,
     assert 1 <= sum(_looks(world) for _ in range(300)) <= 300 // INTERVAL_SECONDS
 
 
-def test_holds_until_it_is_told_to_stop_and_survives_its_errors(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    monkeypatch.setattr(page_cache, "WATCH_SECONDS", 0.001)
-    monkeypatch.setattr(page_cache, "INTERVAL_SECONDS", 0.001)
-    ran, failures, enough, stopping = itertools.count(), [], threading.Event(), threading.Event()
+def _known_in_use(world: World) -> list[str]:
+    """1,440 MB that were given back once and read again: more than the ceiling, less than the bound."""
+    names = [world.file(f"busy-{index:02}", 32).name for index in range(45)]
+    for _ in range(60):
+        world.step()
+        _read_all_again(world)
+    return names
+
+
+def _begin_to_give_back(world: World) -> None:
+    """One pass, cut short right after the first thing it gives back."""
+    world.now += INTERVAL_SECONDS
+    world.given.clear()
+    world.bound.run_once(lambda: bool(world.given))
+    assert len(world.given) == 1 and world.given[0].startswith("cold")
+
+
+def test_a_pass_that_goes_on_later_spends_the_budget_of_that_moment(world: World) -> None:
+    busy = _known_in_use(world)
+    world.file("cold", 40)
+    _begin_to_give_back(world)
+    given = world.step(INTERVAL_SECONDS)  # goes on
+    world.cached.update(dict.fromkeys(busy, 32 * MB))
+    world.file("scan", 300)  # makes for another pass a second later
+    given += world.step(1)
+    assert "scan" in given
+    assert sum(name.startswith("busy") for name in given) * 32 <= 64
+
+
+def test_a_pass_that_goes_on_later_does_not_trust_its_old_numbers(world: World) -> None:
+    _known_in_use(world)
+    for index in range(10):
+        world.file(f"cold-{index}", 100)
+    _begin_to_give_back(world)
+    for index in range(10):  # the kernel evicts some, PostgreSQL removes others
+        world.cached[f"cold-{index}"] = 0
+        if index % 2:
+            (world.root / f"cold-{index}").unlink()
+    assert world.total() < CEILING * 3 // 2
+    given = world.step()
+    assert sum(name.startswith("busy") for name in given) * 32 <= 64
+
+
+def test_a_scan_is_noticed_from_the_lowest_point_on(world: World) -> None:
+    world.others = 900 * MB
+    world.file("small", 300)
+    world.step()  # a small database: the next look would be due in a minute
+    world.others = 0
+    world.step(1)  # and now the container's whole cache is below the ceiling
+    for index in range(11):
+        world.file(f"scan-{index:02}", 100)
+    world.step(1)
+    assert world.total() <= CEILING
+
+
+def test_an_empty_cache_is_a_number_too(world: World) -> None:
+    counts = iter([1200 * MB, 0, 1100 * MB, 1100 * MB])  # before a pass, after it, and a second later
+    world.cache = lambda: next(counts)
+    world.file("small", 300)
+    world.now += INTERVAL_SECONDS
+    world.bound.run_once()
+    assert _looks(world)
+
+
+class Stopping:
+    """An event whose waits pass on the fake clock."""
+
+    def __init__(self, world: World, waits: int) -> None:
+        self.world, self.left, self.waits = world, waits, []
+
+    def wait(self, seconds: float) -> bool:
+        self.waits.append(seconds)
+        self.world.now += seconds
+        self.left -= 1
+        return self.left < 0
+
+    def is_set(self) -> bool:
+        return False
+
+
+def test_far_above_the_bound_nothing_waits_between_passes(world: World) -> None:
+    for index in range(60):
+        world.file(f"piece-{index:02}", 100)
+    stopping = Stopping(world, 40)
+    world.now += INTERVAL_SECONDS
+    world.bound.hold(stopping, pytest.fail).join(10)
+    watch = page_cache.WATCH_SECONDS
+    assert stopping.waits[:6] == [watch, 0, 0, 0, 0, watch]  # 1,000 MB each, down to the ceiling
+    assert set(stopping.waits[5:]) == {watch}
+    assert world.total() <= CEILING
+
+
+def test_waits_as_usual_while_nothing_can_be_given_back(world: World) -> None:
+    for index in range(60):
+        world.file(f"piece-{index:02}", 100)
+    world.kept = 100 * MB
+    stopping = Stopping(world, 40)
+    world.bound.hold(stopping, pytest.fail).join(10)
+    assert set(stopping.waits) == {page_cache.WATCH_SECONDS}
+
+
+def test_survives_its_errors_and_reports_the_first_in_a_row(world: World) -> None:
+    calls = itertools.count(1)
 
     def cache() -> int:
-        if next(ran) in (1, 2, 4):  # two in a row, and one more
+        if next(calls) in (2, 3, 5):  # two in a row, and one more
             raise RuntimeError("not now")
-        if next(ran) > 20:
-            enough.set()
         return 0
 
-    thread = FileCacheCeiling([tmp_path], cache=cache).hold(stopping, failures.append)
-    assert enough.wait(10)
-    monkeypatch.setattr(page_cache, "WATCH_SECONDS", 3600)  # the last wait ends at once as well
-    time.sleep(0.05)
+    world.cache, failures, stopping = cache, [], Stopping(world, 8)
+    world.bound.hold(stopping, failures.append).join(10)
+    watch = page_cache.WATCH_SECONDS
+    assert next(calls) == 9 and len(failures) == 2
+    assert stopping.waits == [watch, watch, INTERVAL_SECONDS, INTERVAL_SECONDS, watch, INTERVAL_SECONDS, *[watch] * 3]
+
+
+def test_stops_in_the_middle_of_a_wait(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(page_cache, "WATCH_SECONDS", 3600)
+    stopping = threading.Event()
+    thread = FileCacheCeiling([tmp_path], cache=lambda: 0).hold(stopping, pytest.fail)
     stopping.set()
     thread.join(10)
-    assert not thread.is_alive() and failures
+    assert not thread.is_alive()
 
 
 def _read_some_again(world: World, megabytes: int, start: int) -> int:
@@ -722,13 +824,17 @@ async def test_the_loop_survives_a_failing_step(monkeypatch: pytest.MonkeyPatch,
     assert len([record for record in caplog.records if record.levelname == "WARNING"]) == 1
 
 
-@pytest.mark.parametrize("container", [True, False])
-def test_files_are_bounded_only_in_a_container(monkeypatch: pytest.MonkeyPatch, container: bool) -> None:
+@pytest.mark.parametrize("container, isolated", [(True, False), (True, True), (False, False)])
+def test_files_are_bounded_only_in_a_container(
+    monkeypatch: pytest.MonkeyPatch, container: bool, isolated: bool,
+) -> None:
+    monkeypatch.setenv("SHUFFLE_AGENT_ISOLATION", "on" if isolated else "off")
     monkeypatch.setattr(worker_memory, "container_marker_present", lambda: container)
     held = []
     monkeypatch.setattr(FileCacheCeiling, "hold", lambda self, *_: held.append(self._folders))
     worker_memory._hold_file_cache(threading.Event())
-    assert held == [page_cache.postgres_folders(worker_memory.settings.effective_data_dir)] * container
+    folders = page_cache.postgres_folders(worker_memory.settings.effective_data_dir)
+    assert held == ([folders] if container and not isolated else [])  # isolated: the supervisor does it
     names = set(worker_memory._steps(lambda: False))
     assert "idle database connections" in names
     assert any(name.startswith("finished transcripts") for name in names) is container

@@ -220,8 +220,7 @@ class FileCacheCeiling:
             wait, broken = WATCH_SECONDS, False
             while not stopping.wait(wait):
                 try:
-                    self.run_once(stopping.is_set)
-                    wait, broken = WATCH_SECONDS, False
+                    wait, broken = 0 if self.run_once(stopping.is_set) else WATCH_SECONDS, False
                 except Exception as error:  # noqa: BLE001 - a later pass tries again
                     if not broken:
                         failed(error)
@@ -231,19 +230,23 @@ class FileCacheCeiling:
         thread.start()
         return thread
 
-    def run_once(self, stop: Callable[[], bool] = lambda: False) -> None:
-        """A pass, or the next part of one, if it is time. Blocking file work."""
+    def run_once(self, stop: Callable[[], bool] = lambda: False) -> bool:
+        """A pass, or the next part of one, if it is time. Blocking file work.
+        True when the next pass should follow at once."""
         cache = self._cache() if sys.platform.startswith("linux") else None
-        if cache is None or (cache <= self._ceiling and self._pass is None):
-            return
+        if cache is None:
+            return False
         self._lowest = min(self._lowest, cache)
-        if self._clock() < self._next_pass and cache - self._lowest < self._ceiling // 4:
-            return
+        if (cache <= self._ceiling and self._pass is None) or (
+                self._clock() < self._next_pass and cache - self._lowest < self._ceiling // 4):
+            return False
         self._pass = self._pass or self._look_and_give_back()
-        wait = min(self._wait, INTERVAL_SECONDS)
+        wait, at_once = min(self._wait, INTERVAL_SECONDS), False
         if _go_on(self._pass, stop):
-            self._pass, wait = None, self._wait
-        self._next_pass, self._lowest = self._clock() + wait, self._cache() or cache
+            self._pass, wait, at_once = None, self._wait, self._wait == 0
+        after = self._cache()
+        self._next_pass, self._lowest = self._clock() + wait, cache if after is None else after
+        return at_once
 
     def _look_and_give_back(self) -> Iterator[None]:
         seen: dict[tuple[str, int], tuple[int, int]] = {}
@@ -251,11 +254,9 @@ class FileCacheCeiling:
             if info is not None and info.st_size >= _SMALLEST_BYTES:
                 self._look_at(path, seen)
             yield
-        now = self._clock()
+        looked = now = self._clock()
         self._compare(seen, now)
         pieces, freed, in_use = self._pieces, 0, False
-        if now - self._cost_since >= INTERVAL_SECONDS:
-            self._cost, self._cost_since = 0, now
         total = sum(piece.clean for piece in pieces.values())
         # A little below the ceiling, so that small steps follow and not one every pass.
         step = self._ceiling // 16
@@ -264,9 +265,15 @@ class FileCacheCeiling:
         # was not read for longest.
         for key in sorted((key for key in seen if pieces[key].clean), key=lambda key: (
                 pieces[key].again / pieces[key].clean, pieces[key].grew, -pieces[key].clean)):
-            piece = pieces[key]
-            in_use = self._cost + piece.again > READ_AGAIN_BYTES and total - freed <= self._limit
-            if in_use or freed >= wanted or freed + piece.cached > PASS_BYTES:
+            piece, now = pieces[key], self._clock()  # it may be a later part of this pass
+            if now - self._cost_since >= INTERVAL_SECONDS:
+                self._cost, self._cost_since = 0, now
+            if self._cost + piece.again > READ_AGAIN_BYTES:
+                in_use = total - freed <= self._limit
+                # Only a fresh look proves that the cache is still over the limit.
+                if in_use or now - looked > PASS_SECONDS:
+                    break
+            if freed >= wanted or freed + piece.cached > PASS_BYTES:
                 break
             if given := self._drop(key, now):
                 freed, self._cost = freed + given, self._cost + piece.again

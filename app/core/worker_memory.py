@@ -15,6 +15,7 @@ from collections.abc import Callable
 from app.core import claude_cli_home, page_cache
 from app.core.config import settings
 from app.core.owner_auth import container_marker_present
+from app.core.private_storage import AGENT_ISOLATION_FLAG
 from app.db import base
 
 logger = logging.getLogger(__name__)
@@ -34,9 +35,9 @@ def _steps(stop: Callable[[], bool]) -> dict[str, Callable[[], object]]:
 
 
 def _hold_file_cache(stopping: threading.Event) -> None:
-    """With agent isolation on, this account cannot open the database's files and
-    finds nothing; the container supervisor holds the ceiling then."""
-    if container_marker_present():
+    """With agent isolation on, this account cannot open the database's files, and
+    the container supervisor holds the ceiling."""
+    if container_marker_present() and os.environ.get(AGENT_ISOLATION_FLAG) != "on":
         page_cache.FileCacheCeiling(page_cache.postgres_folders(settings.effective_data_dir)).hold(
             stopping, lambda error: logger.warning(
                 "Worker memory: cached database files could not be given back this time", exc_info=error))
