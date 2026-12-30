@@ -3483,12 +3483,13 @@ def _search_content_page(
             near = f"SELECT {known is None} AS yes"
             message_words = f"""SELECT c.id AS session_id FROM chats c WHERE EXISTS (
                 SELECT 1 FROM {messages} WHERE sm.session_id = c.id AND {spoken} AND ({in_message}) OFFSET 0)"""
-            given = {"entry": once()["s"] or [], "node": prompts + (once()["n"] or [])}
+            given = {"entry": once()["s"] or [], "node": prompts}
             if known is not None:
-                entry_pieces, node_pieces = given_rows("piece"), "SELECT * FROM prompts"
+                entry_pieces = given_rows("piece")
+                node_pieces = given_rows("native") + " UNION ALL SELECT * FROM prompts"
                 all_pieces, all_nodes = known["s"] is None, None in (known["n"], once()["n"])
                 given["piece"] = known["s"] or []
-                given["node"] += known["n"] or []
+                given["native"] = (once()["n"] or []) + (known["n"] or [])
             ours = {row["sdk_session_id"] for row in batch}
             given = {name: [row for row in rows if row["session_id"] in ours] for name, rows in given.items()}
         for name, rows in given.items():
@@ -3585,6 +3586,7 @@ def _search_content_page(
                           SELECT * FROM unnest(c.node_keys, c.node_times) k(row_key, ts)
                           UNION ALL {within_chat("n", "FALSE", "(SELECT node_pieces FROM in_each_chat)")}
                           UNION ALL SELECT p.row_key, p.ts FROM prompts p WHERE p.session_id = c.sdk_session_id
+                              AND (SELECT node_pieces FROM in_each_chat)  -- else they are among node_keys
                       ) k GROUP BY k.row_key, k.ts ORDER BY k.ts DESC, k.row_key DESC) k
                 CROSS JOIN LATERAL (
                     SELECT texts.content FROM {node_table}
@@ -3622,8 +3624,8 @@ def _search_content_page(
             if len(rows) < wanted and (ended_early or not indexed):
                 rows += in_batches(wanted - len(rows), untitled_chats()[largest if ended_early else 0:])
             return rows
-        # Four lists at most, as each looks the phrase up in the whole index: the newest
-        # chats, twice enough to fill the page going by those so far, with some to spare, and the rest.
+        # Four lists at most, as each looks the phrase up in the whole index: the newest chats,
+        # up to two that should fill the page going by the hits so far, and all the rest.
         # Chats that hold a phrase of rare words are likely too few for a page: one list of all.
         in_index = [word for word in words[:5] if re.search(r"[0-9a-z]{3}", word)]
         few = rare(in_index or words[:1])
