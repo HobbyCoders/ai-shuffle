@@ -1649,6 +1649,10 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # The host's taker of the plan usage the mod reports (see
         # ``CLAUDE_MOD_URL_ENV``), and the token for that route alone.
         self.plan_usage_sink = plan_usage_sink
+        # Called with (Claude folder, CLI session id) when a turn or the process
+        # ended, i.e. when nothing is about to read the CLI's transcript. Set by
+        # the host.
+        self.on_transcript_idle: Callable[[str, str], None] | None = None
         # The host's taker of the CLI's ``initialize`` reply payload (its
         # model list and version). Called once per spawned process; it must
         # not raise or block.
@@ -1824,7 +1828,20 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         sequenced = await self._recorder.record(event)
         if isinstance(event, (TurnComplete, ErrorEvent, Interrupted)):
             self._start_steer_scan(event.session_id)
+            self._transcript_idle()
         return sequenced
+
+    def _transcript_idle(self) -> None:
+        """Tell the host nothing is about to read this CLI's transcript."""
+        cli_session_id = self._surface_cli_session_id or self.cli_session_id
+        if self.on_transcript_idle is None or not cli_session_id:
+            return
+        try:
+            self.on_transcript_idle(self._child_env().get("CLAUDE_CONFIG_DIR") or os.path.join(
+                os.path.expanduser("~"), ".claude",
+            ), cli_session_id)
+        except Exception:  # noqa: BLE001 — housekeeping never fails a turn or a close
+            logger.debug("reporting an idle transcript failed", exc_info=True)
 
     async def _flush_events(self, sid: str) -> None:
         """Commit any batched deltas when a turn ends without a durable
@@ -2556,6 +2573,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             if proc is not None:
                 await self._end_process(proc, grace)
         finally:
+            if proc is not None:
+                self._transcript_idle()
             self._stop_stderr_tail()
             # Windows: whatever the CLI started, orphans included, ends here.
             close_job(job)

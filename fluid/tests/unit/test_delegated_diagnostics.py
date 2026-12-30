@@ -255,3 +255,33 @@ def test_the_new_events_round_trip_and_old_surface_rows_still_load() -> None:
     assert isinstance(old, DelegatedSurface)
     assert old.tools == ("Bash",)
     assert old.cli_version is None and old.child_env_overrides == {}
+
+
+# ─── The host hears when nothing is about to read the transcript ────────────
+
+
+async def test_the_host_hears_that_a_transcript_is_idle_after_a_turn_and_after_the_process(tmp_path) -> None:
+    config = str(tmp_path / "claude-config")
+    loop, _record = _loop(tmp_path, {"init": {"session_id": CLI_ID}}, env={"CLAUDE_CONFIG_DIR": config})
+    idle: list[tuple[str, str]] = []
+    loop.on_transcript_idle = lambda *where: idle.append(where)
+    try:
+        await _turn(loop)
+        assert idle == [(config, CLI_ID)]
+    finally:
+        await loop.aclose()
+    assert idle == [(config, CLI_ID)] * 2
+
+
+async def test_a_failing_transcript_listener_never_fails_the_turn(tmp_path) -> None:
+    loop, _record = _loop(tmp_path, {"init": {"session_id": CLI_ID}})
+
+    def broken(*_where: str) -> None:
+        raise OSError("no such disk")
+
+    loop.on_transcript_idle = broken
+    try:
+        events = await _turn(loop)
+    finally:
+        await loop.aclose()
+    assert any(isinstance(event, TurnComplete) for event in events)

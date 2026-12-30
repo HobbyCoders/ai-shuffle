@@ -858,6 +858,37 @@ def test_a_refused_huge_page_switch_never_fails_a_start(monkeypatch, capsys):
     assert "transparent huge pages" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("isolated", [False, True])
+def test_the_supervisor_holds_the_file_cache_only_under_agent_isolation(settings_factory, monkeypatch, isolated):
+    from app.core import page_cache
+
+    passes = []
+
+    class Ceiling:
+        def __init__(self, folders, report):
+            assert folders[0].name == "base"
+
+        def run_once(self):
+            passes.append(1)
+            if len(passes) == 1:
+                raise OSError("one bad pass")
+            runtime.STOP.set()
+
+    monkeypatch.setattr(page_cache, "FileCacheCeiling", Ceiling)
+    monkeypatch.setattr(page_cache, "INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(runtime, "isolation", lambda: Mock(ACTIVE=object() if isolated else None))
+    runtime.STOP.clear()
+    try:
+        thread = runtime.hold_file_cache(settings_factory())
+        if not isolated:
+            assert thread is None
+            return
+        thread.join(10)
+        assert not thread.is_alive() and len(passes) == 2
+    finally:
+        runtime.STOP.clear()
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="prctl is Linux-only")
 @pytest.mark.parametrize("allow,expected", [(False, "True 0"), (True, "False 1")])
 def test_supervisor_hardening_really_clears_dumpable(allow, expected):

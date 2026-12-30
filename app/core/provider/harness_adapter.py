@@ -1029,10 +1029,15 @@ class HarnessAdapter:
             # carry the owner's waiting message on a deny; a deny from Stop,
             # settle or a timeout carries nothing (#523). Plain attribute, so
             # an older fluid without the behaviour ignores it.
+            from app.core import page_cache
+            from app.core.owner_auth import container_marker_present
             from app.core.owner_confirm import deny_carries_steers
 
             self._engine.deny_carries_steers = deny_carries_steers
             self._engine.on_permission_abandoned = self._permission_abandoned
+            if container_marker_present():
+                # Its cached pages count as the container's memory (worker_memory.py).
+                self._engine.on_transcript_idle = page_cache.transcripts.finished
             desktop_sid = options.extra.get("app_session_id")
             if desktop_sid and not one_shot:
                 from app.core.pc_surface import ClaudeSurface

@@ -231,6 +231,38 @@ Native cold hydration uses a 32-row server cursor so libpq does not hold a
 second complete raw transcript beside the decoded tree. It still loads all
 nodes; this does not window away branches or change resume semantics.
 
+## Worker memory between bursts
+
+Docker shows a container's memory as `memory.current` minus `inactive_file`: its
+processes' own memory plus every cached file page that was used more than once.
+Four things keep that flat without anyone doing anything. All of them start with
+the app and run until it stops.
+
+- **Huge pages off** (`disable_huge_pages` in `app/core/startup.py` and
+  `docker/container_runtime.py`). Inherited by every child process.
+- **Idle database connections** (`close_idle` in `app/db/base.py`). A connection
+  nobody used for 3 minutes is closed while more than 6 are open; one older than
+  4 hours is replaced. Capacity, reserved and background shares do not change.
+  Opening one takes a few milliseconds.
+- **Finished transcripts** (`Transcripts` in `app/core/page_cache.py`). The
+  cached pages of a Claude CLI transcript are given back when its turn or process
+  ends, and those of older ones after a start and then hourly.
+- **A ceiling on cached database files** (`FileCacheCeiling`, same file), 1 GB,
+  looked at every 15 seconds. It gives back first what costs the least reading
+  for the memory it frees. Between two looks a large scan can pass it for a
+  moment. On a hard disk, which must not read the same pages over and over, it
+  rises to 2 GB at most while that happens. Container installs on cgroup v2 only;
+  elsewhere it does nothing.
+
+`app/core/worker_memory.py` runs them. With agent isolation on, the app's account
+cannot open the database's files, so the container supervisor holds the ceiling.
+An app update brings everything to the app itself; PostgreSQL's and Chromium's
+huge pages, and the ceiling under isolation, change at the next container restart.
+
+A `[FileCache]` line, at most every 6 hours, says how much was given back. Files
+that agents' own work caches (builds, `node_modules`, test databases) are not
+touched and still count in Docker's figure.
+
 ## Phase-1 baseline (2026-10-29)
 
 These are historical p75 observations, **not thresholds**. Seed shape and phone

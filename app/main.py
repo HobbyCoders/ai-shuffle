@@ -403,6 +403,9 @@ async def lifespan(app: FastAPI):
     # Shutdown cancels/awaits this with the other owned background tasks.
     from app.core.resume_memory import maintain_heap_memory
     bg_tasks.append(asyncio.create_task(maintain_heap_memory(), name="heap-reclaim"))
+    # Keeps idle database connections and cached files from piling up.
+    from app.core.worker_memory import maintain_worker_memory
+    bg_tasks.append(asyncio.create_task(maintain_worker_memory(), name="worker-memory"))
     # The first turn's tool-server imports, done off the event loop shortly
     # after the start.
     from app.core.query_options import warm_turn_imports_after_start

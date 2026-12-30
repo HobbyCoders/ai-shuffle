@@ -1106,6 +1106,35 @@ class Database:
                 self.lock.close()
 
 
+def hold_file_cache(settings):
+    """With agent isolation on, hold the ceiling on cached database files here.
+
+    Otherwise the app does it (app/core/worker_memory.py); under isolation its
+    account cannot open them and this process's can. A thread of its own: a slow
+    disk must not delay supervision. None when there is nothing to do.
+    """
+    if isolation().ACTIVE is None:
+        return None
+    from app.core import page_cache
+    bound = page_cache.FileCacheCeiling(
+        page_cache.postgres_folders(settings.effective_data_dir), report=_telemetry_log)
+
+    def hold():
+        failed = False
+        while not STOP.wait(page_cache.INTERVAL_SECONDS):
+            try:
+                bound.run_once()
+                failed = False
+            except Exception as error:  # the next pass tries again
+                if not failed:
+                    _telemetry_log(f"cached database files could not be given back this time ({type(error).__name__})")
+                failed = True
+
+    thread = threading.Thread(target=hold, name="file-cache", daemon=True)
+    thread.start()
+    return thread
+
+
 def image_dir():
     """The image's own /app/docker: image.json and the update trust key. Under
     a hand-over this file runs from an update, but those stay the image's."""
@@ -2368,6 +2397,7 @@ def run(settings, action, filename=None):
             raise RuntimeFailure(str(exc)) from exc
         select_chrome(child_env)
         app = start_app(command, cwd, child_env, updates and updates.root)
+        hold_file_cache(settings)
 
         def restart(current):
             nonlocal app

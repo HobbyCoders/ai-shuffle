@@ -1,0 +1,45 @@
+"""Keep the worker's memory flat between bursts, on its own.
+
+Started with the app and running until it stops: nothing to press or to schedule.
+What each step does and why is documented where it lives.
+"""
+from __future__ import annotations
+
+import asyncio
+import functools
+import logging
+from collections.abc import Callable
+
+from app.core import page_cache
+from app.core.config import settings
+from app.core.owner_auth import container_marker_present
+from app.db import base
+
+logger = logging.getLogger(__name__)
+
+
+def _steps() -> dict[str, Callable[[], object]]:
+    steps: dict[str, Callable[[], object]] = {"idle database connections": base.close_idle_connections}
+    # Cached files count as a container's memory, and only there.
+    if container_marker_present():
+        steps["finished transcripts"] = functools.partial(
+            page_cache.transcripts.run_once, settings.get_claude_projects_dir)
+        # With agent isolation on, this account cannot open the database's files and
+        # finds nothing; the container supervisor holds the ceiling then.
+        steps["cached database files"] = page_cache.FileCacheCeiling(
+            page_cache.postgres_folders(settings.effective_data_dir)).run_once
+    return steps
+
+
+async def maintain_worker_memory() -> None:
+    steps, failed = _steps(), set()
+    while True:
+        await asyncio.sleep(page_cache.INTERVAL_SECONDS)
+        for name, step in steps.items():
+            try:
+                await asyncio.to_thread(step)
+                failed.discard(name)
+            except Exception:
+                logger.log(logging.DEBUG if name in failed else logging.WARNING,
+                           "Worker memory: %s could not be given back this time", name, exc_info=True)
+                failed.add(name)
