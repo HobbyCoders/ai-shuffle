@@ -1,0 +1,69 @@
+{
+  "description": "ShowPage: eight pages of mixed height in one reply, one of them as tall as its window. Reopening the chat loads them all at once.",
+  "steps": [
+    {
+      "text": "Eight views of the numbers.",
+      "tool_calls": [
+        {
+          "name": "ShowPage",
+          "input": {
+            "title": "One bar",
+            "html": "<div style=\"display:flex;gap:8px;align-items:center;margin:4px 0\">A <div style=\"height:14px;border-radius:4px;background:var(--chart-1,#3b82f6);width:120px\"></div> 120</div>"
+          }
+        },
+        {
+          "name": "ShowPage",
+          "input": {
+            "title": "Latency",
+            "html": "<h3>Latency by release</h3><div style=\"display:flex;gap:8px;align-items:center;margin:4px 0\">0.42 <div style=\"height:14px;border-radius:4px;background:var(--chart-1,#3b82f6);width:95px\"></div> 95</div><div style=\"display:flex;gap:8px;align-items:center;margin:4px 0\">0.43 <div style=\"height:14px;border-radius:4px;background:var(--chart-1,#3b82f6);width:97px\"></div> 97</div><div style=\"display:flex;gap:8px;align-items:center;margin:4px 0\">0.44 <div style=\"height:14px;border-radius:4px;background:var(--chart-1,#3b82f6);width:210px\"></div> 210</div><div style=\"display:flex;gap:8px;align-items:center;margin:4px 0\">0.45 <div style=\"height:14px;border-radius:4px;background:var(--chart-1,#3b82f6);width:236px\"></div> 236</div>"
+          }
+        },
+        {
+          "name": "ShowPage",
+          "input": {
+            "title": "Long report",
+            "html": "<h3>Long report</h3><div style=\"height:6000px;border-left:4px solid var(--chart-2,#22c55e)\"></div><p>End of the report</p>"
+          }
+        },
+        {
+          "name": "ShowPage",
+          "input": {
+            "title": "Full-screen mockup",
+            "html": "<div style=\"box-sizing:border-box;height:100vh;padding:16px;border:1px solid var(--border,#888)\">As tall as its window</div>"
+          }
+        },
+        {
+          "name": "ShowPage",
+          "input": {
+            "title": "Wide table",
+            "html": "<div style=\"overflow-x:auto\"><table style=\"width:1600px;border-collapse:collapse\"><tr><td>column 1</td><td>column 2</td><td>column 3</td><td>column 4</td><td>column 5</td><td>column 6</td><td>column 7</td><td>column 8</td><td>column 9</td><td>column 10</td><td>column 11</td><td>column 12</td><td>column 13</td><td>column 14</td><td>column 15</td><td>column 16</td></tr></table></div>"
+          }
+        },
+        {
+          "name": "ShowPage",
+          "input": {
+            "title": "Drawn by script",
+            "html": "<div id=\"c\"></div><script>setTimeout(function(){for(var i=1;i<9;i++){var d=document.createElement('p');d.textContent='Row '+i;document.getElementById('c').append(d);}},120)</script>"
+          }
+        },
+        {
+          "name": "ShowPage",
+          "input": {
+            "title": "Regions",
+            "html": "<h3>Regions</h3><div style=\"display:flex;gap:8px;align-items:center;margin:4px 0\">North <div style=\"height:14px;border-radius:4px;background:var(--chart-1,#3b82f6);width:80px\"></div> 80</div><div style=\"display:flex;gap:8px;align-items:center;margin:4px 0\">South <div style=\"height:14px;border-radius:4px;background:var(--chart-1,#3b82f6);width:140px\"></div> 140</div><div style=\"display:flex;gap:8px;align-items:center;margin:4px 0\">East <div style=\"height:14px;border-radius:4px;background:var(--chart-1,#3b82f6);width:60px\"></div> 60</div><div style=\"display:flex;gap:8px;align-items:center;margin:4px 0\">West <div style=\"height:14px;border-radius:4px;background:var(--chart-1,#3b82f6);width:190px\"></div> 190</div>"
+          }
+        },
+        {
+          "name": "ShowPage",
+          "input": {
+            "title": "Progress",
+            "html": "<h3>Progress</h3><div style=\"display:flex;gap:8px;align-items:center;margin:4px 0\">Done <div style=\"height:14px;border-radius:4px;background:var(--chart-1,#3b82f6);width:180px\"></div> 180</div><div style=\"display:flex;gap:8px;align-items:center;margin:4px 0\">Left <div style=\"height:14px;border-radius:4px;background:var(--chart-1,#3b82f6);width:60px\"></div> 60</div>"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Those are all eight."
+    }
+  ]
+}

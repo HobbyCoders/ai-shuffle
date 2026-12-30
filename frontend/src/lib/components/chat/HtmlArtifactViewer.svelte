@@ -124,7 +124,8 @@
 	button:focus-visible, a:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 	button:disabled { opacity: .38; cursor: default; }
 	a[aria-disabled='true'] { opacity: .38; pointer-events: none; }
-	.segmented { display: flex; padding: 2px; border-radius: 7px; background: var(--ctl-track); box-shadow: inset 0 0 0 1px var(--ctl-edge-soft); }
+	/* Positioned from the start: the sliding thumb is measured as the dialog opens. */
+	.segmented { position: relative; display: flex; padding: 2px; border-radius: 7px; background: var(--ctl-track); box-shadow: inset 0 0 0 1px var(--ctl-edge-soft); }
 	.segmented button { height: 24px; padding: 0 10px; border-radius: 5px; font-size: 11.5px; font-weight: 500; }
 	.segmented.icons button { display: grid; place-items: center; width: 30px; padding: 0; }
 	.segmented button:hover:not(:disabled) { color: var(--foreground); }

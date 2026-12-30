@@ -74,7 +74,7 @@ def test_the_default_says_when_to_show_a_page_and_leaves_the_rest_to_the_tool():
         "Answer numbers that show a trend, comparison, breakdown or progress with a chart",
         "Call ShowPage for each",
         "one or two numbers need no visual",
-        "Only when asked for an .html file, write it and link it as above",
+        "When asked for an .html file, write it and link it as above instead of calling ShowPage",
     ):
         assert rule in section, rule
     # The layout and theme rules have one home, the tool's description.

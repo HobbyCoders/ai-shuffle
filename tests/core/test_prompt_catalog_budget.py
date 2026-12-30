@@ -75,10 +75,10 @@ def test_vault_guidance_has_one_owner(native):
 # sends; each ceiling is the measured size plus a small allowance for text that
 # varies by install. A description that grows past one is a cost every request
 # (eager/loaded tiers) or every load (deferred docs) pays: trim, don't raise.
-# ShowPage joined both tiers (+1,160 rendered, +1,271 JSON); the chat
-# instructions gave up 534 chars for it.
-NATIVE_EAGER_TOOLS_BUDGET = 21_174  # measured 21,008; was 20,150
-DELEGATED_LOADED_TOOLS_BUDGET = 7_035  # measured 7,002 JSON chars; was 5,900
+# ShowPage joined both tiers (+1,177 rendered, +1,288 JSON); the chat
+# instructions gave up 507 chars for it.
+NATIVE_EAGER_TOOLS_BUDGET = 21_174  # measured 21,025; was 20,150
+DELEGATED_LOADED_TOOLS_BUDGET = 7_035  # measured 7,019 JSON chars; was 5,900
 # Native rendered docs of the descriptions this diet shortened; was 30,512 total.
 DEFERRED_DOC_BUDGETS = {
     "mcp__chat-access__RequestChatAccess": 4_190,

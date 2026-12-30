@@ -874,6 +874,8 @@
 	}
 	@keyframes artifact-sweep { to { transform: translateX(100%); } }
 	@media (prefers-reduced-motion: reduce) { .html-artifact-pending::before { animation: none; } }
+	/* On touch the settled page has its row of controls below it. */
+	@media (pointer: coarse) { .html-artifact-pending { margin-bottom: 42px; } }
 
 	/* A task item shows its checkbox in place of the list bullet (#1813). */
 	.abody :global(li:has(> input[type='checkbox'])),

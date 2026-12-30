@@ -2,9 +2,11 @@
 	/**
 	 * An HTML artifact rendered as part of the reply: borderless on the thread
 	 * background, as wide as the text column, and as tall as its content. A
-	 * small control cluster appears on hover, focus or touch.
+	 * small control cluster appears on hover or focus; on touch it is a quiet
+	 * row below the page, where it covers nothing.
 	 */
 	import { tick, untrack } from 'svelte';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import { revealInTranscript } from '$lib/utils/transcript-reveal';
 	import {
 		HtmlPreviewSizer,
@@ -115,7 +117,8 @@
 	}
 	function onLoad() {
 		clearTimeout(giveUpTimer);
-		// A page that never reports (its bootstrap could not run) still shows.
+		// A page that has not reported (its bootstrap could not run, or the
+		// browser is busy) still shows; a late size is still taken.
 		giveUpTimer = setTimeout(() => { answered = true; sync(sizer.giveUp()); }, 1500);
 		if (sizer.settled) { answered = true; shown = true; }
 	}
@@ -139,6 +142,7 @@
 		dialog?.showModal();
 	}
 	function close() { dialog?.close(); expanded = false; }
+	closeOnPhoneBack('htmlPreview', () => expanded, close);
 	function toggleBeside() {
 		if (beside) htmlArtifactPanel.close(sessionId);
 		else if (href) htmlArtifactPanel.open(sessionId, { href, filename });
@@ -397,8 +401,22 @@
 	.close:hover { color: var(--foreground); background: var(--accent); }
 
 	@media (pointer: coarse) {
-		/* No hover on touch: the cluster stays, quieter, once the page shows. */
-		.html-artifact.revealed .controls { opacity: .92; transform: none; pointer-events: auto; }
+		/* No hover on touch, so the cluster always shows: a plain row under the
+		   page, never over it. It has its place while the page loads. */
+		.html-artifact { margin-bottom: 8px; }
+		.controls {
+			position: static;
+			width: fit-content;
+			max-width: 100%;
+			margin: 2px 0 0 auto;
+			padding: 0;
+			background: none;
+			backdrop-filter: none;
+			-webkit-backdrop-filter: none;
+			box-shadow: none;
+			transform: none;
+		}
+		.html-artifact.revealed .controls { opacity: 1; pointer-events: auto; }
 		.controls button, .controls a { width: 36px; height: 36px; }
 	}
 	@media (max-width: 600px) {

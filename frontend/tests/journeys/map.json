@@ -971,7 +971,7 @@
 			"journeys": ["show-page"],
 			"globs": [
 				"frontend/tests/journeys/show-page*",
-				"scripts/devloop/scenarios/show-page.json",
+				"scripts/devloop/scenarios/show-page*.json",
 				"app/core/show_page.py",
 				"app/core/artifact_access.py",
 				"app/api/artifacts.py",

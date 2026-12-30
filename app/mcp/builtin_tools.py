@@ -1839,11 +1839,12 @@ def _build_show_page_tool(tool: Any, pages: PageFiles, *, session_id: Optional[s
         "diagram, mockup, dashboard or small interactive demo. The app keeps its own copy, so "
         "write no file for it. Some readers get only your text: also state the answer and its key "
         "numbers there in a sentence or two, but put none of them in a table. The page is as wide "
-        "as the reply and as tall as its content: no outer card, page background, vh or 100% "
-        "heights, and wrap a wide table in overflow-x:auto. Prefer theme CSS vars with fallbacks: var(--foreground, #111), "
-        "--background, --muted-foreground, --border, --primary, --chart-1 to --chart-5. It is "
-        "sandboxed: inline CSS, JavaScript, SVG and data: images only, with system fonts; no "
-        "external resources, sibling files, network requests, forms, popups or storage.",
+        "as the reply and as tall as its content: no outer card, page background, font-family, vh "
+        "or 100% heights. Leave room for labels, and wrap a wide table in overflow-x:auto. Prefer "
+        "theme CSS vars with fallbacks: var(--foreground, #111), --background, --muted-foreground, "
+        "--border, --primary, --chart-1 to --chart-5. It is sandboxed: inline CSS, JavaScript, SVG "
+        "and data: images only; no external resources, sibling files, network requests, forms, "
+        "popups or storage.",
         {
             "type": "object",
             "properties": {

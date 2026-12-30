@@ -417,6 +417,49 @@ describe('HTML preview fit to content', () => {
 		expect([s.mode, s.height]).toEqual(['fit', 41_012]);
 	});
 
+	it('fits a page whose first size arrives after the fallback was shown', () => {
+		for (const [page, fitted] of [[40, HTML_PREVIEW_MIN_HEIGHT], [180, 180], [6000, 6000], [41_012, 41_012]]) {
+			const s = sizer();
+			expect(s.giveUp()).toBe('fixed');
+			expect([s.height, s.scrollable]).toEqual([HTML_PREVIEW_FALLBACK_HEIGHT, true]);
+			// Measured before the fallback resized the frame, then in it.
+			expect(s.report(page, HTML_PREVIEW_INITIAL_HEIGHT)).toBe('none');
+			expect(s.report(page, s.height)).toBe('resize');
+			expect([s.mode, s.height, s.scrollable]).toEqual(['fit', fitted, false]);
+		}
+		// Heard only once it is in the fallback frame.
+		const s = sizer();
+		s.giveUp();
+		expect(s.report(180, s.height)).toBe('resize');
+		expect([s.mode, s.height]).toEqual(['fit', 180]);
+	});
+
+	it('still pins a late page that follows its frame, and one that never reports', () => {
+		const s = sizer();
+		s.giveUp();
+		s.report(HTML_PREVIEW_INITIAL_HEIGHT, HTML_PREVIEW_INITIAL_HEIGHT);
+		expect(s.report(s.height, s.height)).toBe('fixed');
+		expect([s.height, s.scrollable]).toEqual([HTML_PREVIEW_FALLBACK_HEIGHT, true]);
+		expect(s.report(200, s.height)).toBe('none'); // Decided now.
+
+		const probed = sizer();
+		probed.giveUp();
+		expect(probed.report(probed.height, probed.height)).toBe('probe');
+		expect(probed.report(probed.height, probed.height)).toBe('fixed');
+		expect(probed.height).toBe(HTML_PREVIEW_FALLBACK_HEIGHT);
+
+		// Heard just before the time ran out: its probe still gets its answer.
+		const justInTime = sizer();
+		expect(justInTime.report(justInTime.height, justInTime.height)).toBe('probe');
+		expect(justInTime.giveUp()).toBe('none');
+		expect(justInTime.report(justInTime.height, justInTime.height)).toBe('fixed');
+
+		const silent = sizer();
+		silent.giveUp();
+		expect(silent.giveUp()).toBe('none');
+		expect([silent.mode, silent.height, silent.scrollable]).toEqual(['fixed', HTML_PREVIEW_FALLBACK_HEIGHT, true]);
+	});
+
 	it('falls back when a page reports more than the maximum height', () => {
 		const s = sizer();
 		s.report(400);

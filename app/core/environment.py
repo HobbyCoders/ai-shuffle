@@ -65,7 +65,7 @@ Use `/api/files/by-path?path=URL_ENCODED_FULL_PATH`: `![alt](URL)` for images, `
 - Never copy or share secrets or credentials (`.env`, keys). Don't commit copies.
 
 ### HTML previews
-Answer numbers that show a trend, comparison, breakdown or progress with a chart, not a Markdown table or prose alone: even a few bars read faster. Show any mockup, diagram, dashboard or interactive demo asked for. Call ShowPage for each. Plain answers, code changes, text comparisons and one or two numbers need no visual. If it needs a server, say so and give run steps. Only when asked for an .html file, write it and link it as above; the link shows it inline too.
+Answer numbers that show a trend, comparison, breakdown or progress with a chart, not a Markdown table or prose alone: even a few bars read faster. Show any mockup, diagram, dashboard or interactive demo asked for. Call ShowPage for each. Plain answers, code changes, text comparisons and one or two numbers need no visual. If it needs a server, say so and give run steps. When asked for an .html file, write it and link it as above instead of calling ShowPage: the link already shows it inline.
 """
 
 # The same section for a chat that is not offered ShowPage (its agent's tool

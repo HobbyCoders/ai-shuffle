@@ -479,6 +479,11 @@ export class HtmlPreviewSizer {
 	 * remembering.
 	 */
 	private awaiting = false;
+	/**
+	 * Pinned only because no size had arrived in time (`giveUp`). A busy or
+	 * throttled frame reports late, and that report still decides the height.
+	 */
+	private unheard = false;
 
 	/**
 	 * `height` reserves a remembered size and starts fitting from it. A
@@ -516,12 +521,21 @@ export class HtmlPreviewSizer {
 	report(raw: number, viewport?: number): HtmlPreviewSizerAction {
 		// Zero (height or viewport) is a document that has not laid out in its
 		// frame yet, not a real measurement.
-		if (this.mode === 'fixed' || !Number.isFinite(raw) || raw <= 0 || viewport === 0) return 'none';
+		if ((this.mode === 'fixed' && !this.unheard) || !Number.isFinite(raw) || raw <= 0 || viewport === 0) return 'none';
 		const height = Math.ceil(raw);
 		const measured = viewport !== undefined && Number.isFinite(viewport) && viewport > 0 ? Math.round(viewport) : this.height;
 		// Measured in a frame size that has since changed: the page measures
 		// again once the resize reaches it (the bootstrap reports on resize).
-		if (Math.abs(measured - this.height) > STALE_TOLERANCE) return 'none';
+		if (Math.abs(measured - this.height) > STALE_TOLERANCE) {
+			// The pin moved the frame under a late page: what it measured before
+			// tells, once it measures again, whether it follows its frame.
+			if (this.unheard) this.probeBase = { height, viewport: measured };
+			return 'none';
+		}
+		if (this.unheard) {
+			this.unheard = false;
+			this.mode = this.probeBase.viewport ? 'probing' : 'measuring';
+		}
 		const previous = this.previous;
 		this.previous = { height, viewport: measured };
 		if (this.mode === 'probing' || this.awaiting) {
@@ -582,10 +596,11 @@ export class HtmlPreviewSizer {
 		return this.fit(height);
 	}
 
-	/** The page never reported a size (its bootstrap could not run): show it scrollable. */
+	/** No size yet: show the page scrollable. For good if its bootstrap could not run, else until it reports. */
 	giveUp(): HtmlPreviewSizerAction {
-		if (this.settled) return 'none';
-		if (this.mode === 'probing') return this.probeExpired();
+		// A probe has its own time limit; cut short, it would miss the answer.
+		if (this.settled || this.mode === 'probing') return 'none';
+		this.unheard = true;
 		return this.pin();
 	}
 
