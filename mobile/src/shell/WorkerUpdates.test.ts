@@ -176,6 +176,19 @@ describe('checking from the phone', () => {
 		expect(answer).not.toMatch(/every/i);
 	});
 
+	it('gives a worker that was seen checking time to answer when one reading of it fails', async () => {
+		const silent = nas({ phase: 'unknown', supported: false, checked_at: undefined });
+		await openSheet(snap([pc(), nas()]));
+		await fireEvent.click(await next(/^Check for updates/));
+		await becomes(snap([pc(ran), nas({ phase: 'checking' })]));
+		await becomes(snap([pc(ran), silent]));
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(await next(/^Checking…/)).toBeTruthy();
+		await becomes(snap([pc(ran), nas(ran)]));
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect((await next(/^Check for updates/)).textContent).toContain('Every worker is up to date');
+	});
+
 	it.each([
 		['could not be read', { phase: 'unknown', supported: false, checked_at: null }],
 		['was offline', { phase: 'unsupported', supported: false, online: false, checked_at: null }]

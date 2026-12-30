@@ -31,8 +31,10 @@ export const refusedCheck = ({ results }: Receipt) =>
 export const checkError = (w: Worker) =>
 	w.error || (w.phase === 'error' ? 'Update check failed' : w.phase === 'image-required' ? w.message || 'Needs a new Docker image' : '');
 
-/** The worker's own word for it: a newer `checked_at`, or having been seen at it when it reports none. */
+/** The worker's own word for it: a newer `checked_at`, or having been seen at it when it reports none.
+ *  One that cannot be read says nothing. */
 function ran(w: Worker, sent: SentCheck): boolean {
+	if (w.phase === 'unknown') return false;
 	const before = sent.before.get(w.device_id);
 	return typeof w.checked_at === 'number' ? before !== undefined && w.checked_at > (before ?? 0) : sent.seen.has(w.device_id);
 }
