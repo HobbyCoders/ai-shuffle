@@ -116,23 +116,18 @@ def _totals_for(sdk_session_id: str) -> Optional[Dict[str, int]]:
     which must not be confused with "zero", or the backfill would wipe whatever
     the old path did manage to record.
     """
+    from app.db import fluid_event_store
     from app.db.base import get_db
 
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT event FROM fluid_session_events WHERE session_id = %s "
-            "ORDER BY seq",
-            (sdk_session_id,),
-        )
-        rows = cursor.fetchall()
+        rows = fluid_event_store.read(conn.cursor(), sdk_session_id)
 
     if not rows:
         return None
 
     totals = {c: 0 for c in _COLUMNS}
     for row in rows:
-        event = _as_dict(row["event"] if hasattr(row, "keys") else row[0])
+        event = _as_dict(row["event"])
         cls = event.get("_cls")
         if cls == _USAGE_CLS:
             totals["total_tokens_in"] += _int(event.get("input_tokens"))

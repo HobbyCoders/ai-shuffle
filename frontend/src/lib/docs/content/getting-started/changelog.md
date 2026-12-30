@@ -14,9 +14,11 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 - A message you send while an agent works is read as soon as the running step finishes, before the agent starts anything else.
 - **Send now** on a waiting message replaces **Interrupt**. It stops the current step and the agent carries on with your message in the same turn. Background work keeps running.
+- Agents show charts, diagrams and mockups right in the chat, and more often answer numbers with a chart. The chat keeps its own copy, so a page still shows after its file or worktree is gone, and no file is left in your project.
 - With Claude, a message sent just as the agent starts several steps at once reaches it unaltered. The agent could take such a message for a fake one and doubt it.
 - A message sent from your phone or another worker to a chat that is already working shows at once on every screen that has the chat open. It used to appear only when the agent read it.
 - Scrolling up with the scrollbar, the keyboard or a middle click while a reply streams keeps your place. The chat no longer pulls you back to the bottom.
+- A chat you are watching stays at its newest line. It could stop following by itself when a run of tool calls folded, and then open far above the end the next time.
 - A long chat opens on its newest messages and brings in the earlier ones a page at a time, before you reach them. Scrolling up no longer stops or jumps at the top of what is loaded. A page that cannot be read is tried again by itself, then **Try again** appears.
 - While an agent thinks or works, the chat shows a small pill with an animated dot grid in your theme's colours. Thinking pulses outwards; working draws sparks inwards. It is one pill with one timer: while the agent thinks it says **Thinking for**, and pressing it opens the thought as it is written. A finished thought joins the turn's other steps.
 - The running tasks list names each swarm agent as it finishes, without opening the swarm. An agent or swarm that has run for ten minutes shows its last activity, and a warning after 30 quiet minutes.
@@ -51,6 +53,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - Words you dictate with the hotkey in one chat no longer land in another chat you open meanwhile. Words that can't be placed or copied stay on screen with **Copy**.
 - Approvals wait while a chat is disconnected: the buttons are off and say **Reconnect to answer**, so an answer that never arrived is not shown as approved.
 - A renamed chat keeps its new name. Renaming a chat that another worker runs now renames it on that worker, or says why it could not (both workers need this update), and an open or reopened chat no longer shows the old name at the top.
+- The database grows more slowly. A chat you have not used for a week has its stored tool details compressed in the background, starting a day after the update. Nothing is removed: the chat opens, searches, forks and continues as before. Before you go back to an older version, run `python -m app.maintenance.fluid_event_blocks --unpack`; older versions cannot read the compressed details.
 
 ### Agents and providers
 

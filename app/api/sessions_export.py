@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Depends, Query, status, Request, U
 
 from app.db import database
 from app.db.async_database import run_sync
+from app.db.event_blocks import DamagedBlockError
 from app.api.auth import require_admin, require_auth, get_api_user_from_request
 from app.core.project_utils import get_project_working_dir
 from app.api.sessions_helpers import (
@@ -86,6 +87,8 @@ async def _load_export_messages(session: dict, working_dir: str) -> list:
                 )
             if messages:
                 return messages
+        except DamagedBlockError:
+            raise  # Any other source would export the chat with a part missing.
         except Exception:
             logger.exception("Failed to load transcript for export session %s", session_id)
 
@@ -141,7 +144,7 @@ async def _load_jsonl_content(session: dict, working_dir: str) -> str:
                 entries = await run_sync(
                     _load_entries_by_session_id_sync, sdk_session_id
                 )
-        except HTTPException:
+        except (HTTPException, DamagedBlockError):
             raise
         except Exception:
             logger.exception("Failed to load JSONL transcript for session %s", session_id)

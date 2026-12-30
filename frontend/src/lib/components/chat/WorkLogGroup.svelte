@@ -42,6 +42,7 @@
 	import { reducedMotion } from '$lib/motion/spring';
 	import type { GalleryMedia } from '$lib/utils/media-gallery';
 	import { isTaskWake, type WorkLogEntry, type WorkLogRun, type WorkLogSequenceEntry } from '$lib/utils/work-log';
+	import { shownPage } from '$lib/utils/shown-page';
 	import { foldState, type FoldState } from '$lib/stores/session/fold-state';
 	import { openRunKeys, parseRange, rangeId, rangesOver, reconcileRanges, type RunSpan } from './run-fold-ranges';
 
@@ -602,9 +603,15 @@
 		return entry.message.role === 'assistant' && (entry.message.type === 'text' || !entry.message.type);
 	}
 
+	/** A page the agent showed is part of its reply, so one that opens the turn is headed like it. */
+	const opensWithPage = $derived.by(() => {
+		const first = sequence.find((entry) => rowVisible(entry));
+		return !!first && shownPage(first.message) !== null;
+	});
+
 	/** The reply whose name line moves up to head the turn; it then leaves its own out. */
 	const namedReply = $derived(
-		speaker && mode === 'settled' && foldable
+		speaker && mode === 'settled' && (foldable || opensWithPage)
 			? sequence.find((entry) => isAssistantProse(entry) && entry.message.content?.trim() && rowVisible(entry))
 			: undefined
 	);
@@ -624,8 +631,8 @@
 	<div class="worklog-measure" bind:this={contentEl}>
 	{#if sequence.length > 0}
 		<!-- One keyed row list for live and settled: settling must not remount rows. -->
+		{#if namedReply && speaker}{@render speaker(namedReply.message)}{/if}
 		{#if mode === 'settled' && foldable}
-			{#if namedReply && speaker}{@render speaker(namedReply.message)}{/if}
 			{#if open}
 				<button
 					type="button"

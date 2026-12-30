@@ -35,6 +35,7 @@ from app.core.system_message_filter import is_hidden_system_subtype
 from app.core.turn_recorder import _build_event, _truncate
 from app.db import session_events as session_events_db
 from app.db import sessions as sessions_db
+from app.db.event_blocks import DamagedBlockError
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +164,8 @@ def _load_legacy_history(session_id: str, *, raise_on_error: bool = False) -> Li
                 working_dir = resolve_working_dir(dict(session))
                 msgs, _usage = fluid_live_messages(sdk_session_id, working_dir)
                 return msgs
+        except DamagedBlockError:
+            raise  # Never seed the event log with part of the chat.
         except Exception:
             logger.warning(
                 "[history_backfill] fluid transcript load failed for %s", session_id,

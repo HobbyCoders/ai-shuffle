@@ -324,7 +324,8 @@ class Settings(BaseSettings):
     # They are reconstructible from the completed ToolUse rows and the node
     # tree, so the maintenance pass drops them once a session has been idle
     # this many days. Everything else in the log is evidence and is kept, Usage
-    # in particular (it backs the accounting backfill). 0 disables pruning.
+    # in particular (it backs the accounting backfill); that is packed into
+    # compressed blocks (app/db/fluid_event_store.py). 0 disables both.
     # PR 3: migrate this area-owned legacy behaviour field.
     fluid_event_retention_days: int = 7
 

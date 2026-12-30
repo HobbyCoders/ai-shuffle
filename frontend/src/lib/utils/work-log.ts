@@ -29,6 +29,7 @@ import { isTransientProviderRetry } from '$lib/utils/provider-retry';
 import { isRefusalFailure } from '$lib/utils/provider-failure';
 import { displayToolName } from './tool-icons';
 import { isGenerationChoiceRow } from './generation-choice';
+import { shownPage } from './shown-page';
 import { isSwarmTool, parseSwarm, resolveSwarm, type SwarmSnapshot } from './swarm';
 import { handoffEpisodes, isHandoffTool, sameHandoffs, type HandoffEpisodes } from './handoff-episodes';
 import { notesFromToolMessage } from './note-tool';
@@ -334,7 +335,9 @@ function isSpecialTool(msg: ChatMessage): boolean {
 		msg.toolName === 'AskUserQuestion' ||
 		msg.toolName === 'AskUser' ||
 		// A generation choice card asks the reader to pick (#379).
-		isGenerationChoiceRow(msg)
+		isGenerationChoiceRow(msg) ||
+		// The page is part of the answer; a failed call folds like any other.
+		shownPage(msg) !== null
 	);
 }
 

@@ -329,26 +329,21 @@ async def reconcile_engine_pending(
 def _subagent_event_rows(fluid_session_id: str) -> List[Dict[str, Any]]:
     """Every ``SubagentEvent`` row of one fluid session, oldest first.
 
-    Narrowed in SQL by ``event ->> '_cls'`` so a session with a hundred
-    thousand delta rows still costs one small result set. (The test shim
-    rewrites ``->>`` to ``json_extract``; this predicate is the shape it
-    documents as supported.)
+    Narrowed in the database by class, so a session with a hundred thousand
+    delta rows still costs one small result set. A damaged block raises: half
+    a log would name tasks as orphans that did finish.
     """
     if not fluid_session_id:
         return []
+    from app.db import fluid_event_store
+
     try:
-        from app.db.base import get_db, rows_to_list
+        from app.db.base import get_db
 
         with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """SELECT seq, event FROM fluid_session_events
-                     WHERE session_id = %s
-                       AND event ->> '_cls' = 'SubagentEvent'
-                     ORDER BY seq""",
-                (fluid_session_id,),
-            )
-            return rows_to_list(cursor.fetchall())
+            return fluid_event_store.read(conn.cursor(), fluid_session_id, classes=("SubagentEvent",))
+    except fluid_event_store.DamagedBlockError:
+        raise
     except Exception:  # noqa: BLE001 — an unreadable log repairs nothing.
         logger.debug(
             "pending_reconcile: subagent-event read failed for %s",
@@ -401,28 +396,17 @@ def orphan_pending_ids(fluid_session_id: str) -> List[str]:
 
 def _max_event_seq(fluid_session_id: str) -> int:
     try:
+        from app.db import fluid_event_store
         from app.db.base import get_db
 
         with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT MAX(seq) FROM fluid_session_events WHERE session_id = %s",
-                (fluid_session_id,),
-            )
-            row = cursor.fetchone()
+            return fluid_event_store.last_seq(conn.cursor(), fluid_session_id) or 0
     except Exception:  # noqa: BLE001
         logger.debug(
             "pending_reconcile: max-seq read failed for %s", fluid_session_id,
             exc_info=True,
         )
         return -1
-    if row is None:
-        return 0
-    value = row[0] if not isinstance(row, dict) else list(row.values())[0]
-    try:
-        return int(value or 0)
-    except (TypeError, ValueError):
-        return 0
 
 
 def repair_fluid_pending_log(

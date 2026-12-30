@@ -1862,6 +1862,16 @@ def turn_stopped(turn: Optional[Dict[str, Any]]) -> bool:
 
 def sessions_with_failed_latest_turn(session_ids: List[str]) -> set:
     """Of ``session_ids``, those whose latest turn that ran ended in a failure."""
+    if len(session_ids) > _FAILED_READ_CHUNK:
+        # A whole-catalog read (the runtime summary scan) asks for every idle
+        # chat. Rank only the turns of the few that can say "failed": an aborted
+        # turn, one with an error, or a failed baseline (see ``turn_failed``).
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT session_id FROM turns WHERE state = 'aborted' OR error IS NOT NULL "
+                           "UNION SELECT id FROM sessions WHERE outcome_baseline_failed = TRUE")
+            candidates = {row["session_id"] for row in cursor.fetchall()}
+        session_ids = [sid for sid in session_ids if sid in candidates]
     return {sid for sid, outcome in latest_turn_outcomes(session_ids).items() if outcome == "failed"}
 
 

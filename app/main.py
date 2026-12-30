@@ -20,6 +20,7 @@ from starlette.requests import ClientDisconnect
 
 from app.core.config import settings
 from app.core.cors import configured_origins
+from app.db.event_blocks import DamagedBlockError
 # Takes the desktop listener token out of the environment before anything can
 # spawn a child process that would inherit it.
 from app.core import desktop_listener  # noqa: F401
@@ -582,6 +583,14 @@ async def client_disconnect_handler(request: Request, exc: Exception):
     # This line is the record; AccessLogMiddleware adds no "400" line for it.
     request.state.client_disconnected = True
     return Response(status_code=400)
+
+
+@app.exception_handler(DamagedBlockError)
+async def damaged_history_handler(request: Request, exc: Exception):
+    # Every reader raises it rather than answer with part of a chat; the text
+    # names the chat and the events that cannot be read.
+    logger.error("%s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(status_code=500, content={"detail": str(exc)})
 
 
 @app.exception_handler(Exception)

@@ -19,6 +19,7 @@ import {
 	turnDurationMs,
 	parkedSendTurnId,
 	isProtectedProse,
+	isProtectedRow,
 	type DisplayItem,
 	type WorkLogEntry
 } from './work-log';
@@ -1847,6 +1848,32 @@ describe('live runs', () => {
 			const shown = collapsedVisibleMessages(buildDisplayItems(rows, LIVE));
 			expect(shown).toEqual([prompt, finding, worker, started, steer]);
 		});
+	});
+});
+
+describe('a page shown with ShowPage', () => {
+	const call = (over: Partial<ChatMessage>) => tool({
+		toolName: 'mcp__builtins__ShowPage', toolInput: { title: 'Weekly signups' }, ...over
+	});
+	const page = () => call({ toolStatus: 'complete', toolResult: JSON.stringify({ success: true, page_id: 'a'.repeat(64) }) });
+
+	it('stays in view beside the answer, live and settled, while the work around it folds', () => {
+		const prompt = user('How did signups go?');
+		const [shown, answer] = [page(), text('Signups doubled.')];
+		const failed = call({ toolStatus: 'error', toolResult: '{"success": false}' });
+		expect(isProtectedRow(shown)).toBe(true);
+		expect(isProtectedRow(failed)).toBe(false);
+		for (const options of [LIVE, SETTLED]) {
+			const items = buildDisplayItems([prompt, tool(), failed, shown, tool(), answer], options);
+			expect(collapsedVisibleMessages(items).filter((m) => m !== prompt)[0], JSON.stringify(options)).toBe(shown);
+			expect(collapsedVisibleMessages(items)).toContain(answer);
+		}
+	});
+
+	it('stays in view when it ends the turn', () => {
+		const shown = page();
+		const items = buildDisplayItems([user('Chart it'), tool(), text('Signups doubled.'), shown], SETTLED);
+		expect(collapsedVisibleMessages(items)).toContain(shown);
 	});
 });
 

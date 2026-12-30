@@ -54,6 +54,7 @@
   "DeployStatus": [{"type": "object", "properties": {"pr": {"type": "integer", "minimum": 1}, "commit": {"type": "string"}}, "additionalProperties": false}],
   "WorktreeReport": [{"type": "object", "properties": {"project": {"type": "string"}, "reclaimable_only": {"type": "boolean"}, "include_retired": {"type": "boolean"}}, "additionalProperties": false}],
   "HandOffSession": [{"type": "object", "properties": {"worker": {"type": "string"}, "note": {"type": "string"}, "cancel": {"type": "boolean"}}, "additionalProperties": false}],
+  "ShowPage": [{"type": "object", "properties": {"title": {"type": "string"}, "html": {"type": "string"}, "path": {"type": "string"}}, "required": ["title"], "additionalProperties": false}],
   "WorkingRecord": [{"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "get", "add", "resolve"]}, "kind": {"type": "string", "enum": ["goal", "decision", "pending", "needs_owner"]}, "content": {"type": "string", "maxLength": 2000}, "item_id": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "include_resolved": {"type": "boolean"}}, "required": ["action"], "additionalProperties": false}],
   "FindPlugins": [{"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"], "additionalProperties": false}],
   "CheckPlugin": [{"type": "object", "properties": {"path": {"type": "string"}, "plugin_id": {"type": "string"}}, "additionalProperties": false}],
@@ -175,6 +176,7 @@
    {"name": "mcp__builtins__DeployStatus", "tier": "deferred", "risk": "safe", "source": "inproc", "code_mode": true, "discoverable": true, "requires": [], "schema": 0},
    {"name": "mcp__builtins__WorktreeReport", "tier": "deferred", "risk": "safe", "source": "inproc", "code_mode": true, "discoverable": true, "requires": [], "schema": 0},
    {"name": "mcp__builtins__HandOffSession", "tier": "deferred", "risk": "write", "source": "inproc", "code_mode": true, "discoverable": true, "requires": [], "schema": 0},
+   {"name": "mcp__builtins__ShowPage", "tier": "loaded", "risk": "safe", "source": "inproc", "code_mode": true, "discoverable": true, "requires": [], "schema": 0},
    {"name": "mcp__builtins__WorkingRecord", "tier": "deferred", "risk": "write", "source": "inproc", "code_mode": true, "discoverable": true, "requires": [], "schema": 0},
    {"name": "mcp__builtins__FindPlugins", "tier": "deferred", "risk": "safe", "source": "inproc", "code_mode": true, "discoverable": true, "requires": [], "schema": 0},
    {"name": "mcp__builtins__CheckPlugin", "tier": "deferred", "risk": "safe", "source": "inproc", "code_mode": true, "discoverable": true, "requires": [], "schema": 0},
@@ -274,6 +276,7 @@
    {"name": "mcp__builtins__DeployStatus", "tier": "deferred", "schema": 0},
    {"name": "mcp__builtins__WorktreeReport", "tier": "deferred", "schema": 0},
    {"name": "mcp__builtins__HandOffSession", "tier": "deferred", "schema": 0},
+   {"name": "mcp__builtins__ShowPage", "tier": "loaded", "schema": 0},
    {"name": "mcp__builtins__WorkingRecord", "tier": "deferred", "schema": 0},
    {"name": "mcp__builtins__FindPlugins", "tier": "deferred", "schema": 0},
    {"name": "mcp__builtins__CheckPlugin", "tier": "deferred", "schema": 0},
@@ -347,6 +350,7 @@
   "antigravity-code": [
    {"name": "mcp__builtins__Task", "tier": "loaded", "schema": 0},
    {"name": "mcp__builtins__Monitor", "tier": "loaded", "schema": 0},
+   {"name": "mcp__builtins__ShowPage", "tier": "loaded", "schema": 0},
    {"name": "LoadTools", "tier": "loaded", "schema": 0},
    {"name": "CallTool", "tier": "loaded", "schema": 0}
   ],
@@ -386,6 +390,7 @@
    {"name": "mcp__builtins__DeployStatus", "tier": "loaded", "schema": 0},
    {"name": "mcp__builtins__WorktreeReport", "tier": "loaded", "schema": 0},
    {"name": "mcp__builtins__HandOffSession", "tier": "loaded", "schema": 0},
+   {"name": "mcp__builtins__ShowPage", "tier": "loaded", "schema": 0},
    {"name": "mcp__builtins__WorkingRecord", "tier": "loaded", "schema": 0},
    {"name": "mcp__builtins__FindPlugins", "tier": "loaded", "schema": 0},
    {"name": "mcp__builtins__CheckPlugin", "tier": "loaded", "schema": 0},
@@ -456,6 +461,7 @@
   ],
   "antigravity-chat": [
    {"name": "mcp__builtins__Task", "tier": "loaded", "schema": 0},
+   {"name": "mcp__builtins__ShowPage", "tier": "loaded", "schema": 0},
    {"name": "mcp__attachments__Read", "tier": "loaded", "schema": 0},
    {"name": "LoadTools", "tier": "loaded", "schema": 0},
    {"name": "CallTool", "tier": "loaded", "schema": 0}
@@ -488,6 +494,7 @@
    {"name": "mcp__builtins__UseUsageReset", "tier": "loaded", "schema": 0},
    {"name": "mcp__builtins__DeployStatus", "tier": "loaded", "schema": 0},
    {"name": "mcp__builtins__HandOffSession", "tier": "loaded", "schema": 0},
+   {"name": "mcp__builtins__ShowPage", "tier": "loaded", "schema": 0},
    {"name": "mcp__builtins__WorkingRecord", "tier": "loaded", "schema": 0},
    {"name": "mcp__builtins__Remember", "tier": "loaded", "schema": 0},
    {"name": "mcp__builtins__Recall", "tier": "loaded", "schema": 0},

@@ -41,23 +41,27 @@ def _patch_db(monkeypatch, rowcounts: List[int]) -> RecordingCursor:
 
 
 class TestDeleteFluidSessionData:
-    def test_purges_all_three_fluid_tables(self, monkeypatch):
-        """Nodes, events and the session row itself — the row LAST, since
-        ``cli_session_id`` lives on it and callers read it first."""
-        cur = _patch_db(monkeypatch, rowcounts=[41, 12, 1])
+    def test_purges_all_fluid_tables(self, monkeypatch):
+        """The session row, nodes, and events with their packed blocks. The
+        chat's lock comes first, then the row: whoever moves or stores events
+        takes them in that order, so another one could deadlock."""
+        # One per statement: lock, session, nodes, lock again, events, blocks.
+        cur = _patch_db(monkeypatch, rowcounts=[1, 1, 12, 1, 41, 0])
 
         removed = ft.delete_fluid_session_data(FLUID_SID)
 
         assert removed == 54
-        deletes = [(sql, params) for sql, params in cur.executed if "DELETE" in sql]
-        assert len(deletes) == 3
+        assert "pg_advisory_xact_lock" in cur.executed[0][0]
+        deletes =[(sql, params) for sql, params in cur.executed if "DELETE" in sql]
+        assert len(deletes) == 4
         tables = [sql.split("FROM")[1].split("WHERE")[0].strip() for sql, _ in deletes]
         assert set(tables) == {
             "fluid_session_nodes",
             "fluid_session_events",
+            "fluid_session_event_blocks",
             "fluid_sessions",
         }
-        assert tables[-1] == "fluid_sessions"
+        assert tables[0] == "fluid_sessions"
         for _sql, params in deletes:
             assert params == (FLUID_SID,)
 

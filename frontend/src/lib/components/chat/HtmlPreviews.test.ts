@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AssistantMessage from './AssistantMessage.svelte';
 import HtmlPreview from './HtmlPreview.svelte';
 import {
+	HTML_PREVIEW_FALLBACK_HEIGHT,
 	HTML_PREVIEW_INITIAL_HEIGHT,
 	HTML_PREVIEW_METHODS,
 	loadHtmlPreview
@@ -14,6 +15,11 @@ import PreviewSession from './test-fixtures/PreviewSession.svelte';
 vi.mock('$lib/utils/htmlPreview', async (original) => ({
 	...(await original<typeof import('$lib/utils/htmlPreview')>()),
 	loadHtmlPreview: vi.fn()
+}));
+const back = vi.hoisted(() => ({ steps: [] as { isOpen: () => boolean; close: () => void }[] }));
+vi.mock('$lib/navigation/close-on-back.svelte', async (original) => ({
+	...(await original<typeof import('$lib/navigation/close-on-back.svelte')>()),
+	closeOnPhoneBack: (_marker: string, isOpen: () => boolean, close: () => void) => { back.steps.push({ isOpen, close }); }
 }));
 const load = vi.mocked(loadHtmlPreview);
 const href = '/api/files/by-path?path=%2Fwork%2Fdemo.html';
@@ -66,6 +72,22 @@ describe('HTML artifacts inline in the reply', () => {
 		const pending = view.container.querySelector('.html-artifact-pending') as HTMLElement;
 		expect(pending.style.height).toBe(`${HTML_PREVIEW_INITIAL_HEIGHT}px`);
 		expect(pending.textContent).toContain('demo.html');
+	});
+
+	it('holds the place of a page still being made, then shows it in the same preview', async () => {
+		load.mockResolvedValue('<h1>Stored</h1>');
+		const view = render(HtmlPreview, { href: null, filename: 'Signups.html', sessionId: 'chat-1' });
+		await tick();
+		const figure = view.container.querySelector('figure');
+		expect(view.container.querySelector('.skeleton')?.textContent).toContain('Signups.html');
+		expect(load).not.toHaveBeenCalled();
+		const page = `/api/v1/artifacts/${'d'.repeat(64)}`;
+		await view.rerender({ href: page, filename: 'Signups.html', sessionId: 'chat-1' });
+		await waitFor(() => expect(frameOf(view.container)).not.toBeNull());
+		expect(load).toHaveBeenCalledWith(page, expect.any(AbortSignal), 'chat-1');
+		expect(view.container.querySelector('figure')).toBe(figure);
+		expect(frameOf(view.container)!.getAttribute('sandbox')).toBe('allow-scripts');
+		expect(frameOf(view.container)!.hasAttribute('src')).toBe(false);
 	});
 
 	it('keeps the loaded frame when scrolling or composing updates the session store', async () => {
@@ -180,6 +202,35 @@ describe('HTML artifacts inline in the reply', () => {
 		await fireEvent.click(inside.getByRole('button', { name: 'Close HTML preview' }));
 		expect(dialog.open).toBe(false);
 		expect(view.container.querySelectorAll('iframe')).toHaveLength(1);
+	});
+
+	it('closes the expanded page on the phone\'s Back', async () => {
+		load.mockResolvedValue('<p>Dialog preview</p>');
+		back.steps.length = 0;
+		const view = render(HtmlPreview, { href: uniqueHref(), filename: 'demo.html', sessionId: 'chat-1' });
+		await waitFor(() => expect(frameOf(view.container)).not.toBeNull());
+		const [step] = back.steps;
+		expect(step.isOpen()).toBe(false);
+		await fireEvent.click(view.getByRole('button', { name: 'Expand HTML preview' }));
+		expect(step.isOpen()).toBe(true);
+		step.close();
+		expect(step.isOpen()).toBe(false);
+		expect((view.container.querySelector('dialog') as HTMLDialogElement).open).toBe(false);
+	});
+
+	it('fits a page whose size arrives after the loading time ran out', async () => {
+		vi.useFakeTimers();
+		load.mockResolvedValue('<p>Slow</p>');
+		const view = render(HtmlPreview, { href: uniqueHref(), filename: 'slow.html', sessionId: 'chat-1' });
+		await vi.advanceTimersByTimeAsync(10);
+		const frame = frameOf(view.container)!;
+		await fireEvent.load(frame);
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(clipOf(view.container).style.height).toBe(`${HTML_PREVIEW_FALLBACK_HEIGHT}px`);
+		send(frame, size(180));
+		await tick();
+		expect(clipOf(view.container).style.height).toBe('180px');
+		expect(view.container.querySelector('figure')!.classList.contains('fixed')).toBe(false);
 	});
 
 	it('aborts pending loads on unmount', () => {

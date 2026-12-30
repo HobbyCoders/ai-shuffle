@@ -12,9 +12,10 @@ export class HtmlArtifactSource {
 	error = $state('');
 	revision = $state(0);
 	downloadUrl = $state('');
-	#target: () => { href: string; sessionId?: string | null };
+	#target: () => { href: string | null; sessionId?: string | null };
 
-	constructor(target: () => { href: string; sessionId?: string | null }) {
+	/** `href` is null while the page is still being made: it stays loading. */
+	constructor(target: () => { href: string | null; sessionId?: string | null }) {
 		this.#target = target;
 		// Store-backed prop getters can track a whole session object (draft,
 		// scroll). Scalar deriveds keep unchanged identities from reloading.
@@ -29,6 +30,7 @@ export class HtmlArtifactSource {
 			this.loading = true;
 			this.error = '';
 			this.source = '';
+			if (!url) return;
 			loadHtmlPreview(url, controller.signal, owner).then((html) => {
 				if (!controller.signal.aborted) { this.source = html; this.loading = false; }
 			}).catch((reason: unknown) => {
@@ -52,7 +54,7 @@ export class HtmlArtifactSource {
 	/** Forget a remembered 404 and fetch again. */
 	reload = () => {
 		const { href, sessionId } = this.#target();
-		retryHtmlPreview(href, sessionId);
+		if (href) retryHtmlPreview(href, sessionId);
 		this.revision += 1;
 	};
 }

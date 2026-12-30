@@ -285,6 +285,9 @@ class _FakeCursor:
         if self._conn.ping_error is not None:
             raise self._conn.ping_error
 
+    def fetchone(self):
+        return None
+
     def close(self):
         self._conn.cursors_closed += 1
 

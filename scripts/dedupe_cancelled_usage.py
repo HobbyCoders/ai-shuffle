@@ -244,19 +244,16 @@ def _candidate_sessions(cursor, session_id: Optional[str]) -> List[str]:
 
 
 def _engine_attempts(cursor, engine_store: str) -> Dict[str, EngineAttempt]:
-    cursor.execute(
-        "SELECT seq, event FROM fluid_session_events WHERE session_id = %s "
-        "ORDER BY seq",
-        (engine_store,),
-    )
+    from app.db import fluid_event_store
+
     attempts: Dict[str, EngineAttempt] = {}
-    for row in cursor.fetchall():
+    for row in fluid_event_store.read(cursor, engine_store, classes=(
+        "TurnStarted", "Usage", "ErrorEvent", *_TERMINAL_CLASSES,
+    )):
         event = _as_dict(row["event"])
         cls = event.get("_cls")
         turn_id = event.get("turn_id")
-        if not turn_id or cls not in (
-            "TurnStarted", "Usage", "ErrorEvent", *_TERMINAL_CLASSES,
-        ):
+        if not turn_id:
             continue
         event.setdefault("seq", row["seq"])
         attempt = attempts.setdefault(turn_id, EngineAttempt(turn_id))

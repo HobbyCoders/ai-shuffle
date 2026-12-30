@@ -12,9 +12,10 @@ CLIs own their context, so their stores keep only metadata and read durable
 nodes on demand. Event replay uses a bounded tail cache. PostgreSQL reads and
 writes ride ``run_sync`` so the event loop never blocks on the driver.
 
-Event appends are idempotent per (session_id, seq) — ``ON CONFLICT DO
-NOTHING`` — because fluid's EventBus can replay a tail after reconnect and the
-store must not duplicate rows.
+Event appends are idempotent per (session_id, seq), because fluid's EventBus
+can replay a tail after reconnect and the store must not duplicate rows. The
+event log's SQL lives in ``app.db.fluid_event_store``: an idle chat's old events
+are packed into blocks, and every read and write has to cover both.
 
 Each session has one writer at a time. Cancelling a task does not stop the
 thread running its transaction, so a replaced engine's write can still commit
@@ -47,7 +48,7 @@ import psycopg2.extensions
 from psycopg2.extras import Json
 
 from app.core import api_user_scope, artifact_access
-from app.db import session_recall
+from app.db import fluid_event_store, session_recall
 from app.db.async_database import run_maintenance, run_sync, run_event_write, sync_cancelled
 from app.db.base import execute_savepoint, get_db, get_turn_db, get_event_db
 from app.db.session_questions import ATTEMPT_NOTES, discards_attempt
@@ -437,34 +438,11 @@ def _events_page_sync(
     session_id: str, seq: int, through: int, limit: int,
     classes: Optional[tuple[str, ...]] = None,
 ) -> List[Event]:
-    if classes == ():
-        return []
-    class_filter = ""
-    if classes is not None:
-        class_filter = " AND event ->> '_cls' IN (" + ", ".join("%s" for _ in classes) + ")"
-    params = (session_id, seq, through, *(classes or ()))
     with get_db() as conn:
-        cur = conn.cursor()
-        cur.execute(
-            # Estimate a useful row ceiling from the first event, so large
-            # rows do not get repeatedly sized across many byte-limited pages.
-            # The running sum still enforces the budget for mixed row sizes.
-            "WITH first_size AS MATERIALIZED ("
-            "SELECT octet_length(CAST(event AS TEXT)) AS bytes FROM fluid_session_events "
-            f"WHERE session_id = %s AND seq > %s AND seq <= %s{class_filter} ORDER BY seq LIMIT 1"
-            "), candidates AS MATERIALIZED ("
-            "SELECT seq, event FROM fluid_session_events WHERE session_id = %s "
-            f"AND seq > %s AND seq <= %s{class_filter} ORDER BY seq "
-            "LIMIT LEAST(%s, COALESCE((SELECT GREATEST(1, %s / bytes) FROM first_size), 1))"
-            "), sized AS (SELECT seq, event, "
-            "SUM(octet_length(CAST(event AS TEXT))) OVER (ORDER BY seq "
-            "ROWS UNBOUNDED PRECEDING) AS page_bytes, "
-            "ROW_NUMBER() OVER (ORDER BY seq) AS row_num FROM candidates) "
-            "SELECT event FROM sized WHERE page_bytes <= %s OR row_num = 1 ORDER BY seq",
-            (*params, *params, limit, EVENT_PAGE_BYTES, EVENT_PAGE_BYTES),
-        )
-        rows = cur.fetchall()
-    return [event_from_dict(_as_dict(r["event"])) for r in rows]
+        rows = fluid_event_store.read_page(
+            conn.cursor(), session_id, after=seq, through=through, limit=limit,
+            max_bytes=EVENT_PAGE_BYTES, classes=classes)
+    return [event_from_dict(r["event"]) for r in rows]
 
 
 # Upper bound for an open-ended page (``seq`` is a PostgreSQL bigint).
@@ -473,13 +451,7 @@ _MAX_SEQ = 2**63 - 1
 
 def _last_event_seq_sync(session_id: str) -> int:
     with get_db() as conn:
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT seq FROM fluid_session_events WHERE session_id = %s "
-            "ORDER BY seq DESC LIMIT 1", (session_id,),
-        )
-        row = cur.fetchone()
-    return int(row["seq"]) if row else 0
+        return fluid_event_store.last_seq(conn.cursor(), session_id) or 0
 
 
 def _writer_generations_sync(session_ids: List[str]) -> Dict[str, int]:
@@ -611,16 +583,10 @@ def _append_events_sync(
             if cur.fetchone() is None:
                 return False
         # One statement per batch, not per event: a batch is mostly small deltas.
-        cur.execute(
-            "INSERT INTO fluid_session_events (session_id, seq, event) VALUES "
-            + ", ".join(["(%s, %s, %s)"] * len(payloads))
-            + " ON CONFLICT (session_id, seq) DO NOTHING RETURNING seq",
-            [value for seq, payload in payloads for value in (session_id, seq, Json(payload))],
-        )
-        if cur.rowcount != len(payloads):
-            stored = {row["seq"] for row in cur.fetchall()}
+        taken = fluid_event_store.append(cur, session_id, payloads)
+        if taken:
             for seq, payload in payloads:
-                if seq not in stored:
+                if seq in taken:
                     logger.warning(
                         "fluid event DROPPED by seq collision: session=%s seq=%s "
                         "type=%s (a row with that seq already exists)",

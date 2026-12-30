@@ -14,7 +14,7 @@ import uuid
 from app.core import checkout_transfer, project_resolver, checkout_manager
 from app.core.config import settings
 from app.core.worktree_manager import WorktreeError
-from app.db import database, runs, checkouts, network as network_store, turns as turns_db
+from app.db import database, fluid_event_store, runs, checkouts, network as network_store, turns as turns_db
 from app.db.base import get_db
 from app.db.session_locks import HANDOFF_HOLD_PREFIX, lock_handoff_holds
 from app.db.async_database import run_sync
@@ -37,6 +37,8 @@ TABLES = {
     "pending_interactions": ("id", "kind", "payload", "state", "answer", "created_at", "answered_at"),
     "turns": ("id", "source", "prompt", "payload", "command_id", "position", "state", "created_at"),
 }
+# Read and written by app.db.fluid_event_store only; the name is the wire format's.
+EVENT_LOG = "fluid_session_events"
 JSON_COLUMNS = {"tool_input", "metadata", "message", "event", "entry", "payload", "answer", "document", "receipts"}
 APP_TABLES = {"session_messages", "session_events", "pending_interactions", "turns", "session_plans"}
 # Only settled model receipts and relay-free question cards move. A question
@@ -1043,6 +1045,11 @@ def _history(session):
         cur = conn.cursor()
         for table, columns in TABLES.items():
             sid = session["id"] if table in APP_TABLES else session.get("sdk_session_id")
+            if table == EVENT_LOG:
+                # Packed events travel as plain rows: the receiver may run a
+                # version that cannot read blocks.
+                rows[table] = fluid_event_store.read(cur, sid)
+                continue
             order = " ORDER BY id" if table in ("session_messages", "session_store_entries") else ""
             receipt_filter = _TRANSFER_FILTERS.get(table, "")
             cur.execute(f"SELECT {', '.join(columns)} FROM {table} WHERE session_id=%s" + receipt_filter + order, (sid,))
@@ -1566,8 +1573,7 @@ async def _note_uncarried_wakes(sid, target):
 def _history_conflict(table: str, columns: tuple[str, ...], deferred: bool = False) -> str:
     key = {"session_events": ("session_id", "seq"), "pending_interactions": ("id",),
            "turns": ("id",), "session_plans": ("session_id",), "fluid_sessions": ("session_id",),
-           "fluid_session_nodes": ("session_id", "node_id"),
-           "fluid_session_events": ("session_id", "seq")}.get(table)
+           "fluid_session_nodes": ("session_id", "node_id")}.get(table)
     if not key:
         return ""
     changed = [c for c in columns if c not in key and c != "session_id"]
@@ -1794,10 +1800,13 @@ def _warn_retained_history(cur, sid, token, created_at, metadata):
 
 
 def _delete_history(cur, sid, token, sdk):
-    cur.execute("SELECT 1 FROM sessions WHERE sdk_session_id=%s", (sdk,))
-    if not cur.fetchone():
-        for table in TABLES.keys() - APP_TABLES:
-            cur.execute(f"DELETE FROM {table} WHERE session_id=%s", (sdk,))
+    if sdk is not None:  # None: a chat that had no transcript to stage.
+        cur.execute("SELECT 1 FROM sessions WHERE sdk_session_id=%s", (sdk,))
+        if not cur.fetchone():
+            fluid_event_store.lock(cur, (sdk,))
+            for table in TABLES.keys() - APP_TABLES - {EVENT_LOG}:
+                cur.execute(f"DELETE FROM {table} WHERE session_id=%s", (sdk,))
+            fluid_event_store.delete(cur, (sdk,))
     cur.execute("DELETE FROM handoff_history_chunks WHERE token=%s AND session_id=%s", (token, sid))
     _release_holds(cur, HOLD + token)
 
@@ -2048,6 +2057,8 @@ def install_history(sid, data, cwd):
                                     "VALUES (%s,%s,%s,%s,%s,%s)",
                                     (token, sid, sdk, table, start // 200,
                                      Json([r[1:] for r in part], dumps=lambda value: json.dumps(value, default=str))))
+                    elif table == EVENT_LOG:
+                        fluid_event_store.import_rows(cur, sdk, [r[1:] for r in part])
                     else:
                         adapted = [(r[0], *[Json(v) if c in JSON_COLUMNS and v is not None else v
                                              for c, v in zip(columns, r[1:])]) for r in part]

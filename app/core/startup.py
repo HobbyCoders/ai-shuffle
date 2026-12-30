@@ -497,6 +497,9 @@ def _check_browser_mcp_prereqs() -> None:
         # Native Chrome is demand-started by browser_runtime.Runtime._connect
         # for both panel and agent use. Startup alone must not create a browser;
         # once started, it stays supervised while sessions may own pages.
+        # A browser that outlived the previous app may still hold its tabs.
+        from app.core.browser_runtime import reclaim_pages
+        reclaim_pages()
     except Exception:
         # Never let a best-effort prereq check break startup.
         logger.debug("Browser MCP prereq check skipped", exc_info=True)
@@ -626,8 +629,15 @@ def start_background_tasks() -> List[asyncio.Task]:
         from app.db.error_logs import prune_requested_errors
         from app.db.mobile_tools import purge_requested_commands, _PURGE_INTERVAL_S
         from app.db.async_database import run_maintenance
+        from app.db.fluid_events import record_running_time
         await asyncio.sleep(300)
         while True:
+            try:
+                await run_maintenance(record_running_time)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("Could not record running time for event packing", exc_info=True)
             try:
                 await run_maintenance(prune_requested_errors)
                 await run_maintenance(purge_requested_commands)
@@ -698,7 +708,8 @@ def start_background_tasks() -> List[asyncio.Task]:
                 ready = await asyncio.to_thread(
                     session_recall.run_backfill, can_work=_no_foreground_turn,
                 )
-                from app.db import history_indexing, recall_index_retirement
+                from app.db import history_indexing, recall_index_retirement, sync_record_index
+                await asyncio.to_thread(sync_record_index.run_pass)
                 if ready:
                     await asyncio.to_thread(recall_index_retirement.run_pass)
                 history_ready = await asyncio.to_thread(

@@ -188,6 +188,9 @@ BUILTINS_RISK_MAP: Mapping[str, str] = {
     "CheckPlugin": "safe",
     "InstallPlugin": "write",
     "WorktreeReport": "safe",
+    # Shows a page in this chat: it changes nothing, and reads a file only
+    # where the chat may read without asking (app.core.show_page).
+    "ShowPage": "safe",
     "ToolSearch": "safe",
     "RemoteTrigger": "write",
     # Dispatching an agent spawns a session that can act — gated like a write.
@@ -353,6 +356,9 @@ NATIVE_EAGER_TOOLS: frozenset[str] = frozenset({
     # rules (user_requested for corrections, Recall's id/revision before a
     # correction, never a secret) must be in front of the model when it calls.
     "Remember", "Recall",
+    # The chat instructions ask for a chart whenever numbers call for one; a
+    # lookup first would cost most of those charts.
+    "mcp__builtins__ShowPage",
 })
 
 # Also eager when the session runs JSON tool calls (no code mode). There a
@@ -392,6 +398,8 @@ DELEGATED_LOADED_TOOLS: frozenset[str] = frozenset({
     # audit were HistoryExpand). Both cost ~380 estimator tokens.
     "HistoryExpand",
     "HistorySearch",
+    # As on the native leg: behind a lookup, agents answer with a table.
+    "mcp__builtins__ShowPage",
 })
 
 # The Google Antigravity (ACP) leg's always-loaded tier. ACP has no deferral of
@@ -410,6 +418,7 @@ ACP_LOADED_TOOLS: frozenset[str] = frozenset({
     "mcp__builtins__Task",
     "mcp__builtins__Monitor",
     "mcp__attachments__Read",
+    "mcp__builtins__ShowPage",
 })
 
 # Kill switch: AI_SHUFFLE_PERF_BRIDGE_DEFER=0 (or false/off/no) puts every

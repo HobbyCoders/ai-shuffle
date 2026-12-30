@@ -288,3 +288,39 @@ def test_boot_sweep_publishes_owned_or_collects_expired_private_staging(pair, ow
             cur.execute("SELECT count(*) AS n FROM fluid_session_nodes WHERE session_id=%s", (sdk,))
             assert cur.fetchone()["n"] == int(owned or not expired)
         assert database.get_session(sid)["sdk_session_id"] == (sdk if owned else None)
+
+
+@pytest.mark.parametrize("end", ["cancelled", "expired", "superseded"])
+def test_a_discarded_move_without_a_transcript_leaves_no_staging_and_no_hold(mock_db, monkeypatch, end):
+    """A chat that never ran a turn has no SDK transcript to stage or delete."""
+    import json
+    from types import SimpleNamespace
+    from app.db import runs
+
+    monkeypatch.setattr(handoff.engine, "context", lambda: SimpleNamespace(device_id="here"))
+    monkeypatch.setattr(handoff.engine, "require_context", lambda: SimpleNamespace(device_id="here"))
+    sid, token = "no-transcript", "gone"
+    database.create_session(sid, "default")
+    database.add_session_message(sid, "user", "Not sent yet")
+    history = handoff._history(database.get_session(sid))
+    assert handoff.install_history(sid, {"token": token, "sdk_session_id": None, "history": history,
+                                         "_prepare_history": True}, ".") is None
+    assert runs.claim_run(sid, handoff.HOLD + token, handoff.TTL)
+    if end == "cancelled":
+        handoff._discard_history(sid, token)
+    with get_db() as conn:
+        cur = conn.cursor()
+        if end == "expired":
+            cur.execute("UPDATE handoff_history_chunks SET created_at=%s", ("2000-01-01T00:00:00+00:00",))
+        elif end == "superseded":
+            cur.execute("UPDATE handoff_history_chunks SET rows=%s WHERE table_name=''",
+                        (json.dumps({"commit_sent": True}),))
+            handoff._discard_superseded_history(cur, sid, "newer", [token])
+    if end == "expired":
+        handoff.recover_history_staging()
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT count(*) AS n FROM handoff_history_chunks")
+        assert cur.fetchone()["n"] == 0
+    assert runs.get_active_run(sid) is None
+    assert [m["content"] for m in database.get_session_messages(sid)] == ["Not sent yet"]

@@ -276,3 +276,189 @@ def test_fork_copies_app_event_log_with_turn_ids(fork_client):
     # Parent log stays put.
     assert se.get_max_seq(PARENT_SID) == 9
     assert se.get_max_seq(fork_sid) == 9
+
+
+def _readable(session_id, digest):
+    """Whether the owner gets this page through ``session_id``."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from app.core.artifact_access import authorize_session_artifact
+    from app.db.artifacts import get_artifact
+
+    request = SimpleNamespace(state=SimpleNamespace(is_admin=True))
+    try:
+        authorize_session_artifact(request, get_artifact(digest), digest, session_id)
+    except HTTPException:
+        return False
+    return True
+
+
+def _seed_pages():
+    """A chat that showed a page from a tool call, one from code mode, a page
+    another chat owns, a failed one, and then, two messages on, a last one."""
+    import json
+
+    from app.core.show_page import REGISTERED_NAME, store_page
+    from app.db.base import get_cursor, get_db
+
+    for sid in (PARENT_SID, "other-chat"):
+        sessions_db.create_session(sid, "default", title=sid, model="sonnet")
+    sessions_db.update_session(PARENT_SID, sdk_session_id=PARENT_SDK)
+    pages = {name: store_page("other-chat" if name == "foreign" else PARENT_SID, f"<p>{name}</p>".encode())
+             for name in ("direct", "nested", "foreign", "failed", "later")}
+
+    def call(tool_id, name=REGISTERED_NAME):
+        return {"kind": "tooluseblock", "id": tool_id, "name": name, "input": {"title": tool_id}}
+
+    def result(tool_id, text, error=False):
+        return {"kind": "toolresultblock", "tool_use_id": tool_id, "is_error": error,
+                "content": [{"kind": "text", "text": text}]}
+
+    def shown(name):
+        return json.dumps({"success": True, "page_id": pages[name]})
+
+    messages = [
+        ("user", [{"kind": "text", "text": "show me"}]),
+        ("assistant", [call("direct"), call("foreign", f"mcp__fluid_bundled__{REGISTERED_NAME}"), call("failed"),
+                       call("cell", "run_python")]),
+        ("user", [result("direct", shown("direct")), result("foreign", shown("foreign")),
+                  result("failed", shown("failed"), error=True), result("cell", "done")]),
+        ("assistant", [{"kind": "text", "text": "first"}]),
+        ("user", [{"kind": "text", "text": "another"}]),
+        ("assistant", [call("later", f"mcp__fluid_bundled__{REGISTERED_NAME}")]),
+        ("user", [result("later", shown("later"))]),
+        ("assistant", [{"kind": "text", "text": "second"}]),
+    ]
+    events = [
+        {"_cls": "ToolUse", "tool_use_id": "cell", "name": "run_python", "input": {}, "message_id": "n2"},
+        {"_cls": "ToolUse", "tool_use_id": "inner", "name": REGISTERED_NAME, "input": {"title": "nested"}},
+        {"_cls": "ToolResult", "tool_use_id": "inner", "output": shown("nested"), "is_error": False},
+        {"_cls": "ToolResult", "tool_use_id": "cell", "output": "done", "is_error": False},
+    ]
+    with get_db() as conn:
+        cur = get_cursor(conn)
+        cur.execute("INSERT INTO fluid_sessions (session_id, head_node_id, created_at) VALUES (%s,%s,%s)",
+                    (PARENT_SDK, f"n{len(messages)}", 1000.0))
+        for i, (role, content) in enumerate(messages, start=1):
+            cur.execute("INSERT INTO fluid_session_nodes (session_id,node_id,parent_id,ts,message) "
+                        "VALUES (%s,%s,%s,%s,%s)",
+                        (PARENT_SDK, f"n{i}", f"n{i - 1}" if i > 1 else None, 1000.0 + i,
+                         Json({"role": role, "content": content, "provider_meta": {}})))
+        for seq, event in enumerate(events, start=1):
+            cur.execute("INSERT INTO fluid_session_events (session_id, seq, event) VALUES (%s,%s,%s)",
+                        (PARENT_SDK, seq, Json({**event, "seq": seq, "session_id": PARENT_SDK})))
+    return pages
+
+
+def test_a_fork_keeps_the_pages_shown_before_its_cut(fork_client, artifacts_dir):
+    import asyncio
+
+    from app.core.history_backfill import ensure_backfilled
+    from app.db import session_events as se
+
+    pages = _seed_pages()
+    fork = PARENT_SID
+    for cut in (3, 2):  # The second is a fork of the fork.
+        resp = fork_client.post(f"/{fork}/fork", json={"message_index": cut})
+        assert resp.status_code == 200, resp.text
+        fork = resp.json()["session_id"]
+        assert {name: _readable(fork, digest) for name, digest in pages.items()} == {
+            "direct": True, "nested": True, "foreign": False, "failed": False, "later": False}
+        # The references do not stand in for the conversation: history still fills in.
+        asyncio.run(ensure_backfilled(fork))
+        assert "message.user" in {event["event_type"] for event in se.get_events(fork)}
+
+
+def test_a_claude_code_fork_keeps_the_pages_shown_before_its_cut(fork_client, artifacts_dir, tmp_path, monkeypatch):
+    import json
+
+    from app.core import jsonl_parser
+    from app.core.config import settings
+    from app.core.show_page import REGISTERED_NAME, store_page
+    from app.db import session_events as se
+
+    sessions_db.create_session(PARENT_SID, "default", title="cli", model="sonnet")
+    sessions_db.update_session(PARENT_SID, sdk_session_id="cli-parent")
+    before, after = (store_page(PARENT_SID, text) for text in (b"<p>before</p>", b"<p>after</p>"))
+    entries = [{"type": "user", "uuid": "u0", "message": {"role": "user", "content": "show me"}}]
+    for name, digest in (("before", before), ("after", after)):
+        entries += [
+            {"type": "assistant", "uuid": f"a-{name}", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": name, "name": f"mcp__fluid_bundled__{REGISTERED_NAME}", "input": {}}]}},
+            {"type": "user", "uuid": f"r-{name}", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": name,
+                 "content": [{"type": "text", "text": json.dumps({"page_id": digest})}]}]}},
+        ]
+    source = tmp_path / "cli-parent.jsonl"
+    source.write_text("\n".join(json.dumps(entry) for entry in entries))
+    monkeypatch.setattr(settings, "claude_projects_dir", tmp_path / "projects")
+    monkeypatch.setattr(settings, "workspace_dir", tmp_path)
+    monkeypatch.setattr(jsonl_parser, "get_session_jsonl_path", lambda *_a, **_k: source)
+
+    resp = fork_client.post(f"/{PARENT_SID}/fork", json={"message_index": 2})
+    assert resp.status_code == 200, resp.text
+    fork = resp.json()["session_id"]
+    assert (_readable(fork, before), _readable(fork, after)) == (True, False)
+    types = [event["event_type"] for event in se.get_events(fork)]
+    assert types.count("artifact.created") == 1 and "tool.result" in types
+
+
+@pytest.mark.parametrize("message_index", [3, None], ids=["cut", "whole"])
+@pytest.mark.parametrize("path", ["here", "forwarded"])
+@pytest.mark.parametrize("login, allowed", [("account-A", True), ("account-B", False), (None, False)])
+def test_a_fork_is_no_way_round_the_chats_artifact_rule(
+    fork_client, artifacts_dir, monkeypatch, message_index, path, login, allowed,
+):
+    """A member's phone started the chat; the owner login may read and fork its
+    transcript, but its artifacts only when that account is its own."""
+    import asyncio
+
+    from app.api import sessions_fork
+    from app.core import preference_identity
+    from app.db import mobile_tool_identity
+    from app.db import session_events as se
+    from app.network import catalog, control
+
+    pages = _seed_pages()
+    se.append_events(PARENT_SID, [{"type": "message.user", "payload": {"content": "show me"}}])
+    mobile_tool_identity.init_schema()
+    mobile_tool_identity.bind(PARENT_SID, dict(owner="account:account-A", kind="paired", principal_id="phone-A",
+                                               account_id="account-A", credential_hash="fixture"), new=True)
+    monkeypatch.setattr(preference_identity, "local_owner_account", lambda: login)
+    assert _readable(PARENT_SID, pages["direct"]) is allowed
+
+    if path == "forwarded":
+        # The worker that shows the chat asks the one that runs it (this one, too).
+        sent = []
+
+        async def owner_answers(device, action, body=None, **_kw):
+            sent.append(body)
+            sessions_db.delete_session(body["new_session_id"])  # The asking worker's own copy.
+            with monkeypatch.context() as there:
+                there.setattr(control, "owner_of", lambda _row: None)
+                return await sessions_fork.handle_fork(body, "dev-viewer")
+
+        monkeypatch.setattr(control, "owner_of", lambda row: "dev-owner" if (row or {}).get("id") == PARENT_SID else None)
+        monkeypatch.setattr(control, "call", owner_answers)
+        monkeypatch.setattr(catalog, "publish_owned", lambda **_kw: 0)
+
+    resp = fork_client.post(f"/{PARENT_SID}/fork", json={"message_index": message_index})
+    assert resp.status_code == 200, resp.text
+    fork = resp.json()["session_id"]
+    shown = ("direct", "nested") if message_index else ("direct", "nested", "later")
+    assert {name: _readable(fork, pages[name]) for name in shown} == dict.fromkeys(shown, allowed)
+
+    from app.core.history_backfill import ensure_backfilled
+
+    asyncio.run(ensure_backfilled(fork))
+    types = [event["event_type"] for event in se.get_events(fork)]
+    assert "message.user" in types and ("artifact.created" in types) is allowed
+
+    if path == "forwarded" and allowed:
+        # An older worker does not say who asked: the fork is made without them.
+        silent = {k: v for k, v in sent[0].items() if k != "carry_artifacts"} | {"new_session_id": "ses-older0123456789"}
+        monkeypatch.setattr(control, "owner_of", lambda _row: None)
+        asyncio.run(sessions_fork.handle_fork(silent, "dev-viewer"))
+        assert not _readable("ses-older0123456789", pages["direct"])

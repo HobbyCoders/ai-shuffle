@@ -23,6 +23,7 @@ import {
 	distanceFromBottom,
 	isNearBottom,
 	isReaderScrollUp,
+	isFindKey,
 	isScrollUpKey,
 	isUserScrollUpGesture,
 	nextStickToBottom,
@@ -76,6 +77,12 @@ describe('scrolling without a wheel or touch', () => {
 		expect(isScrollUpKey({ key: 'PageDown', shiftKey: false }, false)).toBe(false);
 	});
 
+	it('names the keys that work the find bar', () => {
+		const press = (key: string, mod = {}) => isFindKey({ key, ctrlKey: false, metaKey: false, ...mod });
+		expect([press('f', { ctrlKey: true }), press('G', { metaKey: true }), press('F3')]).toEqual([true, true, true]);
+		expect([press('f'), press('a', { ctrlKey: true })]).toEqual([false, false]);
+	});
+
 	it('counts any upward move, even while the reply grows', () => {
 		expect(isReaderScrollUp(BOTTOM, metrics(BOTTOM - 3))).toBe(true);
 		expect(isReaderScrollUp(BOTTOM, metrics(BOTTOM - 3, 2500))).toBe(true);
@@ -90,6 +97,13 @@ describe('scrolling without a wheel or touch', () => {
 describe('nextStickToBottom', () => {
 	it('keeps following when a content collapse clamps the viewport to the new bottom', () => {
 		expect(nextStickToBottom(true, metrics(BOTTOM), metrics(BOTTOM - 300, 1700))).toBe(true);
+	});
+
+	it('keeps following a collapse whose height came back before it was seen', () => {
+		const before = { ...metrics(BOTTOM), revision: 4 };
+		expect(nextStickToBottom(true, before, { ...metrics(BOTTOM - 300), revision: 5 })).toBe(true);
+		// The same move over a transcript nobody touched is the reader's.
+		expect(nextStickToBottom(true, before, { ...metrics(BOTTOM - 300), revision: 4 })).toBe(false);
 	});
 
 	it('does not treat upward scroll anchoring during collapse as reader intent', () => {

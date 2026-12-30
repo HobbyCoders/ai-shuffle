@@ -18,6 +18,9 @@ import {
   type Route,
 } from "playwright-core";
 import { promises as dns } from "node:dns";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import {
   compilePolicy,
   classifyIp,
@@ -30,6 +33,11 @@ import {
 } from "./ssrf.js";
 
 export const BROWSER_RESTARTING = "browser_restarting";
+
+/** A new tab's URL until it is recorded; read by app/core/native_chrome.py (_PAGE_MARK). */
+const PAGE_MARK = "about:blank#ais-";
+/** A record's file name: a runtime id, the same rule as app/core/browser_runtime.py (_is_record). */
+const RECORD_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** Schemes we classify. Everything else (file:, data:, about:, blob:) is passed
  * through untouched — they have no network host to guard. WebSocket upgrades are
@@ -295,8 +303,12 @@ export class BrowserManager {
   private ownsContext = false;
   private reconnecting = false;
   private closed = false;
-  /** Pages this process created, for cleanup on shutdown. */
-  private readonly ownedPages = new Set<Page>();
+  /** Targets this process created and their popups, for cleanup on shutdown. */
+  private readonly targets = new Set<string>();
+  /** The app's record of this runtime's targets, for when cleanup never runs. */
+  private readonly pagesFile = process.env._AIS_BROWSER_PAGES_FILE;
+  private readonly mark = PAGE_MARK + (this.pagesFile ? basename(this.pagesFile) : randomUUID());
+  private cdp?: CDPSession;
 
   private readonly endpoint: string;
   private readonly baseBackoffMs: number;
@@ -336,6 +348,7 @@ export class BrowserManager {
           const browser = await chromium.connectOverCDP(this.endpoint, { timeout: 4000 });
           browser.on("disconnected", () => {
             this.browser = undefined;
+            this.cdp = undefined;
             this.context = undefined;
             this.ownsContext = false;
           });
@@ -352,6 +365,8 @@ export class BrowserManager {
           // idempotent per connection; after a reconnect the Browser is a fresh
           // object, so interception is re-installed.
           await this.guard.install(browser, this.context);
+          this.cdp = await browser.newBrowserCDPSession();
+          await this.trackPopups(this.cdp);
           return browser;
         } catch (err) {
           attempt += 1;
@@ -369,19 +384,82 @@ export class BrowserManager {
   async newPage(): Promise<Page> {
     if (this.closed) throw new Error("browser manager closed");
     await this.ensureBrowser();
-    if (!this.context) throw new BrowserRestartingError();
-    const page = await this.context.newPage();
-    this.ownedPages.add(page);
-    page.on("close", () => this.ownedPages.delete(page));
+    if (!this.cdp || !this.context) throw new BrowserRestartingError();
+    if (this.ownsContext) return this.context.newPage(); // closes with its context
+    // The URL names this runtime until the target id is recorded. Chromium
+    // creates the target even if this process is killed before it hears back,
+    // and that tab would otherwise be a blank page nobody can place.
+    const opened = this.context.waitForEvent("page", { predicate: (page) => page.url() === this.mark });
+    opened.catch(() => undefined); // createTarget may fail first
+    this.record((await this.cdp.send("Target.createTarget", { url: this.mark })).targetId);
+    const page = await opened;
+    // Same document, no history entry: the tab reads as a plain about:blank.
+    await page.evaluate(() => history.replaceState(null, "", "about:blank")).catch(() => undefined);
     return page;
   }
 
-  /** Close only the pages this process opened; leave the browser/profile alone. */
+  /**
+   * A popup is ours from the moment Chromium creates it. Playwright may report
+   * it only once its server answers, and by then its opener, the one link to
+   * this runtime, can be gone.
+   */
+  private async trackPopups(cdp: CDPSession): Promise<void> {
+    cdp.on("Target.targetCreated", ({ targetInfo: t }) => {
+      if (t.openerId && this.targets.has(t.openerId)) this.record(t.targetId);
+    });
+    await cdp.send("Target.setDiscoverTargets", { discover: true });
+    // After a reconnect: popups opened meanwhile. Chromium lists them in no
+    // useful order, so go by opener; the loop also visits what it adds.
+    const { targetInfos } = await cdp.send("Target.getTargets");
+    for (const id of this.targets) {
+      for (const t of targetInfos) if (t.openerId === id) this.record(t.targetId);
+    }
+  }
+
+  /** Note a target as ours, also for the app, which closes it if we cannot. */
+  private record(targetId: string): void {
+    if (this.targets.has(targetId)) return;
+    this.targets.add(targetId);
+    if (!this.pagesFile) return;
+    try {
+      appendFileSync(this.pagesFile, `${targetId}\n`);
+    } catch (err) {
+      process.stderr.write(`[browser-mcp] could not record a tab: ${err instanceof Error ? err.message : String(err)}\n`);
+    }
+  }
+
+  /** The targets of every runtime on record; none when the records cannot be read. */
+  private recordedTargets(): Set<string> {
+    const ids = new Set<string>();
+    try {
+      const dir = dirname(this.pagesFile!);
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !RECORD_NAME.test(entry.name)) continue;
+        try {
+          for (const id of readFileSync(join(dir, entry.name), "utf8").split("\n")) ids.add(id);
+        } catch { /* its runtime ended and the app removed it */ }
+      }
+    } catch { /* no records */ }
+    return ids;
+  }
+
+  private async closeTargets(cdp: CDPSession): Promise<void> {
+    const pages = (await cdp.send("Target.getTargets")).targetInfos.filter((t) => t.type === "page");
+    const mine = pages.filter((t) => this.targets.has(t.targetId));
+    if (!mine.length) return;
+    // Chromium exits with its last page, and session sign-ins go with it. A page
+    // of another runtime does not count: that one may be ending right now too.
+    const taken = this.recordedTargets();
+    const spare = pages.some((t) => !mine.includes(t) && !taken.has(t.targetId) && !t.openerId && !t.url.startsWith(PAGE_MARK));
+    if (!spare) await cdp.send("Target.createTarget", { url: "about:blank" }).catch(() => undefined);
+    await Promise.allSettled(mine.map(({ targetId }) => cdp.send("Target.closeTarget", { targetId })));
+  }
+
+  /** Close only this process's pages and their popups; leave the browser/profile alone. */
   async cleanup(): Promise<void> {
     this.closed = true;
-    const pages = [...this.ownedPages];
-    this.ownedPages.clear();
-    await Promise.allSettled(pages.map((p) => p.close()));
+    // If the browser does not answer, the app closes the recorded pages later.
+    if (this.cdp) await this.closeTargets(this.cdp).catch(() => undefined);
     // Close a context we created ourselves (leave a reused persistent one).
     if (this.ownsContext && this.context) {
       try {

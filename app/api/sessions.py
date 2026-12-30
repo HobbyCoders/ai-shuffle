@@ -32,6 +32,7 @@ from app.core.models import (
 )
 from app.db import database
 from app.db.async_database import run_sync
+from app.db.event_blocks import DamagedBlockError
 from app.api.auth import require_auth, require_admin, get_api_user_from_request
 from app.api.common import api_error_handler
 from app.api.worktree_session_meta import enrich_session_worktree_meta
@@ -1097,6 +1098,8 @@ async def get_session(
                 cache_read = session.get("cache_read_tokens", 0) or 0
                 session["context_tokens"] = last_input + cache_creation + cache_read
             logger.debug(f"[Session API] Final token values: tokens_in={session.get('total_tokens_in')}, tokens_out={session.get('total_tokens_out')}, cache_creation={session.get('cache_creation_tokens')}, cache_read={session.get('cache_read_tokens')}, context={session.get('context_tokens')}")
+        except DamagedBlockError:
+            raise  # Another source could show the chat with a part missing.
         except Exception as e:
             # Log the error but don't fail - fall back to database
             logger.error(f"Failed to parse JSONL for session {session_id}: {e}")
@@ -1477,6 +1480,8 @@ async def get_live_session(
                     build_live_messages, session_id, jsonl_messages
                 )
 
+        except DamagedBlockError:
+            raise  # As in GET /{id}.
         except Exception as e:
             logger.error(f"Failed to parse transcript for live session {session_id}: {e}")
             # A RAISED store parse is not an EMPTY store — see GET /{id}.

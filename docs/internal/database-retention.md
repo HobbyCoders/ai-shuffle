@@ -21,7 +21,12 @@ fully blocked session to about three statement timeouts. Any session with a
 failed range is logged, other sessions continue, and maintenance receives an
 explicit error with the committed row count; the next pass retries it. A supplied
 cursor retains the caller's transaction and error/rollback ownership. Stop requests
-are checked between ranges. Orphaned sessions and all other event classes remain.
+are checked between ranges. All other event classes remain.
+
+A Fluid session with no `sessions` row is dated by the `ts` of its newest event
+and follows the same rule, rechecked by "no newer event" in each delete. One whose
+newest 50 events carry no `ts`, or whose history a hand-off is still staging, is
+left alone.
 
 The same walk also compacts the `context_usage` snapshot of those idle
 sessions' `Usage` rows to the usage-bar form, exactly
@@ -52,6 +57,101 @@ Disabling tail truncation avoids its exclusive table lock. This is never
 and reclaimed pages are reusable **inside the existing files**. Autovacuum still
 matters, and these options do not promise zero I/O or zero index-lock contention.
 Session SQL budgets and pooled autocommit state are restored on success/failure.
+
+## Packed events
+
+What pruning keeps is still most of the table: on a busy worker, about 80% of its
+bytes belonged to chats idle for more than seven days. After pruning and Usage
+compaction, the same walk therefore packs an idle chat's remaining rows into
+compressed blocks. No event is dropped or changed.
+
+**Storage.** `fluid_session_event_blocks` holds one block per row: `session_id`,
+`first_seq`, `last_seq`, `row_count`, the event `classes` in it (so a filtered
+read skips blocks without opening them), `codec`, `checksum` and `data`. A block
+is about 1 MiB of the exact `event::text` of its rows with their `seq`, compressed
+with the standard library's `lzma`. The column is `STORAGE EXTERNAL`, so
+PostgreSQL does not try to compress it again. A remainder under 64 KiB stays as
+rows.
+
+**One owner.** `app/db/fluid_event_store.py` has every statement on both tables,
+and `tests/db/test_fluid_event_store_guard.py` fails when other code names one in
+SQL. A reader that saw only the rows would look like lost chat history. Each read
+is a single statement over both tables, so it cannot fall between the two halves
+of a packing step. Reading never unpacks into the table: a resumed chat adds rows
+after its blocks, and the next `seq` counts the blocks. A block that fails its
+checksum (it covers the range, the count and the classes too) raises
+`DamagedBlockError`, and no caller may then answer from another copy of the
+transcript: export, `/live`, fork and the history backfill report the error, and
+the full data export lists the chat as a problem without files for it. The block
+format, the paced steps, the gate and the disk check are in `app/db/event_blocks.py`,
+which knows nothing about this table.
+
+**One step** reads the rows of one block in a short transaction, bounded by bytes
+(at most one row goes over). It then compresses them, decodes the block again and
+compares, holding no database connection. A second transaction takes the chat's
+lock, checks again that the chat is idle, deletes the rows, compares what was
+deleted with the block, and stores it. A mismatch rolls back and logs an error;
+the rows stay as they were. A step is skipped when the chat has an active run or
+a waiting turn, or when a writer holds its `fluid_sessions` row. A chat that wakes
+up between the last check and the commit loses nothing: its new events follow the
+block.
+After each step the packer rests as long as the step took, and one pass packs for
+at most 30 minutes. A process killed between steps leaves a chat that is partly
+packed and reads the same.
+
+**Other operations.** A hand-off sends plain rows, so the receiver may run any
+version. A fork copies the events as rows. A rewind moves the chat's head and
+leaves its log alone, as before. Deleting a chat deletes its blocks.
+Packing, unpacking, scrubbing and deleting take the same advisory lock per chat
+(`fluid_event_store.lock`), so a delete cannot miss rows an unpack puts back.
+`fluid_event_store.rewrite` applies a scrub function to rows and blocks, writing
+an affected block again; nothing in the app calls it by itself.
+
+**When it starts.** An update whose first start fails starts the previous version
+again over the same database, and a version from before this feature cannot read
+blocks. Packing therefore waits until versions that can have run for 24 hours on
+this worker. Only running time counts. It is recorded every ten minutes in the
+`system_settings` row `migration:fluid_event_blocks`, which never syncs to other
+workers, so a worker that is on for a few hours a day gets there too. More than
+20 minutes between two records counts for nothing: the machine slept. Until then
+maintenance reports `packed_fluid_events: waiting (N of 24 healthy hours)`; after
+that, the sessions, blocks and rows packed in the pass, their bytes before and
+after, and the sessions that failed. `app/db/compatibility.json` is at level 2, so
+an update from an older version takes a copy of the database first.
+
+**Going back to an older version on purpose.** First run, with the installed
+worker's interpreter:
+
+```
+python -m app.maintenance.fluid_event_blocks --unpack
+```
+
+It checks the free disk space, turns packing off on this worker and restores every
+row. It can run while the worker runs, and can be run again if interrupted.
+`--allow-packing` turns packing on again, after another 24 healthy hours counted
+from that moment.
+
+**Space.** Packing frees pages inside the files of `fluid_session_events`, which
+PostgreSQL reuses. The files themselves shrink only when the table is rebuilt.
+
+**Measured** on a disposable PostgreSQL 16 with synthetic chats whose tool calls
+and results are excerpts of this repository's source: 219,518 events in 81 chats.
+Table sizes include indexes and are after a rebuild.
+
+| Measurement | Rows | Packed |
+| --- | --- | --- |
+| Both tables | 165.0 MB | 34.9 MB (4.7 times smaller) |
+| Full replay of a 48,715-event, 40 MB chat | 2,016 ms | 2,394 ms |
+| Its tool calls and results | 495 ms | 542 ms |
+| Its steering messages | 289 ms | 463 ms |
+| Its host-started turns | 49 ms | 247 ms |
+| Its checkpoints | 45 ms | 0.4 ms |
+| Whether it was ever compacted | 31 ms | 0.4 ms |
+| Its last `seq` | 0.4 ms | 0.6 ms |
+
+Packing took 64 s without rests and 154 s with them; the process grew by about
+50 MB. Restoring all rows took 13 to 23 s. The machine was busy with other work,
+and commits waited for its disk.
 
 ## Measured reproduction
 
