@@ -352,6 +352,7 @@ def carry_page_references(source_session_id: str, dest_session_id: str, entries:
     """
     import json
 
+    from app.db import session_event_store
     from app.db.base import get_db
     from app.db.session_events import append_events_with_lock_retry
 
@@ -373,11 +374,8 @@ def carry_page_references(source_session_id: str, dest_session_id: str, entries:
     with get_db() as conn:
         cursor = conn.cursor()
         for digest in pages:
-            cursor.execute("SELECT payload FROM session_events WHERE session_id=%s "
-                           "AND event_type='artifact.created' AND payload ->> 'hash'=%s LIMIT 1",
-                           (source_session_id, digest))
-            row = cursor.fetchone()
-            if row is not None:
+            for row in session_event_store.read(cursor, source_session_id, ("payload",), types=("artifact.created",),
+                                                match=session_event_store.payload_is(hash=digest), limit=1):
                 payload = row["payload"]
                 events.append(_reference(dest_session_id, digest,
                                          json.loads(payload) if isinstance(payload, str) else payload))

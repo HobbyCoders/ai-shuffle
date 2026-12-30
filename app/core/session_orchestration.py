@@ -2358,8 +2358,14 @@ def _turn_report(session_id, turn_id, outcome, origin_id, *, bound=True, reporte
     from app.core import provider_agent
     from app.core.away_mode import DECISION_SUBTYPE
     from app.core.task_registry import task_registry
-    events = provider_agent._load_session_events(
-        session_id, turn_id, reported=reported, since_turn=origin_id)
+    from app.db.event_blocks import DamagedBlockError
+    try:
+        events = provider_agent._load_session_events(
+            session_id, turn_id, reported=reported, since_turn=origin_id)
+    except DamagedBlockError as exc:
+        # Whoever waits for this report hears why there is none.
+        log.error("Report of chat %s: %s", session_id, exc)
+        return "failed", provider_agent.unreadable_report(exc), []
     turn_events = [event for event in events if event.get("turn_id") == turn_id]
     blocks, _ = provider_agent.closing_text(events, turn_id, reported=reported)
     text = "\n\n".join(blocks)
@@ -2457,7 +2463,7 @@ async def defer_started_report(starter_id, frame, admit=None, *, reason=None):
     """
     import functools
     from contextlib import nullcontext
-    from app.db import sessions, session_events
+    from app.db import sessions, session_event_store, session_events
     from app.core.task_registry import user_stop_holds
     from app.core.session_snooze import runs_work
     row = await asyncio.to_thread(sessions.get_session, starter_id)
@@ -2479,8 +2485,9 @@ async def defer_started_report(starter_id, frame, admit=None, *, reason=None):
                 receipt_session = starter_id
                 if not lock_session_runtime(cursor, receipt_session):
                     return False
-            cursor.execute("SELECT id FROM session_events WHERE id=%s", (event_id,))
-            if cursor.fetchone():
+            # On the child, or on a starter that stood in for a missing child.
+            if any(session_event_store.by_id(cursor, held, [event_id], ("id",))
+                   for held in {frame.get("task_id"), starter_id} if held):
                 return False
             session_events.append_events(receipt_session, [{"id": event_id, "type": "orchestration.report_deferred",
                 "payload": {"starter_session_id": starter_id, "child_session_id": frame.get("task_id"),

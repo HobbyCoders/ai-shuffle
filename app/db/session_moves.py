@@ -183,15 +183,13 @@ def held_withdrawal(
     """Find a durable withdrawal by either identity, scoped to its session."""
     if not held_id and not command_id:
         return None
+    from app.db import session_event_store
+
     field, value = ("id", "held-withdrawal:" + held_id) if held_id else ("command_id", command_id)
     with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(
-            "SELECT payload, command_id FROM session_events WHERE session_id=%s "
-            f"AND event_type='queued_message.withdrawn' AND {field}=%s LIMIT 1",
-            (session_id, value),
-        )
-        row = cursor.fetchone()
+        row = session_event_store.last(
+            get_cursor(conn), session_id, ("payload", "command_id"), types=("queued_message.withdrawn",),
+            match=session_event_store.Match(f"{field} = %s", (value,), lambda row: row.column(None, field) == value))
     if not row:
         return None
     payload = parse_jsonb(row["payload"]) or {}

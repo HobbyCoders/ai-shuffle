@@ -15,6 +15,7 @@ from app.core import checkout_transfer, project_resolver, checkout_manager
 from app.core.config import settings
 from app.core.worktree_manager import WorktreeError
 from app.db import database, fluid_event_store, runs, checkouts, network as network_store, turns as turns_db
+from app.db import session_event_store
 from app.db.base import get_db
 from app.db.session_locks import HANDOFF_HOLD_PREFIX, lock_handoff_holds
 from app.db.async_database import run_sync
@@ -1050,6 +1051,9 @@ def _history(session):
                 # version that cannot read blocks.
                 rows[table] = fluid_event_store.read(cur, sid)
                 continue
+            if table == "session_events":
+                rows[table] = session_event_store.read(cur, sid, columns)
+                continue
             order = " ORDER BY id" if table in ("session_messages", "session_store_entries") else ""
             receipt_filter = _TRANSFER_FILTERS.get(table, "")
             cur.execute(f"SELECT {', '.join(columns)} FROM {table} WHERE session_id=%s" + receipt_filter + order, (sid,))
@@ -1714,6 +1718,8 @@ def _publish_history(cur, sid, token):
         metrics = {"statements": 0, "execute_seconds": 0.0, "max_statement_seconds": 0.0}
         measured = _HistoryCursor(cur, metrics)
         if table == "session_events":
+            # The copy that arrives replaces this worker's, row by row.
+            session_event_store.make_writable(cur, sid)
             # A move staged before turn_id was exported has the old positional
             # shape. The new field is appended so those receipts stay readable.
             snapshot = [

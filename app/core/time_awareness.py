@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+from app.db import session_event_store
 from app.db.base import get_db
 
 
@@ -80,16 +81,19 @@ def session_time_context(session_id: str | None, source: str = "wakeup", current
                 source = "wakeup"
             if owner_session_id:
                 identified = current_input_id if source in ("user", "queue") else None
-                exclusion = "AND payload->>'owner_input_id' IS DISTINCT FROM %s " if identified else ""
-                params = (owner_session_id, identified) if identified else (owner_session_id,)
-                cur.execute("SELECT created_at, payload FROM session_events WHERE session_id = %s "
-                            "AND event_type = 'message.user' "
-                            "AND COALESCE(payload->>'source', 'user') IN ('user', 'queue') "
-                            "AND COALESCE(payload->>'agent_wake', 'false') != 'true' "
-                            "AND COALESCE(payload->>'not_sent', 'false') != 'true' "
-                            + exclusion + "ORDER BY seq DESC LIMIT 2", params)
+                exclusion = " AND payload->>'owner_input_id' IS DISTINCT FROM %s" if identified else ""
+                own = session_event_store.Match(
+                    "COALESCE(payload->>'source', 'user') IN ('user', 'queue') "
+                    "AND COALESCE(payload->>'agent_wake', 'false') != 'true' "
+                    "AND COALESCE(payload->>'not_sent', 'false') != 'true'" + exclusion,
+                    (identified,) if identified else (),
+                    lambda row: row.at(("source",)) in (None, "user", "queue") and row.at(("agent_wake",)) != "true"
+                    and row.at(("not_sent",)) != "true"
+                    and (not identified or row.at(("owner_input_id",)) != identified))
+                rows = session_event_store.read(cur, owner_session_id, ("created_at", "payload"),
+                                                types=("message.user",), match=own, limit=2, newest_first=True)
                 result["last_owner_at"] = previous_owner_time(
-                    cur.fetchall(), source, current_input_id, current_excluded=bool(identified))
+                    rows, source, current_input_id, current_excluded=bool(identified))
     except Exception:  # a reminder must never fail a turn or log session text
         pass
     return result

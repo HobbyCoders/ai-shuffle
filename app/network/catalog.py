@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.db import network as store
+from app.db import session_event_store
 from app.db.base import background_database_work, get_db
 from app.network import engine, envelope as envelope_mod, policy
 
@@ -419,7 +420,11 @@ def _publish_events(*, ctx: Optional[engine.NetworkContext], recent_only: bool,
     for session_id in targets:
         if remaining <= 0:
             break
-        published, used, _ = _publish_session_events(ctx, coll, session_id, remaining)
+        try:
+            published, used, _ = _publish_session_events(ctx, coll, session_id, remaining)
+        except session_event_store.BLOCK_ERRORS as exc:
+            session_event_store.leave_out(session_id, "Publishing transcripts", exc)
+            continue
         count += published
         remaining -= used
     if count:
@@ -448,10 +453,7 @@ def _publish_session_events(ctx: engine.NetworkContext, coll: policy.Collection,
                 # gone): retract what the network still holds beyond the new
                 # end before the fresh events replace the low seqs.
                 count += _retract_stale_events(cursor, session_id, ctx)
-            cursor.execute(
-                "SELECT * FROM session_events WHERE session_id = %s AND seq > %s ORDER BY seq LIMIT %s",
-                (session_id, published_seq, take))
-            rows = [dict(r) for r in cursor.fetchall()]
+            rows = session_event_store.read(cursor, session_id, after=published_seq, limit=take)
             skipped = 0
             eligible = []
             for row in rows:
@@ -492,9 +494,7 @@ def _publish_session_events(ctx: engine.NetworkContext, coll: policy.Collection,
 
 def _retract_stale_events(cursor, session_id: str, ctx: engine.NetworkContext) -> int:
     """Delete published events past the transcript's current end (a restarted stream)."""
-    cursor.execute("SELECT MAX(seq) AS s FROM session_events WHERE session_id = %s", (session_id,))
-    row = cursor.fetchone()
-    max_seq = int(row["s"]) if row and row["s"] is not None else 0
+    max_seq = session_event_store.last_seq(cursor, session_id)
     cursor.execute(
         "SELECT record_id FROM sync_records WHERE collection = 'session_events' AND deleted = FALSE "
         "AND order_seq > %s AND record_id LIKE %s", (max_seq, session_id + "|%"))
@@ -625,9 +625,7 @@ def after_event_mirrored(cursor, record: Dict[str, Any]) -> None:
     if row is not None and int(row["next_seq"]) > seq:
         # The owner restarted its stream (a cleared transcript): the row at
         # this seq was replaced, and the counter must follow what is left.
-        cursor.execute("SELECT MAX(seq) AS s FROM session_events WHERE session_id = %s", (session_id,))
-        top = cursor.fetchone()
-        seq = max(seq, int(top["s"]) if top and top["s"] is not None else 0)
+        seq = max(seq, session_event_store.last_seq(cursor, session_id))
         cursor.execute("UPDATE session_event_counters SET next_seq = %s WHERE session_id = %s", (seq, session_id))
         store.set_catalog_cursor(cursor, session_id, seq)
     else:
@@ -652,11 +650,8 @@ def transcript_text(session_id: str, *, limit: int = 400) -> str:
     from app.db.session_events import _parse_payload
     lines: List[str] = []
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT event_type, payload FROM session_events WHERE session_id = %s ORDER BY seq DESC LIMIT %s",
-            (session_id, limit))
-        events = [dict(r) for r in cursor.fetchall()][::-1]
+        events = session_event_store.read(conn.cursor(), session_id, ("event_type", "payload"), limit=limit,
+                                          newest_first=True)[::-1]
     for event in events:
         event["payload"] = _parse_payload(event.get("payload"))
         payload = event.get("payload") or {}

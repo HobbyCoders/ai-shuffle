@@ -264,6 +264,8 @@ def capture(recipient: str, fmt: int = FORMAT_FULL) -> dict:
                 # ago may still be committing its transcript backfill.
                 if transcripts.has_backfill(cursor):
                     raise ValueError("This worker is still receiving its transcripts")
+                if fmt == FORMAT_FULL and transcripts.owed_chats(cursor):
+                    raise ValueError("This worker waits for the owner's copy of a damaged transcript")
                 ctx = engine.load_context(conn, publish=False)
                 member = ctx.member(recipient)
                 if member is None or member.status != "active":

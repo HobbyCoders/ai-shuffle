@@ -21,6 +21,7 @@ from app.core.connectors.registry import get_connector_class
 from app.core.session_title import derive_session_title
 from app.db import database
 from app.db.async_database import run_sync
+from app.db.event_blocks import DamagedBlockError
 
 logger = logging.getLogger(__name__)
 
@@ -1308,7 +1309,10 @@ class ConnectorManager:
                         turn_outcome.extract_final_assistant_text(ai_session_id, turn_id),
                     )
 
-                outcome, final_text = await run_sync(_read_outcome)
+                try:
+                    outcome, final_text = await run_sync(_read_outcome)
+                except DamagedBlockError as exc:
+                    outcome, final_text = {"error": str(exc)}, ""  # Still answered, below.
                 response_text = final_text or "I couldn't generate a response."
                 if outcome["error"]:
                     # Still send whatever text the turn produced before it died.

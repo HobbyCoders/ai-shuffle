@@ -193,6 +193,15 @@ def _discard_fork_checkout(checkout) -> None:
         logger.warning("Could not reclaim the unused fork checkout %s", checkout.path, exc_info=True)
 
 
+def _take_back_fork(undo: list[Callable[[], Any]]) -> None:
+    """Remove what a failed fork had made so far, newest first."""
+    for step in reversed(undo):
+        try:
+            step()
+        except Exception:  # keep the fork's own error
+            logger.warning("Could not remove a part of a failed fork", exc_info=True)
+
+
 def _fork_logical_branch(original_session: dict, checkout) -> str:
     """The fork's ``sessions.branch``: its own checkout's, else the parent's."""
     if checkout is not None:
@@ -259,7 +268,8 @@ def _copy_app_event_log(source_session_id: str, dest_session_id: str, *, at_head
     has no node uuids to cut on), and get only the references to the pages
     shown in ``kept_entries``, their own transcript. A failed copy is
     non-fatal: the fork stays driveable and backfill will seed a lossy
-    single-turn log instead.
+    single-turn log instead. Only a source with a damaged block has no fork:
+    ``DamagedBlockError``, for which the caller takes the new chat back.
 
     ``carry_artifacts``: whether whoever forks may read the source chat's
     artifacts. Without it the fork gets no reference to any of them.
@@ -271,6 +281,8 @@ def _copy_app_event_log(source_session_id: str, dest_session_id: str, *, at_head
             from app.core.show_page import carry_page_references
 
             carry_page_references(source_session_id, dest_session_id, kept_entries())
+        except DamagedBlockError:
+            raise
         except Exception:  # noqa: BLE001 - the fork stays usable without them
             logger.warning("Could not carry shown pages to fork %s", dest_session_id, exc_info=True)
         return
@@ -283,6 +295,8 @@ def _copy_app_event_log(source_session_id: str, dest_session_id: str, *, at_head
             "Copied %d session_events from %s to fork %s",
             copied, source_session_id, dest_session_id,
         )
+    except DamagedBlockError:
+        raise
     except Exception:
         logger.exception(
             "Failed to copy session_events from %s to fork %s",
@@ -349,6 +363,7 @@ async def _fork_fluid_session(
     api_user_id: Optional[str],
     on_created: Callable[[str], Any],
     carry_artifacts: bool,
+    undo: list[Callable[[], Any]],
     checkout=None,
 ) -> ForkSessionResponse:
     """Fork a fluid-harness session through its node tree.
@@ -367,6 +382,7 @@ async def _fork_fluid_session(
     means "fork the whole session" — the sessions-board Fork action.
     """
     from app.core.provider.fluid_transcript import (
+        delete_fluid_session_data,
         fork_fluid_session,
         fluid_transcript_entries,
     )
@@ -423,12 +439,14 @@ async def _fork_fluid_session(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create forked session",
         )
+    undo.append(lambda: delete_fluid_session_data(new_sdk_session_id))
 
     await run_sync(
         database.create_session,
         session_id=new_session_id,
         **fork_fields,
     )
+    undo.append(lambda: database.delete_session(new_session_id))
     await run_sync(
         database.update_session,
         session_id=new_session_id,
@@ -637,13 +655,15 @@ async def _fork_owned(
         )
 
     checkout, parent_path = await run_sync(_fork_checkout, original_session, new_session_id)
+    undo: list[Callable[[], Any]] = []
     try:
         result = await _fork_owned_copy(
             session_id=session_id, original_session=original_session, sdk_session_id=sdk_session_id,
             message_index=message_index, new_session_id=new_session_id, api_user_id=api_user_id,
-            on_created=on_created, checkout=checkout, carry_artifacts=carry_artifacts,
+            on_created=on_created, checkout=checkout, carry_artifacts=carry_artifacts, undo=undo,
         )
     except BaseException:
+        await run_sync(_take_back_fork, undo)
         await run_sync(_discard_fork_checkout, checkout)
         raise
     if checkout is not None:
@@ -664,8 +684,12 @@ async def _fork_owned_copy(
     on_created: Callable[[str], Any],
     checkout,
     carry_artifacts: bool,
+    undo: list[Callable[[], Any]],
 ) -> ForkSessionResponse:
-    """The transcript copy and row of ``_fork_owned``, bound to ``checkout``."""
+    """The transcript copy and row of ``_fork_owned``, bound to ``checkout``.
+
+    ``undo`` gets what removes each thing made, for a fork that fails later.
+    """
     import json
     from app.core.config import settings
     from app.core.jsonl_parser import get_session_jsonl_path, parse_jsonl_file
@@ -694,6 +718,7 @@ async def _fork_owned_copy(
             on_created=on_created,
             checkout=checkout,
             carry_artifacts=carry_artifacts,
+            undo=undo,
         )
 
     # Find the original JSONL file
@@ -775,6 +800,7 @@ async def _fork_owned_copy(
         is_active=True,
         **_fork_inherited_fields(original_session, checkout),
     )
+    undo.append(lambda: database.delete_session(new_session_id))
 
     # The fork is the caller's chat: a paired device keeps it (#1877).
     await run_sync(on_created, new_session_id)
@@ -811,6 +837,7 @@ async def _fork_owned_copy(
         project_dir.mkdir(parents=True, exist_ok=True)
 
         new_jsonl_path = project_dir / f"{new_sdk_session_id}.jsonl"
+        undo.append(lambda: new_jsonl_path.unlink(missing_ok=True))
 
         # Write entries up to and including fork point. Stamp sessionId to the
         # NEW sdk id — the CLI keys resume on the filename and cross-checks the
@@ -829,8 +856,6 @@ async def _fork_owned_copy(
 
     except Exception:
         logger.exception("Failed to create JSONL file for forked session")
-        # Delete the session we just created since fork failed
-        await run_sync(database.delete_session, new_session_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create forked session"
@@ -1115,9 +1140,9 @@ async def _fork_for_peer(
             # A worker on an older version does not say: leave them out.
             carry_artifacts=body.get("carry_artifacts") is True,
         )
-    except HTTPException as exc:
+    except (HTTPException, DamagedBlockError) as exc:
         # The requesting worker shows the reason; never ask it to retry.
-        raise ValueError(str(exc.detail)) from exc
+        raise ValueError(str(getattr(exc, "detail", exc))) from exc
     # A fork short of the head copies no app events, and the mirror cannot
     # build them (it has no transcript): build them here so it opens with its
     # history. Never raises.

@@ -41,7 +41,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
-from app.db import agent_actions
+from app.db import agent_actions, session_event_store
 from app.db.base import get_db, parse_jsonb, row_to_dict
 
 PENDING = "pending"
@@ -314,6 +314,7 @@ def _waiting_posts(cursor: Any, agent_id: str, session_id: str) -> list[tuple[st
         " FROM agent_posts p JOIN sessions s ON s.id=p.session_id"
         " WHERE p.agent_id=%s AND p.session_id=%s AND p.needs_reply"
         # Cheap first cut: he wrote after its newest event, so after its first.
+        # A packed event passes it; ``_unanswered`` then looks at it exactly.
         " AND NOT EXISTS (SELECT 1 FROM session_events e WHERE e.id=p.event_id"
         " AND e.seq <= s.last_user_message_seq) ORDER BY p.created_at, p.id",
         (agent_id, session_id),
@@ -327,11 +328,8 @@ def _waiting_posts(cursor: Any, agent_id: str, session_id: str) -> list[tuple[st
 
 def _rewinds(cursor: Any, session_id: str) -> list[tuple[int, int]]:
     """``(seq, from_seq)`` of every rewind of the conversation."""
-    cursor.execute(
-        "SELECT seq, payload FROM session_events WHERE session_id=%s AND event_type='transcript.rewound'",
-        (session_id,),
-    )
-    cuts = [(int(row["seq"]), (parse_jsonb(row["payload"]) or {}).get("from_seq")) for row in cursor.fetchall()]
+    cuts = [(int(row["seq"]), (parse_jsonb(row["payload"]) or {}).get("from_seq")) for row in
+            session_event_store.read(cursor, session_id, ("seq", "payload"), types=("transcript.rewound",))]
     return [(seq, cut) for seq, cut in cuts if isinstance(cut, int) and not isinstance(cut, bool)]
 
 
@@ -345,17 +343,15 @@ def _unanswered(cursor: Any, session_id: str, post: dict[str, Any], cuts: list[t
     time, so it does not bring back a post he had answered.
     """
     ids = [event_id_for(post["id"], revision) for revision in range(int(post.get("revision") or 0) + 1)]
-    cursor.execute(
-        "SELECT e.seq, s.last_user_message_at > e.created_at AS written_since"
-        " FROM session_events e JOIN sessions s ON s.id=e.session_id"
-        f" WHERE e.session_id=%s AND e.id IN ({_marks(ids)}) ORDER BY e.seq",
-        (session_id, *ids),
-    )
-    events = [row_to_dict(row) for row in cursor.fetchall()]
+    events = session_event_store.by_id(cursor, session_id, ids, ("seq", "created_at"))
     if not any(all(cut > e["seq"] or seq < e["seq"] for seq, cut in cuts) for e in events):
         return False
     first = events[0]
-    return first["seq"] > post["user_seq"] if post["user_seq"] is not None else not first["written_since"]
+    if post["user_seq"] is not None:
+        return first["seq"] > post["user_seq"]
+    cursor.execute("SELECT last_user_message_at > %s AS written_since FROM sessions WHERE id=%s",
+                   (first["created_at"], session_id))
+    return not cursor.fetchone()["written_since"]
 
 
 def needs_reply(agent_id: str, session_id: str | None) -> bool:
@@ -489,10 +485,13 @@ def alerted_with(cursor: Any, agent_id: str, session_id: str, alert_id: Any) -> 
         covered, value = "id=%s", alert_id[len(EVENT_ID_PREFIX):]
     cursor.execute(
         f"SELECT * FROM agent_posts WHERE {covered} AND agent_id=%s AND session_id=%s AND status='posted'"
-        f" AND EXISTS (SELECT 1 FROM session_events e WHERE e.id=agent_posts.event_id) ORDER BY {DELIVERY_ORDER}",
+        f" ORDER BY {DELIVERY_ORDER}",
         (value, agent_id, session_id),
     )
-    return [parse(row) for row in cursor.fetchall()]
+    posts = [parse(row) for row in cursor.fetchall()]
+    shown = {row["id"] for row in session_event_store.by_id(
+        cursor, session_id, [post["event_id"] for post in posts if post["event_id"]], ("id",))}
+    return [post for post in posts if post["event_id"] in shown]
 
 
 def undelivered(agent_id: str, status: str = PENDING, limit: int = 32) -> list[dict[str, Any]]:

@@ -52,11 +52,12 @@ import asyncio
 import logging
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import httpx
 
 from app.db import network as store
+from app.db import session_event_store
 from app.db.base import get_db
 from app.network import crypto, engine, envelope as envelope_mod, membership, policy
 
@@ -277,10 +278,19 @@ def serve(recipient: str, sessions: Any, max_bytes: int = REPLY_BYTES) -> dict:
         if has_backfill(cursor):
             raise ValueError("This worker is still receiving its transcripts")
         watermarks = store.local_watermarks(conn)
+        owed = owed_chats(cursor)
         for session_id, after, held in wanted:
             if budget <= 0:
                 break
-            items, last, more, used = _session_items(cursor, coll, session_id, after, budget, held=held)
+            if session_id in owed:
+                continue  # As below: the watermarks claim a change it lacks.
+            try:
+                items, last, more, used = _session_items(cursor, coll, session_id, after, budget, held=held)
+            except session_event_store.BLOCK_ERRORS as exc:
+                # No part of its log goes out. The recipient keeps it on its
+                # list and asks other workers, whose copy may be whole.
+                session_event_store.leave_out(session_id, "Sending transcripts", exc)
+                continue
             parts.append({"session_id": session_id, "after": after, "next": last, "more": more,
                           "chunk": engine.seal_snapshot_chunk(coll.name, after, items, more, ctx=ctx,
                                                               encoding="zlib")})
@@ -289,6 +299,16 @@ def serve(recipient: str, sessions: Any, max_bytes: int = REPLY_BYTES) -> dict:
              "watermarks": watermarks, "parts": parts}
     reply["signature"] = crypto.b64u_encode(crypto.sign(ctx.identity.signing_private, crypto.canonical_json(reply)))
     return reply
+
+
+def owed_chats(cursor) -> Set[str]:
+    """Packed chats with a change that could not be stored here (:func:`queue_damaged`).
+
+    What this worker holds of them must not go out as complete, even the part
+    that can be read.
+    """
+    cursor.execute("SELECT session_id FROM network_transcript_repairs")
+    return session_event_store.packed_chats(cursor, [row["session_id"] for row in cursor.fetchall()])
 
 
 def has_backfill(cursor) -> bool:
@@ -317,7 +337,8 @@ def _session_items(cursor, coll: policy.Collection, session_id: str, after: int,
     def finish(more: bool):
         ids = [f"{session_id}|{seq}" for seq in probes]
         for start in range(0, len(ids), engine.SNAPSHOT_SQL_BATCH):
-            found = store.records_for_ids(cursor, coll.name, ids[start:start + engine.SNAPSHOT_SQL_BATCH])
+            found = store.records_for_ids(cursor, coll.name, ids[start:start + engine.SNAPSHOT_SQL_BATCH],
+                                          hashes=False)
             for record_id in ids[start:start + engine.SNAPSHOT_SQL_BATCH]:
                 version = found.get(record_id)
                 if version is not None and version["deleted"]:
@@ -325,15 +346,14 @@ def _session_items(cursor, coll: policy.Collection, session_id: str, after: int,
         return items, last, more, used
 
     while True:
-        cursor.execute("SELECT * FROM session_events WHERE session_id = %s AND seq > %s ORDER BY seq LIMIT %s",
-                       (session_id, last, SESSION_ROWS + 1))
-        rows = [dict(row) for row in cursor.fetchall()]
+        rows = session_event_store.read(cursor, session_id, after=last, limit=SESSION_ROWS + 1)
         more_rows = len(rows) > SESSION_ROWS
         rows = rows[:SESSION_ROWS]
         ids = [coll.record_id(row) for row in rows]
         versions: Dict[str, dict] = {}
         for start in range(0, len(ids), engine.SNAPSHOT_SQL_BATCH):
-            versions.update(store.records_for_ids(cursor, coll.name, ids[start:start + engine.SNAPSHOT_SQL_BATCH]))
+            versions.update(store.records_for_ids(cursor, coll.name, ids[start:start + engine.SNAPSHOT_SQL_BATCH],
+                                                  hashes=False))
         for row, record_id in zip(rows, ids):
             if used >= budget and (items or probes):
                 return finish(True)
@@ -461,11 +481,21 @@ def apply_reply(reply: Any, source: str, asked: Dict[str, int], *, generation: i
             cursor.execute("SELECT owner_device_id, instance_id FROM sessions WHERE id = %s", (session_id,))
             local = cursor.fetchone()
             if local is not None and not _runs_here(local, ctx):
-                # The row read above proves the chat existed: a delete
-                # committing before the reservation drops this page (#1222).
-                applied, touched = engine.apply_snapshot_items(cursor, coll, body["items"], ctx=ctx,
-                                                               existed=[session_id])
-                events += applied
+                engine._savepoint(cursor, "SAVEPOINT apply_part")
+                try:
+                    # The row read above proves the chat existed: a delete
+                    # committing before the reservation drops this page (#1222).
+                    applied, touched = engine.apply_snapshot_items(cursor, coll, body["items"], ctx=ctx,
+                                                                   existed=[session_id])
+                    events += applied
+                except session_event_store.BLOCK_ERRORS as exc:
+                    # Nothing of the page is stored. The chat leaves this list
+                    # and is owed by its owner instead, both or neither: held
+                    # here, it would keep this worker from serving anybody.
+                    engine._savepoint(cursor, "ROLLBACK TO SAVEPOINT apply_part")
+                    queue_damaged(cursor, session_id, exc, ctx)
+                    last, more = after, False
+                engine._savepoint(cursor, "RELEASE SAVEPOINT apply_part")
                 store.backfill_advance(cursor, session_id, after_seq=last, done=not more)
             else:
                 # Deleted since the copy (its events would be orphans), or
@@ -605,6 +635,9 @@ async def run_once(client: httpx.AsyncClient) -> Optional[bool]:
 # that settles it, so the whole of it replaces this worker's in one
 # transaction. Until then (owner offline, say) the session keeps what it had
 # and sync carries on; a reinstall is retried, never a reason to fail a sync.
+#
+# The same list takes a chat whose packed events are damaged here, once a change
+# to them arrives and cannot be stored.
 
 #: Sessions reinstalled in one pass of the loop.
 REPAIR_SESSIONS = 4
@@ -618,6 +651,21 @@ REPAIR_RACED_SECONDS = 5.0
 
 class _RepairOvertaken(Exception):
     """The log moved on while its copy was being fetched; nothing was changed."""
+
+
+def queue_damaged(cursor, session_id: str, exc: Exception, ctx: engine.NetworkContext) -> bool:
+    """A change to a chat could not be stored because a block of it cannot be
+    opened or put back (``exc``): ask for its owner's whole log, in the
+    transaction that records the change as received. False, with nothing asked,
+    for a chat this worker runs: nobody has a better log."""
+    from app.db.session_events import queue_reinstall
+    cursor.execute("SELECT owner_device_id, instance_id FROM sessions WHERE id = %s", (session_id,))
+    session = cursor.fetchone()
+    if session is None or _runs_here(session, ctx):
+        return False
+    session_event_store.leave_out(session_id, "Until its owner's log replaces it, syncing", exc)
+    queue_reinstall(cursor, session_id, str(exc))
+    return True
 
 
 def _repair_owner(session_id: str, ctx: engine.NetworkContext) -> Optional[Tuple[str, str]]:
@@ -708,8 +756,15 @@ def install_owner_log(session_id: str, owner: str, items: List[dict], last: int,
         session = lock_session_runtime(cursor, session_id)
         if session is None or session["owner_device_id"] != owner or _runs_here(session, ctx):
             return None
+        if store.transcript_repair_token(cursor, session_id) != queued:
+            return None  # Cleared while this waited for the lock: nothing is owed any more.
+        # What a damaged block held cannot be known. It is older than the queue
+        # entry (a chat on the list is never packed), so not news to the owner.
+        session_event_store.drop_damaged(cursor, session_id)
         if _newer_than_snapshot(cursor, session_id, coll, items, max(last, held)):
+            conn.rollback()
             return None
+        session_event_store.make_writable(cursor, session_id, high=last)
         cursor.execute("DELETE FROM session_events WHERE session_id = %s AND seq <= %s", (session_id, last))
         ids = [item["record_id"] for item in items]
         for start in range(0, len(ids), engine.SNAPSHOT_SQL_BATCH):

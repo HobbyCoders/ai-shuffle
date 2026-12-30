@@ -127,18 +127,15 @@ def is_transcript_only_turn(turn_id) -> bool:
 
 def _tail(cursor, session_id, *, lifecycle_only=False):
     """Newest surviving events first, bounded pages; skip rewound branches."""
+    from app.db import session_event_store
+
     before = None
     while True:
-        sql = "SELECT seq, event_type, payload, turn_id FROM session_events WHERE session_id = %s"
-        params = [session_id]
-        if lifecycle_only:
-            sql += " AND event_type IN ('turn.started', 'turn.parked', 'turn.completed', 'turn.aborted', 'transcript.rewound')"
-        if before is not None:
-            sql += " AND seq < %s"
-            params.append(before)
-        limit = 1 if lifecycle_only else 128
-        cursor.execute(sql + f" ORDER BY seq DESC LIMIT {limit}", tuple(params))
-        rows = cursor.fetchall()
+        rows = session_event_store.read(
+            cursor, session_id, ("seq", "event_type", "payload", "turn_id"),
+            types=("turn.started", "turn.parked", "turn.completed", "turn.aborted", "transcript.rewound")
+            if lifecycle_only else None,
+            through=None if before is None else before - 1, limit=1 if lifecycle_only else 128, newest_first=True)
         if not rows:
             return
         from app.db.session_events import _parse_payload

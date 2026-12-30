@@ -90,6 +90,8 @@ PURE_DB_CALLS = frozenset({
     # Whether a watch row already in hand is paused by a retired per-watch
     # limit: reads two keys and matches a regex, no I/O.
     "app.db.watches.budget_paused",
+    # Logs that work on many chats goes on without a damaged one, no I/O.
+    "app.db.session_event_store.leave_out",
 })
 
 # Prefix-matched allowlist entries (pure functions, no I/O).

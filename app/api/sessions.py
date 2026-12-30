@@ -1125,6 +1125,8 @@ async def get_session(
                 messages, message_pagination, has_events = event_window
             else:
                 messages, has_events = await run_sync(load_event_messages, session["id"])
+        except DamagedBlockError:
+            raise  # An empty chat would look like a lost one.
         except Exception:
             logger.exception("Failed to read event transcript for %s", session["id"])
             has_events = await run_sync(_event_history_blocks_legacy_rescue, session["id"])
@@ -1492,6 +1494,8 @@ async def get_live_session(
     if include_messages and not messages:
         try:
             messages, has_events = await run_sync(load_event_messages, session_id)
+        except DamagedBlockError:
+            raise  # As in GET /{id}.
         except Exception:
             logger.exception("Failed to read event transcript for live %s", session_id)
             has_events = await run_sync(_event_history_blocks_legacy_rescue, session_id)

@@ -16,6 +16,8 @@ import time
 from app.core.event_gateway import get_gateway
 from app.db import transcript_projection_work as work
 from app.db import transcript_projections as store
+from app.db.event_blocks import DamagedBlockError
+from app.db.session_event_store import leave_out
 from .bridge import ReducerBridge, ReducerUnavailable, verified_manifest
 from .producer import ProjectionActor, database
 
@@ -188,6 +190,9 @@ class ProjectionProducer:
                     logger.warning('Transcript producer unavailable; full replay retained (%s)', error.code)
                     self.wake(session_id, backfill=True)
                     await asyncio.sleep(RETRY_SECONDS)
+                except DamagedBlockError as error:
+                    # This chat has no view until it is mended; the others go on.
+                    leave_out(session_id, 'Preparing transcript views', error)
                 except Exception:
                     self.last_error = 'projection_unavailable'
                     logger.warning('Transcript producer unavailable; full replay retained')

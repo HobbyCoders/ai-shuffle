@@ -37,6 +37,7 @@ from typing import (
 from app.core import rate_limit_breaker
 from app.core.db_polling import DB_POLL_ERRORS, DBPollWarnings
 from app.core.model_effort import EFFORT_LEVELS
+from app.db.event_blocks import DamagedBlockError
 from app.db.session_questions import surviving_events
 
 if TYPE_CHECKING:  # pragma: no cover — annotation-only; the DB imports in this
@@ -516,7 +517,8 @@ def _load_session_events(
     to an earlier turn still. :func:`closing_text` answers the same from this
     as from the whole log. A log that does not say where to start is read whole.
 
-    Never raises — a reader error yields ``[]`` (no derivable outcome).
+    A reader error yields ``[]`` (no derivable outcome). A log with a damaged
+    block raises ``DamagedBlockError``: it is not an empty one.
     """
     from app.db import session_events as session_events_db
 
@@ -534,9 +536,16 @@ def _load_session_events(
         first = min(started[turn] for turn in needed) if needed <= started.keys() else 0
         return [ev for ev in bounds if ev["seq"] < first] + session_events_db.read_events(
             session_id, max(first - 1, 0), _REPORT_EVENT_TYPES)
+    except DamagedBlockError:
+        raise
     except Exception:  # noqa: BLE001
         logger.debug("ProviderAgent: event log read failed for %s", session_id, exc_info=True)
         return []
+
+
+def unreadable_report(exc: DamagedBlockError) -> str:
+    """What a worker's report says when its chat's log cannot be read."""
+    return f"The work ended, but its report cannot be read: {exc}"
 
 
 def _last_completed_turn(events: Sequence[Mapping[str, Any]]) -> Optional[str]:
@@ -563,6 +572,8 @@ def final_turn_outcome(session_id: str) -> Dict[str, Any]:
     try:
         terminal = session_events_db.get_last_lifecycle_event(
             session_id, ("turn.completed", "turn.aborted", "turn.parked"))
+    except DamagedBlockError:
+        raise
     except Exception:  # noqa: BLE001 — unreadable is "no derivable outcome"
         logger.debug("ProviderAgent: event log read failed for %s", session_id, exc_info=True)
         terminal = None

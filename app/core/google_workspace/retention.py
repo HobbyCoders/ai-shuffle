@@ -287,7 +287,7 @@ def _redacted_entries(entries: Any) -> Any:
 def _redact_event(post: dict[str, Any], fields: dict[str, Any]) -> bool:
     """Rewrite the post's event where this worker owns the conversation; True when it did."""
     from app.core import owner_agent
-    from app.db import database, session_events
+    from app.db import database, network as network_store, session_event_store, session_events
     from app.db.base import get_event_db
 
     session_id = post.get("session_id")
@@ -298,16 +298,15 @@ def _redact_event(post: dict[str, Any], fields: dict[str, Any]) -> bool:
         return False  # A mirror: the owner rewrites it, and the mirror follows.
     with get_event_db() as conn:
         cur = conn.cursor()
+        # Publishing takes it; the lock order wants it before the chat's counter.
+        network_store.lock_state(cur)
         # Wakes connected readers on commit (``note_log_rewritten``).
         row = session_events.redact_note(cur, session_id, post["event_id"], fields)
         changed = row is not None
         if row is None:
             # Already redacted here: offered to the network again, in case it
             # did not take it last time (a no-op when it did).
-            cur.execute("SELECT * FROM session_events WHERE session_id = %s AND id = %s",
-                        (session_id, post["event_id"]))
-            held = cur.fetchone()
-            row = dict(held) if held is not None else None
+            row = next(iter(session_event_store.by_id(cur, session_id, [post["event_id"]])), None)
         if row is not None:
             _publish(cur, row)
     return changed

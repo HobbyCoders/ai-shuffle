@@ -11,6 +11,7 @@ from fluid.tools.registry import ToolOutcome
 
 from app.core import swarm
 from app.core.task_registry import user_stop_holds
+from app.db.event_blocks import DamagedBlockError
 
 logger = logging.getLogger(__name__)
 
@@ -724,9 +725,16 @@ async def finish_message_resume(session_id, settled, outcome):
             return  # The result wake, not this interim note, owes the report.
         # Read only this turn's report: an interrupted continuation must never
         # report the previous successful turn as its new result.
-        events = await asyncio.to_thread(
-            provider_agent._load_session_events, session_id, settled["id"])
-        status, report, summary = _turn_report(session_id, settled, outcome, events)
+        try:
+            events = await asyncio.to_thread(
+                provider_agent._load_session_events, session_id, settled["id"])
+        except DamagedBlockError as exc:
+            # The parent waits for this report: it hears why there is none.
+            logger.error("Report of worker %s: %s", session_id, exc)
+            status, report = "error", provider_agent.unreadable_report(exc)
+            summary = report
+        else:
+            status, report, summary = _turn_report(session_id, settled, outcome, events)
         from app.core.provider_agent_feed import record_continuation_report
 
         stopped = (record and record.torn_down) or await user_stop_holds(session_id)

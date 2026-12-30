@@ -1266,18 +1266,16 @@ async def _prepare_questions_once(session_id: str, state: Dict[str, Any], pendin
             return True
         # A question may be one member of a parallel tool batch. Only stop the
         # turn when every unreturned tool is one of the captured questions.
+        from app.db import session_event_store
         from app.db.base import get_db, parse_jsonb
 
         def only_questions():
             with get_db() as conn:
-                cur = conn.cursor()
-                cur.execute("SELECT event_type,payload FROM session_events WHERE session_id=%s "
-                            "AND turn_id=%s AND event_type IN ('tool.use','tool.result') ORDER BY seq",
-                            (session_id, live["id"]))
                 from app.core.user_question_handler import FLUID_QUESTION_TOOLS, questions_from_tool_input
 
                 open_tools = {}
-                for event in cur.fetchall():
+                for event in session_event_store.read(conn.cursor(), session_id, ("event_type", "payload"),
+                                                      turn_id=live["id"], types=("tool.use", "tool.result")):
                     payload = parse_jsonb(event["payload"]) or {}
                     tool = payload.get("tool_use_id")
                     if event["event_type"] == "tool.use":

@@ -10,7 +10,8 @@ What packing needs whatever the log holds:
 * the disk check before unpacking (:func:`require_free_space`).
 
 Tables, SQL, filters and the shape of a row belong to the module that owns the
-log: ``app.db.fluid_event_store`` for the fluid event log.
+log: ``app.db.fluid_event_store`` for the fluid event log and
+``app.db.session_event_store`` for the chat display log.
 
 A row is ``(seq, label, text)``: its position in the log, the name reads filter
 on (an event class; None when the row has none) and its exact text. The text is
@@ -77,16 +78,19 @@ class Block:
     data: bytes
 
 
-def _checksum(codec: str, first_seq: int, last_seq: int, row_count: int, labels: str, data: bytes) -> str:
+def _checksum(codec: str, first_seq: int, last_seq: int, row_count: int, labels: str, data: bytes,
+              beside: bytes = b"") -> str:
     # The columns beside the data are covered too: a block filed under the
     # wrong range or the wrong labels must not decode.
     digest = hashlib.sha256(json.dumps([codec, first_seq, last_seq, row_count, labels]).encode())
     digest.update(data)
+    digest.update(beside)
     return digest.hexdigest()
 
 
-def encode(rows: Sequence[Row]) -> Block:
-    """One block of ``rows``, which must be in ascending seq order."""
+def encode(rows: Sequence[Row], beside: bytes = b"") -> Block:
+    """One block of ``rows``, which must be in ascending seq order. ``beside`` is
+    what the log's module stores next to the block and the checksum also covers."""
     if not rows:
         raise ValueError("a block needs at least one row")
     seqs = [row.seq for row in rows]
@@ -106,7 +110,7 @@ def encode(rows: Sequence[Row]) -> Block:
     labels = "|" + "|".join(names) + "|"
     return Block(first_seq=seqs[0], last_seq=seqs[-1], row_count=len(rows), labels=labels,
                  raw_bytes=sum(map(len, texts)), codec=CODEC,
-                 checksum=_checksum(CODEC, seqs[0], seqs[-1], len(rows), labels, data), data=data)
+                 checksum=_checksum(CODEC, seqs[0], seqs[-1], len(rows), labels, data, beside), data=data)
 
 
 class DecodedBlock:
@@ -140,13 +144,13 @@ _cache_lock = threading.Lock()
 
 
 def decode(*, codec: str, checksum: str, first_seq: int, last_seq: int, row_count: int,
-           labels: str, data: Any, where: str) -> DecodedBlock:
+           labels: str, data: Any, where: str, beside: bytes = b"") -> DecodedBlock:
     """The block's rows, or :class:`DamagedBlockError` naming ``where``."""
     raw = bytes(data)
     if codec != CODEC:
         raise DamagedBlockError(f"{where} uses the unknown codec {codec!r}; a newer version may have written it")
     # Checked against the bytes just read, so a cached block never hides damage.
-    if _checksum(codec, first_seq, last_seq, row_count, labels, raw) != checksum:
+    if _checksum(codec, first_seq, last_seq, row_count, labels, raw, beside) != checksum:
         raise DamagedBlockError(f"{where} is damaged: its checksum does not match")
     with _cache_lock:
         held = _cache.get(checksum)
@@ -168,15 +172,16 @@ def decode(*, codec: str, checksum: str, first_seq: int, last_seq: int, row_coun
     return block
 
 
-def verified(rows: Sequence[Row], where: str) -> Block:
+def verified(rows: Sequence[Row], where: str, beside: bytes = b"") -> Block:
     """:func:`encode`, read back and compared with ``rows``.
 
     Compressing a block takes a good part of a second, so call this with no
     database connection held.
     """
-    block = encode(rows)
+    block = encode(rows, beside)
     decoded = decode(codec=block.codec, checksum=block.checksum, first_seq=block.first_seq, last_seq=block.last_seq,
-                     row_count=block.row_count, labels=block.labels, data=block.data, where=where)
+                     row_count=block.row_count, labels=block.labels, data=block.data, where=where,
+                     beside=beside)
     if list(decoded.rows()) != list(rows):
         raise PackMismatch(f"{where}: the block does not decode to its rows")
     return block

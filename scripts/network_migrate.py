@@ -54,6 +54,10 @@ FLUID_TABLES = (
     ("fluid_sessions", "session_id"),
     ("fluid_session_nodes", "session_id"),
 )
+# The display log's name, in the database and in a bundle. Older events are packed
+# (app.db.session_event_store), and a bundle always carries plain rows.
+DISPLAY_LOG = "session_events"
+DISPLAY_BLOCKS = "session_event_blocks"
 # The fluid event log's name in a bundle. app.db.fluid_event_store reads and
 # writes it: older events are packed, and a bundle always carries plain rows.
 EVENT_LOG = "fluid_session_events"
@@ -107,6 +111,41 @@ def _rows(cursor, table: str, column: str, ids: List[str]) -> List[Dict[str, Any
     return out
 
 
+def _display_rows(cursor, session_ids: List[str]) -> List[Dict[str, Any]]:
+    from app.db import session_event_store
+    columns = session_event_store.COLUMNS
+    if _column_exists(cursor, DISPLAY_LOG, "history_index_state"):
+        columns += ("history_index_state",)
+    return [{k: _encode(v) for k, v in row.items()}
+            for session_id in session_ids for row in session_event_store.read(cursor, session_id, columns)]
+
+
+def _not_packed(cursor, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The events that no block already holds. The insert's ON CONFLICT cannot see
+    a packed event, and a write into a packed range is refused: a block without
+    one of the bundle's events becomes rows again first."""
+    from app.db import session_event_store
+    kept: List[Dict[str, Any]] = []
+    for session_id, log in groupby(rows, key=itemgetter("session_id")):
+        events = list(log)
+
+        def missing() -> List[Dict[str, Any]]:
+            inside = session_event_store.in_blocks(cursor, session_id, [int(row["seq"]) for row in events])
+            there = session_event_store.rows_of(cursor, [f"{session_id}|{seq}" for seq in sorted(inside)])
+            packed = session_event_store.packed_ids(cursor, session_id, [row["id"] for row in events])
+            return [row for row in events if f"{session_id}|{int(row['seq'])}" not in there and row["id"] not in packed]
+
+        found = missing()
+        if session_event_store.in_blocks(cursor, session_id, [int(row["seq"]) for row in found]):
+            session_event_store.lock(cursor, session_id)
+            for row in found:
+                seq = int(row["seq"])
+                session_event_store.make_writable(cursor, session_id, low=seq, high=seq)
+            found = missing()
+        kept += found
+    return kept
+
+
 def export_bundle(instance_id: str) -> Dict[str, Any]:
     from app.db.base import get_db
     bundle: Dict[str, Any] = {"version": BUNDLE_VERSION, "instance_id": instance_id, "tables": {}}
@@ -129,7 +168,10 @@ def export_bundle(instance_id: str) -> Dict[str, Any]:
                 raise RuntimeError("Drain queued/running turns and stop all shared-database writers before export")
         for table, column in SESSION_TABLES:
             if _table_exists(cursor, table) and session_ids:
-                bundle["tables"][table] = _rows(cursor, table, column, session_ids)
+                if table == DISPLAY_LOG and _table_exists(cursor, DISPLAY_BLOCKS):
+                    bundle["tables"][table] = _display_rows(cursor, session_ids)
+                else:
+                    bundle["tables"][table] = _rows(cursor, table, column, session_ids)
         for table, column in FLUID_TABLES:
             if _table_exists(cursor, table) and sdk_ids:
                 bundle["tables"][table] = _rows(cursor, table, column, sdk_ids)
@@ -200,6 +242,11 @@ def import_bundle(bundle: Dict[str, Any], *, dry_run: bool = False) -> Dict[str,
             if not rows or not _table_exists(cursor, table):
                 counts[table] = 0
                 continue
+            if table == DISPLAY_LOG:
+                rows = _not_packed(cursor, rows)
+                if not rows:
+                    counts[table] = 0
+                    continue
             columns = [c for c in rows[0].keys() if _column_exists(cursor, table, c)]
             if table == "sessions" and device_id and "owner_device_id" in columns:
                 for row in rows:

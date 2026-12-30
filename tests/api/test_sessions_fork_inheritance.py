@@ -13,6 +13,7 @@ from psycopg2.extras import Json
 
 from app.db import sessions as sessions_db
 from tests.api.helpers import fork_client as fork_client  # noqa: F401  (fixture)
+from tests.db import session_event_cases
 
 
 PARENT_SID = "sess-fork-parent"
@@ -295,17 +296,39 @@ def _readable(session_id, digest):
     return True
 
 
+def _pack(session_id, monkeypatch, last="queued_message.withdrawn"):
+    """Move the chat's old events into blocks, behind one last event."""
+    from app.db import session_events as se
+
+    session_event_cases.small_blocks(monkeypatch, 1)
+    se.append_events(session_id, [{"type": last, "payload": {"content": "last"}}])
+    session_event_cases.age(session_id)
+    assert session_event_cases.pack(session_id)["blocks"]
+
+
+def _artifact_rows(session_id):
+    from app.db.base import get_db
+
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) AS n FROM session_events WHERE session_id=%s AND event_type='artifact.created'",
+                    (session_id,))
+        return cur.fetchone()["n"]
+
+
 def _seed_pages():
     """A chat that showed a page from a tool call, one from code mode, a page
     another chat owns, a failed one, and then, two messages on, a last one."""
     import json
 
     from app.core.show_page import REGISTERED_NAME, store_page
+    from app.db import session_events as se
     from app.db.base import get_cursor, get_db
 
     for sid in (PARENT_SID, "other-chat"):
         sessions_db.create_session(sid, "default", title=sid, model="sonnet")
     sessions_db.update_session(PARENT_SID, sdk_session_id=PARENT_SDK)
+    se.append_events(PARENT_SID, [{"type": "message.user", "payload": {"content": "hello"}}])
     pages = {name: store_page("other-chat" if name == "foreign" else PARENT_SID, f"<p>{name}</p>".encode())
              for name in ("direct", "nested", "foreign", "failed", "later")}
 
@@ -352,7 +375,8 @@ def _seed_pages():
     return pages
 
 
-def test_a_fork_keeps_the_pages_shown_before_its_cut(fork_client, artifacts_dir):
+@pytest.mark.parametrize("packed", [False, True], ids=["rows", "packed"])
+def test_a_fork_keeps_the_pages_shown_before_its_cut(fork_client, artifacts_dir, monkeypatch, packed):
     import asyncio
 
     from app.core.history_backfill import ensure_backfilled
@@ -360,6 +384,9 @@ def test_a_fork_keeps_the_pages_shown_before_its_cut(fork_client, artifacts_dir)
 
     pages = _seed_pages()
     fork = PARENT_SID
+    if packed:
+        _pack(PARENT_SID, monkeypatch)
+        assert not _artifact_rows(PARENT_SID) and _readable(PARENT_SID, pages["later"])
     for cut in (3, 2):  # The second is a fork of the fork.
         resp = fork_client.post(f"/{fork}/fork", json={"message_index": cut})
         assert resp.status_code == 200, resp.text
@@ -368,7 +395,13 @@ def test_a_fork_keeps_the_pages_shown_before_its_cut(fork_client, artifacts_dir)
             "direct": True, "nested": True, "foreign": False, "failed": False, "later": False}
         # The references do not stand in for the conversation: history still fills in.
         asyncio.run(ensure_backfilled(fork))
-        assert "message.user" in {event["event_type"] for event in se.get_events(fork)}
+        events = se.get_events(fork)
+        assert "message.user" in {event["event_type"] for event in events}
+        if packed:
+            # The references open this log. Packed, it takes no history again.
+            _pack(fork, monkeypatch)
+            asyncio.run(ensure_backfilled(fork))
+            assert [event["id"] for event in se.get_events(fork)[:-1]] == [event["id"] for event in events]
 
 
 def test_a_claude_code_fork_keeps_the_pages_shown_before_its_cut(fork_client, artifacts_dir, tmp_path, monkeypatch):
@@ -408,8 +441,9 @@ def test_a_claude_code_fork_keeps_the_pages_shown_before_its_cut(fork_client, ar
 @pytest.mark.parametrize("message_index", [3, None], ids=["cut", "whole"])
 @pytest.mark.parametrize("path", ["here", "forwarded"])
 @pytest.mark.parametrize("login, allowed", [("account-A", True), ("account-B", False), (None, False)])
+@pytest.mark.parametrize("packed", [False, True], ids=["rows", "packed"])
 def test_a_fork_is_no_way_round_the_chats_artifact_rule(
-    fork_client, artifacts_dir, monkeypatch, message_index, path, login, allowed,
+    fork_client, artifacts_dir, monkeypatch, message_index, path, login, allowed, packed,
 ):
     """A member's phone started the chat; the owner login may read and fork its
     transcript, but its artifacts only when that account is its own."""
@@ -427,6 +461,9 @@ def test_a_fork_is_no_way_round_the_chats_artifact_rule(
     mobile_tool_identity.bind(PARENT_SID, dict(owner="account:account-A", kind="paired", principal_id="phone-A",
                                                account_id="account-A", credential_hash="fixture"), new=True)
     monkeypatch.setattr(preference_identity, "local_owner_account", lambda: login)
+    if packed:
+        _pack(PARENT_SID, monkeypatch)
+        assert not _artifact_rows(PARENT_SID)
     assert _readable(PARENT_SID, pages["direct"]) is allowed
 
     if path == "forwarded":
@@ -462,3 +499,70 @@ def test_a_fork_is_no_way_round_the_chats_artifact_rule(
         monkeypatch.setattr(control, "owner_of", lambda _row: None)
         asyncio.run(sessions_fork.handle_fork(silent, "dev-viewer"))
         assert not _readable("ses-older0123456789", pages["direct"])
+
+
+# ─── A fork that fails leaves nothing behind ─────────────────────────────────
+
+def _everything(tmp_path):
+    from app.db.base import get_db
+
+    with get_db() as conn:
+        cur = conn.cursor()
+        tables = ("sessions", "fluid_sessions", "fluid_session_nodes", "fluid_session_events", "session_events",
+                  "session_event_counters")
+        counts = {}
+        for table in tables:
+            cur.execute(f"SELECT COUNT(*) AS n FROM {table}")
+            counts[table] = cur.fetchone()["n"]
+    return counts, sorted(path.name for path in tmp_path.rglob("*") if path.is_file())
+
+
+def _claude_code_parent(tmp_path, monkeypatch):
+    import json
+
+    from app.core import jsonl_parser
+    from app.core.config import settings
+
+    sessions_db.create_session(PARENT_SID, "default", title="cli", model="sonnet")
+    sessions_db.update_session(PARENT_SID, sdk_session_id="cli-parent")
+    source = tmp_path / "cli-parent.jsonl"
+    source.write_text("\n".join(json.dumps({"type": role, "uuid": role, "message": {"role": role, "content": "x"}})
+                                for role in ("user", "assistant")))
+    monkeypatch.setattr(settings, "claude_projects_dir", tmp_path / "projects")
+    monkeypatch.setattr(settings, "workspace_dir", tmp_path)
+    monkeypatch.setattr(jsonl_parser, "get_session_jsonl_path", lambda *_a, **_k: source)
+
+
+@pytest.mark.parametrize("engine", ["fluid", "claude code"])
+@pytest.mark.parametrize("failure", ["damaged block", "creator not recorded"])
+def test_a_failed_fork_leaves_nothing_behind(fork_client, tmp_path, monkeypatch, engine, failure):
+    from app.api import sessions_fork
+    from app.db import session_events as se
+    from app.db.base import get_db
+
+    if engine == "fluid":
+        _seed_parent()
+    else:
+        _claude_code_parent(tmp_path, monkeypatch)
+    se.append_events(PARENT_SID, [{"type": "message.user", "payload": {"content": f"number {at}"}} for at in range(6)])
+    if failure == "damaged block":
+        _pack(PARENT_SID, monkeypatch)
+        with get_db() as conn:
+            conn.cursor().execute("UPDATE session_event_blocks SET checksum = 'x'")
+    else:
+        def broken(*_):
+            raise OSError("no space left")
+
+        monkeypatch.setattr(sessions_fork, "record_creator", broken)
+    before = _everything(tmp_path)
+    for _ in range(2):
+        with pytest.raises((sessions_fork.DamagedBlockError, OSError)):
+            fork_client.post(f"/{PARENT_SID}/fork", json={})
+    assert _everything(tmp_path) == before
+    # The cleanup is the failed fork's alone: one that works keeps all it made.
+    with get_db() as conn:
+        conn.cursor().execute("DELETE FROM session_event_blocks")
+    monkeypatch.undo()
+    if engine == "fluid":
+        assert fork_client.post(f"/{PARENT_SID}/fork", json={}).status_code == 200
+        assert _everything(tmp_path)[0]["fluid_sessions"] == before[0]["fluid_sessions"] + 1

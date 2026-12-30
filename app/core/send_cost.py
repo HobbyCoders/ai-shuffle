@@ -7,10 +7,11 @@ No provider cache-write options are changed here.
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from datetime import datetime
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, Literal, Optional, Tuple
 
 from fluid.context.cache_ttl import (
     delegated_cache_write_ttl, resolve_cache_ttl,
@@ -33,36 +34,52 @@ def _epoch(value: Any) -> Optional[float]:
     return None
 
 
-# Keep filtering and projection in PostgreSQL: turn snapshots can contain large
+# Filter in PostgreSQL and fetch the usage alone: turn snapshots can contain large
 # diagnostic payloads, but the send path needs at most two small usage records.
 _PROMPT_SQL = " + ".join(
     f"CASE WHEN jsonb_typeof(payload->'usage'->'{key}') = 'number' "
     f"THEN (payload->'usage'->>'{key}')::numeric ELSE 0 END"
     for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 )
+_ESTIMATES = ("usage_estimated", "input_tokens_estimated", "output_tokens_estimated")
 _REAL_CALL_SQL = (
-    "session_id=%s AND event_type='turn.usage' "
-    "AND COALESCE(payload->'usage'->>'auxiliary_source', '') = '' "
+    "COALESCE(payload->'usage'->>'auxiliary_source', '') = '' "
     + "".join(
         f"AND COALESCE(CAST(payload->'usage'->>'{key}' AS TEXT), 'false') NOT IN ('true', '1') "
-        for key in ("usage_estimated", "input_tokens_estimated", "output_tokens_estimated")
+        for key in _ESTIMATES
     )
     + f"AND ({_PROMPT_SQL}) > 0 "
 )
+_WRITE_SQL = (
+    "AND CASE WHEN jsonb_typeof(payload->'usage'->'cache_creation_input_tokens') "
+    "= 'number' THEN (payload->'usage'->>'cache_creation_input_tokens')::numeric "
+    "ELSE 0 END > 0"
+)
 _TOKEN_FIELDS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
 _WRITE_FIELDS = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
-_USAGE_SQL = ", ".join(
-    f"CASE WHEN jsonb_typeof({path}->'{key}') = 'number' "
-    f"THEN ({path}->>'{key}')::numeric ELSE NULL END AS {key}"
-    for path, fields in (("payload->'usage'", _TOKEN_FIELDS),
-                         ("payload->'usage'->'cache_creation'", _WRITE_FIELDS))
-    for key in fields
-)
+
+
+def _numbers(values: Any, keys: Tuple[str, ...]) -> Dict[str, int]:
+    values = values if isinstance(values, dict) else {}
+    return {key: int(values[key]) for key in keys
+            if isinstance(values.get(key), (int, float)) and not isinstance(values[key], bool)}
+
+
+def _is_real_call(row: Any, *, writes: bool = False) -> bool:
+    """``_REAL_CALL_SQL`` (and ``_WRITE_SQL``) for an event in a compressed block."""
+    usage = row.payload.get("usage") if isinstance(row.payload, dict) else None
+    numbers = {key: value for key, value in (usage if isinstance(usage, dict) else {}).items()
+               if isinstance(value, (int, float)) and not isinstance(value, bool)}
+    return (not row.at(("usage", "auxiliary_source"))
+            and all(row.at(("usage", key)) not in ("true", "1") for key in _ESTIMATES)
+            and sum(numbers.get(key, 0) for key in _TOKEN_FIELDS[:3]) > 0
+            and (not writes or numbers.get("cache_creation_input_tokens", 0) > 0))
 
 
 def _projected_usage(row: Any) -> Dict[str, Any]:
-    usage: Dict[str, Any] = {key: int(row[key]) for key in _TOKEN_FIELDS if row[key] is not None}
-    writes = {key: int(row[key]) for key in _WRITE_FIELDS if row[key] is not None}
+    stored = json.loads(row["usage"] or "{}")
+    usage: Dict[str, Any] = _numbers(stored, _TOKEN_FIELDS)
+    writes = _numbers(stored.get("cache_creation"), _WRITE_FIELDS)
     if writes:
         usage["cache_creation"] = writes
     return usage
@@ -74,16 +91,14 @@ def _last_call(session_id: str, *, include_cache_write: bool = False) -> Optiona
     Each query returns at most one projected row, never a page of whole payloads.
     Only delegated read-only calls need the second lookup, on the same connection.
     """
+    from app.db import session_event_store as store
     from app.db.base import get_db
 
+    only_usage = {"types": ("turn.usage",), "text": {"usage": ("usage",)}}
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute(
-            f"SELECT seq, created_at, {_USAGE_SQL} FROM session_events WHERE "
-            + _REAL_CALL_SQL + "ORDER BY seq DESC LIMIT 1",
-            (session_id,),
-        )
-        row = cursor.fetchone()
+        row = store.last(cursor, session_id, ("seq", "created_at"), **only_usage,
+                         match=store.Match(_REAL_CALL_SQL, (), _is_real_call))
         if row is None:
             return None
         usage = _projected_usage(row)
@@ -91,15 +106,9 @@ def _last_call(session_id: str, *, include_cache_write: bool = False) -> Optiona
         if include_cache_write:
             write_usage = usage
             if not usage.get("cache_creation_input_tokens"):
-                cursor.execute(
-                    f"SELECT {_USAGE_SQL} FROM session_events WHERE "
-                    + _REAL_CALL_SQL + "AND seq <= %s "
-                    "AND CASE WHEN jsonb_typeof(payload->'usage'->'cache_creation_input_tokens') "
-                    "= 'number' THEN (payload->'usage'->>'cache_creation_input_tokens')::numeric "
-                    "ELSE 0 END > 0 ORDER BY seq DESC LIMIT 1",
-                    (session_id, row["seq"]),
-                )
-                written = cursor.fetchone()
+                written = store.last(cursor, session_id, ("seq",), **only_usage, through=row["seq"],
+                                     match=store.Match(_REAL_CALL_SQL + _WRITE_SQL, (),
+                                                       lambda event: _is_real_call(event, writes=True)))
                 write_usage = _projected_usage(written) if written else None
             result["cache_write_usage"] = write_usage
         return result

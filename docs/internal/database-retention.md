@@ -153,6 +153,123 @@ Packing took 64 s without rests and 154 s with them; the process grew by about
 50 MB. Restoring all rows took 13 to 23 s. The machine was busy with other work,
 and commits waited for its disk.
 
+## Packed display events
+
+`session_events`, the display log every reader of a chat uses, can be stored the
+same way. **Nothing in the app packs it yet**: the readers, the writers and the
+pack and unpack functions are in place first, so that every version that can meet
+a packed chat understands one.
+
+**Storage.** `session_event_blocks` holds, per block: the chat, the first and last
+`seq`, the event types in it, the rows (`lzma`, every column), a sorted 8-byte hash
+of each event id, where the messages that search shows end, and each event's sync
+version. A
+version is the origin device and clock of the event's `sync_records` row; "never
+published" is stored as such. The content hash is kept only where it differs from
+the one the event itself gives. The rows and everything read beside them are under
+one checksum and the versions under another.
+
+**A damaged block** raises `DamagedBlockError`. A reader of one chat passes it on or
+says that the chat cannot be read (a worker's report does), so damage never looks
+like an empty log. Work on many chats (search, spending, sidebar states, watches,
+publishing and sending transcripts) leaves that chat out, logs it once per process
+(`leave_out`) and goes on. Deleting and clearing work whatever a block is like. A
+clear whose versions are lost retracts every event of the block, and with the
+events lost too every `seq` between the chat's ends.
+
+A worker never records a change as received that it did not store. When an
+operation or a transcript reply for a mirrored chat meets a damaged block, the
+transaction that moves the watermark, or takes the chat off the first copy's list,
+also puts the chat on `network_transcript_repairs`. The owner's whole log then
+replaces the mirrored one, damaged blocks included
+(`transcripts.install_owner_log`), with a backoff per chat of 1 minute to 1 hour
+for as long as the owner cannot be reached. Until then this worker sends that chat
+to nobody. A chat that runs on this worker has no better copy elsewhere, so it is
+never on the list; a change to it that cannot be stored becomes a conflict. A
+whole state copy in format 1 fails instead, on either side, and adopts nothing.
+
+Clearing such a chat takes it off the list: the owner's log would bring the
+conversation back.
+
+Known limit: while the *owner's* copy of a chat is damaged, a worker taking its
+first copy keeps that chat on the copy's list. Other chats still arrive and sync,
+but until the list is empty that worker serves no copies and runs no queued
+reinstall, as with a source that cannot be reached.
+
+**Event ids** are unique among the rows and within one chat's blocks, not across the
+blocks of all chats. Every id the app makes comes from the chat, or from a record
+that belongs to one chat, so only a malformed copy can repeat one in a second chat.
+Both chats then keep their event. Unpacking the block that holds the older one fails
+with `EventIdTaken`, which names both chats, until one of them is deleted;
+`unpack_all` goes on with the other blocks.
+
+**One owner.** `app/db/session_event_store.py` reads and writes the blocks and
+merges them with the rows. `tests/db/test_session_event_store_guard.py` lists every
+other file with SQL on the table, SQL with the table name in a variable included,
+and why each stays right for a packed chat. Reading never unpacks.
+
+**What always stays a row**: a chat's first event, its first event that counts as
+history, and its last event. Queue cancellations and artifact references do not
+count (`NOT_HISTORY`, the same list that decides whether a log still takes a
+backfill). The log's epoch, that decision and `MAX(seq)` are therefore right
+without opening a block, and the counter is never below a packed `seq`.
+
+**One step** compresses and verifies with no connection held. Then, under the
+chat's counter row (C in `app/db/session_locks.py`), one transaction checks that
+the chat is still idle, deletes the rows, compares them with the block, stores it
+and deletes the live `sync_records` rows. Tombstones stay, and a `sync_records` row
+always overrides the version in a block. A chat is skipped while it has a pending
+backfill or repair or an active run, or while it is not known which worker owns it. A
+`sync_ops` row holds its range back only while the event it carries still exists.
+
+**Rewriting an old event** (redaction, repair, search promotion, fitting a merged
+delta run, a hand-off import) first calls `make_writable`, which puts the whole
+blocks concerned back as rows with their versions. A trigger on `session_events`
+refuses any other write into a packed range, with an SQLSTATE of its own (`SE001`).
+Only a block whose range is damaged can make it refuse a change from another
+worker, so receiving treats that like any other damaged block. Deleting a whole
+chat with blocks passes the trigger.
+
+**Sync.** `app.db.network` (`get_record`, `records_for_ids`) answers for the version
+of any event, packed or not. Peers get ordinary events and never a block, so they
+may run any version. Leaving a network locks the blocks table before it clears the
+versions in both places, so no packing or unpacking can carry one across.
+
+**Search.** The text in `session_recall_text` stays when its row is packed, and a
+rebuild of that table reads the blocks. A batch that a packing step overtook is done
+again.
+
+Measured on PostgreSQL 16 with synthetic chats (65,468 published events, tool
+output and text cut from this repository's files, sizes after `VACUUM FULL`):
+
+| | Rows | Packed |
+| --- | ---: | ---: |
+| `session_events`, `sync_records` and blocks, with indexes | 62.5 MB | 10.3 MB |
+| Read all of a 5,026-event chat, 500 at a time | 237 ms | 333 ms |
+| Read all of a 60,030-event chat, 500 at a time | 3.1 s | 3.4 s |
+| `GET /sessions/{id}` transcript of a mirrored chat: 812 events | 23 ms | 42 ms |
+| the same, 5,012 events | 63 ms | 207 ms |
+| the same, 60,004 events | 0.45 s | 2.1 s |
+| 500 versions with content hashes | 8 ms | 40 ms |
+| 500 versions without | 6 ms | 5 ms |
+| A backfill reply (2 MB) for a peer | 253 ms | 242 ms |
+| A whole state copy, format 1 | 5.8 s | 23.8 s |
+
+Packing the 60,030-event chat took 43 s with the pauses between blocks, and
+unpacking it 8.5 s. The machine was busy with other tests, so differences under
+about 30% mean nothing. The transcript route is slower for a packed mirrored chat
+because its SQL window declines one and the whole log is folded, as for a chat
+with a rewind. A state copy page decodes the versions of the whole chat, so its
+extra cost grows with the length of the longest chats.
+
+The guard trigger adds 0.02 ms to an append of one event and about 0.006 ms per
+event to a larger one, with or without blocks in the chat.
+
+An install without a single block pays about 0.1 ms per read, and per append with
+ids of its own, for one look into the empty blocks table. Against the version before
+packed display events (median of eight alternating runs) an append of 200 events
+took 3.5% longer and opening a 5,000-event chat 4 to 5%, 2 ms.
+
 ## Measured reproduction
 
 Disposable PostgreSQL 16, 16,000,000 event rows, 100 sessions (90 recently active,

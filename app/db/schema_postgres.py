@@ -1947,6 +1947,9 @@ def create_postgres_schema(cursor: Any) -> None:
             rewrite_token TEXT
         )
     """)
+    from app.db.session_event_store import create_schema as create_session_event_blocks
+
+    create_session_event_blocks(cursor)
 
     # ------------------------------------------------------------------
     # 51. runs — fenced, leased ownership of a session by a runner (v2 core).

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, TypedDict
 
 from app.core.session_modes import normalize_session_mode, storage_session_mode
+from app.db import session_event_store
 from app.db.base import get_db, get_cursor, row_to_dict, rows_to_list, logger
 from app.db.compat import ph, sql_ilike
 
@@ -2090,9 +2091,8 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
         mirror = (worker[0] is not None and row is not None
                   and row.get("owner_device_id") not in (None, worker[0]))
         for table in _SESSION_RUNTIME_TABLES:
-            if mirror and table == "session_events":
-                from app.db import network as network_store
-                network_store.delete_mirrored_session_events(cursor, session_id)
+            if table == "session_events":
+                session_event_store.delete(cursor, session_id, keep_versions=not mirror)
                 continue
             # Table names are a module-level literal tuple, never user input.
             cursor.execute(
@@ -2737,14 +2737,14 @@ def clear_session_conversation(session_id: str) -> Optional[str]:
         # changes the log epoch (``session_events.get_log_epoch``, the id of the
         # first row), which is how a tab resuming with ``from_seq`` + ``epoch``
         # learns its cursor is stale and gets a ``reset`` instead of silence.
-        cursor.execute(
-            "DELETE FROM session_events WHERE session_id = %s",
-            (session_id,),
-        )
+        session_event_store.delete(cursor, session_id, keep_versions=True)
         cursor.execute(
             "DELETE FROM session_event_counters WHERE session_id = %s",
             (session_id,),
         )
+        # A reinstall queued for the old log would bring the conversation back.
+        from app.db.network import clear_transcript_repair
+        clear_transcript_repair(cursor, session_id)
         # The worker network publishes only ``seq > published_seq``; with the
         # log restarting at seq 1 the cursor must restart too, or mirrors stay
         # frozen until the new transcript outgrows the old one.
