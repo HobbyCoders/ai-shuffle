@@ -317,16 +317,21 @@ an open chat. It lends them to the sheet through `sidebar/update-control.svelte.
 On the phone the button itself is only the sign that there is an update: a tap
 opens the sheet. A restart that would stop running work opens the choices as a
 page of the sheet (`UpdateChoices.svelte`), and the second tap of a double tap
-cannot press one of them (`tap-shield.ts`). A notice in the phone's bell never
+cannot press one of them (`tap-shield.ts`). Claude Code and Antigravity updates are
+part of the same step, and there is no separate notice for them. A notice in the phone's bell never
 restarts or stops anything; its one button opens this sheet.
 
 The account's workers and the ones this phone knows are two lists, so a step always
-names the workers it reaches, by the rule each worker applies to that request
-(`local_action` in `app/core/update_workers.py`): a download also reaches an idle
-worker, a restart only those that are ready (`sidebar/update-reach.ts`). Before a
-restart is sent the workers are read again: if it would reach one that was not named at
-the tap, nothing is sent and the choices show the new names. How a check ended is decided in one
-place for the sheet and the bell (`sidebar/update-check-result.ts`): a worker is up
+names the workers it reaches, by the rule the server sends it by
+(`_send` in `app/core/update_workers.py`): a download only those that are behind or
+have a provider update, a restart only those that are ready, and one that is up to
+date neither (`sidebar/update-reach.ts`). Before a
+restart is sent every worker is asked again: if it would reach one that was not named at
+the tap, nothing is sent and the choices show the new names. Every request also carries
+the workers that were shown (`pressed` in `update-reach.ts`), and the server acts on no
+other, so one that joins after that reading is safe too. How a check ended is decided in one
+place for the sheet, the bell and the desktop button's notice (`sidebar/update-check-result.ts`),
+by evidence Settings shares (`settings/pages/update-check.ts`): a worker is up
 to date only when it shows that this check ran. Otherwise the check failed there, with
 the reason, or it gave no answer.
 

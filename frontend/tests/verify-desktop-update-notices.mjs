@@ -77,7 +77,7 @@ check(/This Mac\s+Update available; not downloaded/.test(text), 'the installer r
 await shot(run.page, '1-installer-offered');
 await button(run.page).click();
 await run.page.waitForTimeout(200);
-check(JSON.stringify(run.state.posts) === JSON.stringify([{ action: 'download' }]), 'the button asks the worker to download', run.state.posts);
+check(JSON.stringify(run.state.posts) === JSON.stringify([{ action: 'download', targets: { app: ['local'], providers: [] } }]), 'the button asks the worker to download', run.state.posts);
 const file = '/Users/me/Downloads/AI-Shuffle-0.9.0.dmg';
 run.state.snapshot = scope({ ...mac, phase: 'idle', version: null, running_version: null,
 	message: `AI Shuffle 0.9.0 was downloaded and verified. Open ${file} to install it.` });
@@ -115,7 +115,7 @@ await shot(run.page, '4-busy-bell');
 // Sessions finished: Try again goes through the shared control, never the shell's local install.
 await panel.getByRole('button', { name: 'Try again' }).click();
 await run.page.waitForTimeout(300);
-check(JSON.stringify(run.state.posts) === JSON.stringify([{ action: 'install' }]), 'Try again requests the install through the worker', run.state.posts);
+check(JSON.stringify(run.state.posts) === JSON.stringify([{ action: 'install', targets: { app: ['local'], providers: [] } }]), 'Try again requests the install through the worker', run.state.posts);
 check(await run.page.evaluate(() => window.__nativeInstalls) === 0, 'the shell install is never called directly');
 check(run.errors.length === 0, 'no page errors (busy)', run.errors);
 await run.context.close();

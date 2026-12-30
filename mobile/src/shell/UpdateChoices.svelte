@@ -8,7 +8,7 @@
 	import { refusedWorkers, STOP_STOPS_IT, type BlockerView } from '$lib/components/settings/pages/update-waiting';
 	import type { UpdateControl } from '$lib/components/layout/sidebar/update-control.svelte';
 	import type { ConnectionWorker } from './worker-connection';
-	import { updateName, updateOthers, updateScope } from './worker-updates';
+	import { updateAlong, updateName, updateOthers, updateScope } from './worker-updates';
 
 	interface Props {
 		updates: UpdateControl;
@@ -20,6 +20,7 @@
 	/** The first few say enough. */
 	const SHOWN = 3;
 	const scope = $derived(updateScope(u, workers, 'install'));
+	const along = $derived(updateAlong(u, workers));
 	const checks = $derived(updateScope(u, workers, 'check'));
 	const others = $derived(updateOthers(u, workers));
 	const waits = $derived(u.restartWaits);
@@ -38,7 +39,7 @@
 {/snippet}
 {#snippet later()}<button type="button" class="phone-sheet-row" disabled={off} onclick={() => u.restartLater('when_idle')}>Restart when work finishes</button>{/snippet}
 {#snippet stopNow()}<button type="button" class="phone-sheet-row danger" disabled={off} onclick={() => u.restartLater('stop')}>Stop running work and restart</button>{/snippet}
-{#snippet covers()}{#if u.notSent}<p class="changed" role="alert">{u.notSent}</p>{/if}{#if scope}<p>Restarts: {scope}</p>{/if}{/snippet}
+{#snippet covers(offered: boolean)}{#if u.notSent}<p class="changed" role="alert">{u.notSent}</p>{/if}{#if scope && offered}<p>Restarts: {scope}</p>{#if along}<p>{along}</p>{/if}{/if}{/snippet}
 {#snippet check(isOff: boolean)}
 	<button type="button" class="phone-sheet-row" disabled={isOff} onclick={() => { u.closePanel(); void u.check(); }}><span class="grow">Check for updates{#if checks}<small>{checks}</small>{/if}</span></button>
 {/snippet}
@@ -52,7 +53,7 @@
 			{#if group.blockers}{@render blockers(group.blockers, true)}
 			{:else}{@render work(group.busy.map((b) => ({ key: b.session_id, text: b.title, more: b.tasks.join(', ') })))}{/if}
 		{/each}
-		{@render covers()}
+		{@render covers(true)}
 	</div>
 	{@render later()}
 	{@render stopNow()}
@@ -65,11 +66,11 @@
 			{#if wait.view.blockers?.length}{@render blockers(wait.view.blockers, u.offerStop)}{/if}
 			{#each wait.view.notes as note (note)}<p>{note}</p>{/each}
 		{/each}
-		{#if (u.offerStop || u.offerWhenIdle) && !u.locked}{@render covers()}{/if}
+		{#if !u.locked}{@render covers(u.offerStop || u.offerWhenIdle)}{/if}
 		{#if u.locked}<p>Another stop or restart can be requested once this one finishes.</p>{/if}
-		{#if u.checkFirst && !u.locked}<p>{u.checkFirst} Restart controls return once every worker is staged.</p>{/if}
+		{#if u.hold && !u.locked}<p>{u.hold}</p>{/if}
 	</div>
-	{#if u.checkFirst && !u.locked}{@render check(u.pending)}{/if}
+	{#if u.checkHelps && !u.locked}{@render check(u.pending)}{/if}
 	{#if u.offerWhenIdle}{@render later()}{/if}
 	{#if u.offerStop}{@render stopNow()}{/if}
 	{#if u.offerCancel}<button type="button" class="phone-sheet-row" disabled={u.pending} onclick={() => u.cancelRestart()}>Cancel schedule</button>{/if}

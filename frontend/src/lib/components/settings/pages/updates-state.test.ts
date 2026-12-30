@@ -12,7 +12,8 @@ import {
 	UpdatesState,
 	describeWorker,
 	installerHint,
-	normalizeUpdateRuntimeStatus
+	normalizeUpdateRuntimeStatus,
+	withProviders
 } from './updates-state.svelte';
 
 const self = (phase: string, extra: Record<string, unknown> = {}) => ({
@@ -178,13 +179,39 @@ describe('check for updates', () => {
 		});
 	});
 
+	it('waits for the vendors before it calls a worker up to date', async () => {
+		await ready();
+		const claude = { provider: 'claude', name: 'Claude Code', installed_version: '2.1.3', latest_version: '2.1.9', state: 'available', message: null };
+		snapshots = [[self('checking')], [self('idle', { checked_at: 5, providers: [], providers_checking: true })],
+			[self('idle', { checked_at: 5, providers: [claude], providers_checking: false })]];
+		await state.check();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(state.checking).toBe(true);
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(state.checking).toBe(false);
+		expect(state.rows?.[0].text).toContain('Claude Code');
+	});
+
+	it('keeps a refusal while only the vendors are being asked', async () => {
+		await ready();
+		transport.post.mockResolvedValueOnce({ results: [{ device_id: 'self', device_name: 'Current worker', accepted: false, reason: 'Updates disabled' }] });
+		snapshots = [[self('idle', { checked_at: 5, providers_checking: true })], [self('idle', { checked_at: 5, providers_checking: false })]];
+		await state.check();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(state.checking).toBe(false);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'off', text: 'Updates disabled' });
+	});
+
 	it('reports a refused request and does not poll', async () => {
 		await ready();
+		snapshots = [[self('idle')]];
 		transport.post.mockRejectedValueOnce({ detail: 'Application updates are disabled in Account settings' });
 		await state.check();
 		expect(state.checkError).toBe('Application updates are disabled in Account settings');
 		expect(state.rows).toBeNull();
-		expect(transport.get).not.toHaveBeenCalledWith('/settings/application-updates/workers');
+		await vi.advanceTimersByTimeAsync(20_000);
+		// Only the reading from before it was sent.
+		expect(transport.get.mock.calls.filter(([path]) => path === '/settings/application-updates/workers')).toHaveLength(1);
 	});
 
 	it('does nothing while updates are off', async () => {
@@ -209,12 +236,83 @@ describe('describeWorker', () => {
 		expect(describeWorker(self('available', { version: '0.8.23', running_version: '0.8.23+abc' }))).toEqual({ tone: 'ok', text: 'Up to date' });
 		expect(describeWorker(self('idle', { request_pending: true }))).toEqual({ tone: 'busy', text: 'Checking' });
 		expect(describeWorker(self('error', { error: 'Signature mismatch' }))).toEqual({ tone: 'err', text: 'Signature mismatch' });
+		// A container names its running version after a failed download.
+		expect(describeWorker(self('error', { error: 'Build failed', version: 'aaaa', running_version: 'aaaa' }))).toEqual({ tone: 'err', text: 'Build failed' });
 		expect(describeWorker(self('downloading', { percent: 41.6 }))).toEqual({ tone: 'busy', text: 'Downloading, 42%' });
 		expect(describeWorker({ ...self('idle'), online: false })).toEqual({ tone: 'off', text: 'Offline' });
 		expect(describeWorker(self('idle'), { device_name: 'x', accepted: false, reason: 'Updates disabled' })).toEqual({
 			tone: 'off',
 			text: 'Updates disabled'
 		});
+	});
+});
+
+describe('a worker that gave no answer', () => {
+	const peer = (phase: string, extra = {}) => ({ ...self(phase, extra), device_id: 'peer', device_name: 'ServerWorker' });
+	const answers = (accepted: boolean | null, reason = 'Request queued') =>
+		transport.post.mockResolvedValueOnce({ results: [{ device_id: 'peer', device_name: 'ServerWorker', accepted, reason }] });
+
+	it('is not up to date', () => {
+		expect(describeWorker(peer('unknown', { supported: false, reason: 'Worker unavailable' }))).toEqual({ tone: 'off', text: 'Status unavailable' });
+		expect(describeWorker(peer('unknown', { supported: false, reading: true }))).toEqual({ tone: 'busy', text: 'Checking' });
+	});
+	it('is given time to come back before that is said', async () => {
+		await ready();
+		answers(true);
+		snapshots = [[peer('unknown', { supported: false })]];
+		await state.check();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(state.checking).toBe(true);
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(state.checking).toBe(false);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'off', text: 'Status unavailable' });
+	});
+	it('is not up to date either when the check never reached it and it is back since', async () => {
+		await ready();
+		answers(null, 'Worker unavailable or does not support application updates');
+		snapshots = [[peer('idle')]];
+		await state.check();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(state.rows?.[0].text).toContain('Worker unavailable');
+	});
+});
+
+/** The same evidence as the update button and the phone (update-check.ts): a newer `checked_at`. */
+describe('a check that never ran', () => {
+	const old = { checked_at: 100 };
+	it.each([
+		['was queued and expired', [[self('idle', old)], [self('idle', { ...old, request_pending: true })], [self('idle', old)]]],
+		['was never seen queued', [[self('idle', old)]]]
+	])('is no answer when it %s', async (_, seen) => {
+		await ready();
+		snapshots = seen;
+		await state.check();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'busy', text: 'Checking' });
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(state.checking).toBe(false);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'off', text: 'No answer' });
+	});
+	it('is told from one that did, also when that was too quick to be seen', async () => {
+		await ready();
+		snapshots = [[self('idle', old)], [self('idle', { checked_at: 200 })]];
+		await state.check();
+		expect(state.checking).toBe(false);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'ok', text: 'Up to date' });
+	});
+	it('takes a worker that reports no time at its word when it was seen checking', async () => {
+		await ready();
+		snapshots = [[self('idle')], [self('checking')], [self('idle')]];
+		await state.check();
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'ok', text: 'Up to date' });
+	});
+	it('says why a desktop that went back to idle could not check', async () => {
+		await ready();
+		snapshots = [[self('idle', old)], [self('checking', old)], [self('idle', { ...old, error: 'Feed unreachable' })]];
+		await state.check();
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(state.rows?.[0]).toMatchObject({ tone: 'err', text: 'Feed unreachable' });
 	});
 });
 
@@ -259,5 +357,16 @@ describe('a desktop whose launcher only the latest installer updates (installer_
 		expect(normalizeUpdateRuntimeStatus({ phase: 'idle', installer_recommended: true }).installer_recommended).toBe(true);
 		expect(normalizeUpdateRuntimeStatus({ phase: 'idle', installer_recommended: 'true' }).installer_recommended).toBe(false);
 		expect(normalizeUpdateRuntimeStatus({ phase: 'idle' }).installer_recommended).toBe(false);
+	});
+});
+
+describe('withProviders', () => {
+	const claude = { provider: 'claude', name: 'Claude Code', installed_version: '2.1.3', latest_version: '2.1.9' };
+	const worker = (state: string, message?: string) => ({ device_name: 'Studio', online: true, phase: 'idle', providers: [{ ...claude, state, message }] }) as never;
+	it('adds what the update button would also install to an up-to-date worker', () => {
+		const ok = { tone: 'ok' as const, text: 'Up to date' };
+		expect(withProviders(ok, worker('available'))).toEqual({ tone: 'warn', text: 'Up to date. Claude Code update available' });
+		expect(withProviders(ok, worker('failed', 'Claude Code update failed'))).toEqual({ tone: 'warn', text: 'Up to date. Claude Code update failed' });
+		expect(withProviders(ok, worker('updated'))).toBe(ok);
 	});
 });

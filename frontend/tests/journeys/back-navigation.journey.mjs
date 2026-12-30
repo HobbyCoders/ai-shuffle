@@ -561,7 +561,10 @@ const phoneCases = !mobileShell ? [] : [{
 		await mark('Back is home, not the first chat');
 		await backTo(page, origin, log, 'chat B', 'home');
 		await mark('a link opens its chat');
-		await page.goto(new URL(`/mobile/?session=${encodeURIComponent(seededChatId(status, 'no_project'))}`, origin).href);
+		await page.goto(new URL(`/mobile/?session=${encodeURIComponent(seededChatId(status, 'no_project'))}`, origin).href, { waitUntil: 'domcontentloaded' });
+		// Opening a link is an intentional document replacement, not a step back.
+		await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+		await mark('page loaded');
 		await waitApp(page);
 		const linked = await phoneShows(page);
 		expect(linked !== 'home' && linked !== chatB, `the link shows its chat (got ${linked})`);

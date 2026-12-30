@@ -1,7 +1,7 @@
-"""Update notices for the two delegated CLIs: Claude Code and Antigravity.
+"""Update checks for the two delegated CLIs: Claude Code and Antigravity.
 
 A worker asks each vendor once per start which version is current and keeps
-the answer in memory for the notice the app shows. Nothing here downloads,
+the answer in memory for the update button (provider_updates.py). Nothing here downloads,
 installs or removes anything: that happens only when the owner asks for it,
 in Settings > Providers or outside the app.
 """
@@ -20,6 +20,11 @@ NAMES = {CLAUDE: "Claude Code", ANTIGRAVITY: "Antigravity"}
 _SETTINGS = {CLAUDE: "claude_cli_update_check", ANTIGRAVITY: "antigravity_cli_update_check"}
 _lock = threading.Lock()
 _found: Dict[str, Dict[str, Any]] = {}
+# Vendors being asked now: {provider: when to stop believing it}.
+_asking: Dict[str, float] = {}
+ASKING_SECONDS = 60
+# Checks that ended, so a reader can tell whether it has seen the latest answer.
+_answers = 0
 
 
 def _key(provider: str) -> str:
@@ -110,11 +115,47 @@ def latest_version(provider: str, installed: Optional[str] = None) -> Optional[s
         return found["latest_version"]
 
 
+def begin(provider: str) -> None:
+    """A check of ``provider`` started; ``end`` follows whatever it answers."""
+    with _lock:
+        _asking[provider] = time.monotonic() + ASKING_SECONDS
+
+
+def end(provider: str) -> None:
+    global _answers
+    with _lock:
+        _asking.pop(provider, None)
+        _answers += 1
+
+
+def answers() -> int:
+    with _lock:
+        return _answers
+
+
+def checking() -> bool:
+    """Whether a vendor is still being asked, so "no update" is not known yet."""
+    with _lock:
+        return any(until > time.monotonic() for until in _asking.values())
+
+
+def pending() -> bool:
+    """Whether any check has an answer worth reading. Never touches a CLI."""
+    with _lock:
+        return bool(_found)
+
+
+def checked_at(provider: str) -> float:
+    """When the check that found ``provider``'s update ran; 0 without one."""
+    with _lock:
+        return _found.get(provider, {}).get("checked_at", 0.0)
+
+
 def available() -> List[Dict[str, Any]]:
-    """The updates to tell the owner about, for the notice the app shows."""
+    """The updates to tell the owner about, for the update button."""
     with _lock:
         found = {provider: dict(entry) for provider, entry in _found.items()}
-    notices = []
+    updates = []
     for provider in (CLAUDE, ANTIGRAVITY):
         entry = found.get(provider)
         if not entry:
@@ -126,7 +167,7 @@ def available() -> List[Dict[str, Any]]:
             if not installed or latest_version(provider, installed) is None:
                 continue
             entry["installed_version"] = installed
-        notices.append({"provider": provider, "name": NAMES[provider],
+        updates.append({"provider": provider, "name": NAMES[provider],
                         "installed_version": entry["installed_version"],
                         "latest_version": entry["latest_version"]})
-    return notices
+    return updates
