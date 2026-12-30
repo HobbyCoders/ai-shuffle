@@ -9,29 +9,31 @@ so the kernel cannot be told a limit.
 
 Two parts, both started with the app and needing nobody:
 
-* :class:`Transcripts` gives a transcript's pages back when its Claude CLI turn or
-  process ends. Nothing reads them again until that chat is resumed.
-* :class:`FileCacheCeiling` keeps PostgreSQL's files at about CEILING_BYTES or
-  less, in small steps every few seconds: no slow climb and no big clear.
+* :class:`Transcripts` gives a Claude CLI transcript's pages back once nobody writes
+  to it any more. Nothing reads them again until that chat is resumed.
+* :class:`FileCacheCeiling` keeps PostgreSQL's files at about CEILING_BYTES, in small
+  steps every few seconds: no slow climb and no big clear.
 
-Both only open a file for reading and call posix_fadvise(POSIX_FADV_DONTNEED).
-Nothing is written, locked or truncated; a page that is needed again is read from
-the disk again.
+Both open files read-only and call posix_fadvise(POSIX_FADV_DONTNEED). No content
+changes; a page needed again is read from the disk again. For pages not on disk yet
+the call can start the kernel's own write-out early, so a file being written is left
+alone where the kernel tells (cachestat, 6.5 and newer; mincore cannot).
 
-Standard library only: with agent isolation on, the container supervisor runs the
-ceiling, because the app's account cannot open PostgreSQL's files.
+Linux containers only. Standard library only: with agent isolation on, the container
+supervisor runs the ceiling, as the app's account cannot open PostgreSQL's files.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
-import glob
+import functools
+import itertools
 import logging
 import os
+import re
 import stat
 import sys
-import threading
 import time
-from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,34 +42,27 @@ logger = logging.getLogger(__name__)
 
 INTERVAL_SECONDS = 15.0
 CEILING_BYTES = 1024**3
-# Measuring every file takes a quarter of a CPU second on a 60 GB database. While
-# the database's part is not growing towards the ceiling, this often is enough.
-_LONGEST_WAIT_SECONDS = 60.0
+# What one pass may take. It goes on where it stopped at the next one.
+PASS_SECONDS = 3.0
+PASS_BYTES = 1024**3
+# And what it may cost the disk: bytes that were read again after they were last
+# given back, and so probably will be once more. This bounds repeated reading on any
+# disk. A worker that keeps reading more than that may stand above the ceiling.
+PASS_READ_AGAIN_BYTES = 64 * 1024**2
+_REMEMBER_SECONDS = 3600.0
+# Looked at less often while the cache is below half the ceiling.
+_QUIET_SECONDS = 60.0
 # Files are handled in pieces: a 1 GB PostgreSQL segment usually has a busy part
 # and a part nobody reads.
 PIECE_BYTES = 32 * 1024**2
-_MIN_CACHED_BYTES = 64 * 1024
-# What was given back and is cached again had to be read again. How much that
-# counts for its piece halves in the first time; it is forgotten after the second.
-HEAT_HALF_LIFE_SECONDS = 3600.0
-_FORGET_SECONDS = 12 * 3600.0
-# A hard disk, which has to move its head for every read, must not read the same
-# pages over and over: once that takes more than this share of its time, the ceiling
-# rises step by step, to twice its height at most, and comes down again after. An
-# SSD answers faster than this even while it is busy, and keeps the ceiling.
-_SEEK_SECONDS = 0.004
-DISK_SHARE = 0.2
-_HIGHEST = 2
-_PROBE_BYTES = 64 * 1024
+_SMALLEST_BYTES = 64 * 1024
 _NOTABLE_BYTES = 1024**3
 _LOG_SECONDS = 6 * 3600.0
 
-# The last pages of a turn reach the disk within 30 seconds; until then the kernel
-# cannot let go of them, so a finished transcript is visited twice.
-_TRANSCRIPT_VISITS_SECONDS = (5.0, 45.0)
-_TRANSCRIPT_IDLE_SECONDS = 600.0
-_TRANSCRIPT_MIN_BYTES = 64 * 1024
-_TRANSCRIPT_SWEEP_SECONDS = 3600.0
+# A turn's last pages reach the disk within 30 seconds; until then the kernel cannot
+# let go of them. A chat that goes on after a pause is given back again after it.
+_TRANSCRIPT_QUIET_SECONDS = 60.0
+_TRANSCRIPT = re.compile(r"[^/]+/[^/]+(/subagents/.+)?\.jsonl")  # not the tool results beside them
 
 _SYS_CACHESTAT = 451  # The same number on every architecture; kernel 6.5 or newer.
 _CGROUP = Path("/sys/fs/cgroup")
@@ -99,6 +94,7 @@ class _Stat(ctypes.Structure):
         "cache", "dirty", "writeback", "evicted", "recently_evicted")]
 
 
+@functools.cache
 def _libc():
     libc = ctypes.CDLL(None, use_errno=True)
     libc.mmap.restype = ctypes.c_void_p
@@ -109,16 +105,17 @@ def _libc():
     return libc
 
 
-def _cachestat(libc, fd: int, offset: int, length: int) -> tuple[int, int]:
+def _cachestat(fd: int, offset: int, length: int) -> tuple[int, int]:
     """(cached bytes, of which not yet on disk)."""
     result = _Stat()
-    if libc.syscall(_SYS_CACHESTAT, fd, ctypes.byref(_Range(offset, length)), ctypes.byref(result), 0) != 0:
+    if _libc().syscall(_SYS_CACHESTAT, fd, ctypes.byref(_Range(offset, length)), ctypes.byref(result), 0) != 0:
         raise OSError(ctypes.get_errno(), "cachestat failed")
     return result.cache * _PAGE, (result.dirty + result.writeback) * _PAGE
 
 
-def _mincore(libc, fd: int, offset: int, length: int) -> tuple[int, int]:
-    """Before kernel 6.5. Mapping a file reads nothing; dirty pages are not told apart."""
+def _mincore(fd: int, offset: int, length: int) -> tuple[int, int]:
+    """Before kernel 6.5. Mapping a file reads nothing. Dirty pages look like clean ones."""
+    libc = _libc()
     address = libc.mmap(None, length, 1, 1, fd, offset)  # PROT_READ, MAP_SHARED
     if address in (None, ctypes.c_void_p(-1).value):
         raise OSError(ctypes.get_errno(), "mmap failed")
@@ -131,45 +128,48 @@ def _mincore(libc, fd: int, offset: int, length: int) -> tuple[int, int]:
         libc.munmap(address, length)
 
 
-def _open(path: str) -> int:
+@contextlib.contextmanager
+def _opened(path: str) -> Iterator[int]:
+    """Read-only, and never through a link."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        raise OSError("not a regular file")
-    return fd
-
-
-def _give_back(path: str) -> None:
     try:
-        fd = _open(path)
-    except OSError:
-        return  # gone, or replaced by something else
-    try:
-        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-    except OSError:
-        pass
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+        yield fd
     finally:
         os.close(fd)
 
 
-def _files(root: Path, smallest: int) -> Iterator[tuple[str, os.stat_result]]:
-    """Regular files below ``root``, following no link. Unreadable folders are skipped."""
+def _files(root: Path) -> Iterator[tuple[str, os.stat_result | None]]:
+    """Regular files below ``root``; None for the stat of anything else. Follows no
+    link below ``root``, and skips what is unreadable or gone since the listing."""
     folders = [str(root)]
     while folders:
         try:
-            with os.scandir(folders.pop()) as entries:
-                for entry in entries:
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            folders.append(entry.path)
-                        elif entry.is_file(follow_symlinks=False):
-                            info = entry.stat(follow_symlinks=False)
-                            if info.st_size >= smallest:
-                                yield entry.path, info
-                    except OSError:
-                        continue  # gone since the listing
+            with os.scandir(folders.pop()) as listing:
+                entries = list(listing)
         except OSError:
             continue
+        for entry in entries:
+            info = None
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    folders.append(entry.path)
+                elif entry.is_file(follow_symlinks=False):
+                    info = entry.stat(follow_symlinks=False)
+            except OSError:
+                pass
+            yield entry.path, info
+
+
+def _go_on(work: Iterator[None], stop: Callable[[], bool]) -> bool:
+    """Go on with ``work`` until it is done (True), or for a few seconds, or until
+    the worker stops. ``work`` yields after every file."""
+    end = time.monotonic() + PASS_SECONDS
+    for _ in work:
+        if stop() or time.monotonic() >= end:
+            return False
+    return True
 
 
 def postgres_folders(data_dir: Path) -> list[Path]:
@@ -180,9 +180,11 @@ def postgres_folders(data_dir: Path) -> list[Path]:
 
 @dataclass
 class _Piece:
-    given: int = 0  # bytes given back and not seen again yet
-    heat: float = 0.0  # bytes that had to be read again
-    at: float = 0.0  # when either last changed
+    cached: int = 0  # at the last look, or right after it was given back
+    clean: int = 0  # of that, what may be given back
+    grew: float = 0.0  # when it last went up: the only sign of use the kernel gives
+    given: int = 0  # bytes given back and not read again yet
+    again: int = 0  # bytes read again since they were given back
 
 
 class FileCacheCeiling:
@@ -192,181 +194,131 @@ class FileCacheCeiling:
                  cache: Callable[[], int | None] = file_cache_bytes,
                  clock: Callable[[], float] = time.monotonic,
                  report: Callable[[str], None] = logger.info) -> None:
-        self._folders, self._ceiling, self._limit = folders, ceiling, ceiling
+        self._folders, self._ceiling = folders, ceiling
         self._cache, self._clock, self._report = cache, clock, report
-        self._pieces: dict[tuple[str, int], _Piece] = {}
-        # What was cached of each piece at the last look, and when that last grew:
-        # the only sign of use the kernel gives.
-        self._grew: dict[tuple[str, int], tuple[int, float]] = {}
         self._measure = _cachestat
-        self._read_seconds: deque[float] = deque(maxlen=15)
-        self._probed_at, self._given_back, self._next_report = 0.0, 0, 0.0
-        # Of the last measurement: when, the container's whole cache, the database's
-        # part after giving back; and when to measure again at the latest.
-        self._at, self._whole, self._left, self._next = clock(), 0, 0, clock()
+        self._pieces: dict[tuple[str, int], _Piece] = {}
+        self._pass: Iterator[None] | None = None
+        self._next_pass = self._next_report = clock()
+        self._given_back = 0
 
-    def run_once(self) -> int:
-        """Bytes given back. Blocking file work: call it off the event loop."""
+    def run_once(self, stop: Callable[[], bool] = lambda: False) -> None:
+        """Blocking file work: call it off the event loop."""
+        if self._pass is None:
+            cache = self._cache() if sys.platform.startswith("linux") else None
+            if cache is None or cache <= self._ceiling or self._clock() < self._next_pass:
+                return
+            self._pass = self._look_and_give_back()
+        if _go_on(self._pass, stop):
+            self._pass = None
+
+    def _look_and_give_back(self) -> Iterator[None]:
+        seen: dict[tuple[str, int], tuple[int, int]] = {}
+        for path, info in itertools.chain.from_iterable(map(_files, self._folders)):
+            if info is not None and info.st_size >= _SMALLEST_BYTES:
+                self._look_at(path, seen)
+            yield
         now = self._clock()
-        whole = self._cache() if sys.platform.startswith("linux") else None
-        if whole is None or whole <= self._ceiling:
-            return 0
-        if now < self._next and whole - self._whole < self._limit - self._left:
-            return 0
-        cached = self._cached()
-        before = self._grew
-        self._grew = {key: (size, before[key][1] if key in before and size <= before[key][0] else now)
-                      for key, size in cached.items()}
-        self._heed_the_disk(self._read_again(cached, now), max(now - self._at, 1.0))
-        total, freed = sum(cached.values()), 0
-        if total > self._limit:  # The rest of the container's cache is not ours.
-            # A little below, so that small steps follow and not one every pass.
-            wanted = total - self._limit + self._ceiling // 16
-            # First what costs the least reading for the memory it frees, and of that
-            # what was not read for longest.
-            for key in sorted(cached, key=lambda key: (
-                    self._heat(key, now) / cached[key], self._grew[key][1], -cached[key])):
-                freed += self._drop(key, cached[key], now)
-                if freed >= wanted:
-                    break
-            self._pieces = {key: piece for key, piece in self._pieces.items() if now - piece.at < _FORGET_SECONDS}
-            self._note(freed, total, now)
-        growth = (total - self._left) / max(now - self._at, 1.0)
-        self._at, self._whole, self._left = now, whole - freed, total - freed
-        wait = (self._limit - self._left) / growth if growth > 0 else _LONGEST_WAIT_SECONDS
-        self._next = now + min(max(wait - INTERVAL_SECONDS, 0.0), _LONGEST_WAIT_SECONDS)
-        return freed
+        self._compare(seen, now)
+        pieces, freed, cost = self._pieces, 0, 0
+        total = sum(piece.clean for piece in pieces.values())
+        self._next_pass = now + (_QUIET_SECONDS if total < self._ceiling // 2 else 0)
+        # A little below the ceiling, so that small steps follow and not one every pass.
+        wanted = min(total - self._ceiling + self._ceiling // 16, PASS_BYTES) if total > self._ceiling else 0
+        # First what costs the least reading for the memory it frees, and of that what
+        # was not read for longest.
+        for key in sorted((key for key in seen if pieces[key].clean), key=lambda key: (
+                pieces[key].again / pieces[key].clean, pieces[key].grew, -pieces[key].clean)):
+            cost += pieces[key].again
+            if freed >= wanted or cost > PASS_READ_AGAIN_BYTES:
+                break
+            freed += self._drop(key, now)
+            yield
+        left = total - freed
+        self._note(freed, left, left > self._ceiling and cost > PASS_READ_AGAIN_BYTES, now)
 
-    def _heat(self, key: tuple[str, int], now: float) -> float:
-        piece = self._pieces.get(key)
-        return 0.0 if piece is None else piece.heat * 0.5 ** ((now - piece.at) / HEAT_HALF_LIFE_SECONDS)
+    def _look_at(self, path: str, seen: dict[tuple[str, int], tuple[int, int]]) -> None:
+        # PostgreSQL may remove or shorten a file at any moment.
+        with contextlib.suppress(OSError), _opened(path) as fd:
+            size = os.fstat(fd).st_size
+            for offset in range(0, size, PIECE_BYTES):
+                cached, busy = self._measured(fd, offset, min(PIECE_BYTES, size - offset))
+                if cached >= _SMALLEST_BYTES:
+                    # A piece PostgreSQL is writing is left to its own checkpoint.
+                    seen[path, offset] = cached, cached - busy if busy <= cached // 8 else 0
+                elif not cached:
+                    # Nothing to lose. The kernel keeps an entry for each page that it
+                    # evicted itself, and measuring walks them: a CPU second on 60 GB.
+                    os.posix_fadvise(fd, offset, PIECE_BYTES, os.POSIX_FADV_DONTNEED)
 
-    def _read_again(self, cached: dict[tuple[str, int], int], now: float) -> int:
-        """Bytes that were given back and are here again since the last measurement."""
-        total = 0
-        for key, piece in self._pieces.items():
-            again = min(piece.given, cached.get(key, 0))
-            if again:
-                piece.heat, piece.given, piece.at = self._heat(key, now) + again, piece.given - again, now
-                total += again
-        return total
+    def _compare(self, seen: dict[tuple[str, int], tuple[int, int]], now: float) -> None:
+        """Only what is cached now and was not at the last look has been read."""
+        for key in seen.keys() | self._pieces.keys():
+            piece = self._pieces.setdefault(key, _Piece())
+            before, (piece.cached, piece.clean) = piece.cached, seen.get(key, (0, 0))
+            if piece.cached > before:
+                again = min(piece.cached - before, piece.given)
+                piece.grew, piece.given, piece.again = now, piece.given - again, piece.again + again
+            elif now - piece.grew >= _REMEMBER_SECONDS:
+                piece.given = piece.again = 0
+                if not piece.cached:
+                    del self._pieces[key]
 
-    def _heed_the_disk(self, read_again: int, elapsed: float) -> None:
-        if not self._read_seconds:
-            return
-        # The quicker reads say what the disk is, the slower ones how busy it was.
-        seconds = sorted(self._read_seconds)[len(self._read_seconds) // 4]
-        share = read_again / _PROBE_BYTES * seconds / elapsed if seconds >= _SEEK_SECONDS else 0.0
-        if share > DISK_SHARE:
-            self._limit = min(self._limit * 5 // 4, self._ceiling * _HIGHEST)
-        elif share < DISK_SHARE / 2:
-            self._limit = max(self._limit * 9 // 10, self._ceiling)
-
-    def _cached(self) -> dict[tuple[str, int], int]:
-        """Clean cached bytes of every piece worth giving back, by (path, offset)."""
-        found, libc = {}, _libc()
-        for path, info in (item for folder in self._folders for item in _files(folder, _MIN_CACHED_BYTES)):
-            try:
-                fd = _open(path)
-            except OSError:
-                continue
-            try:
-                for offset in range(0, info.st_size, PIECE_BYTES):
-                    cached, busy = self._measured(libc, fd, offset, min(PIECE_BYTES, info.st_size - offset))
-                    # DONTNEED starts writing dirty pages out. Leave a piece that is
-                    # being written to PostgreSQL's own checkpoint.
-                    if cached - busy >= _MIN_CACHED_BYTES and busy <= cached // 8:
-                        found[path, offset] = cached - busy
-            except OSError:
-                continue
-            finally:
-                os.close(fd)
-        return found
-
-    def _measured(self, libc, fd: int, offset: int, length: int) -> tuple[int, int]:
+    def _measured(self, fd: int, offset: int, length: int) -> tuple[int, int]:
         try:
-            return self._measure(libc, fd, offset, length)
+            return self._measure(fd, offset, length)
         except OSError:
             if self._measure is _mincore:
                 raise
             self._measure = _mincore  # An older kernel, or a sandbox without cachestat.
-            return _mincore(libc, fd, offset, length)
+            return _mincore(fd, offset, length)
 
-    def _drop(self, key: tuple[str, int], size: int, now: float) -> int:
+    def _drop(self, key: tuple[str, int], now: float) -> int:
         """What the kernel really let go of."""
-        path, offset = key
-        try:
-            fd = _open(path)
-        except OSError:
-            return 0
-        try:
+        (path, offset), before = key, self._pieces[key].cached
+        with contextlib.suppress(OSError), _opened(path) as fd:
             os.posix_fadvise(fd, offset, PIECE_BYTES, os.POSIX_FADV_DONTNEED)
             length = min(PIECE_BYTES, os.fstat(fd).st_size - offset)
-            kept = self._measured(_libc(), fd, offset, length)[0] if length > 0 else 0
-            if len(self._read_seconds) < self._read_seconds.maxlen or now > self._probed_at:
-                self._probed_at = now
-                self._time_a_read(fd, offset)
-        except OSError:
-            return 0
-        finally:
-            os.close(fd)
-        freed = max(0, size - kept)
-        self._pieces[key] = _Piece(given=freed, heat=self._heat(key, now), at=now)
-        return freed
+            left = self._measured(fd, offset, length)[0] if length > 0 else 0
+            freed = max(0, before - left)
+            self._pieces[key] = _Piece(cached=left, grew=now, given=freed)
+            return freed
+        return 0
 
-    def _time_a_read(self, fd: int, offset: int) -> None:
-        """What reading again costs on this disk, right now."""
-        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)  # this descriptor only: no read-ahead
-        began = time.perf_counter()
-        os.pread(fd, _PROBE_BYTES, offset)
-        self._read_seconds.append(time.perf_counter() - began)
-
-    def _note(self, freed: int, total: int, now: float) -> None:
+    def _note(self, freed: int, left: int, in_use: bool, now: float) -> None:
         self._given_back += freed
-        if self._given_back >= _NOTABLE_BYTES and now >= self._next_report:
-            self._report(f"[FileCache] gave back {self._given_back // 1024**2} MB of cached database files "
-                         f"(ceiling {self._limit // 1024**2} MB, last seen {total // 1024**2} MB)")
+        if now >= self._next_report and (in_use or self._given_back >= _NOTABLE_BYTES):
+            self._report(f"[FileCache] gave back {self._given_back // 1024**2} MB of cached database files, "
+                         f"{left // 1024**2} MB stay{' in use' * in_use} (ceiling {self._ceiling // 1024**2} MB)")
             self._given_back, self._next_report = 0, now + _LOG_SECONDS
 
 
 class Transcripts:
-    """Claude Code's own session files, given back when the CLI is done with them."""
+    """Claude Code's own session files. One look a minute; each file once per change."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._clock, self._lock = clock, threading.Lock()
-        self._finished: dict[tuple[str, str], list[float]] = {}
-        self._next_sweep = clock()
+        self._clock, self._next_look = clock, clock()
+        self._given_back: dict[str, int] = {}  # when each was last modified then
+        self._look: Iterator[None] | None = None
 
-    def finished(self, config_dir: str, cli_session_id: str) -> None:
-        """A turn or process of this CLI session ended. Cheap; any thread."""
-        if not cli_session_id or any(char in cli_session_id for char in "/\\:") or ".." in cli_session_id:
-            return  # an id is a bare name; never let one walk the tree
-        now = self._clock()
-        with self._lock:
-            self._finished[config_dir, cli_session_id] = [now + wait for wait in _TRANSCRIPT_VISITS_SECONDS]
+    def run_once(self, projects: Path, stop: Callable[[], bool] = lambda: False) -> None:
+        """Blocking file work: call it off the event loop."""
+        if self._look is None:
+            if self._clock() < self._next_look:
+                return
+            self._next_look = self._clock() + _TRANSCRIPT_QUIET_SECONDS
+            self._look = self._give_back_quiet_ones(str(projects))
+        if _go_on(self._look, stop):
+            self._look = None
 
-    def run_once(self, projects_dir: Path) -> None:
-        """Visit what is due and, after a start and then hourly, everything older."""
-        now, due = self._clock(), []
-        with self._lock:
-            for key, visits in list(self._finished.items()):
-                if visits[0] <= now:
-                    due.append(key)
-                    del visits[0]
-                    if not visits:
-                        del self._finished[key]
-        for config_dir, session in due:
-            pattern = os.path.join(glob.escape(config_dir), "projects", "*", glob.escape(session))
-            for path in glob.glob(pattern + ".jsonl"):
-                _give_back(path)
-            for folder in glob.glob(pattern):  # its subagents' transcripts
-                for path, _ in _files(Path(folder), 1):
-                    _give_back(path)
-        if now >= self._next_sweep:
-            self._next_sweep = now + _TRANSCRIPT_SWEEP_SECONDS
-            for path, info in _files(projects_dir, _TRANSCRIPT_MIN_BYTES):
-                if path.endswith(".jsonl") and time.time() - info.st_mtime >= _TRANSCRIPT_IDLE_SECONDS:
-                    _give_back(path)
-
-
-transcripts = Transcripts()
+    def _give_back_quiet_ones(self, projects: str) -> Iterator[None]:
+        quiet = {}
+        for path, info in _files(Path(projects)):
+            if (info is not None and info.st_mtime < time.time() - _TRANSCRIPT_QUIET_SECONDS
+                    and _TRANSCRIPT.fullmatch(os.path.relpath(path, projects))):
+                quiet[path] = info.st_mtime_ns
+                if self._given_back.get(path) != info.st_mtime_ns:
+                    with contextlib.suppress(OSError), _opened(path) as fd:
+                        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+            yield
+        self._given_back = quiet

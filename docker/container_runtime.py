@@ -501,7 +501,8 @@ def disable_huge_pages():
     With the host's transparent huge pages set to "always", one byte in use
     keeps a whole 2 MB page, and the kernel rebuilds such pages out of memory an
     allocator just gave back. The flag is inherited over fork and exec. Best
-    effort: a kernel or sandbox that refuses it changes nothing else. The app
+    effort: a kernel or sandbox that refuses it changes nothing else, and only
+    Linux has the setting. The app
     sets it for itself too (app/core/startup.py), as it can be newer than this
     supervisor.
     """
@@ -1123,7 +1124,7 @@ def hold_file_cache(settings):
         failed = False
         while not STOP.wait(page_cache.INTERVAL_SECONDS):
             try:
-                bound.run_once()
+                bound.run_once(STOP.is_set)
                 failed = False
             except Exception as error:  # the next pass tries again
                 if not failed:

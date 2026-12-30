@@ -177,7 +177,7 @@ def _close_connections(connections):
 # ran: 40-100 MB each on a large database, for as long as the connection is open.
 # The pool hands out the most recently returned connection first, so after a burst
 # the ones at the bottom sit unused. Those are closed; IDLE_KEEP stay for the next
-# request and a small burst.
+# request and a small burst. Every platform: the memory is the same everywhere.
 _IDLE_CLOSE_SECONDS = 180.0
 _IDLE_KEEP = 6
 # The busiest connections never sit idle. One this old is replaced between uses.
@@ -740,6 +740,7 @@ def init_pool(min_conn: int = 2, max_conn: int = 10) -> None:
         background=settings.db_pool_background,
         # Compiling a query loads LLVM: 16 MB that stay in the backend for as long as
         # the connection lives. It gains a fifth at best, on a scan of 2 million rows.
+        # Every platform, as a desktop worker's PostgreSQL has it on as well.
         **{**connection, "options": f"{connection.get('options') or ''} -c jit=off".strip()},
     )
     logger.info(

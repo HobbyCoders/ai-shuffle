@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import itertools
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -20,7 +23,7 @@ pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="ca
 
 
 class World:
-    """Real files; what is cached, and what the disk costs, are simulated."""
+    """Real files; what is cached of them is simulated."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
         self.root, self.now = root, 0.0
@@ -31,7 +34,6 @@ class World:
         self.given: list[str] = []
         self.opened: list[tuple[str, int]] = []
         self.lines: list[str] = []
-        self.read_seconds = 0.0001
         names: dict[int, str] = {}
         real_open, real_close = os.open, os.close
 
@@ -47,7 +49,7 @@ class World:
             real_close(fd)
 
         def advise(fd, offset, length, advice):
-            if advice == os.POSIX_FADV_DONTNEED:
+            if advice == os.POSIX_FADV_DONTNEED and self.cached.get(names[fd]):
                 self.given.append(names[fd])
                 self.cached[names[fd]] = 0
 
@@ -56,9 +58,8 @@ class World:
         monkeypatch.setattr(page_cache.os, "posix_fadvise", advise)
         self.bound = FileCacheCeiling([root], ceiling=CEILING, cache=lambda: self.cache(),
                                       clock=lambda: self.now, report=self.lines.append)
-        self.bound._measure = lambda libc, fd, offset, length: (
+        self.bound._measure = lambda fd, offset, length: (
             self.cached.get(names[fd], 0), self.dirty.get(names[fd], 0))
-        self.bound._time_a_read = lambda fd, offset: self.bound._read_seconds.append(self.read_seconds)
 
     def file(self, name: str, cached_mb: int) -> Path:
         path = self.root / name
@@ -81,12 +82,16 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> World:
     return World(monkeypatch, tmp_path)
 
 
-def test_the_first_pass_already_ends_below_the_ceiling(world: World) -> None:
+def test_comes_down_from_far_above_in_even_passes(world: World) -> None:
+    """What a scan or a backup left behind."""
     for index in range(400):
         world.file(f"piece-{index:03}", 32)
-    world.step()
+    totals = [world.total()]
+    while world.step():
+        totals.append(world.total())
+    assert all(before - after <= 1024 * MB + 32 * MB for before, after in itertools.pairwise(totals))
+    assert len(totals) <= 14
     assert CEILING * 0.9 <= world.total() <= CEILING
-    assert world.step() == []
 
 
 def test_growth_is_held_at_the_ceiling_in_small_steps(world: World) -> None:
@@ -112,17 +117,18 @@ def test_other_peoples_files_do_not_cost_us_our_cache(world: World) -> None:
     assert world.step() == []
 
 
-def _measures(world: World, seconds: float = INTERVAL_SECONDS) -> bool:
+def _measures(world: World) -> bool:
     world.opened.clear()
-    world.step(seconds)
+    world.step()
     return bool(world.opened)
 
 
-def test_an_idle_database_is_measured_once_a_minute(world: World) -> None:
-    world.file("piece", 700)
-    assert [_measures(world) for _ in range(10)].count(True) <= 4
-    world.others += 400 * MB  # more than the room below the ceiling: look at once
-    assert _measures(world)
+def test_a_small_cache_is_measured_only_once_a_minute(world: World) -> None:
+    world.file("piece", 300)
+    assert [_measures(world) for _ in range(12)].count(True) == 3
+    world.file("another", 500)
+    world.step(60)
+    assert [_measures(world) for _ in range(12)].count(True) == 12
 
 
 def test_a_growing_database_is_held_while_the_rest_of_the_cache_shrinks(world: World) -> None:
@@ -160,27 +166,57 @@ def test_what_was_read_last_goes_last(world: World) -> None:
     assert world.cached[chat.name] == 150 * MB
 
 
-@pytest.mark.parametrize("read_seconds, highest", [(0.0005, 1), (0.002, 1), (0.02, 2)], ids=["ssd", "busy-ssd", "hard-disk"])
-def test_everything_in_use_and_trickling_back_never_passes_the_ceiling_for_long(
-    world: World, read_seconds: float, highest: int,
-) -> None:
-    """More in use than fits, spread over every piece. A hard disk gets more room, but not without end."""
-    world.read_seconds = read_seconds
+def _read_all_again(world: World) -> int:
+    """Every file is in constant use: what is missing is read at once. Returns the bytes."""
+    missing = sum(32 * MB - size for size in world.cached.values())
+    world.cached = dict.fromkeys(world.cached, 32 * MB)
+    return missing
+
+
+def test_more_in_constant_use_than_fits_is_not_read_over_and_over(world: World) -> None:
+    for index in range(60):  # 1,920 MB
+        world.file(f"piece-{index:03}", 32)
+    read = []
+    for _ in range(4 * 60):
+        world.step()
+        read.append(_read_all_again(world))
+    learnt = 60 * 32 * MB  # each piece has to come back once before it is known to be in use
+    assert sum(read) <= learnt + len(read) * 64 * MB
+    assert max(read[60:]) <= 64 * MB
+    for _ in range(4 * 60 * 6):  # the first line said what was given back while it learnt
+        world.step()
+        _read_all_again(world)
+    assert len(world.lines) == 2 and "stay in use" in world.lines[1]
+    # It is no longer used: the ceiling holds again.
+    for _ in range(4 * 90):
+        world.step()
+    assert world.total() <= CEILING
+
+
+def test_read_in_part_and_then_idle_counts_once(world: World) -> None:
+    """Pages that merely stay cached were not read again."""
+    for index in range(40):
+        world.file(f"piece-{index:03}", 32)
+    given = world.step()
+    for name in given:
+        world.cached[name] = 1 * MB
+    for _ in range(40):
+        world.step()
+    assert {world.bound._pieces[str(world.root / name), 0].again for name in given} == {1 * MB}
+
+
+def test_all_pieces_filling_up_slowly_are_held_near_the_ceiling(world: World) -> None:
+    """Reads spread over every file, as an index lookup's are, up to the read-again budget."""
     for index in range(200):
         world.file(f"piece-{index:03}", 1)
     peak = 0
-    for _ in range(4 * 240):  # four hours
-        for name in world.cached:
-            world.cached[name] = min(30 * MB, world.cached[name] + MB)
+    for step in range(4 * 240):
+        for index in range(60):  # 60 MB between two passes
+            name = f"piece-{(step * 60 + index) % 200:03}"
+            world.cached[name] = min(32 * MB, world.cached[name] + MB)
         world.step()
         peak = max(peak, world.total())
-    assert peak <= highest * CEILING * 1.25  # one interval's growth on top
-    if highest > 1:
-        assert peak > CEILING * 1.5
-    for _ in range(3 * 240):  # it goes quiet, apart from one reader that still fills the cache
-        world.cached["piece-000"] += MB
-        world.step()
-    assert world.total() <= CEILING * 1.1
+    assert peak <= CEILING * 1.1
 
 
 def test_a_piece_postgresql_is_writing_is_left_to_its_checkpoint(world: World) -> None:
@@ -205,23 +241,73 @@ def test_only_read_only_descriptors_that_refuse_links(world: World, tmp_path: Pa
         assert flags & os.O_NOFOLLOW
         assert not flags & (os.O_CREAT | os.O_TRUNC | os.O_APPEND)
     # A name that turns into a link between the listing and the open is refused too.
-    with pytest.raises(OSError):
-        page_cache._open(str(world.root / "link"))
+    with pytest.raises(OSError), page_cache._opened(str(world.root / "link")):
+        pass
+
+
+def test_a_slow_pass_stops_in_time_and_goes_on_at_the_next(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    for index in range(40):
+        world.file(f"piece-{index:03}", 100)
+    clock = iter(range(10**6))  # every file takes a second
+    monkeypatch.setattr(page_cache.time, "monotonic", lambda: float(next(clock)))
+    looked: list[str] = []
+    for _ in range(200):
+        world.opened.clear()
+        world.step()
+        assert len(world.opened) <= page_cache.PASS_SECONDS
+        looked += [name for name, _ in world.opened]
+        if world.total() <= CEILING:
+            break
+    assert world.total() <= CEILING
+    assert len(set(looked[:40])) == 40  # went on, instead of starting over
+
+
+def test_stops_between_files_when_the_worker_stops(world: World) -> None:
+    for index in range(40):
+        world.file(f"piece-{index:03}", 100)
+    world.now += INTERVAL_SECONDS
+    world.bound.run_once(lambda: len(world.opened) >= 5)
+    assert len(world.opened) == 5 and world.given == []
+
+
+def test_files_postgresql_removes_shortens_or_replaces_during_a_pass(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for index in range(20):
+        world.file(f"piece-{index:02}", 100)
+    compare = world.bound._compare
+
+    def meanwhile(*args) -> None:
+        """After the look, before anything is given back."""
+        compare(*args)
+        for index in range(5):
+            (world.root / f"piece-{index:02}").unlink()
+        for index in range(5, 10):
+            os.truncate(world.root / f"piece-{index:02}", 0)
+        for index in range(10, 15):
+            (world.root / f"piece-{index:02}").unlink()
+            (world.root / f"piece-{index:02}").symlink_to(world.root / "piece-19")
+
+    monkeypatch.setattr(world.bound, "_compare", meanwhile)
+    given = world.step()
+    assert given and not {f"piece-{index:02}" for index in (*range(5), *range(10, 15))} & set(given)
+    monkeypatch.setattr(world.bound, "_compare", compare)
+    world.step()  # and the next pass simply sees what there is
 
 
 def test_one_line_for_something_notable_and_not_every_pass(world: World) -> None:
     for index in range(200):
         world.file(f"piece-{index:03}", 100)
         world.step()
-    assert len(world.lines) == 1 and "gave back" in world.lines[0]
+    assert len(world.lines) == 1 and "gave back" in world.lines[0] and "in use" not in world.lines[0]
     assert "piece" not in world.lines[0] and str(world.root) not in world.lines[0]
 
 
 def test_a_folder_of_another_account_or_none_is_skipped(tmp_path: Path) -> None:
-    assert list(page_cache._files(tmp_path / "missing", 1)) == []
+    assert list(page_cache._files(tmp_path / "missing")) == []
     if os.geteuid() != 0:
         (tmp_path / "theirs").mkdir(mode=0o000)
-        assert list(page_cache._files(tmp_path / "theirs", 1)) == []
+        assert list(page_cache._files(tmp_path / "theirs")) == []
 
 
 @pytest.mark.parametrize("own, present, expected", [
@@ -242,6 +328,12 @@ def test_reads_the_containers_file_cache(tmp_path: Path, own: str, present: bool
     assert page_cache.file_cache_bytes(tmp_path / "nowhere", record) is None
 
 
+def _cached(bound: FileCacheCeiling, path: Path) -> int:
+    seen: dict = {}
+    bound._look_at(str(path), seen)
+    return sum(cached for cached, _clean in seen.values())
+
+
 @pytest.mark.parametrize("measure", ["cachestat", "mincore"])
 def test_the_kernel_really_lets_go_and_the_data_stays(tmp_path: Path, measure: str) -> None:
     path, data = tmp_path / "segment", os.urandom(8 * MB)
@@ -250,74 +342,111 @@ def test_the_kernel_really_lets_go_and_the_data_stays(tmp_path: Path, measure: s
         os.fsync(stream.fileno())
         stream.read()
     modified = path.stat().st_mtime_ns
-    bound = FileCacheCeiling([tmp_path], ceiling=MB, cache=lambda: 10 * MB)
+    bound = FileCacheCeiling([tmp_path], ceiling=MB, cache=lambda: 10 * MB, clock=lambda: 0.0)
     if measure == "mincore":
         bound._measure = page_cache._mincore
-    if sum(bound._cached().values()) < 8 * MB:
+    if _cached(bound, path) < 8 * MB:
         pytest.skip("this filesystem does not use the page cache")
-    assert bound.run_once() == 8 * MB
-    assert sum(bound._cached().values()) <= MB  # the timed read brings a little back
+    bound.run_once()
+    assert _cached(bound, path) == 0
     assert path.read_bytes() == data
     assert path.stat().st_mtime_ns == modified
-    assert bound._read_seconds
+
+
+def test_forgets_what_the_kernel_evicted_itself(tmp_path: Path) -> None:
+    """Its entries for those pages made one look take a CPU second on a large database."""
+    path, size = tmp_path / "segment", 4 * MB
+    path.write_bytes(os.urandom(size))
+    libc = page_cache._libc()
+    libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+
+    def entries(fd: int) -> int:
+        result = page_cache._Stat()
+        area = ctypes.byref(page_cache._Range(0, size))
+        libc.syscall(page_cache._SYS_CACHESTAT, fd, area, ctypes.byref(result), 0)
+        return result.evicted
+
+    with path.open("r+b") as stream:
+        os.fsync(stream.fileno())
+        address = libc.mmap(None, size, 1, 1, stream.fileno(), 0)
+        ctypes.string_at(address, size)
+        libc.madvise(address, size, 21)  # MADV_PAGEOUT: evicted as under memory pressure
+        libc.munmap(address, size)
+        if not entries(stream.fileno()):
+            pytest.skip("this kernel or filesystem does not evict on request")
+        bound = FileCacheCeiling([tmp_path], cache=lambda: None)
+        assert _cached(bound, path) == 0
+        assert entries(stream.fileno()) == 0
 
 
 def test_a_kernel_without_cachestat_falls_back_to_mincore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "segment").write_bytes(b"x" * 4 * MB)
     monkeypatch.setattr(page_cache, "_SYS_CACHESTAT", 100_000)
     bound = FileCacheCeiling([tmp_path], cache=lambda: None)
-    assert list(bound._cached().values()) == [4 * MB]
+    assert _cached(bound, tmp_path / "segment") == 4 * MB
     assert bound._measure is page_cache._mincore
 
 
-def _transcript(projects: Path, name: str, age: float = 0.0) -> Path:
-    path = projects / "-project" / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"x" * 128 * 1024)
-    os.utime(path, (time.time() - age,) * 2)
-    return path
+class Chats:
+    """A Claude projects folder, and which of its files are given back."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+        self.projects, self.now, self.names = root / "projects", 0.0, {}
+        (self.projects / "-project").mkdir(parents=True)
+        self.given: list[str] = []
+        self.transcripts = Transcripts(clock=lambda: self.now)
+        monkeypatch.setattr(page_cache.os, "posix_fadvise", lambda fd, *_: self.given.append(
+            os.path.relpath(os.readlink(f"/proc/self/fd/{fd}"), os.path.realpath(self.projects))))
+
+    def write(self, name: str, quiet: float) -> None:
+        path = self.projects / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+        os.utime(path, (time.time() - quiet,) * 2)
+
+    def step(self, projects: Path | None = None) -> list[str]:
+        self.now += page_cache._TRANSCRIPT_QUIET_SECONDS
+        self.given.clear()
+        self.transcripts.run_once(projects or self.projects)
+        return sorted(self.given)
 
 
-def test_a_finished_turn_gives_its_transcripts_back_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Twice, because the kernel cannot let go of pages that are not on disk yet."""
-    projects, clock, given = tmp_path / "projects", [0.0], []
-    monkeypatch.setattr(page_cache, "_give_back", lambda path: given.append(os.path.basename(path)))
-    transcripts = Transcripts(clock=lambda: clock[0])
-    transcripts.run_once(projects)  # the sweep after a start; nothing there yet
-    _transcript(projects, "mine.jsonl")
-    _transcript(projects, "running.jsonl")
-    (projects / "-project" / "mine" / "subagents").mkdir(parents=True)
-    (projects / "-project" / "mine" / "subagents" / "agent-1.jsonl").write_bytes(b"x")
-    transcripts.finished(str(tmp_path), "mine")
-    seen = []
-    for moment in (1, 10, 20, 60, 120):
-        clock[0], given[:] = moment, []
-        transcripts.run_once(projects)
-        seen.append(sorted(given))
-    assert seen == [[], ["agent-1.jsonl", "mine.jsonl"], [], ["agent-1.jsonl", "mine.jsonl"], []]
-    assert not transcripts._finished
+@pytest.fixture
+def chats(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Chats:
+    return Chats(monkeypatch, tmp_path)
 
 
-@pytest.mark.parametrize("session", ["", "../../etc", "a/b", "a\\b", "c:d"])
-def test_a_session_id_never_names_a_path(session: str) -> None:
-    transcripts = Transcripts()
-    transcripts.finished("/home/someone/.claude", session)
-    assert not transcripts._finished
+def test_a_transcript_is_given_back_once_when_its_turn_is_over(chats: Chats) -> None:
+    chats.write("-project/old.jsonl", quiet=86400)
+    chats.write("-project/mine.jsonl", quiet=0)
+    assert chats.step() == ["-project/old.jsonl"]  # after a start: everything older
+    chats.write("-project/mine.jsonl", quiet=70)
+    assert chats.step() == ["-project/mine.jsonl"]
+    assert chats.step() == []
+    # The chat is resumed: left alone while it is written to, and given back after.
+    chats.write("-project/mine.jsonl", quiet=1)
+    assert chats.step() == []
+    chats.write("-project/mine.jsonl", quiet=65)
+    assert chats.step() == ["-project/mine.jsonl"]
 
 
-def test_older_transcripts_go_after_a_start_and_then_hourly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    clock, given = [0.0], []
-    monkeypatch.setattr(page_cache, "_give_back", lambda path: given.append(os.path.basename(path)))
-    _transcript(tmp_path, "old.jsonl", age=7200)
-    _transcript(tmp_path, "running.jsonl")
-    _transcript(tmp_path, "old.txt", age=7200)
-    transcripts = Transcripts(clock=lambda: clock[0])
-    for clock[0] in (0.0, 15.0, 3590.0):
-        transcripts.run_once(tmp_path)
-    assert given == ["old.jsonl"]
-    clock[0] = 3605.0
-    transcripts.run_once(tmp_path)
-    assert given == ["old.jsonl"] * 2
+def test_only_transcripts_and_never_through_a_link_below_the_projects_folder(chats: Chats, tmp_path: Path) -> None:
+    for name in ("-project/a.jsonl", "-project/a/subagents/agent-1.jsonl", "-project/a/subagents/deeper/agent-2.jsonl",
+                 "-project/a/tool-results/image.png", "-project/a/tool-results/rows.jsonl", "-project/a.txt", "top.jsonl"):
+        chats.write(name, quiet=86400)
+    outside = tmp_path / "outside"
+    (outside / "a").mkdir(parents=True)
+    for path in (outside / "b.jsonl", outside / "a" / "c.jsonl"):
+        path.write_bytes(b"x")
+        os.utime(path, (0, 0))
+    (chats.projects / "-linked").symlink_to(outside, target_is_directory=True)
+    (chats.projects / "-project" / "link.jsonl").symlink_to(outside / "b.jsonl")
+    wanted = ["-project/a.jsonl", "-project/a/subagents/agent-1.jsonl", "-project/a/subagents/deeper/agent-2.jsonl"]
+    assert chats.step() == wanted
+    # The folder itself may be a link: extra sign-ins share one.
+    chats.transcripts = Transcripts(clock=lambda: chats.now)
+    (tmp_path / "shared").symlink_to(chats.projects, target_is_directory=True)
+    assert chats.step(tmp_path / "shared") == wanted
 
 
 @pytest.mark.asyncio
@@ -328,7 +457,7 @@ async def test_the_loop_survives_a_failing_step(monkeypatch: pytest.MonkeyPatch,
         ran.append("broken")
         raise OSError("disk went away")
 
-    monkeypatch.setattr(worker_memory, "_steps", lambda: {"one": broken, "two": lambda: ran.append("two")})
+    monkeypatch.setattr(worker_memory, "_steps", lambda _stop: {"one": broken, "two": lambda: ran.append("two")})
     monkeypatch.setattr(page_cache, "INTERVAL_SECONDS", 0.001)
     task = asyncio.create_task(worker_memory.maintain_worker_memory())
     try:
@@ -344,6 +473,27 @@ async def test_the_loop_survives_a_failing_step(monkeypatch: pytest.MonkeyPatch,
 @pytest.mark.parametrize("container", [True, False])
 def test_files_are_bounded_only_in_a_container(monkeypatch: pytest.MonkeyPatch, container: bool) -> None:
     monkeypatch.setattr(worker_memory, "container_marker_present", lambda: container)
-    names = set(worker_memory._steps())
+    names = set(worker_memory._steps(lambda: False))
     assert "idle database connections" in names
     assert ("cached database files" in names) is ("finished transcripts" in names) is container
+
+
+@pytest.mark.asyncio
+async def test_a_running_step_hears_that_the_worker_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancelling the task alone would leave its thread scanning."""
+    running, stopped = threading.Event(), threading.Event()
+
+    def steps(stop):
+        def slow() -> None:
+            running.set()
+            while not stop():
+                time.sleep(0.005)
+            stopped.set()
+        return {"slow": slow}
+
+    monkeypatch.setattr(worker_memory, "_steps", steps)
+    monkeypatch.setattr(page_cache, "INTERVAL_SECONDS", 0.001)
+    task = asyncio.create_task(worker_memory.maintain_worker_memory())
+    assert await asyncio.to_thread(running.wait, 10)
+    task.cancel()
+    assert await asyncio.to_thread(stopped.wait, 10)

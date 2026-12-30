@@ -868,7 +868,8 @@ def test_the_supervisor_holds_the_file_cache_only_under_agent_isolation(settings
         def __init__(self, folders, report):
             assert folders[0].name == "base"
 
-        def run_once(self):
+        def run_once(self, stop):
+            assert not stop()
             passes.append(1)
             if len(passes) == 1:
                 raise OSError("one bad pass")

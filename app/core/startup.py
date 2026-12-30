@@ -112,7 +112,8 @@ def harden_process_introspection(*, force: bool = False) -> bool:
 
 
 def disable_huge_pages() -> bool:
-    """Keep this process and what it starts on ordinary 4 KB pages (Linux).
+    """Keep this process and what it starts on ordinary 4 KB pages: on any Linux,
+    container or not. Other systems have no such setting, and nothing happens there.
 
     With the host's transparent huge pages on "always", the kernel rebuilds 2 MB
     pages out of the memory a trim just gave back, so the resident size returns

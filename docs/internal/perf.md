@@ -244,20 +244,26 @@ the app and run until it stops.
   nobody used for 3 minutes is closed while more than 6 are open; one older than
   4 hours is replaced. Capacity, reserved and background shares do not change.
   Opening one takes a few milliseconds.
-- **Finished transcripts** (`Transcripts` in `app/core/page_cache.py`). The
-  cached pages of a Claude CLI transcript are given back when its turn or process
-  ends, and those of older ones after a start and then hourly.
-- **A ceiling on cached database files** (`FileCacheCeiling`, same file), 1 GB,
-  looked at every 15 seconds. It gives back first what costs the least reading
-  for the memory it frees. Between two looks a large scan can pass it for a
-  moment. On a hard disk, which must not read the same pages over and over, it
-  rises to 2 GB at most while that happens. Container installs on cgroup v2 only;
-  elsewhere it does nothing.
+- **Finished transcripts** (`Transcripts` in `app/core/page_cache.py`). A Claude
+  CLI transcript nobody wrote to for a minute has its cached pages given back, once
+  per change. After a start that includes all older ones.
+- **A ceiling on cached database files** (`FileCacheCeiling`, same file): 1 GB, looked
+  at every 15 seconds. It gives back first what costs the least reading for the
+  memory it frees: at most 1 GB per pass, and at most 64 MB of what had to be read
+  again after the last time. The second limit keeps any disk, a slow one included,
+  from reading the same pages over and over. So the cache may stand above the ceiling
+  for minutes after a large scan, and for as long as the app really keeps reading
+  more than fits. A pass takes 3 seconds at most and goes on at the next one.
 
-`app/core/worker_memory.py` runs them. With agent isolation on, the app's account
-cannot open the database's files, so the container supervisor holds the ceiling.
-An app update brings everything to the app itself; PostgreSQL's and Chromium's
-huge pages, and the ceiling under isolation, change at the next container restart.
+The first two apply on every platform (huge pages exist on Linux only), the last two in
+Linux containers, the ceiling only with cgroup v2.
+
+`app/core/worker_memory.py` runs them. An app update brings all of it to the app
+itself. PostgreSQL and Chromium get their huge pages turned off by the container
+supervisor, which changes at the next container restart. With agent isolation on, the
+app's account cannot open the database's files, so the supervisor holds the ceiling;
+such an installation never runs a supervisor from an app update, so it needs an
+**updated container image**, not just a restart.
 
 A `[FileCache]` line, at most every 6 hours, says how much was given back. Files
 that agents' own work caches (builds, `node_modules`, test databases) are not
