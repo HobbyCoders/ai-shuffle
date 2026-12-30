@@ -178,10 +178,16 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
             queries.append(str(query))
             return super().execute(query, params)
 
+    @contextmanager
+    def recorded():
+        with connect() as conn:
+            conn.cursor_factory = Cursor
+            yield conn
+
     vacuum_connection = open_connection()
     vacuum_connection.cursor_factory = Cursor
     # No process-global pool or production database is consulted by this test.
-    monkeypatch.setattr(database, "get_db", connect)
+    monkeypatch.setattr(database, "get_db", recorded)
     monkeypatch.setattr(database, "get_connection", lambda: vacuum_connection)
     monkeypatch.setattr(database, "exempt_from_start_pressure", lambda conn: None)
     def close(conn):
@@ -209,6 +215,9 @@ def test_plain_vacuum_during_streaming_restores_connection(pg, monkeypatch, stre
         assert "TRUNCATE FALSE" in vacuum and "SKIP_LOCKED" in vacuum and "PARALLEL 0" in vacuum
         assert ("ANALYZE" in vacuum) is (not streaming)
         assert "FULL" not in vacuum
+        # Statistics once, whichever statement takes them.
+        assert result["analyze"] == "ok"
+        assert [q for q in queries if q.startswith("ANALYZE")] == ["ANALYZE"] * streaming
         writer.commit()
     finally:
         writer.close()

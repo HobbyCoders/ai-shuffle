@@ -4089,7 +4089,7 @@ def run_database_maintenance(
     """Run periodic database maintenance to prevent progressive slowdown.
 
     Should be called every few hours. Handles:
-    - PostgreSQL: ANALYZE, VACUUM ANALYZE
+    - PostgreSQL: VACUUM ANALYZE, or while a chat streams ANALYZE and a plain VACUUM
     - Cleanup of unbounded log tables (older than 7 days)
     - Cleanup of the usage ledger (older than USAGE_LOG_RETENTION_DAYS)
     - An online rebuild of at most one table whose free space is worth returning
@@ -4173,18 +4173,23 @@ def run_database_maintenance(
 
     if stop is not None and stop.is_set():
         return results
-    with get_db() as conn:
-        exempt_from_start_pressure(conn)
-        cursor = conn.cursor()
 
-        # 1. Statistics scans need longer than ordinary retention batches.
-        analyze_timeouts(cursor)
-        try:
-            with _savepoint(cursor, "sp_maint_analyze"):
-                cursor.execute("ANALYZE")
-            results["analyze"] = "ok"
-        except Exception as e:
-            results["analyze"] = f"error: {e}"
+    def analyze() -> None:
+        with get_db() as conn:
+            exempt_from_start_pressure(conn)
+            cursor = conn.cursor()
+            # Statistics scans need longer than ordinary retention batches.
+            analyze_timeouts(cursor)
+            try:
+                with _savepoint(cursor, "sp_maint_analyze"):
+                    cursor.execute("ANALYZE")
+                results["analyze"] = "ok"
+            except Exception as e:
+                results["analyze"] = f"error: {e}"
+
+    # The full VACUUM below samples every table itself: once is enough.
+    if skip_vacuum:
+        analyze()
 
     if stop is not None and stop.is_set():
         return results
@@ -4211,6 +4216,7 @@ def run_database_maintenance(
                     options += ", ANALYZE"
                 vacuum_cursor.execute(f"VACUUM ({options})")
             results["vacuum"] = "ok"
+            results.setdefault("analyze", "ok")
         finally:
             # Cleanup belongs only to this checkout, even if initialization
             # failed before creating a cursor. Never reuse ANALYZE's cursor.
@@ -4234,6 +4240,8 @@ def run_database_maintenance(
 
     if stop is not None and stop.is_set():
         return results
+    if "analyze" not in results:  # that VACUUM failed
+        analyze()
     # The one step that gives space back to the disk. Usually only a size check.
     try:
         from app.db import table_rebuild

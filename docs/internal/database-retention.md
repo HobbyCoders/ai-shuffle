@@ -50,7 +50,8 @@ beside `cleaned_fluid_delta_events`. The dropped detail is not recoverable from
 the database afterwards; restore an offline backup if it is ever needed.
 
 Normal maintenance uses plain `VACUUM (SKIP_LOCKED, TRUNCATE FALSE, PARALLEL 0)`;
-non-streaming passes also request `ANALYZE`. The legacy `skip_vacuum=True`
+non-streaming passes also request `ANALYZE`; only when they fail, and in streaming
+passes, does a separate `ANALYZE` run. The legacy `skip_vacuum=True`
 streaming hint now selects the lighter mode instead of disabling reclamation.
 Disabling tail truncation avoids its exclusive table lock. This is never
 `VACUUM FULL`: ordinary reads/writes can continue, busy relation locks are skipped,

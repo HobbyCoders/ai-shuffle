@@ -318,7 +318,7 @@ def test_declared_maintenance_does_not_count_as_a_stall(
         assert _oldest_live() == 0
 
     monkeypatch.setattr(schema_pool, "exempt_hold", exempt)
-    database.run_database_maintenance()
+    database.run_database_maintenance(skip_vacuum=True)  # the mode that runs both
     assert declared == [1, 1], "ANALYZE and VACUUM each declare their checkout"
     with history_indexing._online_cursor():
         assert declared == [1, 1, 1]
