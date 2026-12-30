@@ -444,7 +444,8 @@ const SUSPICION_STREAK = 3;
 /** Sub-pixel layout can put innerHeight a pixel or two off the frame height. */
 const STALE_TOLERANCE = 2;
 
-export type HtmlPreviewSizerMode = 'measuring' | 'probing' | 'fit' | 'fixed';
+/** `holding`: no word from the page in time, so it is shown scrollable until it reports. */
+export type HtmlPreviewSizerMode = 'measuring' | 'probing' | 'holding' | 'fit' | 'fixed';
 export type HtmlPreviewSizerAction = 'none' | 'resize' | 'probe' | 'fixed';
 
 const clampHeight = (height: number) => Math.min(HTML_PREVIEW_MAX_HEIGHT, Math.max(HTML_PREVIEW_MIN_HEIGHT, Math.ceil(height)));
@@ -456,34 +457,23 @@ const clampHeight = (height: number) => Math.min(HTML_PREVIEW_MAX_HEIGHT, Math.m
  * min-height:100vh plus padding, calc(100vh - 16px)) moves every time its
  * frame moves. The sizer catches that with a probe: it grows the frame by
  * PROBE_STEP and watches whether the reported height moves with it. It probes
- * on the first report when that equals the frame height, and when the last
- * few reports were each either taller than their frame or moved by as much as
- * the frame had just moved. A page that follows the probe is pinned at
- * FALLBACK_HEIGHT and scrolls inside; one that does not (an animation, a
- * chart drawing in) goes on fitting, and needs a longer streak to be probed
- * again.
+ * on the first report when that equals the frame height, when a report moved by
+ * as much as the frame had just moved, and when the last few were each taller
+ * than their frame. A page that follows the probe is pinned at FALLBACK_HEIGHT
+ * and scrolls inside, unless its next report shows it did not follow the pin;
+ * one that does not follow (an animation, a chart drawing in) goes on fitting,
+ * and needs a longer streak to be probed again.
  */
 export class HtmlPreviewSizer {
 	height: number;
 	mode: HtmlPreviewSizerMode;
-	private probeBase = { height: 0, viewport: 0 };
+	/** What the page reported before a probe or a pin moved its frame, until it reports in the new one. */
+	private probeBase: { height: number; viewport: number } | null = null;
 	private previous: { height: number; viewport: number } | null = null;
 	private streak = 0;
 	private threshold = SUSPICION_STREAK;
 	/** Started from a remembered pin: the first mismatch is probed at once. */
 	private suspect = false;
-	/**
-	 * A tall probe ran out of time and the frame is shown at the probe size,
-	 * scrollable so none of the page is out of reach: the page's next report
-	 * (a late answer) still decides it. Until then the size is not worth
-	 * remembering.
-	 */
-	private awaiting = false;
-	/**
-	 * Pinned only because no size had arrived in time (`giveUp`). A busy or
-	 * throttled frame reports late, and that report still decides the height.
-	 */
-	private unheard = false;
 
 	/**
 	 * `height` reserves a remembered size and starts fitting from it. A
@@ -506,13 +496,13 @@ export class HtmlPreviewSizer {
 	}
 
 	/** True once the frame should be shown (it has a height worth showing). */
-	get settled(): boolean { return this.mode === 'fit' || this.mode === 'fixed'; }
+	get settled(): boolean { return this.mode !== 'measuring' && this.mode !== 'probing'; }
 
 	/** Settled and not in the middle of a suspicious run: a size worth remembering. */
-	get steady(): boolean { return this.mode === 'fixed' || (this.mode === 'fit' && this.streak === 0 && !this.awaiting); }
+	get steady(): boolean { return this.mode === 'fixed' || (this.mode === 'fit' && this.streak === 0); }
 
-	/** The frame scrolls inside: pinned, or held at a probe size awaiting a late answer. */
-	get scrollable(): boolean { return this.mode === 'fixed' || this.awaiting; }
+	/** The frame scrolls inside: pinned, or held until the page reports. */
+	get scrollable(): boolean { return this.mode === 'fixed' || this.mode === 'holding'; }
 
 	/**
 	 * Apply a size report. `viewport` is the frame height the page measured
@@ -521,34 +511,26 @@ export class HtmlPreviewSizer {
 	report(raw: number, viewport?: number): HtmlPreviewSizerAction {
 		// Zero (height or viewport) is a document that has not laid out in its
 		// frame yet, not a real measurement.
-		if ((this.mode === 'fixed' && !this.unheard) || !Number.isFinite(raw) || raw <= 0 || viewport === 0) return 'none';
+		if ((this.mode === 'fixed' && !this.probeBase) || !Number.isFinite(raw) || raw <= 0 || viewport === 0) return 'none';
 		const height = Math.ceil(raw);
 		const measured = viewport !== undefined && Number.isFinite(viewport) && viewport > 0 ? Math.round(viewport) : this.height;
 		// Measured in a frame size that has since changed: the page measures
 		// again once the resize reaches it (the bootstrap reports on resize).
-		if (Math.abs(measured - this.height) > STALE_TOLERANCE) {
-			// The pin moved the frame under a late page: what it measured before
-			// tells, once it measures again, whether it follows its frame.
-			if (this.unheard) this.probeBase = { height, viewport: measured };
-			return 'none';
-		}
-		if (this.unheard) {
-			this.unheard = false;
-			this.mode = this.probeBase.viewport ? 'probing' : 'measuring';
-		}
-		const previous = this.previous;
+		if (Math.abs(measured - this.height) > STALE_TOLERANCE) return 'none';
+		const { previous, probeBase } = this;
 		this.previous = { height, viewport: measured };
-		if (this.mode === 'probing' || this.awaiting) {
-			const late = this.awaiting;
-			this.awaiting = false;
-			const moved = measured - this.probeBase.viewport;
-			if (moved > 0 && height - this.probeBase.height >= moved * 0.9) return this.pin();
-			if (!late) this.threshold *= 2;
+		if (probeBase) {
+			this.probeBase = null;
+			// A page can also just have grown while its answer was on its way. The
+			// pin moves the frame again, so the next answer confirms or undoes it.
+			const follows = (height - probeBase.height) / (measured - probeBase.viewport) >= 0.9;
+			if (follows) return this.mode === 'fixed' ? 'none' : this.pin();
+			this.threshold *= 2;
 			this.mode = 'fit';
 			this.streak = 0;
 			return this.fit(height);
 		}
-		if (this.mode === 'measuring') {
+		if (this.mode === 'measuring' || this.mode === 'holding') {
 			if (Math.abs(height - measured) <= 1 || (this.suspect && height !== measured) || this.tallerThan(height, measured)) return this.probe(height, measured);
 			this.mode = 'fit';
 			return this.fit(height);
@@ -562,7 +544,9 @@ export class HtmlPreviewSizer {
 		const frameMoved = previous ? measured - previous.viewport : 0;
 		const tracks = previous !== null && Math.abs(frameMoved) > 1
 			&& Math.abs(height - previous.height - frameMoved) <= STALE_TOLERANCE;
-		this.streak = height > measured + 1 || tracks ? this.streak + 1 : 0;
+		// Moving with the frame is the stronger sign, and a page that shrinks with
+		// it runs out of height within a few fits: probe that one at once.
+		this.streak = tracks ? Math.max(this.streak + 1, SUSPICION_STREAK) : height > measured + 1 ? this.streak + 1 : 0;
 		if (Math.abs(height - this.height) <= 1) return 'none';
 		// A tall page jumping far past its frame is what a viewport follower
 		// does on every fit; content that loads late or a section opening on
@@ -574,34 +558,24 @@ export class HtmlPreviewSizer {
 	}
 
 	/**
-	 * The probe got no answer in time. A page sized by its content may not
-	 * report when only its frame grows: take it that its height does not
-	 * depend on the frame. A tall page is not taken on trust (silence there
-	 * is a frame the browser is not rendering, offscreen or in a background
-	 * tab, which answers late): show the frame at the probe size, scrollable
-	 * so nothing is cut off, and let the late answer decide as a probe answer
-	 * would. Moving the frame now would make that answer stale and let a page
-	 * that follows its frame climb step by step.
+	 * The probe got no answer in time: a frame the browser is too busy to
+	 * render, offscreen or in a background tab, which answers late. Show the
+	 * page at the probe size and let the late answer decide. Moving the frame
+	 * now would make that answer stale, and let a page that follows its frame
+	 * climb or collapse step by step.
 	 */
 	probeExpired(): HtmlPreviewSizerAction {
 		if (this.mode !== 'probing') return 'none';
-		this.mode = 'fit';
-		this.threshold *= 2;
-		this.streak = 0;
-		const { height, viewport } = this.probeBase;
-		if (this.tallerThan(height, viewport)) {
-			this.awaiting = true;
-			return 'resize';
-		}
-		return this.fit(height);
+		this.mode = 'holding';
+		return 'resize';
 	}
 
-	/** No size yet: show the page scrollable. For good if its bootstrap could not run, else until it reports. */
+	/** No size yet: show the page at the fallback height. For good if its bootstrap could not run. */
 	giveUp(): HtmlPreviewSizerAction {
-		// A probe has its own time limit; cut short, it would miss the answer.
-		if (this.settled || this.mode === 'probing') return 'none';
-		this.unheard = true;
-		return this.pin();
+		if (this.mode !== 'measuring') return 'none';
+		this.mode = 'holding';
+		this.height = HTML_PREVIEW_FALLBACK_HEIGHT;
+		return 'resize';
 	}
 
 	/** Tall and overflowing the frame it was measured in: check it does not follow the frame. */
@@ -637,6 +611,8 @@ export class HtmlPreviewSizer {
 	private pin(): HtmlPreviewSizerAction {
 		this.mode = 'fixed';
 		this.height = HTML_PREVIEW_FALLBACK_HEIGHT;
+		const last = this.previous;
+		this.probeBase = last && Math.abs(last.viewport - this.height) > STALE_TOLERANCE ? last : null;
 		return 'fixed';
 	}
 }

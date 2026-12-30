@@ -9,6 +9,7 @@ import {
 	HTML_PREVIEW_MAX_HEIGHT,
 	HTML_PREVIEW_METHODS,
 	HTML_PREVIEW_MIN_HEIGHT,
+	HTML_PREVIEW_PROBE_MS,
 	HTML_PREVIEW_SANDBOX,
 	HtmlPreviewSizer,
 	loadHtmlPreview,
@@ -417,47 +418,153 @@ describe('HTML preview fit to content', () => {
 		expect([s.mode, s.height]).toEqual(['fit', 41_012]);
 	});
 
-	it('fits a page whose first size arrives after the fallback was shown', () => {
-		for (const [page, fitted] of [[40, HTML_PREVIEW_MIN_HEIGHT], [180, 180], [6000, 6000], [41_012, 41_012]]) {
-			const s = sizer();
-			expect(s.giveUp()).toBe('fixed');
-			expect([s.height, s.scrollable]).toEqual([HTML_PREVIEW_FALLBACK_HEIGHT, true]);
-			// Measured before the fallback resized the frame, then in it.
-			expect(s.report(page, HTML_PREVIEW_INITIAL_HEIGHT)).toBe('none');
+	/** A page that had not reported when the loading time ran out, or `initial` one. */
+	const late = (initial = {}) => {
+		const s = sizer(initial);
+		expect(s.giveUp()).toBe('resize');
+		expect([s.height, s.settled, s.scrollable, s.steady]).toEqual([HTML_PREVIEW_FALLBACK_HEIGHT, true, true, false]);
+		return s;
+	};
+	const pinned = ['fixed', HTML_PREVIEW_FALLBACK_HEIGHT, true];
+	const state = (s: HtmlPreviewSizer) => [s.mode, s.height, s.scrollable];
+
+	it('fits a page whose first size arrives after the loading time, and follows it from there', () => {
+		for (const [page, fitted] of [[40, HTML_PREVIEW_MIN_HEIGHT], [180, 180], [6000, 6000]]) {
+			const s = late();
+			expect(s.report(page, HTML_PREVIEW_INITIAL_HEIGHT)).toBe('none'); // Measured before the fallback.
 			expect(s.report(page, s.height)).toBe('resize');
-			expect([s.mode, s.height, s.scrollable]).toEqual(['fit', fitted, false]);
+			expect(state(s)).toEqual(['fit', fitted, false]);
+			expect(s.report(page + 700, s.height)).toBe('resize');
+			expect(state(s)).toEqual(['fit', page + 700, false]);
 		}
-		// Heard only once it is in the fallback frame.
-		const s = sizer();
-		s.giveUp();
-		expect(s.report(180, s.height)).toBe('resize');
-		expect([s.mode, s.height]).toEqual(['fit', 180]);
 	});
 
-	it('still pins a late page that follows its frame, and one that never reports', () => {
-		const s = sizer();
-		s.giveUp();
-		s.report(HTML_PREVIEW_INITIAL_HEIGHT, HTML_PREVIEW_INITIAL_HEIGHT);
-		expect(s.report(s.height, s.height)).toBe('fixed');
-		expect([s.height, s.scrollable]).toEqual([HTML_PREVIEW_FALLBACK_HEIGHT, true]);
-		expect(s.report(200, s.height)).toBe('none'); // Decided now.
+	it('takes a late page that has grown since its stale report for what it is', () => {
+		const s = late();
+		expect(s.report(80, HTML_PREVIEW_INITIAL_HEIGHT)).toBe('none');
+		expect(s.report(800, 540)).toBe('resize');
+		expect(state(s)).toEqual(['fit', 800, false]);
+	});
 
-		const probed = sizer();
-		probed.giveUp();
-		expect(probed.report(probed.height, probed.height)).toBe('probe');
-		expect(probed.report(probed.height, probed.height)).toBe('fixed');
-		expect(probed.height).toBe(HTML_PREVIEW_FALLBACK_HEIGHT);
+	it('fits a late page over the tall limit, however long its probe takes', () => {
+		for (const slow of [false, true]) {
+			const s = late();
+			expect(s.report(41_012, HTML_PREVIEW_INITIAL_HEIGHT)).toBe('none');
+			expect(s.report(41_012, s.height)).toBe('probe');
+			if (slow) expect(s.probeExpired()).toBe('resize');
+			expect(s.report(41_012, s.height)).toBe('resize');
+			expect(state(s)).toEqual(['fit', 41_012, false]);
+		}
+	});
 
-		// Heard just before the time ran out: its probe still gets its answer.
-		const justInTime = sizer();
-		expect(justInTime.report(justInTime.height, justInTime.height)).toBe('probe');
-		expect(justInTime.giveUp()).toBe('none');
-		expect(justInTime.report(justInTime.height, justInTime.height)).toBe('fixed');
+	it('pins a late page that fills its window, however long its probe takes', () => {
+		for (const slow of [false, true]) {
+			const s = late();
+			expect(s.report(320, HTML_PREVIEW_INITIAL_HEIGHT)).toBe('none');
+			expect(s.report(540, 540)).toBe('probe');
+			if (slow) s.probeExpired();
+			expect(s.report(636, 636)).toBe('fixed');
+			expect(s.report(540, 540)).toBe('none');
+			expect(state(s)).toEqual(pinned);
+		}
+	});
 
-		const silent = sizer();
-		silent.giveUp();
+	it('waits for a slow probe instead of letting calc(100vh - 80px) collapse', () => {
+		const s = late({ fixed: true });
+		expect(s.report(460, 540)).toBe('probe');
+		expect(s.height).toBe(636);
+		s.probeExpired();
+		expect([...state(s), s.steady]).toEqual(['holding', 636, true, false]);
+		expect(s.report(556, 636)).toBe('fixed');
+		expect(s.report(460, 540)).toBe('none');
+		expect(state(s)).toEqual(pinned);
+	});
+
+	it('holds a page that never answers its probe, or never reports, open and scrollable', () => {
+		const probed = late();
+		probed.report(540, 540);
+		probed.probeExpired();
+		expect([probed.probeExpired(), probed.giveUp()]).toEqual(['none', 'none']);
+		expect([...state(probed), probed.settled, probed.steady]).toEqual(['holding', 636, true, true, false]);
+
+		const silent = late();
 		expect(silent.giveUp()).toBe('none');
-		expect([silent.mode, silent.height, silent.scrollable]).toEqual(['fixed', HTML_PREVIEW_FALLBACK_HEIGHT, true]);
+		expect(state(silent)).toEqual(['holding', HTML_PREVIEW_FALLBACK_HEIGHT, true]);
+	});
+
+	it('leaves a probe its own time when the loading time runs out', () => {
+		const s = sizer();
+		expect(s.report(320, 320)).toBe('probe');
+		expect(s.giveUp()).toBe('none');
+		expect(s.report(416, 416)).toBe('fixed');
+	});
+
+	it('keeps a remembered size until a late report corrects it', () => {
+		const s = sizer({ height: 480 });
+		expect(s.giveUp()).toBe('none');
+		expect(state(s)).toEqual(['fit', 480, false]);
+		expect(s.report(300, 480)).toBe('resize');
+		expect(state(s)).toEqual(['fit', 300, false]);
+	});
+
+	it('undoes a pin when the page had only grown while its probe was out', () => {
+		const s = sizer();
+		expect(s.report(320, 320)).toBe('probe');
+		s.probeExpired();
+		expect(s.report(760, 416)).toBe('fixed');
+		expect(s.report(760, 540)).toBe('resize');
+		expect(state(s)).toEqual(['fit', 760, false]);
+	});
+
+	it('ends every page at its own height or a pin, whenever its reports arrive', () => {
+		// Seeded, so a failure repeats: the seed is in the message.
+		const random = (seed: number) => () => {
+			seed = (seed + 0x6d2b79f5) | 0;
+			let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+			t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+			return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+		};
+		type Page = { at: (viewport: number, now: number) => number; grows?: number[]; ends: number | 'pinned' };
+		const kinds: Record<string, (r: () => number) => Page> = {
+			fixed: (r) => { const h = 20 + Math.floor(r() * (r() < 0.1 ? 40_000 : 3000)); return { at: () => h, ends: h }; },
+			'100vh': () => ({ at: (viewport) => viewport, ends: 'pinned' }),
+			'calc(100vh - N)': (r) => { const n = 10 + Math.floor(r() * 150); return { at: (viewport) => viewport - n, ends: 'pinned' }; },
+			growing: (r) => {
+				const from = 40 + Math.floor(r() * 400);
+				const steps = Array.from({ length: 1 + Math.floor(r() * 5) }, () => ({ when: r() * 4000, by: 20 + Math.floor(r() * 500) }));
+				const at = (_viewport: number, now: number) => steps.reduce((h, step) => h + (step.when <= now ? step.by : 0), from);
+				return { at, grows: steps.map((step) => step.when), ends: at(0, Infinity) };
+			}
+		};
+		for (let seed = 1; seed <= 1000; seed++) for (const [kind, make] of Object.entries(kinds)) {
+			const r = random(seed), page = make(r), s = sizer(seed % 5 ? {} : { fixed: true });
+			const queue: { when: number; run: () => void }[] = [];
+			let now = 0, frame = s.height, reported = '';
+			const later = (wait: number, run: () => void) => queue.push({ when: now + wait, run });
+			// As the bootstrap does: measure when the frame or the content changed (at
+			// once, or late in a throttled frame), and report only what is new.
+			const measure = () => later(r() < 0.4 ? r() * 40 : r() * 2500, () => {
+				const viewport = frame, height = page.at(viewport, now);
+				if (height <= 0 || reported === `${height}/${viewport}`) return;
+				reported = `${height}/${viewport}`;
+				later(r() * 30, () => apply(s.report(height, viewport)));
+			});
+			const apply = (action: string) => {
+				if (s.height !== frame) { frame = s.height; measure(); }
+				if (action === 'probe') { const probe = s.height; later(HTML_PREVIEW_PROBE_MS, () => { if (s.height === probe) apply(s.probeExpired()); }); }
+			};
+			measure();
+			for (const when of page.grows ?? []) later(when, measure);
+			later(1500, () => apply(s.giveUp()));
+			for (let turns = 0; queue.length; turns++) {
+				expect(turns, `${kind}, seed ${seed}: settles`).toBeLessThan(500);
+				queue.sort((x, y) => x.when - y.when);
+				const next = queue.shift()!;
+				now = next.when;
+				next.run();
+			}
+			expect(state(s), `${kind}, seed ${seed}`).toEqual(page.ends === 'pinned' ? pinned : ['fit', Math.max(HTML_PREVIEW_MIN_HEIGHT, page.ends), false]);
+		}
 	});
 
 	it('falls back when a page reports more than the maximum height', () => {
